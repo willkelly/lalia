@@ -5,9 +5,9 @@ use super::features::personal::{self, Marks, Setting, Value};
 use super::store;
 use super::*;
 use hegel::TestCase;
-use lalia_contract::{AcceptedInput, FeatureDef};
+use lalia_contract::{AcceptedInput, FeatureDef, WindowCursor};
 use lalia_core::{CoreStore, RebuildWorker, TxPlan};
-use lalia_node::{ItemRef, PersonalFeature, UnreadCount, builtin_features};
+use lalia_node::{PersonalFeature, UnreadCount, builtin_features};
 use lalia_proto::chat::{AuthorId, ChatPayload, Count};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
@@ -27,14 +27,24 @@ impl Post {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: self.count.map(|now| Count { now, prev: 0 }),
+            poll: None,
         };
         encode(&post).unwrap()
     }
     fn order(&self) -> (i64, Vec<u8>) {
         (self.place, personal::key((FeatureLabel::Chat, self.id)))
+    }
+    fn place(&self) -> WindowCursor {
+        let (place, key) = self.order();
+        let tie = [&key[..4], &key[32..]].concat();
+        WindowCursor {
+            place,
+            damage: false,
+            tie,
+        }
     }
 }
 
@@ -88,7 +98,6 @@ impl Reader {
             event_id: id.event_id,
             author: AuthorId::Device(id.device),
             signed_time_ms: None,
-            received_ms: 1,
             payload,
         };
         store::receive(&mut self.store, input, entry);
@@ -149,11 +158,7 @@ fn a_read_hides_what_was_seen_and_nothing_else(tc: TestCase) {
                         (posts[n].id.device, posts[n].count.unwrap(), viewed)
                     })
                     .collect();
-                let item = ItemRef {
-                    feature: FeatureLabel::Chat,
-                    item: end.order().1,
-                };
-                let risen = r.store.seen(chat, &item, arrival).unwrap().unwrap();
+                let risen = r.store.seen(chat, &end.place(), arrival).unwrap();
                 personal::check_read(&r.marks, chat, &items, &risen);
                 assert_eq!(risen, personal::rise(&r.marks, chat, items.iter().copied()));
                 for seen in risen {
@@ -230,15 +235,10 @@ fn a_mark_hides_nothing_unseen_on_another_device(tc: TestCase) {
         first.deliver(chat, ChatFeature::LABEL, posts[n].id, posts[n].payload());
     }
     let end = came[tc.draw(small(came.len() - 1))];
-    let item = ItemRef {
-        feature: ChatFeature::LABEL,
-        item: posts[end].order().1,
-    };
     let page = first.store.window::<ChatFeature>(chat, None, 100).unwrap();
     let risen = first
         .store
-        .seen(chat, &item, page.arrival)
-        .unwrap()
+        .seen(chat, &posts[end].place(), page.arrival)
         .unwrap();
 
     let late = tc.draw(small(posts.len()));

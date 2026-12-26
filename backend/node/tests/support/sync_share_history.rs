@@ -246,7 +246,6 @@ impl Seen {
                 let row = db.record(a, i).unwrap().unwrap();
                 assert_eq!(row.signer, id(s.by));
                 assert_eq!(row.raw, s.env.as_bytes());
-                assert_eq!(row.received_ms, s.received);
                 assert_eq!(
                     (row.sequence, row.origin, row.damage),
                     (s.seq, s.origin, s.damage)
@@ -630,7 +629,6 @@ impl<'a> History<'a> {
     }
     fn plan(&self, input: &Input, event: Option<Event>, next: &Model, outputs: &[Wrap]) -> TxPlan {
         let db = self.store.as_ref().unwrap().sync().unwrap();
-        let received_ms = self.now;
         let action = match *input {
             Roster(_) | Join(..) | Depart(_) => {
                 let origin = if let Depart(by) = *input {
@@ -641,7 +639,6 @@ impl<'a> History<'a> {
                 Action::Trust {
                     staged: db.stage(event.unwrap()).unwrap(),
                     origin,
-                    received_ms,
                 }
             }
             Click(r, d) => Action::Confirm {
@@ -665,7 +662,6 @@ impl<'a> History<'a> {
                     })
                     .collect(),
                 origin: Some(r.session(peer)),
-                received_ms,
             },
             LoseBody(r) => Action::Damage(Damaged {
                 audience: r.a(),
@@ -692,7 +688,6 @@ impl<'a> History<'a> {
                 Action::Share {
                     page,
                     wraps: outputs.iter().map(|w| w.signed(r)).collect(),
-                    received_ms,
                 }
             }
             Metadata(ref p) => Action::Page {
@@ -889,6 +884,10 @@ impl<'a> History<'a> {
             {
                 self.lost.insert(r);
             }
+            if matches!(input, Roster(_) | Join(..) | Depart(_) | LoseBody(_)) {
+                let ended = SCOPES.into_iter().filter(|&r| uncovers(r, &self.m, &next));
+                self.lost.extend(ended);
+            }
             if let Share(r) = input
                 && self.seen.pages[&r].end.is_none()
             {
@@ -913,6 +912,24 @@ impl<'a> History<'a> {
             }
         }
         let seen = Seen::check(self.store.as_ref().unwrap(), &pure, &next, &self.starts);
+        // The key book may only grow. A key that stops sending still reads.
+        for old in &self.seen.book.keys {
+            let same = |new: &PersistedSenderKey| {
+                (
+                    new.audience_id,
+                    new.sender_device,
+                    new.key_id,
+                    &new.key_bytes,
+                ) == (
+                    old.audience_id,
+                    old.sender_device,
+                    old.key_id,
+                    &old.key_bytes,
+                )
+            };
+            let kept = seen.book.keys.iter().any(same);
+            assert!(kept, "{finish:?} {input:?} took a key away");
+        }
         if finish != Finish::Apply
             || matches!(input, Reopen)
             || matches!(input,Click(r,d) if self.m.confirmation(r,d)!=Confirmation::Saved)
@@ -975,6 +992,27 @@ fn check_work(store: &CoreStore) -> u64 {
     work.rows
 }
 
+/// Does a wrap by this signer reach its reader, and does it cover?
+fn signs(m: &Model, r: Room, by: u8) -> (bool, bool) {
+    let own = Wrap {
+        by,
+        to: W,
+        key: Key(W, 11),
+        salt: 0,
+    };
+    (m.role(r, by, own.key, W), m.covers(r, own))
+}
+
+/// A full peer refuses the saved wraps of a signer from now on, and took them
+/// before. The room then waits for the wraps of this device.
+fn uncovers(r: Room, m: &Model, n: &Model) -> bool {
+    let mut wraps = m.saved.iter().filter(|((room, _), _)| *room == r);
+    wraps.any(|(_, s)| {
+        s.wrap
+            .is_some_and(|w| signs(m, r, w.by).1 && !signs(n, r, w.by).1)
+    })
+}
+
 fn cause(input: &Input, r: Room, m: &Model, n: &Model) -> bool {
     match *input {
         Roster(_) | Join(..) | Depart(_) | LoseBody(_) => {
@@ -993,13 +1031,8 @@ fn cause(input: &Input, r: Room, m: &Model, n: &Model) -> bool {
             let roles_changed = m.saved.iter().any(|(&(room, _), s)| {
                 room == r
                     && s.wrap.is_some_and(|w| {
-                        let own = Wrap {
-                            key: Key(W, 11),
-                            to: W,
-                            ..w
-                        };
-                        let signs = |x: &Model| (x.role(r, w.by, own.key, W), x.covers(r, own));
-                        m.role(r, W, w.key, W) != n.role(r, W, w.key, W) || signs(m) != signs(n)
+                        m.role(r, W, w.key, W) != n.role(r, W, w.key, W)
+                            || signs(m, r, w.by) != signs(n, r, w.by)
                     })
             });
             rights_changed || installed_changed || roles_changed || m.readers(r) != n.readers(r)
@@ -1106,9 +1139,12 @@ fn check_result(
             );
         }
     }
-    let retirement = SCOPES
-        .into_iter()
-        .any(|r| DEVICES.into_iter().any(|d| m.reads(r, d) && !n.reads(r, d)));
+    // The book is saved again whether or not a key was sending.
+    let missed = m.hash.is_some() && n.head.version > m.head.version + 1;
+    let retirement = missed
+        || SCOPES
+            .into_iter()
+            .any(|r| DEVICES.into_iter().any(|d| m.reads(r, d) && !n.reads(r, d)));
     assert_eq!(
         effects.key_book_changed,
         m.book() != n.book() || retirement || matches!(input, Install(_))

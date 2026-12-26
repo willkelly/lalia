@@ -9,7 +9,7 @@ mod camera;
 
 use camera::{SECRET, below, chunk, holds, painted, riff, tagged};
 use lalia_pictures::{
-    Place, Shape, decode, ending, named_like_a_place, pasted, shape, without_place,
+    Place, Shape, decode, ending, is_whole, named_like_a_place, pasted, shape, without_place,
 };
 
 const KINDS: [ImageFormat; 3] = [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP];
@@ -55,6 +55,28 @@ fn the_place_goes_and_the_picture_stays(tc: TestCase) {
         expected.apply_orientation(Orientation::from_exif(turn.unwrap_or(1)).unwrap());
         assert_eq!(before.rgba, expected.into_rgba8().into_raw());
     }
+}
+
+/// A download that stopped, also one behind the end of a small picture inside.
+#[hegel::test(test_cases = 300)]
+fn a_picture_that_is_cut_short_is_not_whole(tc: TestCase) {
+    let kind = KINDS[below(&tc, 3)];
+    let plain = painted(&tc, kind).1;
+    let small = painted(&tc, ImageFormat::Jpeg).1;
+    let mut all = plain.clone();
+    if kind == ImageFormat::Jpeg {
+        let len = u16::try_from(2 + small.len()).unwrap().to_be_bytes();
+        let inside = [&[0xff, 0xef], &len[..], &small].concat();
+        all.splice(2..2, inside);
+    }
+    for picture in [&plain, &all] {
+        assert!(is_whole(picture), "{kind:?}");
+        // The last bytes are the most likely to be missed.
+        for cut in [below(&tc, picture.len()), picture.len() - 1] {
+            assert!(!is_whole(&picture[..cut]), "{kind:?} {cut}");
+        }
+    }
+    assert!(!is_whole(b"GIF89a"));
 }
 
 /// Written by ImageMagick and FFmpeg: with many scans, and with restarts. Both

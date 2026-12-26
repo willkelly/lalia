@@ -70,3 +70,55 @@ fn report(global: &Global, result: &Result<(i32, i32)>) {
         MaintenanceProblem::Checkpoint(error.to_string())
     }));
 }
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use lalia_proto::ids::{DeviceId, NetworkId};
+    use rusqlite::ffi;
+
+    use crate::{CoreConfig, CoreStore, is_disk_full};
+
+    /// Stands for a full disk: SQLite refuses the checkpoint, and all that was
+    /// saved lies in its log.
+    #[test]
+    fn a_store_closes_without_its_last_checkpoint_and_keeps_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let device = DeviceId::from_bytes([2; 32]);
+        let open = || {
+            let sync = crate::sync::Config {
+                network: NetworkId::from_bytes([3; 32]),
+                service: device,
+                local: device,
+                limits: Default::default(),
+            };
+            CoreStore::open(CoreConfig::persistent(&path, Vec::new()), sync).unwrap()
+        };
+        let mut store = open();
+        store.add_download_folder("films").unwrap();
+        store.conn.raw().execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store.drain_checkpoints().is_err());
+        store.release_writer().unwrap();
+        assert!(store.maintenance_problem().is_some());
+        store.conn.raw().execute_batch("ROLLBACK").unwrap();
+        // The fence holds: this one writes no more.
+        assert!(store.add_download_folder("more").is_err(), "it was saved");
+        // The next one gets the writer while this one is still there.
+        let next = open();
+        assert_eq!(next.download_folders().unwrap(), ["films"]);
+    }
+
+    #[test]
+    fn a_full_disk_is_told_from_a_faulty_one() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA max_page_count=2; CREATE TABLE t(a)")
+            .unwrap();
+        let full = db.execute("INSERT INTO t VALUES(zeroblob(100000))", []);
+        assert!(is_disk_full(&*full.context("save").unwrap_err()));
+        let of = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        assert!(is_disk_full(&of(ffi::SQLITE_IOERR_SHMSIZE)));
+        assert!(!is_disk_full(&of(ffi::SQLITE_IOERR_READ)));
+        assert!(!is_disk_full(&std::io::Error::other("something else")));
+    }
+}

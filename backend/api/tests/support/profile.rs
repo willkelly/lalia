@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::{DeviceId, MemberId, NetworkId, decode_cbor};
 use lalia_proto::service::{Access, Answer, Input, Login, Request, Service, general};
@@ -48,6 +49,7 @@ impl Person {
             chat_id_hex: c.id_hex,
             feature: FeatureDto::Chat,
             item: None,
+            at: None,
             limit: 50,
         });
         show(self.id, number, windows.collect());
@@ -72,6 +74,62 @@ impl Person {
         ))
     }
 
+    /// Sends a file that stands beside the profiles.
+    fn send_file(&self, root: &Path, chat: &str, name: &str) {
+        let path = root.join(format!("{name}.bin"));
+        std::fs::write(&path, file_of(name)).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        let file = choose_file(self.id, chat.to_owned(), path, false);
+        let files = vec![file.unwrap().unwrap().file];
+        let files = looked(self.id, files).unwrap();
+        let text = text_with_file(name);
+        saved(do_send_post(
+            self.id,
+            chat.to_owned(),
+            text.clone(),
+            text,
+            None,
+            files,
+        ));
+    }
+
+    /// Clicks on this file, and waits until it is here, or saved in the folder.
+    pub fn get(&mut self, name: &str, folder: Option<&Path>) -> Option<String> {
+        let item = self.sees(&text_with_file(name), |_| true);
+        let frame = self.until(|_| true);
+        let shows = |w: &&WindowDto| rows(w).iter().any(|r| r.id == item);
+        let key = FileKeyDto {
+            chat_id_hex: frame
+                .windows
+                .iter()
+                .find(shows)
+                .unwrap()
+                .chat_id_hex
+                .clone(),
+            feature: FeatureDto::Chat,
+            item,
+            part: 0,
+        };
+        let done = match folder {
+            Some(_) => FileStateDto::Saved,
+            None => FileStateDto::Here,
+        };
+        if let Some(folder) = folder {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let to = folder.map(|folder| SaveToDto {
+            folder: folder.to_str().unwrap().to_owned(),
+            is_own: false,
+        });
+        assert!(do_want_file(self.id, key.clone(), to).unwrap());
+        let of = |f: &SessionFrameDto| {
+            let mut files = f.files.iter().flatten();
+            let file = files.find(|f| f.key == key && f.state == done);
+            file.map(|f| f.saved_path.clone())
+        };
+        of(&self.until(|f| of(f).is_some())).unwrap()
+    }
+
     /// Waits until the others have all that this person wrote.
     pub fn delivered(&mut self) {
         self.until(|f| f.channels.channels.iter().all(|c| c.unconfirmed == 0));
@@ -85,6 +143,15 @@ impl Person {
         let row = frame.windows.iter().flat_map(rows).find(|r| shows(r));
         row.unwrap().id.clone()
     }
+}
+
+pub fn text_with_file(name: &str) -> String {
+    format!("The file of {name}")
+}
+
+/// More than one piece, and nobody else has the same.
+pub fn file_of(name: &str) -> Vec<u8> {
+    name.bytes().cycle().take(300_001).collect()
 }
 
 /// Nobody looks at them: that would be a message read.
@@ -207,10 +274,15 @@ pub fn write(root: &Path) {
         "withdraw".into(),
         mistake,
     ));
+    // Ada gets the file of Bo. He does not click on hers.
+    for (person, name) in [&*ada, &*bo].into_iter().zip(PEOPLE) {
+        person.send_file(root, &general, name);
+    }
+    ada.get(PEOPLE[1], None);
     let typo = ada.post(&general, "How are yuo?", None);
     bo.sees("How are yuo?", any);
     let (chat, text) = (general.clone(), String::from("How are you?"));
-    saved(do_edit_post(ada.id, chat, "edit".into(), typo, text));
+    saved(do_edit_post(ada.id, chat, "edit".into(), typo, text, None));
     for (person, item, emoji) in [(&*ada, &answer, "👍"), (&*bo, &hello, "🎉")] {
         let (chat, op) = (general.clone(), format!("react {emoji}"));
         saved(do_set_reaction(
@@ -242,7 +314,7 @@ pub fn write(root: &Path) {
         .iter()
         .find(|w| w.chat_id_hex == general)
         .unwrap();
-    let last = rows(window).last().unwrap().id.clone();
+    let last = rows(window).last().unwrap().at.clone();
     let own = frame.channels.personal_chat_id_hex.clone();
     let (me, arrival) = (|| own.clone(), window.arrival);
     let op = |name: &str| name.to_owned();

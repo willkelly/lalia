@@ -6,12 +6,10 @@ pub mod fido2;
 
 mod api_support;
 mod device_links;
+mod entropy;
 mod fault;
-/// Only for the run on Windows and macOS. Folders bring it to its real place.
-#[cfg(test)]
-#[path = "sync/folders/walk.rs"]
-#[allow(dead_code)]
-mod folder_walk;
+#[cfg(unix)]
+pub mod film;
 pub mod link_io;
 mod link_timer;
 mod own_folder;
@@ -21,18 +19,21 @@ mod observe;
 mod publish;
 #[cfg(any(test, feature = "test-support"))]
 mod schedule;
+pub mod service_client;
 pub mod sync;
 mod tasks;
+pub mod voice;
 
 use anyhow::Result;
 pub use api_support::{blake3_hash, decode_cbor, encode_cbor};
 pub use ed25519_dalek::SigningKey;
+pub use entropy::Entropy;
 pub use lalia_contract::FileRef;
 pub use lalia_contract::{
     AcceptedInput, AimOutcome, ChatStatus, CommandActor, CommandContext, CommandOutcome,
     CommandRefusal, CommandRequest, CommandTarget, DraftRecord, EventKey, FeatureDef, FeatureOps,
     ItemAim, ItemRowView, ItemStatus, NotShown, StageError, StoreDamageRow, UnreadCount,
-    WindowCursor, WindowPage, WindowReadError, WindowRow, command_identity,
+    WindowCursor, WindowPage, WindowPart, WindowReadError, WindowRow, command_identity,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use lalia_core::fault::StoreFault;
@@ -41,19 +42,32 @@ pub use lalia_core::observe::{
     ChatWorkerInfo, CoreSnapshot, DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, SnapshotChatRun,
     SnapshotEntry, SnapshotItem, SnapshotSent, WorkerObservation, run_sql,
 };
-pub use lalia_core::{Asked, Bytes, FileKey, FileRow, PlaceData, Save, SaveTo};
+pub use lalia_core::search;
+#[cfg(feature = "convert")]
+pub use lalia_core::unfit_steps;
 pub use lalia_core::{
-    CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, Failed, FeatureRegistry,
-    MAX_WINDOW_PAGE_SIZE, MaintenanceProblem, REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS,
-    REBUILD_CHUNK_SIZE, RebuildWorker, StalledRun, StepWorkerOutcome, SystemClock, flush, guarded,
+    Asked, Bytes, FileKey, FileRow, FolderUse, PlaceData, Save, SaveTo, film_of, folder_film,
+    is_below,
+};
+pub use lalia_core::{
+    CURRENT_VIEW_VERSION, ChatRunState, Clock, CoreConfig, CoreStore, FIRST_FORM, Failed,
+    FeatureRegistry, IncompatibleStore, MAX_WINDOW_PAGE_SIZE, MaintenanceProblem,
+    REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS, REBUILD_CHUNK_SIZE, RebuildWorker,
+    STORE_FORM, StalledRun, StepWorkerOutcome, SystemClock, Unreadable, flush, guarded,
+    is_disk_full,
 };
 pub use lalia_features::{
     ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, MENTION_LIMIT,
     builtin_features, chat_item_key, decode_chat_item_key,
 };
+pub use lalia_features::{FolderList, FolderState, FoldersCommand, FoldersFeature, FoldersRefuse};
+pub use lalia_features::{
+    NoteAct, NoteCommand, NoteItemData, NotePiece, NoteRefuse, NotesFeature, Stretch,
+};
 pub use lalia_features::{PersonalCommand, PersonalFeature, PersonalRefuse};
 pub use lalia_proto::chat::{
-    AttachmentRef, AuthorId as ChatAuthorId, MessageRef, ReactionState, derive_personal_replica_id,
+    AttachmentRef, AuthorId as ChatAuthorId, MessageRef, Poll, PollChoice, ReactionState,
+    derive_personal_replica_id,
 };
 pub use lalia_proto::dm::{
     DEFAULT_FIDO2_RP_ID, DmError, DmRecoveryError, EnrollmentError, HmacSecretOutput,
@@ -65,6 +79,8 @@ pub use lalia_proto::ids::{
     AudienceId, BlobHash, DeviceId, EntryHash, EventId, MemberId, NetworkId, X25519Public,
     derive_channel_id,
 };
+pub use lalia_proto::mirror::mirrored_channel;
+pub use lalia_proto::origin;
 pub use lalia_proto::personal::{AlertLevel, ItemRef, PersonalPayload, Setting};
 pub use lalia_proto::roster::{
     self, AudienceKind, AudienceRecord, DeviceEnrollmentProof, DeviceKind, DeviceProvenance,
@@ -75,6 +91,7 @@ pub use lalia_proto::roster::{
 };
 pub use lalia_proto::sender_keys::X25519Secret;
 pub use lalia_proto::service::{self, Request as ServiceJoin};
+pub use lalia_proto::signer::good_channel_name;
 pub use lalia_proto::sync_gate::FeatureLabel;
 pub use lalia_proto::trust::{Change, DmBody, TrustError};
 pub use lalia_proto::wire::{MAX_RECORD_BYTES, RecordTooLarge, SignedEnvelope, WireError};

@@ -6,17 +6,18 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
-import 'package:lalia/core/links.dart';
+import 'package:lalia/core/frb/api/folders.dart' show FoldersDto;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/notes_sync.dart';
 
 import 'support/catalog.dart' show book;
 import 'support/commands.dart';
 import 'support/hegel.dart';
 import 'support/invariants.dart';
+import 'support/player.dart' show Staged;
 import 'support/shared_peer.dart';
 import 'support/sim.dart';
+import 'support/staged_folders.dart';
 
 const chats = [
   '#general',
@@ -38,6 +39,16 @@ const drafts = [
   '/unknown',
   '//literal',
 ];
+
+class _Folders extends Staged with StagedFolders {}
+
+/// What the core tells when these folders are shared.
+FoldersDto _folders(List<String> shares) {
+  final core = _Folders()
+    ..shares.addAll([for (final share in shares) StagedFolder(share)])
+    ..change(() {});
+  return core.folders.value;
+}
 
 T pick<T>(TestCase tc, List<T> xs) => tc.draw(sampled(xs));
 
@@ -69,24 +80,42 @@ UiEvent drawLayoutEvent(TestCase tc, Sim sim) {
       if (s.dialog != null) ...const [Escape(), Escape(), Escape()],
       SelectChat(pick(tc, chats), beside: true),
       SelectChat(pick(tc, chats), beside: true),
-      // A shared note is an item like a conversation: it is opened,
-      // stacked, moved and closed with the rest, and written in.
-      OpenNote(
-        pick(tc, const ['#dev', '@mira', '#nope']),
-        'notes',
-        beside: true,
+      // A page is an item like a conversation, which comes by itself and can
+      // be gone at any time.
+      if (s.chats.isNotEmpty)
+        s.film == null
+            ? FilmNamed(pick(tc, const ['Trip', 'Party']))
+            : pick(tc, const [
+                FilmNamed('Harbour'),
+                ShowPage(filmPane),
+                ShowPage(filmPane, asked: false),
+                ShowPage(filmPane, asked: false),
+                CloseItem(filmPane),
+                FocusItem(filmPane),
+                FocusItem(filmPane),
+                FilmNamed(null),
+              ]),
+      // The shared folders are pages too, and one can go while it is open.
+      FoldersTold(
+        _folders([
+          for (final share in const ['f1', 'f2'])
+            if (tc.draw(booleans(p: 0.7))) share,
+        ]),
       ),
-      OpenNote(pick(tc, const ['#dev', '#general']), 'notes'),
-      for (final key in s.notes.keys) ...[
-        NoteInput(
-          key,
-          Typed(
-            pick(tc, const ['', 'a', 'ab', '- [ ] \n']),
-            0,
-            tc.draw(integers(min: 0, max: 2)),
+      if (s.files.isOn && s.chats.isNotEmpty) ...[
+        for (final beside in const [false, true])
+          OpenFiles(
+            pick(tc, [
+              newFilesPane,
+              allFilesPane,
+              folderPane('f1'),
+              folderPane('f1', 'in'),
+              folderPane('f2'),
+            ]),
+            beside: beside,
           ),
-        ),
-        CloseItem(key),
+        for (final item in s.items)
+          if (isFilesPane(item.chat)) CloseItem(item.chat),
       ],
       if (sp.focus + 1 < sp.columns.length) ...const [Consume(), Consume()],
       if (sp.columns.length > 1) ...[
@@ -582,7 +611,7 @@ UiEvent drawEvent(TestCase tc, Sim sim) {
       return Navigate(pick(tc, Nav.values));
     case 23:
       return tc.draw(booleans())
-          ? Scrolled(chat(), atEnd: tc.draw(booleans()), offset: 12)
+          ? Scrolled(chat(), atEnd: tc.draw(booleans()))
           : JumpToLatest(chat());
     case 24:
       return switch (tc.draw(integers(min: 0, max: 2))) {
@@ -782,6 +811,38 @@ UiState afterFocusChange(UiState a, UiState b) {
   }
 }
 
+/// The only item showed a page, which is closed or gone.
+void checkPageGone(UiState a, UiState b, String why) {
+  expect(b.items, hasLength(1), reason: why);
+  expect(b.chat(focused(b)!), isNotNull, reason: 'a conversation: $why');
+  expect(names(b), names(a), reason: why);
+}
+
+/// A page comes to the screen like anything that is opened beside, or goes to
+/// where it is open. It takes the keyboard only if it is [asked] for, or if
+/// nothing else fits.
+void checkPage(UiState a, UiState b, String why, {required bool asked}) {
+  expect(b.visible(filmPane), isTrue, reason: 'on the screen: $why');
+  final there = onScreen(a).contains(filmPane);
+  if (there) {
+    expect(arrangement(b), arrangement(a), reason: why);
+  } else if (!a.narrow && !asked) {
+    checkSelect(a, b, filmPane, true, why);
+  }
+  if (asked) {
+    expect(b.dialog, isNull, reason: 'over it: $why');
+    expect(b.drawerOpen, isFalse, reason: 'over it: $why');
+    if (a.dialog case final form? when form.holds(a)) {
+      expect(b.aside, isNotEmpty, reason: 'what was typed: $why');
+    }
+  }
+  if (asked || a.narrow) {
+    expect(focused(b), filmPane, reason: 'asked for: $why');
+  } else if (there || !a.isOpen(filmPane)) {
+    expect(focused(b), focused(a), reason: 'the keyboard stays: $why');
+  }
+}
+
 /// What the layout events of N02 and N03 must do.
 void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
   final arr = arrangement(a);
@@ -799,6 +860,10 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
   }
   // Nor an item's history, nor anything that is not layout.
   final closed = e is CloseItem ? e.chat : null;
+  if (closed != null && a.page(closed) != null && a.items.length == 1) {
+    // The last one leaves its place to a conversation.
+    if (a.isOpen(closed)) return checkPageGone(a, b, why);
+  }
   expect(
     histories(b),
     histories(a)..removeWhere((c, _) => c == closed && a.items.length > 1),
@@ -810,10 +875,8 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
     ..remove('convs')
     ..remove('fit')
     ..remove('lines')
-    // Coming to a shared note or leaving it is told to the core, a
-    // command with a number of its own; the note is as it was.
-    ..remove('notes')
-    ..remove('marks')
+    // A view of the files that is closed takes its question with it.
+    ..remove('files')
     ..remove('nextId')
     ..remove('nextSeq');
   expect(
@@ -821,12 +884,10 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
     jsonEncode(rest(afterFocusChange(a, b))),
     reason: why,
   );
-  Object? written(UiState s) => {
-    for (final n in s.notes.entries) n.key: n.value.toJson()..remove('open'),
-  };
-  expect(jsonEncode(written(b)), jsonEncode(written(a)), reason: why);
-  for (final n in b.notes.entries) {
-    expect(n.value.open, b.isOpen(n.key), reason: 'note ${n.key}: $why');
+  final kept = {for (final item in b.items) ...item.visits.where(isFilesPane)};
+  expect(b.files.views.keys.toSet(), kept, reason: 'views of files: $why');
+  for (final key in kept) {
+    expect(b.files.views[key], a.files.views[key], reason: '$key: $why');
   }
   if (e is! ViewportChanged) {
     expect([b.fit, b.lines], [a.fit, a.lines], reason: why);
@@ -898,26 +959,35 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
       }
       if (here == null) return unchanged();
       final sp = a.spaces[a.space];
+      // How many columns fit beside one of its width.
+      int room(int column) => switch (sp.columns[column].width) {
+        ColumnWidth.full => 1,
+        ColumnWidth.half || ColumnWidth.wide => min(a.fit, 2),
+        ColumnWidth.automatic => a.fit,
+      };
       var focus = sp.focus;
       var first = sp.first;
-      final last = max(0, sp.columns.length - a.fit);
       if (e is FocusColumn) {
-        // The keys move focus to the neighbour, and the strip scrolls
-        // only as far as shows it.  A dialog has the keyboard.
+        // The keys move focus to the neighbour.  A dialog has the keyboard.
         final to = focus + e.delta;
         if (a.dialog != null || to < 0 || to >= sp.columns.length) {
           return unchanged();
         }
         focus = to;
-        if (focus < first) first = focus;
-        if (focus >= first + a.fit) first = focus - a.fit + 1;
       } else if (e is ScrollStrip) {
         // The pointer scrolls the strip, no further than its ends, and
         // focus moves only as far as keeps it on screen.
-        first = min(max(first + e.columns, 0), last);
+        final fit = room(focus);
+        first = min(max(first + e.columns, 0), max(0, sp.columns.length - fit));
         if (focus < first) focus = first;
-        if (focus >= first + a.fit) focus = first + a.fit - 1;
+        if (focus >= first + fit) focus = first + fit - 1;
       }
+      // Then the strip scrolls only as far as shows the focused column, and
+      // leaves no place empty at its end.
+      final fit = room(focus);
+      if (focus < first) first = focus;
+      if (focus >= first + fit) first = focus - fit + 1;
+      first = min(first, max(0, sp.columns.length - fit));
       expect(b.spaces[b.space].first, first, reason: 'scrolled: $why');
       // A column that gets focus shows the item it last had focused.
       expect(focused(b), focusIn(a, a.space, focus), reason: why);
@@ -1100,15 +1170,6 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
 }
 
 /// What one event may and may not change.
-/// The effects among [fx] that are not a shared note's own: its next
-/// edit, and where the person is in it.
-List<Effect> besidesNotes(List<Effect> fx) => [
-  for (final f in fx)
-    if (!(f is SendCommand &&
-        (f.command.op == 'edit' || f.command.op == 'doc_selection')))
-      f,
-];
-
 void checkStep(
   UiState a,
   UiEvent e,
@@ -1158,9 +1219,9 @@ void checkStep(
       e is DragColumn ||
       e is RenameSpace ||
       e is ViewportChanged) {
-    // Arranging sends nothing, but that the person has come to a
-    // shared note or left it.
-    expect(besidesNotes(fx), isEmpty, reason: why);
+    // Arranging sends nothing, but the core hears which views of the
+    // files are open.
+    expect(fx.where((f) => f is! CallFolders), isEmpty, reason: why);
     checkLayoutStep(a, e, b, why);
   }
 
@@ -1291,9 +1352,9 @@ void checkStep(
         expect(draftsOf(b), draftsOf(a), reason: why);
         expect(quotesOf(b), quotesOf(a), reason: why);
       }
-      // Nothing is sent for it but what a shared note was waiting to
-      // send: its next edit, or where the person is in it.
-      expect(besidesNotes(fx), isEmpty, reason: why);
+      // Nothing is sent for it, but the core hears which views of the
+      // files are open.
+      expect(fx.where((f) => f is! CallFolders), isEmpty, reason: why);
       if (snapshot.rev > a.core.rev && a.baseline) {
         final known = {for (final r in a.core.rows) (r.chat, r.id)};
         for (final c in a.convs.keys) {
@@ -1484,28 +1545,32 @@ void checkStep(
       } else {
         expect(jsonEncode(b.toJson()), jsonEncode(a.toJson()), reason: why);
       }
+    case ShowPage(:final asked):
+      checkPage(a, b, why, asked: asked);
+    case FilmNamed(name: final name?):
+      expect(b.film, name, reason: why);
+      expect(arrangement(b), arrangement(a), reason: why);
+    case FilmNamed():
+      expect(b.film, isNull, reason: why);
+      expect(b.isOpen(filmPane), isFalse, reason: why);
+      if (!a.isOpen(filmPane)) {
+        expect(arrangement(b), arrangement(a), reason: why);
+      } else if (a.items.length == 1) {
+        checkPageGone(a, b, why);
+      } else {
+        checkLayoutStep(
+          a,
+          const CloseItem(filmPane),
+          b.copy()..film = a.film,
+          why,
+        );
+      }
     case SelectChat(:final chat, :final beside):
       if (a.chat(chat) == null) {
         expect(jsonEncode(b.toJson()), jsonEncode(a.toJson()), reason: why);
         break;
       }
       checkSelect(a, b, chat, beside, why);
-    case OpenNote(:final chat, :final id, :final beside):
-      // A listed note or a cached draft opens where a conversation would.
-      final key = noteLink(chat, id);
-      if (a.doc(chat, id) == null && !a.notes.containsKey(key)) {
-        expect(jsonEncode(b.toJson()), jsonEncode(a.toJson()), reason: why);
-        break;
-      }
-      expect(b.notes[key]?.facts, isNotNull, reason: why);
-      checkSelect(a, b, key, beside, why);
-    case NoteInput(:final key, :final event):
-      // Writing in a note arranges nothing, and no text is lost for
-      // being typed with the note closed or covered.
-      expect(arrangement(b), arrangement(a), reason: why);
-      if (event case Typed(:final text) when a.notes[key]?.editable ?? false) {
-        expect(b.notes[key]!.text, text, reason: why);
-      }
     case GoToNumber(:final number, :final beside):
       // A number leads to its conversation wherever that is open.
       final target = [
@@ -1780,7 +1845,7 @@ void checkStep(
       }
     case Escape():
       // Escape dismisses one thing: the topmost of jump, dialog, drawer
-      // and quote or unavailable note.
+      // and quote.
       final top = a.jump != null
           ? 0
           : a.dialog != null
@@ -1789,17 +1854,6 @@ void checkStep(
           ? 2
           : 3;
       expect(b.jump, isNull, reason: why);
-      final note = a.notes[a.activeChat];
-      if (top == 3 && note != null && note.unavailable) {
-        expect(quotesOf(b), quotesOf(a), reason: why);
-        if (a.chat(note.chat) == null) {
-          expect(b.dialog, isA<PickerDialog>(), reason: why);
-          expect(b.activeChat, a.activeChat, reason: why);
-        } else {
-          checkSelect(a, b, note.chat, false, why);
-        }
-        break;
-      }
       if (top == 1 && a.agenda != null) {
         final expected = withoutAgenda(a);
         final chat = a.agenda!.chat;
@@ -2245,6 +2299,113 @@ void main() {
     expect(sim.conv(chat).draft, 'unsent');
   }, testCases: 80);
 
+  property('a restart brings back the folder panes in their places', (tc) {
+    // Of a share that ended, and what no version has ever saved.
+    const nowhere = ['files:gone', 'files:', 'files:/f1', 'files:f1f2/Shorts'];
+    final keys = <String>[];
+    for (final key in const [
+      '#general',
+      '#dev',
+      'files:new',
+      'files:all',
+      'files:here',
+      'files:f1',
+      'files:f1/Shorts',
+      'files:f2',
+      ...nowhere,
+    ]) {
+      if (tc.draw(booleans())) {
+        keys.insert(tc.draw(integers(min: 0, max: keys.length)), key);
+      }
+    }
+    if (keys.isEmpty) return;
+    // One column of at most three panes after the other.
+    final columns = <List<String>>[];
+    for (final key in keys) {
+      columns.isNotEmpty && columns.last.length < 3 && tc.draw(booleans(p: 0.4))
+          ? columns.last.add(key)
+          : columns.add([key]);
+    }
+    final selected = [for (final column in columns) pick(tc, column)];
+    final focus = pick(tc, selected);
+    CoreSnapshot opened() => CoreSnapshot(
+      Snapshot.fromJson({
+        'rev': 1,
+        'online': false,
+        'network_id': 'a' * 64,
+        'local_endpoint': 'b' * 64,
+        'default_chat': '#general',
+        'routes': <String, Object?>{},
+        'reactions': true,
+        'replies': true,
+        'draft_database': '9' * 64,
+        'chats': [
+          for (final id in const ['#general', '#dev'])
+            Chat(id: id, name: id, kind: 'channel', encrypted: true).toJson(),
+        ],
+        'rows': <Object?>[],
+        'pane_layout': {
+          'focus': focus,
+          'panes': [
+            for (final (i, column) in columns.indexed)
+              for (final key in column)
+                {
+                  'chat': key,
+                  'column': i,
+                  'weight': 1,
+                  'selected': key == selected[i],
+                },
+          ],
+        },
+      }),
+    );
+    final folders = _folders(const ['f1', 'f2']);
+    final told = FoldersTold(folders);
+    // The core has not read its list yet.
+    final starting = FoldersTold(
+      FoldersDto(
+        known: false,
+        can: folders.can,
+        shared: const [],
+        newFiles: folders.newFiles,
+      ),
+    );
+    final events = tc.draw(booleans()) ? [told, opened()] : [opened(), told];
+    var s = UiState(clientId: 'restart');
+    s = step(s, const ViewportChanged(fit: 12, lines: 60)).state;
+    for (final event in [starting, ...events]) {
+      s = step(s, event).state;
+      // The empty window opens what the core knows by now.
+      if (s.activeItem == null && s.initialNetworkChat != null) {
+        final chat = s.initialNetworkChat!;
+        s = step(
+          s,
+          chat == s.initialPane ? const RestorePanes() : SelectChat(chat),
+        ).state;
+      }
+    }
+    if (keys.every((key) => nowhere.contains(key))) {
+      expect(s.activeChat, '#general');
+      return;
+    }
+    expect(
+      [
+        for (final column in s.spaces.first.columns)
+          [for (final item in column.items) item.chat],
+      ],
+      [
+        for (final column in columns)
+          if (column.any((key) => !nowhere.contains(key)))
+            [
+              for (final key in column)
+                if (!nowhere.contains(key)) key,
+            ],
+      ],
+      reason: '$events',
+    );
+    if (!nowhere.contains(focus)) expect(s.activeChat, focus);
+  });
+
   test('paired writes lock their own controls, not the next view', () {
     const chat = '#dev';
     final peer = SharedPeer(acceptWrites: true);
@@ -2506,6 +2667,65 @@ void main() {
       expect(rows.single.outgoing, isTrue, reason: why);
     }
   }, testCases: 500);
+
+  property('a page goes through every command of the layout', (tc) {
+    final sim = Sim(calendarTime: drawMoment(tc));
+    final log = <String>[];
+    final outstanding = Outstanding();
+    void checked(UiEvent e) {
+      final before = sim.s;
+      sim.fire(e);
+      log.add(describe(e));
+      final why = log.join('\n');
+      checkInvariants(sim.s, why);
+      checkStep(before, e, sim.s, sim.effects, why, outstanding);
+    }
+
+    final others = ['#dev', '#design', '#music', '@mira'];
+    for (var n = tc.draw(integers(min: 0, max: 4)); n > 0; n--) {
+      checked(SelectChat(pick(tc, others), beside: true));
+    }
+    int way() => pick(tc, const [-1, 1]);
+    String other() => pick(tc, [
+      for (final item in sim.s.items)
+        if (item.chat != filmPane) item.chat,
+      if (sim.s.items.length == 1) filmPane,
+    ]);
+    // Each of them comes while the page is the active item.
+    final commands = <UiEvent Function()>[
+      () => FocusColumn(way()),
+      () => FocusInStack(way()),
+      () => ScrollStrip(way()),
+      () => MoveDivider(way() * 3),
+      () => const Consume(),
+      () => const Consume(),
+      () => const Expel(),
+      () => StackColumn(filmPane, under: other()),
+      () => StackColumn(other(), under: filmPane),
+      () => MoveColumn(way()),
+      () => SwitchSpace(way()),
+      () => DragColumn(
+        filmPane,
+        tc.draw(integers(min: 0, max: sim.s.spaces.length)),
+      ),
+      () => const CycleWidth(filmPane),
+      () => ViewportChanged(
+        fit: tc.draw(integers(min: 1, max: 3)),
+        lines: tc.draw(integers(min: 8, max: 40)),
+      ),
+      () => SelectChat(pick(tc, others)),
+      () => SelectChat(pick(tc, others), beside: true),
+      () => const CloseItem(filmPane),
+      () => const FilmNamed(null),
+    ];
+    while (commands.isNotEmpty) {
+      if (sim.s.film == null) checked(const FilmNamed('Trip'));
+      checked(const ShowPage(filmPane));
+      expect(sim.s.activeChat, filmPane, reason: log.join('\n'));
+      final at = tc.draw(integers(min: 0, max: commands.length - 1));
+      checked(commands.removeAt(at)());
+    }
+  });
 
   property(
     'width, scrolling and Overview preserve the focused pane and drafts',
@@ -2957,14 +3177,14 @@ void main() {
       expect(sim.conv('@mira').unread, 0);
 
       // Reading history: arrivals wait below, focus or not.
-      sim.run(const Scrolled('@mira', atEnd: false, offset: 0));
+      sim.run(const Scrolled('@mira', atEnd: false));
       sim.receive('@mira', 'd2', 'hello?');
       sim.receive('@mira', 'd3', 'ok');
       expect(sim.conv('@mira').unread, 2);
       sim.run(const SelectChat('#dev'));
       sim.run(const SelectChat('@mira'));
       expect(sim.conv('@mira').unread, 2);
-      expect(sim.conv('@mira').scroll, 0);
+      expect(sim.conv('@mira').atEnd, isFalse);
       // An unfocused window does not read either.
       sim.run(const WindowFocusChanged(false));
       sim.run(const JumpToLatest('@mira'));
@@ -2975,8 +3195,8 @@ void main() {
 
     test('W10: choosing a pane\'s new messages control reads that pane', () {
       sim.run(const SelectChat('@mira', beside: true));
-      sim.run(const Scrolled('#dev', atEnd: false, offset: 0));
-      sim.run(const Scrolled('@mira', atEnd: false, offset: 0));
+      sim.run(const Scrolled('#dev', atEnd: false));
+      sim.run(const Scrolled('@mira', atEnd: false));
       sim.receive('#dev', 'x', 'anyone there?');
       sim.receive('@mira', 'd1', 'Need a lift?');
       sim.receive('@mira', 'd2', 'hello?');
@@ -3187,7 +3407,6 @@ void main() {
       );
       expect(sim.conv('#dev').draft, 'newer');
       expect(sim.conv('#dev').selBase, 5);
-      expect(sim.s.flagged('#dev'), isTrue);
       sim.fire(const NextDraft('#dev'));
       expect(sim.conv('#dev').draft, ' keep me ');
       sim.fire(const NextDraft('#dev'));
@@ -3415,7 +3634,7 @@ void main() {
       beside(['@mira']);
       sim.run(const Consume());
       sim.type('#dev', 'for the channel', caret: 3);
-      sim.run(const Scrolled('#dev', atEnd: false, offset: 120));
+      sim.run(const Scrolled('#dev', atEnd: false));
       sim.run(const FocusInStack(1));
       expect(sim.s.activeChat, '@mira');
       // The input follows: this one takes typing and sending now.
@@ -3428,10 +3647,9 @@ void main() {
       sim.run(const FocusInStack(-1));
       expect(sim.s.activeChat, '#dev');
       nothing(const FocusInStack(-1));
-      // Each item kept its own draft, caret and scroll.
+      // Each item kept its own draft, caret and place.
       expect(sim.conv('#dev').draft, 'for the channel');
       expect(sim.conv('#dev').selBase, 3);
-      expect(sim.conv('#dev').scroll, 120);
       expect(sim.conv('#dev').atEnd, isFalse);
       expect(sim.conv('@mira').atEnd, isTrue);
       // The strip is untouched, and a dialog keeps the keys.
@@ -3610,7 +3828,7 @@ void main() {
       sim.run(const FocusInStack(1));
       expect(sim.conv('@mira').unread, 0);
       // Focus alone does not read an item scrolled back from its end.
-      sim.run(const Scrolled('#dev', atEnd: false, offset: 0));
+      sim.run(const Scrolled('#dev', atEnd: false));
       sim.receive('#dev', 'x2', 'hello?');
       sim.run(const FocusInStack(-1));
       expect(sim.conv('#dev').unread, 1);
@@ -3663,10 +3881,10 @@ void main() {
       // #dev is focused at the latest line.
       sim.receive('#dev', 'p1', 'who brings what?');
       expect(sim.conv('#dev').unread, 1);
-      sim.run(const Scrolled('#dev', atEnd: false, offset: 0));
+      sim.run(const Scrolled('#dev', atEnd: false));
       sim.run(const FocusInStack(-1));
       expect(sim.conv('#dev').unread, 1);
-      sim.run(const Scrolled('#dev', atEnd: true, offset: 300));
+      sim.run(const Scrolled('#dev', atEnd: true));
       expect(sim.conv('#dev').unread, 0);
       expect(sim.conv('@mira').draft, 'bring the iron');
     });
@@ -3953,7 +4171,7 @@ void main() {
       expect(sim.s.activity, ['#general', '@mira']);
       expect([sim.s.unreadIn(0), sim.s.unreadIn(1)], [0, 3]);
       // A post in the space on screen is not activity elsewhere.
-      sim.run(const Scrolled('#dev', atEnd: false, offset: 0));
+      sim.run(const Scrolled('#dev', atEnd: false));
       sim.receive('#dev', 'x1', 'here');
       expect(sim.s.activity, ['#general', '@mira']);
       expect(sim.s.unreadIn(0), 1);
@@ -4033,6 +4251,9 @@ String describe(UiEvent e) => switch (e) {
   GoToNumber(:final number, :final beside) => 'goto $number beside=$beside',
   FocusItem(:final chat) => 'focus $chat',
   CloseItem(:final chat) => 'close $chat',
+  FilmNamed(name: final name?) => 'the film is called $name',
+  FilmNamed() => 'the film is gone',
+  ShowPage(:final page, :final asked) => 'show the page $page asked=$asked',
   FocusInStack(:final delta) => 'focus in stack $delta',
   FocusColumn(:final delta) => 'focus column $delta',
   ScrollStrip(:final columns) => 'scroll strip $columns',

@@ -4,6 +4,11 @@ part of 'drafts.dart';
 // none, and must not look as if it had been sent.
 const _unsent = 'unsent-';
 
+/// An entry without a text, before the texts that were put aside. The box was
+/// empty if nothing comes before it, also when the core has just removed
+/// what stood there because its message is saved.
+const _putAside = '${_unsent}aside';
+
 /// The drafts of the new node, in the core's own store. The core removes a
 /// draft together with saving its message, so none is sent twice.
 class NodeDraftStorage implements DraftWriter {
@@ -17,6 +22,10 @@ class NodeDraftStorage implements DraftWriter {
     final edits = <EditKey, EditDraft>{};
     for (final d in await _io(store.loadDrafts)) {
       (_written[d.chat] ??= []).add(d);
+      if (d.action == _putAside) {
+        chats[d.chat] ??= _ChatDrafts({}, [Conv.empty], readIds: {});
+        continue;
+      }
       final action = d.action.startsWith(_unsent) ? null : d.action;
       if (d.base case final base?) {
         edits[(d.chat, d.item!)] = (text: d.text, base: base, action: action);
@@ -32,7 +41,7 @@ class NodeDraftStorage implements DraftWriter {
       ));
       if (action != null) chats[d.chat]!.readIds.add(action);
     }
-    return DraftBook._({}, chats, const {}, const {}, edits);
+    return DraftBook._(chats, const {}, const {}, edits);
   }
 
   @override
@@ -53,7 +62,9 @@ class NodeDraftStorage implements DraftWriter {
     for (final entry in checkpoint.chats) {
       final data = {...entry};
       final chat = _text(data.remove('chat'));
-      for (final copy in NetworkDraftStorage._readChat(chat, data).copies) {
+      final copies = NetworkDraftStorage._readChat(chat, data).copies;
+      for (final (i, copy) in copies.indexed) {
+        if (i == 1) add(chat, null, _putAside, '', null);
         final d = copy.draft;
         if (d.text.isEmpty && d.quote == null) continue;
         add(chat, d.quote, copy.postId, d.text, null);

@@ -17,8 +17,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { checkValue, copy, entry, read, readRelay, relayEntry, short } from "./keys.mjs";
-import { cloudflare, database, elsewhere, environment, folder, installed, list, must, name, run, signIn, text, tool, Unknown, worker } from "./live.mjs";
+import { people, post } from "./founder.mjs";
+import { absent, checkValue, copy, entry, read, readRelay, relayEntry, short } from "./keys.mjs";
+import { cloudflare, database, elsewhere, environment, folder, installed, list, name, run, signIn, text, tool, Unknown, worker } from "./live.mjs";
 
 const carried = ["PUBLIC_ORIGIN", "DISCORD_CLIENT_ID", "DISCORD_GUILD_ID", "DISCORD_ROLE_ID"];
 const own = ["MEMBER_KEY", "ROSTER_SIGNING_KEY"];
@@ -68,7 +69,7 @@ export function settle(live, keys, relay, { founder, discordSecret, deleting }) 
   for (const key of carried) {
     settings[key] = need(live.texts[key], `The live version has no ${key}. Run node look.mjs, and do not go on before that is clear.`);
   }
-  need(relay !== null, `The token of the relays is in pass as ${relayEntry}, but cannot be read. Nothing was changed.`);
+  need(relay !== null, `Nothing was changed. ${absent(relay, relayEntry)}`);
   settings.RELAY_TOKEN_SHA256 = relay ? checkValue(relay) : need(live.texts.RELAY_TOKEN_SHA256,
     "The relays have no token yet. Make it first: node keys.mjs");
   const { NETWORK_ID, SIGNER, FOUNDER_DISCORD_ID } = live.texts;
@@ -103,15 +104,28 @@ export function verify(built, settings, old, deleting) {
   "What was built is not what was meant. Nothing was changed.");
 }
 
+// What these rules, just built, find in the network that is live. They have to
+// take its roster. Whoever has no first device has no confirmed one either.
+async function known(io, keys) {
+  let found;
+  try {
+    found = await io.people(keys);
+  } catch (error) {
+    return `The people of the live network are UNKNOWN: ${error.message}`;
+  }
+  if (found.refused) return found.refused === "not_set_up" ? "Nobody has signed in yet."
+    : `The people of the live network are UNKNOWN: it refused the question (${found.refused}).`;
+  return `These rules take the live network. People: ${found.all}. Without a first device: ${found.without}.`;
+}
+
 // Shown before anything of the old service is deleted, and what does it.
 function leftovers(cf, live, old) {
-  const { ask, usersOf } = cloudflare(cf, () => {});
+  const { ask, oldDatabase, usersOf } = cloudflare(cf, () => {});
   const objects = list(ask("objects")).filter(o => o.script === worker && old.includes(o.class));
-  const found = list(ask("databases")).filter(d => d.name === database);
-  must(found.length < 2, "two databases have the same name");
-  const users = usersOf(new Set([...objects.map(o => text(o.id)), ...found.map(d => text(d.uuid))]));
+  const data = oldDatabase();
+  const users = usersOf(new Set([...objects.map(o => text(o.id)), ...data ? [data] : []]));
   need(!users.length, `Something else uses the old data: ${users.join(", ")}. Nothing was deleted.`);
-  return { database: found[0] && text(found[0].uuid), secrets: live.secrets.filter(s => !secrets.includes(s)) };
+  return { database: data, secrets: live.secrets.filter(s => !secrets.includes(s)) };
 }
 
 // `io` is everything outside: cf reads, act changes, build, keys, pass, say, sure.
@@ -119,7 +133,8 @@ export async function deploy(args, io) {
   const wanted = options(args);
   const files = io.files().filter(f => /^\.(env|dev\.vars)/.test(f));
   need(!files.length, `The Cloudflare tool would take its account from ${files.join(" and ")} in this folder. Move that away first. Nothing was changed.`);
-  const keys = need(io.keys(), `The keys are not in pass as ${entry}, or cannot be read. Make them first: node keys.mjs`);
+  const keys = io.keys();
+  need(keys, `Nothing was changed. ${absent(keys, entry)}`);
   const live = now(io.cf);
   const { settings, old } = settle(live, keys, io.relay(), wanted);
   settings.SOURCE_COMMIT = io.commit();
@@ -131,6 +146,7 @@ export async function deploy(args, io) {
   const built = io.build(variables);
   verify(built, settings, old, wanted.deleting);
   io.say(`Checked: ${worker} at ${settings.PUBLIC_ORIGIN}, with the settings of the live version.`);
+  if (live.texts.NETWORK_ID && !rest) io.say(await known(io, keys));
   // What each argument has to name.
   const exact = { copied: short(keys), deploy: settings.SOURCE_COMMIT,
     delete: rest && [...old, ...rest.database ? [database] : [], ...rest.secrets].join(",") };
@@ -169,7 +185,7 @@ the GPG key that opens them. To copy the entries, still encrypted:
     // A key goes there once. The old service may have had others by these names.
     const missing = own.filter(s => !live.texts.NETWORK_ID || !live.secrets.includes(s));
     const sent = { ...Object.fromEntries(missing.map(s => [s, keys.secrets[s]])), ...wanted.discordSecret && { DISCORD_CLIENT_SECRET: need(io.pass(discordEntry),
-      `There is no ${discordEntry} in pass. Nothing was changed.`) } };
+      `There is no ${discordEntry} in pass, or it could not be read. Nothing was changed.`) } };
     const worked = io.upload(sent, variables);
     let after;
     try {
@@ -201,15 +217,15 @@ the GPG key that opens them. To copy the entries, still encrypted:
 
 const git = args => spawnSync("git", args, { cwd: folder, encoding: "utf8" });
 
-// Runs a command and shows what it says, but not the settings: one of them is
-// the ID of a person, and this may go into a log.
+// What a command said, without the settings: one of them is the ID of a person,
+// and this may go into a log.
+export const hide = (said, variables) => Object.values(variables).filter(value => /^\d{17,20}$|^[0-9a-f]{64}$/.test(value))
+  .reduce((rest, value) => rest.replaceAll(value, "(hidden)"), said);
+
 function hiding(variables, command, args, options) {
   const { status, stdout, stderr } = spawnSync(command, args, { ...options, encoding: "utf8", maxBuffer: 2 ** 26,
     stdio: ["inherit", "pipe", "pipe"] });
-  let said = `${stdout ?? ""}${stderr ?? ""}`;
-  for (const [key, value] of Object.entries(variables)) {
-    if (/^\d{17,20}$|^[0-9a-f]{64}$/.test(value)) said = said.replaceAll(value, key);
-  }
+  const said = hide(`${stdout ?? ""}${stderr ?? ""}`, variables);
   if (said) console.log(said.trimEnd());
   return status === 0;
 }
@@ -272,6 +288,7 @@ export const outside = {
       signals.forEach(s => process.off(s, wait));
     }
   },
+  people: keys => people(keys, new WebAssembly.Module(readFileSync(`${folder}rules.wasm`)), post),
   async answers(origin) {
     try {
       const reply = await fetch(origin);

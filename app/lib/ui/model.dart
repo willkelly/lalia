@@ -11,17 +11,25 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data' show Uint8List;
 
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:crypto/crypto.dart';
 
+import '../core/devices.dart' show NetworkDevice;
+import '../core/frb/api/folders.dart';
 import '../core/links.dart';
+import '../core/outside.dart';
 import '../core/protocol.dart';
+import '../core/search.dart';
 import '../core/setup.dart' show deviceManagementPage, validAccountName;
+import '../core/shared_folders.dart';
+import '../core/spoilers.dart';
+import '../core/voice.dart';
 import 'calendar_time.dart';
 import 'commands.dart';
 import 'file_card.dart';
 import 'general_watch.dart';
-import 'notes_sync.dart';
+import 'key_fence.dart' show usesGtk;
+import 'keys.dart' show talkKey;
 import 'path.dart';
 
 part 'block_model.dart';
@@ -34,9 +42,12 @@ part 'layout_model.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
 part 'download_model.dart';
+part 'files_model.dart';
 part 'folder_model.dart';
 part 'library_model.dart';
+part 'poll_model.dart';
 part 'post_model.dart';
+part 'search_model.dart';
 part 'voice_model.dart';
 
 /// How many channels the sidebar shows before "More channels".
@@ -61,25 +72,23 @@ const int itemChromeLines = 3;
 
 typedef ChannelScope = HistoryIdentity;
 
-sealed class SidebarOption {}
-
-enum ChannelOption implements SidebarOption { dim }
-
-enum NoteOption implements SidebarOption { hide }
+enum ChannelOption { dim }
 
 /// Personal presentation only. Keep choices for temporarily absent channels.
 class ChannelPreferences {
   const ChannelPreferences({
     this.dimmed = const {},
-    this.hiddenNotes = const {},
     this.lastChat,
     this.variableWidth = true,
     this.externalMedia = true,
+    this.filmVolume = 100,
     this.messageSound = true,
     this.messageText = true,
+    this.admin = false,
+    this.effectsOff = VoiceEffect.offAtFirst,
+    this.speechMark,
   });
   final Set<String> dimmed;
-  final Set<String> hiddenNotes;
   final String? lastChat;
   final bool variableWidth;
   final bool externalMedia;
@@ -88,49 +97,80 @@ class ChannelPreferences {
   final bool messageSound;
   final bool messageText;
 
+  /// The person was an admin here, and has not yet closed the sentence that
+  /// this is over.
+  final bool admin;
+
+  /// The switches of voice that are off.
+  final Set<VoiceEffect> effectsOff;
+
+  /// How sure it must be that I speak before my microphone sends, 0 to 100.
+  /// Null: automatic.
+  final int? speechMark;
+
+  /// Of the films that I watch, from 1 to 100.
+  final int filmVolume;
+
   ChannelPreferences copyWith({
     Set<String>? dimmed,
-    Set<String>? hiddenNotes,
     String? lastChat,
     bool? variableWidth,
     bool? externalMedia,
+    int? filmVolume,
     bool? messageSound,
     bool? messageText,
+    bool? admin,
+    Set<VoiceEffect>? effectsOff,
+    (int?,)? speechMark,
   }) => ChannelPreferences(
     dimmed: dimmed ?? this.dimmed,
-    hiddenNotes: hiddenNotes ?? this.hiddenNotes,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
     externalMedia: externalMedia ?? this.externalMedia,
+    filmVolume: filmVolume ?? this.filmVolume,
     messageSound: messageSound ?? this.messageSound,
     messageText: messageText ?? this.messageText,
+    admin: admin ?? this.admin,
+    effectsOff: effectsOff ?? this.effectsOff,
+    speechMark: speechMark == null ? this.speechMark : speechMark.$1,
   );
 
-  bool enabled(String id, SidebarOption option) => switch (option) {
+  ChannelPreferences switched(Map<VoiceEffect, bool> to) => copyWith(
+    effectsOff: {
+      for (final effect in VoiceEffect.values)
+        if (!(to[effect] ?? !effectsOff.contains(effect))) effect,
+    },
+  );
+
+  bool enabled(String id, ChannelOption option) => switch (option) {
     ChannelOption.dim => dimmed.contains(id),
-    NoteOption.hide => hiddenNotes.contains(id),
   };
 
-  ChannelPreferences toggle(String id, SidebarOption option, {bool? target}) {
+  ChannelPreferences toggle(String id, ChannelOption option, {bool? target}) {
     if (target != null && enabled(id, option) == target) return this;
     Set<String> flip(Set<String> ids) => Set.unmodifiable(
       ids.contains(id) ? ({...ids}..remove(id)) : {...ids, id},
     );
     return switch (option) {
       ChannelOption.dim => copyWith(dimmed: flip(dimmed)),
-      NoteOption.hide => copyWith(hiddenNotes: flip(hiddenNotes)),
     };
   }
 
   Map<String, Object?> toJson() => {
     'dimmed': dimmed.toList(),
-    if (hiddenNotes.isNotEmpty) 'hiddenNotes': hiddenNotes.toList(),
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
     if (!externalMedia) 'externalMedia': false,
+    if (filmVolume != 100) 'filmVolume': filmVolume,
     if (!messageSound) 'messageSound': false,
     if (!messageText) 'messageText': false,
+    if (admin) 'admin': true,
+    for (final effect in VoiceEffect.values)
+      if (effectsOff.contains(effect) !=
+          VoiceEffect.offAtFirst.contains(effect))
+        effect.key: !effectsOff.contains(effect),
+    'speechMark': ?speechMark,
   };
 }
 
@@ -152,6 +192,17 @@ const int unaskedBytes = 20 * 1000 * 1000;
 sealed class Dialog {
   bool get fromSettings => false;
   const Dialog();
+
+  /// The form of this dialog, if something can be entered that only it has.
+  /// Whatever takes it away unasked sets it aside, see [_toChats]. The same
+  /// form shows it again when it is opened.
+  Object? get form => null;
+
+  /// Whether something was entered.
+  bool holds(UiState s) => false;
+
+  /// What to show when this form is opened and [kept] was set aside.
+  Dialog _with(Dialog kept) => kept;
   Map<String, Object?> toJson();
 }
 
@@ -164,6 +215,16 @@ class SettingsDialog extends Dialog {
 /// Asks for another folder for a file that could not be saved.
 class SaveElsewhereDialog extends Dialog {
   const SaveElsewhereDialog(this.use, {this.path = ''});
+  @override
+  Object get form => (SaveElsewhereDialog, use.chat, use.item, use.part);
+  @override
+  bool holds(UiState s) => path.isNotEmpty;
+
+  /// The folder typed before, for the file as it is now.
+  @override
+  Dialog _with(Dialog kept) => kept is SaveElsewhereDialog
+      ? SaveElsewhereDialog(use, path: kept.path)
+      : kept;
   final FileUse use;
   final String path;
   @override
@@ -186,12 +247,6 @@ class NewChannelDialog extends Dialog {
   const NewChannelDialog();
   @override
   Map<String, Object?> toJson() => {'dialog': 'new-channel'};
-}
-
-class NewNoteDialog extends Dialog {
-  const NewNoteDialog();
-  @override
-  Map<String, Object?> toJson() => {'dialog': 'new-note'};
 }
 
 // For local typing, handle full-width ASCII and invisible characters.
@@ -289,7 +344,7 @@ class StatusDialog extends Dialog {
   };
 }
 
-enum PickerFilter { all, people, channels, messages, files, notes }
+enum PickerFilter { all, people, channels, messages, files }
 
 class PickerDialog extends Dialog {
   const PickerDialog({
@@ -297,8 +352,12 @@ class PickerDialog extends Dialog {
     this.beside = false,
     this.target,
     this.filter = PickerFilter.all,
+    this.chat,
   });
   final PickerFilter filter;
+
+  /// Only the messages of this chat are searched.
+  final String? chat;
   final String query;
   final bool beside;
   final String? target;
@@ -309,6 +368,7 @@ class PickerDialog extends Dialog {
     'query': query,
     'beside': beside,
     'target': ?target,
+    'chat': ?chat,
   };
 }
 
@@ -347,6 +407,15 @@ class CalendarDialog extends Dialog {
 
   @override
   Map<String, Object?> toJson() => {'dialog': 'calendar', 'chat': chat};
+}
+
+/// The notes of a chat. What it shows is `note_desk.dart`'s to say.
+class NotesDialog extends Dialog {
+  const NotesDialog(this.chat);
+  final String chat;
+
+  @override
+  Map<String, Object?> toJson() => {'dialog': 'notes', 'chat': chat};
 }
 
 enum CalendarStatus { saving, refreshing, done }
@@ -416,7 +485,8 @@ class FileDemoDialog extends Dialog {
 /// has answered.  A copy saved closes the dialog, and is opened from
 /// the path the dialog still has; a refusal, [refused], is said over
 /// the path as typed.  Closed before the answer, the dialog takes the
-/// path with it: the copy is saved all the same and is not opened.
+/// path with it: the copy is saved all the same and is not opened. Nor is it
+/// if the form was set aside.
 class FileExportDialog extends Dialog {
   const FileExportDialog(
     this.file, {
@@ -426,6 +496,24 @@ class FileExportDialog extends Dialog {
     this.sent,
     this.refused,
   });
+  @override
+  Object get form => (FileExportDialog, file, open);
+  @override
+  bool holds(UiState s) => path.isNotEmpty;
+
+  /// The place typed before, for the file as it is now.
+  @override
+  Dialog _with(Dialog kept) => switch (kept) {
+    FileExportDialog(sent: null, :final path, :final refused) =>
+      FileExportDialog(
+        file,
+        folderRevision: folderRevision,
+        path: path,
+        open: open,
+        refused: refused,
+      ),
+    _ => kept,
+  };
   final FileKey file;
   final String? folderRevision;
   final String path;
@@ -445,7 +533,7 @@ class FileExportDialog extends Dialog {
 
 /// Asks for the full path of a file on this device that is to be
 /// offered in [chat].  The path is the person's own and is kept here
-/// alone, for as long as the dialog is open: once the offer is sent,
+/// alone, for as long as the dialog is open or set aside: once it is sent,
 /// [sent] is its `seq` and the path cannot be changed until the core
 /// has answered; an answer that refuses it leaves the path as typed
 /// with the refusal, [refused], in words. For a desktop selection the
@@ -461,6 +549,33 @@ class FileOfferDialog extends Dialog {
     this.refused,
   }) : _typed = '',
        selection = List.unmodifiable(paths);
+  @override
+  Object get form => (FileOfferDialog, chat);
+  @override
+  bool holds(UiState s) => path.isNotEmpty;
+
+  /// The files chosen now join those that were left. Nothing joins a queue
+  /// that goes on, as there would be no go-ahead for it.
+  @override
+  Dialog _with(Dialog kept) => switch ((selection, kept)) {
+    (final now?, FileOfferDialog(sent: null, selection: final before?)) =>
+      FileOfferDialog._files(chat, {...before, ...now}.toList()),
+    (final now?, FileOfferDialog(sent: null, :final path)) =>
+      FileOfferDialog._files(
+        chat,
+        {if (pathProblem(path) == null) path, ...now}.toList(),
+      ),
+    (_?, FileOfferDialog(:final sent?, :final path, selection: final before)) =>
+      FileOfferDialog._files(
+        chat,
+        before ?? [path],
+        sent: sent,
+        refused:
+            'The new files were not added. '
+            'Share them when these are done.',
+      ),
+    _ => kept,
+  };
   final String chat;
   final String _typed;
   final List<String>? selection;
@@ -519,7 +634,6 @@ class PendingSubmit {
     this.id,
     this.copy, {
     required this.retry,
-    required this.previewEpoch,
     this.files = const [],
   });
   final String chat;
@@ -531,7 +645,6 @@ class PendingSubmit {
   final bool retry;
   String get draft => copy.draft.text;
   String? get quote => copy.draft.quote;
-  final int previewEpoch;
 
   Map<String, Object?> toJson() => {
     'chat': chat,
@@ -541,10 +654,9 @@ class PendingSubmit {
   };
 }
 
-/// What the core was last told of where the person is in a note, as a
-/// selection in the text of [revision], or as nowhere; and the command
-/// that tells it, until that is answered.
-typedef NoteMark = ({int revision, int? anchor, int? head, int? seq});
+/// What has not gone yet: a message, or a poll, which has no [id] because it
+/// cannot be taken back alone.
+typedef NotGone = ({String? id, String words, List<String> files});
 
 /// A reaction change the core has not answered yet.
 class PendingReact {
@@ -561,6 +673,12 @@ class PendingReact {
     'want': want,
   };
 }
+
+/// A text of the person, and where it was going.
+typedef Unsent = ({String title, String text});
+
+/// The page of the film.
+const filmPane = 'film';
 
 class UiState {
   UiState({required this.clientId});
@@ -579,24 +697,17 @@ class UiState {
   /// The chats that the core was last told somebody can see.
   Set<String> _looking = const {};
 
+  /// The messages being edited there, by chat.
+  Map<String, String> _editing = const {};
+
   /// The latest snapshot from the core.
   Snapshot core = Snapshot.empty;
 
   /// Whether any snapshot has arrived.  Rows in the first one are history.
   bool baseline = false;
 
-  /// The shared notes that have been opened, by [noteLink].  Like a
-  /// draft, a note's text belongs to the note and not to an item: it
-  /// is kept, and kept current, when the item is closed.
-  final Map<String, NotesSync> notes = {};
-  // The private draft archive belongs to the pairing at startup. If the
-  // core changes identity, keep only local editors until the next launch.
-  bool noteProfileChanged = false;
-  final Map<String, NoteMark> marks = {};
-  final Map<String, SendCommand> _heldEdits = {};
-
-  /// A fetch or receipt from before safe mode cannot be used to publish
-  /// a preview, even if full service has since returned.
+  /// A GIF chosen before this changed is not put in any more, even if
+  /// pictures from outside are allowed again.
   int previewEpoch = 0;
 
   /// The core's last refusal, shown until the next accepted command.
@@ -625,9 +736,35 @@ class UiState {
   String? channelError;
   ChannelScope get channelScope => core.identity;
 
+  /// Whether the roster names whoever has this device an admin. Null while
+  /// the device is not in it.
+  bool? get isAdmin => core.devices
+      .where((d) => d.id == core.localEndpoint && d.active)
+      .firstOrNull
+      ?.admin;
+
+  /// What this person is beside a member.
+  String? roleOf(String account) {
+    final person = core.devices.where((d) => d.member == account && d.here);
+    return switch (person.firstOrNull) {
+      NetworkDevice(founder: true) => 'Made this network',
+      NetworkDevice(admin: true) => 'Admin',
+      _ => null,
+    };
+  }
+
+  /// They were one, and have to know that it is over.
+  bool get noLongerAdmin => channelPrefs.admin && isAdmin == false;
+
   /// The rows of the window, top to bottom.  The last one is empty and
   /// waits for a column; no other one is.
   List<Space> spaces = [Space()];
+
+  /// The name of the film that I watch.
+  String? film;
+
+  /// The shared folders on the screen.
+  FilesUi files = const FilesUi();
   ({Set<String> waiting, String? keepFocus})? _restoring;
 
   /// The position in [spaces] of the space on screen.  The active item,
@@ -702,6 +839,10 @@ class UiState {
   // Private to this pairing. Closing the catalog doesn't cancel a write
   // or discard a draft. No unreviewed text goes into diagnostics.
   final Map<String, CatalogEdit> catalogDrafts = {};
+
+  /// The forms that were set aside, by [Dialog.form]. Those without one keep
+  /// what is typed in this state from the start.
+  final Map<Object, Dialog> aside = {};
   CatalogDialog? catalogWaiting;
   ({int seq, String chat})? catalogUnconfirmed;
   String? catalogNotice;
@@ -714,6 +855,9 @@ class UiState {
   int jumpToken = 0;
   bool moreExpanded = false;
   bool windowFocused = true;
+
+  /// The last message sound did not come out on this computer.
+  bool silent = false;
 
   /// How many columns fit side by side.  A strip with more shows [fit]
   /// neighbours, scrolled no further than brings the focused column in.
@@ -748,7 +892,7 @@ class UiState {
       notTaken.removeWhere((file) => file.chat == chat);
 
   void _refuse(String chat, String name, String reason) =>
-      notTaken.add((chat: chat, text: '$name: $reason'));
+      notTaken.add((chat: chat, text: '${isolated(name)}: $reason'));
 
   /// Waiting pictures that change places with their originals, or back.
   final Map<int, FileUse> exchanging = {};
@@ -756,18 +900,47 @@ class UiState {
   /// Waiting files that are being removed, by the `seq` of the request.
   final Map<int, FileUse> removing = {};
 
+  /// The chats of files that are left out before they were read, by the `seq`
+  /// of that request.
+  final Map<int, String> leaving = {};
+
+  /// Requests for these files, and those to take a message back. Nobody waits
+  /// for their answers.
+  final Set<int> leftOut = {};
+
   /// Pictures whose content was asked for in this run, and the requests that
   /// are not answered: true if no person asked.
   final Set<FilePlace> _shown = {};
   final Map<int, (FilePlace, bool)> _showing = {};
 
+  /// Pictures that a person no longer waits for, although the core keeps their
+  /// bytes and goes on by itself.
+  final Set<FilePlace> _putAway = {};
+
   /// Content that claimed a shape and is no picture that we show.
   final Set<String> notPictures = {};
-  final Set<int> previewing = {};
+
+  /// By chat and message.
+  final Map<EditKey, Voting> voting = {};
   // Only mounted transcript cards retain replies. The single disk worker
   // verifies them in turn; a long log must not become an image cache.
   final _images = <String, ({int seq, FileRow card, String? hex})>{};
   final _hiddenImages = <String>{};
+
+  /// The spoilers that are open in this window, by where they begin in the
+  /// text that they were opened in. Nothing saves or sends this.
+  final _openSpoilers = <(String chat, String id), (String, Set<int>)>{};
+  bool spoilerOpen(Row row, int start) =>
+      switch (_openSpoilers[(row.chat, row.id)]) {
+        (_, final open) => open.contains(start),
+        null => false,
+      };
+
+  bool _spoilersStay((String, String) message, String text) =>
+      isOpen(message.$1) &&
+      !core.rows.any(
+        (r) => r.chat == message.$1 && r.id == message.$2 && r.text != text,
+      );
   final _copies = <FileKey, _Copy>{};
   final _folderCopies = <(String, String, FolderEntry), String>{};
   DownloadReceipt? completedDownload;
@@ -783,7 +956,7 @@ class UiState {
   final _subscribing = <int>{};
 
   /// The chats whose rows the core was asked for. They stay open.
-  final _opened = <String>{};
+  final _askedRows = <String, ({String? at, int? limit})>{};
 
   bool isDiscord(String id) =>
       core.networkId != null && id.startsWith('#discord-');
@@ -796,34 +969,10 @@ class UiState {
   bool isDirect(String id) => core.networkId != null && isDirectChat(id);
 
   ChannelCreation creation = const _Naming();
-  String noteTitle = '';
-  String? noteTitleError;
-  ({int seq, String token, String? origin})? _creatingNote;
-  bool get creatingNote => _creatingNote != null;
 
   /// The private chat that the node was asked for. It opens if the person
   /// has not gone elsewhere since.
   ({int seq, String account, bool beside, String? from})? _startingChat;
-  int? _continuing;
-  String? get continuation {
-    final budget = core.noteBudget;
-    if (_continuing != null ||
-        coreStopped != null ||
-        core.networkReadOnly != null ||
-        budget == null ||
-        (!budget.full && budget.operations >= 32768) ||
-        doc(generalChannel.id, 'notes') == null) {
-      return null;
-    }
-    return budget.prefix;
-  }
-
-  bool get canCreateNote =>
-      coreStopped == null &&
-      core.networkReadOnly == null &&
-      core.canCreateNote &&
-      core.noteBudget?.full != true &&
-      doc(generalChannel.id, 'notes') != null;
   PendingRename? _renaming;
   List<RecalledCommand> _commands = const [];
   List<RecalledCommand> get commandHistory => _commands;
@@ -837,30 +986,44 @@ class UiState {
       coreStopped == null &&
       core.networkReadOnly == null;
 
-  VoiceLink? get voiceLink =>
-      coreStopped == null && core.networkReadOnly == null && !core.textOnly
-      ? core.voiceLink
-      : null;
+  /// Null without voice. It outlives a stopped core: as long as voice goes
+  /// on, the person must see the microphone and be able to leave.
+  /// It has the volumes and places that I asked for last, also while the
+  /// core has not told them yet.
+  VoiceView? voice;
+  VoiceView? _voiceTold;
+  _Tuning _tuning = const _Tuning();
+  String? voiceNotice;
 
-  VoiceCall? voice;
-  VoiceEvent? voiceReview;
-  HoldMic? micHold;
-  String? voiceError;
-  ({int seq, VoiceAction action, bool cancel})? _voiceRequest;
-  final _supersededVoice = <int>{};
+  /// Voice cannot be read, and [voiceNotice] says so.
+  bool voiceFailed = false;
+  BigInt _noticed = BigInt.zero;
 
-  bool get channelNameTaken {
-    final key = foldName(creation.name.trim()).replaceFirst(RegExp('^#'), '');
-    return key.isNotEmpty &&
-        core.chats.any(
-          (c) =>
-              isNative(c.id) &&
-              (c.creationKey == key ||
-                  c.searchKey == '#$key' ||
-                  foldName(c.name) == key ||
-                  foldName(c.name) == '#$key'),
-        );
-  }
+  /// What holds the microphone open until it is let go.
+  Object? _talking;
+  Object? get talking => _talking;
+
+  /// What the sound worker said last of the packets that go out, and for
+  /// which opening of the microphone.
+  (BigInt, bool)? _micSent;
+
+  /// The latest opening that the core has told of.
+  BigInt _micOpening = BigInt.zero;
+
+  /// The devices whose sound arrives just now.
+  Set<String> speaking = const {};
+
+  /// Whether the sound worker of this join sees one. Null: it cannot tell.
+  bool? _microphones;
+
+  /// The one that I chose, while it is not connected.
+  String? missingMicrophone;
+
+  /// The system has no speaker that opens, and the call waits for one.
+  bool waitsForSpeaker = false;
+
+  /// Why the strong noise suppression of this join gave up. Null: it did not.
+  NoiseGaveUp? noiseGaveUp;
 
   DiscordHistory? get discordHistory => _history(core, activeChat);
 
@@ -905,6 +1068,45 @@ class UiState {
   int revealToken = 0;
   ({String chat, String query, LogPosition? target})? finding;
 
+  /// What the open palette asks the core, and what came back.
+  MessageSearch? search;
+  int _searches = 0;
+  TitleEdit? title;
+
+  /// The header of the active chat has a field with the keyboard.
+  bool get typesInHeader => finding != null || title != null;
+
+  /// Whether Escape ends something here. Else it closes a list that has opened
+  /// by itself.
+  bool get takesEscape {
+    final conv = convs[activeChat];
+    return jump != null ||
+        dialog != null ||
+        drawerOpen ||
+        typesInHeader ||
+        conv?.quote != null ||
+        conv?.editing != null ||
+        _filesEscape(activeChat) != null;
+  }
+
+  /// The form that waits for an answer, in front or set aside.
+  D? _asked<D extends Dialog>(bool Function(D d) sent) =>
+      [?dialog, ...aside.values].whereType<D>().where(sent).firstOrNull;
+
+  /// Whether files to share in this chat were set aside.
+  bool offerWaits(String chat) => aside.containsKey((FileOfferDialog, chat));
+
+  /// Puts [next] in the place of [d], in front or set aside.
+  void _change(Dialog d, Dialog? next) {
+    if (dialog == d) {
+      dialog = next;
+    } else if (next == null) {
+      aside.remove(d.form);
+    } else {
+      aside[d.form!] = next;
+    }
+  }
+
   UiState copy() {
     final n = UiState(clientId: clientId)
       ..nextId = nextId
@@ -912,6 +1114,9 @@ class UiState {
       ..edits.addAll(edits)
       ..nextSeq = nextSeq
       .._looking = _looking
+      ..search = search
+      .._searches = _searches
+      .._editing = _editing
       ..core = core
       .._nameView = _nameView
       .._nameCodes = _nameCodes
@@ -921,27 +1126,33 @@ class UiState {
       .._cleanReviewPush = _cleanReviewPush
       ..previewEpoch = previewEpoch
       ..baseline = baseline
-      ..noteProfileChanged = noteProfileChanged
       .._refusal = _refusal
       ..coreStopped = coreStopped
       ..spaces = [for (final sp in spaces) sp.copy()]
+      ..film = film
+      ..files = files
       .._restoring = _restoring
       ..space = space
       ..dialog = dialog
       .._courierRequest = _courierRequest
       .._blockRequest = _blockRequest
       ..voice = voice
-      ..voiceReview = voiceReview
-      ..micHold = micHold
-      ..voiceError = voiceError
-      .._voiceRequest = _voiceRequest
+      .._voiceTold = _voiceTold
+      .._tuning = _tuning
+      ..voiceNotice = voiceNotice
+      ..voiceFailed = voiceFailed
+      .._noticed = _noticed
+      .._talking = _talking
+      .._micSent = _micSent
+      .._micOpening = _micOpening
+      .._microphones = _microphones
+      ..missingMicrophone = missingMicrophone
+      ..waitsForSpeaker = waitsForSpeaker
+      ..noiseGaveUp = noiseGaveUp
+      ..speaking = speaking
       ..courierError = courierError
       ..creation = creation
-      ..noteTitle = noteTitle
-      ..noteTitleError = noteTitleError
-      .._creatingNote = _creatingNote
       .._startingChat = _startingChat
-      .._continuing = _continuing
       .._renaming = _renaming
       .._commands = _commands
       .._commandRequest = _commandRequest
@@ -957,6 +1168,7 @@ class UiState {
       ..jumpToken = jumpToken
       ..moreExpanded = moreExpanded
       ..windowFocused = windowFocused
+      ..silent = silent
       ..fit = fit
       ..lines = lines
       ..drawerOpen = drawerOpen
@@ -964,11 +1176,12 @@ class UiState {
       ..discordRequest = discordRequest
       ..reveal = reveal
       ..finding = finding
+      ..title = title
       ..revealToken = revealToken;
     n.filing.addAll(filing);
-    n._supersededVoice.addAll(_supersededVoice);
     n._images.addAll(_images);
     n._hiddenImages.addAll(_hiddenImages);
+    n._openSpoilers.addAll(_openSpoilers);
     n._copies.addAll(_copies);
     n._folderCopies.addAll(_folderCopies);
     n.completedDownload = completedDownload;
@@ -976,12 +1189,13 @@ class UiState {
     n.downloadError = downloadError;
     n.revealDiscord.addAll(revealDiscord);
     n._subscribing.addAll(_subscribing);
-    n._opened.addAll(_opened);
+    n._askedRows.addAll(_askedRows);
     n._savingCommands.addAll(_savingCommands);
     n.calendarRequests.addAll(calendarRequests);
     n.calendarDrafts.addAll(calendarDrafts);
     n.dismissedEvents.addAll(dismissedEvents);
     n.catalogDrafts.addAll(catalogDrafts);
+    n.aside.addAll(aside);
     n.offering.addAll(offering);
     n.browsing.addAll(browsing);
     n.stopping.addAll(stopping);
@@ -989,10 +1203,6 @@ class UiState {
       n.convs[e.key] = e.value.copy();
     }
     n.numbers.addAll(numbers);
-    // A note's state is never changed in place.
-    n.notes.addAll(notes);
-    n._heldEdits.addAll(_heldEdits);
-    n.marks.addAll(marks);
     n.pending.addAll(pending);
     n.reacting.addAll(reacting);
     n.adding.addAll(adding);
@@ -1000,10 +1210,13 @@ class UiState {
     n.notTaken.addAll(notTaken);
     n.exchanging.addAll(exchanging);
     n.removing.addAll(removing);
+    n.leaving.addAll(leaving);
+    n.leftOut.addAll(leftOut);
     n._shown.addAll(_shown);
     n._showing.addAll(_showing);
+    n._putAway.addAll(_putAway);
     n.notPictures.addAll(notPictures);
-    n.previewing.addAll(previewing);
+    n.voting.addAll(voting);
     n.displaying.addAll(displaying);
     return n;
   }
@@ -1014,30 +1227,29 @@ class UiState {
     'nextSeq': nextSeq,
     'rev': core.rev,
     'baseline': baseline,
-    'notes': {for (final e in notes.entries) e.key: e.value.toJson()},
-    'marks': {
-      for (final e in marks.entries)
-        e.key: [e.value.revision, e.value.anchor, e.value.head, e.value.seq],
-    },
     'lastError': lastError,
     'problemSource': ?_refusal?.source.name,
     'errorUnprompted': errorUnprompted,
     'coreStopped': coreStopped,
+    'search': ?search?.toJson(),
     'convs': {for (final e in convs.entries) e.key: e.value.toJson()},
     'numbers': numbers,
-    if (channelPrefs.hiddenNotes.isNotEmpty ||
-        channelPrefs.dimmed.isNotEmpty ||
+    if (channelPrefs.dimmed.isNotEmpty ||
         channelPrefs.variableWidth ||
         !channelPrefs.externalMedia ||
         !channelPrefs.messageSound ||
         !channelPrefs.messageText ||
+        channelPrefs.admin ||
         channelPrefs.lastChat != null)
       'channelPrefs': channelPrefs.toJson(),
     'channelError': ?channelError,
     'spaces': [for (final sp in spaces) sp.toJson()],
+    'film': ?film,
+    if (files.isOn) 'files': files.toJson(),
     'space': space,
     'dialog': dialog?.toJson(),
     'creating': creation.toJson(),
+    'title': ?title?.toJson(),
     if (_renaming case final r?) 'renaming': [r.seq, r.chat, r.name],
     if (calendarRequests.isNotEmpty)
       'calendarRequests': [for (final r in calendarRequests.values) r.toJson()],
@@ -1054,6 +1266,7 @@ class UiState {
     'jumpToken': jumpToken,
     'moreExpanded': moreExpanded,
     'windowFocused': windowFocused,
+    'silent': silent,
     'fit': fit,
     'lines': lines,
     'drawerOpen': drawerOpen,
@@ -1063,7 +1276,6 @@ class UiState {
     if (revealDiscord.isNotEmpty) 'revealDiscord': revealDiscord,
     if (_subscribing.isNotEmpty) 'subscribing': _subscribing.toList(),
     'pending': {for (final e in pending.entries) '${e.key}': e.value.toJson()},
-    'previewing': previewing.toList(),
     if (displaying.isNotEmpty)
       'displaying': {
         for (final MapEntry(:key, value: (chat, event)) in displaying.entries)
@@ -1072,6 +1284,11 @@ class UiState {
     'reacting': {
       for (final e in reacting.entries) '${e.key}': e.value.toJson(),
     },
+    if (voting.isNotEmpty)
+      'voting': [
+        for (final MapEntry(key: (chat, msg), :value) in voting.entries)
+          [chat, msg, value.seq, value.sent.toList(), value.want.toList()],
+      ],
     'filing': {
       for (final MapEntry(key: seq, value: (:file, :op)) in filing.entries)
         '$seq': [file.chat, file.sender, file.id, op],
@@ -1099,7 +1316,7 @@ class UiState {
       final saved = convs[chat.id];
       return saved != null &&
           !listed(chat.id) &&
-          (saved.hasDraft || saved.copies.isNotEmpty || isOpen(chat.id));
+          (saved.keeps || isOpen(chat.id));
     }
 
     final safe = keep(safeChannel);
@@ -1110,7 +1327,7 @@ class UiState {
       for (final id in convs.keys)
         if ((isDiscord(id) && core.discordChannels?.containsKey(id) != true ||
                 isNative(id) && !listed(id)) &&
-            (isOpen(id) || conv(id).hasDraft || conv(id).copies.isNotEmpty))
+            (isOpen(id) || conv(id).keeps))
           id,
     ]..sort();
     final absent = [
@@ -1277,7 +1494,7 @@ class UiState {
         ...core.networkNames.keys,
         ...?core.networkMembers?.keys,
         ...core.routes.keys,
-        for (final row in core.postRows)
+        for (final row in core.rows)
           if (!row.outgoing &&
               row.gap == null &&
               row.discord == null &&
@@ -1323,6 +1540,12 @@ class UiState {
       _person(endpoint),
     )];
   }
+
+  /// Who wrote it, also if a bridge's device signed it.
+  String writerName(Row row) => switch (row.outside) {
+    final outside? => '\u2068${outside.writer}\u2069',
+    null => memberName(row.author),
+  };
 
   /// Isolate a name from surrounding punctuation in notices and excerpts.
   String memberName(String author) {
@@ -1379,8 +1602,7 @@ class UiState {
   String? get initialNetworkChat {
     if (core.networkId == null) return null;
     if (initialPane case final chat?) return chat;
-    if (core.paneLayout != null &&
-        (core.discordPreparing || core.checkingBlocks)) {
+    if (core.paneLayout?.panes.any((pane) => mayComeBack(pane.chat)) ?? false) {
       return null;
     }
     final last = channelPrefs.lastChat;
@@ -1403,167 +1625,40 @@ class UiState {
   /// The core counts no further than 1,000 for each chat.
   static String unreadLabel(int count) => count > 999 ? '999+' : '$count';
 
-  String get notesPauseLabel =>
-      core.notesUnavailable ? 'Notes unavailable' : 'Continuing notes…';
+  /// What an item shows under [key], or null if that is no page or cannot be
+  /// shown now.
+  PanePage? page(String key) => switch (key.split(':').first) {
+    filmPane when film != null => (name: film!, kind: 'Video', stays: false),
+    _files => _filesPage(key),
+    _ => null,
+  };
 
-  Iterable<Doc> get documents sync* {
-    if (noteProfileChanged || core.notesPaused) return;
-    final docs = core.docs ?? const <Doc>[];
-    if (core.networkId == null) {
-      yield* docs.where((d) => d.chat != safeChannel.id);
-      return;
-    }
-    // General membership alone is not a notes grant. A missing or
-    // ambiguous listing cannot confer access, even with a cached editor.
-    if (core.textOnly || !listed(generalChannel.id)) return;
-    final unique = <String, Doc?>{};
-    for (final doc in docs) {
-      if (doc.chat != generalChannel.id ||
-          (doc.id != 'notes' && !isNamedNote(doc.id))) {
-        continue;
-      }
-      unique[doc.id] = unique.containsKey(doc.id) ? null : doc;
-    }
-    for (final doc in unique.values.nonNulls) {
-      yield _networkNote(doc);
-    }
-  }
+  /// Whether the saved layout names it.
+  bool comesBack(String key) => listed(key) || (page(key)?.stays ?? false);
 
-  Doc _networkNote(Doc doc) {
-    final editable =
-        doc.editable &&
-        doc.saved &&
-        doc.editTokens == true &&
-        doc.successor == null &&
-        core.noteBudget?.full != true &&
-        core.networkReadOnly == null;
-    if (editable == doc.editable &&
-        doc.selections.isEmpty &&
-        doc.retained == 0) {
-      return doc;
-    }
-    // Network notes have neither selection presence nor a recorder.
-    return Doc(
-      chat: doc.chat,
-      id: doc.id,
-      title: doc.title,
-      text: doc.text,
-      revision: doc.revision,
-      saved: doc.saved,
-      pending: doc.pending,
-      shared: doc.shared,
-      retained: 0,
-      editable: editable,
-      editors: doc.editors,
-      from: doc.from,
-      splices: doc.splices,
-      refused: doc.refused,
-      editTokens: doc.editTokens,
-      lastEdit: doc.lastEdit,
-      disputed: doc.disputed,
-      alternatives: doc.alternatives,
-      alternativesOmitted: doc.alternativesOmitted,
-      incomplete: doc.incomplete,
-      recoveryText: doc.recoveryText,
-      recoveryOnly: doc.recoveryOnly,
-      successor: doc.successor,
-    );
-  }
-
-  Doc? doc(String chat, String id) {
-    for (final d in documents) {
-      if (d.chat == chat && d.id == id) return d;
-    }
-    return null;
-  }
-
-  String? currentNote(Doc? source) {
-    if (source?.successor == null || core.networkId == null) return null;
-    final listed = {for (final d in documents) d.id: d};
-    final seen = <String>{};
-    var next = listed[source?.id];
-    for (var id = next?.successor; id != null; id = next?.successor) {
-      if (!seen.add(id)) return null;
-      next = listed[id];
-    }
-    return next == null || next.recoveryOnly ? null : next.id;
-  }
-
-  /// The note open under [key], if that is a note's link and the core
-  /// has the note.
-  Doc? docAt(String key) {
-    final note = noteAt(key);
-    return note == null ? null : doc(note.chat, note.id);
-  }
-
-  /// Whether [key] is something an item can show: a conversation, or a
-  /// note that has been opened.
-  bool known(String key) {
-    final note = notes[key];
-    return chat(key) != null ||
-        note != null &&
-            note.facts != null &&
-            (core.networkId == null || !note.unavailable);
-  }
-
-  /// Network editor entries are display labels, not author identities.
-  /// The peer can supply the same name twice or an eight-digit ID prefix.
-  List<String> networkEditorLabels(List<String> editors) {
-    final labels = [
-      for (final entry in editors)
-        if (isEndpointId(entry))
-          memberName(entry)
-        else if (!validAccountName(entry) || _hexLabel.hasMatch(entry))
-          'Unnamed member'
-        else
-          entry,
-    ];
-    final groups = <String, List<int>>{};
-    for (final (i, name) in labels.indexed) {
-      (groups[foldName(name)] ??= []).add(i);
-    }
-    for (final indices in groups.values) {
-      if (indices.length == 1) continue;
-      for (final (n, i) in indices.indexed) {
-        labels[i] = '\u2068${labels[i]}\u2069 · #${n + 1}';
-      }
-    }
-    return labels;
-  }
+  /// Whether [key] is something an item can show: a conversation or a page.
+  bool known(String key) => chat(key) != null || page(key) != null;
 
   static final _hexLabel = RegExp(r'^[a-f0-9]{8,64}$', caseSensitive: false);
 
-  String documentLabel(Doc doc) {
-    if (core.networkId == null || doc.id == 'notes') return doc.title;
-    final others = documents.where(
-      (d) =>
-          d.id != doc.id &&
-          d.title == doc.title &&
-          (d.successor == null) == (doc.successor == null),
-    );
-    if (others.isEmpty) return doc.title;
-    final preceding = others.where(
-      (d) => d.id == 'notes' || d.id.compareTo(doc.id) < 0,
-    );
-    return '${doc.title} (${preceding.length + 1})';
-  }
-
   /// What an item showing [key] is called.
-  String? name(String key) {
-    if (core.notesPaused && notes.containsKey(key)) return 'Shared note';
-    final doc = docAt(key);
-    return doc == null
-        ? chat(key)?.name ?? notes[key]?.title
-        : documentLabel(doc);
-  }
+  String? name(String key) => page(key)?.name ?? chat(key)?.name;
 
   /// Who wrote, and where unless it is the chat with just that person.
   String alertTitle(Alert alert) {
-    final name = memberName(alert.author);
+    final name = switch (alert.outside) {
+      final outside? => '\u2068${outsideName(outside)}\u2069',
+      null => memberName(alert.author),
+    };
     return isDirect(alert.chat) || chat(alert.chat)?.person != null
         ? name
         : '$name in ${labelName(alert.chat)}';
   }
+
+  /// How a message that names the channel [chat] reads: with the name that
+  /// the channel has now.
+  String channelLabel(String chat) =>
+      listed(chat) ? '#${labelName(chat)}' : 'a channel that is not here';
 
   /// Isolate peer-supplied titles when combining them with local text.
   /// Keep other labels verbatim, including desktop accessibility names.
@@ -1611,6 +1706,16 @@ class UiState {
   }
 
   bool isOpen(String id) => place(id) != null;
+
+  bool closes(String id) => items.length > 1 || page(id) != null;
+
+  /// Whether [id] has an input line of its own below the panes. A page
+  /// may have fields of its own.
+  bool composes(String id) => page(id) == null;
+
+  /// Whether the film goes on without its pane. A dialog over the panes does
+  /// not count, or the small bar would come and go with each question.
+  bool get filmHidden => film != null && (inFriends || !visible(filmPane));
 
   /// Whether the window is too narrow to show two columns side by side.
   bool get narrow => fit == 1;
@@ -1724,16 +1829,16 @@ class UiState {
   bool visible(String id) => visibleItems.any((item) => item.chat == id);
 
   /// Whether [id] takes typing: it is on screen with nothing over it,
-  /// and no jump is waiting for digits. An editable note keeps taking
-  /// local changes even when the core has stopped.
+  /// and no jump is waiting for digits.
   bool canCompose(String id) => visible(id) && canComposeIfVisible(id);
 
   bool canRecall(String chat, {required bool older}) {
     final c = conv(chat);
     return activeChat == chat &&
-        !notes.containsKey(chat) &&
+        composes(chat) &&
         canCompose(chat) &&
         !c.awaitingName &&
+        c.editing == null &&
         c.composer.postId == null &&
         (older ? _commands.isNotEmpty : c._recall != null);
   }
@@ -1744,11 +1849,11 @@ class UiState {
   /// frame before Flutter exposes its focus action.
   bool canComposeIfVisible(String id) =>
       dialog == null &&
-      finding == null &&
+      !typesInHeader &&
       jump == null &&
       !drawerOpen &&
-      !(core.notesPaused && notes.containsKey(id)) &&
-      (notes[id]?.canType ?? (coreStopped == null));
+      page(id) == null &&
+      coreStopped == null;
 
   // Root text can queue even on restricted links. Replies, reactions
   // and file actions each require a separate network grant.
@@ -1777,7 +1882,8 @@ class UiState {
 
   bool hasCommand(String id) {
     final c = conv(id);
-    return c.composer.postId == null &&
+    return c.editing == null &&
+        c.composer.postId == null &&
         c.draft.startsWith('/') &&
         !c.draft.startsWith('//');
   }
@@ -1787,6 +1893,12 @@ class UiState {
     // Navigation, help and errors are local even when posting is paused.
     // The command handler checks posting permissions before releasing text.
     if (hasCommand(id)) return true;
+    if (conv(id).editing case final e?) {
+      return e.sent == null &&
+          core.changesPosts &&
+          canSendText(id) &&
+          !overTextLimit(id);
+    }
     // First the person says what the text is; see [Conv.sentAs].
     return conv(id).sentAs == null && canPostDraft(id);
   }
@@ -1806,14 +1918,36 @@ class UiState {
       return 'Choose first: send the original or leave it out.';
     }
     if (adding.values.any((file) => file.chat == chat) ||
-        _exchanges((use) => use.chat == chat)) {
+        exchanges(chat).isNotEmpty) {
       return 'A file is being prepared.';
     }
     // The core sends by content, so it could take the one that goes.
-    if (removing.values.any((use) => use.chat == chat)) {
+    if (removing.values.any((use) => use.chat == chat) ||
+        leaving.values.contains(chat)) {
       return 'A file is being removed.';
     }
     return null;
+  }
+
+  /// The messages of [chat] that wait for the disk with their files, and what
+  /// is behind them, in their order.
+  Iterable<NotGone> held(String chat) {
+    final all = <(int, NotGone)>[
+      for (final MapEntry(key: seq, value: sent) in pending.entries)
+        if (sent.chat == chat)
+          (
+            seq,
+            (
+              id: sent.id,
+              words: sent.draft,
+              files: [for (final use in sent.files) use.file.name],
+            ),
+          ),
+      if (_asked<PollDialog>((d) => d.sent != null && d.chat == chat)
+          case final d?)
+        (d.sent!, (id: null, words: d.question, files: const [])),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    return all.map((one) => one.$2).skipWhile((one) => one.files.isEmpty);
   }
 
   /// The files that go with the next message of [chat].
@@ -1835,6 +1969,16 @@ class UiState {
   bool _exchanges(bool Function(FileUse use) which) =>
       exchanging.values.any(which);
 
+  /// Those of [chat] that still wait, by their numbers, which no other file
+  /// gets in this run. The disk with an original may not
+  /// answer, and then the person removes the file.
+  Iterable<FileUse> exchanges(String chat) => exchanging.values.where(
+    (use) =>
+        use.chat == chat &&
+        (core.fileUses?.any((o) => o.item.isEmpty && o.part == use.part) ??
+            false),
+  );
+
   bool askedToShow(Row row, int part) => _shown.contains(_filePlace(row, part));
 
   /// Whether a person can ask for a picture that this device does not have.
@@ -1852,13 +1996,18 @@ class UiState {
       )
       .firstOrNull;
 
-  /// What this device does with a file of [row] now.
-  FileUse? fileUse(Row row, int part) => core.fileUses
-      ?.where(
-        (use) =>
-            use.chat == row.chat && use.item == row.eventId && use.part == part,
-      )
-      .firstOrNull;
+  /// What this device does with a file of [row] now, unless it was put away.
+  FileUse? fileUse(Row row, int part) =>
+      _putAway.contains(_filePlace(row, part))
+      ? null
+      : core.fileUses
+            ?.where(
+              (use) =>
+                  use.chat == row.chat &&
+                  use.item == row.eventId &&
+                  use.part == part,
+            )
+            .firstOrNull;
 
   bool overTextLimit(String chat) =>
       (networkTextCount(chat) ?? 0) > networkTextLimit;
@@ -1867,7 +2016,7 @@ class UiState {
   /// at most three, so short drafts need no conversion on each frame.
   int? networkTextCount(String chat) {
     if (core.networkId == null || !_allowsPlainText(chat)) return null;
-    final draft = conv(chat).draft;
+    final draft = conv(chat).box.text;
     const near = networkTextLimit * 9 ~/ 10;
     if (draft.length * 3 < near) return null;
     final bytes = utf8.encode(draft).length;
@@ -1886,8 +2035,10 @@ class UiState {
   /// In a browser, the field being left can still receive input meant
   /// for the active item until the next frame. Only the destination's
   /// permission matters: a rejected edit must not enter the old field.
-  bool canTypeIn(String id, {required bool passOn}) =>
-      canCompose(passOn ? activeChat ?? id : id);
+  bool canTypeIn(String id, {required bool passOn}) {
+    final to = passOn ? activeChat ?? id : id;
+    return canCompose(to) && conv(to).editing?.sent == null;
+  }
 
   List<Chat> get _channels {
     final channels = chats.where((c) => !c.isDm);
@@ -1967,14 +2118,15 @@ class UiState {
     return (event: event != null, id: event ?? row.id);
   }
 
-  Iterable<Row> messageMatches(String query, {String? chat}) {
-    final q = query.trim().toLowerCase();
+  /// The loaded messages of [chat] that have every word of [query].
+  Iterable<Row> messageMatches(String query, String chat) {
+    final words = wordsOf(query);
     return core.rows.reversed.where(
       (r) =>
-          (chat == null || r.chat == chat) &&
+          r.chat == chat &&
           r.gap == null &&
           r.file == null &&
-          (q.isEmpty || r.text.toLowerCase().contains(q)),
+          hasWords(r.text, words),
     );
   }
 
@@ -1986,7 +2138,7 @@ class UiState {
   }
 
   bool _hasPostId(String chat, String id) =>
-      core.postRows.any((r) => r.id == id && core.sameWriter(chat, r.chat));
+      core.rows.any((r) => r.id == id && core.sameWriter(chat, r.chat));
 
   bool canReleasePost(PendingSubmit post) {
     if (!canSendText(post.chat) || replyPause(post.chat, post.copy) != null) {
@@ -2333,7 +2485,10 @@ class UiState {
   bool _takesReply(Row row) =>
       row.gap == null &&
       row.status != 'rejected' &&
-      (row.file != null || row.text.trim().isNotEmpty) &&
+      (row.file != null ||
+          row.files.isNotEmpty ||
+          row.text.trim().isNotEmpty ||
+          (row.outside?.lines.isNotEmpty ?? false)) &&
       isMessageId(row.eventId ?? '');
 
   /// Look up excerpts in the current log, independent of write access.
@@ -2391,7 +2546,17 @@ class UiState {
       row.status != 'rejected' &&
       isMessageId(row.eventId ?? '') &&
       visible(row.chat) &&
-      canSendText(row.chat);
+      canSendText(row.chat) &&
+      !_saving(row);
+
+  /// An edit would drop a part of the text that this version cannot show.
+  bool canEdit(Row row) => canChange(row) && !row.textNewer;
+
+  /// An answer about this message is still to come.
+  bool _saving(Row row) {
+    final e = convs[row.chat]?.editing;
+    return e != null && e.sent != null && e.msg == row.eventId;
+  }
 
   bool canReact(Row row) {
     if (row.gap != null || coreStopped != null || core.textOnly) return false;
@@ -2410,9 +2575,43 @@ class UiState {
             (core.reactions == true && row.status != 'rejected'));
   }
 
-  /// Whether a send in this conversation needs attention.
+  /// Every text that is here alone, or perhaps so.
+  List<Unsent> get unsent => [
+    for (final post in pending.values)
+      (
+        title: '${labelName(post.chat)} · Pending · May already be posted',
+        text: post.draft,
+      ),
+    for (final MapEntry(key: chat, value: c) in convs.entries)
+      for (final copy in [c.composer, ...c.copies])
+        if (copy.draft.text.isNotEmpty)
+          (
+            title: copy.postId == null
+                ? '${labelName(chat)} · Unsent'
+                : '${labelName(chat)} · Not confirmed · May already be posted',
+            text: copy.draft.text,
+          ),
+    for (final MapEntry(key: (chat, _), value: edit) in unsavedEdits.entries)
+      (
+        title:
+            '${labelName(chat)} · Edit of a message · '
+            '${edit.action == null ? 'Not saved' : 'May already be saved'}',
+        text: edit.text,
+      ),
+  ];
+
+  /// Whether words of the person wait here, unsent. [flagged] wins over it.
+  bool waiting(String id) {
+    final c = conv(id);
+    return activeChat != id &&
+        !flagged(id) &&
+        (c.draft.isNotEmpty || c.box.text.isNotEmpty || c.copies.isNotEmpty);
+  }
+
+  /// Whether a message of this conversation was not sent: a row says so, or
+  /// its text came back to the drafts.
   bool flagged(String id) =>
-      conv(id).otherDrafts.isNotEmpty ||
+      [conv(id).saved(core), ...conv(id).copies].any((d) => d.postId != null) ||
       core.rows.any(
         (r) =>
             r.chat == id &&
@@ -2443,15 +2642,35 @@ class UiState {
       core.networkId != null &&
       coreStopped == null &&
       listed(id) &&
-      _reading(id);
+      _reading(id) &&
+      !loading(id) &&
+      // The messages above were never on the screen.
+      !conv(id).jumped &&
+      // What is unread among the later messages is not known here.
+      core.loadedPart(id)?.hasNewer != true;
+
+  /// Whether the rows here are not yet those that were asked for.
+  bool loading(String id) {
+    final part = core.loadedPart(id);
+    final Conv(:at, :limit) = conv(id);
+    return part != null &&
+        (part.at != at || limit != null && part.limit != limit);
+  }
+
+  /// What names [row] as the end of what was seen, if it can be the end. A
+  /// core with windows takes the place of any row: also one that cannot be
+  /// shown was looked at.
+  String? endAt(Row row) => core.opensWindows
+      ? row.place
+      : row.gap == null
+      ? row.eventId
+      : null;
 
   /// Compare positions, not event IDs or indices from a previous snapshot.
   /// A gap with an event ID can still anchor the old position after expiry.
   bool shouldReportDisplay(Row row) {
-    final event = row.eventId;
-    if (event == null || row.gap != null || !canReportDisplay(row.chat)) {
-      return false;
-    }
+    final event = endAt(row);
+    if (event == null || !canReportDisplay(row.chat)) return false;
     final c = conv(row.chat);
     if (core.opensWindows) {
       if ((chat(row.chat)?.unread ?? 0) == 0 || !core.rows.contains(row)) {
@@ -2620,28 +2839,10 @@ class CoreSnapshot extends UiEvent {
   final int? located;
 }
 
-/// A shared note was chosen, in the sidebar or by a link to it.
-class OpenNote extends UiEvent {
-  const OpenNote(this.chat, this.id, {this.beside = false});
-  final String chat;
-  final String id;
-  final bool beside;
-}
-
-class ContinueNotes extends UiEvent {
-  const ContinueNotes(this.scope, this.prefix);
-  final ChannelScope scope;
-  final String prefix;
-}
-
-/// Restore a draft after the first snapshot of the same profile and
-/// history, before opening that note. Only a sole writer can infer that
-/// a missing token means the core never committed the submission.
-class RestoreNote extends UiEvent {
-  const RestoreNote(this.note, {required this.singleWriter, this.observed});
-  final NotesSync note;
-  final bool singleWriter;
-  final ({int revision, String text})? observed;
+/// The film is called so now, or there is none any more and its pane goes.
+class FilmNamed extends UiEvent {
+  const FilmNamed(this.name);
+  final String? name;
 }
 
 class ReviewDrafts extends UiEvent {
@@ -2677,19 +2878,6 @@ class ManageDevices extends UiEvent {
   const ManageDevices();
 }
 
-class OpenNewNote extends UiEvent {
-  const OpenNewNote();
-}
-
-class NoteTitleChanged extends UiEvent {
-  const NoteTitleChanged(this.title);
-  final String title;
-}
-
-class CreateNote extends UiEvent {
-  const CreateNote();
-}
-
 class OpenNewChannel extends UiEvent {
   const OpenNewChannel();
 }
@@ -2708,35 +2896,10 @@ class ShowStatus extends UiEvent {
   final String message;
 }
 
-class DraftsSetAside extends UiEvent {
-  const DraftsSetAside();
-}
-
 /// A network post lost permission or its fresh ID while waiting to send.
 class SubmitWithheld extends UiEvent {
   const SubmitWithheld(this.seq);
   final int seq;
-}
-
-/// The document went away or became read-only before the checkpoint
-/// completed. No command was sent, so no reply will ever arrive.
-class EditWithheld extends UiEvent {
-  const EditWithheld(this.key, this.seq);
-  final String key;
-  final int seq;
-}
-
-class DiscardUnavailable extends UiEvent {
-  const DiscardUnavailable(this.note);
-  final NotesSync note;
-}
-
-/// The person typed in the note open under [key], moved in it, or asked
-/// for its text to be sent again.
-class NoteInput extends UiEvent {
-  const NoteInput(this.key, this.event);
-  final String key;
-  final NotesEvent event;
 }
 
 /// The core exited or could not be started.
@@ -2753,6 +2916,12 @@ class OpenSettings extends UiEvent {
   const OpenSettings();
 }
 
+/// Opens a folder of this computer in its file manager.
+class ShowOwnFolder extends UiEvent {
+  const ShowOwnFolder(this.path);
+  final String path;
+}
+
 class OpenOverview extends UiEvent {
   const OpenOverview();
 }
@@ -2764,9 +2933,16 @@ class OverviewChoose extends UiEvent {
 }
 
 class OpenPicker extends UiEvent {
-  const OpenPicker({this.beside = false, this.filter = PickerFilter.all});
+  const OpenPicker({
+    this.beside = false,
+    this.filter = PickerFilter.all,
+    this.chat,
+  });
   final PickerFilter filter;
   final bool beside;
+
+  /// See [PickerDialog.chat].
+  final String? chat;
 }
 
 class PickerQuery extends UiEvent {
@@ -2823,7 +2999,7 @@ sealed class ChannelInput extends UiEvent {
 class ToggleChannelOption extends ChannelInput {
   const ToggleChannelOption(super.scope, this.chat, this.option, {this.target});
   final String chat;
-  final SidebarOption option;
+  final ChannelOption option;
 
   /// The choice offered when the menu opened, even if the initial load
   /// finishes before the person chooses it.
@@ -2852,13 +3028,34 @@ class SetExternalMedia extends ChannelInput {
   final bool enabled;
 }
 
+class SetVoiceEffect extends ChannelInput {
+  const SetVoiceEffect(super.scope, this.effect, this.enabled);
+  final VoiceEffect effect;
+  final bool enabled;
+}
+
+class SetFilmVolume extends ChannelInput {
+  const SetFilmVolume(super.scope, this.level);
+  final int level;
+}
+
+class SetSpeechMark extends ChannelInput {
+  const SetSpeechMark(super.scope, this.mark);
+
+  /// Null: automatic.
+  final int? mark;
+}
+
 class SetChatFont extends ChannelInput {
   const SetChatFont(super.scope, {required this.variableWidth});
   final bool variableWidth;
 }
 
-/// The latest result for this opening of the profile. A failed read has
-/// no choices to install: keep any changes made while it was in progress.
+/// "You are no longer an admin." was read.
+class NoLongerAdminRead extends ChannelInput {
+  const NoLongerAdminRead(super.scope);
+}
+
 /// What a notification does on this device. Only the given choice changes.
 class SetMessageAlerts extends ChannelInput {
   const SetMessageAlerts(super.scope, {this.sound, this.text});
@@ -2866,6 +3063,8 @@ class SetMessageAlerts extends ChannelInput {
   final bool? text;
 }
 
+/// The latest result for this opening of the profile. A failed read has
+/// no choices to install: keep any changes made while it was in progress.
 class ChannelPreferencesReceived extends ChannelInput {
   const ChannelPreferencesReceived(super.scope, this.choices, {this.error});
   final ChannelPreferences? choices;
@@ -2901,16 +3100,38 @@ class Navigate extends UiEvent {
 
 /// The log of [chat] was scrolled by the person.
 class Scrolled extends UiEvent {
-  const Scrolled(this.chat, {required this.atEnd, required this.offset});
+  const Scrolled(this.chat, {required this.atEnd});
   final String chat;
   final bool atEnd;
-  final double offset;
+}
+
+/// The log of [chat] is near the end of its rows, or has left the latest one.
+/// [middle] is the place of the row in the middle of the [count] on screen, or
+/// null at the latest message.
+class LoadAround extends UiEvent {
+  const LoadAround(this.chat, this.middle, this.count);
+  final String chat;
+  final String? middle;
+  final int count;
+}
+
+/// Reads the rows of [chat] once more after a failure.
+class LoadAgain extends UiEvent {
+  const LoadAgain(this.chat);
+  final String chat;
 }
 
 /// The last network event at least partly visible in the painted log.
 class Displayed extends UiEvent {
   const Displayed(this.row);
   final Row row;
+}
+
+/// The button of the spoiler that begins at [start] in the text of [row].
+class ToggleSpoiler extends UiEvent {
+  const ToggleSpoiler(this.row, this.start);
+  final Row row;
+  final int start;
 }
 
 /// The "N new messages" control of [chat] was chosen.  Whoever chooses
@@ -2939,6 +3160,12 @@ class DiscordRevealed extends UiEvent {
   final String id;
 }
 
+/// Whether the last message sound failed. The first one that plays ends it.
+class SoundReported extends UiEvent {
+  const SoundReported({required this.silent});
+  final bool silent;
+}
+
 class WindowFocusChanged extends UiEvent {
   const WindowFocusChanged(this.focused);
   final bool focused;
@@ -2950,6 +3177,11 @@ class ViewportChanged extends UiEvent {
   const ViewportChanged({required this.fit, required this.lines});
   final int fit;
   final int lines;
+}
+
+class ShowNotes extends UiEvent {
+  const ShowNotes(this.chat);
+  final String chat;
 }
 
 class ShowCalendar extends UiEvent {
@@ -3022,12 +3254,12 @@ class FileRevealed extends UiEvent {
 
 /// Asks to offer a file of this device in [chat].
 class AttachFile extends UiEvent {
-  const AttachFile(this.chat, {this.paths, this.pasted = false});
+  const AttachFile(this.chat, {this.paths, this.afterwards = false});
   final String chat;
   final List<String>? paths;
 
   /// The person may be elsewhere by now, and stays there.
-  final bool pasted;
+  final bool afterwards;
 }
 
 /// What came from the clipboard or another window and is no file.
@@ -3036,19 +3268,19 @@ class AttachLoose extends UiEvent {
     this.chat,
     this.files, {
     required this.nowMs,
-    this.pasted = false,
+    this.afterwards = false,
   });
   final String chat;
   final List<LooseFile> files;
   final int nowMs;
-  final bool pasted;
+  final bool afterwards;
 }
 
 /// Nothing was taken for [chat], and why.
 class FilesRefused extends UiEvent {
-  const FilesRefused(this.chat, this.reason, {this.pasted = false});
+  const FilesRefused(this.chat, this.reason, {this.afterwards = false});
   final String chat, reason;
-  final bool pasted;
+  final bool afterwards;
 }
 
 /// Send the waiting picture [use] with its place and camera data, or without
@@ -3092,6 +3324,18 @@ class SaveFile extends UiEvent {
   final int part;
 }
 
+/// The person does not wait for a file of [UiState.adding].
+class LeaveOut extends UiEvent {
+  const LeaveOut(this.id);
+  final int id;
+}
+
+/// The person does not wait until a message of [UiState.held] goes.
+class TakeBack extends UiEvent {
+  const TakeBack(this.id);
+  final String id;
+}
+
 class CancelFile extends UiEvent {
   const CancelFile(this.use);
   final FileUse use;
@@ -3100,6 +3344,13 @@ class CancelFile extends UiEvent {
 class Choosing extends UiEvent {
   const Choosing(this.open);
   final bool open;
+}
+
+/// The folder of a copy was not there. This asks for the file as [ShowFile]
+/// does, without a new place, since any such wish lets the core look again.
+class TrySaveAgain extends UiEvent {
+  const TrySaveAgain(this.use);
+  final FileUse use;
 }
 
 /// Asks for another folder; then its path; then the go-ahead.
@@ -3226,13 +3477,6 @@ class LaunchLink extends Effect {
   final Uri uri;
 }
 
-class FetchPreview extends Effect {
-  const FetchPreview(this.chat, this.id, this.url);
-  final String chat;
-  final String id;
-  final String url;
-}
-
 class SendCommand extends Effect {
   const SendCommand(this.command, this.seq);
   final Command command;
@@ -3265,30 +3509,17 @@ class Step {
 /// The transition function.  [state] is left untouched.
 /// [calendarTime] refreshes an already open agenda. Without a new
 /// reading, the agenda keeps the time from [ShowCalendar] or its last refresh.
-///
-/// [token] gives the `edit_token` of each edit to a shared note that
-/// the step sends, which no other edit ever sent to the same core may
-/// have, in this run of the app or any other: the [Store] draws 128
-/// random bits for each.  Without one, tokens are this session's next
-/// ids, which is enough where one state is all there ever is, as in a
-/// test.
-Step step(
-  UiState state,
-  UiEvent event, {
-  String Function()? token,
-  CalendarMoment? calendarTime,
-}) {
+Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   final s = state.copy();
   final effects = <Effect>[];
-  final wiring = _Wiring(effects, token ?? () => _newId(s));
   // Personal presentation neither settles pending commands nor rechecks
   // reading. In particular a disk completion cannot send anything.
   if (event is ChannelInput) {
-    _apply(s, event, wiring);
+    _apply(s, event, effects);
     return Step(s, effects);
   }
   if (calendarTime != null) s.agenda?.time = calendarTime;
-  _apply(s, event, wiring);
+  _apply(s, event, effects);
   if (state._restoring case final restore?) {
     if (event is LayoutEvent ||
         event is Navigate ||
@@ -3300,22 +3531,28 @@ Step step(
       // A draft or Send chooses the current pane, not a different
       // layout. Keep its siblings and never move focus when they arrive.
       s._restoring = (waiting: restore.waiting, keepFocus: s.activeChat);
-    } else if (event is CoreSnapshot &&
-        (restore.waiting.any(s.listed) ||
-            !s.core.discordPreparing && !s.core.checkingBlocks)) {
+    } else if ((event is CoreSnapshot || event is FoldersTold) &&
+        (restore.waiting.any(s.comesBack) ||
+            !restore.waiting.any(s.mayComeBack))) {
       _restorePanes(s, keepFocus: restore.keepFocus);
     }
   }
+  s
+    ..settleEdits()
+    .._settleJumps();
   _settle(s);
-  if (s.finding?.chat != s.activeChat ||
+  if ((s.finding?.chat ?? s.title?.chat) != s.activeChat ||
       s.dialog != null ||
       s.drawerOpen ||
       event is FocusItem ||
       event is SelectChat ||
       event is Reply ||
       event is JumpToLatest) {
-    s.finding = null;
+    s
+      ..finding = null
+      ..title = null;
   }
+  _settleTitle(s);
   if (s.activeChat != state.activeChat) s.convs[state.activeChat]?._endRecall();
   if (s.coreStopped == null &&
       (s.core.discordChannels != null || state.core.discordChannels != null)) {
@@ -3329,36 +3566,38 @@ Step step(
   }
   if (s.coreStopped == null && s.core.opensWindows) {
     for (final Item(chat: id) in s.visibleItems) {
-      if (!s.listed(id) || s.core.hasWindow(id) || !s._opened.add(id)) continue;
-      s._subscribing.add(s.nextSeq);
-      _send(s, effects, Command.openWindow(id));
+      if (!s.listed(id)) continue;
+      final c = s.conv(id);
+      final part = s.core.loadedPart(id);
+      if (part != null && part.badPlace && part.at == c.at) c.toLatest();
+      final asked =
+          s._askedRows[id] ?? (part == null ? null : (at: null, limit: null));
+      if (asked != (at: c.at, limit: c.limit)) _ask(s, effects, id);
     }
     final looking = {
       if (s.windowFocused && s.dialog == null && !s.drawerOpen)
         for (final Item(:chat) in s.visibleItems)
           if (s.listed(chat)) chat,
     };
-    if (!setEquals(looking, s._looking)) {
+    final editing = {
+      for (final Item(:chat) in s.visibleItems)
+        if (s.listed(chat)) chat: ?s.conv(chat).editing?.msg,
+    };
+    if (!setEquals(looking, s._looking) || !mapEquals(editing, s._editing)) {
       s._looking = looking;
+      s._editing = editing;
       s._subscribing.add(s.nextSeq);
-      _send(s, effects, Command.looking([...looking]));
+      _send(s, effects, Command.looking([...looking], editing: editing));
     }
   }
+  s._openSpoilers.removeWhere(
+    (message, open) => !s._spoilersStay(message, open.$1),
+  );
   _settleLibrary(state, s, effects);
   _settleFolders(state, s);
   _advanceFolderBatch(state, s, effects);
-  _downloads(s, event, wiring);
-  if (s.voiceReview?.action case final action?
-      when !s.canPerformVoice(action)) {
-    s.voiceReview = null;
-  }
-  if (s.micHold case final hold?) {
-    if (!s.windowFocused || event is Escape) {
-      _releaseMic(s, hold, effects);
-    } else if (!hold.current(s) || s.control(VoiceOp.mute) == null) {
-      s.micHold = null;
-    }
-  }
+  _downloads(s, event, effects);
+  if (!s.windowFocused) _letGo(s, effects);
   // The path typed for a file to share is dropped with its dialog, and
   // the dialog goes with the chat it was for and with the core.
   final review = switch (s.dialog) {
@@ -3366,22 +3605,27 @@ Step step(
     CourierDialog(:final offer) => offer,
     _ => null,
   };
-  if (review case FileOfferDialog(:final chat, :final selection)
-      when s.coreStopped != null ||
-          s.chat(chat) == null ||
-          !s._fileChat(chat) ||
-          s.isDirect(chat) && s.memberScope != state.memberScope ||
-          selection != null &&
-              (!s.canAttachIn(chat) ||
-                  s.core.identity != state.core.identity) ||
-          s.activeChat != chat) {
+  bool gone(FileOfferDialog d) =>
+      s.coreStopped != null ||
+      s.chat(d.chat) == null ||
+      !s._fileChat(d.chat) ||
+      s.isDirect(d.chat) && s.memberScope != state.memberScope ||
+      d.selection != null &&
+          (!s.canAttachIn(d.chat) || s.core.identity != state.core.identity);
+  if (review case final d? when gone(d) || s.activeChat != d.chat) {
     s.dialog = null;
   }
+  s.aside.removeWhere((_, d) => d is FileOfferDialog && gone(d));
   // Forget an unsent destination if a new view withdraws the action.
   // Once sent, wait for its receipt: the card may already be busy.
   if (s.dialog case FileExportDialog d
       when s.coreStopped != null ||
           event is CoreSnapshot && d.sent == null && s._exportCard(d) == null) {
+    s.dialog = null;
+  }
+  if (s.dialog case NotesDialog(
+    :final chat,
+  ) when s.activeChat != chat || !s.listed(chat)) {
     s.dialog = null;
   }
   if (s.dialog case CalendarDialog(:final chat)
@@ -3399,11 +3643,15 @@ Step step(
       (_, r) => r.action.chat == form.chat && !r.retain,
     );
   }
-  s.resumeEdits();
+  if (s.dialog case final d? when d != state.dialog) {
+    if (s.aside.remove(d.form) case final kept?) s.dialog = d._with(kept);
+  }
   // A dialog owns the keyboard, even if opened by a click mid-jump.
   // Its first Cancel or Escape must close it.
   if (s.dialog != null) s.jump = null;
-  _settleNotes(s, wiring);
+  s
+    .._settleSearch(state, effects)
+    .._settleFiles(effects);
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
   if (id != null && !s.core.opensWindows && s.readable(id)) {
@@ -3412,139 +3660,11 @@ Step step(
   return Step(s, effects);
 }
 
-/// What a step gives out: the effects so far, and tokens for edits.
-class _Wiring {
-  _Wiring(this.effects, this.token);
-  final List<Effect> effects;
-  final String Function() token;
-}
-
-/// Feeds the note under [key] an event, and sends the edit it asks for.
-void _note(
-  UiState s,
-  String key,
-  NotesEvent event,
-  _Wiring w, {
-  bool overtaken = false,
-}) {
-  final note = s.notes[key];
-  if (note == null) return;
-  final result = notesStep(
-    note,
-    event,
-    seq: s.nextSeq,
-    token: w.token(),
-    overtaken: overtaken,
-    paused: s.core.textOnly,
-  );
-  _applyNote(s, key, result, w);
-}
-
-void _applyNote(UiState s, String key, NotesStep result, _Wiring w) {
-  final note = result.state;
-  // Withdrawal of a network grant ends automatic sharing, including a
-  // submission waiting on disk. Keep the person's work for manual recovery.
-  if (s.core.networkId != null &&
-      !note.unavailable &&
-      (note.sent != null || note.unsentDraft) &&
-      (!note.canType || note.problem?.kind == 'unsupported')) {
-    s.notes[key] = detachedNote(note, note.facts)..revoked = true;
-    return;
-  }
-  s.notes[key] = note;
-  for (final edit in result.effects) {
-    final command = Command.edit(
-      chat: note.chat,
-      id: note.id,
-      base: edit.base,
-      text: edit.text,
-      editToken: edit.token,
-    );
-    if (s.core.textOnly || s.core.notesPaused) {
-      // A recovered, unacknowledged submission must be retried verbatim.
-      // Reserve its sequence number while subsequent typing accumulates.
-      s._heldEdits[key] = SendCommand(command, s.nextSeq++);
-    } else {
-      _send(s, w.effects, command);
-    }
-  }
-}
-
-/// Tells every note whether it is open, and the core where the person
-/// is in each: after the edit that put them there has been answered,
-/// so that the place is one in a text the core has, and one command at
-/// a time.
-void _settleNotes(UiState s, _Wiring w) {
-  for (final key in s.notes.keys.toList()) {
-    final open = s.isOpen(key);
-    if (s.notes[key]!.open != open) {
-      _note(s, key, open ? const Opened() : const Closed(), w);
-    }
-    final held = s._heldEdits[key];
-    if (held != null && s.notes[key]!.sent?.seq != held.seq) {
-      s._heldEdits.remove(key);
-    } else if (held != null &&
-        !s.core.textOnly &&
-        !s.core.notesPaused &&
-        s.coreStopped == null) {
-      s._heldEdits.remove(key);
-      if (s.notes[key]!.editable) {
-        w.effects.add(held);
-      } else {
-        // No receipt will arrive. Keep the draft for explicit recovery,
-        // just as for a checkpoint whose note disappeared during a save.
-        _note(s, key, EditRefused.withheld(held.seq), w);
-      }
-    }
-    final note = s.notes[key]!;
-    if (note.unavailable) {
-      // Keep an open view and anything local that may need recovery.
-      // A closed, clean cache is no longer part of the directory.
-      if (!open && !note.atRisk) {
-        s.notes.remove(key);
-        s.marks.remove(key);
-      }
-      continue;
-    }
-    if (s.core.networkId != null) continue;
-    final mark = s.marks[key];
-    final settled =
-        s.docAt(key) != null &&
-        note.sent == null &&
-        note.text == note.base &&
-        note.editable;
-    if (mark?.seq != null ||
-        s.coreStopped != null ||
-        s.core.textOnly ||
-        !settled) {
-      continue;
-    }
-    final (anchor, head) = open ? (note.selBase, note.selExtent) : (null, null);
-    if (mark == null && !open) continue;
-    if (mark != null &&
-        mark.anchor == anchor &&
-        mark.head == head &&
-        (mark.revision == note.revision || !open)) {
-      continue;
-    }
-    s.marks[key] = (
-      revision: note.revision,
-      anchor: anchor,
-      head: head,
-      seq: s.nextSeq,
-    );
-    _send(
-      s,
-      w.effects,
-      Command.docSelection(
-        chat: note.chat,
-        id: note.id,
-        base: note.revision,
-        anchor: anchor,
-        head: head,
-      ),
-    );
-  }
+void _ask(UiState s, List<Effect> effects, String chat) {
+  final Conv(:at, :limit) = s.conv(chat);
+  s._askedRows[chat] = (at: at, limit: limit);
+  s._subscribing.add(s.nextSeq);
+  _send(s, effects, Command.openWindow(chat, at: at, limit: limit));
 }
 
 void _send(UiState s, List<Effect> effects, Command c) {
@@ -3552,7 +3672,6 @@ void _send(UiState s, List<Effect> effects, Command c) {
   if (c.op == 'snapshot' && s._saveCommands == null) {
     s._commandRequest ??= s.nextSeq;
   }
-  if (c.op == 'preview') s.previewing.add(s.nextSeq);
   effects.add(SendCommand(c, s.nextSeq));
   s.nextSeq += 1;
 }
@@ -3593,8 +3712,6 @@ enum _PostMatch {
 }
 
 extension _NetworkPosts on Snapshot {
-  Iterable<Row> get postRows => rows.followedBy(extra ?? const []);
-
   // Only General and its native channels share a writer's retry IDs.
   // A matching ID in another scope is a conflict, never a receipt.
   bool sameWriter(String a, String b) =>
@@ -3608,7 +3725,7 @@ extension _NetworkPosts on Snapshot {
     if (id == null) return _PostMatch.absent;
     if (copy.legacyQuote) return _PostMatch.conflict;
     Row? match;
-    for (final row in postRows) {
+    for (final row in rows) {
       if (row.id != id || !sameWriter(chat, row.chat)) continue;
       if (row.chat == chat && row.outgoing && row.undeliverable) {
         return _PostMatch.undeliverable;
@@ -3643,7 +3760,7 @@ String _newPostId(UiState s, String chat) {
   var id = _newId(s);
   if (!s._hasPostId(chat, id)) return id;
   final taken = {
-    for (final r in s.core.postRows)
+    for (final r in s.core.rows)
       if (s.core.sameWriter(chat, r.chat)) r.id,
   };
   while (taken.contains(id)) {
@@ -3695,7 +3812,9 @@ void _installView(UiState s, Snapshot snap) {
   for (final MapEntry(key: chat, value: c) in s.convs.entries) {
     if (s.isNative(chat) && !listed.contains(chat)) c.unread = 0;
     final displayed = c.displayed;
+    // A place stays good when its row is gone.
     if (displayed == null ||
+        snap.opensWindows ||
         snap.rows.any((r) => r.chat == chat && r.eventId == displayed)) {
       continue;
     }
@@ -3777,11 +3896,15 @@ void _installView(UiState s, Snapshot snap) {
   }
 }
 
-void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
+void _onSnapshot(
+  UiState s,
+  Snapshot snap,
+  List<Effect> effects,
+  String? preview,
+) {
   // A stop ends this driver, even if a buffered answer has a newer view.
   // Only reopening the profile can reconcile uncertain edits and posts.
   if (s.coreStopped != null) return;
-  final effects = w.effects;
   final seq = snap.seq;
   // Revisions order views. Sequence numbers answer commands. Drivers
   // promise ordered output; defensively settle a receipt overtaken by
@@ -3794,7 +3917,11 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   // A Store belongs to one running core. Never bind a public composer,
   // pending submission or paired editor to a different network on a push.
   if (changedProfile && (s.core.networkId != null || snap.networkId != null)) {
-    _apply(s, const CoreStopped('Chat identity changed. Reopen Lalia.'), w);
+    _apply(
+      s,
+      const CoreStopped('Chat identity changed. Reopen Lalia.'),
+      effects,
+    );
     return;
   }
   final watchNotice = snap.watchProbeFailure != null;
@@ -3816,6 +3943,9 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       s,
       watchNotice || libraryReply || folderReply ? snap.unprompted : snap,
     );
+    if (s.isAdmin ?? false) {
+      s.channelPrefs = s.channelPrefs.copyWith(admin: true);
+    }
     // A network card keeps its local controls while busy. Forget the
     // launch intent on withdrawal, even if the final export succeeded
     // and the same card returns before its receipt.
@@ -3827,7 +3957,6 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
     }
     _checkBlockReview(s);
   }
-  final voiceReply = _voiceSnapshot(s, snap, effects, late: late);
   // Retire withdrawn requests before accepting a reply. A returning card
   // needs fresh verification, even if its digest did not change.
   for (final image in s._images.values.toList()) {
@@ -3936,88 +4065,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   if (!late) {
     s.stopping.removeWhere((_, target) => snap.filePending?.seq != target);
   }
-  // Every note that has been opened hears of itself, and the one whose
-  // edit this answers with an error hears that.  A note says how its
-  // own text stands, and where the person is in it is told in passing:
-  // the answer to either is no news for the window.
   final error = snap.error;
-  var noted = false;
-  if (changedProfile) s.noteProfileChanged = true;
-  final docs = {for (final doc in s.documents) noteLink(doc.chat, doc.id): doc};
-  for (final key in s.notes.keys.toList()) {
-    final doc = docs[key];
-    final note = s.notes[key]!;
-    final sent = note.sent;
-    final answers =
-        seq != null && !note.lostReply && sent != null && sent.seq == seq;
-    if (late && !answers) continue;
-    noted = noted || answers;
-    // Progress says nothing about a grant, a revision or a pending edit.
-    // An actual answer without its document still lacks a usable receipt.
-    if (s.core.notesPaused && !answers) continue;
-    final receipt = late && answers
-        ? snap.docs?.where((d) => noteLink(d.chat, d.id) == key).singleOrNull
-        : doc;
-    if (s.core.networkId != null && doc == null) {
-      if (!note.unavailable) {
-        s.notes[key] = detachedNote(note, null)..wasEditable = false;
-      }
-      continue;
-    }
-    // A network receipt names this device's edit even if another
-    // member has since advanced the text. A sequence alone is not proof.
-    final unproven =
-        s.core.networkId != null &&
-        answers &&
-        error == null &&
-        (receipt == null ||
-            doc == null ||
-            receipt.lastEdit != sent.token ||
-            doc.lastEdit != sent.token ||
-            receipt.revision <= sent.base);
-    if (changedProfile ||
-        unproven ||
-        answers &&
-            (doc == null || receipt == null) &&
-            (error == null || snap.errorKind == 'edit_token')) {
-      // A later push cannot fill in a missing receipt's merge result.
-      s.notes[key] = detachedNote(note, doc);
-      s.marks.remove(key);
-    } else if (answers && error != null) {
-      // With the document or without it: the edit was not taken.
-      _note(
-        s,
-        key,
-        EditRefused(
-          seq,
-          snap.errorKind ?? '',
-          error,
-          doc,
-          receiptToken: receipt?.lastEdit,
-        ),
-        w,
-        overtaken: late,
-      );
-    } else if (doc != null) {
-      _note(s, key, CoreDoc(doc, answersSeq: seq), w, overtaken: late);
-    }
-    if (doc == null && !s.notes[key]!.unavailable) {
-      final current = s.notes[key]!;
-      s.notes[key] = current.facts!.saved
-          ? current.omitted()
-          : detachedNote(current, null);
-    }
-  }
-  for (final e in s.marks.entries.toList()) {
-    if (seq == null || e.value.seq != seq) continue;
-    noted = true;
-    s.marks[e.key] = (
-      revision: e.value.revision,
-      anchor: e.value.anchor,
-      head: e.value.head,
-      seq: null,
-    );
-  }
   if (s.catalogUnconfirmed case final lost? when lost.seq == seq) {
     s.catalogUnconfirmed = null;
     final result = snap.error == null
@@ -4044,11 +4092,6 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   // Background work can neither refuse a successful post nor clear an
   // unrelated problem the person needs to see.
   if (seq != null) {
-    if (seq == s._continuing) {
-      s._continuing = null;
-      if (snap.error != null) s.lastError = snap.error;
-      return;
-    }
     if (s._blockRequest case (
       seq: final pending,
       :final review,
@@ -4062,7 +4105,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       :final change,
     ) when seq == pending) {
       s._courierRequest = null;
-      _courierReply(s, w, change, snap);
+      _courierReply(s, effects, change, snap);
       return;
     }
     if (s._savingCommands.remove(seq)) {
@@ -4097,48 +4140,21 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       }
       return;
     }
-    if (s._creatingNote case final request? when request.seq == seq) {
-      s._creatingNote = null;
-      final id = snap.createdNote;
-      final receipt = snap.docs
-          ?.where((d) => d.chat == generalChannel.id && d.id == id)
-          .singleOrNull;
-      if (error == null &&
-          id != null &&
-          isNamedNote(id) &&
-          receipt != null &&
-          receipt.saved &&
-          receipt.revision > 0 &&
-          receipt.lastEdit == request.token &&
-          s.doc(generalChannel.id, id)?.lastEdit == request.token) {
-        s.noteTitle = '';
-        s.noteTitleError = null;
-        if (s.dialog is NewNoteDialog) {
-          s.dialog = null;
-          if (request.origin == s.activeChat) {
-            _apply(s, OpenNote(generalChannel.id, id), w);
-          }
-        }
-      } else {
-        s.noteTitleError =
-            error ?? 'Could not confirm creation. Check the notes list.';
-        if (s.dialog is! NewNoteDialog) s.lastError = s.noteTitleError;
-      }
+    if (s._asked<PollDialog>((d) => d.sent == seq) case final d?) {
+      _pollAnswered(s, d, snap);
       return;
     }
     if (s.dialog case PostDialog d when d.sent == seq) {
-      if (snap.alreadySent == null) {
-        s.dialog = error == null ? null : d._refused(error);
-        return;
-      }
-      // An earlier text of this edit was saved. If the person has seen
-      // it, saving goes on as a new edit; if not, they see it now.
-      s.dialog = d._next();
-      _postEvent(s, const SavePost(), effects);
+      s.dialog = error == null ? null : d._refused(error);
       return;
     }
+    if (_editAnswered(s, seq, snap, effects)) return;
     if (s.dialog case ChannelDialog d when d.sent == seq) {
-      s.dialog = error == null ? null : d._refused(error, s.chat(d.chat)?.name);
+      s.dialog = error == null ? null : d._refused(error);
+      return;
+    }
+    if (s.title case final d? when d.sent == seq) {
+      s.title = error == null ? null : d._refused(error, refused: snap.refused);
       return;
     }
     if (s.creation case _Creating d when d.sent == seq) {
@@ -4161,7 +4177,11 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       }
       return;
     }
-    if (s._subscribing.remove(seq) && snap.error == null) return;
+    // The log itself says what is wrong with its rows.
+    if (s._subscribing.remove(seq) &&
+        (snap.error == null || snap.opensWindows)) {
+      return;
+    }
     if (s.displaying.remove(seq) case (final chat, final event)) {
       final c = s.convs[chat]!;
       if (snap.error != null && event == c.displayed) {
@@ -4169,7 +4189,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
       }
       return;
     }
-    if (s.previewing.remove(seq) || noted) return;
+    if (s.leftOut.remove(seq)) return;
     // A picture that nobody asked for says it in its box.
     if (s._showing.remove(seq) case (_, true)) return;
     // An automatic image read must not clear an unrelated send error.
@@ -4180,14 +4200,16 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
     }
   }
   // A watch probe neither raises nor clears a chat or file error.
-  if (watchNotice || libraryReply || folderReply || voiceReply) return;
+  if (watchNotice || libraryReply || folderReply) return;
   if (calendarReceipt) return;
   if (late &&
       !s.pending.containsKey(seq) &&
       !s.reacting.containsKey(seq) &&
       !s.adding.containsKey(seq) &&
       !s.removing.containsKey(seq) &&
+      !s.leaving.containsKey(seq) &&
       !s.exchanging.containsKey(seq) &&
+      !s.voting.values.any((vote) => vote.seq == seq) &&
       !s.filing.containsKey(seq) &&
       !s.offering.contains(seq) &&
       !stopping) {
@@ -4209,7 +4231,9 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   // The composer asks about it.
   if (snap.alreadySent != null && s.pending.containsKey(seq)) message = null;
   if (snap.placeDataStays && s.adding.containsKey(seq)) message = null;
+  if (snap.error == takenBack) message = null;
   final file = s.adding.remove(seq);
+  s.leaving.remove(seq);
   final waiting = s.removing.remove(seq) ?? s.exchanging.remove(seq);
   if (message != null && seq != null) {
     if (file != null) {
@@ -4242,21 +4266,46 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   if (seq == null) return;
   s.reacting.remove(seq);
   if (file != null && snap.placeDataStays) s.undecided[seq] = file;
+  _voted(s, seq, saved: snap.error == null, effects: effects);
   s.stopping.remove(seq);
   if (s.offering.remove(seq)) {
     // Only a successful receipt for this exact review advances the
-    // queue. Closing the dialog abandons every unstarted offer.
-    if (s.dialog case FileOfferDialog d when d.sent == seq) {
+    // queue. If the person closes it, that abandons every unstarted offer.
+    if (s._asked<FileOfferDialog>((d) => d.sent == seq) case final d?) {
       final paths = d.selection;
+      final shown = s.dialog == d;
+      FileOfferDialog? next;
       if (snap.error != null) {
-        s.dialog = d._update(refused: s.lastError);
-        s.lastError = null;
+        next = d._update(refused: s.lastError);
+        if (shown) s.lastError = null;
       } else if (paths != null && paths.length > 1 && !changedProfile) {
-        final next = FileOfferDialog._files(d.chat, paths.sublist(1));
-        s.dialog = next;
-        _apply(s, ConfirmOffer(next), w);
-      } else {
-        s.dialog = null;
+        next = FileOfferDialog._files(
+          d.chat,
+          paths.sublist(1),
+          refused: d.refused,
+        );
+      }
+      s._change(d, next);
+      if (snap.error == null) {
+        // What was said while the row went on is said until it ends, and
+        // then in the chat.
+        if (next != null) {
+          _offer(s, effects, next, said: d.refused);
+        } else if (d.refused != null && !changedProfile) {
+          s.lastError = d.refused;
+        }
+      }
+      // It stopped where nobody sees it.
+      if (next != null && !shown && s.aside[next.form] == next) {
+        s.lastError = [
+          ?s.lastError,
+          if (d.selection case final paths? when paths.length > 1)
+            'Not every file was shared to ${s.labelName(d.chat)}. '
+                'What is left waits. Press the button for files there to go on.'
+          else
+            'The file was not shared to ${s.labelName(d.chat)}. '
+                'Press the button for files there to go on.',
+        ].join(' ');
       }
     }
   }
@@ -4267,17 +4316,14 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   // The dialog that asked for a copy is still open: a copy saved closes
   // it, and is opened from the path it has;
   // a refusal is said in it, over the path as it was typed.
-  if (s.dialog case FileExportDialog(
-    :final file,
-    :final folderRevision,
-    :final path,
-    :final open,
-    sent: final at,
-  ) when at == seq && asked != null) {
+  if (s._asked<FileExportDialog>((d) => d.sent == seq && asked != null)
+      case final d?) {
+    final FileExportDialog(:file, :folderRevision, :path, :open) = d;
+    final shown = s.dialog == d;
     if (snap.error == null) {
-      s.dialog = null;
+      s._change(d, null);
       // That copy, and nothing the answer names, is opened.
-      if (open && !snap.simulated) effects.add(OpenFile(path));
+      if (shown && open && !snap.simulated) effects.add(OpenFile(path));
       final card = s.file(file);
       if (!snap.simulated &&
           snap.networkId != null &&
@@ -4288,14 +4334,17 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
         s._copies[file] = (file: card, revision: folderRevision, path: path);
       }
     } else {
-      s.dialog = FileExportDialog(
-        file,
-        folderRevision: folderRevision,
-        path: path,
-        open: open,
-        refused: s.lastError,
+      s._change(
+        d,
+        FileExportDialog(
+          file,
+          folderRevision: folderRevision,
+          path: path,
+          open: open,
+          refused: s.lastError,
+        ),
       );
-      s.lastError = null;
+      if (shown) s.lastError = null;
     }
   }
   if (asked case (:final file, :final op)?
@@ -4313,7 +4362,7 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
   if (sent == null) return;
   final row = s.row(sent.chat, sent.id);
   // A window may have moved past the post since the write. Its original
-  // receipt can prove delivery but cannot authorize a new preview fetch.
+  // receipt can prove delivery.
   // In General the same client ID may now label a different post, even
   // one with identical text in reply to a different event.
   bool matches(Row r) => r.chat == sent.chat && r.id == sent.id;
@@ -4329,18 +4378,6 @@ void _onSnapshot(UiState s, Snapshot snap, _Wiring w, String? preview) {
     _restore(s, sent, ambiguous: snap.error == null);
     final c = s.convs[sent.chat];
     if (c?.composer.postId == sent.id) c?.sentAs = snap.alreadySent;
-  } else if (s.canShare(sent.chat) &&
-      s.channelPrefs.externalMedia &&
-      !snap.textOnly &&
-      sent.previewEpoch == s.previewEpoch &&
-      row != null &&
-      row.outgoing &&
-      row.status != 'rejected' &&
-      row.preview == null) {
-    // Never fetch for incoming messages, history, or drafts. Only the
-    // answer to this window's own submission can trigger a preview.
-    final link = previewLinks(row.text).firstOrNull;
-    if (link != null) effects.add(FetchPreview(row.chat, row.id, link.text));
   }
 }
 
@@ -4374,42 +4411,38 @@ void _restore(
   }
 }
 
-void _apply(UiState s, UiEvent event, _Wiring w) {
-  final effects = w.effects;
+/// Nothing stands in front of the chats any more. What was typed or chosen in
+/// it stays, and an answer that is still to come finds its place without it.
+void _toChats(UiState s) {
+  switch (s.dialog) {
+    case CatalogDialog d when d.sent != null && s.coreStopped == null:
+      s.catalogWaiting = d;
+    default:
+  }
+  // An offer that waits for a yes to its couriers waits as a form.
+  final d = switch (s.dialog) {
+    CourierDialog(:final offer?) => offer,
+    final d => d,
+  };
+  if (d != null && d.holds(s)) s.aside[d.form!] = d;
+  s.dialog = null;
+  s.jump = null;
+}
+
+void _apply(UiState s, UiEvent event, List<Effect> effects) {
   switch (event) {
     case VoiceEvent():
       _voiceEvent(s, event, effects);
-    case HoldMic(:final action):
-      if (s.windowFocused &&
-          s.micHold == null &&
-          action.op == VoiceOp.unmute &&
-          s.canPerformVoice(action)) {
-        s.micHold = event;
-        _voiceEvent(s, VoiceEvent(action), effects);
-      }
-    case ReleaseMic(:final hold):
-      _releaseMic(s, hold, effects);
-    case CancelVoiceStart(:final seq):
-      if (s._voiceRequest case final request?
-          when request.seq == seq && s.voice?.phase == VoicePhase.idle) {
-        s._voiceRequest = (seq: seq, action: request.action, cancel: true);
-      }
     case FolderEvent():
       _folderEvent(s, event, effects);
     case CatalogEvent():
       _catalogEvent(s, event, effects);
     case CoreSnapshot(:final snapshot, :final located):
       if (located != null) s.filing.remove(located);
-      _onSnapshot(s, snapshot, w, event.preview);
+      _onSnapshot(s, snapshot, effects, event.preview);
     case CoreStopped(:final reason):
       s.coreStopped ??= reason;
-      s.voice = null;
-      s.voiceError = null;
-      s._voiceRequest = null;
-      s._supersededVoice.clear();
-      s._creatingNote = null;
       s._startingChat = null;
-      s._continuing = null;
       s._blockRequest = null;
       if (s.dialog case MembersDialog(:final review) when review != null) {
         s.dialog = null;
@@ -4422,7 +4455,18 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s._commands = const [];
       s.convs[s.activeChat]?._endRecall();
       if (s.dialog case PostDialog d) s.dialog = d._refused(reason);
+      for (final c in s.convs.values) {
+        if (c.editing case final e? when e.sent != null) {
+          c.editing = e._refused(reason);
+        }
+      }
+      for (final d in [s.dialog, ...s.aside.values]) {
+        if (d is PollDialog) {
+          s._change(d, d._next(action: d.action, error: reason));
+        }
+      }
       if (s.dialog case ChannelDialog d) s.dialog = d._refused(reason);
+      if (s.title case final d?) s.title = d._refused(reason, refused: false);
       s.creation = s.dialog is NewChannelDialog
           ? _CreationRefused(s.creation.name, reason)
           : const _Naming();
@@ -4447,9 +4491,11 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.reacting.clear();
       s.adding.clear();
       s.removing.clear();
+      s.leaving.clear();
+      s.leftOut.clear();
       s.exchanging.clear();
       s._showing.clear();
-      s.previewing.clear();
+      s.voting.clear();
       s.displaying.clear();
       s.discordRequest = null;
       s.revealDiscord.clear();
@@ -4466,11 +4512,6 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.offering.clear();
       s.browsing.clear();
       s.stopping.clear();
-      s.marks.clear();
-      // A note keeps its text, and says that it goes nowhere.
-      for (final key in s.notes.keys.toList()) {
-        _note(s, key, const Stopped(), w);
-      }
     case ReviewDrafts():
       if (s.dialog == null || s.dialog is NetworkSetupDialog || s.inFriends) {
         s.dialog = const DraftsDialog();
@@ -4545,107 +4586,17 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (sent != null) _restore(s, sent, withheld: true);
     case ShowStatus(:final message):
       s.dialog ??= StatusDialog(message);
-    case EditWithheld(:final key, :final seq):
-      final note = s.notes[key];
-      _note(s, key, EditRefused.withheld(seq), w);
-      // Nothing left this device. On a verified return offer the latest
-      // draft, even if no more keys arrived during the write.
-      if (note != null &&
-          note.sent?.seq == seq &&
-          note.unavailable &&
-          note.canType) {
-        s.notes[key]!.problem = null;
-      }
-    case DraftsSetAside():
-      // A bad checkpoint blocked every edit from the first snapshot.
-      // Typing in this window is safe to retry, but only on request.
-      for (final entry in s.notes.entries.toList()) {
-        final note = entry.value;
-        if (note.sent case final sent?) {
-          _note(
-            s,
-            entry.key,
-            EditRefused(
-              sent.seq,
-              'draft',
-              'draft storage was unavailable',
-              null,
-            ),
-            w,
-          );
-        } else if (note.unsentDraft && note.problem == null) {
-          s.notes[entry.key] = note.copy()
-            ..problem = const Refusal('draft', 'draft storage was unavailable');
-        }
-      }
-    case DiscardUnavailable(:final note):
-      final key = noteLink(note.chat, note.id);
-      final facts = note.facts;
-      if (s.dialog is! DraftsDialog ||
-          s.notes[key] != note ||
-          !note.unavailable ||
-          facts == null) {
-        return;
-      }
-      // Forget the request as well as later typing. A late answer is
-      // ordinary committed news; it cannot rebase or resend this draft.
-      s.notes[key] = NotesSync(chat: note.chat, id: note.id)
-        ..version = note.version + 1;
-      _note(s, key, CoreDoc(facts), w);
-      s.notes[key]!
-        ..unavailable = true
-        ..wasEditable = note.wasEditable
-        ..revoked = note.revoked || note.sent != null || note.localCopy
-        ..stopped = note.stopped;
-    case RestoreNote(:final note, :final singleWriter, :final observed):
-      final key = noteLink(note.chat, note.id);
-      final fresh = s.doc(note.chat, note.id);
-      if (fresh == null || s.coreStopped != null || s.notes.containsKey(key)) {
-        return;
-      }
-      final result = recoverNote(
-        note,
-        fresh,
-        singleWriter: singleWriter,
-        observed: observed,
-        paused: s.core.textOnly,
-        seq: s.nextSeq,
-        token: w.token(),
-      );
-      _applyNote(s, key, result, w);
-    case ContinueNotes(:final scope, :final prefix):
-      if (scope == s.channelScope && s.continuation == prefix) {
-        s._continuing = s.nextSeq;
-        _send(s, effects, Command.continueNotes(prefix));
-      }
-    case OpenNote(:final chat, :final id, :final beside):
-      final key = noteLink(chat, id);
-      final doc = s.doc(chat, id);
-      if (s.core.networkId != null && doc == null) return;
-      if (!s.notes.containsKey(key)) {
-        if (doc == null) return;
-        s.notes[key] = NotesSync(chat: chat, id: id);
-        _note(s, key, CoreDoc(doc), w);
-        if (s.coreStopped != null) _note(s, key, const Stopped(), w);
-      }
-      if (s.dialog is DraftsDialog || s.dialog is PickerDialog) s.dialog = null;
-      _select(s, key, beside: beside);
-    case NoteInput(:final key, :final event):
-      if (s.core.notesPaused) return;
-      // What the person does in the note, and what its field says of
-      // itself; what the core says comes by its snapshots only.
-      if (event is Typed ||
-          event is Drawn ||
-          event is Undo ||
-          event is Redo ||
-          event is SendAgain ||
-          event is Discard) {
-        _note(s, key, event, w);
-      }
+    case FilmNamed(:final name):
+      if (name == null) _close(s, filmPane);
+      s.film = name;
     case SelectChat(:final chat, :final beside) when s.isDirect(chat):
       _openPerson(s, effects, chat.substring(1), beside: beside);
     case LayoutEvent():
       _layoutEvent(s, event);
+    case FilesEvent():
+      s._filesEvent(event, effects);
+    case PollEvent():
+      _pollEvent(s, event, effects);
     case ChannelEvent():
       _channelEvent(s, event, effects);
     case PostEvent():
@@ -4653,40 +4604,39 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
     case ComposerEvent():
       _composerEvent(s, event, effects);
     case Escape():
-      if (s.micHold != null) return;
-      if (s.voiceReview != null) {
-        s.voiceReview = null;
-      } else if (s.jump != null) {
+      // A branch below needs its condition in takesEscape as well: without it the
+      // branch never runs.
+      if (!s.takesEscape) return;
+      if (s.jump != null) {
         s.jump = null;
       } else if (s.dialog case MembersDialog d when d.review != null) {
         if (s.savingBlocks) return;
         s.dialog = d.review!.fromChat ? null : d.update();
       } else if (s.dialog case WatchHostDialog(:final back)) {
         s.dialog = back;
-      } else if (s.dialog case CatalogDialog d) {
-        if (d.sent != null && s.coreStopped == null) s.catalogWaiting = d;
-        s.dialog = null;
-      } else if (s.dialog case PostDialog d) {
-        _closePost(s, d);
+      } else if (s.dialog is CatalogDialog) {
+        _toChats(s);
+      } else if (s.dialog case PostDialog(sent: _?)) {
+        // Its answer is on the way.
+        return;
+      } else if (s.dialog case PollDialog d) {
+        _closePoll(s, d);
       } else if (s.dialog != null) {
         s.dialog = null;
       } else if (s.drawerOpen) {
         s.drawerOpen = false;
-      } else if (s.finding != null) {
-        s.finding = null;
-      } else if (s.notes[s.activeChat] case NotesSync(
-        unavailable: true,
-        :final chat,
-      )) {
-        // Keep the keyboard in the note for copying until the person
-        // explicitly leaves. Never guess a different destination.
-        return _apply(
-          s,
-          s.chat(chat) == null ? const OpenPicker() : SelectChat(chat),
-          w,
-        );
-      } else {
-        s.convs[s.activeChat]?.quote = null;
+      } else if (s.typesInHeader) {
+        s
+          ..finding = null
+          ..title = null;
+      } else if (s._filesEscape(s.activeChat) case final end?) {
+        end();
+      } else if (s.convs[s.activeChat] case final c?) {
+        if (c.editing == null) {
+          c.quote = null;
+        } else if (c.editing!.sent == null) {
+          c._endEdit();
+        }
       }
     case OpenDownloads():
       if (s.dialog is SettingsDialog &&
@@ -4704,6 +4654,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         s.drawerOpen = false;
         s.dialog = const SettingsDialog();
       }
+    case ShowOwnFolder(:final path):
+      effects.add(OpenFile(path));
     case OpenOverview():
       if (s.dialog == null && s.activeItem != null) {
         s.dialog = const OverviewDialog();
@@ -4725,31 +4677,6 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       _directoryEvent(s, event, effects);
     case BlockEvent():
       _blockEvent(s, event, effects);
-    case OpenNewNote():
-      if (s.dialog == null && s.canCreateNote) {
-        s.drawerOpen = false;
-        s.dialog = const NewNoteDialog();
-      }
-    case NoteTitleChanged(:final title):
-      if (s.dialog is NewNoteDialog && !s.creatingNote) {
-        s.noteTitle = title;
-        s.noteTitleError = null;
-      }
-    case CreateNote():
-      if (s.dialog is NewNoteDialog && !s.creatingNote && s.canCreateNote) {
-        final title = s.noteTitle.trim();
-        if (title.isEmpty ||
-            !singleLineChannelName(title) ||
-            utf8.encode(title).length > 128) {
-          s.noteTitleError =
-              'Enter a single-line title of up to 128 UTF-8 bytes.';
-          return;
-        }
-        final token = w.token();
-        s._creatingNote = (seq: s.nextSeq, token: token, origin: s.activeChat);
-        s.noteTitleError = null;
-        _send(s, effects, Command.createNote(title, token));
-      }
     case OpenNewChannel():
       if (s.dialog == null && s.canCreateChannel) {
         s.drawerOpen = false;
@@ -4780,11 +4707,12 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         s.drawerOpen = false;
         s.dialog = null;
       }
-    case OpenPicker(:final beside, :final filter):
+    case OpenPicker(:final beside, :final filter, :final chat):
       if (s.dialog == null && (s.activeItem != null || s.chats.isNotEmpty)) {
         s.dialog = PickerDialog(
           beside: beside,
           filter: filter,
+          chat: chat,
           query: filter == PickerFilter.messages ? s.finding?.query ?? '' : '',
         );
       }
@@ -4795,6 +4723,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           query: query,
           beside: d.beside,
           filter: filter ?? d.filter,
+          // Another part of the palette is not about one chat.
+          chat: filter == null ? d.chat : null,
         );
         s.dialog = s.core.networkId == null
             ? next
@@ -4802,6 +4732,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
                 query: query,
                 filter: next.filter,
                 beside: d.beside,
+                chat: next.chat,
                 target: s._pickerTarget(next, s._matches(next)),
               );
       }
@@ -4822,7 +4753,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case FindInChat(:final chat, :final query, :final target, :final beside):
       if (s.chat(chat) == null) return;
-      final matches = s.messageMatches(query, chat: chat);
+      final matches = s.messageMatches(query, chat);
       final hit =
           target ??
           (query.trim().isEmpty ? null : matches.map(s.positionOf).firstOrNull);
@@ -4841,7 +4772,17 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           ..restoreAnchor = null
           ..catchUp = null;
       }
-      s.finding = (chat: chat, query: query, target: hit);
+      s
+        ..title = null
+        ..finding = (chat: chat, query: query, target: hit);
+    case OpenFound():
+      s._openFound(event);
+    case SearchAnswered():
+      s._found(event);
+    case SearchFurther(:final index):
+      s._further(index);
+    case Jumped(:final chat):
+      s.convs[chat]?.jump = null;
     case OpenAccount():
       if (s.dialog == null) {
         s.drawerOpen = false;
@@ -4849,9 +4790,6 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case OpenLink(:final url):
       if (s.dialog != null || s.drawerOpen) return;
-      if (noteAt(url) case (:final chat, :final id)) {
-        return _apply(s, OpenNote(chat, id), w);
-      }
       final uri = webAddress(url);
       if (uri != null) effects.add(LaunchLink(uri));
     case LinkFailed(:final url):
@@ -4870,6 +4808,22 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           messageText: text,
         );
       }
+    case NoLongerAdminRead(:final scope):
+      if (scope == s.channelScope && s.noLongerAdmin) {
+        s.channelPrefs = s.channelPrefs.copyWith(admin: false);
+      }
+    case SetVoiceEffect(:final scope, :final effect, :final enabled):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.switched({effect: enabled});
+      }
+    case SetSpeechMark(:final scope, :final mark):
+      if (scope == s.channelScope && mark != s.channelPrefs.speechMark) {
+        s.channelPrefs = s.channelPrefs.copyWith(speechMark: (mark,));
+      }
+    case SetFilmVolume(:final scope, :final level):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.copyWith(filmVolume: level);
+      }
     case SetChatFont(:final scope, :final variableWidth):
       if (scope == s.channelScope &&
           variableWidth != s.channelPrefs.variableWidth) {
@@ -4881,11 +4835,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       :final option,
       :final target,
     ):
-      if (scope == s.channelScope &&
-          (option == NoteOption.hide
-              ? s.core.networkId != null &&
-                    s.doc(generalChannel.id, chat) != null
-              : s.canCustomizeChannel(chat))) {
+      if (scope == s.channelScope && s.canCustomizeChannel(chat)) {
         s.channelPrefs = s.channelPrefs.toggle(chat, option, target: target);
       }
     // No second copy here: the next snapshot shows it, or a refusal.
@@ -4903,7 +4853,9 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         if (s.channelPrefs.externalMedia != choices.externalMedia) {
           s.previewEpoch++;
         }
-        s.channelPrefs = choices;
+        s.channelPrefs = choices.copyWith(
+          admin: choices.admin || (s.isAdmin ?? false),
+        );
       }
       s.channelError = error;
     case JumpStart():
@@ -4919,41 +4871,61 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         return;
       }
       s.jump = null;
-      _apply(s, GoToNumber(int.parse('$typed$digit'), beside: beside), w);
+      _apply(s, GoToNumber(int.parse('$typed$digit'), beside: beside), effects);
     case JumpCancel():
       s.jump = null;
     case JumpTimeout(:final token):
       if (token == s.jumpToken) s.jump = null;
     case Navigate(:final nav):
       if (s.dialog == null) _navigate(s, nav);
-    case Scrolled(:final chat, :final atEnd, :final offset):
+    case Scrolled(:final chat, :final atEnd):
       final c = s.convs[chat];
       if (c == null) return;
-      c.atEnd = atEnd;
-      c.scroll = offset;
+      if (atEnd) return c.toLatest();
+      c.atEnd = false;
       c.restoreAnchor = null;
       c.catchUp = null;
+    case LoadAround(:final chat, :final middle, :final count):
+      final c = s.convs[chat], part = s.core.loadedPart(chat);
+      if (c == null || part == null) return;
+      c.at = middle;
+      if (!part.fits(count)) c.limit = (4 * count / 200).ceil() * 200;
+    case LoadAgain(:final chat):
+      if (s.core.loadedPart(chat)?.failure != null) _ask(s, effects, chat);
+    case ToggleSpoiler(:final row, :final start):
+      final open = {
+        for (final spoiler in spoilers(row.text))
+          if (s.spoilerOpen(row, spoiler.start) != (spoiler.start == start))
+            spoiler.start,
+      };
+      s._openSpoilers[(row.chat, row.id)] = (row.text, open);
     case Displayed(:final row):
       if (!s.shouldReportDisplay(row)) return;
-      final eventId = row.eventId!;
+      final end = s.endAt(row)!;
       final arrival = s.core.arrivalOf(row.chat);
       s.convs[row.chat]!
-        ..displayed = eventId
+        ..displayed = end
         ..displayedArrival = arrival
         ..displayFailedAt = null;
-      s.displaying[s.nextSeq] = (row.chat, eventId);
-      _send(s, effects, Command.displayed(row.chat, eventId, arrival: arrival));
+      s.displaying[s.nextSeq] = (row.chat, end);
+      _send(
+        s,
+        effects,
+        s.core.opensWindows
+            ? Command.displayedTo(row.chat, end, arrival: arrival!)
+            : Command.displayed(row.chat, end),
+      );
     case JumpToLatest(:final chat):
       if (!_focus(s, chat)) return;
-      s.convs[chat]?.restoreAnchor = null;
-      s.convs[chat]?.catchUp = null;
       if (s.discordHistory?.newer != null) {
+        s.convs[chat]?.restoreAnchor = null;
+        s.convs[chat]?.catchUp = null;
         _browseDiscord(s, effects, DiscordDirection.latest);
       } else {
         if (chat == generalChannel.id || s.isDiscord(chat)) {
           s.revealDiscord.remove(chat);
         }
-        s.convs[chat]?.atEnd = true;
+        s.convs[chat]?.toLatest();
       }
     case BrowseDiscord(:final chat, :final history, :final direction):
       // A menu can outlive the view and cursor it was opened for.
@@ -4964,17 +4936,19 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       }
     case OpenMessage(:final chat, :final id):
       if (s.coreStopped != null || !s.listed(chat)) return;
-      if (s.dialog is DraftsDialog || s.dialog is PickerDialog) s.dialog = null;
+      _toChats(s);
       _select(s, chat, beside: false);
       final last = s.rowsOf(chat).lastOrNull?.id;
       if (id != null && id != last && s.row(chat, id) != null) {
         s.revealDiscord[chat] = id;
         s.conv(chat).atEnd = false;
       } else if (id == last) {
-        _apply(s, JumpToLatest(chat), w);
+        _apply(s, JumpToLatest(chat), effects);
       }
     case DiscordRevealed(:final id):
       s.revealDiscord.removeWhere((_, target) => target == id);
+    case SoundReported(:final silent):
+      s.silent = silent;
     case WindowFocusChanged(:final focused):
       s.windowFocused = focused;
     case ViewportChanged(:final fit, :final lines):
@@ -5126,6 +5100,8 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (s.hasCalendar(row.chat) && s.core.calendar?.contains(row) == true) {
         s.dismissedEvents.add(row.bannerKey);
       }
+    case ShowNotes(:final chat):
+      if (s.dialog == null && s.listed(chat)) s.dialog = NotesDialog(chat);
     case ShowCalendar(:final chat, :final time):
       if (s.dialog == null && s.hasCalendar(chat)) {
         s.dialog = CalendarDialog(chat);
@@ -5200,20 +5176,24 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       s.revealToken += 1;
     case FileRevealed(:final token):
       if (token == s.revealToken) s.reveal = null;
-    case AttachFile(:final chat, :final paths, :final pasted):
-      final waits = pasted && s.core.fileUses != null;
+    case AttachFile(:final chat, :final paths, :final afterwards):
+      final waits = afterwards && s.core.fileUses != null;
       if (s.dialog != null && !waits ||
           s.chat(chat) == null ||
           !s.canAttachIn(chat)) {
         return;
       }
       if (s.coreStopped != null) return;
+      if (s._editHolds(chat)) {
+        if (!waits) _focus(s, chat);
+        return;
+      }
       if (paths != null &&
           (!waits && !s.canCompose(chat) || selectionProblem(paths) != null)) {
         return;
       }
       // The file is for the chat whose composer was used.
-      if (!pasted) _focus(s, chat);
+      if (!afterwards) _focus(s, chat);
       if (s.core.fileUses != null && paths != null) {
         s._forgetRefusals(chat);
         for (final path in paths.toSet()) {
@@ -5227,16 +5207,25 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           : paths == null
           ? FileOfferDialog(chat)
           : FileOfferDialog._files(chat, paths.toSet().toList());
-    case AttachLoose(:final chat, :final files, :final nowMs, :final pasted):
-      if (s.dialog != null && !pasted ||
+    case AttachLoose(
+      :final chat,
+      :final files,
+      :final nowMs,
+      :final afterwards,
+    ):
+      if (s.dialog != null && !afterwards ||
           s.coreStopped != null ||
           s.core.fileUses == null ||
           s.chat(chat) == null ||
           !s.canAttachIn(chat) ||
-          !pasted && !s.canCompose(chat)) {
+          !afterwards && !s.canCompose(chat)) {
         return;
       }
-      if (!pasted) _focus(s, chat);
+      if (s._editHolds(chat)) {
+        if (!afterwards) _focus(s, chat);
+        return;
+      }
+      if (!afterwards) _focus(s, chat);
       s._forgetRefusals(chat);
       for (final (:name, :bytes, :problem) in files) {
         final shown = validFolderComponent(name)
@@ -5248,14 +5237,27 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
           _addFile(s, effects, chat, shown, bytes: bytes);
         }
       }
-    case FilesRefused(:final chat, :final reason, :final pasted):
-      if (!pasted) _focus(s, chat);
+    case FilesRefused(:final chat, :final reason, :final afterwards):
+      if (!afterwards) _focus(s, chat);
       s._forgetRefusals(chat);
       s.notTaken.add((chat: chat, text: reason));
     case SaveFile(:final row, :final part):
       final item = row.eventId;
       if (s.coreStopped != null || item == null) return;
+      s._putAway.remove(_filePlace(row, part));
       _send(s, effects, Command.saveFile(row.chat, item, part));
+    case LeaveOut(:final id):
+      if (s.coreStopped != null) return;
+      final file = s.adding.remove(id);
+      if (file == null) return;
+      s.leftOut.add(id);
+      s.leaving[s.nextSeq] = file.chat;
+      _send(s, effects, Command.leaveOut(id));
+    case TakeBack(:final id):
+      if (s.coreStopped != null) return;
+      if (!s.pending.values.any((sent) => sent.id == id)) return;
+      s.leftOut.add(s.nextSeq);
+      _send(s, effects, Command.takeBack(id));
     case CancelFile(:final use):
       if (s.coreStopped != null) return;
       if (use.item.isEmpty) {
@@ -5265,6 +5267,13 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
         s.removing[s.nextSeq] = use;
         _send(s, effects, Command.removeFile(use.part));
       } else {
+        if (use.state case FileUseState.noAccess || FileUseState.unreadable) {
+          // The core ends a copy that is still to be made, and keeps the
+          // bytes and the state: they could be the last ones.
+          final place = (use.chat, use.item, use.part);
+          s._shown.add(place);
+          s._putAway.add(place);
+        }
         _send(s, effects, Command.cancelFile(use.chat, use.item, use.part));
       }
     case Choosing(:final open):
@@ -5286,6 +5295,7 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (unasked ? s.askedToShow(row, part) : !s.canShow(row, part)) return;
       final ref = _filePlace(row, part);
       s._shown.add(ref);
+      s._putAway.remove(ref);
       s._showing[s.nextSeq] = (ref, unasked);
       _send(s, effects, Command.showFile(row.chat, item, part));
     case NotAPicture(:final hash):
@@ -5295,6 +5305,9 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       if (s.dialog != null || item == null) return;
       _focus(s, row.chat);
       s.dialog = PictureDialog(row.chat, item, part);
+    case TrySaveAgain(:final use):
+      if (s.coreStopped != null) return;
+      _send(s, effects, Command.showFile(use.chat, use.item, use.part));
     case SaveElsewhere(:final use):
       // The large view of a picture has this button too, and makes way.
       if (s.coreStopped == null &&
@@ -5356,45 +5369,19 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       // Nothing is sent of a path the core would have to guess at, nor
       // while it is busy with another file, which it would refuse.
       if (d is! FileOfferDialog ||
-          (review != null || d.selection != null) && review != d ||
-          d.sent != null ||
-          pathProblem(d.path) != null ||
-          s.attachBlocked(d.chat) != null ||
-          s.core.simulated) {
+          (review != null || d.selection != null) && review != d) {
         return;
       }
-      if (s.chat(d.chat) == null || s.activeChat != d.chat) return;
-      if (s.isDirect(d.chat)) {
-        if (s.savingCouriers) return;
-        if (s._needsDisclosure) {
-          s.courierError = null;
-          s.dialog = CourierDialog(s.memberScope, offer: d);
-          return;
-        }
-      }
-      if (s.core.fileUses != null) {
-        s.dialog = null;
-        _addFile(s, effects, d.chat, d.path);
-        return;
-      }
-      // A new id each time: the same id with another file is a conflict.
-      final id = _newPostId(s, d.chat);
-      s.offering.add(s.nextSeq);
-      s.dialog = d._update(sent: s.nextSeq);
-      _send(
-        s,
-        effects,
-        Command.file(op: 'offer', chat: d.chat, id: id, path: d.path),
-      );
+      if (s.activeChat == d.chat) _offer(s, effects, d);
     case StopFileWork(:final seq):
       final pending = s.core.filePending;
       if (pending == null || pending.seq != seq || !s.fileStoppable(pending)) {
         return;
       }
       // If Stop races a successful receipt, don't start the next file.
-      if (s.dialog case FileOfferDialog d
-          when d.sent == seq && d.selection != null) {
-        s.dialog = FileOfferDialog._files(d.chat, [d.path], sent: seq);
+      final d = s._asked<FileOfferDialog>((d) => d.sent == seq);
+      if (d?.selection != null) {
+        s._change(d!, FileOfferDialog._files(d.chat, [d.path], sent: seq));
       }
       s.stopping[s.nextSeq] = seq;
       _send(s, effects, Command.fileCancelPending(seq));
@@ -5448,6 +5435,45 @@ void _apply(UiState s, UiEvent event, _Wiring w) {
       );
       _askFile(s, effects, d.file, 'export', path: d.path);
   }
+}
+
+/// Offers the first file of [d], in front or set aside.
+void _offer(
+  UiState s,
+  List<Effect> effects,
+  FileOfferDialog d, {
+  String? said,
+}) {
+  if (d.sent != null ||
+      pathProblem(d.path) != null ||
+      s.attachBlocked(d.chat) != null ||
+      s.core.simulated ||
+      s.chat(d.chat) == null) {
+    return;
+  }
+  if (s.isDirect(d.chat)) {
+    if (s.savingCouriers) return;
+    if (s._needsDisclosure) {
+      if (s.dialog != d) return;
+      s.courierError = null;
+      s.dialog = CourierDialog(s.memberScope, offer: d);
+      return;
+    }
+  }
+  if (s.core.fileUses != null) {
+    s._change(d, null);
+    _addFile(s, effects, d.chat, d.path);
+    return;
+  }
+  // A new id each time: the same id with another file is a conflict.
+  final id = _newPostId(s, d.chat);
+  s.offering.add(s.nextSeq);
+  s._change(d, d._update(sent: s.nextSeq, refused: said));
+  _send(
+    s,
+    effects,
+    Command.file(op: 'offer', chat: d.chat, id: id, path: d.path),
+  );
 }
 
 void _askFile(

@@ -1,13 +1,15 @@
 //! Files on their way into the message field, and the pixels of pictures.
-use iroh_blobs::api::TempTag;
-use lalia_core::{Original, PlaceData};
+use iroh_blobs::api::{self, RequestError, TempTag};
+use lalia_core::{Chosen, Original, OwnPath, PlaceData};
 use lalia_pictures::{
     MAX_BYTES, Pixels, Place, ending, named_like_a_place, pasted, shape, without_place,
 };
+use tokio::sync::OwnedRwLockReadGuard;
 
+use super::in_place::open_plain;
 use super::*;
 
-/// What goes into the store.
+/// What goes into the store, if it does not stay where it is.
 enum Source {
     /// Too large for the memory. Judged by its start, which has this hash.
     File(PathBuf, BlobHash),
@@ -16,6 +18,8 @@ enum Source {
 
 struct Prepared {
     source: Source,
+    /// It is sent as it lies there. Its start has this hash.
+    lies: Option<(PathBuf, BlobHash)>,
     shape: Option<(u32, u32)>,
     place: Option<PlaceData>,
     /// Of a cleaned picture that lies on this computer.
@@ -27,20 +31,23 @@ impl Prepared {
         Self {
             shape: shape(&bytes).map(|s| (s.width, s.height)),
             source: Source::Content(bytes),
+            lies: None,
             place,
             original: None,
         }
     }
 }
 
-fn hash_of(bytes: &[u8]) -> BlobHash {
-    BlobHash::from_bytes(*iroh_blobs::Hash::new(bytes).as_bytes())
+/// A chosen file is on this disk. While this lives nothing clears it away.
+struct Kept {
+    file: FileRef,
+    at: Option<OwnPath>,
+    _tag: Option<TempTag>,
+    _placing: Option<OwnedRwLockReadGuard<()>>,
 }
 
-/// Opening something else could wait for ever.
-fn open_plain(path: &Path) -> Result<std::fs::File> {
-    ensure!(std::fs::metadata(path)?.is_file(), "not a plain file");
-    Ok(std::fs::File::open(path)?)
+fn hash_of(bytes: &[u8]) -> BlobHash {
+    BlobHash::from_bytes(*iroh_blobs::Hash::new(bytes).as_bytes())
 }
 
 /// The original, if it still has the content that was cleaned. These very
@@ -106,11 +113,17 @@ fn prepare(path: PathBuf, original: bool) -> Result<Option<Prepared>> {
         }
         Place::Unreadable => return Ok(None),
     };
+    let start = hash_of(&bytes);
+    let lies = Some((path.clone(), start));
     Ok(Some(if whole {
-        Prepared::of(bytes, place)
+        Prepared {
+            lies,
+            ..Prepared::of(bytes, place)
+        }
     } else {
         Prepared {
-            source: Source::File(path, hash_of(&bytes)),
+            source: Source::File(path, start),
+            lies,
             shape: None,
             place,
             original: None,
@@ -135,24 +148,43 @@ fn named(name: &str, bytes: &[u8]) -> String {
     clean_name(&format!("{stem}.{ending}"))
 }
 
+/// The store deleted the same bytes at that moment, because nothing had needed
+/// them before.
+const LOST: &str = "Lalia lost this file while it was added. Choose it again.";
+
+/// The store can also meet that while it still adds: it puts the file in its
+/// place, a deletion that ran takes it away, and then it cannot open it.
+pub(super) fn is_gone(error: &RequestError) -> bool {
+    matches!(error, RequestError::Inner { source: api::Error::Io(error), .. }
+        if error.kind() == ErrorKind::NotFound)
+}
+
 impl Node {
     /// Copy a file of this computer into the store, to be sent in this chat.
     /// It is durable before the message field shows it. Place and camera data
     /// of a picture stay out unless the person wants the `original`. None if
-    /// they cannot be removed: then nothing waits.
+    /// they cannot be removed: then nothing waits. It waits under this number,
+    /// which came from `next_draft_file`.
     pub async fn add_draft_file(
         &self,
+        number: u32,
         chat: AudienceId,
         feature: FeatureLabel,
         path: PathBuf,
         original: bool,
-    ) -> Result<Option<(u32, FileRef)>> {
+    ) -> Result<Option<FileRef>> {
         let raw = path.file_name().context("not a file")?.to_string_lossy();
         let name = clean_name(&raw);
-        let prepared = self.tasks.blocking(move || prepare(path, original));
+        let disk = self.files.disk(&path).await?;
+        let _one = self.files.choosing.enter(disk.clone()).await;
+        let before = self.files.before_read(&path);
+        let prepared = self
+            .files
+            .disks
+            .on(&disk, before, move || prepare(path, original));
         match prepared.await?? {
             Some(prepared) => self
-                .add_draft(chat, feature, name, prepared)
+                .add_draft(number, chat, feature, name, prepared, &disk)
                 .await
                 .map(Some),
             None => Ok(None),
@@ -163,11 +195,12 @@ impl Node {
     /// program.
     pub async fn add_draft_picture(
         &self,
+        number: u32,
         chat: AudienceId,
         feature: FeatureLabel,
         name: String,
         bytes: Vec<u8>,
-    ) -> Result<(u32, FileRef)> {
+    ) -> Result<FileRef> {
         let made = self.tasks.blocking(move || {
             let small = u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_BYTES);
             ensure!(
@@ -187,16 +220,22 @@ impl Node {
             Ok((named(&name, &bytes), Prepared::of(bytes, place)))
         });
         let (name, prepared) = made.await??;
-        self.add_draft(chat, feature, name, prepared).await
+        self.add_draft(number, chat, feature, name, prepared, "")
+            .await
+    }
+
+    /// Files wait in the order of these numbers, so a person who chooses
+    /// several takes the numbers one after the other.
+    pub async fn next_draft_file(&self) -> Result<u32> {
+        self.input(|s| s.store.next_draft_file()).await
     }
 
     /// The waiting picture `number` shall be its original, with the place and
     /// camera data, or the cleaned one. Nothing happens if it is that already,
     /// or if it was removed or sent meanwhile.
     pub async fn use_original(&self, number: u32, original: bool) -> Result<()> {
-        // In the order in which they came, so the last wish counts. And one
-        // large picture at a time is enough.
-        let _one = self.files.exchanging.lock().await;
+        // In the order in which they came, so the last wish counts.
+        let _one = self.files.exchanging.enter(number).await;
         let found = self.input(move |s| s.store.draft_original(number)).await?;
         let Some((old, known)) = found else {
             return Ok(());
@@ -204,9 +243,23 @@ impl Node {
         if (old.hash == known.hash) == original {
             return Ok(());
         }
+        let disk = if original {
+            self.files.disk(&known.path).await?
+        } else {
+            String::new()
+        };
         let prepared = if original {
-            match self.tasks.blocking(move || read_original(&known)).await? {
-                Ok(bytes) => Prepared::of(bytes, None),
+            let lies = Some((known.path.clone(), known.hash));
+            let before = self.files.before_read(&known.path);
+            let read = self
+                .files
+                .disks
+                .on(&disk, before, move || read_original(&known));
+            match read.await? {
+                Ok(bytes) => Prepared {
+                    lies,
+                    ..Prepared::of(bytes, None)
+                },
                 Err(error) => {
                     self.input(move |s| {
                         s.store.forget_original(number);
@@ -217,13 +270,13 @@ impl Node {
                 }
             }
         } else {
-            let store = self.files.store().await?;
-            let bytes = store.blobs().get_bytes(blob(old.hash)).await;
+            let bytes = self.files.bytes(old.hash, old.size, 0..old.size).await;
             let bytes = bytes.map_err(|error| {
                 tracing::warn!(?error, "read a waiting picture");
                 self.files.doubt(old.hash);
                 anyhow::anyhow!("This device cannot read it from its disk now.")
             })?;
+            let bytes = bytes.context(in_place::CHANGED)?;
             let cleaned = self.tasks.blocking(move || match without_place(&bytes) {
                 Place::Removed(clean) => Some(Prepared::of(clean, None)),
                 Place::Clean | Place::MayHold | Place::Unknown | Place::Unreadable => None,
@@ -237,71 +290,138 @@ impl Node {
         } else {
             PlaceData::Removed
         };
-        let (_tag, file) = self.keep(old.name, prepared.source, prepared.shape).await?;
-        self.input(move |s| s.store.exchange_draft_file(number, old.hash, &file, place))
+        let name = old.name;
+        let Kept {
+            file,
+            at,
+            _tag,
+            _placing,
+        } = self
+            .keep(name, prepared.source, prepared.lies, prepared.shape, &disk)
             .await?;
+        self.save_input(move |s| {
+            s.store
+                .exchange_draft_file(number, old.hash, &file, place, at.as_ref())
+        })
+        .await?;
         Ok(())
     }
 
     async fn add_draft(
         &self,
+        number: u32,
         chat: AudienceId,
         feature: FeatureLabel,
         name: String,
         prepared: Prepared,
-    ) -> Result<(u32, FileRef)> {
+        disk: &str,
+    ) -> Result<FileRef> {
         let Prepared {
             source,
+            lies,
             shape,
             place,
             original,
         } = prepared;
-        let (_tag, file) = self.keep(name, source, shape).await?;
+        let Kept {
+            file,
+            at,
+            _tag,
+            _placing,
+        } = self.keep(name, source, lies, shape, disk).await?;
         let saved = file.clone();
-        let number = self
-            .input(move |s| {
+        let waits = self
+            .save_input(move |s| {
+                let chosen = Chosen {
+                    place,
+                    original,
+                    at,
+                };
                 s.store
-                    .add_draft_file(chat, feature, &saved, place, original)
+                    .add_draft_file(number, chat, feature, &saved, chosen)
             })
             .await?;
-        Ok((number, file))
+        ensure!(waits, "This file was left out.");
+        Ok(file)
     }
 
-    /// Puts it into the store. The bytes are durable, and stay at least as
-    /// long as the tag lives.
+    /// Puts the list of a shared folder into the store, as `keep` does.
+    pub(in crate::sync) async fn keep_list(&self, bytes: Vec<u8>) -> Result<(TempTag, u64)> {
+        let source = Source::Content(bytes);
+        let kept = self.keep(String::new(), source, None, None, "").await?;
+        let tag = kept._tag.context("a list is always copied")?;
+        Ok((tag, kept.file.size))
+    }
+
+    /// Leaves it where it is, or puts it into the store. What it needs is
+    /// durable, and stays at least as long as the answer lives.
     async fn keep(
         &self,
         name: String,
         source: Source,
+        lies: Option<(PathBuf, BlobHash)>,
         shape: Option<(u32, u32)>,
-    ) -> Result<(TempTag, FileRef)> {
+        disk: &str,
+    ) -> Result<Kept> {
         // Its comparison with the store must not miss these bytes.
         self.files_ready().await?;
+        if let Some((path, start)) = lies
+            && let judged = Some((MAX_BYTES + 1, start))
+            && let Some(placed) = self.files.leave(path, disk, judged).await?
+        {
+            return Ok(Kept {
+                file: FileRef {
+                    hash: placed.hash,
+                    size: placed.at.size,
+                    name,
+                    shape,
+                },
+                at: Some(placed.at),
+                _tag: None,
+                _placing: Some(placed.guard),
+            });
+        }
         let needed = match &source {
             Source::Content(bytes) => u64::try_from(bytes.len())?,
             Source::File(path, _) => {
                 let path = path.clone();
-                let meta = self.tasks.blocking(move || std::fs::metadata(path));
+                let before = self.files.before_read(&path);
+                let meta = move || std::fs::metadata(path);
+                let meta = self.files.disks.on(disk, before, meta);
                 meta.await??.len()
             }
         };
         self.files.has_room(self, needed).await?;
         let store = self.files.store().await?;
-        #[cfg(feature = "test-support")]
-        if let Some(change) = self.files.change_before_copy() {
-            change();
-        }
+        self.files.before_copy();
+        let own = match &source {
+            Source::File(path, _) => Some(path.clone()),
+            Source::Content(_) => None,
+        };
         let (added, judged) = match source {
             Source::File(path, start) => {
                 (store.blobs().add_path(path).temp_tag().await, Some(start))
             }
             Source::Content(bytes) => (store.blobs().add_bytes(bytes).temp_tag().await, None),
         };
+        if added.as_ref().is_err_and(is_gone) {
+            // The person's own file, or what the store made of it.
+            let there = if let Some(own) = own {
+                let before = self.files.before_read(&own);
+                self.files
+                    .disks
+                    .on(disk, before, move || own.exists())
+                    .await?
+            } else {
+                true
+            };
+            ensure!(!there, LOST);
+        }
         let tag = added.map_err(|e| anyhow::anyhow!("read the file: {e:#}"))?;
         let hash = BlobHash::from_bytes(*tag.hash().as_bytes());
         store.sync_db().await?;
         let size = self.files.whole(hash).await?;
-        let size = size.context("Lalia lost this file while it was added. Choose it again.")?;
+        let size = size.context(LOST)?;
         if let Some(judged) = judged {
             // It was read a second time for the store.
             let start = if let Some(copy) = self.files.copy_path(hash, size) {
@@ -320,7 +440,12 @@ impl Node {
             name,
             shape,
         };
-        Ok((tag, file))
+        Ok(Kept {
+            file,
+            at: None,
+            _tag: Some(tag),
+            _placing: None,
+        })
     }
 
     /// The pixels of a file that this device has, at most `side` wide and
@@ -335,21 +460,31 @@ impl Node {
             ensure!(!barred, "You can no longer read this chat.");
             return Ok(None);
         }
-        // One at a time: each may hold a large picture in memory.
-        let _one = self.files.decoding.lock().await;
-        let store = self.files.store().await?;
-        let bytes = store.blobs().get_bytes(blob(hash)).await;
+        let disks = if uses.iter().any(|r| r.stored) {
+            BTreeSet::new()
+        } else {
+            let paths = self.files.own_paths(hash).await?.into_iter();
+            paths.map(|(at, _)| at.disk).collect()
+        };
+        let _one = self.files.decoding.enter(disks).await;
+        let bytes = self.files.bytes(hash, size, 0..size).await;
         let bytes = bytes.map_err(|e| {
             self.files.doubt(hash);
             anyhow::anyhow!("read the file: {e:#}")
         })?;
+        let Some(bytes) = bytes else {
+            if uses.iter().any(|r| r.stored) {
+                self.files.doubt(hash);
+            }
+            anyhow::bail!("This device does not have this file any more.");
+        };
         let pixels = self
             .tasks
             .blocking(move || lalia_pictures::decode(&bytes, side))
             .await?;
         if pixels.is_some() {
             // Files that nobody has looked at for longest are given up first.
-            self.input(move |s| s.store.file_shown(hash)).await?;
+            self.save_input(move |s| s.store.file_shown(hash)).await?;
         }
         Ok(pixels)
     }

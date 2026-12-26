@@ -9,7 +9,7 @@ fn check_pages(
     parent: &Post,
     moved: &Post,
     count: usize,
-    expected: [SnapshotVersion; 2],
+    (version, payload): (SnapshotVersion, &[u8]),
     limit: usize,
     trace: &mut Trace,
 ) {
@@ -47,7 +47,10 @@ fn check_pages(
     assert!(mark.payload.is_empty());
     assert_eq!(first.item, last.item);
     assert_ne!(mark.item, last.item);
-    for ((row, post), version) in [(first, parent), (last, moved)].into_iter().zip(expected) {
+    for (row, post, version, payload) in [
+        (first, parent, parent.version(), &*parent.input.payload),
+        (last, moved, version, payload),
+    ] {
         assert_eq!(row.version, version);
         if row.version == SnapshotVersion::Damaged {
             trace.same(
@@ -64,19 +67,14 @@ fn check_pages(
         assert_eq!(row.chat, post.input.chat.as_bytes());
         assert_eq!(row.device, post.input.device.as_bytes());
         assert_eq!(row.event, post.input.event_id.as_bytes());
-        assert_eq!(row.payload, post.input.payload);
-        assert_eq!(row.received, post.input.received_ms);
+        // What it says stands only in its record. A snapshot shows what is
+        // saved, also a wrong text. The window must not.
+        assert_eq!(row.payload, payload);
         assert_eq!(row.stamp, post.input.signed_time_ms);
     }
 }
 
-fn repair_without_key(
-    store: &mut CoreStore,
-    writers: &bulk::Writers,
-    moved: &Post,
-    bad: &[u8],
-    shares: &mut FixedShares,
-) {
+fn repair_between_waits(store: &mut CoreStore, moved: &Post, bad: &[u8], shares: &FixedShares) {
     let a = moved.input.chat;
     let id = moved.id();
     let db = store.sync().unwrap();
@@ -101,39 +99,48 @@ fn repair_without_key(
     assert_eq!(read(store).sequence, Some(high));
     let mut book = store.load_key_book().unwrap();
     book.keys.retain(|k| k.sender_device != moved.input.device);
-    let withdraw = TxPlan {
+    let forget = TxPlan {
         key_base: Some(store.sync().unwrap().key_base()),
         key_book: Some(book),
         ..Default::default()
     };
-    let generation = store.sync().unwrap().generation().unwrap();
-    assert!(store.commit_tx_plan(&withdraw).unwrap().sync.work);
-    shares.withdraw(store, a, moved.input.device, generation);
+    // Saved records are opened and made again with their keys.
+    let failure = store.commit_tx_plan(&forget).unwrap_err();
+    assert!(
+        format!("{failure:?}").contains("key book lost a key"),
+        "{failure:?}"
+    );
+    shares.check(store);
+    assert_eq!(small_snapshot(store), before);
     let key = read(store).key_id.unwrap();
     assert!(
-        !store
+        store
             .sync()
             .unwrap()
             .installed(a, moved.input.device, key)
             .unwrap()
     );
     // Both sides of the bad repeat are new, genuinely signed key waits.
+    let (writers, ..) = bulk::prepare_named(&[a], 2, "not installed");
     // Order by hour so that the damaged id is strictly in the middle.
     let stamp = moved.input.signed_time_ms.unwrap();
-    let side = |offset| Post::new(writers, a, 42, 4, stamp + offset);
+    let side = |offset| Post::new(&writers, a, 42, 4, stamp + offset);
     let prefix = side(3_600_000);
     let suffix = side(-3_600_000);
     let repair = action(Action::Record {
         audience: a,
         origin: Some(session(a)),
-        received_ms: moved.input.received_ms + 500,
-        records: [&prefix, moved, &suffix]
-            .into_iter()
-            .map(|p| Incoming {
-                envelope: p.envelope.clone(),
-                plaintext: Some(Plaintext::KeyMissing),
-            })
-            .collect(),
+        records: [
+            (&prefix, Plaintext::KeyMissing),
+            (moved, moved.opened()),
+            (&suffix, Plaintext::KeyMissing),
+        ]
+        .into_iter()
+        .map(|(p, plaintext)| Incoming {
+            envelope: p.envelope.clone(),
+            plaintext: Some(plaintext),
+        })
+        .collect(),
     });
     let db = store.sync().unwrap();
     let jobs = db.jobs(0).unwrap();
@@ -170,7 +177,6 @@ fn repair_without_key(
     let row = read(store);
     assert_eq!(row.status, Status::Admitted);
     assert_eq!(row.raw, moved.envelope.as_bytes());
-    assert_eq!(row.received_ms, moved.input.received_ms);
     assert_eq!(row.sequence, Some(high + 2));
     assert_eq!(row.damage, None);
     assert!(!row.unavailable);
@@ -183,12 +189,19 @@ fn repair_without_key(
     assert_eq!(store.sync().unwrap().high_water(a).unwrap(), high + 3);
 }
 
-fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
+#[derive(Clone, Copy)]
+enum Damage {
+    Text,
+    Signature,
+    Number,
+}
+
+fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize, part: Option<Damage>) {
     let dir = tempfile::tempdir().unwrap();
     let core = CoreConfig::persistent(dir.path().join("versions.sqlite"), builtin_features());
     let a = seed_aud(1);
     let mut store = open(core.clone());
-    let (writers, mut shares) = prepare(&mut store, &[a], true);
+    let (writers, shares) = prepare(&mut store, &[a], true);
     let parent = Post::new(&writers, a, index, 1, stamp);
     let other = Post::new(&writers, a, index + 1, 2, stamp + 1);
     let moved = Post::signed(
@@ -198,6 +211,7 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
                 posted_time_ms: stamp + 2,
                 text: "edited".into(),
                 link_preview: None,
+                origin: None,
                 target: MessageRef {
                     device: parent.input.device,
                     event_id: parent.input.event_id,
@@ -205,7 +219,6 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
             })
             .unwrap(),
             signed_time_ms: Some(stamp + 2),
-            received_ms: 50_003,
             ..other.input.clone()
         },
         3,
@@ -218,7 +231,7 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
             [(a, post.input.device, post.input.event_id, nr)]
         );
     }
-    let intact = || [parent.version(), moved.version()];
+    let intact = || (moved.version(), &*moved.input.payload);
     check_pages(&store, &parent, &moved, 2, intact(), limit, trace);
     let initial = small_snapshot(&store);
     drop(store);
@@ -226,27 +239,49 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
     shares.check(&store);
     assert_eq!(small_snapshot(&store), initial);
     drop(store);
-    let bad = vec![0xff, 0];
-    corrupt(
-        &core,
-        DiskCorruption::CorruptSyncRecord {
-            audience_id: a,
-            id: moved.id(),
-            bytes: bad.clone(),
+    let bytes = vec![0xff, 0];
+    let (audience_id, id) = (a, moved.id());
+    let wrong = chat_command::other_text(moved.input.payload.clone());
+    let saved = match &part {
+        None => [].as_slice(),
+        Some(Damage::Text) => &wrong,
+        Some(_) => &moved.input.payload,
+    };
+    let fault = match &part {
+        None => DiskCorruption::CorruptSyncRecord {
+            audience_id,
+            id,
+            bytes: bytes.clone(),
         },
-    );
+        // The signed bytes are made of parts, and one of them is another now.
+        Some(part) => DiskCorruption::CorruptSyncPart {
+            audience_id,
+            id,
+            part: match part {
+                Damage::Text => SyncPart::Body(wrong.clone()),
+                Damage::Signature => {
+                    SyncPart::Signature(chat_command::other_signature(moved.envelope.as_bytes()))
+                }
+                Damage::Number => SyncPart::Number(moved.sequence + 1),
+            },
+        },
+    };
+    corrupt(&core, fault);
     let mut store = open(core.clone());
+    let bad = store.sync().unwrap().record(a, id).unwrap().unwrap().raw;
+    assert_eq!(bad == bytes, part.is_none());
+    assert_ne!(bad, moved.envelope.as_bytes());
     check_pages(
         &store,
         &parent,
         &moved,
         2,
-        [parent.version(), SnapshotVersion::Damaged],
+        (SnapshotVersion::Damaged, saved),
         limit,
         trace,
     );
     shares.check(&store);
-    repair_without_key(&mut store, &writers, &moved, &bad, &mut shares);
+    repair_between_waits(&mut store, &moved, &bad, &shares);
     check_pages(&store, &parent, &moved, 2, intact(), limit, trace);
     drop(store);
     corrupt(
@@ -264,11 +299,117 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize) {
         &parent,
         &moved,
         1,
-        [parent.version(), SnapshotVersion::Damaged],
+        (SnapshotVersion::Damaged, &[]),
         limit,
         trace,
     );
+    // The edit cannot be read, so nobody knows what the message says. Neither
+    // a rebuild nor what comes after it may show it without the edit.
+    let hidden = |store: &CoreStore| {
+        let items = small_snapshot(store).items;
+        let failed = lalia_node::ItemStatus::Failed as i64;
+        assert!(!items.is_empty() && items.iter().all(|i| i.status == failed));
+    };
+    store.rebuild_view(a, store.view_version()).unwrap();
+    lalia_core::observe::old::rebuild(&mut store).unwrap();
+    hidden(&store);
+    let reaction = Post::signed(
+        &writers,
+        AcceptedInput {
+            payload: encode(&ChatPayload::Reaction {
+                posted_time_ms: stamp + 3,
+                target: MessageRef {
+                    device: parent.input.device,
+                    event_id: parent.input.event_id,
+                },
+                emoji: "👍".into(),
+                desired: lalia_proto::chat::ReactionState::Present,
+            })
+            .unwrap(),
+            event_id: seed_event(index.wrapping_add(2)),
+            signed_time_ms: Some(stamp + 3),
+            ..other.input.clone()
+        },
+        4,
+    );
+    store.commit_tx_plan(&reaction.receive(true)).unwrap();
+    hidden(&store);
     shares.finish(&mut store);
+}
+
+/// A message that is alone in its item is damaged, and then its edit comes. A
+/// good copy of the message has to find the edit.
+fn edited_while_damaged(index: u64, stamp: i64) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = seed_aud(1);
+    let stores = [false, true].map(|damaged| {
+        let path = dir.path().join(format!("{damaged}.sqlite"));
+        let core = CoreConfig::persistent(path, builtin_features());
+        let mut store = open(core.clone());
+        let (writers, shares) = prepare(&mut store, &[a], true);
+        let message = Post::new(&writers, a, index, 1, stamp);
+        let edit = Post::signed(
+            &writers,
+            AcceptedInput {
+                payload: encode(&ChatPayload::Edit {
+                    posted_time_ms: stamp + 1,
+                    text: "edited".into(),
+                    link_preview: None,
+                    origin: None,
+                    target: MessageRef {
+                        device: message.input.device,
+                        event_id: message.input.event_id,
+                    },
+                })
+                .unwrap(),
+                event_id: seed_event(index + 1),
+                signed_time_ms: Some(stamp + 1),
+                ..message.input.clone()
+            },
+            2,
+        );
+        store.commit_tx_plan(&message.receive(true)).unwrap();
+        if damaged {
+            drop(store);
+            let bytes = vec![0xff, 0];
+            let report = Damaged {
+                audience: a,
+                target: Target::Record(message.id()),
+                raw_hash: *blake3::hash(&bytes).as_bytes(),
+            };
+            corrupt(
+                &core,
+                DiskCorruption::CorruptSyncRecord {
+                    audience_id: a,
+                    id: message.id(),
+                    bytes,
+                },
+            );
+            store = open(core);
+            store
+                .commit_tx_plan(&action(Action::Damage(report)))
+                .unwrap();
+        }
+        store.commit_tx_plan(&edit.receive(true)).unwrap();
+        // One message and not two, also before the good copy comes.
+        let items = small_snapshot(&store).items;
+        assert_eq!(items.len(), 1);
+        // An ordinary message has a number below zero here.
+        assert!(items[0].row > 0, "it has an edit: {:?}", items[0]);
+        let counted = (items[0].unread, items[0].count);
+        if damaged {
+            store.commit_tx_plan(&message.receive(true)).unwrap();
+        }
+        let shown = small_snapshot(&store).items;
+        shares.finish(&mut store);
+        let shown = shown
+            .into_iter()
+            .map(|i| (i.status, i.stamp, i.unread, i.count, i.data, i.text))
+            .collect::<Vec<_>>();
+        (counted, shown)
+    });
+    assert_eq!(stores[0].1.len(), 1);
+    assert_eq!(stores[1], stores[0]);
 }
 
 #[test]
@@ -281,7 +422,14 @@ fn saved_versions_survive_departures_and_missing_originals() {
                 .max_value(7_200_000),
         );
         let limit = if tc.draw(gs::booleans()) { 1 } else { 2 };
-        versions(trace, id, stamp, limit);
+        let part = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => None,
+            1 => Some(Damage::Text),
+            2 => Some(Damage::Signature),
+            _ => Some(Damage::Number),
+        };
+        versions(trace, id, stamp, limit, part);
+        edited_while_damaged(id, stamp);
     });
 }
 
@@ -326,6 +474,13 @@ fn repair_requires_the_saved_commitment_and_audience() {
         assert_eq!(projected.version, winner.version());
         assert_eq!(projected.payload, winner.input.payload);
         projected.version = SnapshotVersion::Damaged;
+        projected.payload.clear();
+        // It keeps its place and its count.
+        let mut items = expected.items.iter_mut();
+        let shown = items.find(|i| i.chat == a.as_bytes()).unwrap();
+        shown.status = lalia_node::ItemStatus::Failed as i64;
+        shown.data.clear();
+        shown.text = None;
         drop(store);
 
         // A decodable original for the very same signer, event, author
@@ -366,7 +521,6 @@ fn repair_requires_the_saved_commitment_and_audience() {
             assert_eq!(row.event, Some(winner.input.event_id));
             assert_eq!(row.author_seq, Some(seq));
             assert_eq!(row.hour.map(|h| h.value()), winner.rank.0);
-            assert_eq!(row.received_ms, winner.input.received_ms);
             assert_eq!((row.sequence, row.origin), (None, None));
             assert!(!row.delivered && !row.unavailable);
             assert_eq!(row.charge, 0);
@@ -443,7 +597,6 @@ fn repair_requires_the_saved_commitment_and_audience() {
                             })
                             .collect(),
                         origin: Some(session(room)),
-                        received_ms: winner.input.received_ms + 1,
                     });
                     let failure = store.commit_tx_plan(&batch).unwrap_err();
                     assert!(
@@ -489,7 +642,6 @@ fn repair_requires_the_saved_commitment_and_audience() {
         assert_eq!(row.damage, None);
         assert_eq!(row.raw, winner.envelope.as_bytes());
         assert_eq!(row.sequence, Some(3));
-        assert_eq!(row.received_ms, winner.input.received_ms);
         assert_eq!(db.high_water(a).unwrap(), 3);
         check_range(
             &store,
@@ -500,7 +652,7 @@ fn repair_requires_the_saved_commitment_and_audience() {
             None,
             1,
         );
-        let repaired = small_snapshot(&store);
+        let mut repaired = small_snapshot(&store);
         assert_eq!(repaired.next_nr, expected.next_nr);
         let row = repaired
             .entries
@@ -612,6 +764,80 @@ fn repair_requires_the_saved_commitment_and_audience() {
         let ranks = [winner.rank, other.rank];
         check_range(&store, a, Set::Entries, &ranks, None, None, 1);
         assert_eq!(small_snapshot(&store), repaired);
+        drop(store);
+
+        // The version that counts is lost, and a later one that says the same
+        // comes first. It takes over the place, and the lost one stays older.
+        let id = winner.id();
+        corrupt(&core, DiskCorruption::LoseSyncRecord { audience_id, id });
+        let mut store = open(core.clone());
+        let later = Post::signed(&writers, winner.input.clone(), seq + 1);
+        let next = (a, later.input.device);
+        repaired.next_author_seq.insert(next, seq + 2);
+        for post in [&later, &winner] {
+            let result = store.commit_tx_plan(&post.receive(true)).unwrap();
+            assert_eq!(result.sync.outcomes, [Outcome::Stored]);
+            assert!(result.assigned_nrs.is_empty());
+            for e in &mut repaired.entries {
+                if e.chat == a.as_bytes() {
+                    e.version = later.version();
+                }
+            }
+            assert_eq!(small_snapshot(&store), repaired);
+        }
+        drop(store);
+
+        // One with another time is not the lost one. It comes as a new entry.
+        let id = later.id();
+        corrupt(&core, DiskCorruption::LoseSyncRecord { audience_id, id });
+        let mut store = open(core.clone());
+        let moved = Post::new(&writers, a, event, seq + 2, 3_600_000);
+        let result = store.commit_tx_plan(&moved.receive(true)).unwrap();
+        let place = (a, moved.input.device, moved.input.event_id);
+        let nr = repaired.next_nr + 1;
+        assert_eq!(result.assigned_nrs, [(place.0, place.1, place.2, nr)]);
+        drop(store);
+
+        // An app that does not know the feature saves no time. For one that
+        // knows it and cannot read the entry, any version is the lost one. One
+        // that it can read comes as a new entry.
+        let mut next = nr + 1;
+        for (n, reads) in [(3, false), (4, true)] {
+            let lost = Post::new(&writers, a, event ^ n, seq + n, stamp);
+            let mut input = lost.input.clone();
+            if !reads {
+                input.payload = vec![0xff];
+            }
+            input.signed_time_ms = Some(stamp + 1);
+            let came = Post::signed(&writers, input, seq + n + 2);
+            let mut older = core.clone();
+            older.features.clear();
+            let mut store = open(older);
+            let place = (a, lost.input.device, lost.input.event_id);
+            let result = store.commit_tx_plan(&lost.receive(true)).unwrap();
+            assert_eq!(result.assigned_nrs, [(place.0, place.1, place.2, next)]);
+            drop(store);
+            let id = lost.id();
+            corrupt(&core, DiskCorruption::LoseSyncRecord { audience_id, id });
+            let mut store = open(core.clone());
+            let result = store.commit_tx_plan(&came.receive(true)).unwrap();
+            assert_eq!(result.sync.outcomes, [Outcome::Stored]);
+            next += i64::from(reads);
+            let new = reads.then_some((place.0, place.1, place.2, next));
+            assert_eq!(result.assigned_nrs, Vec::from_iter(new));
+            let entries = small_snapshot(&store).entries;
+            let entry = entries.iter().find(|e| e.version == came.version());
+            let entry = entry.unwrap();
+            assert_eq!(entry.nr, next);
+            // Now it has a time: the one that its content says, which is still
+            // the first. One that cannot be read stands where its public hour
+            // begins.
+            let hour = lalia_proto::sync::Hour::from_stamp(stamp + 1).unwrap();
+            let time = if reads { stamp } else { hour.placement() };
+            assert_eq!(entry.stamp, Some(time));
+            next += 1;
+        }
+        let mut store = open(core.clone());
         shares.finish(&mut store);
     });
 }

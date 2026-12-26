@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 
 use crate::db::{Connection, Transaction};
 use anyhow::{Result, ensure};
-use lalia_contract::{ItemEntry, Projection, RawEntryRow, RowFold};
+use lalia_contract::{ItemEntry, Projection, RawEntryRow, RowFold, WindowPart};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::AudienceId;
 use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{OptionalExtension, params};
 
 use crate::changes::Changes;
-use crate::classify::{OwnedEntryRow, map_entry_row};
+use crate::classify::{OwnedEntryRow, map_entry_row, readable};
 use crate::effective::failed_item;
 use crate::fold::{FoldStmts, HISTORY_PAGE, sweep_items_tx};
+use crate::names;
+use crate::ordinary;
 use crate::registry::{Failed, FeatureRegistry, guarded};
 
 mod stage;
@@ -250,11 +252,44 @@ pub(crate) fn held(db: &Connection, chat: AudienceId) -> Result<u64> {
 }
 
 pub(crate) struct Partial {
+    /// Begun for the first page. The walk can still give this item other
+    /// entries, so what is staged counts only for that page.
+    first_page: bool,
     generation: i64,
     key: Key,
     cursor: i64,
     winners: Winners,
     reducer: Option<Box<dyn RowFold>>,
+}
+
+/// The newest rows of every feature that this run has not written yet. The
+/// order is the one of the older view: a row that changes its place or goes
+/// away does so when the walk has seen all entries. Damage rows are the
+/// walk's too.
+pub(crate) fn first_page(
+    tx: &Transaction<'_>,
+    registry: &FeatureRegistry,
+    chat: AudienceId,
+    generation: i64,
+) -> Result<Vec<Key>> {
+    let mut stale = tx.prepare(
+        "SELECT (SELECT key FROM item_bytes WHERE key_no=item) FROM items
+         WHERE row=?1 AND is_damage=0 AND generation<>?2",
+    )?;
+    let mut keys = Vec::new();
+    for label in registry.labels() {
+        let limit = crate::MAX_WINDOW_PAGE_SIZE;
+        for (_, spot) in ordinary::page(tx, chat, label, WindowPart::Newest, limit)? {
+            if let ordinary::Spot::Row(row) = spot
+                && let Some(key) = stale
+                    .query_row([row, generation], |r| r.get(0))
+                    .optional()?
+            {
+                keys.push((label.to_tag(), key));
+            }
+        }
+    }
+    Ok(keys)
 }
 
 pub(crate) struct Turn<'a> {
@@ -263,12 +298,71 @@ pub(crate) struct Turn<'a> {
     pub budget: usize,
     pub registry: &'a FeatureRegistry,
     pub local_author: Option<AuthorId>,
+    pub first_page: bool,
     pub visits: EntryVisits,
     pub bad: usize,
     pub settled: i64,
 }
 
+impl Partial {
+    /// Leave what was begun in the other kind of turn, or for another run. A
+    /// turn that failed took the reducer with it, but the TEMP rows of the last
+    /// commit still stand: without the one, nobody goes on with the other.
+    pub fn keep(
+        partial: &mut Option<Self>,
+        tx: &Transaction<'_>,
+        chat: AudienceId,
+        generation: i64,
+        first_page: bool,
+    ) -> Result<()> {
+        if partial
+            .as_ref()
+            .is_none_or(|p| (p.generation, p.first_page) != (generation, first_page))
+        {
+            abandon(tx, chat)?;
+            *partial = None;
+        }
+        Ok(())
+    }
+}
+
 impl Turn<'_> {
+    /// Items for the first page, each from all its entries so far. They earn no
+    /// credits: the walk still has to pass those entries.
+    pub fn run_first_page(
+        &mut self,
+        tx: &Transaction<'_>,
+        keys: &[Key],
+        partial: &mut Option<Partial>,
+        changes: &mut Changes,
+    ) -> Result<()> {
+        let mut history = tx.prepare(HISTORY_PAGE)?;
+        let mut stmts = FoldStmts::new(tx, self.chat, i64::MAX)?;
+        let mut last = tx.prepare(
+            "SELECT nr FROM entries WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>=1 ORDER BY nr DESC LIMIT 1",
+        )?;
+        let chat = names::find(tx, self.chat.as_bytes())?;
+        for key in keys {
+            // A live write has finished the item that was begun.
+            if partial.as_ref().is_some_and(|p| p.key != *key) {
+                abandon(tx, self.chat)?;
+                *partial = None;
+            }
+            let tail = last
+                .query_row(params![chat, key.0, names::find_item(tx, &key.1)?], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .unwrap_or(0);
+            if self.visits.remaining(self.budget)? == 0
+                || !self.fold(tx, key, tail, &mut history, &mut stmts, partial, changes)?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The first obligation stays in SQLite until its projection commits.
     pub fn run(
         &mut self,
@@ -278,10 +372,11 @@ impl Turn<'_> {
     ) -> Result<bool> {
         let aud = self.chat;
         let chat = aud.as_bytes();
+        let entry_chat = names::find(tx, chat)?;
         let mut history = tx.prepare(HISTORY_PAGE)?;
-        let mut stmts = FoldStmts::new(tx, self.chat)?;
+        let mut stmts = FoldStmts::new(tx, self.chat, i64::MAX)?;
         let mut later = tx.prepare(
-            "SELECT nr FROM entries WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>?4 ORDER BY nr DESC LIMIT 1"
+            "SELECT nr FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>?4 ORDER BY nr DESC LIMIT 1"
         )?;
         let mut head = tx.prepare(
             "SELECT feature,item,tail,credits FROM refold_keys WHERE chat=?1 AND generation=?2 ORDER BY feature,item LIMIT 1"
@@ -311,7 +406,10 @@ impl Turn<'_> {
             // A live write can precede discovery of this key during phase 1.
             if partial.is_none()
                 && let Some(nr) = later
-                    .query_row(params![chat, key.0, key.1, tail], |r| r.get(0))
+                    .query_row(
+                        params![entry_chat, key.0, names::find_item(tx, &key.1)?, tail],
+                        |r| r.get(0),
+                    )
                     .optional()?
             {
                 tail = nr;
@@ -338,7 +436,7 @@ impl Turn<'_> {
         tx: &Transaction<'_>,
         key: &Key,
         tail: i64,
-        history: &mut rusqlite::Statement<'_>,
+        history: &mut crate::db::Statement<'_>,
         stmts: &mut FoldStmts<'_>,
         partial: &mut Option<Partial>,
         changes: &mut Changes,
@@ -347,12 +445,21 @@ impl Turn<'_> {
         let current = partial.take();
         let mut cursor = current.as_ref().map_or(0, |p| p.cursor);
         let mut owned = Vec::new();
-        if cursor < tail {
+        let bad = self.bad;
+        let alone = match cursor {
+            0 => ordinary::entry(tx, self.chat, label, &key.1)?,
+            _ => None,
+        };
+        if let Some(entry) = alone {
+            cursor = tail;
+            self.visits.history += 1;
+            owned.push(entry);
+        } else if cursor < tail {
             let limit = self.visits.remaining(self.budget)?;
             let mut rows = history.query(params![
-                self.chat.as_bytes(),
+                names::find(tx, self.chat.as_bytes())?,
                 key.0,
-                &key.1,
+                names::find_item(tx, &key.1)?,
                 cursor,
                 tail,
                 i64::try_from(limit)?
@@ -360,7 +467,7 @@ impl Turn<'_> {
             while let Some(row) = rows.next()? {
                 cursor = row.get(4)?;
                 self.visits.history += 1;
-                match map_entry_row(row)? {
+                match map_entry_row(tx, row)? {
                     Some(row) => owned.push(row),
                     None => self.bad += 1,
                 }
@@ -372,19 +479,28 @@ impl Turn<'_> {
         }
         let raw: Vec<_> = owned.iter().map(OwnedEntryRow::as_raw).collect();
         if current.is_none() && cursor == tail {
-            let folded = self
-                .registry
-                .fold_item(label, &key.1, &raw, self.local_author);
+            let damaged = !readable(&owned);
+            let folded = if !damaged {
+                self.registry
+                    .fold_item(label, &key.1, &raw, self.local_author)
+            } else {
+                Err(Failed)
+            };
             let shown = match folded {
                 Ok(shown) => shown,
-                Err(Failed) => failed_item(tx, self.registry, self.chat, label, &key.1)?,
+                Err(Failed) => failed_item(tx, self.registry, self.chat, label, &key.1, damaged)?,
             };
-            stmts.upsert(tx, self.chat, label, &key.1, shown, changes)?;
+            // An entry that cannot be read belongs to the item all the same.
+            let alone = owned
+                .first()
+                .filter(|_| (owned.len(), self.bad) == (1, bad));
+            stmts.upsert(tx, self.chat, label, &key.1, (shown, alone), changes)?;
             return Ok(true);
         }
         let mut work = match current {
             Some(work) => work,
             None => Partial {
+                first_page: self.first_page,
                 generation: self.generation,
                 key: key.clone(),
                 cursor: 0,
@@ -399,7 +515,13 @@ impl Turn<'_> {
                 reducer: None,
             },
         };
-        let shown = match self.advance(tx, key, &raw, cursor, tail, &mut work)? {
+        let damaged = !readable(&owned);
+        let page = if !damaged {
+            self.advance(tx, key, &raw, cursor, tail, &mut work)?
+        } else {
+            Err(Failed)
+        };
+        let shown = match page {
             Ok(None) => {
                 *partial = Some(work);
                 return Ok(false);
@@ -411,10 +533,10 @@ impl Turn<'_> {
             Err(Failed) => {
                 // What is staged must not reach the next item.
                 abandon(tx, self.chat)?;
-                failed_item(tx, self.registry, self.chat, label, &key.1)?
+                failed_item(tx, self.registry, self.chat, label, &key.1, damaged)?
             }
         };
-        stmts.upsert(tx, self.chat, label, &key.1, shown, changes)?;
+        stmts.upsert(tx, self.chat, label, &key.1, (shown, None), changes)?;
         Ok(true)
     }
 

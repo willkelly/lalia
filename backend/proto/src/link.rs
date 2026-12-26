@@ -2,7 +2,7 @@
 mod candidate;
 mod keeper;
 pub use candidate::Action;
-pub use keeper::{Attempt, Failure, Handle, Keeper, Snapshot, State, spread};
+pub use keeper::{Attempt, Backoff, Failure, Handle, Keeper, Snapshot, State};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -64,6 +64,17 @@ impl From<minicbor::encode::Error<Infallible>> for FrameError {
     fn from(_: minicbor::encode::Error<Infallible>) -> Self {
         Self::Malformed
     }
+}
+
+/// Where the selected path of a connection leads now, not how it was set up.
+/// What may go over it is up to each feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Path {
+    #[default]
+    Unknown,
+    PublicRelay,
+    OwnRelay,
+    Direct,
 }
 
 impl Frame {

@@ -1,0 +1,313 @@
+//! What this device takes out of shared folders: files that the person has
+//! chosen, and whatever is new in a followed one (`doc/design/folders.md` 11.4
+//! and 11.6). Each file is an ordinary use, so fetching and saving are those of
+//! every other file.
+use lalia_core::{FileKey, FileRow, FolderUse, Follow, Save, film_of};
+use lalia_proto::files::{Change, ListedFile, compare_lists};
+
+use super::*;
+use crate::sync::files::FileState;
+use crate::sync::folders::lists::{KnownShare, Seen};
+
+/// A chosen file, with what was seen of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub key: ShareKey,
+    pub path: String,
+    pub size: u64,
+    /// None if its owner had not read it.
+    pub hash: Option<BlobHash>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickState {
+    Good,
+    /// Its owner has not read it yet.
+    NotReady,
+    /// It is here or on its way.
+    Taken,
+    Changed,
+    /// Or its folder is no longer shared.
+    Gone,
+}
+
+pub(super) type Uses = BTreeMap<(ShareKey, String), (FileRow, FileState)>;
+
+fn pick_state(known: &BTreeMap<ShareKey, KnownShare>, uses: &Uses, pick: &Pick) -> PickState {
+    let share = known.get(&pick.key);
+    let listed = share.and_then(|share| {
+        let at = share
+            .files
+            .binary_search_by(|f| f.file.path.cmp(&pick.path));
+        share.files.get(at.ok()?)
+    });
+    let Some(ListedFile { file, newer: false }) = listed else {
+        return PickState::Gone;
+    };
+    let Some(hash) = file.hash else {
+        return PickState::NotReady;
+    };
+    let taken = uses.get(&(pick.key.clone(), pick.path.clone()));
+    if taken.is_some_and(|(row, _)| row.file.hash == hash) {
+        return PickState::Taken;
+    }
+    let same = pick
+        .hash
+        .is_none_or(|seen| (seen, pick.size) == (hash, file.size));
+    if same {
+        PickState::Good
+    } else {
+        PickState::Changed
+    }
+}
+
+impl Node {
+    /// All files out of shared folders that this device wants or has.
+    pub fn folder_uses(&self) -> Uses {
+        let chats: BTreeSet<_> = {
+            let view = self.folders.view();
+            view.known.iter().flatten().map(|(key, _)| key.0).collect()
+        };
+        let rows = self.files(&chats.into_iter().collect::<Vec<_>>());
+        let uses = rows.into_iter().filter_map(|(row, state)| {
+            let FolderUse { share, path, .. } = FolderUse::of(&row.key)?;
+            Some((((row.key.chat, share), path), (row, state)))
+        });
+        uses.collect()
+    }
+
+    pub fn check_folder_picks(&self, picks: &[Pick]) -> Result<Vec<PickState>> {
+        let uses = self.folder_uses();
+        let view = self.folders.view();
+        let known = view.known.as_ref().context("Lalia is starting")?;
+        let states = picks.iter().map(|pick| pick_state(known, &uses, pick));
+        Ok(states.collect())
+    }
+
+    /// Get the good ones of these files. The answer says of each what it was.
+    pub async fn get_folder_files(self: &Arc<Self>, picks: Vec<Pick>) -> Result<Vec<PickState>> {
+        let states = self.check_folder_picks(&picks)?;
+        let mut chosen: BTreeMap<ShareKey, BTreeSet<String>> = BTreeMap::new();
+        for (pick, state) in picks.into_iter().zip(&states) {
+            if *state == PickState::Good {
+                chosen.entry(pick.key).or_default().insert(pick.path);
+            }
+        }
+        for (key, paths) in chosen {
+            let share = self.known_share(&key)?;
+            self.make_loaded_folder(&key, &share.state.name).await?;
+            let files = share.files.iter().map(|listed| &listed.file);
+            let files: Vec<_> = files.filter(|f| paths.contains(&f.path)).cloned().collect();
+            let (chat, share) = key;
+            let at = (chat, share.clone());
+            self.save_input(move |s| s.store.get_folder_files(chat, &share, &files))
+                .await?;
+            self.follow_newest(&at);
+        }
+        self.try_files_again().await?;
+        Ok(states)
+    }
+
+    /// A file with the content of this film, in the newest list that is here.
+    pub(in crate::sync) fn listed_film(&self, film: &FileKey) -> Option<FolderFile> {
+        let (share, hash) = film_of(film)?;
+        let view = self.folders.view();
+        let share = view.known.as_ref()?.get(&(film.chat, share.to_vec()))?;
+        let mut listed = share.files.iter().filter(|listed| !listed.newer);
+        let listed = listed.find(|listed| listed.file.hash == Some(hash))?;
+        Some(listed.file.clone())
+    }
+
+    /// Whether the folder of this film is shared now, as far as is known.
+    pub(in crate::sync) fn is_in_known_folder(&self, film: &FileKey) -> bool {
+        let Some((share, _)) = film_of(film) else {
+            return false;
+        };
+        let view = self.folders.view();
+        let known = view.known.as_ref();
+        known.is_none_or(|known| known.contains_key(&(film.chat, share.to_vec())))
+    }
+
+    fn known_share(&self, key: &ShareKey) -> Result<KnownShare> {
+        let view = self.folders.view();
+        let known = view.known.as_ref().context("Lalia is starting")?;
+        let share = known.get(key).cloned();
+        share.context("This folder is no longer shared.")
+    }
+
+    /// Where the files of this share are saved. If it is not there, a new one
+    /// is made: only Lalia makes it, so nothing of the person is in it.
+    async fn make_loaded_folder(&self, (chat, share): &ShareKey, name: &str) -> Result<()> {
+        let _turn = self.folders.making.lock().await;
+        let of = share.clone();
+        let known = self.input(move |s| s.store.loaded_folder(&of)).await?;
+        let downloads = self.folders.view().downloads.clone();
+        let downloads = downloads.context("Lalia is starting")?;
+        let (name, of) = (clean_name(name), hex::encode(share));
+        let made = apart(move || {
+            if known.is_some_and(|known| own_folder::is_loaded(Path::new(&known))) {
+                return Ok(None);
+            }
+            own_folder::make_loaded(&downloads, &name, &of).map(Some)
+        });
+        let Some(made) = made.await?? else {
+            return Ok(());
+        };
+        let (chat, share, made) = (*chat, share.clone(), text(&made)?.to_owned());
+        self.save_input(move |s| s.store.set_loaded_folder(chat, &share, &made))
+            .await
+    }
+
+    /// New files of this folder, or of `path` in it, come by themselves.
+    pub async fn follow_folder(
+        self: &Arc<Self>,
+        key: ShareKey,
+        path: String,
+        only_later: bool,
+    ) -> Result<()> {
+        let share = self.known_share(&key)?;
+        ensure!(share.state.device != self.local, "This is your own folder.");
+        // What is there now is not known without a list.
+        ensure!(
+            !only_later || share.shown.is_some(),
+            "The list of this folder is not here yet."
+        );
+        self.make_loaded_folder(&key, &share.state.name).await?;
+        let (at, files) = (key.clone(), share.files.clone());
+        self.save_input(move |s| {
+            let there = only_later.then_some(&files[..]);
+            s.store.follow(at.0, &at.1, &path, there)
+        })
+        .await?;
+        self.follow_newest(&key);
+        Ok(())
+    }
+
+    pub async fn stop_follow(&self, (_, share): ShareKey, path: String) -> Result<()> {
+        self.save_input(move |s| s.store.stop_follow(&share, &path))
+            .await
+    }
+
+    /// Every follow, with the folder where its files are saved, and why nothing
+    /// comes.
+    pub fn follows(&self) -> Result<Vec<(Follow, String, Option<String>)>> {
+        let state = self.state.lock()?;
+        let follows = state.store.follows()?.into_iter().map(|follow| {
+            let folder = state.store.loaded_folder(&follow.share)?;
+            let key = (follow.chat, follow.share.clone());
+            let problem = self.folders.view().follow_problems.get(&key).cloned();
+            Ok((follow, folder.unwrap_or_default(), problem))
+        });
+        follows.collect()
+    }
+
+    /// The newest list is here, or somebody has just followed the folder. What
+    /// is wanted follows it at once. New files are wanted only if their folder
+    /// is there, and its disk may not answer.
+    ///
+    /// Each click and each list calls this after it is saved and known. So
+    /// whichever is the later one finds the other, however they cross. The
+    /// store does nothing for a list that is not its newest, so it is no matter
+    /// if the tasks of two lists change places.
+    pub(super) fn follow_newest(self: &Arc<Self>, key: &ShareKey) {
+        // One that has ended has no use left.
+        let Ok(share) = self.known_share(key) else {
+            return;
+        };
+        let Some(list) = share.shown else { return };
+        let (weak, key, files) = (Arc::downgrade(self), key.clone(), share.files);
+        let folders = self.folders.clone();
+        *self
+            .folders
+            .view()
+            .following
+            .entry(key.clone())
+            .or_default() += 1;
+        self.tasks.spawn(async move {
+            // Until the answer is noted: the last one counts.
+            let _turn = folders.following.enter(key.clone()).await;
+            let followed = Self::follow_list(&weak, &key, list, files).await;
+            let Some(node) = weak.upgrade() else { return };
+            let problem = followed.err().map(|error| format!("{error:#}"));
+            let changed = {
+                let mut view = node.folders.view();
+                if let Some(left) = view.following.get_mut(&key) {
+                    *left -= 1;
+                }
+                view.following.retain(|_, left| *left > 0);
+                let before = match &problem {
+                    Some(problem) => view.follow_problems.insert(key, problem.clone()),
+                    None => view.follow_problems.remove(&key),
+                };
+                before != problem
+            };
+            node.folders.has_followed();
+            // Said once: a change here asks again.
+            if changed {
+                if let Some(problem) = problem {
+                    tracing::error!(problem, "follow a folder");
+                }
+                node.files.view_changed();
+            }
+        });
+    }
+
+    async fn follow_list(
+        weak: &std::sync::Weak<Self>,
+        key: &ShareKey,
+        list: BlobHash,
+        files: Arc<Vec<ListedFile>>,
+    ) -> Result<()> {
+        let node = weak.upgrade().context("closing")?;
+        let (at, all) = (key.clone(), files.clone());
+        node.save_input(move |s| s.store.follow_list(at.0, &at.1, list, &all, false))
+            .await?;
+        let of = key.1.clone();
+        let folder = node.input(move |s| {
+            let followed = s.store.follows()?.iter().any(|f| f.share == of);
+            Ok(followed.then_some(s.store.loaded_folder(&of)?))
+        });
+        let Some(folder) = folder.await? else {
+            return Ok(());
+        };
+        let folder = folder.context("no folder for these files")?;
+        drop(node);
+        let at = folder.clone();
+        let there = apart(move || own_folder::is_loaded(Path::new(&at))).await?;
+        ensure!(
+            there,
+            "{folder} is not there. Bring it back, or stop following."
+        );
+        let node = weak.upgrade().context("closing")?;
+        let at = key.clone();
+        node.save_input(move |s| s.store.follow_list(at.0, &at.1, list, &files, true))
+            .await?;
+        node.try_files_again().await
+    }
+
+    /// The person has seen these lists.
+    pub async fn mark_folders_seen(&self, seen: Vec<(ShareKey, BlobHash)>) -> Result<()> {
+        self.save_input(move |s| {
+            for ((chat, share), hash) in &seen {
+                s.store.list_seen(*chat, share, *hash, false)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl KnownShare {
+    /// Everything that is new to the person. Nothing if the folder itself is.
+    pub fn news(&self) -> Vec<(&ListedFile, Change)> {
+        match &self.seen {
+            Seen::Nothing => Vec::new(),
+            Seen::Files(_, seen) => compare_lists(seen, &self.files),
+        }
+    }
+}
+
+/// Whether a copy of this file lies outside Lalia.
+pub fn is_saved(row: &FileRow) -> bool {
+    matches!(row.save, Save::Done { .. })
+}

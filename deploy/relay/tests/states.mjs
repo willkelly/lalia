@@ -69,7 +69,7 @@ const front = createServer({ key: readFileSync("/test/leaf.key"), cert: readFile
 });
 await new Promise(done => front.listen(443, done));
 
-assert.ok(make(() => {}));
+assert.ok(await make(() => {}, true, () => Response.json({}, { status: 404 })));
 const token = readRelay();
 const mf = service("/own/service", discord, { bindings: { RELAY_TOKEN_SHA256: checkValue(token) } });
 const oldService = async () => new Response("not found", { status: 404 });

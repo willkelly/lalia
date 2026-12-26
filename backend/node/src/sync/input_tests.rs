@@ -25,7 +25,7 @@ fn saved(path: &Path) -> BTreeSet<Vec<u8>> {
     rows.collect::<Result<_, _>>().unwrap()
 }
 
-async fn open(path: &Path) -> Arc<Node> {
+pub(super) async fn open(path: &Path) -> Arc<Node> {
     let builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
     let builder = builder.secret_key(peers::secret(1));
     let endpoint = peers::loopback(builder).bind().await.unwrap();
@@ -51,6 +51,22 @@ async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
         };
     }
     done
+}
+
+#[tokio::test]
+async fn a_test_that_waits_for_files_of_a_closed_node_hears_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(&dir.path().join("store.db")).await;
+    let mut waits = pin!(node.files_linked(DeviceId::from_bytes([9; 32])));
+    let first = poll_fn(|cx| Poll::Ready(waits.as_mut().poll(cx))).await;
+    assert!(first.is_pending(), "nobody is there");
+    node.shutdown().await.unwrap();
+    // Everything has ended, so nothing would wake this later.
+    let answer = poll_fn(|cx| Poll::Ready(waits.as_mut().poll(cx))).await;
+    let Poll::Ready(Err(closed)) = answer else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(closed.to_string(), "the node is closed");
 }
 
 #[test]

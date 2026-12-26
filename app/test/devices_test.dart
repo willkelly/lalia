@@ -1,6 +1,6 @@
-// The devices of one person, and the founder who can remove them, with every
-// fault that the tables in doc/design/membership.md name under "A second
-// device" and "The members". The profiles are
+// The devices of one person, the founder and at times another member, with
+// every fault that the tables in doc/design/membership.md name under "A second
+// device", "The members" and "Making somebody an admin". The profiles are
 // real, and the service has its real rules.
 import 'dart:async';
 import 'dart:convert';
@@ -8,34 +8,50 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show setEquals;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/material.dart'
+    show ButtonStyleButton, Offset, OutlinedButton, Scrollable, Scrollbar, Size;
+import 'package:flutter/widgets.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/devices.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart' hide Account;
+import 'package:lalia/core/service.dart' show Unanswered;
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/main.dart' show LaliaStart;
+import 'package:lalia/ui/app.dart' show Shell;
+import 'package:lalia/ui/devices.dart' show DevicesBar;
 
 import 'support/app_service.dart';
 import 'support/hegel.dart';
 import 'support/sign_in_service.dart';
 
 /// What a person must read after a refusal.
-const _refusals = {
-  'removed_already': 'This device was removed already.',
-  'device_removed': 'This device was removed from the network',
-  'person_removed': 'You were removed from this network.',
-  'device_unconfirmed': 'Confirm this device on your other one first.',
+String _refusal(DeviceAct act, String word) => switch (word) {
+  'removed_already' when act.admin => 'was removed from this network.',
+  'removed_already' => 'This device was removed already.',
+  'device_removed' => 'This device was removed from the network',
+  'person_removed' => 'You were removed from this network.',
+  'device_unconfirmed' => 'Confirm this device on your other one first.',
+  'no_confirmed_device' => 'has no confirmed device yet.',
+  'not_allowed' when act.admin =>
+    'Only the person who made this network can do this.',
+  'not_allowed' => 'Only the person who made this network and its admins can',
+  _ => fail('refused: $word'),
 };
+
+/// The person with this ID.
+int _person(String member) =>
+    [0, 1, 2].firstWhere((p) => SignInService.memberHex(p) == member);
 
 /// The network as it should be, from what the service has accepted.
 class _Network {
   final online = SignInService();
 
-  /// Of the founder and of one other person.
+  /// Of the founder and of the others.
   final Map<String, int> owner = {};
+  final Set<int> admins = {};
   final Set<int> here = {};
   final Set<String> active = {};
   final Set<String> confirmed = {};
@@ -53,26 +69,60 @@ class _Network {
     active.add(device);
   }
 
-  void accepted(DeviceAct act, String by, String target) {
+  Set<String> sure(int person) => own(person).intersection(confirmed);
+
+  /// What the owner of [by] may do there. A device by login has no rights.
+  bool leads(String by) =>
+      confirmed.contains(by) && owner[by] == SignInService.founder;
+  bool manages(String by) =>
+      leads(by) || confirmed.contains(by) && admins.contains(owner[by]);
+
+  /// What the service would take from [by], in the order of the screen.
+  List<DeviceAct> actsOn(int person, String by) => [
+    if (!here.contains(person)) ...[
+      if (manages(by)) DeviceAct.letIn,
+    ] else if (person != SignInService.founder) ...[
+      if (leads(by))
+        if (admins.contains(person))
+          DeviceAct.removeAdmin
+        else if (sure(person).isNotEmpty)
+          DeviceAct.makeAdmin,
+      if (leads(by) || manages(by) && !admins.contains(person))
+        DeviceAct.removePerson,
+    ],
+  ];
+
+  void accepted(DeviceAct act, String by, String target, List<String> seen) {
     switch (act) {
       case DeviceAct.yes:
         if (confirmed.add(target)) approvedBy[target] = by;
       case DeviceAct.notMine || DeviceAct.remove || DeviceAct.leave:
         _removed(target);
       case DeviceAct.removePerson:
-        expect(target, SignInService.memberHex(1));
-        here.remove(1);
-        own(1).forEach(active.remove);
+        final person = _person(target);
+        here.remove(person);
+        own(person).forEach(active.remove);
         confirmed.retainAll(active);
+        admins.remove(person);
       case DeviceAct.letIn:
-        expect(target, SignInService.memberHex(1));
-        here.add(1);
+        here.add(_person(target));
+      case DeviceAct.makeAdmin:
+        expect(
+          seen.toSet(),
+          sure(_person(target)),
+          reason: 'only the devices that the question named',
+        );
+        admins.add(_person(target));
+      case DeviceAct.removeAdmin:
+        admins.remove(_person(target));
     }
   }
 
   void _removed(String device) {
     active.remove(device);
     confirmed.remove(device);
+    // Before a login becomes the first: it must not get the rights.
+    if (sure(owner[device]!).isEmpty) admins.remove(owner[device]);
     // Only one is left, so there is nothing to compare it with.
     final left = own(owner[device]!);
     if (left.length == 1) confirmed.addAll(left);
@@ -88,8 +138,8 @@ class _Service extends FaultyService {
 
   @override
   void accepted() {
-    if (asked case (act: final act?, target: final other?)) {
-      network.accepted(act, device, other);
+    if (asked case (act: final act?, target: final other?, :final seen)) {
+      network.accepted(act, device, other, seen);
     }
   }
 }
@@ -152,7 +202,12 @@ class _Computer {
     devices = Devices(_Port(core.opened.sessionId, service));
     _views = core.snapshots.listen((view) {
       _view = view;
-      devices.show(view.devices, view.localEndpoint, online: view.online);
+      devices.show(
+        view.devices,
+        view.localEndpoint,
+        online: view.online,
+        relayRefusals: view.relayRefusals,
+      );
       shown = shown || view.devices.isNotEmpty;
       if (_until case (final holds, final done) when holds()) {
         _until = null;
@@ -180,7 +235,13 @@ class _Computer {
   Future<void> restart() async {
     await close();
     final (_, again) = await FrbCore.start(dataDir: folder, localOnly: true);
+    final (active, admins) = ({...network.active}, {...network.admins});
     await _open(again!);
+    expect(state.job, isNull);
+    expect(service.asked!.act, isNull);
+    expect(service.posts, lessThan(3));
+    expect(network.active, active, reason: 'nothing is done again by itself');
+    expect(network.admins, admins);
   }
 
   /// Until the app has done all it can.
@@ -236,10 +297,21 @@ class _Computer {
     expect(job.text.trim(), isNotEmpty);
     if (job.step == DeviceStep.over) {
       if (service.refused case final word?) {
-        expect(job.text, startsWith(_refusals[word] ?? fail('refused: $word')));
+        expect(job.text, contains(_refusal(job.act, word)));
+      } else if (job.text.contains('have changed. Ask them again')) {
+        final NetworkPerson(:id, :confirmed) = job.about as NetworkPerson;
+        expect({
+          for (final d in confirmed) d.id,
+        }, isNot(network.sure(_person(id))));
       } else {
-        if (job.about is NetworkPerson) {
-          expect(network.here.contains(1), job.act == DeviceAct.letIn);
+        if (job.about case NetworkPerson(:final id)) {
+          final now = job.act.admin
+              ? network.admins.contains(_person(id))
+              : network.here.contains(_person(id));
+          expect(
+            now,
+            job.act == DeviceAct.letIn || job.act == DeviceAct.makeAdmin,
+          );
         } else {
           expect(network.confirmed.contains(job.about.id), job.act.yes);
         }
@@ -262,13 +334,42 @@ class _Computer {
     final job = state.job;
     if (job == null || job.step != DeviceStep.asked || !_newest(_shown)) return;
     final about = job.about;
-    if (about is! NetworkDevice || network.owner[about.id] == person) return;
+    if (job.act == DeviceAct.makeAdmin) {
+      final NetworkPerson(:id, :devices) = about as NetworkPerson;
+      expect({
+        for (final d in devices)
+          if (job.text.contains(d.code)) d.id,
+      }, network.sure(_person(id)));
+    }
+    // Only for the own notes, and never as if they were all safe.
+    final mine = about is NetworkDevice && network.owner[about.id] == person;
+    expect(
+      job.text.contains('Notes that only that device has may be lost.'),
+      mine && job.act == DeviceAct.remove,
+    );
+    expect(
+      job.text.contains('no longer get notes that only this one has'),
+      mine && job.act == DeviceAct.leave,
+    );
+    if (about is! NetworkDevice) return;
+    if (mine) {
+      // Only a confirmed device removes another one, and it stays.
+      if (job.act == DeviceAct.remove) {
+        expect(network.sure(person), contains(id));
+      }
+      return;
+    }
     final left = network.own(network.owner[about.id]!)
       ..removeWhere(
         (d) =>
             d == about.id ||
             job.also.entries.any((e) => e.key.id == d && e.value == true),
       );
+    expect(
+      job.text.contains('is then no longer an admin'),
+      network.admins.contains(network.owner[about.id]) &&
+          !left.any(network.confirmed.contains),
+    );
     final none = left.isNotEmpty && !left.any(network.confirmed.contains);
     expect(
       job.text.contains('becomes the confirmed one'),
@@ -285,35 +386,35 @@ class _Computer {
     expect(online.devices.keys.toSet(), network.active, reason: did);
     for (final person in network.owner.values) {
       expect(online.active(person), network.here.contains(person), reason: did);
+      expect(
+        online.admin(person),
+        network.admins.contains(person),
+        reason: did,
+      );
     }
     // Without a device the other person can still be let in or removed.
     await until(
       () =>
           _newest(_view.devices.where((d) => d.active)) &&
           _view.devices.every(
-            (d) => d.here == network.here.contains(network.owner[d.id]),
+            (d) =>
+                d.here == network.here.contains(network.owner[d.id]) &&
+                d.admin == network.admins.contains(network.owner[d.id]),
           ),
     );
     expect(_newest(_shown), isTrue, reason: 'as the core has it');
-    if (person != SignInService.founder) {
-      for (final other in state.people) {
-        expect(state.acts(other), isEmpty, reason: 'a plain member');
-        expect(other.devices.expand(state.acts), isEmpty);
-      }
-      return;
-    }
-    final other = state.person(SignInService.memberHex(1));
-    if (other == null) return;
     // Every button is there that the service would take, and no other.
-    final here = network.here.contains(1);
-    expect(state.acts(other), [
-      here ? DeviceAct.removePerson : DeviceAct.letIn,
-    ]);
-    for (final device in other.devices) {
-      expect(state.acts(device), [
-        if (other.devices.length > 1) DeviceAct.remove,
-      ]);
+    for (final other in state.people) {
+      final acts = network.actsOn(_person(other.id), id);
+      expect(state.acts(other), acts);
+      for (final device in other.devices) {
+        expect(state.acts(device), [
+          if (acts.contains(DeviceAct.removePerson) && other.devices.length > 1)
+            DeviceAct.remove,
+        ]);
+      }
     }
+    expect(state.me?.admin, network.admins.contains(person));
   }
 
   Iterable<NetworkDevice> get _shown =>
@@ -324,6 +425,7 @@ class _Computer {
       shown.every(
         (d) =>
             d.confirmed == network.confirmed.contains(d.id) &&
+            d.admin == network.admins.contains(network.owner[d.id]) &&
             (!d.confirmed || d.approvedBy == network.approvedBy[d.id]),
       );
 
@@ -403,6 +505,8 @@ class _Computer {
 }
 
 extension on DeviceAct {
+  bool get admin =>
+      this == DeviceAct.makeAdmin || this == DeviceAct.removeAdmin;
   bool get yes => this == DeviceAct.yes;
 }
 
@@ -410,12 +514,13 @@ void main() {
   property('every device of a person ends confirmed, or is out', (tc) async {
     HttpOverrides.global = null;
     final tmp = await Directory.systemTemp.createTemp('lalia_devices_');
-    final network = _Network()..online.role.add(1);
+    final network = _Network()..online.role.addAll([1, 2]);
     final computers = <_Computer>[];
     Future<void> join() async => computers.add(
       await _Computer.join('${tmp.path}/${computers.length}', network),
     );
     late final _Computer founder;
+    final others = <_Computer>[];
     try {
       founder = await _Computer.join(
         '${tmp.path}/founder',
@@ -426,6 +531,10 @@ void main() {
       // Often one confirmed and one by login: then a removal by the founder
       // changes which one is confirmed.
       if (tc.draw(booleans())) await join();
+      // An admin meets a member and another admin.
+      if (tc.draw(booleans())) {
+        others.add(await _Computer.join('${tmp.path}/other', network, 2));
+      }
       final steps = tc.draw(integers(min: 1, max: 24));
       for (var i = 0; i < steps; i++) {
         final what = tc.draw(
@@ -433,10 +542,11 @@ void main() {
             'join', 'join', 'act', 'act', 'act', 'act', 'act', 'answer', //
             'answer', 'answer', 'answer', 'fault', 'fault', 'dismiss', 'later',
             'refresh', 'refresh', 'restart', 'person', 'lost', 'lost',
-            'meanwhile', 'meanwhile',
+            'meanwhile', 'meanwhile', 'admin', 'admin', 'admin',
+            'demoted', 'demoted',
           ]),
         );
-        final computer = tc.draw(sampled([founder, ...computers]));
+        final computer = tc.draw(sampled([founder, ...computers, ...others]));
         final room = computers.length < 5 && network.here.contains(1);
         final state = computer.state;
         final devices = computer.devices;
@@ -531,20 +641,87 @@ void main() {
               () => founder.devices.act(DeviceAct.remove, about),
             );
             final alone = founder.state.job!.text.contains('their only device');
+            final called = founder.state.called(person);
             await join();
             await founder.run(founder.devices.refresh);
             await founder.current();
+            final now = founder.state.called(founder.state.person(person.id)!);
+            if (network.sure(1).isNotEmpty) {
+              expect(now, called, reason: 'a login does not change it');
+            }
             expect(
               founder.state.job == null,
-              alone,
+              alone || now != called,
               reason: 'it is asked anew only if it would say something else',
             );
-            if (alone) {
+            if (founder.state.job == null) {
               await founder.run(
                 () => founder.devices.act(DeviceAct.remove, about),
               );
             }
             founder.warns();
+          case 'admin'
+              when network.sure(1).isNotEmpty && !network.admins.contains(1):
+            // Their devices change while the founder reads the question, or
+            // between the press and the answer.
+            await founder.refresh();
+            final person = founder.state.person(SignInService.memberHex(1))!;
+            await founder.run(
+              () => founder.devices.act(DeviceAct.makeAdmin, person),
+            );
+            final seen = network.sure(1);
+            final first = computers.firstWhere((c) => seen.contains(c.id));
+            if (room && tc.draw(booleans())) {
+              await join();
+              await first.refresh();
+              if (tc.draw(booleans())) {
+                await first.press(DeviceAct.yes, first.state.questions.first);
+              }
+            }
+            final same = setEquals(network.sure(1), seen);
+            if (tc.draw(booleans())) {
+              await founder.run(founder.devices.refresh);
+              await founder.current();
+              expect(
+                founder.state.job != null,
+                same,
+                reason: 'a yes is for the devices that it names',
+              );
+            }
+            if (founder.state.job != null) {
+              founder.service.fault = null;
+              await founder.run(founder.devices.goOn);
+              expect(network.admins.contains(1), same);
+              await founder.run(founder.devices.dismiss);
+            }
+          case 'demoted'
+              when network.sure(1).isNotEmpty &&
+                  network.here.contains(2) &&
+                  !network.admins.contains(2):
+            // The role is taken back while the admin reads a question.
+            Future<void> founderSets({required bool admin}) async {
+              await founder.refresh();
+              if (network.admins.contains(1) == admin) return;
+              final person = founder.state.person(SignInService.memberHex(1))!;
+              await founder.press(
+                admin ? DeviceAct.makeAdmin : DeviceAct.removeAdmin,
+                person,
+              );
+            }
+
+            await founderSets(admin: true);
+            final sure = network.sure(1);
+            final admin = computers.firstWhere((c) => sure.contains(c.id));
+            await admin.refresh();
+            final other = admin.state.person(SignInService.memberHex(2))!;
+            await admin.run(
+              () => admin.devices.act(DeviceAct.removePerson, other),
+            );
+            expect(admin.state.job!.step, DeviceStep.asked);
+            await founderSets(admin: false);
+            await admin.run(admin.devices.refresh);
+            await admin.current();
+            expect(admin.state.job, isNull, reason: 'it would be refused');
           case 'person':
             await founder.person1(letIn: false);
             if (tc.draw(booleans())) await computer.refresh();
@@ -627,7 +804,7 @@ void main() {
         await first.refresh();
       }
     } finally {
-      for (final computer in [founder, ...computers]) {
+      for (final computer in [founder, ...computers, ...others]) {
         await computer.close();
       }
       await tmp.delete(recursive: true);
@@ -635,6 +812,10 @@ void main() {
   }, testCases: 60);
 
   testWidgets('the question about a new device can be answered', (t) async {
+    // Wider than any of the messages.
+    t.view.physicalSize = const Size(1800, 1000);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
     final port = _Screen();
     await t.pumpWidget(LaliaStart(port, devices: (_) => port));
     await t.pumpAndSettle();
@@ -649,6 +830,9 @@ void main() {
     await t.pumpAndSettle();
     expect(port.asked, [null, DeviceAct.yes]);
     expect(find.textContaining('new0 is confirmed.'), findsOneWidget);
+    // A short message too goes over the whole width.
+    final bar = find.byType(DevicesBar);
+    expect(t.getSize(bar).width, t.getSize(find.byType(LaliaStart)).width);
     await t.tap(find.text('Close'));
     await t.pumpAndSettle();
     await t.tap(find.text('Later'));
@@ -672,6 +856,170 @@ void main() {
     expect(find.textContaining('refused this (busy)'), findsOneWidget);
   });
 
+  testWidgets('a removed person is told while the app runs', (t) async {
+    final port = _Screen();
+    await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+    await t.pumpAndSettle();
+    final said = find.textContaining('You were removed from this network.');
+    expect(said, findsNothing);
+    // The others leave whoever was removed.
+    port
+      ..gone = 'person_removed'
+      ..show(online: false);
+    await t.pumpAndSettle();
+    expect(said, findsOneWidget);
+    expect(find.text('Sign in again'), findsOneWidget);
+    expect(port.asked, [null, null]);
+  });
+
+  testWidgets('the founder makes an admin, who hears when it is over', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(1400, 1400);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final boss = _Screen(boss: true);
+    await t.pumpWidget(LaliaStart(boss, devices: (_) => boss));
+    await t.pumpAndSettle();
+    await t.tap(find.bySemanticsIdentifier('members'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Made this network'), findsOneWidget);
+    await t.tap(find.textContaining('\u2068Al\u2069'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Make admin'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Make admin'));
+    await t.pumpAndSettle();
+    expect(
+      find.textContaining('Their confirmed device is old0. Ask them first'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('Make admin').first);
+    await t.pumpAndSettle();
+    expect(boss.asked, [null, DeviceAct.makeAdmin]);
+    expect(find.text('Al is an admin.'), findsOneWidget);
+    boss
+      ..admin = true
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Admin'), findsOneWidget);
+    expect(find.text('Remove as admin'), findsOneWidget);
+
+    final port = _Screen()..admin = true;
+    await t.pumpWidget(
+      LaliaStart(key: const ValueKey('Al'), port, devices: (_) => port),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('Later'));
+    await t.pumpAndSettle();
+    const over = 'You are no longer an admin.';
+    expect(find.text(over), findsNothing);
+    port
+      ..admin = false
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(find.text(over), findsOneWidget);
+    port.show(online: true);
+    await t.pumpAndSettle();
+    expect(find.text(over), findsOneWidget);
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    expect(find.text(over), findsNothing);
+  });
+
+  testWidgets('a person removed while offline is told when they are back', (
+    t,
+  ) async {
+    final port = _Screen();
+    await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+    await t.pumpAndSettle();
+    port.show(online: false);
+    await t.pumpAndSettle();
+    final said = find.textContaining('You were removed from this network.');
+    // Nobody lets them in again, so they stay offline. The relays refuse them.
+    port.gone = 'person_removed';
+    port.show(online: false);
+    await t.pumpAndSettle();
+    expect(said, findsNothing);
+    port.silent = true;
+    port.show(online: false, relayRefusals: 1);
+    await t.pumpAndSettle();
+    expect(said, findsNothing);
+    expect(port.asked, [null, null, null]);
+    // Asked again when a relay refuses again, not whenever something shows.
+    port.silent = false;
+    port.show(online: false, relayRefusals: 1);
+    await t.pumpAndSettle();
+    expect(port.asked, [null, null, null]);
+    port.show(online: false, relayRefusals: 2);
+    await t.pumpAndSettle();
+    expect(said, findsOneWidget);
+    // After an answer no more, however often the relays refuse.
+    port.show(online: false, relayRefusals: 3);
+    await t.pumpAndSettle();
+    expect(port.asked, [null, null, null, null]);
+    // Until one of them has admitted the device in between.
+    port.show(online: false);
+    port.show(online: false, relayRefusals: 1);
+    await t.pumpAndSettle();
+    expect(port.asked, [null, null, null, null, null]);
+  });
+
+  test('a refusal while something else runs is asked about later', () async {
+    final port = _Screen();
+    final devices = Devices(port);
+    void show(int refusals) => devices.show(
+      port.view.devices,
+      port.view.localEndpoint,
+      online: true,
+      relayRefusals: refusals,
+    );
+    show(0);
+    await devices.ended;
+    port.hold = Completer();
+    devices.act(DeviceAct.yes, devices.state.value.questions.single);
+    show(1);
+    expect(devices.state.value.job!.step, DeviceStep.running);
+    port.hold!.complete();
+    await devices.ended;
+    expect(port.asked, [null, DeviceAct.yes]);
+    port.gone = 'person_removed';
+    show(2);
+    await devices.ended;
+    expect(port.asked, [null, DeviceAct.yes, null]);
+    expect(devices.state.value.gone, startsWith('You were removed'));
+  });
+
+  test('an answer from before the first refusal does not count', () async {
+    final port = _Screen()..hold = Completer();
+    final devices = Devices(port);
+    void show(int refusals) => devices.show(
+      port.view.devices,
+      port.view.localEndpoint,
+      online: true,
+      relayRefusals: refusals,
+    );
+    port.decided = Completer();
+    show(0);
+    await port.decided!.future;
+    // The service has decided its answer, and then the device is removed. The
+    // question for that gets no answer.
+    port
+      ..gone = 'person_removed'
+      ..silent = true;
+    show(1);
+    port.hold!.complete();
+    await devices.ended;
+    expect((devices.state.value.gone, port.asked.length), (null, 2));
+    port.silent = false;
+    show(2);
+    await devices.ended;
+    expect(devices.state.value.gone, startsWith('You were removed'));
+    show(3);
+    await devices.ended;
+    expect(port.asked, [null, null, null]);
+  });
+
   testWidgets('a network from before the first devices says so', (t) async {
     final port = _Screen(old: true);
     await t.pumpWidget(LaliaStart(port, devices: (_) => port));
@@ -687,6 +1035,79 @@ void main() {
     expect(said, findsOneWidget);
   });
 
+  for (final fresh in [true, false]) {
+    testWidgets('a low window with large text reaches every button of a notice '
+        'and its chats (${fresh ? 'new device' : 'question'})', (t) async {
+      const window = Size(360, 640);
+      t.view.physicalSize = window;
+      t.view.devicePixelRatio = 1;
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.view.reset);
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      final port = _Screen(fresh: fresh);
+      await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+      await t.pumpAndSettle();
+      expect(
+        t.getRect(find.byType(Shell)).height,
+        greaterThanOrEqualTo(window.height / 2),
+      );
+      final buttons = find.descendant(
+        of: find.byType(DevicesBar),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      );
+      expect(buttons, findsAtLeast(2));
+      final bar = find.ancestor(
+        of: find.byType(DevicesBar),
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollbar && w.thumbVisibility == true,
+        ),
+      );
+      expect(bar, findsOneWidget);
+      for (var i = 0; i < buttons.evaluate().length; i++) {
+        await t.ensureVisible(buttons.at(i));
+        await t.pumpAndSettle();
+        expect(buttons.at(i).hitTestable(), findsOneWidget);
+      }
+      await t.ensureVisible(find.text('Later'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Later'));
+      await t.pumpAndSettle();
+      // Without a notice the chats have the whole window.
+      expect(t.getRect(find.byType(Shell)), Offset.zero & window);
+    });
+  }
+
+  testWidgets('a new device promises nothing about private chats', (t) async {
+    // Narrow, with text at 200 %.
+    t.view.physicalSize = const Size(360, 1280);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final port = _Screen(fresh: true);
+    await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Your devices'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Your devices'));
+    await t.pumpAndSettle();
+    // No screen asks the other person yet.
+    expect(find.textContaining('says yes'), findsNothing);
+    final said = find.textContaining(
+      'private chats from before cannot be opened here yet. A later version '
+      'of Lalia can ask the other person.',
+    );
+    await t.ensureVisible(said);
+    await t.pumpAndSettle();
+    final place = t.getRect(said);
+    expect(place.left, greaterThanOrEqualTo(0));
+    expect(place.right, lessThanOrEqualTo(360));
+    // Its last line can be reached too.
+    await Scrollable.ensureVisible(t.element(said), alignment: 1);
+    await t.pumpAndSettle();
+    expect(t.getRect(said).bottom, lessThanOrEqualTo(1280));
+  });
+
   testWidgets('the founder removes a device and lets somebody in', (t) async {
     t.view.physicalSize = const Size(1400, 1400);
     t.view.devicePixelRatio = 1;
@@ -700,6 +1121,23 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('old0 · Confirmed'), findsOneWidget);
     expect(find.text('new0 · Not confirmed'), findsOneWidget);
+    // Also in a narrow window none of the buttons is close to another one.
+    for (final width in [1400.0, 420.0]) {
+      t.view.physicalSize = Size(width, 1400);
+      await t.pumpAndSettle();
+      final buttons = [
+        for (final e in find.byType(OutlinedButton).evaluate())
+          t.getRect(find.byElementPredicate((other) => other == e)),
+      ];
+      expect(buttons.length, greaterThanOrEqualTo(4));
+      for (final (i, one) in buttons.indexed) {
+        for (final other in buttons.skip(i + 1)) {
+          expect(one.inflate(15).overlaps(other), isFalse, reason: '$width');
+        }
+      }
+    }
+    t.view.physicalSize = const Size(1400, 1400);
+    await t.pumpAndSettle();
     // One beside each device. The person has a button with other words.
     await t.ensureVisible(find.text('Remove').first);
     await t.pumpAndSettle();
@@ -747,8 +1185,30 @@ class _Screen implements Core, DevicesPort {
 
   /// Whether this is the computer of the founder.
   final bool boss;
+
+  /// Whether Al is an admin.
+  bool admin = false;
   final List<DeviceAct?> asked = [];
   String? refused;
+
+  /// What the service says to whoever asks for the newest roster.
+  String? gone;
+  late MultiStreamController<Snapshot> _out;
+  int _rev = 0;
+
+  void show({required bool online, int relayRefusals = 0}) =>
+      _out.add(_snapshot(online, relayRefusals));
+
+  Snapshot get view => _snapshot(true, 0);
+
+  /// Whether the service gives no answer.
+  bool silent = false;
+
+  /// The answer to an action or a question waits for this.
+  Completer<void>? hold;
+
+  /// Completes when the service knows its answer, which may still be held.
+  Completer<void>? decided;
 
   NetworkDevice _device(
     String name,
@@ -763,54 +1223,63 @@ class _Screen implements Core, DevicesPort {
     here: here,
     confirmed: confirmed,
     name: member,
+    founder: member == 'Bo',
     manages: member == 'Bo',
+    admin: member == 'Al' && admin,
+    adminSettable: boss && here && member == 'Al',
     removable: boss && here && member != 'Bo',
   );
 
   /// It goes on, because a core whose stream ends has stopped.
   @override
-  Stream<Snapshot> get snapshots => Stream.multi(
-    (out) => out.add(
-      Snapshot(
-        rev: 1,
-        online: true,
-        chats: const [generalChannel],
-        rows: const [],
-        networkId: '7' * 64,
-        localEndpoint: _hex(
-          boss
-              ? 'boss'
-              : fresh
-              ? 'new0'
-              : 'old0',
-        ),
-        devices: [
-          _device('old0', 'Al', !old),
-          if (!old) _device('new0', 'Al', false),
-          _device('boss', 'Bo', !old),
-          if (boss) _device('gone', 'Cy', false, here: false),
-        ],
-        networkMembers: {
-          _hex('boss'): 'Bo',
-          _hex('old0'): 'Al',
-          _hex('new0'): 'Al',
-        },
-        networkNames: {
-          for (final (id, name) in const [
-            ('boss', 'Bo'),
-            ('old0', 'Al'),
-            ('new0', 'Al'),
-          ])
-            _hex(id): NetworkName.fromJson({'self_name': name}),
-        },
-      ),
+  Stream<Snapshot> get snapshots => Stream.multi((out) {
+    _out = out;
+    show(online: true);
+  });
+
+  Snapshot _snapshot(bool online, int relayRefusals) => Snapshot(
+    rev: ++_rev,
+    online: online,
+    extensions: {'relay_refusals': relayRefusals},
+    chats: const [generalChannel],
+    rows: const [],
+    networkId: '7' * 64,
+    localEndpoint: _hex(
+      boss
+          ? 'boss'
+          : fresh
+          ? 'new0'
+          : 'old0',
     ),
+    devices: [
+      _device('old0', 'Al', !old),
+      if (!old) _device('new0', 'Al', false),
+      _device('boss', 'Bo', !old),
+      if (boss) _device('gone', 'Cy', false, here: false),
+    ],
+    networkMembers: {
+      _hex('boss'): 'Bo',
+      _hex('old0'): 'Al',
+      _hex('new0'): 'Al',
+    },
+    networkNames: {
+      for (final (id, name) in const [
+        ('boss', 'Bo'),
+        ('old0', 'Al'),
+        ('new0', 'Al'),
+      ])
+        _hex(id): NetworkName.fromJson({'self_name': name}),
+    },
   );
 
   @override
   Future<({Uint8List? request, String? refused})> ask(NetworkAsk ask) async {
     asked.add(ask.act);
-    return (request: null, refused: ask.act == null ? null : refused);
+    if (silent) throw const Unanswered('synthetic: no answer.');
+    final word = ask.act == null ? gone : refused;
+    if (decided case final d? when !d.isCompleted) d.complete();
+    await hold?.future;
+    return (request: null, refused: word);
   }
 
   @override

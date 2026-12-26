@@ -1,0 +1,11 @@
+device 4q6r-qwdf-5bzq confirmed=true active=true founder=true
+device ejzs-yrw9-zzks confirmed=true active=true founder=false
+app settings None
+channel "General" archived=false unread=Some(2) muted=false dimmed=false unconfirmed=0
+  3deb645dd327516a81942359663c15fdaff95d354e319bc82619d7c0a92586c5aa22028f43fa7b0156828dc344607f19 Shown by "ada" mine=false delivered=None at 1798168877978 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  fbdb104c4b0b854efcac6c0bcd5aeb8dd818397bb164c3996cb5d27b3be5323713798c337c5bac474837712db92b213b Shown by "bo" mine=true delivered=Some(true) at 1798168877990 "Hi Ada" edited=false answers Some("3deb645dd327516a81942359663c15fdaff95d354e319bc82619d7c0a92586c5aa22028f43fa7b0156828dc344607f19") 👍 by ["ada"]
+  fbdb104c4b0b854efcac6c0bcd5aeb8dd818397bb164c3996cb5d27b3be53237f52a0974ccdd739f314834f53d34b00c Deleted by "bo" mine=true delivered=Some(true) at 1798168877994 "" edited=false answers None
+  3deb645dd327516a81942359663c15fdaff95d354e319bc82619d7c0a92586c52364e9a8fdd8e502d330a44930297976 Shown by "ada" mine=false delivered=None at 1798168878004 "How are you?" edited=true answers None
+dm "ada" archived=false unread=Some(1) muted=false dimmed=false unconfirmed=0
+  3deb645dd327516a81942359663c15fdaff95d354e319bc82619d7c0a92586c5f919333a462b2e966ee6971e39e7b678 Shown by "ada" mine=false delivered=None at 1798168878017 "Only for you" edited=false answers None
+  fbdb104c4b0b854efcac6c0bcd5aeb8dd818397bb164c3996cb5d27b3be53237c6264fbbd1f338da03ea90ce5e23286c Shown by "bo" mine=true delivered=Some(true) at 1798168878026 "Thank you" edited=false answers None

@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readRelay, relayEntry } from "../../cloudflare/keys.mjs";
+import { absent, readRelay, relayEntry } from "../../cloudflare/keys.mjs";
 
 const hosts = ["relay1.wilk.dev", "relay2.wilk.dev"];
 const service = "https://auth.wilk.dev/relay-auth";
@@ -64,7 +64,8 @@ export async function setup(args, io) {
   const wanted = options(args);
   let token = null;
   if (!wanted.back) {
-    token = need(io.token(), `There is no token of the relays in pass as ${relayEntry}, or it cannot be read. Make it: node keys.mjs in cloudflare/. Nothing was changed.`);
+    token = io.token();
+    need(token, `Nothing was changed. ${absent(token, relayEntry)}`);
     io.say(await known(token, io.fetch) === "network" ? "The service knows this token, and has a network."
       : "The service knows this token. It has no network yet, or is out of order: until somebody has signed in, this relay lets nobody in.");
   }

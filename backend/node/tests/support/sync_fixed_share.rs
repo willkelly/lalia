@@ -72,19 +72,6 @@ impl FixedShares {
         self.check(store);
     }
 
-    pub fn withdraw(
-        &mut self,
-        store: &CoreStore,
-        a: AudienceId,
-        sender: DeviceId,
-        generation: i64,
-    ) {
-        let n = self.keys.len();
-        self.keys.retain(|k| k.sender_device != sender);
-        assert_eq!(self.keys.len(), n - 1);
-        self.fresh(store, a, generation);
-    }
-
     pub fn finish(mut self, store: &mut CoreStore) {
         self.check(store);
         while let Some((a, p)) = self.jobs.pop_first() {

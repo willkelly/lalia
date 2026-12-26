@@ -274,16 +274,16 @@ impl Group {
         self.look();
     }
 
-    async fn reopen(&mut self, i: usize, disk: impl FnOnce(&std::path::Path)) {
+    async fn reopen(&mut self, i: usize, disk: impl FnOnce(&std::path::Path, &mut wire::Places)) {
         assert!(!self.up);
         let old = self.star.peers.remove(i);
-        let (new, _) = reopen(old, disk).await;
+        let (new, _) = reopen(old, false, disk).await;
         self.star.peers.insert(i, new);
     }
 
     /// What only the replaced file held is gone. Nobody can expect it.
     async fn put_back(&mut self, i: usize, copy: Files) {
-        self.reopen(i, |_| copy.put_back()).await;
+        self.reopen(i, |_, places| copy.put_back(places)).await;
         let mut posts = BTreeSet::new();
         let mut lefts = BTreeSet::new();
         for j in 0..SEEDS.len() {
@@ -368,7 +368,9 @@ async fn history(dir: &std::path::Path, plan: Plan, t: &mut Trace) {
     }
     let mut copy = None;
     group
-        .reopen(plan.restored, |path| copy = Some(Files::read(path)))
+        .reopen(plan.restored, |path, places| {
+            copy = Some(Files::read(path, places))
+        })
         .await;
     if up {
         group.together().await;

@@ -20,6 +20,13 @@ pub async fn shutdown(node: &lalia_node::sync::Node, role: &str) {
     eprintln!("{role}: shutdown returned");
 }
 
+/// `what` must not wait for anything that the test holds back. If it does, only
+/// a limit can tell, and it is far more than this ever needs.
+pub async fn ends<T>(what: &str, future: impl Future<Output = T>) -> T {
+    let ended = tokio::time::timeout(LIMIT / 15, future).await;
+    ended.unwrap_or_else(|_| panic!("no end: {what}"))
+}
+
 /// Tests run side by side, so a panic must reach only the test whose runtime
 /// owns the thread. No thread outside a runtime may do work for a test.
 pub fn run(test: impl Future<Output = ()>) {

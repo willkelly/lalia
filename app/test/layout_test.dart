@@ -27,7 +27,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(
       tester.getSemantics(byId('overview:#dev')).label,
-      '#dev, Unsent draft, draft, 121 unread',
+      '#dev, Unsent draft, unsent text, 121 unread',
     );
     // What the draft says stays private.
     expect(find.textContaining('half a thought'), findsNothing);

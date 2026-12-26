@@ -1,6 +1,8 @@
 //! Originals, inclusion sequences and the transition into core's one
 //! projection path. Admission is permanent; comparison is reversible.
 use super::*;
+use crate::names;
+use crate::original::{self, Kept};
 use crate::schema::read_u64;
 use lalia_proto::ids::KeyId;
 use lalia_proto::seal::{entry_envelope_hash, signed_content_len};
@@ -12,10 +14,13 @@ use lalia_proto::wire::{decode, encode};
 
 #[derive(Debug)]
 pub struct Record {
+    /// The number of its row. It grows in the order of arrival.
+    pub n: i64,
+    pub id: EntryHash,
     pub signer: DeviceId,
     pub kind: Kind,
+    /// The original as it came, or made again.
     pub raw: Vec<u8>,
-    pub received_ms: i64,
     pub damage: Option<[u8; 32]>,
     pub status: Status,
     pub delivered: bool,
@@ -116,6 +121,24 @@ pub(super) fn saved_hour(value: Option<i64>) -> Result<Option<Hour>> {
         .transpose()
 }
 
+/// The record that an entry names: the version of the event that counts.
+pub(crate) fn winner(
+    db: &Connection,
+    a: AudienceId,
+    device: DeviceId,
+    event: EventId,
+) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT r.record_no FROM entries e INDEXED BY idx_entries_event JOIN sync_records r ON r.record_no=e.record
+             WHERE e.chat=(SELECT short FROM names WHERE id=?1) AND e.device=(SELECT short FROM names WHERE id=?2)
+               AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0",
+            params![a.as_bytes(), device.as_bytes(), event.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 impl Read<'_> {
     pub fn winner(
         &self,
@@ -123,14 +146,14 @@ impl Read<'_> {
         device: DeviceId,
         event: EventId,
     ) -> Result<Option<EntryHash>> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT id FROM sync_winners WHERE a=? AND signer=? AND event=?",
-                params![a.as_bytes(), device.as_bytes(), event.as_bytes()],
-                |r| Ok(EntryHash::from_bytes(r.get(0)?)),
-            )
-            .optional()?)
+        let Some(n) = winner(self.db, a, device, event)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.db.query_row(
+            "SELECT id FROM sync_records WHERE record_no=?",
+            [n],
+            |r| Ok(EntryHash::from_bytes(r.get(0)?)),
+        )?))
     }
 
     pub fn verified(&self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>> {
@@ -145,26 +168,48 @@ impl Read<'_> {
         Ok(Some(env))
     }
 
-    /// What the view folds for this entry. Only the exact winner has it. Its
-    /// author was fixed at admission, even if the signer changed roles.
-    pub fn projected(
-        &self,
-        a: AudienceId,
-        device: DeviceId,
-        event: EventId,
-        id: EntryHash,
-    ) -> Result<Option<(lalia_proto::chat::AuthorId, Vec<u8>)>> {
-        self.db
-            .query_row(
-                "SELECT e.author,e.payload FROM sync_winners w
-                 LEFT JOIN entries e ON e.chat=w.a AND e.device=w.signer AND e.event=w.event AND e.mark=0
-                 WHERE w.a=? AND w.signer=? AND w.event=? AND w.id=?",
-                params![a.as_bytes(), device.as_bytes(), event.as_bytes(), id.as_bytes()],
-                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .map(|(author, payload)| Ok((decode(&author)?, payload)))
-            .transpose()
+    /// The number of the last entry of this device that is here. None if one
+    /// before it is missing, damaged or cannot be opened yet. The messages of a
+    /// page have the numbers before its own.
+    pub fn last_without_hole(&self, a: AudienceId, signer: DeviceId) -> Result<Option<u64>> {
+        let mut stmt = self.db.prepare(
+            "SELECT record_no,author_seq,status=?3 OR damage IS NOT NULL,status
+               FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?1)
+                AND signer=(SELECT short FROM names WHERE id=?2) AND kind=?4 ORDER BY author_seq",
+        )?;
+        let mut rows = stmt.query(params![
+            a.as_bytes(),
+            signer.as_bytes(),
+            Status::Key as u8,
+            Kind::Entry as u8
+        ])?;
+        let (mut last, mut highest) = (0, 0);
+        while let Some(r) = rows.next()? {
+            let own = read_u64(r, 1)?;
+            // Of two with one number, either may be the page that fills it.
+            if r.get(2)? || (own > highest && last < highest) {
+                return Ok(None);
+            }
+            highest = own;
+            if own > last + 1 {
+                // Nobody can open it without the key.
+                if r.get::<_, Status>(3)? != Status::Admitted {
+                    return Ok(None);
+                }
+                for number in crate::page::numbers(self.db, r.get(0)?)? {
+                    last += u64::from(number == last + 1);
+                }
+            }
+            last += u64::from(own == last + 1);
+        }
+        Ok((last == highest).then_some(last))
+    }
+
+    /// Whether this entry of a device is unknown here and not older than its
+    /// last one. So of an own entry, whether this store did not write it.
+    pub fn is_new(&self, a: AudienceId, signer: DeviceId, id: EntryHash, nr: u64) -> Result<bool> {
+        let last = u64::try_from(crate::tx::author_count(self.db, a, signer)?)?;
+        Ok(nr >= last && self.record(a, id)?.is_none())
     }
 
     pub fn record(&self, a: AudienceId, id: EntryHash) -> Result<Option<Record>> {
@@ -172,42 +217,105 @@ impl Read<'_> {
     }
 }
 
+/// The row of a record by its id.
+pub(crate) fn find(db: &Connection, a: AudienceId, id: EntryHash) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT record_no FROM sync_records INDEXED BY sync_ids WHERE a=?1
+             AND substr(id,1,6)=substr(?2,1,6) AND id=?2",
+            params![names::find(db, a.as_bytes())?, id.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 impl Record {
     pub(super) fn load(db: &Connection, a: AudienceId, id: EntryHash) -> Result<Option<Self>> {
-        let row = db.query_row(
-            "SELECT signer,kind,raw,received,damage,status,delivered,unavailable,seq,charge,hour,
-                    event,author_seq,sender,key_id,origin,recipient FROM sync_records WHERE a=? AND id=?",
-            params![a.as_bytes(),id.as_bytes()],
-            |r| {
-                let record = Record {
-                    signer:DeviceId::from_bytes(r.get(0)?),
-                    kind:r.get(1)?,
-                    raw:r.get(2)?,
-                    received_ms:r.get(3)?,
-                    damage:r.get(4)?,
-                    status:r.get(5)?,
-                    delivered:r.get(6)?,
-                    unavailable:r.get(7)?,
-                    sequence:r.get(8)?,
-                    charge:r.get(9)?,
-                    hour:None,
-                    event:r.get::<_,Option<_>>(11)?.map(EventId::from_bytes),
-                    author_seq:r.get::<_,Option<i64>>(12)?.map(|_| read_u64(r,12)).transpose()?,
-                    sender:r.get::<_,Option<_>>(13)?.map(DeviceId::from_bytes),
-                    key_id:r.get::<_,Option<_>>(14)?.map(KeyId::from_bytes),
-                    recipient:r.get::<_,Option<_>>(16)?.map(DeviceId::from_bytes),
-                    origin:None,
-                };
-                Ok((record,r.get(10)?,r.get::<_,Option<Vec<u8>>>(15)?))
-            }).optional()?;
-        row.map(|(mut record, hour, origin)| {
-            record.hour = saved_hour(hour)?;
-            record.origin = origin.as_deref().map(decode).transpose()?;
-            Ok(record)
-        })
-        .transpose()
+        find(db, a, id)?.map_or(Ok(None), |n| Self::read(db, n))
+    }
+
+    pub(crate) fn read(db: &Connection, n: i64) -> Result<Option<Self>> {
+        let mut stmt = db.prepare(
+            "SELECT signer,kind,id,damage,status,delivered,unavailable,seq,charge,hour,
+                    event,author_seq,sender,key_id,origin,recipient,a,proof,body,raw FROM sync_records WHERE record_no=?",
+        )?;
+        let mut rows = stmt.query([n])?;
+        let Some(r) = rows.next()? else {
+            return Ok(None);
+        };
+        let device = |n: Option<_>| n.map(|n| names::device(db, n)).transpose();
+        let mut record = Record {
+            n,
+            id: EntryHash::from_bytes(r.get(2)?),
+            signer: names::device(db, r.get(0)?)?,
+            kind: r.get(1)?,
+            raw: Vec::new(),
+            damage: r.get(3)?,
+            status: r.get(4)?,
+            delivered: r.get(5)?,
+            unavailable: r.get(6)?,
+            sequence: r.get(7)?,
+            charge: r.get(8)?,
+            hour: saved_hour(r.get(9)?)?,
+            event: r.get::<_, Option<_>>(10)?.map(EventId::from_bytes),
+            author_seq: r
+                .get::<_, Option<i64>>(11)?
+                .map(|_| read_u64(r, 11))
+                .transpose()?,
+            sender: device(r.get(12)?)?,
+            key_id: r
+                .get::<_, Option<_>>(13)?
+                .map(|n| names::fixed(db, n).map(KeyId::from_bytes))
+                .transpose()?,
+            recipient: device(r.get(15)?)?,
+            origin: r
+                .get::<_, Option<_>>(14)?
+                .map(|n| names::id(db, n))
+                .transpose()?
+                .as_deref()
+                .map(decode)
+                .transpose()?,
+        };
+        record.raw = match (
+            r.get::<_, Option<Vec<u8>>>(17)?,
+            r.get::<_, Option<Vec<u8>>>(18)?,
+        ) {
+            (Some(proof), Some(body)) => {
+                match record.made(db, r.get(16)?, &proof, &body) {
+                    Ok(raw) => raw,
+                    Err(e) if e.is::<crate::Unreadable>() => return Err(e),
+                    // Nothing comes out of parts that are damaged. The report
+                    // names these bytes, whose id is another one.
+                    Err(_) => [proof, body].concat(),
+                }
+            }
+            _ => r.get::<_, Option<_>>(19)?.unwrap_or_default(),
+        };
+        Ok(Some(record))
+    }
+
+    fn made(
+        &self,
+        db: &Connection,
+        audience: names::Short,
+        proof: &[u8],
+        body: &[u8],
+    ) -> Result<Vec<u8>> {
+        let columns = original::Columns {
+            audience: AudienceId::from_bytes(names::fixed(db, audience)?),
+            signer: self.signer,
+            event: self.event.context("missing saved event")?,
+            key_id: self.key_id.context("missing saved key")?,
+            hour: self.hour.context("missing saved hour")?,
+            sequence: self.author_seq.context("missing saved number")?,
+        };
+        original::make(db, &columns, proof, body)
     }
 }
+
+/// Chat and row, the place in the list of damaged records.
+#[derive(Default)]
+pub struct Marked(i64, i64);
 
 impl Read<'_> {
     pub fn high_water(&self, a: AudienceId) -> Result<i64> {
@@ -227,7 +335,7 @@ impl Read<'_> {
             after >= 0 && (1..=1000).contains(&limit),
             "invalid sequence page"
         );
-        let mut stmt = self.db.prepare("SELECT seq,origin,kind,id,hour,signer FROM sync_records WHERE a=? AND seq>? ORDER BY seq LIMIT ?")?;
+        let mut stmt = self.db.prepare("SELECT seq,(SELECT id FROM names WHERE short=origin),kind,id,hour,(SELECT id FROM names WHERE short=signer) FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND seq>? ORDER BY seq LIMIT ?")?;
         let mut rows = stmt.query(params![a.as_bytes(), after, i64::try_from(limit)?])?;
         let mut page = Vec::new();
         while let Some(r) = rows.next()? {
@@ -247,6 +355,31 @@ impl Read<'_> {
             });
         }
         Ok(page)
+    }
+
+    /// The next record after `at` that is marked as damaged and whose
+    /// original comes out right after all.
+    pub fn whole_again(&self, at: &mut Marked) -> Result<Option<(AudienceId, SignedEnvelope)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT a,record_no FROM sync_records INDEXED BY sync_damaged
+             WHERE damage IS NOT NULL AND kind IN (0,1,2) AND (a,record_no)>(?,?) ORDER BY a,record_no LIMIT 1",
+        )?;
+        while let Some((a, n)) = stmt
+            .query_row([at.0, at.1], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+        {
+            *at = Marked(a, n);
+            let row = Record::read(self.db, n)?.context("missing marked record")?;
+            if let Ok(envelope) = SignedEnvelope::from_bytes(&row.raw)
+                && entry_envelope_hash(&envelope) == row.id
+            {
+                let id = self
+                    .db
+                    .query_row("SELECT id FROM names WHERE short=?", [a], |r| r.get(0))?;
+                return Ok(Some((AudienceId::from_bytes(id), envelope)));
+            }
+        }
+        Ok(None)
     }
 
     pub fn installed(&self, a: AudienceId, sender: DeviceId, key: KeyId) -> Result<bool> {
@@ -318,13 +451,13 @@ impl Batch<'_, '_> {
     pub(super) fn inclusion(
         &mut self,
         a: AudienceId,
+        n: i64,
         set: Set,
         key: Key,
         include: bool,
         origin: Option<Session>,
     ) -> Result<()> {
         directory::change(self.tx, a, set, key, include)?;
-        let id = key.id();
         if include {
             let sequence = self
                 .read()
@@ -333,18 +466,24 @@ impl Batch<'_, '_> {
                 .context("sync sequence exhausted")?;
             self.tx.execute("INSERT INTO sync_audiences(a,high) VALUES(?,?) ON CONFLICT(a) DO UPDATE SET high=excluded.high",
                 params![a.as_bytes(),sequence])?;
-            let raw = origin.as_ref().map(encode).transpose()?;
+            let origin = origin.map(|s| encode(&s)).transpose()?;
+            let origin = origin.map(|s| number(self.tx, &s)).transpose()?;
             ensure!(
                 self.tx.execute(
-                    "UPDATE sync_records SET seq=?,origin=? WHERE a=? AND id=? AND seq IS NULL",
-                    params![sequence, raw, a.as_bytes(), id.as_bytes()]
+                    "UPDATE sync_records SET seq=?,origin=? WHERE record_no=? AND seq IS NULL",
+                    params![sequence, origin, n]
                 )? == 1,
                 "inclusion mismatch"
             );
             self.effects.included.insert(a);
         } else {
-            ensure!(self.tx.execute("UPDATE sync_records SET seq=NULL,origin=NULL WHERE a=? AND id=? AND seq IS NOT NULL",
-                params![a.as_bytes(),id.as_bytes()])?==1,"withdrawal mismatch");
+            ensure!(
+                self.tx.execute(
+                    "UPDATE sync_records SET seq=NULL,origin=NULL WHERE record_no=? AND seq IS NOT NULL",
+                    [n]
+                )? == 1,
+                "withdrawal mismatch"
+            );
         }
         Ok(())
     }
@@ -355,7 +494,6 @@ impl Batch<'_, '_> {
         env: &SignedEnvelope,
         plain: Option<&Plaintext>,
         origin: Option<Session>,
-        received: i64,
     ) -> Result<Outcome> {
         let trust = &self.state.trust;
         let local = self.state.config.local;
@@ -415,15 +553,6 @@ impl Batch<'_, '_> {
             && row.damage.is_none()
         {
             row.checked(trust, a, id, trust.body(a))?;
-            // The payload was saved apart from its original, so it alone can
-            // be wrong.
-            if let (Some(e), Some(right @ Plaintext::Opened(bytes))) = (entry, plain)
-                && row.status == Status::Admitted
-                && let Some((author, payload)) = self.read().projected(a, signer, e.event(), id)?
-                && payload != *bytes
-            {
-                self.project(e, right, row.received_ms, Some(author))?;
-            }
             return Ok(Outcome::Stored);
         }
         let charge = if charged { size } else { 0 };
@@ -433,35 +562,70 @@ impl Batch<'_, '_> {
         }
         let hour = entry.map(|e| e.hour());
         let own = entry.is_some() && signer == local;
-        let preserve = status == Status::Admitted && matches!(plain, Some(Plaintext::KeyMissing));
-        let unavailable = if preserve {
-            old.as_ref()
-                .context("missing admitted original")?
-                .unavailable
-        } else {
-            status == Status::Admitted && matches!(plain, Some(Plaintext::Unavailable))
+        // Only a bug gets here. A record is admitted with its key installed, no
+        // key is ever removed, and with an installed key "missing" is stale.
+        ensure!(
+            status != Status::Admitted || !matches!(plain, Some(Plaintext::KeyMissing)),
+            "admitted entry without its key"
+        );
+        let unavailable =
+            status == Status::Admitted && matches!(plain, Some(Plaintext::Unavailable));
+        let kept = match plain {
+            // Until another device has it, this is the only copy there is.
+            Some(Plaintext::Opened(payload))
+                if status == Status::Admitted
+                    && (!own || old.as_ref().is_some_and(|r| r.delivered)) =>
+            {
+                Kept::parts(self.tx, env, payload)?
+            }
+            _ => Kept::whole(env),
         };
         if let (Some(d), Some(s), Some(k)) = (recipient, sender, key_id)
             && self.state.trust.wrap_roles(a, signer, s, d)
         {
             self.wrap_added(a, signer, (d, s, k))?;
         }
-        self.tx.execute("INSERT INTO sync_records(a,id,signer,kind,received,event,author_seq,hour,sender,key_id,recipient,status,unavailable,size,charge,own,raw)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(a,id) DO UPDATE SET damage=NULL,raw=excluded.raw,
-            status=excluded.status,charge=excluded.charge,unavailable=excluded.unavailable",
-            params![a.as_bytes(),id.as_bytes(),signer.as_bytes(),kind as u8,received,event.as_ref().map(EventId::as_bytes),
-                entry.map(|e| i64::try_from(e.sequence())).transpose()?,hour.map(Hour::value),
-                sender.as_ref().map(DeviceId::as_bytes),key_id.as_ref().map(KeyId::as_bytes),recipient.as_ref().map(DeviceId::as_bytes),
-                status as u8,unavailable,size,charge,own,env.as_bytes()])?;
+        let short = |id: &[u8]| number(self.tx, id);
+        let sequence = entry.map(|e| i64::try_from(e.sequence())).transpose()?;
+        let sender_no = sender.map(|d| short(d.as_bytes())).transpose()?;
+        let key_no = key_id.map(|k| short(k.as_bytes())).transpose()?;
+        let recipient_no = recipient.map(|d| short(d.as_bytes())).transpose()?;
+        let event_id = event.as_ref().map(EventId::as_bytes);
+        let hour_no = hour.map(Hour::value);
+        let n = if let Some(row) = &old {
+            // Any part can have been what was damaged.
+            self.tx.execute(
+                "UPDATE sync_records SET damage=NULL,signer=?,status=?,charge=?,unavailable=?,event=?,author_seq=?,hour=?,
+                        sender=?,key_id=?,recipient=?,proof=?,body=?,raw=? WHERE record_no=?",
+                params![short(signer.as_bytes())?, status as u8, charge, unavailable, event_id, sequence, hour_no,
+                    sender_no, key_no, recipient_no, kept.proof, kept.body, kept.raw, row.n],
+            )?;
+            row.n
+        } else {
+            self.tx.query_row("INSERT INTO sync_records(a,id,signer,kind,event,author_seq,hour,sender,key_id,recipient,status,unavailable,size,charge,own,proof,body,raw)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING record_no",
+            params![short(a.as_bytes())?,id.as_bytes(),short(signer.as_bytes())?,kind as u8,event_id,
+                sequence,hour_no,sender_no,key_no,recipient_no,
+                status as u8,unavailable,size,charge,own,kept.proof,kept.body,kept.raw], |r| r.get(0))?
+        };
         if old.is_some() && kind == Kind::Wrap {
             self.read()
                 .verified(a, id)?
                 .context("missing repaired wrap")?;
         }
-        self.adjust(a, signer, id, old.as_ref().map_or(0, |r| r.charge), charge)?;
+        self.adjust(a, signer, n, old.as_ref().map_or(0, |r| r.charge), charge)?;
         if self.state.trust.roster().is_known_device(signer) {
             let (set, key) = kind.key(id, hour)?;
-            self.inclusion(a, set, key, true, origin)?;
+            self.inclusion(a, n, set, key, true, origin)?;
+        }
+        // Share makes own wraps for right readers only. One that comes back
+        // shows an older copy of the store, which can have missed a removal.
+        if old.is_none()
+            && let (Some(d), Some(s)) = (recipient, sender)
+            && s == local
+            && (!self.state.trust.rights(d, a).reads || signer == local && origin.is_some())
+        {
+            self.pending.given.insert(a);
         }
         if own && old.is_none() {
             self.pending.channels_changed |= !a.is_personal_id();
@@ -480,23 +644,17 @@ impl Batch<'_, '_> {
                 crate::tx::observe_sequence(self.tx, a, signer, e.sequence())?;
             }
             if status == Status::Admitted {
-                let receipt = old.as_ref().map_or(received, |r| r.received_ms);
                 let plain = plain.context("missing plaintext")?;
                 if old.as_ref().is_some_and(|r| r.status == Status::Admitted) {
-                    if let Some((author, payload)) =
-                        self.read().projected(a, signer, e.event(), id)?
+                    // Only the version that counts is shown. A page can hold
+                    // some that count.
+                    if e.feature() == FeatureLabel::Page
+                        || winner(self.tx, a, signer, e.event())? == Some(n)
                     {
-                        let prior = preserve.then_some({
-                            if unavailable {
-                                Plaintext::Unavailable
-                            } else {
-                                Plaintext::Opened(payload)
-                            }
-                        });
-                        self.project(e, prior.as_ref().unwrap_or(plain), receipt, Some(author))?;
+                        self.project(e, plain)?;
                     }
                 } else {
-                    self.project(e, plain, receipt, None)?;
+                    self.project(e, plain)?;
                 }
                 if old.is_some() {
                     self.queue(JobKind::Seals, Some(a), Some(signer))?;
@@ -535,12 +693,12 @@ impl Batch<'_, '_> {
         key: KeyId,
     ) -> Result<()> {
         let waiting = self.tx.query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM sync_records WHERE a=? AND sender=? AND key_id=? AND status=3 LIMIT 2)",
+            "SELECT count(*) FROM (SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND key_id=(SELECT short FROM names WHERE id=?) AND status=3 LIMIT 2)",
             params![a.as_bytes(),sender.as_bytes(),key.as_bytes()],|r|read_u64(r,0))?;
         if waiting == 1 && self
             .tx
             .prepare(
-                "SELECT 1 FROM sync_records WHERE a=? AND sender=? AND key_id=? AND kind=1 LIMIT 1",
+                "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND key_id=(SELECT short FROM names WHERE id=?) AND kind=1 LIMIT 1",
             )?
             .exists(params![a.as_bytes(), sender.as_bytes(), key.as_bytes()])?
         {
@@ -549,13 +707,7 @@ impl Batch<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn project(
-        &mut self,
-        e: VerifiedEntry,
-        plain: &Plaintext,
-        received_ms: i64,
-        author: Option<lalia_proto::chat::AuthorId>,
-    ) -> Result<()> {
+    pub(super) fn project(&mut self, e: VerifiedEntry, plain: &Plaintext) -> Result<()> {
         let payload = match plain {
             Plaintext::Opened(bytes) => bytes.clone(),
             Plaintext::Unavailable => Vec::new(),
@@ -565,17 +717,15 @@ impl Batch<'_, '_> {
             chat: e.audience(),
             device: e.signer(),
             event_id: e.event(),
-            author: author.unwrap_or_else(|| {
-                lalia_proto::chat::author_of(self.state.trust.roster(), e.signer())
-            }),
+            author: lalia_proto::chat::author_of(self.state.trust.roster(), e.signer()),
             signed_time_ms: None,
-            received_ms,
             payload,
         };
         self.pending.entries.push(Projection {
             input,
             feature: e.feature(),
             sequence: e.sequence(),
+            number: None,
             id: e.id(),
             hour: e.hour(),
             unavailable: matches!(plain, Plaintext::Unavailable),

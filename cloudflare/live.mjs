@@ -83,6 +83,14 @@ export function cloudflare(run, print) {
     return must(versions.length === 1 && versions[0], "more than one version is live");
   };
 
+  // The database of the old service, while it is there. The new one has none, so
+  // only the name says which it is.
+  const oldDatabase = () => {
+    const found = list(ask("databases")).filter(d => d.name === database);
+    must(found.length < 2, "two databases have the same name");
+    return found[0] && text(found[0].uuid);
+  };
+
   // Whatever else uses one of these databases or objects, or this worker.
   const usersOf = ids => {
     const users = [];
@@ -115,7 +123,7 @@ export function cloudflare(run, print) {
     return [...new Set(users)];
   };
 
-  return { ask, live, only, usersOf };
+  return { ask, live, only, oldDatabase, usersOf };
 }
 
 export const folder = fileURLToPath(new URL(".", import.meta.url));

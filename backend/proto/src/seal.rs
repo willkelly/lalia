@@ -60,11 +60,13 @@ pub fn sign_history_seal(
 }
 
 /// Authorized sealers for `(audience_id, revoked_device)` (`D4`):
-/// - In a `Dm`: any currently active `MemberDevice` of ANY current participant (`can_author`),
+/// - In a `Dm`: an active `MemberDevice` of ANY current participant (`can_author`),
 ///   so lost-last-device DM history can be sealed by the DM partner.
 /// - In a `Channel` / `Personal`: `revoked_device`'s member's other active `MemberDevice`s (with
-///   read access to `audience_id`) OR active admin `MemberDevice`s (for channels).
+///   read access to `audience_id`) OR a device that acts with the rights of an admin (for
+///   channels).
 ///
+/// Everywhere the sealer has to be confirmed, with the one exception in `RosterState::vouches`.
 /// Ordinary non-admin members in a channel can NEVER seal someone else's posts.
 pub fn can_seal(
     roster: &RosterState,
@@ -82,15 +84,17 @@ pub fn can_seal(
         return false;
     };
     if roster.audience_kind(audience_id) == Some(AudienceKind::Dm) {
-        return roster.device_owner(revoked_device).is_some()
+        return roster
+            .device_owner(revoked_device)
+            .is_some_and(|person| roster.vouches(sealer_device, person))
             && roster.can_author(sealer_device, audience_id);
     }
+    let manages = roster.manages(sealer_device);
     if !roster.can_read(sealer_device, audience_id)
-        && !(roster.is_admin(sealer_member)
-            && roster.audience_kind(audience_id) == Some(AudienceKind::Channel))
+        && !(manages && roster.audience_kind(audience_id) == Some(AudienceKind::Channel))
     {
         return false;
     }
     let same_member = roster.device_owner(revoked_device) == Some(sealer_member);
-    same_member || roster.is_admin(sealer_member)
+    manages || same_member && roster.vouches(sealer_device, sealer_member)
 }

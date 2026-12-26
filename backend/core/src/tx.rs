@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::{Connection, Transaction};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use lalia_contract::{
     AcceptedInput, AimOutcome, CommandActor, CommandContext, CommandOutcome, CommandRefusal,
-    CommandRequest, CommandTarget, DecideResult, FeatureDef, RawEntryRow, StageError, StampRule,
-    StoreDamageRow, command_identity, default_item_key, fold_feature,
+    CommandRequest, CommandTarget, DecideResult, FeatureDef, FileRef, RawEntryRow, StageError,
+    StampRule, StoreDamageRow, command_identity, default_item_key, fold_feature,
 };
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
@@ -24,7 +24,8 @@ use rusqlite::{OptionalExtension, params};
 use crate::changes::{Changes, Wakes, is_readable};
 use crate::classify::{Destination, Entry, Write};
 use crate::effective::History;
-use crate::fold::refold_items_tx;
+use crate::fold::{New, refold_items_tx};
+use crate::names;
 use crate::registry::{Failed, FeatureRegistry, guarded};
 use crate::summary::{last_count, used_count};
 
@@ -61,9 +62,6 @@ pub(crate) fn envelope_damage(
     }
 }
 
-pub(crate) const ACCEPTED_BY_SLOT: &str = "SELECT envelope_cbor, entry_hash FROM accepted_entries
-     WHERE audience_id=?1 AND author_device=?2 AND event_id=?3";
-
 pub(crate) fn observe_sequence(
     tx: &Transaction<'_>,
     a: AudienceId,
@@ -76,6 +74,18 @@ pub(crate) fn observe_sequence(
     Ok(())
 }
 
+pub(crate) fn saved_original(
+    conn: &Connection,
+    chat: AudienceId,
+    device: DeviceId,
+    event: EventId,
+) -> Result<Option<crate::sync::Record>> {
+    match crate::sync::winner(conn, chat, device, event)? {
+        Some(n) => crate::sync::Record::read(conn, n),
+        None => Ok(None),
+    }
+}
+
 /// Load the current signed bytes for a saved command. The sent row alone
 /// determines the answer; this read checks the integrity of the winner.
 pub(crate) fn retry_entry(
@@ -84,16 +94,14 @@ pub(crate) fn retry_entry(
     device: DeviceId,
     event: EventId,
 ) -> Result<Option<Vec<u8>>> {
-    let (ab, db, eb) = (chat.as_bytes(), device.as_bytes(), event.as_bytes());
-    let row = conn
-        .query_row(ACCEPTED_BY_SLOT, params![ab, db, eb], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })
-        .optional()?;
-    let Some((cbor, hash)) = row else {
-        return Ok(None);
+    let (ab, db) = (chat.as_bytes(), device.as_bytes());
+    let good = |r: &crate::sync::Record, own: &EventId| {
+        stored_version(&r.raw, r.id.as_bytes(), ab, db, own.as_bytes()).is_some()
     };
-    Ok(stored_version(&cbor, &hash, ab, db, eb).map(|_| cbor))
+    Ok(saved_original(conn, chat, device, event)?
+        // A page has an event of its own.
+        .filter(|r| good(r, &event) || r.event.is_some_and(|own| good(r, &own)))
+        .map(|r| r.raw))
 }
 
 /// One verified encrypted entry row staged for atomic SQLite commit.
@@ -145,10 +153,14 @@ pub struct TxPlan {
     /// Canonical member audience and chat list derived from a signed roster.
     pub personal: Option<AudienceId>,
     pub listed: Option<Vec<AudienceId>>,
+    /// After a lost store nobody can say which own number was the last. Those
+    /// of this one begin above this, the time of the service in milliseconds.
+    pub own_after: Option<u64>,
     pub accepted: Vec<(FeatureLabel, AcceptedInput, AcceptedEntryWrite)>,
     pub sent_command: Option<SentCommandWrite>,
-    /// The new item that the command makes.
-    pub created: Option<Vec<u8>>,
+    /// The item that the command makes or changes, and the files that it named
+    /// before if it was there.
+    pub written: Option<(Vec<u8>, Option<Vec<FileRef>>)>,
     pub clear_draft: Option<(FeatureLabel, AudienceId, Vec<u8>, String)>,
 }
 
@@ -204,6 +216,8 @@ impl TxPlan {
 pub struct CommitPlanResult {
     /// False for an answer without a SQLite commit, including a replay.
     pub applied: bool,
+    /// False if the transaction changed no row, so nothing reached the disk.
+    pub wrote: bool,
     pub sync: crate::sync::Effects,
     /// Chats whose readable state or window changed, including the row's `changed` value.
     pub visible_changed_chats: BTreeSet<AudienceId>,
@@ -217,6 +231,104 @@ pub(crate) fn save_key_book(tx: &Transaction<'_>, book: &PersistedKeyBook) -> Re
         [encode(book)?],
     )?;
     Ok(())
+}
+
+/// Give this version of an entry the place of the entry, if it is the one that
+/// counts: the higher number of its author, then the lower id of its record.
+/// The answer is the number of the arrival, if it is a new one.
+pub(crate) fn place(
+    tx: &Transaction<'_>,
+    wakes: &mut Wakes,
+    registry: &FeatureRegistry,
+    local_author: Option<AuthorId>,
+    version: &crate::sync::Projection,
+    (changes, touched, ranks): (
+        &mut Changes,
+        &mut crate::refold::Touched,
+        &mut crate::classify::RankWriter<'_>,
+    ),
+) -> Result<Option<i64>> {
+    let input = &version.input;
+    let (ab, db, eb) = (
+        input.chat.as_bytes(),
+        input.device.as_bytes(),
+        input.event_id.as_bytes(),
+    );
+    // The saved version survives even when the original cannot be decoded.
+    let saved = tx
+        .query_row(
+            "SELECT iif(e.number>0,e.number,r.author_seq),r.id,e.stamp,e.author FROM entries e INDEXED BY idx_entries_event
+             LEFT JOIN sync_records r ON r.record_no=e.record
+             WHERE e.chat=(SELECT short FROM names WHERE id=?1)
+               AND e.device=(SELECT short FROM names WHERE id=?2) AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0",
+            params![ab, db, eb],
+            |r| {
+                let id: Option<[u8; 32]> = r.get(1)?;
+                let version = id
+                    .map(|id| {
+                        let sequence = crate::schema::read_u64(r, 0)?;
+                        Ok::<_, rusqlite::Error>((
+                            sequence,
+                            std::cmp::Reverse(EntryHash::from_bytes(id)),
+                        ))
+                    })
+                    .transpose()?;
+                Ok((version, r.get::<_, Option<i64>>(2)?, r.get(3)?))
+            },
+        )
+        .optional()?;
+    let incoming = (version.sequence, std::cmp::Reverse(version.id));
+    if (saved.as_ref()).is_some_and(|(version, ..)| version.is_some_and(|old| old > incoming)) {
+        return Ok(None);
+    }
+    // Its author was fixed when it came, even if the signer changed roles.
+    let author = match &saved {
+        Some((Some(old), _, author)) if *old == incoming => decode(&names::id(tx, *author)?)?,
+        _ => input.author,
+    };
+    changes.verified(wakes, input.chat, input.device, input.event_id);
+    changes.capture(tx, input.chat)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO chats(chat,version) VALUES (?1,?2)",
+        params![ab, i64::from(changes.version())],
+    )?;
+    let aim = registry.ranked_entry(
+        version.feature,
+        input.device,
+        input.event_id,
+        &input.payload,
+        author,
+        Some((version.hour, version.unavailable)),
+    )?;
+    let entry = default_item_key(input.device, input.event_id);
+    let count = registry.count(version.feature, &entry, &input.payload);
+    if let Some(count) = count {
+        used_count(tx, input.chat, input.device, count)?;
+    }
+    let destination = Destination::new(aim, input.signed_time_ms);
+    // An entry can outlive its record. One of the same event and time that
+    // comes for it is the lost one, so the entry stays where it is. An entry
+    // has no time if the version that saved it did not know its feature. Then
+    // the event is enough, as long as this version cannot read it either.
+    let repair = saved.is_some_and(|(version, stamp, _)| match version {
+        Some(version) => version == incoming,
+        None if stamp.is_none() && destination.not_shown.is_some() => true,
+        None => stamp == destination.stamp,
+    });
+    let record = crate::sync::find(tx, input.chat, version.id)?.context("missing version")?;
+    let mode = if repair { Write::Repair } else { Write::Winner };
+    let (nr, _) = Entry {
+        chat: input.chat,
+        device: input.device,
+        event: input.event_id,
+        feature: version.feature.to_tag(),
+        record: Some(record),
+        number: version.number.map(i64::try_from).transpose()?,
+        author: &encode(&author)?,
+        count: count.filter(|_| Some(author) != local_author),
+    }
+    .save(tx, changes, mode, destination, touched, ranks)?;
+    Ok((!repair).then_some(nr))
 }
 
 /// Shared transaction body for `commit_tx_plan` and `execute_command_tx`.
@@ -236,11 +348,17 @@ pub(crate) fn commit_tx_plan_inner(
 ) -> Result<CommitPlanResult> {
     let tx = &transaction;
     let mut res = CommitPlanResult::default();
-    let ver = i64::from(view_version);
-    let mut changes = Changes::new(view_version);
+    let before = tx.raw().total_changes();
+    let mut changes = Changes::new(view_version, registry);
     let pending = sync.apply(tx, plan, &mut changes, &mut res.sync)?;
     if pending.skip {
+        // Nothing of this plan is saved, also not `own_after`. Without a
+        // roster the store still counts as lost, so the next join brings the
+        // time again.
         return Ok(res);
+    }
+    if let Some(after) = plan.own_after {
+        crate::meta::save(tx, OWN_AFTER, &after.to_be_bytes())?;
     }
     if let Some(listed) = &plan.listed {
         tx.execute("DELETE FROM listed_chats", [])?;
@@ -279,78 +397,24 @@ pub(crate) fn commit_tx_plan_inner(
 
     let mut touched_by_chat = BTreeMap::new();
     let mut ranks = crate::classify::RankWriter::new(tx, registry);
-    for projection in &pending.entries {
-        let input = &projection.input;
-        let (ab, db, eb) = (
-            input.chat.as_bytes(),
-            input.device.as_bytes(),
-            input.event_id.as_bytes(),
-        );
-        // The saved version survives even when the original cannot be decoded.
-        let version = tx
-            .query_row(
-                "SELECT r.author_seq,w.id FROM sync_winners w
-                 JOIN sync_records r ON r.a=w.a AND r.id=w.id
-                 WHERE w.a=? AND w.signer=? AND w.event=?",
-                params![ab, db, eb],
-                |r| {
-                    Ok((
-                        crate::schema::read_u64(r, 0)?,
-                        std::cmp::Reverse(EntryHash::from_bytes(r.get(1)?)),
-                    ))
-                },
-            )
-            .optional()?;
-        let incoming = (projection.sequence, std::cmp::Reverse(projection.id));
-        if version.is_some_and(|old| old > incoming) {
-            continue;
+    let arrived = crate::meta::ENTRY.read(tx)?;
+    for record in pending.entries {
+        let versions = crate::page::versions(registry, record);
+        for version in &versions {
+            let chat = version.input.chat;
+            let touched = touched_by_chat.entry(chat).or_default();
+            let args = (&mut changes, touched, &mut ranks);
+            if let Some(nr) = place(tx, wakes, registry, local_author, version, args)? {
+                let input = &version.input;
+                let new = (chat, input.device, input.event_id, nr);
+                res.assigned_nrs.push(new);
+            }
         }
-        changes.verified(wakes, input.chat, input.device, input.event_id);
-        let repair = version == Some(incoming);
-        tx.execute(
-            "INSERT INTO sync_winners(a,signer,event,id) VALUES(?,?,?,?)
-             ON CONFLICT(a,signer,event) DO UPDATE SET id=excluded.id",
-            params![ab, db, eb, projection.id.as_bytes()],
-        )?;
-        changes.capture(tx, input.chat)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO chats(chat,version) VALUES (?1,?2)",
-            params![ab, ver],
-        )?;
-        let aim = registry.ranked_entry(
-            projection.feature,
-            input.device,
-            input.event_id,
-            &input.payload,
-            input.author,
-            Some((projection.hour, projection.unavailable)),
-        )?;
-        let entry = default_item_key(input.device, input.event_id);
-        if let Some(count) = registry.count(projection.feature, &entry, &input.payload) {
-            used_count(tx, input.chat, input.device, count)?;
-        }
-        let destination = Destination::new(aim, input.signed_time_ms);
-        let mode = if repair { Write::Repair } else { Write::Winner };
-        let (nr, _) = Entry {
-            chat: input.chat,
-            device: input.device,
-            event: input.event_id,
-            feature: projection.feature.to_tag(),
-            author: &encode(&input.author)?,
-            received: input.received_ms,
-            payload: &input.payload,
-        }
-        .save(
-            tx,
-            &mut changes,
-            mode,
-            destination,
-            touched_by_chat.entry(input.chat).or_default(),
-            &mut ranks,
-        )?;
-        if !repair {
-            res.assigned_nrs
-                .push((input.chat, input.device, input.event_id, nr));
+        // A rebuild that has yet to come by counts it as done.
+        if let Some(nr) = crate::page::retire(tx, &versions, &mut changes, &mut ranks)?
+            && let Some(one) = versions.first()
+        {
+            crate::classify::advance_walk_done_if_pending_tx(tx, one.input.chat, nr)?;
         }
     }
     drop(ranks);
@@ -388,16 +452,29 @@ pub(crate) fn commit_tx_plan_inner(
         let refs = items
             .keys()
             .map(|(f, k)| (FeatureLabel::from_tag(*f), k.as_slice()));
-        let created = plan.created.as_deref();
-        refold_items_tx(tx, registry, aud, refs, created, local_author, &mut changes)?;
+        let new = New {
+            arrived,
+            written: plan.written.as_ref(),
+        };
+        refold_items_tx(tx, registry, aud, refs, local_author, new, &mut changes)?;
     }
 
+    res.wrote = tx.raw().total_changes() > before;
     res.visible_changed_chats = changes.commit(transaction, wakes, fault)?;
     res.applied = true;
     if let Some(next) = pending.next {
         *sync = next;
     }
     Ok(res)
+}
+
+/// The store could not save or read, and why.
+pub(crate) fn refused<R>(error: &anyhow::Error) -> CommandRefusal<R> {
+    if crate::is_disk_full(&**error) {
+        CommandRefusal::DiskFull
+    } else {
+        CommandRefusal::StoreError(format!("{error:#}"))
+    }
 }
 
 impl crate::CoreStore {
@@ -414,7 +491,7 @@ impl crate::CoreStore {
         match execute_command_tx_inner::<F, R>(self, req, actor, now_ms, stage_envelope) {
             Ok(res) => res,
             Err(e) => (
-                CommandOutcome::Refused(CommandRefusal::StoreError(e.to_string())),
+                CommandOutcome::Refused(refused(&e)),
                 None,
                 CommitPlanResult::default(),
             ),
@@ -426,8 +503,8 @@ impl crate::CoreStore {
 struct Ready {
     operation: &'static str,
     target: Vec<u8>,
-    /// The key of the item, if this command makes a new one.
-    created: Option<Vec<u8>>,
+    /// As in [`TxPlan`].
+    written: Option<(Vec<u8>, Option<Vec<FileRef>>)>,
     event_id: EventId,
     fingerprint: [u8; 32],
     stamp: i64,
@@ -469,7 +546,7 @@ fn prepare_command<F: FeatureDef>(
     if saved.is_none()
         && let Some(nr) = tx
             .query_row(
-                "SELECT nr FROM entries WHERE chat=?1 AND device=?2 AND event=?3 AND mark=0",
+                "SELECT nr FROM entries INDEXED BY idx_entries_event WHERE chat=(SELECT short FROM names WHERE id=?1) AND device=(SELECT short FROM names WHERE id=?2) AND substr(event,4,5)=substr(?3,4,5) AND event=?3 AND mark=0",
                 params![
                     req.chat.as_bytes(),
                     actor.device.as_bytes(),
@@ -565,6 +642,10 @@ fn prepare_command<F: FeatureDef>(
             return refuse(CommandRefusal::NotFound);
         }
         let loaded = reader.load(registry, req.chat, F::LABEL, target_bytes, None)?;
+        ensure!(
+            crate::classify::readable(&loaded.rows),
+            "an entry of this item is damaged"
+        );
         let history = history.insert(loaded);
         fold_feature::<F>(target_bytes, &history.raw())
     };
@@ -613,9 +694,15 @@ fn prepare_command<F: FeatureDef>(
             Some(time) => StampRule::Import(time),
             None => {
                 let limit = lalia_contract::follow_limit(now_ms);
-                StampRule::Follow(top_place(tx, req.chat, F::LABEL, limit)?)
+                StampRule::Follow(crate::ordinary::top_place(tx, req.chat, F::LABEL, limit)?)
             }
         },
+        CommandTarget::Existing(_) if F::WRITES_FOLLOW => {
+            let limit = lalia_contract::follow_limit(now_ms);
+            let rows = history.as_ref().map_or_else(Vec::new, |h| h.raw());
+            let held = rows.iter().filter(|r| !r.mark).map(|r| r.stamp_ms);
+            StampRule::Follow(held.filter(|&stamp| stamp < limit).max())
+        }
         CommandTarget::Existing(_) | CommandTarget::Slot(_) => {
             // Only the payload says which writes this one competes with. Its
             // stamp is not known yet, and does not change that.
@@ -642,43 +729,101 @@ fn prepare_command<F: FeatureDef>(
         Ok(bytes) => bytes,
         Err(why) => return refuse(why),
     };
-    // The entry must also be read and folded here before it is signed, or
-    // this device would send out what it cannot show itself.
-    let aim = registry
-        .aim_entry(F::LABEL, actor.device, event_id, &payload_bytes)
-        .0;
-    if matches!(aim, AimOutcome::Failed { .. }) {
+    let written = RawEntryRow {
+        device: actor.device,
+        event_id,
+        author: Some(actor.author),
+        stamp_ms: stamp,
+        nr: i64::MAX,
+        mark: false,
+        payload: &payload_bytes,
+    };
+    let before = history.as_ref().map(History::raw).unwrap_or_default();
+    if !shows::<F>(registry, before, written, local_author) {
         return refuse(CommandRefusal::Failed);
-    }
-    if let AimOutcome::Item(item) = aim {
-        let mut rows = history.as_ref().map(History::raw).unwrap_or_default();
-        rows.push(RawEntryRow {
-            device: actor.device,
-            event_id,
-            author: Some(actor.author),
-            stamp_ms: stamp,
-            nr: i64::MAX,
-            mark: false,
-            payload: &payload_bytes,
-        });
-        let folded = registry.fold_item(F::LABEL, &item, &rows, local_author);
-        if folded.is_err() {
-            return refuse(CommandRefusal::Failed);
-        }
     }
     Ok(Ok(Ready {
         operation,
         target: target_bytes.to_vec(),
-        created: matches!(
-            cmd_target,
-            CommandTarget::New { .. } | CommandTarget::NewOn(_)
-        )
-        .then(|| default_item_key(actor.device, event_id)),
+        written: match cmd_target {
+            CommandTarget::New { .. } | CommandTarget::NewOn(_) => {
+                Some((default_item_key(actor.device, event_id), None))
+            }
+            CommandTarget::Existing(key) => current
+                .as_ref()
+                .map(|item| (key, Some(F::files(&item.state)))),
+            CommandTarget::Slot(_) => None,
+        },
         event_id,
         fingerprint: fp,
         stamp,
         payload: payload_bytes,
     }))
+}
+
+/// An entry must be read and folded here before it is signed, or this device
+/// would send out what it cannot show itself.
+fn shows<'a, F: FeatureDef>(
+    registry: &crate::FeatureRegistry,
+    mut rows: Vec<RawEntryRow<'a>>,
+    written: RawEntryRow<'a>,
+    local_author: Option<AuthorId>,
+) -> bool {
+    let aim = registry.aim_entry(F::LABEL, written.device, written.event_id, written.payload);
+    match aim.0 {
+        AimOutcome::Failed { .. } => false,
+        AimOutcome::Item(item) => {
+            rows.push(written);
+            let folded = registry.fold_item(F::LABEL, &item, &rows, local_author);
+            folded.is_ok()
+        }
+        AimOutcome::Newer { .. } | AimOutcome::Damaged { .. } | AimOutcome::Nothing => true,
+    }
+}
+
+impl crate::CoreStore {
+    /// What a command that makes a new item of an earlier time signs, for a
+    /// page: the same as alone, but without a count, so it is never unread.
+    pub fn imported<F: FeatureDef>(
+        &self,
+        actor: &CommandActor,
+        event_id: EventId,
+        now_ms: i64,
+        command: &F::Command,
+    ) -> Result<Vec<u8>, CommandRefusal<F::Refuse>> {
+        let sign = || {
+            let new = matches!(F::command_target(command), CommandTarget::New { .. });
+            let time = F::requested_time_ms(command).filter(|_| new);
+            let time = time.ok_or(CommandRefusal::Failed)?;
+            let stamp = lalia_contract::command_stamp(now_ms, StampRule::Import(time));
+            let stamp_ms = stamp.ok_or(CommandRefusal::StampOverflow)?;
+            let context = CommandContext {
+                actor,
+                stamp_ms,
+                sent_ms: time,
+                count: None,
+            };
+            let payload = match F::decide(None, None, &context, command) {
+                DecideResult::Refuse(why) => return Err(CommandRefusal::Feature(why)),
+                DecideResult::Write(payload) => payload,
+            };
+            let written = RawEntryRow {
+                device: actor.device,
+                event_id,
+                author: Some(actor.author),
+                stamp_ms,
+                nr: i64::MAX,
+                mark: false,
+                payload: &payload,
+            };
+            if shows::<F>(&self.registry, Vec::new(), written, self.local_author()) {
+                Ok(payload)
+            } else {
+                Err(CommandRefusal::Failed)
+            }
+        };
+        guarded(F::LABEL, event_id.as_bytes(), sign).unwrap_or(Err(CommandRefusal::Failed))
+    }
 }
 
 fn execute_command_tx_inner<F: FeatureDef, R>(
@@ -712,7 +857,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     let Ready {
         operation,
         target,
-        created,
+        written,
         event_id,
         fingerprint,
         stamp,
@@ -724,7 +869,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
 
     // Stage crypto/envelope ONLY AFTER steps 1–6 pass (`structure-gate.md` §6), then commit ALL
     // through the ONE `commit_tx_plan_inner` inside this same SQLite transaction!
-    let author_seq = next_sequence(author_count(&tx, req.chat, actor.device)?)?;
+    let author_seq = next_own(&tx, req.chat, actor.device)?;
     let staged = match stage_envelope(event_id, &payload_bytes, author_seq) {
         Ok(staged) => staged,
         Err(error) => return refuse(error.into()),
@@ -741,7 +886,6 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
                 event_id,
                 author: actor.author,
                 signed_time_ms: Some(stamp),
-                received_ms: now_ms,
                 payload: payload_bytes,
             },
             staged.entry,
@@ -755,7 +899,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             nr: 0,
             fingerprint: fingerprint.to_vec(),
         }),
-        created,
+        written,
         clear_draft: Some((F::LABEL, req.chat, target, req.action_id.clone())),
         ..TxPlan::default()
     };
@@ -799,24 +943,6 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     ))
 }
 
-/// The highest place below `limit` held in one chat and feature: one seek in the window's index.
-/// While the chat prepares, this covers only what it has read so far: posting never waits.
-fn top_place(
-    conn: &Connection,
-    chat: AudienceId,
-    feature: FeatureLabel,
-    limit: i64,
-) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT place FROM items WHERE chat=?1 AND feature=?2 AND place<?3
-             ORDER BY place DESC LIMIT 1",
-            params![chat.as_bytes(), feature.to_tag(), limit],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
 pub(crate) fn author_count(conn: &Connection, aud: AudienceId, author: DeviceId) -> Result<i64> {
     let count: Option<i64> = conn
         .query_row(
@@ -828,8 +954,15 @@ pub(crate) fn author_count(conn: &Connection, aud: AudienceId, author: DeviceId)
     Ok(count.unwrap_or_default())
 }
 
-pub(crate) fn next_sequence(count: i64) -> Result<u64> {
-    Ok(u64::try_from(count)? + 1)
+const OWN_AFTER: &str = "own_after";
+
+/// One number never stands for two records of this device, also over a loss.
+pub(crate) fn next_own(tx: &Transaction<'_>, chat: AudienceId, own: DeviceId) -> Result<u64> {
+    let after = crate::meta::read(tx, OWN_AFTER)?.map_or(0, u64::from_be_bytes);
+    let last = u64::try_from(author_count(tx, chat, own)?)?;
+    last.max(after)
+        .checked_add(1)
+        .context("own number exhausted")
 }
 
 /// The item that a saved command acted on.
@@ -841,11 +974,12 @@ fn saved_item(
 ) -> Result<Option<Vec<u8>>> {
     Ok(conn
         .query_row(
-            "SELECT item FROM entries WHERE chat=?1 AND device=?2 AND event=?3 AND mark=0 AND length(item)>0",
+            "SELECT item FROM entries INDEXED BY idx_entries_event WHERE chat=(SELECT short FROM names WHERE id=?1) AND device=(SELECT short FROM names WHERE id=?2) AND substr(event,4,5)=substr(?3,4,5) AND event=?3 AND mark=0",
             params![chat.as_bytes(), device.as_bytes(), event.as_bytes()],
-            |r| r.get(0),
+            |r| crate::ordinary::key(conn, r.get(0)?, &default_item_key(device, event)),
         )
-        .optional()?)
+        .optional()?
+        .filter(|item| !item.is_empty()))
 }
 
 /// The action ID decides before the entry identity. A damaged row is
@@ -905,10 +1039,15 @@ fn check_base(
         return Ok(Base::Outside(max_nr));
     }
     let mut stmt = conn.prepare(
-        "SELECT mark, device, event, author FROM entries
-         WHERE chat=?1 AND feature=?2 AND item=?3 AND first<=?4 AND nr>?4",
+        "SELECT mark, (SELECT id FROM names WHERE short=device), event, ifnull((SELECT id FROM names WHERE short=author),X'') FROM entries INDEXED BY idx_entries_item
+         WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature=?2 AND item=?3 AND first<=?4 AND nr>?4",
     )?;
-    let mut rows = stmt.query(params![chat.as_bytes(), feature.to_tag(), item, base_nr])?;
+    let mut rows = stmt.query(params![
+        chat.as_bytes(),
+        feature.to_tag(),
+        crate::names::find_item(conn, item)?,
+        base_nr
+    ])?;
     while let Some(row) = rows.next()? {
         if crate::classify::entry_header(
             row.get(0)?,
@@ -920,6 +1059,9 @@ fn check_base(
         {
             return Ok(Base::Gone);
         }
+    }
+    if crate::ordinary::replaced(conn, chat, feature, item, base_nr)? {
+        return Ok(Base::Gone);
     }
     Ok(Base::Available)
 }

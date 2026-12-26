@@ -17,7 +17,8 @@ for Linux, Windows and macOS first.
 - What works now: channels and private chats with text, replies, reactions,
   editing and deleting. The app has no screen yet for making or joining a
   network; a small command does that (below).
-- Voice, files, shared notes and watching together existed in the
+- Voice works on Linux, in an app that is built with the parts for sound (below).
+- Files, shared notes and watching together existed in the
   [first version](doc/first-network.md) and are being rebuilt.
 - There are no releases to download, and we can't promise support.
 
@@ -38,7 +39,8 @@ processors first, as [the workflow](.github/workflows/native.yml) does. It is th
 exact recipe for all three systems and starts only by hand. What each app needs
 is in [Desktop apps](doc/desktop-apps.md).
 
-`LALIA_MEDIA=OFF` leaves out parts that only the first version uses.
+`LALIA_MEDIA=OFF` leaves out calls, screen sharing and the video player. They need
+more libraries, which `desktop.scm` lists.
 `--no-default-features` leaves out security keys, which need libfido2.
 
 ## Try it with two windows
@@ -71,6 +73,18 @@ has libfido2:
     guix time-machine -C channels.scm -- shell -m manifest.scm
     cargo test --workspace --locked
     cargo clippy --workspace --all-targets --locked -- -D warnings
+
+These commands leave out the capture of a screen. Its tests need PipeWire with its
+headers and a portal, which the Guix environment does not have. They make a desktop of
+their own and never touch yours. Run them after a change to `backend/screen` or the copy
+of moq-video, on an old and a new PipeWire:
+
+    tool/screen-trial/run.sh cargo test -p lalia-screen --features capture,drawn \
+        --test nodes -- --ignored
+
+PipeWire 0.3.48 itself sometimes loses the picture of a screen that just changed its
+size, and the test then waits in vain; `backend/vendor/moq-video/LALIA.md` has the
+numbers.
 
 `tools/landing-tests.toml` names every suite of the repository and what no landing
 runs. A new test file, crate or feature has to be added there:

@@ -13,9 +13,27 @@ crate-type = ["rlib", "staticlib"]
 # Only the native audio runner links libopus. The peer and the offline
 # verifier can resolve the workspace without a desktop development kit.
 opus = []
+# The strong noise suppression, for the same runner. It brings many crates.
+strong = ["dep:realfft", "dep:tract-onnx", "dep:tract-pulse"]
+
+[dependencies]
+realfft = { version = "3.3", optional = true }
+# Its parts must fit together.
+tract-onnx = { version = "=0.21.5", optional = true }
+tract-pulse = { version = "=0.21.5", optional = true }
 
 [dev-dependencies]
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 hegeltest = "0.54.5"
+lalia-node = { path = "../node", default-features = false }
+lalia-proto = { path = "../proto" }
+# So that no test run can leave out what needs libopus. Without the library
+# it fails.
+lalia-voice = { path = ".", features = ["opus"] }
+lalia-screen = { path = "../screen" }
+minicbor = { version = "2.3", features = ["alloc", "derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

@@ -2,6 +2,10 @@ import 'package:flutter/services.dart';
 
 import 'model.dart';
 
+/// Hold it to talk. It types nothing and is in no shortcut, so the microphone
+/// never opens by accident.
+const talkKey = LogicalKeyboardKey.f9;
+
 const _digits = [
   PhysicalKeyboardKey.digit0, PhysicalKeyboardKey.digit1, //
   PhysicalKeyboardKey.digit2, PhysicalKeyboardKey.digit3,
@@ -54,7 +58,11 @@ UiEvent? eventForKey(
     }
     return JumpDigit(d, beside: shift);
   }
-  if (logical == LogicalKeyboardKey.escape) return const Escape();
+  if (logical == LogicalKeyboardKey.escape) {
+    // Only the key ends a press. A click on Cancel closes while I talk.
+    final talking = state.talking;
+    return talking == null ? const Escape() : LetGo(talking);
+  }
   if (state.dialog != null) return null;
   if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyK) {
     return const OpenPicker();
@@ -62,6 +70,7 @@ UiEvent? eventForKey(
   if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyF) {
     final chat = state.activeChat;
     if (chat != null && state.chat(chat) != null) return FindInChat(chat);
+    if (chat != null && isFilesPane(chat)) return TypeInFiles(chat, on: true);
   }
   if (control && !alt && logical == LogicalKeyboardKey.space) {
     return const OpenOverview();

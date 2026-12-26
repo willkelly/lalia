@@ -336,7 +336,7 @@ void main() {
     );
   });
 
-  test('row bounds apply per source across rows and extra', () {
+  test('row bounds apply per source', () {
     final channels = {
       _chat: _window,
       _other: {..._hidden, 'loaded': true},
@@ -352,7 +352,7 @@ void main() {
     expect(
       () => Snapshot.fromJson({
         ...page,
-        'extra': [_post(110)],
+        'rows': [...page['rows']! as List, _post(110)],
       }),
       throwsFormatException,
     );

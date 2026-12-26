@@ -63,6 +63,16 @@ class SignInService {
     ]).$3,
   );
 
+  /// Somebody joins with a device that never appears.
+  void absent(int person, String name) {
+    role.add(person);
+    final secret = _word('$person');
+    final code = login(person, challenge(secret))['code']!;
+    final body = {'request': request(person, person, name)};
+    final reply = post('join', {...body, 'code': code, 'secret': secret});
+    if (reply['refused'] case final word?) throw StateError('$word');
+  }
+
   void expire() => _logins.clear();
 
   Map<String, Object?> post(String what, Map<String, String> body) {
@@ -146,9 +156,16 @@ class SignInService {
       id: (name: name.join(' '), archived: archived == 'true'),
   };
 
-  bool? active(int person) {
-    for (final [id, active, ..._] in _lines('member')) {
-      if (id == _hex(member(person))) return active == 'true';
+  bool? active(int person) => _member(person)?.active;
+
+  /// Somebody who was removed keeps the word in the roster, without the right.
+  bool admin(int person) => _member(person) == (active: true, role: 'Admin');
+
+  ({bool active, String role})? _member(int person) {
+    for (final [id, active, role, ..._] in _lines('member')) {
+      if (id == _hex(member(person))) {
+        return (active: active == 'true', role: role);
+      }
     }
     return null;
   }

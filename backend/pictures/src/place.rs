@@ -45,6 +45,18 @@ pub fn without_place(bytes: &[u8]) -> Place {
     }
 }
 
+/// Whether this is a JPEG, PNG or WebP of which nothing is cut off: its parts
+/// follow each other up to the end that it names. Nothing is decoded.
+pub fn is_whole(bytes: &[u8]) -> bool {
+    match image::guess_format(bytes) {
+        Ok(ImageFormat::Jpeg) => jpeg(bytes),
+        Ok(ImageFormat::Png) => png(bytes),
+        Ok(ImageFormat::WebP) => webp(bytes),
+        _ => None,
+    }
+    .is_some()
+}
+
 fn too_large(bytes: &[u8]) -> bool {
     u64::try_from(bytes.len()).is_ok_and(|n| n > MAX_BYTES)
 }

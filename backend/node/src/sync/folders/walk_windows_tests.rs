@@ -1,5 +1,6 @@
 //! What only Windows has: the mark of hidden files, and folders that lead to
 //! another place without being symlinks.
+#![cfg(windows)]
 use std::fs;
 use std::path::Path;
 use std::process::Command;

@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/links.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart';
@@ -256,27 +255,6 @@ void main() {
       );
     });
   }
-
-  testWidgets('focusing a shared note hides the chat composer even with '
-      'a chat beside it', (tester) async {
-    final store = await pumpApp(tester);
-    store.dispatch(const OpenNote('#dev', 'notes', beside: true));
-    await tester.pump();
-    await tester.pump();
-    expect(composer('#general'), findsOneWidget);
-    final note = noteLink('#dev', 'notes');
-    store.dispatch(FocusItem(note));
-    await tester.pump();
-    await tester.pump();
-    expect(typingIn(tester), [note]);
-    expect(pane('#general'), findsOneWidget);
-    expect(find.byType(Composer), findsNothing);
-    store.dispatch(const FocusItem('#general'));
-    await tester.pump();
-    await tester.pump();
-    expect(typingIn(tester), ['#general']);
-    expect(find.byType(Composer), findsOneWidget);
-  });
 
   testWidgets('the caret of an empty composer stands clear of its '
       'placeholder', (tester) async {

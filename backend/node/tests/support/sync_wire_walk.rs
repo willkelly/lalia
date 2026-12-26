@@ -1,6 +1,6 @@
 //! Follow the actual driver from Begin through each inner store reply,
 //! transport handoff and Pair notification. A cut can leave a proper prefix.
-use crate::wire::Pages;
+use crate::wire::{Pages, Process};
 use crate::{History, ROOMS, Room, Trace, id};
 use lalia_core::sync::Inclusion;
 use lalia_node::sync::Observation;
@@ -99,11 +99,12 @@ impl Log {
 
     pub(super) fn check(
         self,
-        local: DeviceId,
+        process: &Process,
         replaced: Option<&Pages>,
         history: &History,
         t: &mut Trace,
     ) {
+        let local = process.local;
         let mut streams = BTreeMap::<_, Vec<Fact>>::new();
         for (b, fact) in self.0 {
             assert_eq!(b.handle.peer, b.id.peer);
@@ -137,6 +138,7 @@ impl Log {
                 .unwrap_or(*high);
             assert!((*cut..=*high).contains(&end));
             let walk = Walk {
+                broke: process.broke(session),
                 local,
                 binding: Binding {
                     handle,
@@ -155,6 +157,8 @@ impl Log {
 }
 
 struct Walk<'a> {
+    // A failed commit ended this session.
+    broke: bool,
     local: DeviceId,
     binding: Binding,
     history: &'a History,
@@ -224,11 +228,7 @@ impl Walk<'_> {
         // The transport indexes only whole Records frames by receiver-side
         // session. Partial deliveries and post-Done Records cannot qualify.
         let session = self.binding.id;
-        let traffic = if self.local == id(3) || session.peer == id(3) {
-            &self.history.secondary_traffic
-        } else {
-            &self.history.traffic
-        };
+        let traffic = self.history.traffic_between(self.local, session.peer);
         assert!(!batch.records().is_empty());
         for env in batch.records() {
             let hash = entry_envelope_hash(env);
@@ -264,7 +264,11 @@ impl Walk<'_> {
                 }
             }
             if let Output::Complete(scope, complete) = effect {
-                let Some(Fact::Done(key, state, _, negotiated, finished)) = steps.next() else {
+                let done = steps.next();
+                if done.is_none() && self.broke {
+                    return; // The completion could not be saved.
+                }
+                let Some(Fact::Done(key, state, _, negotiated, finished)) = done else {
                     panic!("missing Pair Done for {session:?}");
                 };
                 assert_eq!(*key, (session.peer, session.audience));

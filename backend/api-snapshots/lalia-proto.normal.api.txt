@@ -1,8 +1,14 @@
+  lalia_proto::files::Access::fn devices(self: &Self) -> Vec<DeviceId>
+  lalia_proto::files::Access::fn reads(self: &Self, device: DeviceId, chat: AudienceId) -> bool
+  lalia_proto::live::Access::fn may(self: &Self, device: DeviceId, place: AudienceId) -> bool
+  lalia_proto::live::Access::fn person(self: &Self, device: DeviceId) -> Option<MemberId>
   pub field lalia_proto::chat::AttachmentRef.blind_ref: Option<BlindBlobRef>
   pub field lalia_proto::chat::AttachmentRef.blob_hash: crate::ids::BlobHash
+  pub field lalia_proto::chat::AttachmentRef.height: Option<u32>
   pub field lalia_proto::chat::AttachmentRef.mime: Option<String>
   pub field lalia_proto::chat::AttachmentRef.name: String
   pub field lalia_proto::chat::AttachmentRef.size: u64
+  pub field lalia_proto::chat::AttachmentRef.width: Option<u32>
   pub field lalia_proto::chat::BlindBlobRef.ciphertext_hash: crate::ids::BlobHash
   pub field lalia_proto::chat::BlindBlobRef.key_id: crate::ids::KeyId
   pub field lalia_proto::chat::Count.now: i64
@@ -13,12 +19,39 @@
   pub field lalia_proto::chat::LinkPreview.url: String
   pub field lalia_proto::chat::MessageRef.device: crate::ids::DeviceId
   pub field lalia_proto::chat::MessageRef.event_id: crate::ids::EventId
+  pub field lalia_proto::chat::Poll.choices: Vec<PollChoice>
+  pub field lalia_proto::chat::Poll.most: Option<u32>
+  pub field lalia_proto::chat::PollChoice.text: String
   pub field lalia_proto::chat::RawOrderKey.device: crate::ids::DeviceId
   pub field lalia_proto::chat::RawOrderKey.event_id: crate::ids::EventId
   pub field lalia_proto::chat::RawOrderKey.posted_time_ms: i64
   pub field lalia_proto::chat::TimelineOrderKey.clamped_time_ms: i64
   pub field lalia_proto::chat::TimelineOrderKey.device: crate::ids::DeviceId
   pub field lalia_proto::chat::TimelineOrderKey.event_id: crate::ids::EventId
+  pub field lalia_proto::files::Fetch.file: super::notes::FileId
+  pub field lalia_proto::files::Fetch.link: LinkId
+  pub field lalia_proto::files::Fetch.size: u64
+  pub field lalia_proto::files::FileId.chat: crate::ids::AudienceId
+  pub field lalia_proto::files::FileId.hash: crate::ids::BlobHash
+  pub field lalia_proto::files::FolderFile.date_ms: Option<i64>
+  pub field lalia_proto::files::FolderFile.hash: Option<crate::ids::BlobHash>
+  pub field lalia_proto::files::FolderFile.path: String
+  pub field lalia_proto::files::FolderFile.size: u64
+  pub field lalia_proto::files::LinkId.peer: crate::ids::DeviceId
+  pub field lalia_proto::files::ListedFile.file: FolderFile
+  pub field lalia_proto::files::ListedFile.newer: bool
+  pub field lalia_proto::folders::FolderList.bytes: u64
+  pub field lalia_proto::folders::FolderList.files: u64
+  pub field lalia_proto::folders::FolderList.hash: crate::ids::BlobHash
+  pub field lalia_proto::folders::FolderList.size: u64
+  pub field lalia_proto::folders::FolderList.stamp_ms: i64
+  pub field lalia_proto::folders::FolderState.author: crate::chat::AuthorId
+  pub field lalia_proto::folders::FolderState.device: crate::ids::DeviceId
+  pub field lalia_proto::folders::FolderState.list: Option<FolderList>
+  pub field lalia_proto::folders::FolderState.name: String
+  pub field lalia_proto::folders::FolderState.newer: bool
+  pub field lalia_proto::folders::FolderState.stamp_ms: i64
+  pub field lalia_proto::folders::FolderState.stopped: bool
   pub field lalia_proto::ids::AudienceId.0: ByteArray<32>
   pub field lalia_proto::ids::BlobHash.0: ByteArray<32>
   pub field lalia_proto::ids::DeviceId.0: ByteArray<32>
@@ -41,6 +74,158 @@
   pub field lalia_proto::link::Snapshot.report: Option<&'a (u64, std::collections::BTreeSet<crate::ids::DeviceId>)>
   pub field lalia_proto::link::Snapshot.start: Option<[u8; 16]>
   pub field lalia_proto::link::Snapshot.state: State
+  pub field lalia_proto::live::App.name: String
+  pub field lalia_proto::live::App.program: String
+  pub field lalia_proto::live::AppSound.number: u64
+  pub field lalia_proto::live::AppSound.opus: &'a [u8]
+  pub field lalia_proto::live::AppSound.sequence: u32
+  pub field lalia_proto::live::AppSound.sound: u64
+  pub field lalia_proto::live::AppSound.stream: u64
+  pub field lalia_proto::live::Ask.number: u64
+  pub field lalia_proto::live::Ask.what: What
+  pub field lalia_proto::live::Film.began_us: i64
+  pub field lalia_proto::live::Film.sign: Option<super::Sign>
+  pub field lalia_proto::live::Film.step: super::Step
+  pub field lalia_proto::live::Film.within_us: i64
+  pub field lalia_proto::live::FilmId.file: Option<crate::ids::BlobHash>
+  pub field lalia_proto::live::FilmId.message: crate::chat::MessageRef
+  pub field lalia_proto::live::FilmId.part: u32
+  pub field lalia_proto::live::Here.audience: Option<crate::ids::AudienceId>
+  pub field lalia_proto::live::Here.film: Option<Box<Showing>>
+  pub field lalia_proto::live::Here.mic: bool
+  pub field lalia_proto::live::Here.muted: bool
+  pub field lalia_proto::live::Here.number: u64
+  pub field lalia_proto::live::Here.offer: Option<Offer>
+  pub field lalia_proto::live::Here.watching: Option<(crate::ids::DeviceId, u64)>
+  pub field lalia_proto::live::Mine.film: Option<Film>
+  pub field lalia_proto::live::Mine.mic: Mic
+  pub field lalia_proto::live::Mine.muted: bool
+  pub field lalia_proto::live::Mine.number: u64
+  pub field lalia_proto::live::Mine.pictures: Pictures
+  pub field lalia_proto::live::Mine.place: Place
+  pub field lalia_proto::live::Mine.share: Option<Share>
+  pub field lalia_proto::live::Mine.unheard: Option<Unheard>
+  pub field lalia_proto::live::Mine.watching: Option<(crate::ids::DeviceId, u64)>
+  pub field lalia_proto::live::Offer.height: u32
+  pub field lalia_proto::live::Offer.sound: Option<u64>
+  pub field lalia_proto::live::Offer.stream: u64
+  pub field lalia_proto::live::Offer.viewers: Vec<crate::ids::DeviceId>
+  pub field lalia_proto::live::Offer.width: u32
+  pub field lalia_proto::live::Place.audience: crate::ids::AudienceId
+  pub field lalia_proto::live::Place.film: Option<FilmId>
+  pub field lalia_proto::live::Press.at_us: i64
+  pub field lalia_proto::live::Press.playing: bool
+  pub field lalia_proto::live::Press.position_ms: u64
+  pub field lalia_proto::live::Press.speed_milli: u32
+  pub field lalia_proto::live::Share.offer: SoundOffer
+  pub field lalia_proto::live::Share.size: Option<(u32, u32)>
+  pub field lalia_proto::live::Share.sound: Option<ShareSound>
+  pub field lalia_proto::live::Share.stream: u64
+  pub field lalia_proto::live::Share.viewers: std::collections::BTreeSet<crate::ids::DeviceId>
+  pub field lalia_proto::live::ShareSound.app: App
+  pub field lalia_proto::live::ShareSound.number: u64
+  pub field lalia_proto::live::Showing.audience: crate::ids::AudienceId
+  pub field lalia_proto::live::Showing.file: Option<crate::ids::BlobHash>
+  pub field lalia_proto::live::Showing.message: crate::chat::MessageRef
+  pub field lalia_proto::live::Showing.part: u32
+  pub field lalia_proto::live::Showing.step: Option<Step>
+  pub field lalia_proto::live::Step.at_us: i64
+  pub field lalia_proto::live::Step.by: crate::ids::DeviceId
+  pub field lalia_proto::live::Step.count: u64
+  pub field lalia_proto::live::Step.join: u64
+  pub field lalia_proto::live::Step.playing: bool
+  pub field lalia_proto::live::Step.position_ms: u64
+  pub field lalia_proto::live::Step.speed_milli: Option<u32>
+  pub field lalia_proto::live::TimeAnswer.asked: u64
+  pub field lalia_proto::live::TimeAnswer.asker: u64
+  pub field lalia_proto::live::TimeAnswer.t0_us: i64
+  pub field lalia_proto::live::TimeAnswer.t1_us: i64
+  pub field lalia_proto::live::TimeAsk.asked: u64
+  pub field lalia_proto::live::TimeAsk.asker: u64
+  pub field lalia_proto::live::TimeAsk.t0_us: i64
+  pub field lalia_proto::live::Told.here: Option<Here>
+  pub field lalia_proto::live::Told.number: u64
+  pub field lalia_proto::live::Voice.number: u64
+  pub field lalia_proto::live::Voice.opus: &'a [u8]
+  pub field lalia_proto::live::Voice.sequence: u32
+  pub field lalia_proto::live::Wanted.capture: Option<u64>
+  pub field lalia_proto::live::Wanted.engine: Option<u64>
+  pub field lalia_proto::live::Wanted.mic: Option<u64>
+  pub field lalia_proto::live::Wanted.pictures: std::collections::BTreeSet<crate::link::Handle>
+  pub field lalia_proto::live::Wanted.quality: Option<Quality>
+  pub field lalia_proto::live::Wanted.sound: Option<u64>
+  pub field lalia_proto::live::Wanted.tell: std::collections::BTreeMap<crate::link::Handle, Option<Here>>
+  pub field lalia_proto::live::Wanted.voice: std::collections::BTreeSet<crate::link::Handle>
+  pub field lalia_proto::notes::Change.note: crate::chat::MessageRef
+  pub field lalia_proto::notes::Change.out: Option<Vec<Out>>
+  pub field lalia_proto::notes::Change.put: Option<Put>
+  pub field lalia_proto::notes::Change.sent_ms: i64
+  pub field lalia_proto::notes::Change.stamp_ms: i64
+  pub field lalia_proto::notes::Character.check: RunCheck
+  pub field lalia_proto::notes::Character.entry: crate::chat::MessageRef
+  pub field lalia_proto::notes::Character.number: u32
+  pub field lalia_proto::notes::Create.sent_ms: i64
+  pub field lalia_proto::notes::Create.stamp_ms: i64
+  pub field lalia_proto::notes::Create.text: String
+  pub field lalia_proto::notes::Delete.note: crate::chat::MessageRef
+  pub field lalia_proto::notes::Delete.sent_ms: i64
+  pub field lalia_proto::notes::Delete.stamp_ms: i64
+  pub field lalia_proto::notes::Out.check: RunCheck
+  pub field lalia_proto::notes::Out.entry: crate::chat::MessageRef
+  pub field lalia_proto::notes::Out.ranges: Vec<(u32, u32)>
+  pub field lalia_proto::notes::Put.place: Place
+  pub field lalia_proto::notes::Put.text: String
+  pub field lalia_proto::notes::Restore.deletes: Vec<crate::chat::MessageRef>
+  pub field lalia_proto::notes::Restore.note: crate::chat::MessageRef
+  pub field lalia_proto::notes::Restore.sent_ms: i64
+  pub field lalia_proto::notes::Restore.stamp_ms: i64
+  pub field lalia_proto::origin::Answers.channel: Option<u64>
+  pub field lalia_proto::origin::Answers.forwarded: Option<bool>
+  pub field lalia_proto::origin::Answers.message: u64
+  pub field lalia_proto::origin::Changing.copies: Option<Vec<FileCopy>>
+  pub field lalia_proto::origin::Changing.edited_ms: Option<i64>
+  pub field lalia_proto::origin::Changing.fixed: Option<Fixed>
+  pub field lalia_proto::origin::Changing.later: std::collections::BTreeMap<i64, Vec<u8>>
+  pub field lalia_proto::origin::Changing.reactions: Option<Vec<Reactions>>
+  pub field lalia_proto::origin::Changing.title: Option<String>
+  pub field lalia_proto::origin::File.description: Option<String>
+  pub field lalia_proto::origin::File.flags: Option<u64>
+  pub field lalia_proto::origin::File.height: Option<u32>
+  pub field lalia_proto::origin::File.id: u64
+  pub field lalia_proto::origin::File.length_ms: Option<u64>
+  pub field lalia_proto::origin::File.mime: Option<String>
+  pub field lalia_proto::origin::File.name: String
+  pub field lalia_proto::origin::File.size: u64
+  pub field lalia_proto::origin::File.width: Option<u32>
+  pub field lalia_proto::origin::FileCopy.hash: crate::ids::BlobHash
+  pub field lalia_proto::origin::FileCopy.height: Option<u32>
+  pub field lalia_proto::origin::FileCopy.id: u64
+  pub field lalia_proto::origin::FileCopy.size: u64
+  pub field lalia_proto::origin::FileCopy.width: Option<u32>
+  pub field lalia_proto::origin::Fixed.answers: Option<Answers>
+  pub field lalia_proto::origin::Fixed.files: Option<Vec<File>>
+  pub field lalia_proto::origin::Fixed.id: u64
+  pub field lalia_proto::origin::Fixed.kind: Option<u32>
+  pub field lalia_proto::origin::Fixed.name: Option<String>
+  pub field lalia_proto::origin::Fixed.notice: Option<String>
+  pub field lalia_proto::origin::Fixed.program: Option<Program>
+  pub field lalia_proto::origin::Fixed.stickers: Option<Vec<Sticker>>
+  pub field lalia_proto::origin::Fixed.thread: Option<u64>
+  pub field lalia_proto::origin::Fixed.writer: Option<u64>
+  pub field lalia_proto::origin::Origin.fixed: Fixed
+  pub field lalia_proto::origin::Origin.now: Changing
+  pub field lalia_proto::origin::Program.picture: Option<String>
+  pub field lalia_proto::origin::Program.webhook: bool
+  pub field lalia_proto::origin::Reactions.count: u64
+  pub field lalia_proto::origin::Reactions.emoji: Option<u64>
+  pub field lalia_proto::origin::Reactions.name: String
+  pub field lalia_proto::origin::Sticker.format: u32
+  pub field lalia_proto::origin::Sticker.id: u64
+  pub field lalia_proto::origin::Sticker.name: String
+  pub field lalia_proto::page::Message.event: crate::ids::EventId
+  pub field lalia_proto::page::Message.feature: crate::sync_gate::FeatureLabel
+  pub field lalia_proto::page::Message.payload: Vec<u8>
+  pub field lalia_proto::page::Message.sequence: u64
   pub field lalia_proto::personal::ItemRef.feature: crate::sync_gate::FeatureLabel
   pub field lalia_proto::personal::ItemRef.item: Vec<u8>
   pub field lalia_proto::personal::PersonalPayload.setting: Setting
@@ -98,6 +283,9 @@
   pub field lalia_proto::service::Request.key: crate::ids::X25519Public
   pub field lalia_proto::service::Request.name: String
   pub field lalia_proto::service::Request.proof: crate::roster::DeviceEnrollmentProof
+  pub field lalia_proto::signer::Mirror.discord: u64
+  pub field lalia_proto::signer::Mirror.from: Option<String>
+  pub field lalia_proto::signer::Mirror.to: String
   pub field lalia_proto::signer::Newcomer.device: crate::ids::DeviceId
   pub field lalia_proto::signer::Newcomer.key: crate::ids::X25519Public
   pub field lalia_proto::signer::Newcomer.member: crate::ids::MemberId
@@ -133,7 +321,7 @@
   pub field lalia_proto::sync::pair::Facts.cut: i64
   pub field lalia_proto::sync::pair::Facts.keeper: &'a crate::link::Keeper
   pub field lalia_proto::sync::pair::Facts.observed: i64
-  pub field lalia_proto::sync::pair::Facts.ready: bool
+  pub field lalia_proto::sync::pair::Facts.ready: Result<bool, Reason>
   pub field lalia_proto::sync::pair::Facts.trust: &'a crate::trust::Trust
   pub field lalia_proto::sync::pair::Start.binding: Binding
   pub field lalia_proto::sync::pair::Start.cut: i64
@@ -176,10 +364,12 @@
   pub field lalia_proto::wire::RecordTooLarge.limit: usize
   variant lalia_proto::chat::AuthorId::Device(crate::ids::DeviceId)
   variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
-  variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview> }
-  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, bridge_author: Option<String>, sent_ms: Option<i64>, count: Option<Count> }
+  variant lalia_proto::chat::ChatPayload::Close { posted_time_ms: i64, target: MessageRef, closed: bool, seen: Option<Vec<u32>> }
+  variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview>, origin: Option<Box<crate::origin::Changing>> }
+  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, origin: Option<Box<crate::origin::Origin>>, sent_ms: Option<i64>, count: Option<Count>, poll: Option<Poll> }
   variant lalia_proto::chat::ChatPayload::Reaction { posted_time_ms: i64, target: MessageRef, emoji: String, desired: ReactionState }
   variant lalia_proto::chat::ChatPayload::Unknown(UnknownPayload)
+  variant lalia_proto::chat::ChatPayload::Vote { posted_time_ms: i64, target: MessageRef, choices: u32 }
   variant lalia_proto::chat::ChatPayload::Withdraw { posted_time_ms: i64, target: MessageRef }
   variant lalia_proto::chat::ReactionState::Absent
   variant lalia_proto::chat::ReactionState::Present
@@ -197,6 +387,35 @@
   variant lalia_proto::dm::EnrollmentError::DeviceNotActive
   variant lalia_proto::dm::EnrollmentError::NoRosterSigner
   variant lalia_proto::dm::EnrollmentError::PinRequired
+  variant lalia_proto::files::Change::Added
+  variant lalia_proto::files::Change::Changed
+  variant lalia_proto::files::Change::Gone
+  variant lalia_proto::files::Moment::Fetching(crate::ids::DeviceId)
+  variant lalia_proto::files::Moment::Mismatch
+  variant lalia_proto::files::Moment::NobodyHasIt
+  variant lalia_proto::files::Moment::NobodyLeft
+  variant lalia_proto::files::Moment::NobodyOnline
+  variant lalia_proto::files::Moment::Waiting
+  variant lalia_proto::files::Note::Answer(FileId, bool)
+  variant lalia_proto::files::Note::Disk(FileId, bool)
+  variant lalia_proto::files::Note::Enough(FileId)
+  variant lalia_proto::files::Note::Want(FileId)
+  variant lalia_proto::files::Outcome::Cancelled
+  variant lalia_proto::files::Outcome::Done
+  variant lalia_proto::files::Outcome::Lost { progress: bool }
+  variant lalia_proto::files::Outcome::OwnFault
+  variant lalia_proto::files::Outcome::Refused
+  variant lalia_proto::files::Outcome::Wrong
+  variant lalia_proto::files::TooMuch::Files
+  variant lalia_proto::files::TooMuch::Names
+  variant lalia_proto::files::Turn::Chosen
+  variant lalia_proto::files::Turn::First
+  variant lalia_proto::files::Turn::Followed
+  variant lalia_proto::folders::FoldersPayload::List { stamp_ms: i64, share: crate::chat::MessageRef, hash: crate::ids::BlobHash, size: u64, files: u64, bytes: u64, device: crate::ids::DeviceId }
+  variant lalia_proto::folders::FoldersPayload::Share { stamp_ms: i64, name: String }
+  variant lalia_proto::folders::FoldersPayload::Stop { stamp_ms: i64, share: crate::chat::MessageRef }
+  variant lalia_proto::folders::Read::Known(FoldersPayload)
+  variant lalia_proto::folders::Read::Newer { stamp_ms: Option<i64>, share: Option<crate::chat::MessageRef> }
   variant lalia_proto::link::Action::Apply(crate::wire::SignedEnvelope)
   variant lalia_proto::link::Action::Reply(super::Frame)
   variant lalia_proto::link::Action::Wait
@@ -206,6 +425,7 @@
   variant lalia_proto::link::Failure::Inactive
   variant lalia_proto::link::Failure::InboundLimit
   variant lalia_proto::link::Failure::NotConnected
+  variant lalia_proto::link::Failure::Offline
   variant lalia_proto::link::Failure::Protocol
   variant lalia_proto::link::Failure::StaleStart
   variant lalia_proto::link::Failure::Transport
@@ -214,14 +434,115 @@
   variant lalia_proto::link::FrameError::Malformed
   variant lalia_proto::link::FrameError::TooLarge
   variant lalia_proto::link::FrameError::UnknownKind(u8)
+  variant lalia_proto::link::Path::Direct
+  variant lalia_proto::link::Path::OwnRelay
+  variant lalia_proto::link::Path::PublicRelay
+  variant lalia_proto::link::Path::Unknown
   variant lalia_proto::link::State::Absent
   variant lalia_proto::link::State::Dialling
   variant lalia_proto::link::State::Ending
   variant lalia_proto::link::State::Linked
   variant lalia_proto::link::State::Ready
   variant lalia_proto::link::State::Waiting { due_ms: u64 }
+  variant lalia_proto::live::Effect::AskTime(crate::link::Handle, u64)
+  variant lalia_proto::live::Effect::Send(crate::link::Handle, Ask)
+  variant lalia_proto::live::Effect::Tell(Notice)
+  variant lalia_proto::live::Event::AccessChanged
+  variant lalia_proto::live::Event::AskPeer(crate::ids::DeviceId, What)
+  variant lalia_proto::live::Event::Asked(crate::link::Handle, Ask)
+  variant lalia_proto::live::Event::DeviceChanged { chosen: bool }
+  variant lalia_proto::live::Event::FilmDeleted
+  variant lalia_proto::live::Event::Heard(crate::link::Handle, Told)
+  variant lalia_proto::live::Event::Join { place: Place, now_ms: u64, now_us: i64 }
+  variant lalia_proto::live::Event::Leave
+  variant lalia_proto::live::Event::LinkDown(crate::link::Handle)
+  variant lalia_proto::live::Event::LinkUp(crate::link::Handle, u64)
+  variant lalia_proto::live::Event::MicAnswer { request: u64, open: Result<(), Unheard> }
+  variant lalia_proto::live::Event::Mute(bool)
+  variant lalia_proto::live::Event::Offline
+  variant lalia_proto::live::Event::Path(crate::link::Handle, crate::link::Path)
+  variant lalia_proto::live::Event::Picked { stream: u64, size: Option<(u32, u32)> }
+  variant lalia_proto::live::Event::Pictures { device: crate::ids::DeviceId, stream: u64, state: Pictures }
+  variant lalia_proto::live::Event::Press(Press)
+  variant lalia_proto::live::Event::SecondPlayed { now_us: i64 }
+  variant lalia_proto::live::Event::Share
+  variant lalia_proto::live::Event::ShareEnded { stream: u64 }
+  variant lalia_proto::live::Event::ShareFailed { stream: u64 }
+  variant lalia_proto::live::Event::ShareSound(Option<App>)
+  variant lalia_proto::live::Event::ShareSoundFailed(u64)
+  variant lalia_proto::live::Event::ShareWindow { stream: u64, process: Option<u32> }
+  variant lalia_proto::live::Event::Sign(Option<Sign>)
+  variant lalia_proto::live::Event::Sleep
+  variant lalia_proto::live::Event::SoundFailed
+  variant lalia_proto::live::Event::StopShare
+  variant lalia_proto::live::Event::StopWatching
+  variant lalia_proto::live::Event::Talk(bool)
+  variant lalia_proto::live::Event::TimeAnswer { from: crate::link::Handle, answer: TimeAnswer, now_us: i64 }
+  variant lalia_proto::live::Event::Watch { device: crate::ids::DeviceId, stream: u64 }
+  variant lalia_proto::live::Event::Way(Way)
+  variant lalia_proto::live::Message::Ask(Ask)
+  variant lalia_proto::live::Message::State(Told)
+  variant lalia_proto::live::Message::Unknown
+  variant lalia_proto::live::Mic::Off
+  variant lalia_proto::live::Mic::On(u64)
+  variant lalia_proto::live::Mic::Opening(u64)
+  variant lalia_proto::live::Notice::ConnectionLost
+  variant lalia_proto::live::Notice::FilmDeleted
+  variant lalia_proto::live::Notice::FilmUnshared
+  variant lalia_proto::live::Notice::MicFailed
+  variant lalia_proto::live::Notice::MovedTo(crate::ids::DeviceId)
+  variant lalia_proto::live::Notice::MutedBy(crate::ids::DeviceId)
+  variant lalia_proto::live::Notice::NoAccess
+  variant lalia_proto::live::Notice::RemovedBy(crate::ids::DeviceId)
+  variant lalia_proto::live::Notice::ShareEnded
+  variant lalia_proto::live::Notice::ShareFailed
+  variant lalia_proto::live::Notice::ShareSoundFailed
+  variant lalia_proto::live::Notice::SoundFailed
+  variant lalia_proto::live::Notice::WatchEnded(crate::ids::DeviceId)
+  variant lalia_proto::live::Pictures::Playing
+  variant lalia_proto::live::Pictures::Stalled
+  variant lalia_proto::live::Pictures::Undecodable
+  variant lalia_proto::live::Pictures::Waiting
+  variant lalia_proto::live::Quality::Light
+  variant lalia_proto::live::Quality::Normal
+  variant lalia_proto::live::Relayed::Light
+  variant lalia_proto::live::Relayed::Never
+  variant lalia_proto::live::Sign::CannotPlay
+  variant lalia_proto::live::Sign::Loads(u8)
+  variant lalia_proto::live::Sign::Paused
+  variant lalia_proto::live::SoundOffer::Chosen
+  variant lalia_proto::live::SoundOffer::No
+  variant lalia_proto::live::SoundOffer::Window(Option<u32>)
+  variant lalia_proto::live::Tile::Full
+  variant lalia_proto::live::Tile::NoPath
+  variant lalia_proto::live::Tile::Offered
+  variant lalia_proto::live::Tile::Watching(Pictures)
+  variant lalia_proto::live::Unheard::Failed
+  variant lalia_proto::live::Unheard::NoMicrophone
+  variant lalia_proto::live::Unheard::Refused
+  variant lalia_proto::live::Waits::Clock
+  variant lalia_proto::live::Waits::Newer
+  variant lalia_proto::live::Way::Hold
+  variant lalia_proto::live::Way::Open
+  variant lalia_proto::live::Way::Speak
+  variant lalia_proto::live::What::Leave
+  variant lalia_proto::live::What::Mute
+  variant lalia_proto::live::What::Unknown(u8)
   variant lalia_proto::note::Kind::Files
   variant lalia_proto::note::Kind::Live
+  variant lalia_proto::note::Kind::Pictures
+  variant lalia_proto::notes::NotePayload::Change(Change)
+  variant lalia_proto::notes::NotePayload::Create(Create)
+  variant lalia_proto::notes::NotePayload::Delete(Delete)
+  variant lalia_proto::notes::NotePayload::Restore(Restore)
+  variant lalia_proto::notes::NotePayload::Unknown(crate::chat::UnknownPayload)
+  variant lalia_proto::notes::Place::After(Character)
+  variant lalia_proto::notes::Place::Before(Character)
+  variant lalia_proto::notes::Place::Start
+  variant lalia_proto::notes::Read::Known(NotePayload)
+  variant lalia_proto::notes::Read::Newer { stamp_ms: Option<i64>, note: Option<crate::chat::MessageRef> }
+  variant lalia_proto::page::PageError::Damaged(&'static str)
+  variant lalia_proto::page::PageError::Newer
   variant lalia_proto::personal::AlertLevel::Everything
   variant lalia_proto::personal::AlertLevel::Mentions
   variant lalia_proto::personal::AlertLevel::Nothing
@@ -260,6 +581,7 @@
   variant lalia_proto::roster::RosterEffect::Warning(RosterError)
   variant lalia_proto::roster::RosterError::AudienceDropped(crate::ids::AudienceId)
   variant lalia_proto::roster::RosterError::AudienceKindChanged(crate::ids::AudienceId)
+  variant lalia_proto::roster::RosterError::BridgeBefore
   variant lalia_proto::roster::RosterError::ConflictingVersion { version: u64 }
   variant lalia_proto::roster::RosterError::DeviceDropped(crate::ids::DeviceId)
   variant lalia_proto::roster::RosterError::DeviceRecordChanged(crate::ids::DeviceId)
@@ -278,6 +600,7 @@
   variant lalia_proto::roster::RosterError::LimitExceeded
   variant lalia_proto::roster::RosterError::MemberDropped(crate::ids::MemberId)
   variant lalia_proto::roster::RosterError::NoActiveFounder
+  variant lalia_proto::roster::RosterError::NoConfirmedDevice(crate::ids::MemberId)
   variant lalia_proto::roster::RosterError::NoOpChange
   variant lalia_proto::roster::RosterError::RevokedDeviceReactivated(crate::ids::DeviceId)
   variant lalia_proto::roster::RosterError::UnauthorizedActor
@@ -296,6 +619,7 @@
   variant lalia_proto::roster::TypedRosterRequest::AddMember { member_id: crate::ids::MemberId, display_name: Option<String> }
   variant lalia_proto::roster::TypedRosterRequest::ApproveDevice { device_id: crate::ids::DeviceId, signature: minicbor::bytes::ByteArray<64> }
   variant lalia_proto::roster::TypedRosterRequest::CreateChannel { audience_id: crate::ids::AudienceId, initial_name: Option<String>, members: Vec<crate::ids::MemberId>, bridged: bool }
+  variant lalia_proto::roster::TypedRosterRequest::Mirror { discord: u64, name: String }
   variant lalia_proto::roster::TypedRosterRequest::RemoveMember { member_id: crate::ids::MemberId }
   variant lalia_proto::roster::TypedRosterRequest::RevokeDevice { device_id: crate::ids::DeviceId }
   variant lalia_proto::roster::TypedRosterRequest::SetChannelMembers { audience_id: crate::ids::AudienceId, members: Vec<crate::ids::MemberId> }
@@ -323,16 +647,22 @@
   variant lalia_proto::service::Access::Role
   variant lalia_proto::service::Answer::Holds
   variant lalia_proto::service::Answer::Sign(Unsigned)
+  variant lalia_proto::service::BridgeLine::Bridge(crate::ids::DeviceId, crate::ids::X25519Public)
+  variant lalia_proto::service::BridgeLine::Network(crate::ids::NetworkId, crate::ids::DeviceId)
   variant lalia_proto::service::Change::Approve { device: crate::ids::DeviceId, signature: minicbor::bytes::ByteArray<64> }
   variant lalia_proto::service::Change::Archive { id: crate::ids::AudienceId, archived: bool }
   variant lalia_proto::service::Change::Create { id: crate::ids::AudienceId, name: String }
+  variant lalia_proto::service::Change::LetBridgeIn { device: crate::ids::DeviceId, key: crate::ids::X25519Public }
   variant lalia_proto::service::Change::LetIn { member: crate::ids::MemberId }
+  variant lalia_proto::service::Change::Mirror { channels: Vec<crate::signer::Mirror> }
   variant lalia_proto::service::Change::Remove { member: crate::ids::MemberId }
   variant lalia_proto::service::Change::RemoveDevice { device: crate::ids::DeviceId }
   variant lalia_proto::service::Change::Rename { id: crate::ids::AudienceId, from: String, to: String }
+  variant lalia_proto::service::Change::SetAdmin { member: crate::ids::MemberId, admin: bool }
   variant lalia_proto::service::Input::Change(crate::wire::SignedEnvelope)
   variant lalia_proto::service::Input::Join(Login, Request)
   variant lalia_proto::service::Input::Read(crate::wire::SignedEnvelope)
+  variant lalia_proto::service::Refusal::BridgeBefore
   variant lalia_proto::service::Refusal::Channel(crate::signer::ChannelRefusal)
   variant lalia_proto::service::Refusal::DeviceRemoved
   variant lalia_proto::service::Refusal::DeviceTaken
@@ -340,6 +670,7 @@
   variant lalia_proto::service::Refusal::Full
   variant lalia_proto::service::Refusal::Name
   variant lalia_proto::service::Refusal::NeedsRole
+  variant lalia_proto::service::Refusal::NoConfirmedDevice
   variant lalia_proto::service::Refusal::NotAllowed
   variant lalia_proto::service::Refusal::NotSetUp
   variant lalia_proto::service::Refusal::Outdated
@@ -423,6 +754,7 @@
   variant lalia_proto::sync::pair::Event::Trigger
   variant lalia_proto::sync::pair::Event::Want(crate::link::Handle, u64)
   variant lalia_proto::sync::pair::Reason::Local
+  variant lalia_proto::sync::pair::Reason::PeerFailed
   variant lalia_proto::sync::pair::Reason::Permission
   variant lalia_proto::sync::pair::Reason::Protocol
   variant lalia_proto::sync::pair::Reason::Restart
@@ -431,6 +763,9 @@
   variant lalia_proto::sync::pair::Stage::Walking
   variant lalia_proto::sync::pair::State::Idle(Reason)
   variant lalia_proto::sync::pair::State::Open(Start, Stage)
+  variant lalia_proto::sync::retry::State::Off
+  variant lalia_proto::sync::retry::State::Trying
+  variant lalia_proto::sync::retry::State::Waiting { due_ms: u64 }
   variant lalia_proto::sync::walk::Effect::Children([super::Range; 2])
   variant lalia_proto::sync::walk::Effect::Commit(super::Receive)
   variant lalia_proto::sync::walk::Effect::Complete(Completion)
@@ -451,6 +786,7 @@
   variant lalia_proto::sync_gate::FeatureLabel::Chat
   variant lalia_proto::sync_gate::FeatureLabel::Folders
   variant lalia_proto::sync_gate::FeatureLabel::Notes
+  variant lalia_proto::sync_gate::FeatureLabel::Page
   variant lalia_proto::sync_gate::FeatureLabel::Personal
   variant lalia_proto::sync_gate::FeatureLabel::Unknown(UnknownFeatureTag)
   variant lalia_proto::sync_gate::RejectReason::NotAcceptedForRender
@@ -504,6 +840,7 @@
   variant lalia_proto::wire::WireError::Encode(String)
   variant lalia_proto::wire::WireError::InvalidPublicKey
   variant lalia_proto::wire::WireError::RecordTooLarge(RecordTooLarge)
+impl Access for lalia_proto::trust::Trust
 impl Clone for lalia_proto::chat::AttachmentRef
 impl Clone for lalia_proto::chat::AuthorId
 impl Clone for lalia_proto::chat::BlindBlobRef
@@ -511,6 +848,8 @@ impl Clone for lalia_proto::chat::ChatPayload
 impl Clone for lalia_proto::chat::Count
 impl Clone for lalia_proto::chat::LinkPreview
 impl Clone for lalia_proto::chat::MessageRef
+impl Clone for lalia_proto::chat::Poll
+impl Clone for lalia_proto::chat::PollChoice
 impl Clone for lalia_proto::chat::RawOrderKey
 impl Clone for lalia_proto::chat::ReactionState
 impl Clone for lalia_proto::chat::TimelineOrderKey
@@ -518,6 +857,22 @@ impl Clone for lalia_proto::chat::UnknownPayload
 impl Clone for lalia_proto::dm::DmError
 impl Clone for lalia_proto::dm::DmRecoveryError
 impl Clone for lalia_proto::dm::EnrollmentError
+impl Clone for lalia_proto::files::Change
+impl Clone for lalia_proto::files::Fetch
+impl Clone for lalia_proto::files::FileId
+impl Clone for lalia_proto::files::FolderFile
+impl Clone for lalia_proto::files::LinkId
+impl Clone for lalia_proto::files::ListedFile
+impl Clone for lalia_proto::files::Moment
+impl Clone for lalia_proto::files::Note
+impl Clone for lalia_proto::files::Outbox
+impl Clone for lalia_proto::files::Outcome
+impl Clone for lalia_proto::files::TooMuch
+impl Clone for lalia_proto::files::Turn
+impl Clone for lalia_proto::folders::FolderList
+impl Clone for lalia_proto::folders::FolderState
+impl Clone for lalia_proto::folders::FoldersPayload
+impl Clone for lalia_proto::folders::Read
 impl Clone for lalia_proto::ids::AudienceId
 impl Clone for lalia_proto::ids::BlobHash
 impl Clone for lalia_proto::ids::DeviceId
@@ -529,12 +884,69 @@ impl Clone for lalia_proto::ids::NetworkId
 impl Clone for lalia_proto::ids::Nonce
 impl Clone for lalia_proto::ids::X25519Public
 impl Clone for lalia_proto::link::Attempt
+impl Clone for lalia_proto::link::Backoff
 impl Clone for lalia_proto::link::Failure
 impl Clone for lalia_proto::link::Frame
 impl Clone for lalia_proto::link::FrameError
 impl Clone for lalia_proto::link::Handle
+impl Clone for lalia_proto::link::Path
 impl Clone for lalia_proto::link::State
+impl Clone for lalia_proto::live::App
+impl Clone for lalia_proto::live::AppSound
+impl Clone for lalia_proto::live::Ask
+impl Clone for lalia_proto::live::Effect
+impl Clone for lalia_proto::live::Event
+impl Clone for lalia_proto::live::Film
+impl Clone for lalia_proto::live::FilmId
+impl Clone for lalia_proto::live::Here
+impl Clone for lalia_proto::live::Message
+impl Clone for lalia_proto::live::Mic
+impl Clone for lalia_proto::live::Mine
+impl Clone for lalia_proto::live::Notice
+impl Clone for lalia_proto::live::Offer
+impl Clone for lalia_proto::live::Pictures
+impl Clone for lalia_proto::live::Place
+impl Clone for lalia_proto::live::Press
+impl Clone for lalia_proto::live::Quality
+impl Clone for lalia_proto::live::Relayed
+impl Clone for lalia_proto::live::Share
+impl Clone for lalia_proto::live::ShareSound
+impl Clone for lalia_proto::live::Showing
+impl Clone for lalia_proto::live::Sign
+impl Clone for lalia_proto::live::SoundOffer
+impl Clone for lalia_proto::live::Step
+impl Clone for lalia_proto::live::Tile
+impl Clone for lalia_proto::live::TimeAnswer
+impl Clone for lalia_proto::live::TimeAsk
+impl Clone for lalia_proto::live::Told
+impl Clone for lalia_proto::live::Unheard
+impl Clone for lalia_proto::live::Voice
+impl Clone for lalia_proto::live::Waits
+impl Clone for lalia_proto::live::Wanted
+impl Clone for lalia_proto::live::Way
+impl Clone for lalia_proto::live::What
 impl Clone for lalia_proto::note::Kind
+impl Clone for lalia_proto::notes::Change
+impl Clone for lalia_proto::notes::Character
+impl Clone for lalia_proto::notes::Create
+impl Clone for lalia_proto::notes::Delete
+impl Clone for lalia_proto::notes::NotePayload
+impl Clone for lalia_proto::notes::Out
+impl Clone for lalia_proto::notes::Place
+impl Clone for lalia_proto::notes::Put
+impl Clone for lalia_proto::notes::Read
+impl Clone for lalia_proto::notes::Restore
+impl Clone for lalia_proto::origin::Answers
+impl Clone for lalia_proto::origin::Changing
+impl Clone for lalia_proto::origin::File
+impl Clone for lalia_proto::origin::FileCopy
+impl Clone for lalia_proto::origin::Fixed
+impl Clone for lalia_proto::origin::Origin
+impl Clone for lalia_proto::origin::Program
+impl Clone for lalia_proto::origin::Reactions
+impl Clone for lalia_proto::origin::Sticker
+impl Clone for lalia_proto::page::Message
+impl Clone for lalia_proto::page::PageError
 impl Clone for lalia_proto::personal::AlertLevel
 impl Clone for lalia_proto::personal::ItemRef
 impl Clone for lalia_proto::personal::PersonalPayload
@@ -568,6 +980,7 @@ impl Clone for lalia_proto::sender_keys::SenderKeyState
 impl Clone for lalia_proto::sender_keys::SymmetricKey
 impl Clone for lalia_proto::sender_keys::X25519Secret
 impl Clone for lalia_proto::service::Access
+impl Clone for lalia_proto::service::BridgeLine
 impl Clone for lalia_proto::service::Change
 impl Clone for lalia_proto::service::ChangeRequest
 impl Clone for lalia_proto::service::Input
@@ -577,6 +990,7 @@ impl Clone for lalia_proto::service::Refusal
 impl Clone for lalia_proto::service::Request
 impl Clone for lalia_proto::signer::ChannelChange
 impl Clone for lalia_proto::signer::ChannelRefusal
+impl Clone for lalia_proto::signer::Mirror
 impl Clone for lalia_proto::signer::Refusal
 impl Clone for lalia_proto::sync::Ack
 impl Clone for lalia_proto::sync::Fingerprint
@@ -601,6 +1015,7 @@ impl Clone for lalia_proto::sync::pair::Reason
 impl Clone for lalia_proto::sync::pair::Stage
 impl Clone for lalia_proto::sync::pair::Start
 impl Clone for lalia_proto::sync::pair::State
+impl Clone for lalia_proto::sync::retry::State
 impl Clone for lalia_proto::sync_gate::EncryptedEntryBody
 impl Clone for lalia_proto::sync_gate::FeatureLabel
 impl Clone for lalia_proto::sync_gate::RejectReason
@@ -636,6 +1051,16 @@ impl Copy for lalia_proto::chat::RawOrderKey
 impl Copy for lalia_proto::chat::ReactionState
 impl Copy for lalia_proto::chat::TimelineOrderKey
 impl Copy for lalia_proto::dm::EnrollmentError
+impl Copy for lalia_proto::files::Change
+impl Copy for lalia_proto::files::Fetch
+impl Copy for lalia_proto::files::FileId
+impl Copy for lalia_proto::files::LinkId
+impl Copy for lalia_proto::files::Moment
+impl Copy for lalia_proto::files::Note
+impl Copy for lalia_proto::files::Outcome
+impl Copy for lalia_proto::files::TooMuch
+impl Copy for lalia_proto::files::Turn
+impl Copy for lalia_proto::folders::FolderList
 impl Copy for lalia_proto::ids::AudienceId
 impl Copy for lalia_proto::ids::BlobHash
 impl Copy for lalia_proto::ids::DeviceId
@@ -646,17 +1071,44 @@ impl Copy for lalia_proto::ids::MemberId
 impl Copy for lalia_proto::ids::NetworkId
 impl Copy for lalia_proto::ids::Nonce
 impl Copy for lalia_proto::ids::X25519Public
+impl Copy for lalia_proto::link::Backoff
 impl Copy for lalia_proto::link::Failure
 impl Copy for lalia_proto::link::FrameError
 impl Copy for lalia_proto::link::Handle
+impl Copy for lalia_proto::link::Path
 impl Copy for lalia_proto::link::State
+impl Copy for lalia_proto::live::AppSound
+impl Copy for lalia_proto::live::Ask
+impl Copy for lalia_proto::live::FilmId
+impl Copy for lalia_proto::live::Mic
+impl Copy for lalia_proto::live::Notice
+impl Copy for lalia_proto::live::Pictures
+impl Copy for lalia_proto::live::Place
+impl Copy for lalia_proto::live::Press
+impl Copy for lalia_proto::live::Quality
+impl Copy for lalia_proto::live::Relayed
+impl Copy for lalia_proto::live::Sign
+impl Copy for lalia_proto::live::SoundOffer
+impl Copy for lalia_proto::live::Step
+impl Copy for lalia_proto::live::Tile
+impl Copy for lalia_proto::live::TimeAnswer
+impl Copy for lalia_proto::live::TimeAsk
+impl Copy for lalia_proto::live::Unheard
+impl Copy for lalia_proto::live::Voice
+impl Copy for lalia_proto::live::Waits
+impl Copy for lalia_proto::live::Way
+impl Copy for lalia_proto::live::What
 impl Copy for lalia_proto::note::Kind
+impl Copy for lalia_proto::notes::Character
+impl Copy for lalia_proto::notes::Place
+impl Copy for lalia_proto::page::PageError
 impl Copy for lalia_proto::personal::AlertLevel
 impl Copy for lalia_proto::roster::AudienceKind
 impl Copy for lalia_proto::roster::DeviceLifecycle
 impl Copy for lalia_proto::roster::Role
 impl Copy for lalia_proto::roster::RosterActor
 impl Copy for lalia_proto::service::Access
+impl Copy for lalia_proto::service::BridgeLine
 impl Copy for lalia_proto::sync::Ack
 impl Copy for lalia_proto::sync::Fingerprint
 impl Copy for lalia_proto::sync::Head
@@ -675,6 +1127,7 @@ impl Copy for lalia_proto::sync::pair::Reason
 impl Copy for lalia_proto::sync::pair::Stage
 impl Copy for lalia_proto::sync::pair::Start
 impl Copy for lalia_proto::sync::pair::State
+impl Copy for lalia_proto::sync::retry::State
 impl Copy for lalia_proto::sync_gate::FeatureLabel
 impl Copy for lalia_proto::sync_gate::UnknownFeatureTag
 impl Copy for lalia_proto::trust::Charge
@@ -695,6 +1148,8 @@ impl Debug for lalia_proto::chat::ChatPayload
 impl Debug for lalia_proto::chat::Count
 impl Debug for lalia_proto::chat::LinkPreview
 impl Debug for lalia_proto::chat::MessageRef
+impl Debug for lalia_proto::chat::Poll
+impl Debug for lalia_proto::chat::PollChoice
 impl Debug for lalia_proto::chat::RawOrderKey
 impl Debug for lalia_proto::chat::ReactionState
 impl Debug for lalia_proto::chat::TimelineOrderKey
@@ -703,6 +1158,22 @@ impl Debug for lalia_proto::dm::DmError
 impl Debug for lalia_proto::dm::DmRecoveryError
 impl Debug for lalia_proto::dm::EnrollmentError
 impl Debug for lalia_proto::dm::HmacSecretOutput
+impl Debug for lalia_proto::files::Change
+impl Debug for lalia_proto::files::Fetch
+impl Debug for lalia_proto::files::FileId
+impl Debug for lalia_proto::files::FolderFile
+impl Debug for lalia_proto::files::LinkId
+impl Debug for lalia_proto::files::ListedFile
+impl Debug for lalia_proto::files::Moment
+impl Debug for lalia_proto::files::Note
+impl Debug for lalia_proto::files::Outbox
+impl Debug for lalia_proto::files::Outcome
+impl Debug for lalia_proto::files::TooMuch
+impl Debug for lalia_proto::files::Turn
+impl Debug for lalia_proto::folders::FolderList
+impl Debug for lalia_proto::folders::FolderState
+impl Debug for lalia_proto::folders::FoldersPayload
+impl Debug for lalia_proto::folders::Read
 impl Debug for lalia_proto::ids::AudienceId
 impl Debug for lalia_proto::ids::BlobHash
 impl Debug for lalia_proto::ids::DeviceId
@@ -715,14 +1186,72 @@ impl Debug for lalia_proto::ids::Nonce
 impl Debug for lalia_proto::ids::X25519Public
 impl Debug for lalia_proto::link::Action
 impl Debug for lalia_proto::link::Attempt
+impl Debug for lalia_proto::link::Backoff
 impl Debug for lalia_proto::link::Failure
 impl Debug for lalia_proto::link::Frame
 impl Debug for lalia_proto::link::FrameError
 impl Debug for lalia_proto::link::Handle
 impl Debug for lalia_proto::link::Keeper
+impl Debug for lalia_proto::link::Path
 impl Debug for lalia_proto::link::Snapshot
 impl Debug for lalia_proto::link::State
+impl Debug for lalia_proto::live::App
+impl Debug for lalia_proto::live::AppSound
+impl Debug for lalia_proto::live::Ask
+impl Debug for lalia_proto::live::Effect
+impl Debug for lalia_proto::live::Event
+impl Debug for lalia_proto::live::Film
+impl Debug for lalia_proto::live::FilmId
+impl Debug for lalia_proto::live::Here
+impl Debug for lalia_proto::live::Live
+impl Debug for lalia_proto::live::Message
+impl Debug for lalia_proto::live::Mic
+impl Debug for lalia_proto::live::Mine
+impl Debug for lalia_proto::live::Notice
+impl Debug for lalia_proto::live::Offer
+impl Debug for lalia_proto::live::Pictures
+impl Debug for lalia_proto::live::Place
+impl Debug for lalia_proto::live::Press
+impl Debug for lalia_proto::live::Quality
+impl Debug for lalia_proto::live::Relayed
+impl Debug for lalia_proto::live::Share
+impl Debug for lalia_proto::live::ShareSound
+impl Debug for lalia_proto::live::Showing
+impl Debug for lalia_proto::live::Sign
+impl Debug for lalia_proto::live::SoundOffer
+impl Debug for lalia_proto::live::Step
+impl Debug for lalia_proto::live::Tile
+impl Debug for lalia_proto::live::TimeAnswer
+impl Debug for lalia_proto::live::TimeAsk
+impl Debug for lalia_proto::live::Told
+impl Debug for lalia_proto::live::Unheard
+impl Debug for lalia_proto::live::Voice
+impl Debug for lalia_proto::live::Waits
+impl Debug for lalia_proto::live::Wanted
+impl Debug for lalia_proto::live::Way
+impl Debug for lalia_proto::live::What
 impl Debug for lalia_proto::note::Kind
+impl Debug for lalia_proto::notes::Change
+impl Debug for lalia_proto::notes::Character
+impl Debug for lalia_proto::notes::Create
+impl Debug for lalia_proto::notes::Delete
+impl Debug for lalia_proto::notes::NotePayload
+impl Debug for lalia_proto::notes::Out
+impl Debug for lalia_proto::notes::Place
+impl Debug for lalia_proto::notes::Put
+impl Debug for lalia_proto::notes::Read
+impl Debug for lalia_proto::notes::Restore
+impl Debug for lalia_proto::origin::Answers
+impl Debug for lalia_proto::origin::Changing
+impl Debug for lalia_proto::origin::File
+impl Debug for lalia_proto::origin::FileCopy
+impl Debug for lalia_proto::origin::Fixed
+impl Debug for lalia_proto::origin::Origin
+impl Debug for lalia_proto::origin::Program
+impl Debug for lalia_proto::origin::Reactions
+impl Debug for lalia_proto::origin::Sticker
+impl Debug for lalia_proto::page::Message
+impl Debug for lalia_proto::page::PageError
 impl Debug for lalia_proto::personal::AlertLevel
 impl Debug for lalia_proto::personal::ItemRef
 impl Debug for lalia_proto::personal::PersonalPayload
@@ -754,6 +1283,7 @@ impl Debug for lalia_proto::sender_keys::SenderKeyEffect
 impl Debug for lalia_proto::sender_keys::SenderKeyIgnoreReason
 impl Debug for lalia_proto::service::Access
 impl Debug for lalia_proto::service::Answer
+impl Debug for lalia_proto::service::BridgeLine
 impl Debug for lalia_proto::service::Change
 impl Debug for lalia_proto::service::ChangeRequest
 impl Debug for lalia_proto::service::Login
@@ -763,6 +1293,7 @@ impl Debug for lalia_proto::service::Request
 impl Debug for lalia_proto::service::Unsigned
 impl Debug for lalia_proto::signer::ChannelChange
 impl Debug for lalia_proto::signer::ChannelRefusal
+impl Debug for lalia_proto::signer::Mirror
 impl Debug for lalia_proto::signer::Refusal
 impl Debug for lalia_proto::sync::Ack
 impl Debug for lalia_proto::sync::Credit
@@ -794,6 +1325,8 @@ impl Debug for lalia_proto::sync::pair::Reason
 impl Debug for lalia_proto::sync::pair::Stage
 impl Debug for lalia_proto::sync::pair::Start
 impl Debug for lalia_proto::sync::pair::State
+impl Debug for lalia_proto::sync::retry::Retry
+impl Debug for lalia_proto::sync::retry::State
 impl Debug for lalia_proto::sync::walk::Completion
 impl Debug for lalia_proto::sync::walk::Effect
 impl Debug for lalia_proto::sync::walk::Event
@@ -829,6 +1362,11 @@ impl Debug for lalia_proto::wire::SignedEnvelope
 impl Debug for lalia_proto::wire::WireError
 impl Decode<'a, C> for lalia_proto::wire::SignedEnvelope
 impl Decode<'b, C> for lalia_proto::chat::ChatPayload
+impl Decode<'b, C> for lalia_proto::live::What
+impl Decode<'b, C> for lalia_proto::notes::NotePayload
+impl Decode<'b, C> for lalia_proto::notes::Put
+impl Decode<'b, C> for lalia_proto::origin::Changing
+impl Decode<'b, C> for lalia_proto::origin::Origin
 impl Decode<'b, C> for lalia_proto::personal::Setting
 impl Decode<'b, C> for lalia_proto::roster::AudienceKind
 impl Decode<'b, C> for lalia_proto::roster::DeviceKind
@@ -841,9 +1379,15 @@ impl Decode<'bytes, Ctx> for lalia_proto::chat::BlindBlobRef
 impl Decode<'bytes, Ctx> for lalia_proto::chat::Count
 impl Decode<'bytes, Ctx> for lalia_proto::chat::LinkPreview
 impl Decode<'bytes, Ctx> for lalia_proto::chat::MessageRef
+impl Decode<'bytes, Ctx> for lalia_proto::chat::Poll
+impl Decode<'bytes, Ctx> for lalia_proto::chat::PollChoice
 impl Decode<'bytes, Ctx> for lalia_proto::chat::RawOrderKey
 impl Decode<'bytes, Ctx> for lalia_proto::chat::ReactionState
 impl Decode<'bytes, Ctx> for lalia_proto::chat::TimelineOrderKey
+impl Decode<'bytes, Ctx> for lalia_proto::files::FolderFile
+impl Decode<'bytes, Ctx> for lalia_proto::folders::FolderList
+impl Decode<'bytes, Ctx> for lalia_proto::folders::FolderState
+impl Decode<'bytes, Ctx> for lalia_proto::folders::FoldersPayload
 impl Decode<'bytes, Ctx> for lalia_proto::ids::AudienceId
 impl Decode<'bytes, Ctx> for lalia_proto::ids::BlobHash
 impl Decode<'bytes, Ctx> for lalia_proto::ids::DeviceId
@@ -854,6 +1398,25 @@ impl Decode<'bytes, Ctx> for lalia_proto::ids::MemberId
 impl Decode<'bytes, Ctx> for lalia_proto::ids::NetworkId
 impl Decode<'bytes, Ctx> for lalia_proto::ids::Nonce
 impl Decode<'bytes, Ctx> for lalia_proto::ids::X25519Public
+impl Decode<'bytes, Ctx> for lalia_proto::live::Ask
+impl Decode<'bytes, Ctx> for lalia_proto::live::Here
+impl Decode<'bytes, Ctx> for lalia_proto::live::Offer
+impl Decode<'bytes, Ctx> for lalia_proto::live::Showing
+impl Decode<'bytes, Ctx> for lalia_proto::live::Step
+impl Decode<'bytes, Ctx> for lalia_proto::live::Told
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Change
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Character
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Create
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Delete
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Out
+impl Decode<'bytes, Ctx> for lalia_proto::notes::Restore
+impl Decode<'bytes, Ctx> for lalia_proto::origin::Answers
+impl Decode<'bytes, Ctx> for lalia_proto::origin::File
+impl Decode<'bytes, Ctx> for lalia_proto::origin::FileCopy
+impl Decode<'bytes, Ctx> for lalia_proto::origin::Fixed
+impl Decode<'bytes, Ctx> for lalia_proto::origin::Program
+impl Decode<'bytes, Ctx> for lalia_proto::origin::Reactions
+impl Decode<'bytes, Ctx> for lalia_proto::origin::Sticker
 impl Decode<'bytes, Ctx> for lalia_proto::personal::AlertLevel
 impl Decode<'bytes, Ctx> for lalia_proto::personal::ItemRef
 impl Decode<'bytes, Ctx> for lalia_proto::personal::PersonalPayload
@@ -870,13 +1433,23 @@ impl Decode<'bytes, Ctx> for lalia_proto::service::Change
 impl Decode<'bytes, Ctx> for lalia_proto::service::ChangeRequest
 impl Decode<'bytes, Ctx> for lalia_proto::service::ReadRequest
 impl Decode<'bytes, Ctx> for lalia_proto::service::Request
+impl Decode<'bytes, Ctx> for lalia_proto::signer::Mirror
 impl Decode<'bytes, Ctx> for lalia_proto::sync::Session
 impl Decode<'bytes, Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Decode<'bytes, Ctx> for lalia_proto::trust::Left
 impl Decode<'bytes, Ctx> for lalia_proto::wire::EnvelopeFields
 impl Decode<'bytes, Ctx> for lalia_proto::wire::RecordTooLarge
+impl Default for lalia_proto::files::Outbox
+impl Default for lalia_proto::link::Backoff
+impl Default for lalia_proto::link::Path
+impl Default for lalia_proto::live::SoundOffer
+impl Default for lalia_proto::live::Wanted
+impl Default for lalia_proto::live::Way
+impl Default for lalia_proto::origin::Changing
+impl Default for lalia_proto::origin::Fixed
 impl Default for lalia_proto::sync::RecordBatch
 impl Default for lalia_proto::sync::discovery::Lists
+impl Default for lalia_proto::sync::retry::Retry
 impl Default for lalia_proto::trust::EntryFacts
 impl Default for lalia_proto::trust::Readers
 impl Default for lalia_proto::trust::Rights
@@ -887,11 +1460,17 @@ impl Deref for lalia_proto::wire::SignedEnvelope
 impl Display for lalia_proto::dm::DmError
 impl Display for lalia_proto::dm::DmRecoveryError
 impl Display for lalia_proto::link::FrameError
+impl Display for lalia_proto::service::BridgeLine
 impl Display for lalia_proto::wire::RecordTooLarge
 impl Display for lalia_proto::wire::WireError
 impl Drop for lalia_proto::sender_keys::SymmetricKey
 impl Drop for lalia_proto::sender_keys::X25519Secret
 impl Encode<C> for lalia_proto::chat::ChatPayload
+impl Encode<C> for lalia_proto::live::What
+impl Encode<C> for lalia_proto::notes::NotePayload
+impl Encode<C> for lalia_proto::notes::Put
+impl Encode<C> for lalia_proto::origin::Changing
+impl Encode<C> for lalia_proto::origin::Origin
 impl Encode<C> for lalia_proto::personal::Setting
 impl Encode<C> for lalia_proto::roster::AudienceKind
 impl Encode<C> for lalia_proto::roster::DeviceKind
@@ -905,9 +1484,15 @@ impl Encode<Ctx> for lalia_proto::chat::BlindBlobRef
 impl Encode<Ctx> for lalia_proto::chat::Count
 impl Encode<Ctx> for lalia_proto::chat::LinkPreview
 impl Encode<Ctx> for lalia_proto::chat::MessageRef
+impl Encode<Ctx> for lalia_proto::chat::Poll
+impl Encode<Ctx> for lalia_proto::chat::PollChoice
 impl Encode<Ctx> for lalia_proto::chat::RawOrderKey
 impl Encode<Ctx> for lalia_proto::chat::ReactionState
 impl Encode<Ctx> for lalia_proto::chat::TimelineOrderKey
+impl Encode<Ctx> for lalia_proto::files::FolderFile
+impl Encode<Ctx> for lalia_proto::folders::FolderList
+impl Encode<Ctx> for lalia_proto::folders::FolderState
+impl Encode<Ctx> for lalia_proto::folders::FoldersPayload
 impl Encode<Ctx> for lalia_proto::ids::AudienceId
 impl Encode<Ctx> for lalia_proto::ids::BlobHash
 impl Encode<Ctx> for lalia_proto::ids::DeviceId
@@ -918,6 +1503,25 @@ impl Encode<Ctx> for lalia_proto::ids::MemberId
 impl Encode<Ctx> for lalia_proto::ids::NetworkId
 impl Encode<Ctx> for lalia_proto::ids::Nonce
 impl Encode<Ctx> for lalia_proto::ids::X25519Public
+impl Encode<Ctx> for lalia_proto::live::Ask
+impl Encode<Ctx> for lalia_proto::live::Here
+impl Encode<Ctx> for lalia_proto::live::Offer
+impl Encode<Ctx> for lalia_proto::live::Showing
+impl Encode<Ctx> for lalia_proto::live::Step
+impl Encode<Ctx> for lalia_proto::live::Told
+impl Encode<Ctx> for lalia_proto::notes::Change
+impl Encode<Ctx> for lalia_proto::notes::Character
+impl Encode<Ctx> for lalia_proto::notes::Create
+impl Encode<Ctx> for lalia_proto::notes::Delete
+impl Encode<Ctx> for lalia_proto::notes::Out
+impl Encode<Ctx> for lalia_proto::notes::Restore
+impl Encode<Ctx> for lalia_proto::origin::Answers
+impl Encode<Ctx> for lalia_proto::origin::File
+impl Encode<Ctx> for lalia_proto::origin::FileCopy
+impl Encode<Ctx> for lalia_proto::origin::Fixed
+impl Encode<Ctx> for lalia_proto::origin::Program
+impl Encode<Ctx> for lalia_proto::origin::Reactions
+impl Encode<Ctx> for lalia_proto::origin::Sticker
 impl Encode<Ctx> for lalia_proto::personal::AlertLevel
 impl Encode<Ctx> for lalia_proto::personal::ItemRef
 impl Encode<Ctx> for lalia_proto::personal::PersonalPayload
@@ -934,6 +1538,7 @@ impl Encode<Ctx> for lalia_proto::service::Change
 impl Encode<Ctx> for lalia_proto::service::ChangeRequest
 impl Encode<Ctx> for lalia_proto::service::ReadRequest
 impl Encode<Ctx> for lalia_proto::service::Request
+impl Encode<Ctx> for lalia_proto::signer::Mirror
 impl Encode<Ctx> for lalia_proto::sync::Session
 impl Encode<Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Encode<Ctx> for lalia_proto::trust::Left
@@ -946,6 +1551,8 @@ impl Eq for lalia_proto::chat::ChatPayload
 impl Eq for lalia_proto::chat::Count
 impl Eq for lalia_proto::chat::LinkPreview
 impl Eq for lalia_proto::chat::MessageRef
+impl Eq for lalia_proto::chat::Poll
+impl Eq for lalia_proto::chat::PollChoice
 impl Eq for lalia_proto::chat::RawOrderKey
 impl Eq for lalia_proto::chat::ReactionState
 impl Eq for lalia_proto::chat::TimelineOrderKey
@@ -953,6 +1560,21 @@ impl Eq for lalia_proto::chat::UnknownPayload
 impl Eq for lalia_proto::dm::DmError
 impl Eq for lalia_proto::dm::DmRecoveryError
 impl Eq for lalia_proto::dm::EnrollmentError
+impl Eq for lalia_proto::files::Change
+impl Eq for lalia_proto::files::Fetch
+impl Eq for lalia_proto::files::FileId
+impl Eq for lalia_proto::files::FolderFile
+impl Eq for lalia_proto::files::LinkId
+impl Eq for lalia_proto::files::ListedFile
+impl Eq for lalia_proto::files::Moment
+impl Eq for lalia_proto::files::Note
+impl Eq for lalia_proto::files::Outcome
+impl Eq for lalia_proto::files::TooMuch
+impl Eq for lalia_proto::files::Turn
+impl Eq for lalia_proto::folders::FolderList
+impl Eq for lalia_proto::folders::FolderState
+impl Eq for lalia_proto::folders::FoldersPayload
+impl Eq for lalia_proto::folders::Read
 impl Eq for lalia_proto::ids::AudienceId
 impl Eq for lalia_proto::ids::BlobHash
 impl Eq for lalia_proto::ids::DeviceId
@@ -964,12 +1586,69 @@ impl Eq for lalia_proto::ids::NetworkId
 impl Eq for lalia_proto::ids::Nonce
 impl Eq for lalia_proto::ids::X25519Public
 impl Eq for lalia_proto::link::Attempt
+impl Eq for lalia_proto::link::Backoff
 impl Eq for lalia_proto::link::Failure
 impl Eq for lalia_proto::link::Frame
 impl Eq for lalia_proto::link::FrameError
 impl Eq for lalia_proto::link::Handle
+impl Eq for lalia_proto::link::Path
 impl Eq for lalia_proto::link::State
+impl Eq for lalia_proto::live::App
+impl Eq for lalia_proto::live::AppSound
+impl Eq for lalia_proto::live::Ask
+impl Eq for lalia_proto::live::Effect
+impl Eq for lalia_proto::live::Event
+impl Eq for lalia_proto::live::Film
+impl Eq for lalia_proto::live::FilmId
+impl Eq for lalia_proto::live::Here
+impl Eq for lalia_proto::live::Message
+impl Eq for lalia_proto::live::Mic
+impl Eq for lalia_proto::live::Mine
+impl Eq for lalia_proto::live::Notice
+impl Eq for lalia_proto::live::Offer
+impl Eq for lalia_proto::live::Pictures
+impl Eq for lalia_proto::live::Place
+impl Eq for lalia_proto::live::Press
+impl Eq for lalia_proto::live::Quality
+impl Eq for lalia_proto::live::Relayed
+impl Eq for lalia_proto::live::Share
+impl Eq for lalia_proto::live::ShareSound
+impl Eq for lalia_proto::live::Showing
+impl Eq for lalia_proto::live::Sign
+impl Eq for lalia_proto::live::SoundOffer
+impl Eq for lalia_proto::live::Step
+impl Eq for lalia_proto::live::Tile
+impl Eq for lalia_proto::live::TimeAnswer
+impl Eq for lalia_proto::live::TimeAsk
+impl Eq for lalia_proto::live::Told
+impl Eq for lalia_proto::live::Unheard
+impl Eq for lalia_proto::live::Voice
+impl Eq for lalia_proto::live::Waits
+impl Eq for lalia_proto::live::Wanted
+impl Eq for lalia_proto::live::Way
+impl Eq for lalia_proto::live::What
 impl Eq for lalia_proto::note::Kind
+impl Eq for lalia_proto::notes::Change
+impl Eq for lalia_proto::notes::Character
+impl Eq for lalia_proto::notes::Create
+impl Eq for lalia_proto::notes::Delete
+impl Eq for lalia_proto::notes::NotePayload
+impl Eq for lalia_proto::notes::Out
+impl Eq for lalia_proto::notes::Place
+impl Eq for lalia_proto::notes::Put
+impl Eq for lalia_proto::notes::Read
+impl Eq for lalia_proto::notes::Restore
+impl Eq for lalia_proto::origin::Answers
+impl Eq for lalia_proto::origin::Changing
+impl Eq for lalia_proto::origin::File
+impl Eq for lalia_proto::origin::FileCopy
+impl Eq for lalia_proto::origin::Fixed
+impl Eq for lalia_proto::origin::Origin
+impl Eq for lalia_proto::origin::Program
+impl Eq for lalia_proto::origin::Reactions
+impl Eq for lalia_proto::origin::Sticker
+impl Eq for lalia_proto::page::Message
+impl Eq for lalia_proto::page::PageError
 impl Eq for lalia_proto::personal::AlertLevel
 impl Eq for lalia_proto::personal::ItemRef
 impl Eq for lalia_proto::personal::PersonalPayload
@@ -1000,9 +1679,11 @@ impl Eq for lalia_proto::sender_keys::PersistedSenderKey
 impl Eq for lalia_proto::sender_keys::SenderKeyEffect
 impl Eq for lalia_proto::sender_keys::SenderKeyIgnoreReason
 impl Eq for lalia_proto::service::Access
+impl Eq for lalia_proto::service::BridgeLine
 impl Eq for lalia_proto::service::Change
 impl Eq for lalia_proto::service::Refusal
 impl Eq for lalia_proto::signer::ChannelRefusal
+impl Eq for lalia_proto::signer::Mirror
 impl Eq for lalia_proto::signer::Refusal
 impl Eq for lalia_proto::sync::Ack
 impl Eq for lalia_proto::sync::Credit
@@ -1029,6 +1710,7 @@ impl Eq for lalia_proto::sync::pair::Reason
 impl Eq for lalia_proto::sync::pair::Stage
 impl Eq for lalia_proto::sync::pair::Start
 impl Eq for lalia_proto::sync::pair::State
+impl Eq for lalia_proto::sync::retry::State
 impl Eq for lalia_proto::sync_gate::EncryptedEntryBody
 impl Eq for lalia_proto::sync_gate::FeatureLabel
 impl Eq for lalia_proto::sync_gate::RejectReason
@@ -1061,6 +1743,8 @@ impl Eq for lalia_proto::wire::WireError
 impl Error for lalia_proto::dm::DmError
 impl Error for lalia_proto::link::FrameError
 impl Error for lalia_proto::wire::WireError
+impl From<AudienceId> for lalia_proto::ids::AudienceId
+impl From<AudienceId> for lalia_proto::live::Place
 impl From<ChannelChange> for lalia_proto::service::Change
 impl From<ChannelChange> for lalia_proto::signer::ChannelChange
 impl From<ChannelRefusal> for lalia_proto::signer::ChannelRefusal
@@ -1092,6 +1776,7 @@ impl Hash for lalia_proto::chat::AuthorId
 impl Hash for lalia_proto::chat::MessageRef
 impl Hash for lalia_proto::chat::RawOrderKey
 impl Hash for lalia_proto::chat::TimelineOrderKey
+impl Hash for lalia_proto::files::FileId
 impl Hash for lalia_proto::ids::AudienceId
 impl Hash for lalia_proto::ids::BlobHash
 impl Hash for lalia_proto::ids::DeviceId
@@ -1108,6 +1793,9 @@ impl Ord for lalia_proto::chat::AuthorId
 impl Ord for lalia_proto::chat::MessageRef
 impl Ord for lalia_proto::chat::RawOrderKey
 impl Ord for lalia_proto::chat::TimelineOrderKey
+impl Ord for lalia_proto::files::FileId
+impl Ord for lalia_proto::files::LinkId
+impl Ord for lalia_proto::files::Turn
 impl Ord for lalia_proto::ids::AudienceId
 impl Ord for lalia_proto::ids::BlobHash
 impl Ord for lalia_proto::ids::DeviceId
@@ -1119,6 +1807,12 @@ impl Ord for lalia_proto::ids::NetworkId
 impl Ord for lalia_proto::ids::Nonce
 impl Ord for lalia_proto::ids::X25519Public
 impl Ord for lalia_proto::link::Handle
+impl Ord for lalia_proto::link::Path
+impl Ord for lalia_proto::live::FilmId
+impl Ord for lalia_proto::live::Place
+impl Ord for lalia_proto::live::Quality
+impl Ord for lalia_proto::live::Sign
+impl Ord for lalia_proto::notes::Character
 impl Ord for lalia_proto::personal::AlertLevel
 impl Ord for lalia_proto::roster::AudienceKind
 impl Ord for lalia_proto::roster::Role
@@ -1136,6 +1830,8 @@ impl PartialEq for lalia_proto::chat::ChatPayload
 impl PartialEq for lalia_proto::chat::Count
 impl PartialEq for lalia_proto::chat::LinkPreview
 impl PartialEq for lalia_proto::chat::MessageRef
+impl PartialEq for lalia_proto::chat::Poll
+impl PartialEq for lalia_proto::chat::PollChoice
 impl PartialEq for lalia_proto::chat::RawOrderKey
 impl PartialEq for lalia_proto::chat::ReactionState
 impl PartialEq for lalia_proto::chat::TimelineOrderKey
@@ -1143,6 +1839,21 @@ impl PartialEq for lalia_proto::chat::UnknownPayload
 impl PartialEq for lalia_proto::dm::DmError
 impl PartialEq for lalia_proto::dm::DmRecoveryError
 impl PartialEq for lalia_proto::dm::EnrollmentError
+impl PartialEq for lalia_proto::files::Change
+impl PartialEq for lalia_proto::files::Fetch
+impl PartialEq for lalia_proto::files::FileId
+impl PartialEq for lalia_proto::files::FolderFile
+impl PartialEq for lalia_proto::files::LinkId
+impl PartialEq for lalia_proto::files::ListedFile
+impl PartialEq for lalia_proto::files::Moment
+impl PartialEq for lalia_proto::files::Note
+impl PartialEq for lalia_proto::files::Outcome
+impl PartialEq for lalia_proto::files::TooMuch
+impl PartialEq for lalia_proto::files::Turn
+impl PartialEq for lalia_proto::folders::FolderList
+impl PartialEq for lalia_proto::folders::FolderState
+impl PartialEq for lalia_proto::folders::FoldersPayload
+impl PartialEq for lalia_proto::folders::Read
 impl PartialEq for lalia_proto::ids::AudienceId
 impl PartialEq for lalia_proto::ids::BlobHash
 impl PartialEq for lalia_proto::ids::DeviceId
@@ -1154,12 +1865,69 @@ impl PartialEq for lalia_proto::ids::NetworkId
 impl PartialEq for lalia_proto::ids::Nonce
 impl PartialEq for lalia_proto::ids::X25519Public
 impl PartialEq for lalia_proto::link::Attempt
+impl PartialEq for lalia_proto::link::Backoff
 impl PartialEq for lalia_proto::link::Failure
 impl PartialEq for lalia_proto::link::Frame
 impl PartialEq for lalia_proto::link::FrameError
 impl PartialEq for lalia_proto::link::Handle
+impl PartialEq for lalia_proto::link::Path
 impl PartialEq for lalia_proto::link::State
+impl PartialEq for lalia_proto::live::App
+impl PartialEq for lalia_proto::live::AppSound
+impl PartialEq for lalia_proto::live::Ask
+impl PartialEq for lalia_proto::live::Effect
+impl PartialEq for lalia_proto::live::Event
+impl PartialEq for lalia_proto::live::Film
+impl PartialEq for lalia_proto::live::FilmId
+impl PartialEq for lalia_proto::live::Here
+impl PartialEq for lalia_proto::live::Message
+impl PartialEq for lalia_proto::live::Mic
+impl PartialEq for lalia_proto::live::Mine
+impl PartialEq for lalia_proto::live::Notice
+impl PartialEq for lalia_proto::live::Offer
+impl PartialEq for lalia_proto::live::Pictures
+impl PartialEq for lalia_proto::live::Place
+impl PartialEq for lalia_proto::live::Press
+impl PartialEq for lalia_proto::live::Quality
+impl PartialEq for lalia_proto::live::Relayed
+impl PartialEq for lalia_proto::live::Share
+impl PartialEq for lalia_proto::live::ShareSound
+impl PartialEq for lalia_proto::live::Showing
+impl PartialEq for lalia_proto::live::Sign
+impl PartialEq for lalia_proto::live::SoundOffer
+impl PartialEq for lalia_proto::live::Step
+impl PartialEq for lalia_proto::live::Tile
+impl PartialEq for lalia_proto::live::TimeAnswer
+impl PartialEq for lalia_proto::live::TimeAsk
+impl PartialEq for lalia_proto::live::Told
+impl PartialEq for lalia_proto::live::Unheard
+impl PartialEq for lalia_proto::live::Voice
+impl PartialEq for lalia_proto::live::Waits
+impl PartialEq for lalia_proto::live::Wanted
+impl PartialEq for lalia_proto::live::Way
+impl PartialEq for lalia_proto::live::What
 impl PartialEq for lalia_proto::note::Kind
+impl PartialEq for lalia_proto::notes::Change
+impl PartialEq for lalia_proto::notes::Character
+impl PartialEq for lalia_proto::notes::Create
+impl PartialEq for lalia_proto::notes::Delete
+impl PartialEq for lalia_proto::notes::NotePayload
+impl PartialEq for lalia_proto::notes::Out
+impl PartialEq for lalia_proto::notes::Place
+impl PartialEq for lalia_proto::notes::Put
+impl PartialEq for lalia_proto::notes::Read
+impl PartialEq for lalia_proto::notes::Restore
+impl PartialEq for lalia_proto::origin::Answers
+impl PartialEq for lalia_proto::origin::Changing
+impl PartialEq for lalia_proto::origin::File
+impl PartialEq for lalia_proto::origin::FileCopy
+impl PartialEq for lalia_proto::origin::Fixed
+impl PartialEq for lalia_proto::origin::Origin
+impl PartialEq for lalia_proto::origin::Program
+impl PartialEq for lalia_proto::origin::Reactions
+impl PartialEq for lalia_proto::origin::Sticker
+impl PartialEq for lalia_proto::page::Message
+impl PartialEq for lalia_proto::page::PageError
 impl PartialEq for lalia_proto::personal::AlertLevel
 impl PartialEq for lalia_proto::personal::ItemRef
 impl PartialEq for lalia_proto::personal::PersonalPayload
@@ -1190,9 +1958,11 @@ impl PartialEq for lalia_proto::sender_keys::PersistedSenderKey
 impl PartialEq for lalia_proto::sender_keys::SenderKeyEffect
 impl PartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
 impl PartialEq for lalia_proto::service::Access
+impl PartialEq for lalia_proto::service::BridgeLine
 impl PartialEq for lalia_proto::service::Change
 impl PartialEq for lalia_proto::service::Refusal
 impl PartialEq for lalia_proto::signer::ChannelRefusal
+impl PartialEq for lalia_proto::signer::Mirror
 impl PartialEq for lalia_proto::signer::Refusal
 impl PartialEq for lalia_proto::sync::Ack
 impl PartialEq for lalia_proto::sync::Credit
@@ -1219,6 +1989,7 @@ impl PartialEq for lalia_proto::sync::pair::Reason
 impl PartialEq for lalia_proto::sync::pair::Stage
 impl PartialEq for lalia_proto::sync::pair::Start
 impl PartialEq for lalia_proto::sync::pair::State
+impl PartialEq for lalia_proto::sync::retry::State
 impl PartialEq for lalia_proto::sync_gate::EncryptedEntryBody
 impl PartialEq for lalia_proto::sync_gate::FeatureLabel
 impl PartialEq for lalia_proto::sync_gate::RejectReason
@@ -1252,6 +2023,9 @@ impl PartialOrd for lalia_proto::chat::AuthorId
 impl PartialOrd for lalia_proto::chat::MessageRef
 impl PartialOrd for lalia_proto::chat::RawOrderKey
 impl PartialOrd for lalia_proto::chat::TimelineOrderKey
+impl PartialOrd for lalia_proto::files::FileId
+impl PartialOrd for lalia_proto::files::LinkId
+impl PartialOrd for lalia_proto::files::Turn
 impl PartialOrd for lalia_proto::ids::AudienceId
 impl PartialOrd for lalia_proto::ids::BlobHash
 impl PartialOrd for lalia_proto::ids::DeviceId
@@ -1263,6 +2037,12 @@ impl PartialOrd for lalia_proto::ids::NetworkId
 impl PartialOrd for lalia_proto::ids::Nonce
 impl PartialOrd for lalia_proto::ids::X25519Public
 impl PartialOrd for lalia_proto::link::Handle
+impl PartialOrd for lalia_proto::link::Path
+impl PartialOrd for lalia_proto::live::FilmId
+impl PartialOrd for lalia_proto::live::Place
+impl PartialOrd for lalia_proto::live::Quality
+impl PartialOrd for lalia_proto::live::Sign
+impl PartialOrd for lalia_proto::notes::Character
 impl PartialOrd for lalia_proto::personal::AlertLevel
 impl PartialOrd for lalia_proto::roster::AudienceKind
 impl PartialOrd for lalia_proto::roster::Role
@@ -1280,6 +2060,8 @@ impl StructuralPartialEq for lalia_proto::chat::ChatPayload
 impl StructuralPartialEq for lalia_proto::chat::Count
 impl StructuralPartialEq for lalia_proto::chat::LinkPreview
 impl StructuralPartialEq for lalia_proto::chat::MessageRef
+impl StructuralPartialEq for lalia_proto::chat::Poll
+impl StructuralPartialEq for lalia_proto::chat::PollChoice
 impl StructuralPartialEq for lalia_proto::chat::RawOrderKey
 impl StructuralPartialEq for lalia_proto::chat::ReactionState
 impl StructuralPartialEq for lalia_proto::chat::TimelineOrderKey
@@ -1287,6 +2069,21 @@ impl StructuralPartialEq for lalia_proto::chat::UnknownPayload
 impl StructuralPartialEq for lalia_proto::dm::DmError
 impl StructuralPartialEq for lalia_proto::dm::DmRecoveryError
 impl StructuralPartialEq for lalia_proto::dm::EnrollmentError
+impl StructuralPartialEq for lalia_proto::files::Change
+impl StructuralPartialEq for lalia_proto::files::Fetch
+impl StructuralPartialEq for lalia_proto::files::FileId
+impl StructuralPartialEq for lalia_proto::files::FolderFile
+impl StructuralPartialEq for lalia_proto::files::LinkId
+impl StructuralPartialEq for lalia_proto::files::ListedFile
+impl StructuralPartialEq for lalia_proto::files::Moment
+impl StructuralPartialEq for lalia_proto::files::Note
+impl StructuralPartialEq for lalia_proto::files::Outcome
+impl StructuralPartialEq for lalia_proto::files::TooMuch
+impl StructuralPartialEq for lalia_proto::files::Turn
+impl StructuralPartialEq for lalia_proto::folders::FolderList
+impl StructuralPartialEq for lalia_proto::folders::FolderState
+impl StructuralPartialEq for lalia_proto::folders::FoldersPayload
+impl StructuralPartialEq for lalia_proto::folders::Read
 impl StructuralPartialEq for lalia_proto::ids::AudienceId
 impl StructuralPartialEq for lalia_proto::ids::BlobHash
 impl StructuralPartialEq for lalia_proto::ids::DeviceId
@@ -1298,12 +2095,69 @@ impl StructuralPartialEq for lalia_proto::ids::NetworkId
 impl StructuralPartialEq for lalia_proto::ids::Nonce
 impl StructuralPartialEq for lalia_proto::ids::X25519Public
 impl StructuralPartialEq for lalia_proto::link::Attempt
+impl StructuralPartialEq for lalia_proto::link::Backoff
 impl StructuralPartialEq for lalia_proto::link::Failure
 impl StructuralPartialEq for lalia_proto::link::Frame
 impl StructuralPartialEq for lalia_proto::link::FrameError
 impl StructuralPartialEq for lalia_proto::link::Handle
+impl StructuralPartialEq for lalia_proto::link::Path
 impl StructuralPartialEq for lalia_proto::link::State
+impl StructuralPartialEq for lalia_proto::live::App
+impl StructuralPartialEq for lalia_proto::live::AppSound
+impl StructuralPartialEq for lalia_proto::live::Ask
+impl StructuralPartialEq for lalia_proto::live::Effect
+impl StructuralPartialEq for lalia_proto::live::Event
+impl StructuralPartialEq for lalia_proto::live::Film
+impl StructuralPartialEq for lalia_proto::live::FilmId
+impl StructuralPartialEq for lalia_proto::live::Here
+impl StructuralPartialEq for lalia_proto::live::Message
+impl StructuralPartialEq for lalia_proto::live::Mic
+impl StructuralPartialEq for lalia_proto::live::Mine
+impl StructuralPartialEq for lalia_proto::live::Notice
+impl StructuralPartialEq for lalia_proto::live::Offer
+impl StructuralPartialEq for lalia_proto::live::Pictures
+impl StructuralPartialEq for lalia_proto::live::Place
+impl StructuralPartialEq for lalia_proto::live::Press
+impl StructuralPartialEq for lalia_proto::live::Quality
+impl StructuralPartialEq for lalia_proto::live::Relayed
+impl StructuralPartialEq for lalia_proto::live::Share
+impl StructuralPartialEq for lalia_proto::live::ShareSound
+impl StructuralPartialEq for lalia_proto::live::Showing
+impl StructuralPartialEq for lalia_proto::live::Sign
+impl StructuralPartialEq for lalia_proto::live::SoundOffer
+impl StructuralPartialEq for lalia_proto::live::Step
+impl StructuralPartialEq for lalia_proto::live::Tile
+impl StructuralPartialEq for lalia_proto::live::TimeAnswer
+impl StructuralPartialEq for lalia_proto::live::TimeAsk
+impl StructuralPartialEq for lalia_proto::live::Told
+impl StructuralPartialEq for lalia_proto::live::Unheard
+impl StructuralPartialEq for lalia_proto::live::Voice
+impl StructuralPartialEq for lalia_proto::live::Waits
+impl StructuralPartialEq for lalia_proto::live::Wanted
+impl StructuralPartialEq for lalia_proto::live::Way
+impl StructuralPartialEq for lalia_proto::live::What
 impl StructuralPartialEq for lalia_proto::note::Kind
+impl StructuralPartialEq for lalia_proto::notes::Change
+impl StructuralPartialEq for lalia_proto::notes::Character
+impl StructuralPartialEq for lalia_proto::notes::Create
+impl StructuralPartialEq for lalia_proto::notes::Delete
+impl StructuralPartialEq for lalia_proto::notes::NotePayload
+impl StructuralPartialEq for lalia_proto::notes::Out
+impl StructuralPartialEq for lalia_proto::notes::Place
+impl StructuralPartialEq for lalia_proto::notes::Put
+impl StructuralPartialEq for lalia_proto::notes::Read
+impl StructuralPartialEq for lalia_proto::notes::Restore
+impl StructuralPartialEq for lalia_proto::origin::Answers
+impl StructuralPartialEq for lalia_proto::origin::Changing
+impl StructuralPartialEq for lalia_proto::origin::File
+impl StructuralPartialEq for lalia_proto::origin::FileCopy
+impl StructuralPartialEq for lalia_proto::origin::Fixed
+impl StructuralPartialEq for lalia_proto::origin::Origin
+impl StructuralPartialEq for lalia_proto::origin::Program
+impl StructuralPartialEq for lalia_proto::origin::Reactions
+impl StructuralPartialEq for lalia_proto::origin::Sticker
+impl StructuralPartialEq for lalia_proto::page::Message
+impl StructuralPartialEq for lalia_proto::page::PageError
 impl StructuralPartialEq for lalia_proto::personal::AlertLevel
 impl StructuralPartialEq for lalia_proto::personal::ItemRef
 impl StructuralPartialEq for lalia_proto::personal::PersonalPayload
@@ -1334,9 +2188,11 @@ impl StructuralPartialEq for lalia_proto::sender_keys::PersistedSenderKey
 impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyEffect
 impl StructuralPartialEq for lalia_proto::sender_keys::SenderKeyIgnoreReason
 impl StructuralPartialEq for lalia_proto::service::Access
+impl StructuralPartialEq for lalia_proto::service::BridgeLine
 impl StructuralPartialEq for lalia_proto::service::Change
 impl StructuralPartialEq for lalia_proto::service::Refusal
 impl StructuralPartialEq for lalia_proto::signer::ChannelRefusal
+impl StructuralPartialEq for lalia_proto::signer::Mirror
 impl StructuralPartialEq for lalia_proto::signer::Refusal
 impl StructuralPartialEq for lalia_proto::sync::Ack
 impl StructuralPartialEq for lalia_proto::sync::Credit
@@ -1363,6 +2219,7 @@ impl StructuralPartialEq for lalia_proto::sync::pair::Reason
 impl StructuralPartialEq for lalia_proto::sync::pair::Stage
 impl StructuralPartialEq for lalia_proto::sync::pair::Start
 impl StructuralPartialEq for lalia_proto::sync::pair::State
+impl StructuralPartialEq for lalia_proto::sync::retry::State
 impl StructuralPartialEq for lalia_proto::sync_gate::EncryptedEntryBody
 impl StructuralPartialEq for lalia_proto::sync_gate::FeatureLabel
 impl StructuralPartialEq for lalia_proto::sync_gate::RejectReason
@@ -1394,7 +2251,14 @@ impl StructuralPartialEq for lalia_proto::wire::WireError
 impl Zeroize for lalia_proto::sender_keys::SymmetricKey
 impl Zeroize for lalia_proto::sender_keys::X25519Secret
 pub const lalia_proto::chat::MAX_ORDER_TIMESTAMP_MS: i64
+pub const lalia_proto::chat::MAX_POLL_CHOICES: usize
+pub const lalia_proto::chat::RETIRED_KINDS: [u32; 1]
 pub const lalia_proto::dm::DEFAULT_FIDO2_RP_ID: &str
+pub const lalia_proto::files::MAX_FOLDER_FILES: usize
+pub const lalia_proto::files::MAX_LIST_BYTES: usize
+pub const lalia_proto::files::MAX_NAME_BYTES: usize
+pub const lalia_proto::files::MAX_OPEN: usize
+pub const lalia_proto::files::SMALL: u64
 pub const lalia_proto::ids::AUDIENCE_TAG_CHANNEL: u8
 pub const lalia_proto::ids::AUDIENCE_TAG_DIRECT_DM: u8
 pub const lalia_proto::ids::AUDIENCE_TAG_GROUP_DM: u8
@@ -1411,7 +2275,12 @@ pub const lalia_proto::ids::Nonce::LEN: usize
 pub const lalia_proto::ids::X25519Public::LEN: usize
 pub const lalia_proto::link::MAX_FRAME_BYTES: usize
 pub const lalia_proto::link::MAX_SENT_FRAME_BYTES: usize
+pub const lalia_proto::live::MAX_SIDE: u32
+pub const lalia_proto::live::MAX_VIEWERS: usize
+pub const lalia_proto::mirror::MAX_MIRRORED: usize
 pub const lalia_proto::note::MAX_NOTE_BYTES: usize
+pub const lalia_proto::page::MAX_MESSAGES: usize
+pub const lalia_proto::page::MAX_UNPACKED: usize
 pub const lalia_proto::roster::DOMAIN_DEVICE_ENROLL: &str
 pub const lalia_proto::roster::DOMAIN_PRINCIPAL_APPROVE: &str
 pub const lalia_proto::roster::DOMAIN_ROSTER: &str
@@ -1429,8 +2298,10 @@ pub const lalia_proto::sync::Hour::MIN: Self
 pub const lalia_proto::sync::T: usize
 pub const lalia_proto::sync_gate::DOMAIN_ENTRY: &str
 pub const lalia_proto::sync_gate::FeatureLabel::ALL_KNOWN: &[Self]
+pub const lalia_proto::sync_gate::RETIRED_FEATURES: [u32; 1]
 pub const lalia_proto::trust::DOMAIN_ATTESTATION: &str
 pub const lalia_proto::trust::DOMAIN_LEFT: &str
+pub const lalia_proto::wire::FIRST_IGNORABLE_KEY: i64
 pub const lalia_proto::wire::MAX_RECORD_BYTES: usize
 pub enum lalia_proto::chat::AuthorId
 pub enum lalia_proto::chat::ChatPayload
@@ -1438,12 +2309,40 @@ pub enum lalia_proto::chat::ReactionState
 pub enum lalia_proto::dm::DmError
 pub enum lalia_proto::dm::DmRecoveryError
 pub enum lalia_proto::dm::EnrollmentError
+pub enum lalia_proto::files::Change
+pub enum lalia_proto::files::Moment
+pub enum lalia_proto::files::Note
+pub enum lalia_proto::files::Outcome
+pub enum lalia_proto::files::TooMuch
+pub enum lalia_proto::files::Turn
+pub enum lalia_proto::folders::FoldersPayload
+pub enum lalia_proto::folders::Read
 pub enum lalia_proto::link::Action
 pub enum lalia_proto::link::Failure
 pub enum lalia_proto::link::Frame
 pub enum lalia_proto::link::FrameError
+pub enum lalia_proto::link::Path
 pub enum lalia_proto::link::State
+pub enum lalia_proto::live::Effect
+pub enum lalia_proto::live::Event
+pub enum lalia_proto::live::Message
+pub enum lalia_proto::live::Mic
+pub enum lalia_proto::live::Notice
+pub enum lalia_proto::live::Pictures
+pub enum lalia_proto::live::Quality
+pub enum lalia_proto::live::Relayed
+pub enum lalia_proto::live::Sign
+pub enum lalia_proto::live::SoundOffer
+pub enum lalia_proto::live::Tile
+pub enum lalia_proto::live::Unheard
+pub enum lalia_proto::live::Waits
+pub enum lalia_proto::live::Way
+pub enum lalia_proto::live::What
 pub enum lalia_proto::note::Kind
+pub enum lalia_proto::notes::NotePayload
+pub enum lalia_proto::notes::Place
+pub enum lalia_proto::notes::Read
+pub enum lalia_proto::page::PageError
 pub enum lalia_proto::personal::AlertLevel
 pub enum lalia_proto::personal::Setting
 pub enum lalia_proto::roster::AudienceKind
@@ -1462,6 +2361,7 @@ pub enum lalia_proto::sender_keys::SenderKeyEffect
 pub enum lalia_proto::sender_keys::SenderKeyIgnoreReason
 pub enum lalia_proto::service::Access
 pub enum lalia_proto::service::Answer
+pub enum lalia_proto::service::BridgeLine
 pub enum lalia_proto::service::Change
 pub enum lalia_proto::service::Input
 pub enum lalia_proto::service::Refusal
@@ -1483,6 +2383,7 @@ pub enum lalia_proto::sync::pair::Event
 pub enum lalia_proto::sync::pair::Reason
 pub enum lalia_proto::sync::pair::Stage
 pub enum lalia_proto::sync::pair::State
+pub enum lalia_proto::sync::retry::State
 pub enum lalia_proto::sync::walk::Effect
 pub enum lalia_proto::sync::walk::Event
 pub enum lalia_proto::sync_gate::FeatureLabel
@@ -1503,6 +2404,7 @@ pub fn lalia_proto::chat::author_of(roster: &crate::roster::RosterState, device_
 pub fn lalia_proto::chat::derive_personal_replica_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> crate::ids::AudienceId
 pub fn lalia_proto::chat::payload_posted_ms(payload: &ChatPayload) -> i64
 pub fn lalia_proto::chat::payload_target(author_device: crate::ids::DeviceId, event_id: crate::ids::EventId, payload: &ChatPayload) -> Option<MessageRef>
+pub fn lalia_proto::chat::poll_understood(poll: &Poll, post: &[u8]) -> bool
 pub fn lalia_proto::dm::check_fido2_enroll_eligibility(device_active: bool, signer_available: bool, has_pin: bool) -> Result<(), EnrollmentError>
 pub fn lalia_proto::dm::derive_direct_dm_id(network_id: crate::ids::NetworkId, a: crate::ids::MemberId, b: crate::ids::MemberId) -> crate::ids::AudienceId
 pub fn lalia_proto::dm::derive_fido2_reader_device_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId, reader_pub: crate::ids::X25519Public) -> crate::ids::DeviceId
@@ -1510,10 +2412,24 @@ pub fn lalia_proto::dm::derive_fido2_reader_secret(network_id: crate::ids::Netwo
 pub fn lalia_proto::dm::derive_fido2_salt(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> [u8; 32]
 pub fn lalia_proto::dm::derive_group_dm_id(network_id: crate::ids::NetworkId, nonce: [u8; 32], original_members: &[crate::ids::MemberId]) -> crate::ids::AudienceId
 pub fn lalia_proto::dm::verify_fido2_reader(roster: &crate::roster::RosterState, local_device: crate::ids::DeviceId, hmac_output: HmacSecretOutput) -> Result<(crate::ids::DeviceId, crate::sender_keys::X25519Secret), DmRecoveryError>
+pub fn lalia_proto::files::clean_name(raw: &str) -> String
+pub fn lalia_proto::files::compare_lists<'a>(before: &'a [ListedFile], now: &'a [ListedFile]) -> Vec<(&'a ListedFile, Change)>
+pub fn lalia_proto::files::is_shareable_path(path: &str) -> bool
+pub fn lalia_proto::files::numbered_name(name: &str, n: u32) -> String
+pub fn lalia_proto::files::read_list(bytes: &[u8]) -> Option<Vec<ListedFile>>
+pub fn lalia_proto::files::write_list(files: &[FolderFile]) -> Result<Vec<u8>, TooMuch>
+pub fn lalia_proto::folders::read(payload: &[u8]) -> Result<Read, crate::wire::WireError>
 pub fn lalia_proto::ids::derive_channel_id(network_id: NetworkId, seed: [u8; 32]) -> AudienceId
-pub fn lalia_proto::link::spread(delay: u64, jitter: u8) -> u64
+pub fn lalia_proto::live::shows(width: u32, height: u32) -> bool
+pub fn lalia_proto::live::slept_between(before: std::time::Duration, after: std::time::Duration) -> bool
+pub fn lalia_proto::mirror::mirrored_channel(network: crate::ids::NetworkId, discord: u64) -> crate::ids::AudienceId
 pub fn lalia_proto::note::body_length(prefix: [u8; 4]) -> Result<usize, crate::link::FrameError>
 pub fn lalia_proto::note::frame(note: impl Encode<()>) -> Result<Vec<u8>, crate::link::FrameError>
+pub fn lalia_proto::notes::read(payload: &[u8]) -> Result<Read, crate::wire::WireError>
+pub fn lalia_proto::notes::run_check(text: &str) -> RunCheck
+pub fn lalia_proto::page::most(feature: crate::sync_gate::FeatureLabel) -> usize
+pub fn lalia_proto::page::pack(messages: &[Message]) -> Result<Vec<u8>, PageError>
+pub fn lalia_proto::page::unpack(packed: &[u8]) -> Result<Vec<Message>, PageError>
 pub fn lalia_proto::roster::audience_kind_of(audience_id: crate::ids::AudienceId) -> AudienceKind
 pub fn lalia_proto::roster::create_initial_roster(network_id: crate::ids::NetworkId, founder_member: crate::ids::MemberId, founder_display_name: Option<String>, founder_device: DeviceRecord, enrollment_proof: DeviceEnrollmentProof, initial_channels: Vec<AudienceRecord>) -> Result<RosterBody, RosterError>
 pub fn lalia_proto::roster::device_code(device: crate::ids::DeviceId) -> String
@@ -1539,7 +2455,9 @@ pub fn lalia_proto::service::made(roster: &crate::roster::RosterState) -> bool
 pub fn lalia_proto::signer::founder_lost(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, device: crate::ids::DeviceId) -> Result<Option<crate::roster::RosterBody>, Refusal>
 pub fn lalia_proto::signer::good_channel_name(name: &str) -> bool
 pub fn lalia_proto::signer::good_name(name: &str) -> bool
+pub fn lalia_proto::signer::let_bridge_in(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, device_id: crate::ids::DeviceId, enc_key: crate::ids::X25519Public) -> Result<Option<crate::roster::RosterBody>, Refusal>
 pub fn lalia_proto::signer::login(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, newcomer: Newcomer) -> Result<Option<crate::roster::RosterBody>, Refusal>
+pub fn lalia_proto::signer::mirror(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, bridge: crate::ids::DeviceId, wishes: Vec<Mirror>) -> Result<Option<crate::roster::RosterBody>, Refusal>
 pub fn lalia_proto::signer::propose(saved: &crate::wire::SignedEnvelope, body: &crate::roster::RosterBody, actor: crate::ids::DeviceId, wish: Wish) -> Result<Option<crate::roster::RosterBody>, Refusal>
 pub fn lalia_proto::signer::requests(body: &crate::roster::RosterBody, actor: crate::ids::DeviceId, wish: Wish) -> Result<Vec<(crate::roster::RosterActor, crate::roster::TypedRosterRequest)>, Refusal>
 pub fn lalia_proto::sync::advance(counter: u64) -> Option<u64>
@@ -1550,13 +2468,55 @@ pub fn lalia_proto::trust::step(state: Trust, event: Event) -> (Trust, Result<Ch
 pub fn lalia_proto::trust::step_mut(state: &mut Trust, event: Event) -> Result<Change, TrustError>
 pub fn lalia_proto::wire::decode<'a, T: Decode<'a, ()>>(bytes: &'a [u8]) -> Result<T, WireError>
 pub fn lalia_proto::wire::encode<T: Encode<()>>(value: &T) -> Result<Vec<u8>, WireError>
+pub fn lalia_proto::wire::field<'a, T: Decode<'a, ()>>(map: &'a [u8], key: i64) -> Option<T>
+pub fn lalia_proto::wire::fields<'a>(d: &mut minicbor::Decoder<'a>) -> Result<std::collections::BTreeMap<i64, &'a [u8]>, minicbor::decode::Error>
 pub fn lalia_proto::wire::sign_domain(signing_key: &ed25519_dalek::SigningKey, domain: &str, payload: &[u8]) -> [u8; 64]
+pub fn lalia_proto::wire::understood<T: Encode<()>>(value: &T, sent: &[u8]) -> bool
 pub fn lalia_proto::wire::verify_domain(signer: &crate::ids::DeviceId, domain: &str, payload: &[u8], sig: &[u8; 64]) -> Result<(), WireError>
 pub lalia_proto::chat::UnknownPayload::fn raw_body(self: &Self) -> &[u8]
+pub lalia_proto::chat::UnknownPayload::fn stamp(self: &Self) -> Option<i64>
 pub lalia_proto::chat::UnknownPayload::fn tag(self: &Self) -> u32
+pub lalia_proto::chat::UnknownPayload::fn target(self: &Self) -> Option<MessageRef>
 pub lalia_proto::dm::HmacSecretOutput::fn as_bytes(self: &Self) -> &[u8; 32]
 pub lalia_proto::dm::HmacSecretOutput::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::dm::HmacSecretOutput::fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self
+pub lalia_proto::files::Exchange::fn chats_for(self: &Self, peer: DeviceId, hash: BlobHash) -> Vec<AudienceId>
+pub lalia_proto::files::Exchange::fn disk_waits(self: &Self, peer: DeviceId) -> bool
+pub lalia_proto::files::Exchange::fn finished(self: &mut Self, peer: DeviceId, outcome: Outcome)
+pub lalia_proto::files::Exchange::fn gives(self: &Self, peer: DeviceId, hash: BlobHash) -> bool
+pub lalia_proto::files::Exchange::fn goes_on(self: &Self, fetch: Fetch, starts: bool) -> bool
+pub lalia_proto::files::Exchange::fn has_outlived(self: &Self) -> bool
+pub lalia_proto::files::Exchange::fn is_linked(self: &Self, peer: DeviceId) -> bool
+pub lalia_proto::files::Exchange::fn is_missed(self: &Self, hash: BlobHash) -> bool
+pub lalia_proto::files::Exchange::fn is_up(self: &Self, link: LinkId) -> bool
+pub lalia_proto::files::Exchange::fn link_down(self: &mut Self, link: LinkId)
+pub lalia_proto::files::Exchange::fn link_up(self: &mut Self, peer: DeviceId) -> LinkId
+pub lalia_proto::files::Exchange::fn moment(self: &Self, file: FileId) -> Moment
+pub lalia_proto::files::Exchange::fn new(local: DeviceId, access: A) -> Self
+pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self) -> Option<Fetch>
+pub lalia_proto::files::Exchange::fn note(self: &mut Self, link: LinkId, note: Note) -> bool
+pub lalia_proto::files::Exchange::fn outgoing(self: &mut Self, link: LinkId) -> Option<Note>
+pub lalia_proto::files::Exchange::fn rests(self: &Self) -> bool
+pub lalia_proto::files::Exchange::fn retry(self: &mut Self)
+pub lalia_proto::files::Exchange::fn running(self: &Self) -> usize
+pub lalia_proto::files::Exchange::fn saves(self: &mut Self, peer: DeviceId)
+pub lalia_proto::files::Exchange::fn say_disk(self: &mut Self, peer: DeviceId, hash: BlobHash, waits: bool)
+pub lalia_proto::files::Exchange::fn set_access(self: &mut Self, access: A)
+pub lalia_proto::files::Exchange::fn set_here(self: &mut Self, here: BTreeSet<FileId>) -> bool
+pub lalia_proto::files::Exchange::fn set_wanted(self: &mut Self, wanted: Vec<(FileId, u64, Turn)>) -> bool
+pub lalia_proto::files::Exchange::fn take_refused(self: &mut Self) -> BTreeSet<BlobHash>
+pub lalia_proto::files::Exchange::fn unsent(self: &Self, link: LinkId) -> usize
+pub lalia_proto::files::Exchange::fn wanted(self: &Self) -> &[(FileId, u64, Turn)]
+pub lalia_proto::files::Exchange::fn withdraw(self: &mut Self, hash: BlobHash)
+pub lalia_proto::files::Note::fn decode(body: &[u8]) -> Result<Option<Self>, FrameError>
+pub lalia_proto::files::Note::fn encode(self: Self) -> impl Encode<()>
+pub lalia_proto::files::Outbox::fn drop_answer(self: &mut Self, file: FileId)
+pub lalia_proto::files::Outbox::fn is_empty(self: &Self) -> bool
+pub lalia_proto::files::Outbox::fn len(self: &Self) -> usize
+pub lalia_proto::files::Outbox::fn pop(self: &mut Self) -> Option<Note>
+pub lalia_proto::files::Outbox::fn push(self: &mut Self, note: Note) -> Option<Note>
+pub lalia_proto::folders::FoldersPayload::fn share(self: &Self) -> Option<MessageRef>
+pub lalia_proto::folders::FoldersPayload::fn stamp_ms(self: &Self) -> i64
 pub lalia_proto::ids::AudienceId::fn as_bytes(self: &Self) -> &[u8; 32]
 pub lalia_proto::ids::AudienceId::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::ids::AudienceId::fn is_channel_id(self: &Self) -> bool
@@ -1583,6 +2543,7 @@ pub lalia_proto::ids::Nonce::fn as_bytes(self: &Self) -> &[u8; 12]
 pub lalia_proto::ids::Nonce::fn from_bytes(bytes: [u8; 12]) -> Self
 pub lalia_proto::ids::X25519Public::fn as_bytes(self: &Self) -> &[u8; 32]
 pub lalia_proto::ids::X25519Public::fn from_bytes(bytes: [u8; 32]) -> Self
+pub lalia_proto::link::Backoff::fn failed(self: &mut Self, [first, last]: [u64; 2], now: u64, jitter: u8) -> u64
 pub lalia_proto::link::Frame::fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError>
 pub lalia_proto::link::Frame::fn decode(raw: &[u8]) -> Result<Self, FrameError>
 pub lalia_proto::link::Frame::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
@@ -1601,18 +2562,59 @@ pub lalia_proto::link::Keeper::fn news(self: &mut Self, device: DeviceId)
 pub lalia_proto::link::Keeper::fn news_for_all(self: &mut Self)
 pub lalia_proto::link::Keeper::fn next_due(self: &Self) -> Option<u64>
 pub lalia_proto::link::Keeper::fn offer_roster(self: &Self, handle: Handle) -> bool
+pub lalia_proto::link::Keeper::fn online(self: &mut Self)
 pub lalia_proto::link::Keeper::fn presence(self: &Self) -> Option<Frame>
 pub lalia_proto::link::Keeper::fn presence_number(self: &Self) -> u64
 pub lalia_proto::link::Keeper::fn quic_up(self: &mut Self, handle: Handle, now: u64) -> Result<(), Failure>
 pub lalia_proto::link::Keeper::fn reply(self: &Self, handle: Handle, hello: &Frame, now: u64) -> Result<Frame, Failure>
 pub lalia_proto::link::Keeper::fn report(self: &mut Self, handle: Handle, frame: &Frame) -> bool
 pub lalia_proto::link::Keeper::fn routes(self: &Self) -> BTreeMap<DeviceId, bool>
+pub lalia_proto::link::Keeper::fn run(self: &Self, handle: Handle) -> Option<u64>
 pub lalia_proto::link::Keeper::fn snapshot(self: &Self, device: DeviceId, now: u64) -> Option<Snapshot<'_>>
 pub lalia_proto::link::Keeper::fn state(self: &Self, device: DeviceId, now: u64) -> State
 pub lalia_proto::link::Keeper::fn stop(self: &mut Self) -> Vec<Handle>
 pub lalia_proto::link::Keeper::fn take_ready(self: &mut Self, now: u64) -> Vec<Handle>
+pub lalia_proto::live::AppSound::fn decode(raw: &'a [u8]) -> Option<Self>
+pub lalia_proto::live::AppSound::fn encode(self: &Self) -> Vec<u8>
+pub lalia_proto::live::Film::fn here(self: &Self) -> Step
+pub lalia_proto::live::Here::fn place(self: &Self) -> Option<Place>
+pub lalia_proto::live::Live::fn accepts(self: &Self, access: &impl Access, link: Handle, number: u64) -> bool
+pub lalia_proto::live::Live::fn accepts_app(self: &Self, access: &impl Access, link: Handle, app: &AppSound<'_>) -> bool
+pub lalia_proto::live::Live::fn film_waits(self: &Self, access: &impl Access) -> Option<Waits>
+pub lalia_proto::live::Live::fn heard_app(self: &Self, access: &impl Access) -> Option<(DeviceId, u64)>
+pub lalia_proto::live::Live::fn mine(self: &Self) -> Option<&Mine>
+pub lalia_proto::live::Live::fn muted(self: &Self) -> bool
+pub lalia_proto::live::Live::fn muted_here(self: &Self) -> bool
+pub lalia_proto::live::Live::fn new(local: DeviceId, relayed: Relayed, slept: Duration, way: Way, muted: bool, first: u32) -> Self
+pub lalia_proto::live::Live::fn path(self: &Self, device: DeviceId) -> Option<Path>
+pub lalia_proto::live::Live::fn people(self: &Self, access: &impl Access, place: Place) -> BTreeMap<DeviceId, &Here>
+pub lalia_proto::live::Live::fn places(self: &Self) -> BTreeSet<Place>
+pub lalia_proto::live::Live::fn say(self: &Self, here: Option<Here>) -> Told
+pub lalia_proto::live::Live::fn step(self: &mut Self, access: &impl Access, slept: Duration, event: Event) -> Vec<Effect>
+pub lalia_proto::live::Live::fn tile(self: &Self, access: &impl Access, device: DeviceId) -> Option<Tile>
+pub lalia_proto::live::Live::fn time_answer(self: &Self, access: &impl Access, link: Handle, ask: TimeAsk, now_us: i64) -> Option<TimeAnswer>
+pub lalia_proto::live::Live::fn time_ask(self: &Self, asked: u64, now_us: i64) -> Option<TimeAsk>
+pub lalia_proto::live::Live::fn wanted(self: &Self, access: &impl Access) -> Wanted
+pub lalia_proto::live::Live::fn way(self: &Self) -> Way
+pub lalia_proto::live::Live::fn woke(self: &Self, slept: Duration) -> bool
+pub lalia_proto::live::Message::fn decode(body: &[u8]) -> Result<Self, FrameError>
+pub lalia_proto::live::Message::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
+pub lalia_proto::live::Showing::fn new(audience: AudienceId, film: FilmId, step: Step, sign: Option<Sign>) -> Self
+pub lalia_proto::live::Showing::fn place(self: &Self) -> Place
+pub lalia_proto::live::Showing::fn sign(self: &Self) -> Option<Sign>
+pub lalia_proto::live::Step::fn order(self: &Self) -> (u64, DeviceId, u64)
+pub lalia_proto::live::Step::fn speed(self: &Self) -> Option<u32>
+pub lalia_proto::live::TimeAnswer::fn decode(raw: &[u8]) -> Option<Self>
+pub lalia_proto::live::TimeAnswer::fn encode(self: &Self) -> Vec<u8>
+pub lalia_proto::live::TimeAsk::fn decode(raw: &[u8]) -> Option<Self>
+pub lalia_proto::live::TimeAsk::fn encode(self: &Self) -> Vec<u8>
+pub lalia_proto::live::Voice::fn decode(raw: &'a [u8]) -> Option<Self>
+pub lalia_proto::live::Voice::fn encode(self: &Self) -> Vec<u8>
 pub lalia_proto::note::Kind::fn code(self: Self) -> u8
 pub lalia_proto::note::Kind::fn from_code(code: u8) -> Option<Self>
+pub lalia_proto::origin::Origin::fn files(self: &Self) -> Vec<AttachmentRef>
+pub lalia_proto::origin::Origin::fn next(self: &Self, now: Changing) -> Changing
+pub lalia_proto::origin::Origin::fn shown(self: &Self) -> Fixed
 pub lalia_proto::personal::PersonalPayload::fn readable_stamp(bytes: &[u8]) -> Option<i64>
 pub lalia_proto::roster::AudienceKind::fn chat_screen(self: Self) -> Option<&'static str>
 pub lalia_proto::roster::AudienceRecord::fn is_archived(self: &Self) -> bool
@@ -1631,6 +2633,7 @@ pub lalia_proto::roster::RosterState::fn body_hash(self: &Self) -> Option<[u8; 3
 pub lalia_proto::roster::RosterState::fn can_author(self: &Self, device_id: DeviceId, audience_id: AudienceId) -> bool
 pub lalia_proto::roster::RosterState::fn can_read(self: &Self, device_id: DeviceId, audience_id: AudienceId) -> bool
 pub lalia_proto::roster::RosterState::fn check_reader(self: &Self, member: MemberId, reader: DeviceId, public: X25519Public) -> Result<(), DmRecoveryError>
+pub lalia_proto::roster::RosterState::fn confirmed_devices(self: &Self, person: MemberId) -> impl Iterator<Item = DeviceId>
 pub lalia_proto::roster::RosterState::fn device_enc_key(self: &Self, device_id: DeviceId) -> Option<X25519Public>
 pub lalia_proto::roster::RosterState::fn device_lifecycle(self: &Self, device_id: DeviceId) -> DeviceLifecycle
 pub lalia_proto::roster::RosterState::fn device_owner(self: &Self, device_id: DeviceId) -> Option<MemberId>
@@ -1638,6 +2641,8 @@ pub lalia_proto::roster::RosterState::fn device_provenance(self: &Self, device_i
 pub lalia_proto::roster::RosterState::fn first_devices(self: &Self, member_id: MemberId) -> Vec<DeviceId>
 pub lalia_proto::roster::RosterState::fn is_admin(self: &Self, member_id: MemberId) -> bool
 pub lalia_proto::roster::RosterState::fn is_blind_peer(self: &Self, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn is_bridge_device(self: &Self, device_id: DeviceId) -> bool
+pub lalia_proto::roster::RosterState::fn is_bridged(self: &Self, audience_id: AudienceId) -> bool
 pub lalia_proto::roster::RosterState::fn is_confirmed(self: &Self, device: DeviceId) -> bool
 pub lalia_proto::roster::RosterState::fn is_device_active(self: &Self, device_id: DeviceId) -> bool
 pub lalia_proto::roster::RosterState::fn is_founder(self: &Self, member_id: MemberId) -> bool
@@ -1654,7 +2659,9 @@ pub lalia_proto::roster::RosterState::fn removes(self: &Self, device: DeviceId, 
 pub lalia_proto::roster::RosterState::fn renames(self: &Self, device: DeviceId) -> bool
 pub lalia_proto::roster::RosterState::fn revoked_devices(self: &Self) -> Vec<DeviceId>
 pub lalia_proto::roster::RosterState::fn service_signer(self: &Self) -> DeviceId
+pub lalia_proto::roster::RosterState::fn sets_role(self: &Self, device: DeviceId, person: MemberId) -> bool
 pub lalia_proto::roster::RosterState::fn version(self: &Self) -> u64
+pub lalia_proto::roster::RosterState::fn vouches(self: &Self, device: DeviceId, person: MemberId) -> bool
 pub lalia_proto::sender_keys::SenderKeyState::fn current_outbound_key_id(self: &Self, audience_id: AudienceId) -> Option<KeyId>
 pub lalia_proto::sender_keys::SenderKeyState::fn decrypt_payload(self: &Self, network_id: NetworkId, audience_id: AudienceId, sender_device: DeviceId, key_id: KeyId, event_id: EventId, nonce: Nonce, ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError>
 pub lalia_proto::sender_keys::SenderKeyState::fn device_id(self: &Self) -> DeviceId
@@ -1674,13 +2681,17 @@ pub lalia_proto::sender_keys::SymmetricKey::fn from_bytes(bytes: [u8; 32]) -> Se
 pub lalia_proto::sender_keys::SymmetricKey::fn key_id(self: &Self) -> KeyId
 pub lalia_proto::sender_keys::X25519Secret::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::sender_keys::X25519Secret::fn public_key(self: &Self) -> X25519Public
+pub lalia_proto::service::BridgeLine::fn read(text: &str) -> Option<Self>
 pub lalia_proto::service::Refusal::fn word(self: &Self) -> &'static str
 pub lalia_proto::service::Service::fn ask(self: &Self, login: &Login) -> Result<Option<&str>, Refusal>
-pub lalia_proto::service::Service::fn by_key(self: &Self, remove: Option<DeviceId>) -> Result<Unsigned, Refusal>
+pub lalia_proto::service::Service::fn bridges(self: &Self) -> Vec<(DeviceId, bool)>
+pub lalia_proto::service::Service::fn by_key(self: &Self, change: Option<Change>) -> Result<Unsigned, Refusal>
+pub lalia_proto::service::Service::fn line(self: &Self) -> BridgeLine
 pub lalia_proto::service::Service::fn listed(self: &Self, device: DeviceId) -> Result<(), Refusal>
 pub lalia_proto::service::Service::fn new(network: NetworkId, signer: DeviceId, saved: Option<SignedEnvelope>) -> Result<Self, Refusal>
 pub lalia_proto::service::Service::fn newest(self: &Self) -> Option<&SignedEnvelope>
 pub lalia_proto::service::Service::fn of_founder(self: &Self) -> Vec<(DeviceId, bool)>
+pub lalia_proto::service::Service::fn people(self: &Self) -> (usize, usize)
 pub lalia_proto::service::Service::fn sealed(self: &Self, next: Unsigned, signature: [u8; 64]) -> Result<SignedEnvelope, WireError>
 pub lalia_proto::service::Service::fn signed(self: &mut Self, next: Unsigned, signature: [u8; 64]) -> Result<(), Refusal>
 pub lalia_proto::service::Service::fn step(self: &mut Self, input: Input) -> Result<Answer, Refusal>
@@ -1719,6 +2730,7 @@ pub lalia_proto::sync::Set::fn contains(self: Self, key: Key) -> bool
 pub lalia_proto::sync::Set::fn minimum(self: Self) -> Key
 pub lalia_proto::sync::discovery::Lists::fn answer(self: &Self, keeper: &Keeper, trust: &Trust, h: Handle) -> Option<AnswerFrame>
 pub lalia_proto::sync::discovery::Lists::fn earlier(self: &Self) -> &BTreeMap<DeviceId, BTreeSet<AudienceId>>
+pub lalia_proto::sync::discovery::Lists::fn has_all_of(self: &Self, trust: &Trust, peer: DeviceId) -> bool
 pub lalia_proto::sync::discovery::Lists::fn incoming(self: &Self, peer: DeviceId) -> Option<(u64, Handle)>
 pub lalia_proto::sync::discovery::Lists::fn offers(self: &Self, peer: DeviceId) -> Option<(&BTreeSet<AudienceId>, bool, bool)>
 pub lalia_proto::sync::discovery::Lists::fn outgoing(self: &Self, peer: DeviceId) -> Option<(u64, Handle)>
@@ -1731,6 +2743,7 @@ pub lalia_proto::sync::discovery::Lists::fn rejected(self: &mut Self, h: Handle,
 pub lalia_proto::sync::discovery::Lists::fn reply(self: &mut Self, keeper: &Keeper, trust: &Trust, h: Handle, frame: Network) -> Result<Reply, Reason>
 pub lalia_proto::sync::discovery::Lists::fn request(self: &Self, keeper: &Keeper, trust: &Trust, h: Handle) -> Option<Network>
 pub lalia_proto::sync::discovery::Lists::fn requested(self: &mut Self, keeper: &Keeper, h: Handle, a: AudienceId, generation: u64) -> Result<(), Reason>
+pub lalia_proto::sync::discovery::Lists::fn retry_local(self: &mut Self) -> bool
 pub lalia_proto::sync::discovery::Lists::fn sent_answer(self: &mut Self, h: Handle, frame: &Network)
 pub lalia_proto::sync::discovery::Lists::fn sent_page(self: &mut Self, h: Handle, page: &ListPage)
 pub lalia_proto::sync::discovery::Lists::fn started_request(self: &mut Self, h: Handle, a: AudienceId, generation: u64) -> Result<(), Reason>
@@ -1743,6 +2756,11 @@ pub lalia_proto::sync::pair::Pair::fn newest(self: &Self) -> Option<Session>
 pub lalia_proto::sync::pair::Pair::fn state(self: &Self) -> State
 pub lalia_proto::sync::pair::Pair::fn step(self: &mut Self, f: &Facts<'_>, event: Event) -> Vec<Effect>
 pub lalia_proto::sync::pair::Pair::fn want(self: &Self, h: Handle, f: &Facts<'_>) -> Option<Network>
+pub lalia_proto::sync::retry::Retry::fn due(self: &Self) -> Option<u64>
+pub lalia_proto::sync::retry::Retry::fn expire(self: &mut Self, now: u64) -> bool
+pub lalia_proto::sync::retry::Retry::fn fault(self: &mut Self, now: u64, jitter: u8) -> bool
+pub lalia_proto::sync::retry::Retry::fn reset(self: &mut Self)
+pub lalia_proto::sync::retry::Retry::fn state(self: &Self) -> State
 pub lalia_proto::sync::walk::Walk::fn begin(start: Start, keeper: &Keeper, trust: &Trust) -> std::result::Result<(Self, Effect), super::pair::Reason>
 pub lalia_proto::sync::walk::Walk::fn ranges(self: &Self) -> &[Range]
 pub lalia_proto::sync::walk::Walk::fn step(self: &mut Self, trust: &Trust, event: Event) -> std::result::Result<Effect, super::pair::Reason>
@@ -1808,9 +2826,16 @@ pub lalia_proto::wire::SignedEnvelope::fn verify_once<T>(self: &Self, signatures
 pub mod lalia_proto
 pub mod lalia_proto::chat
 pub mod lalia_proto::dm
+pub mod lalia_proto::files
+pub mod lalia_proto::folders
 pub mod lalia_proto::ids
 pub mod lalia_proto::link
+pub mod lalia_proto::live
+pub mod lalia_proto::mirror
 pub mod lalia_proto::note
+pub mod lalia_proto::notes
+pub mod lalia_proto::origin
+pub mod lalia_proto::page
 pub mod lalia_proto::personal
 pub mod lalia_proto::roster
 pub mod lalia_proto::seal
@@ -1820,6 +2845,7 @@ pub mod lalia_proto::signer
 pub mod lalia_proto::sync
 pub mod lalia_proto::sync::discovery
 pub mod lalia_proto::sync::pair
+pub mod lalia_proto::sync::retry
 pub mod lalia_proto::sync::walk
 pub mod lalia_proto::sync_gate
 pub mod lalia_proto::trust
@@ -1829,10 +2855,21 @@ pub struct lalia_proto::chat::BlindBlobRef
 pub struct lalia_proto::chat::Count
 pub struct lalia_proto::chat::LinkPreview
 pub struct lalia_proto::chat::MessageRef
+pub struct lalia_proto::chat::Poll
+pub struct lalia_proto::chat::PollChoice
 pub struct lalia_proto::chat::RawOrderKey
 pub struct lalia_proto::chat::TimelineOrderKey
 pub struct lalia_proto::chat::UnknownPayload
 pub struct lalia_proto::dm::HmacSecretOutput
+pub struct lalia_proto::files::Exchange<A>
+pub struct lalia_proto::files::Fetch
+pub struct lalia_proto::files::FileId
+pub struct lalia_proto::files::FolderFile
+pub struct lalia_proto::files::LinkId
+pub struct lalia_proto::files::ListedFile
+pub struct lalia_proto::files::Outbox
+pub struct lalia_proto::folders::FolderList
+pub struct lalia_proto::folders::FolderState
 pub struct lalia_proto::ids::AudienceId
 pub struct lalia_proto::ids::BlobHash
 pub struct lalia_proto::ids::DeviceId
@@ -1844,9 +2881,47 @@ pub struct lalia_proto::ids::NetworkId
 pub struct lalia_proto::ids::Nonce
 pub struct lalia_proto::ids::X25519Public
 pub struct lalia_proto::link::Attempt
+pub struct lalia_proto::link::Backoff
 pub struct lalia_proto::link::Handle
 pub struct lalia_proto::link::Keeper
 pub struct lalia_proto::link::Snapshot<'a>
+pub struct lalia_proto::live::App
+pub struct lalia_proto::live::AppSound<'a>
+pub struct lalia_proto::live::Ask
+pub struct lalia_proto::live::Film
+pub struct lalia_proto::live::FilmId
+pub struct lalia_proto::live::Here
+pub struct lalia_proto::live::Live
+pub struct lalia_proto::live::Mine
+pub struct lalia_proto::live::Offer
+pub struct lalia_proto::live::Place
+pub struct lalia_proto::live::Press
+pub struct lalia_proto::live::Share
+pub struct lalia_proto::live::ShareSound
+pub struct lalia_proto::live::Showing
+pub struct lalia_proto::live::Step
+pub struct lalia_proto::live::TimeAnswer
+pub struct lalia_proto::live::TimeAsk
+pub struct lalia_proto::live::Told
+pub struct lalia_proto::live::Voice<'a>
+pub struct lalia_proto::live::Wanted
+pub struct lalia_proto::notes::Change
+pub struct lalia_proto::notes::Character
+pub struct lalia_proto::notes::Create
+pub struct lalia_proto::notes::Delete
+pub struct lalia_proto::notes::Out
+pub struct lalia_proto::notes::Put
+pub struct lalia_proto::notes::Restore
+pub struct lalia_proto::origin::Answers
+pub struct lalia_proto::origin::Changing
+pub struct lalia_proto::origin::File
+pub struct lalia_proto::origin::FileCopy
+pub struct lalia_proto::origin::Fixed
+pub struct lalia_proto::origin::Origin
+pub struct lalia_proto::origin::Program
+pub struct lalia_proto::origin::Reactions
+pub struct lalia_proto::origin::Sticker
+pub struct lalia_proto::page::Message
 pub struct lalia_proto::personal::ItemRef
 pub struct lalia_proto::personal::PersonalPayload
 pub struct lalia_proto::personal::UnknownSetting
@@ -1869,6 +2944,7 @@ pub struct lalia_proto::service::ReadRequest
 pub struct lalia_proto::service::Request
 pub struct lalia_proto::service::Service
 pub struct lalia_proto::service::Unsigned
+pub struct lalia_proto::signer::Mirror
 pub struct lalia_proto::signer::Newcomer
 pub struct lalia_proto::sync::Ack
 pub struct lalia_proto::sync::Credit
@@ -1887,6 +2963,7 @@ pub struct lalia_proto::sync::pair::Binding
 pub struct lalia_proto::sync::pair::Facts<'a>
 pub struct lalia_proto::sync::pair::Pair
 pub struct lalia_proto::sync::pair::Start
+pub struct lalia_proto::sync::retry::Retry
 pub struct lalia_proto::sync::walk::Completion
 pub struct lalia_proto::sync::walk::Walk
 pub struct lalia_proto::sync_gate::EncryptedEntryBody
@@ -1904,14 +2981,60 @@ pub struct lalia_proto::wire::EnvelopeFields
 pub struct lalia_proto::wire::RecordTooLarge
 pub struct lalia_proto::wire::Signatures
 pub struct lalia_proto::wire::SignedEnvelope
+pub trait lalia_proto::files::Access
+pub trait lalia_proto::live::Access
+pub type lalia_proto::notes::RunCheck = minicbor::bytes::ByteArray<8>
+pub use lalia_proto::files::Access (= exchange::Access)
+pub use lalia_proto::files::Change (= list::Change)
+pub use lalia_proto::files::Exchange (= exchange::Exchange)
+pub use lalia_proto::files::Fetch (= exchange::Fetch)
+pub use lalia_proto::files::FileId (= notes::FileId)
+pub use lalia_proto::files::FolderFile (= list::FolderFile)
+pub use lalia_proto::files::LinkId (= exchange::LinkId)
+pub use lalia_proto::files::ListedFile (= list::ListedFile)
+pub use lalia_proto::files::MAX_FOLDER_FILES (= list::MAX_FOLDER_FILES)
+pub use lalia_proto::files::MAX_LIST_BYTES (= list::MAX_LIST_BYTES)
+pub use lalia_proto::files::MAX_NAME_BYTES (= names::MAX_NAME_BYTES)
+pub use lalia_proto::files::MAX_OPEN (= exchange::MAX_OPEN)
+pub use lalia_proto::files::Moment (= exchange::Moment)
+pub use lalia_proto::files::Note (= notes::Note)
+pub use lalia_proto::files::Outbox (= notes::Outbox)
+pub use lalia_proto::files::Outcome (= exchange::Outcome)
+pub use lalia_proto::files::SMALL (= exchange::SMALL)
+pub use lalia_proto::files::TooMuch (= list::TooMuch)
+pub use lalia_proto::files::Turn (= exchange::Turn)
+pub use lalia_proto::files::clean_name (= names::clean_name)
+pub use lalia_proto::files::compare_lists (= list::compare_lists)
+pub use lalia_proto::files::is_shareable_path (= list::is_shareable_path)
+pub use lalia_proto::files::numbered_name (= names::numbered_name)
+pub use lalia_proto::files::read_list (= list::read_list)
+pub use lalia_proto::files::write_list (= list::write_list)
 pub use lalia_proto::link::Action (= candidate::Action)
 pub use lalia_proto::link::Attempt (= keeper::Attempt)
+pub use lalia_proto::link::Backoff (= keeper::Backoff)
 pub use lalia_proto::link::Failure (= keeper::Failure)
 pub use lalia_proto::link::Handle (= keeper::Handle)
 pub use lalia_proto::link::Keeper (= keeper::Keeper)
 pub use lalia_proto::link::Snapshot (= keeper::Snapshot)
 pub use lalia_proto::link::State (= keeper::State)
-pub use lalia_proto::link::spread (= keeper::spread)
+pub use lalia_proto::live::AppSound (= wire::AppSound)
+pub use lalia_proto::live::Ask (= wire::Ask)
+pub use lalia_proto::live::Film (= film::Film)
+pub use lalia_proto::live::FilmId (= wire::FilmId)
+pub use lalia_proto::live::Here (= wire::Here)
+pub use lalia_proto::live::Message (= wire::Message)
+pub use lalia_proto::live::Offer (= wire::Offer)
+pub use lalia_proto::live::Place (= wire::Place)
+pub use lalia_proto::live::Press (= film::Press)
+pub use lalia_proto::live::Showing (= wire::Showing)
+pub use lalia_proto::live::Sign (= wire::Sign)
+pub use lalia_proto::live::Step (= wire::Step)
+pub use lalia_proto::live::TimeAnswer (= wire::TimeAnswer)
+pub use lalia_proto::live::TimeAsk (= wire::TimeAsk)
+pub use lalia_proto::live::Told (= wire::Told)
+pub use lalia_proto::live::Voice (= wire::Voice)
+pub use lalia_proto::live::Waits (= film::Waits)
+pub use lalia_proto::live::What (= wire::What)
 pub use lalia_proto::sync::Ack (= frame::Ack)
 pub use lalia_proto::sync::Credit (= transfer::Credit)
 pub use lalia_proto::sync::Head (= frame::Head)

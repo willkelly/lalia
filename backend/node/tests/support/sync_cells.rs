@@ -386,7 +386,13 @@ impl Change<'_> {
             let nr = projected(old, parent).unwrap().nr;
             let before = old.snapshot.items.iter().find(|i| i.changed == nr).unwrap();
             let after = new.snapshot.items.iter().find(|i| i.changed == nr).unwrap();
-            assert_eq!(before, after);
+            // A run takes the row away when nothing but the message is left of
+            // the item (long-history.md, 3). Nobody sees a difference.
+            let mut before = before.clone();
+            if rebuilt && after.row == -after.changed {
+                before.row = after.row;
+            }
+            assert_eq!(&before, after);
             t.same(
                 "aim",
                 "healthy",
@@ -463,7 +469,11 @@ impl Change<'_> {
                     if let Some(prev) = projected(self.before, p.id())
                         && let Some(current) = projected(self.after, p.id())
                     {
-                        assert_eq!(prev, current);
+                        // What it says was not shown while it was damaged.
+                        assert!(prev.payload.is_empty());
+                        let mut prev = prev.clone();
+                        prev.payload.clone_from(&current.payload);
+                        assert_eq!(&prev, current);
                     }
                     t.observed(
                         "S",

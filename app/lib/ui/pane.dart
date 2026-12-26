@@ -4,21 +4,36 @@ import 'dart:ui' show PointerDeviceKind, SemanticsHitTestBehavior;
 import 'dart:ui' as ui show Image, ImageByteFormat;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform, listEquals;
 import 'package:flutter/gestures.dart'
     show DragStartBehavior, kDoubleTapTimeout, kPrimaryButton, kSecondaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderParagraph, RenderSliverList;
+    show
+        MatrixUtils,
+        RenderParagraph,
+        RenderSliverList,
+        RenderSliverPadding,
+        RenderViewport,
+        RevealedOffset,
+        SliverGeometry,
+        SliverMultiBoxAdaptorParentData,
+        ViewportOffset;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../core/links.dart';
+import '../core/note_desk.dart';
+import '../core/outside.dart';
 import '../core/protocol.dart';
+import '../core/spoilers.dart';
+import '../core/voice.dart' show JoinVoice;
 import 'calendar_time.dart';
 import 'desktop_files.dart';
 import 'file_view.dart';
+import 'files_pane.dart';
+import 'film_view.dart';
 import 'gif_picker.dart';
 import 'ident.dart';
 import 'inline_image.dart';
@@ -27,10 +42,9 @@ import 'klipy.dart';
 import 'link_card.dart';
 import 'message_file.dart';
 import 'message_picture.dart';
+import 'message_menu.dart';
 import 'model.dart';
-import 'note_pane.dart';
 import 'path.dart' show splitPath;
-import 'notes_sync.dart' show Typed;
 import 'room.dart';
 import 'sidebar.dart'
     show
@@ -49,21 +63,16 @@ part 'composer.dart';
 part 'image_post.dart';
 part 'message_log.dart';
 part 'message_row.dart';
+part 'poll_view.dart';
 part 'transcript.dart';
 
 /// The reactions offered on every message, in wireframe order.
 const reactionChoices = ['❤️', '👍', '😂', '🎉', '🔥', '👀', '😮', '😢'];
 
-// Peer text can be arbitrary. Keep it inside the label's isolate
-// even if it contains a paragraph break or a pop directional isolate.
-final _labelControls = RegExp(
-  r'[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]',
-);
-
 String _reactionLabel(String emoji, Reaction r, {required bool enabled}) {
   final count = r.members.length;
   final who = count == 1 ? '1 person' : '$count people';
-  final key = emoji.replaceAll(_labelControls, '\uFFFD');
+  final key = emoji.replaceAll(labelControls, '\uFFFD');
   final label = '$who reacted with \u2068$key\u2069.';
   if (!enabled) return label;
   return r.mine ? '$label Remove yours' : '$label Add yours';
@@ -84,8 +93,16 @@ String _bounded(String text, int limit) {
 }
 
 String _excerpt(UiState s, Row row) {
-  final author = s.memberName(row.author);
-  final text = _bounded(row.text, 80).replaceAll(_labelControls, ' ');
+  final author = s.writerName(row);
+  final said = _channelNames(s, row, withoutSpoilers(row.text));
+  final text = _bounded(
+    said.trim().isNotEmpty
+        ? said
+        : row.files.isNotEmpty
+        ? row.files.map((file) => file.name).join(', ')
+        : row.outside?.lines.join(' ') ?? said,
+    80,
+  ).replaceAll(labelControls, ' ');
   if (s.core.networkId == null) return '$author: $text';
   // A fork disputes the order, not the authenticity of either post.
   final notice = row.disputed ? 'Disputed order · ' : '';
@@ -261,9 +278,8 @@ class PaneView extends StatelessWidget {
     required this.chat,
     this.passOn = false,
     this.canOpenSetup = false,
-    this.passNoteTyping,
     required this.focusNode,
-    required this.searchFocus,
+    required this.headerFocus,
     required this.showMenu,
     required this.arrange,
     required this.folded,
@@ -275,10 +291,9 @@ class PaneView extends StatelessWidget {
   /// is let through to be passed on.
   final bool passOn;
   final bool canOpenSetup;
-  final bool Function(TextEditingValue)? passNoteTyping;
   final String chat;
   final FocusNode focusNode;
-  final FocusNode searchFocus;
+  final FocusNode headerFocus;
 
   /// Whether to offer a button that opens the sidebar drawer.
   final bool showMenu;
@@ -304,7 +319,6 @@ class PaneView extends StatelessWidget {
       compact ? lineHeight * scale + 1 : headerHeight * scale,
       touch ? kMinInteractiveDimension + 1 : 0.0,
     );
-    final note = s.notes[id];
     final blocked = s.isDirect(id) && s.core.blockedAfterReset(id.substring(1));
     final pairedInvite =
         s.core.networkId == null &&
@@ -323,8 +337,8 @@ class PaneView extends StatelessWidget {
         onTap: () => store.dispatch(FocusItem(id)),
         child: Container(
           color: active ? Lalia.bg : Lalia.inactivePane,
-          // Keep the wrapper mounted when focus moves. Reparenting a note
-          // during an IME commit would disconnect its editor.
+          // Keep the wrapper mounted when focus moves. A new parent would
+          // disconnect the text box from an input method.
           foregroundDecoration: BoxDecoration(
             border: active && s.items.length > 1
                 ? const Border(left: BorderSide(color: Lalia.accent, width: 3))
@@ -344,72 +358,42 @@ class PaneView extends StatelessWidget {
                       id,
                       search.query,
                       box.maxWidth,
-                      searchFocus,
+                      headerFocus,
                     ),
                   )
-                else
+                else if (s.title case final title? when title.chat == id) ...[
+                  SizedBox(
+                    height: header,
+                    child: _TitleField(store, title, headerFocus),
+                  ),
+                  if (title.error ??
+                          (title.sent == null &&
+                                  // Without an answer the old name may be
+                                  // another one already.
+                                  (title.tried.isNotEmpty ||
+                                      title.text.trim() != title.name) &&
+                                  s.channelNameTaken(title.text, except: id)
+                              ? nameTaken
+                              : null)
+                      case final words?)
+                    ColoredBox(
+                      color: Lalia.panelRaised,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
+                        child: Semantics(
+                          identifier: 'title-words',
+                          liveRegion: true,
+                          child: Text(words),
+                        ),
+                      ),
+                    ),
+                ] else
                   _header(context, s, id, active, box.maxWidth, header, touch),
-                if (note != null && s.core.notesPaused)
-                  Expanded(child: Center(child: Text(s.notesPauseLabel)))
-                else if (note != null)
-                  Expanded(
-                    child: NoteView(
-                      state: note,
-                      online:
-                          s.online &&
-                          (s.core.networkId == null ||
-                              s.core.routes.values.any(
-                                (route) => route.status == 'online',
-                              )),
-                      budget: s.core.noteBudget,
-                      current: s.currentNote(note.facts),
-                      predecessor: s.documents
-                          .where(
-                            (d) =>
-                                d.chat == note.chat && d.successor == note.id,
-                          )
-                          .singleOrNull
-                          ?.id,
-                      onContinue: switch (s.continuation) {
-                        final prefix?
-                            when !note.unavailable &&
-                                note.facts?.successor == null &&
-                                note.facts?.recoveryOnly == false =>
-                          () => store.dispatch(
-                            ContinueNotes(s.channelScope, prefix),
-                          ),
-                        _ => null,
-                      },
-                      onHide: s.core.networkId == null || note.unavailable
-                          ? null
-                          : () => store.dispatch(
-                              ToggleChannelOption(
-                                s.channelScope,
-                                note.id,
-                                NoteOption.hide,
-                                target: !s.channelPrefs.hiddenNotes.contains(
-                                  note.id,
-                                ),
-                              ),
-                            ),
-                      hidden: s.channelPrefs.hiddenNotes.contains(note.id),
-                      draftError: store.draftError,
-                      canType: () => store.state.canTypeIn(id, passOn: passOn),
-                      passTyping: passNoteTyping,
-                      onEvent: (event) => store.dispatch(NoteInput(id, event)),
-                      audience: s.chat(note.chat)?.name,
-                      onLeave: active && note.unavailable && s.jump == null
-                          ? () => store.dispatch(const Escape())
-                          : null,
-                      memberName: s.memberName,
-                      editorLabels: s.core.networkId == null
-                          ? null
-                          : s.networkEditorLabels(note.editors),
-                      onLink: (uri) => store.dispatch(OpenLink('$uri')),
-                      onNote: (id) => store.dispatch(OpenNote(note.chat, id)),
-                      focusNode: focusNode,
-                    ),
-                  )
+                if (s.page(id) != null)
+                  Expanded(child: _page(id))
                 else ...[
                   // Only paired offers without a post and simulator samples
                   // need a separate invitation outside the transcript.
@@ -446,25 +430,25 @@ class PaneView extends StatelessWidget {
                   if (!blocked &&
                       !pairedInvite &&
                       s.dialog == null &&
-                      s.finding == null &&
+                      !s.typesInHeader &&
                       s.hasCalendar(id) &&
                       s.core.calendarUsable &&
                       s.core.calendar!.isNotEmpty &&
                       box.maxHeight - header >= 10 * lineHeight * scale)
                     _nextEvent(context, id),
                   Expanded(
-                    child: Stack(
-                      children: [
-                        Log(
-                          key: ValueKey(ident('log', id)),
-                          store: store,
-                          chat: id,
-                          canOpenSetup: canOpenSetup,
-                        ),
-                        if (!s.conv(id).atEnd) _pill(s, id),
-                      ],
+                    child: Log(
+                      key: ValueKey(ident('log', id)),
+                      store: store,
+                      chat: id,
+                      canOpenSetup: canOpenSetup,
                     ),
                   ),
+                  if (!s.conv(id).atEnd)
+                    SizedBox(
+                      height: min(36 * scale, (box.maxHeight - header) / 3),
+                      child: _toLatest(s, id),
+                    ),
                 ],
               ],
             ),
@@ -473,6 +457,22 @@ class PaneView extends StatelessWidget {
       ),
     );
   }
+
+  /// What [UiState.page] names. [focusNode] is for what has the keyboard while
+  /// this pane is the active one.
+  Widget _page(String key) => switch (key.split(':').first) {
+    filmPane => switch (store.film) {
+      final film? => FilmView(store, film, keyboard: focusNode),
+      null => const SizedBox(),
+    },
+    _ when isFilesPane(key) => FilesPane(
+      key: ValueKey(key),
+      store: store,
+      id: key,
+      focusNode: focusNode,
+    ),
+    _ => const SizedBox(),
+  };
 
   // The peer publishes schedules separately from posts. Show the same
   // next event the agenda opens on, without inventing a transcript row.
@@ -610,14 +610,19 @@ class PaneView extends StatelessWidget {
             identifier: ident('folder-notice', id),
             badge: true,
           ),
-        if (s.isDirect(id))
-          if (s.control(VoiceOp.dial, dial: id) case final call?)
-            _HeaderAction(
-              'Call $labelName',
-              Icons.call_outlined,
-              () => store.dispatch(VoiceEvent(call)),
-              identifier: ident('call', id),
-            ),
+        if (s.canJoinVoice(id))
+          _HeaderAction(
+            switch (s.voice!.places[id]?.length) {
+              null => 'Join voice. ${joinWords(s.voice!)}',
+              final n => 'Join voice, $n there. ${joinWords(s.voice!)}',
+            },
+            joinOpens(s.voice!)
+                ? Icons.headset_mic_outlined
+                : Icons.headset_outlined,
+            () => store.dispatch(DoVoice(JoinVoice(id))),
+            identifier: ident('voice-join', id),
+            badge: s.voice!.places.containsKey(id),
+          ),
         if (history?.older != null)
           page(DiscordDirection.older, 'Older Discord messages', Icons.history),
         if (history?.newer != null) ...[
@@ -645,6 +650,13 @@ class PaneView extends StatelessWidget {
             Icons.calendar_month,
             () => store.dispatch(ShowCalendar(id, time: store.calendarTime)),
             identifier: ident('calendar', id),
+          ),
+        if (store.core is NotesCore && s.listed(id))
+          _HeaderAction(
+            'Notes',
+            Icons.description_outlined,
+            () => store.dispatch(ShowNotes(id)),
+            identifier: ident('notes', id),
           ),
         // A paired catalog can be browsed before any file is shared.
         if (s.hasSharedFiles(id))
@@ -678,20 +690,18 @@ class PaneView extends StatelessWidget {
             const Expel(),
           ),
       ],
-      if (s.items.length > 1 && (!network || !active)) close,
+      if (s.closes(id) && (!network || !active)) close,
     ];
     final discord = s.isDiscord(id);
     final safe = id == safeChannel.id && safeAudienceInPane(s);
     final encryptedChannel =
         network && id != safeChannel.id && chat?.encrypted == true;
     final longKind = discord || chat?.encrypted == true;
-    final kind = chat == null
-        ? switch (s.notes[id]?.facts) {
-            Doc(recoveryOnly: true) when !s.core.notesPaused => 'Local copy',
-            Doc(chat: final scope) when !s.core.notesPaused =>
-              'Shared with ${s.chat(scope)?.name ?? scope}',
-            _ => 'Shared note',
-          }
+    final shown = s.page(id);
+    final kind = shown != null
+        ? shown.kind
+        : chat == null
+        ? 'Unavailable'
         : chat.isDm
         ? 'Direct message · Private'
         : discord
@@ -871,7 +881,7 @@ class PaneView extends StatelessWidget {
                 final trailingClose =
                     network &&
                     active &&
-                    s.items.length > 1 &&
+                    s.closes(id) &&
                     box.maxWidth >= reserve + 2 * target;
                 final available = max(
                   1,
@@ -884,7 +894,7 @@ class PaneView extends StatelessWidget {
                 final options = active && s.hasOptions(id);
                 final resize = active && arrange;
                 final menuClose =
-                    network && active && s.items.length > 1 && !trailingClose;
+                    network && active && s.closes(id) && !trailingClose;
                 final overflow =
                     actions.length > slots || menuClose || options || resize;
                 final count = overflow
@@ -911,7 +921,7 @@ class PaneView extends StatelessWidget {
                     hint != null &&
                     room >= nameWidth + markerWidth + audienceWidth + hintWidth;
                 final remaining = showHint ? room - hintWidth : room;
-                final label = title(
+                final plain = title(
                   remaining,
                   !safe &&
                       !encryptedChannel &&
@@ -920,6 +930,16 @@ class PaneView extends StatelessWidget {
                       !(peerOnline && showHint),
                   showHint,
                 );
+                // Only in the active pane: a first click there must not wait
+                // for a second one.
+                final label = active && s.canRenameChannel(id)
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        excludeFromSemantics: true,
+                        onDoubleTap: () => store.dispatch(EditTitle(id)),
+                        child: plain,
+                      )
+                    : plain;
                 return m.Row(
                   children: [
                     Expanded(child: arrange ? _draggable(s, id, label) : label),
@@ -1021,28 +1041,27 @@ class PaneView extends StatelessWidget {
     );
   }
 
-  Widget _pill(UiState s, String id) {
+  /// The way to the newest line, in a strip of its own: over the list it would
+  /// take presses meant for the lines. The strip comes and goes in one frame.
+  Widget _toLatest(UiState s, String id) {
     final unread = s.badgeCount(id);
     final label = unread == 0
         ? 'Jump to latest'
         : unread == 1
         ? '1 new message'
         : '${UiState.unreadLabel(unread)} new messages';
-    return Positioned(
-      bottom: 9,
-      left: 0,
-      right: 0,
-      child: Center(
-        child: Semantics(
-          identifier: ident('latest', id),
-          container: true,
-          child: ActionChip(
-            label: Text(label, style: const TextStyle(color: Lalia.pillText)),
-            backgroundColor: Lalia.pill,
-            side: const BorderSide(color: Lalia.pillLine),
-            shape: const StadiumBorder(),
-            onPressed: () => store.dispatch(JumpToLatest(id)),
-          ),
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Semantics(
+        identifier: ident('latest', id),
+        container: true,
+        child: ActionChip(
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          label: Text(label, style: const TextStyle(color: Lalia.pillText)),
+          backgroundColor: Lalia.pill,
+          side: const BorderSide(color: Lalia.pillLine),
+          shape: const StadiumBorder(),
+          onPressed: () => store.dispatch(JumpToLatest(id)),
         ),
       ),
     );
@@ -1054,6 +1073,105 @@ Color _destinationColor(bool incoming, bool dm) => incoming
     : dm
     ? Lalia.dmNumber
     : Lalia.accent;
+
+/// A new name for the channel, at the place of its title.
+class _TitleField extends StatefulWidget {
+  const _TitleField(this.store, this.title, this.focus);
+  final Store store;
+  final TitleEdit title;
+  final FocusNode focus;
+
+  @override
+  State<_TitleField> createState() => _TitleFieldState();
+}
+
+class _TitleFieldState extends State<_TitleField> {
+  late final _text = TextEditingController();
+
+  /// The present name is selected, so that typing replaces it.
+  void _show() => _text.value = TextEditingValue(
+    text: widget.title.text,
+    selection: TextSelection(
+      baseOffset: 0,
+      extentOffset: widget.title.text.length,
+    ),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _show();
+    widget.focus.requestFocus();
+  }
+
+  @override
+  void didUpdateWidget(_TitleField old) {
+    super.didUpdateWidget(old);
+    if (_text.text != widget.title.text) _show();
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store, title = widget.title;
+    final pending = title.sent != null;
+    void save() => store.dispatch(const SaveTitle());
+    Widget button(IconData icon, String label, VoidCallback? tap) => IconButton(
+      constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
+      padding: EdgeInsets.zero,
+      tooltip: label,
+      onPressed: tap,
+      icon: Glyph(icon, size: 18),
+    );
+    return ColoredBox(
+      color: Lalia.panelRaised,
+      child: m.Row(
+        children: [
+          const SizedBox(width: 16),
+          Expanded(
+            child: Semantics(
+              identifier: 'rename-channel',
+              child: TextField(
+                focusNode: widget.focus,
+                controller: _text,
+                readOnly: pending,
+                style: const TextStyle(
+                  fontSize: 19,
+                  height: 1.25,
+                  fontWeight: FontWeight.w700,
+                  color: Lalia.chrome,
+                ),
+                decoration: const InputDecoration.collapsed(
+                  hintText: 'Name of the channel',
+                ),
+                onTapOutside: (_) {},
+                onChanged: (name) => store.dispatch(ChannelRenamed(name)),
+                onEditingComplete: save,
+              ),
+            ),
+          ),
+          if (pending) const Text('Saving…'),
+          if (pending && store.state.canStopChannel)
+            TextButton(
+              onPressed: () => store.dispatch(const StopChannel()),
+              child: const Text('Stop'),
+            ),
+          button(Icons.check, 'Save name', pending ? null : save),
+          button(
+            Icons.close,
+            'Keep the old name',
+            () => store.dispatch(const Escape()),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _FindBar extends StatefulWidget {
   const _FindBar(this.store, this.chat, this.query, this.width, this.focus);
@@ -1068,6 +1186,7 @@ class _FindBar extends StatefulWidget {
 }
 
 class _FindBarState extends State<_FindBar> {
+  static const _searchWhole = 'Search the whole chat';
   late final _text = TextEditingController(text: widget.query);
 
   @override
@@ -1088,16 +1207,23 @@ class _FindBarState extends State<_FindBar> {
     final s = store.state;
     final chat = widget.chat;
     final query = widget.query;
+    // It looks through the rows that are here, not through the whole chat.
+    final part = s.core.loadedPart(chat);
+    final whole = part == null || !part.hasOlder && !part.hasNewer;
     final hits = query.trim().isEmpty && s.finding?.target == null
         ? const <LogPosition>[]
-        : s.messageMatches(query, chat: chat).map(s.positionOf).toList();
+        : s.messageMatches(query, chat).map(s.positionOf).toList();
     final index = hits.indexWhere((p) => p == s.finding?.target);
     final showLabel =
         query.trim().isNotEmpty &&
         (hits.isEmpty || index == hits.length - 1) &&
         widget.width >= MediaQuery.textScalerOf(context).scale(540);
-    void searchAll() =>
-        store.dispatch(const OpenPicker(filter: PickerFilter.messages));
+    // The palette opens with the same words.
+    final further = s.core.findsMessages
+        ? () => store.dispatch(
+            OpenPicker(filter: PickerFilter.messages, chat: chat),
+          )
+        : null;
     void move(int delta) {
       if (hits.isEmpty) return;
       final next = index < 0 ? 0 : (index + delta) % hits.length;
@@ -1116,8 +1242,8 @@ class _FindBarState extends State<_FindBar> {
       color: Lalia.panelRaised,
       child: m.Row(
         children: [
-          if (!showLabel)
-            button(Icons.manage_search, 'Search all conversations', searchAll)
+          if (!showLabel && further != null)
+            button(Icons.manage_search, _searchWhole, further)
           else
             const SizedBox(width: 12),
           Expanded(
@@ -1142,7 +1268,9 @@ class _FindBarState extends State<_FindBar> {
                 focusNode: widget.focus,
                 controller: _text,
                 decoration: InputDecoration.collapsed(
-                  hintText: 'Search ${s.labelName(chat)}',
+                  hintText: whole
+                      ? 'Search ${s.labelName(chat)}'
+                      : 'Search the messages loaded here',
                 ),
                 onTapOutside: (_) {},
                 onChanged: (value) =>
@@ -1153,10 +1281,14 @@ class _FindBarState extends State<_FindBar> {
           ),
           if (query.trim().isNotEmpty || hits.isNotEmpty)
             ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: 82 * iconScale(context)),
+              constraints: BoxConstraints(
+                maxWidth: (whole ? 82 : 128) * iconScale(context),
+              ),
               child: Text(
                 hits.isEmpty
-                    ? 'No matches'
+                    ? whole
+                          ? 'No matches'
+                          : 'None in loaded part'
                     : index < 0
                     ? '${hits.length} matches'
                     : '${index + 1} of ${hits.length}',
@@ -1165,11 +1297,8 @@ class _FindBarState extends State<_FindBar> {
                 style: const TextStyle(fontSize: 12, color: Lalia.soft),
               ),
             ),
-          if (showLabel)
-            TextButton(
-              onPressed: searchAll,
-              child: const Text('Search all conversations'),
-            ),
+          if (showLabel && further != null)
+            TextButton(onPressed: further, child: const Text(_searchWhole)),
           if (hits.isNotEmpty) ...[
             button(Icons.keyboard_arrow_up, 'Previous match', () => move(1)),
             button(Icons.keyboard_arrow_down, 'Next match', () => move(-1)),

@@ -48,6 +48,13 @@ class MeCommand extends ComposerCommand {
   final String text;
 }
 
+class PollCommand extends ComposerCommand {
+  const PollCommand(this.question);
+
+  /// What to ask, or nothing yet.
+  final String question;
+}
+
 /// Show [message] locally and keep the draft. Nothing should be sent.
 class InvalidCommand extends ComposerCommand {
   const InvalidCommand(this.message);
@@ -62,6 +69,7 @@ const commandUsage = {
   'nick': '/nick NAME',
   'help': '/help [COMMAND]',
   'me': '/me TEXT',
+  'poll': '/poll [QUESTION]',
 };
 
 final _lineBreak = RegExp(r'[\n\v\f\r\x85\u2028\u2029]');
@@ -119,6 +127,7 @@ ComposerCommand _parse(String draft, {required bool editing}) {
     if (commandUsage.containsKey(key)) return HelpCommand(key);
     return const InvalidCommand('Unknown command. Try /help for the list.');
   }
+  if (word == 'poll') return PollCommand(args.trim());
   InvalidCommand invalid() => InvalidCommand(
     word == 'msg'
         ? 'Usage: $usage. Quote names with spaces: /msg "Sam Lee" hello'

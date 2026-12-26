@@ -6,10 +6,12 @@ use minicbor::{Decode, Decoder, Encode, Encoder};
 use crate::ids::{
     AUDIENCE_TAG_PERSONAL, AudienceId, BlobHash, DeviceId, EventId, KeyId, MemberId, NetworkId,
 };
+use crate::origin::{Changing, Origin};
 use crate::roster::RosterState;
+use crate::wire::{fields, understood};
 
 /// Opaque forward-compatibility payload produced ONLY by `minicbor::Decode` for unknown/retired
-/// variant tags (`>= 4`), preserving exact raw CBOR body bytes verbatim on re-encode.
+/// variant tags (4 and from 7 up), preserving exact raw CBOR body bytes verbatim on re-encode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownPayload {
     tag: u32,
@@ -24,7 +26,42 @@ impl UnknownPayload {
     pub fn raw_body(&self) -> &[u8] {
         &self.raw_body
     }
+
+    /// The rest of `[tag, body]`, of whatever form.
+    pub(crate) fn read(tag: u32, d: &mut Decoder<'_>) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == Type::Break {
+            return Err(minicbor::decode::Error::message("unexpected CBOR break"));
+        }
+        let start = d.position();
+        d.skip()?;
+        let raw_body = d.input()[start..d.position()].to_vec();
+        Ok(Self { tag, raw_body })
+    }
+
+    pub(crate) fn write<W: minicbor::encode::Write>(
+        &self,
+        e: &mut Encoder<W>,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.u32(self.tag)?;
+        e.writer_mut()
+            .write_all(&self.raw_body)
+            .map_err(minicbor::encode::Error::write)
+    }
+
+    /// Key 0 of every kind is the time that orders it.
+    pub fn stamp(&self) -> Option<i64> {
+        crate::wire::field(&self.raw_body, 0)
+    }
+
+    /// Key 1 is a message if and only if the entry changes that message. A
+    /// kind that creates one puts something else there, as a post does.
+    pub fn target(&self) -> Option<MessageRef> {
+        crate::wire::field(&self.raw_body, 1)
+    }
 }
+
+/// Kinds that no version uses any more. Their numbers are never used again.
+pub const RETIRED_KINDS: [u32; 1] = [4];
 
 /// Author identity for posts, edits, withdrawals, and reactions.
 /// Member devices share authorship across all devices of the same `MemberId`;
@@ -174,15 +211,40 @@ struct PostWire {
     link_preview: Option<LinkPreview>,
     #[n(5)]
     mentioned_member_ids: Option<Vec<MemberId>>,
-    /// Reserved additive field for Doc 11 Discord bridge origin author display name (#86 / K8).
-    #[n(6)]
-    bridge_author: Option<String>,
+    // 6 was the name of a mirrored writer, only in trials that are gone.
     /// The sender's own clock, only shown. The stamp above orders.
     #[n(7)]
     sent_ms: Option<i64>,
     #[n(8)]
     count: Option<Count>,
+    #[n(9)]
+    poll: Option<Poll>,
+    /// Only a bridge's device can say this.
+    #[n(10)]
+    origin: Option<Box<Origin>>,
 }
+
+/// The choices of a poll. The text of the post is its question.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct Poll {
+    #[n(0)]
+    pub choices: Vec<PollChoice>,
+    /// How many choices one person may take. Absent or 0 means one.
+    #[n(1)]
+    pub most: Option<u32>,
+}
+
+/// A map, so that a picture can join the text later.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct PollChoice {
+    #[n(0)]
+    pub text: String,
+}
+
+/// A vote is one bit for each choice.
+pub const MAX_POLL_CHOICES: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
@@ -195,6 +257,9 @@ struct EditWire {
     text: String,
     #[n(3)]
     link_preview: Option<LinkPreview>,
+    /// As in a post.
+    #[n(4)]
+    origin: Option<Box<Changing>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -219,11 +284,36 @@ struct ReactionWire {
     desired: ReactionState,
 }
 
+/// The whole vote of one person, never a part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+struct VoteWire {
+    #[n(0)]
+    posted_time_ms: i64,
+    #[n(1)]
+    target: MessageRef,
+    #[n(2)]
+    choices: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+struct CloseWire {
+    #[n(0)]
+    posted_time_ms: i64,
+    #[n(1)]
+    target: MessageRef,
+    #[n(2)]
+    closed: bool,
+    #[n(32)]
+    seen: Option<Vec<u32>>,
+}
+
 // Variant tag 4 (legacy `ChannelMeta`) is RETIRED (channel name & archived live on signed
 // `AudienceRecord`); tag 4 decodes as `ChatPayload::Unknown` and is ignored without error.
 
 /// Additive minicbor wire payload carried inside an encrypted Doc 1 entry for Chat & DMs.
-/// Encoded as a 2-element CBOR array `[tag: u32, body]`. Unknown/retired tags (`>= 4`) preserve
+/// Encoded as a 2-element CBOR array `[tag: u32, body]`. Unknown/retired tags preserve
 /// their raw CBOR body bytes verbatim (`ChatPayload::Unknown`) and are ignored cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatPayload {
@@ -235,18 +325,21 @@ pub enum ChatPayload {
         link_preview: Option<LinkPreview>,
         /// Reserved additive field for post-v1 `@mentions` (Owner Q7).
         mentioned_member_ids: Option<Vec<MemberId>>,
-        /// Reserved additive field for Doc 11 Discord bridge origin author display name (#86 / K8).
-        bridge_author: Option<String>,
+        /// What a mirrored message keeps of Discord.
+        origin: Option<Box<Origin>>,
         /// The sender's own clock, only shown. Absent means the stamp.
         sent_ms: Option<i64>,
         /// Absent means never unread.
         count: Option<Count>,
+        poll: Option<Poll>,
     },
     Edit {
         posted_time_ms: i64,
         target: MessageRef,
         text: String,
         link_preview: Option<LinkPreview>,
+        /// The changing part, all of it.
+        origin: Option<Box<Changing>>,
     },
     Withdraw {
         posted_time_ms: i64,
@@ -257,6 +350,20 @@ pub enum ChatPayload {
         target: MessageRef,
         emoji: String,
         desired: ReactionState,
+    },
+    /// Bit n of `choices` stands for choice n. No bit takes the vote back.
+    Vote {
+        posted_time_ms: i64,
+        target: MessageRef,
+        choices: u32,
+    },
+    /// Closes a poll or opens it again.
+    Close {
+        posted_time_ms: i64,
+        target: MessageRef,
+        closed: bool,
+        /// The votes for each choice that the writer saw when closing.
+        seen: Option<Vec<u32>>,
     },
     /// Forward-compatibility variant for unknown/retired payload kinds, preserving the exact raw
     /// CBOR body bytes for lossless round-tripping (constructible only via Decode).
@@ -277,9 +384,10 @@ impl<C> Encode<C> for ChatPayload {
                 attachments,
                 link_preview,
                 mentioned_member_ids,
-                bridge_author,
+                origin,
                 sent_ms,
                 count,
+                poll,
             } => {
                 e.array(2)?.u32(0)?;
                 PostWire {
@@ -289,9 +397,10 @@ impl<C> Encode<C> for ChatPayload {
                     attachments: attachments.clone(),
                     link_preview: link_preview.clone(),
                     mentioned_member_ids: mentioned_member_ids.clone(),
-                    bridge_author: bridge_author.clone(),
+                    origin: origin.clone(),
                     sent_ms: *sent_ms,
                     count: *count,
+                    poll: poll.clone(),
                 }
                 .encode(e, ctx)
             }
@@ -300,6 +409,7 @@ impl<C> Encode<C> for ChatPayload {
                 target,
                 text,
                 link_preview,
+                origin,
             } => {
                 e.array(2)?.u32(1)?;
                 EditWire {
@@ -307,6 +417,7 @@ impl<C> Encode<C> for ChatPayload {
                     target: *target,
                     text: text.clone(),
                     link_preview: link_preview.clone(),
+                    origin: origin.clone(),
                 }
                 .encode(e, ctx)
             }
@@ -336,16 +447,41 @@ impl<C> Encode<C> for ChatPayload {
                 }
                 .encode(e, ctx)
             }
+            ChatPayload::Vote {
+                posted_time_ms,
+                target,
+                choices,
+            } => {
+                e.array(2)?.u32(5)?;
+                VoteWire {
+                    posted_time_ms: *posted_time_ms,
+                    target: *target,
+                    choices: *choices,
+                }
+                .encode(e, ctx)
+            }
+            ChatPayload::Close {
+                posted_time_ms,
+                target,
+                closed,
+                seen,
+            } => {
+                e.array(2)?.u32(6)?;
+                CloseWire {
+                    posted_time_ms: *posted_time_ms,
+                    target: *target,
+                    closed: *closed,
+                    seen: seen.clone(),
+                }
+                .encode(e, ctx)
+            }
             ChatPayload::Unknown(u) => {
-                if u.tag < 4 || u.raw_body.is_empty() {
+                if matches!(u.tag, 0..=3 | 5 | 6) || u.raw_body.is_empty() {
                     return Err(minicbor::encode::Error::message(
-                        "UnknownPayload must have tag >= 4 and valid raw_body",
+                        "UnknownPayload must have an unknown tag and valid raw_body",
                     ));
                 }
-                e.array(2)?.u32(u.tag)?;
-                e.writer_mut()
-                    .write_all(&u.raw_body)
-                    .map_err(minicbor::encode::Error::write)
+                u.write(e.array(2)?)
             }
         }
     }
@@ -363,6 +499,13 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
         match tag {
             0 => {
                 let w = PostWire::decode(d, ctx)?;
+                if let Some(poll) = &w.poll
+                    && !(1..=MAX_POLL_CHOICES).contains(&poll.choices.len())
+                {
+                    return Err(minicbor::decode::Error::message(
+                        "a poll has 1 to 32 choices",
+                    ));
+                }
                 Ok(ChatPayload::Post {
                     posted_time_ms: w.posted_time_ms,
                     text: w.text,
@@ -370,9 +513,10 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     attachments: w.attachments,
                     link_preview: w.link_preview,
                     mentioned_member_ids: w.mentioned_member_ids,
-                    bridge_author: w.bridge_author,
+                    origin: w.origin,
                     sent_ms: w.sent_ms,
                     count: w.count,
+                    poll: w.poll,
                 })
             }
             1 => {
@@ -382,6 +526,7 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     target: w.target,
                     text: w.text,
                     link_preview: w.link_preview,
+                    origin: w.origin,
                 })
             }
             2 => {
@@ -400,21 +545,36 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     desired: w.desired,
                 })
             }
-            other => {
-                if d.datatype()? == Type::Break {
-                    return Err(minicbor::decode::Error::message("unexpected CBOR break"));
-                }
-                let start = d.position();
-                d.skip()?;
-                let end = d.position();
-                let raw_body = d.input()[start..end].to_vec();
-                Ok(ChatPayload::Unknown(UnknownPayload {
-                    tag: other,
-                    raw_body,
-                }))
+            5 => {
+                let w = VoteWire::decode(d, ctx)?;
+                Ok(ChatPayload::Vote {
+                    posted_time_ms: w.posted_time_ms,
+                    target: w.target,
+                    choices: w.choices,
+                })
             }
+            6 => {
+                let w = CloseWire::decode(d, ctx)?;
+                Ok(ChatPayload::Close {
+                    posted_time_ms: w.posted_time_ms,
+                    target: w.target,
+                    closed: w.closed,
+                    seen: w.seen,
+                })
+            }
+            tag => Ok(ChatPayload::Unknown(UnknownPayload::read(tag, d)?)),
         }
     }
+}
+
+/// Whether this version understands everything that it must in the poll of
+/// this post. Other unknown parts of the post do not change its numbers. If
+/// the post cannot be read again the answer is no: then nobody votes on it.
+pub fn poll_understood(poll: &Poll, post: &[u8]) -> bool {
+    let mut d = Decoder::new(post);
+    let head = d.array().and_then(|_| d.u32());
+    let sent = head.and_then(|_| fields(&mut d));
+    sent.is_ok_and(|sent| sent.get(&9).is_some_and(|sent| understood(poll, sent)))
 }
 
 pub fn payload_target(
@@ -429,18 +589,22 @@ pub fn payload_target(
         }),
         ChatPayload::Edit { target, .. }
         | ChatPayload::Withdraw { target, .. }
-        | ChatPayload::Reaction { target, .. } => Some(*target),
-        ChatPayload::Unknown(_) => None,
+        | ChatPayload::Reaction { target, .. }
+        | ChatPayload::Vote { target, .. }
+        | ChatPayload::Close { target, .. } => Some(*target),
+        ChatPayload::Unknown(kind) => kind.target(),
     }
 }
 
-/// Posted timestamp carried by a `ChatPayload` (`0` for `Unknown`).
+/// Posted timestamp carried by a `ChatPayload` (`0` if an `Unknown` has none).
 pub fn payload_posted_ms(payload: &ChatPayload) -> i64 {
     match payload {
         ChatPayload::Post { posted_time_ms, .. }
         | ChatPayload::Edit { posted_time_ms, .. }
         | ChatPayload::Withdraw { posted_time_ms, .. }
-        | ChatPayload::Reaction { posted_time_ms, .. } => *posted_time_ms,
-        ChatPayload::Unknown(_) => 0,
+        | ChatPayload::Reaction { posted_time_ms, .. }
+        | ChatPayload::Vote { posted_time_ms, .. }
+        | ChatPayload::Close { posted_time_ms, .. } => *posted_time_ms,
+        ChatPayload::Unknown(kind) => kind.stamp().unwrap_or(0),
     }
 }

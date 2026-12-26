@@ -1,7 +1,7 @@
 //! What has come of an unfinished file is counted for each chat alone
 //! (`doc/design/files.md` 3).
 use lalia_contract::FileRef;
-use lalia_core::{CoreConfig, CoreStore, StoreFault};
+use lalia_core::{Chosen, CoreConfig, CoreStore, StoreFault};
 use lalia_features::builtin_features;
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, NetworkId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -51,7 +51,14 @@ fn a_number_of_a_waiting_file_is_never_given_out_twice() {
         name: "a.txt".into(),
         shape: None,
     };
-    let add = |store: &mut CoreStore| store.add_draft_file(chat, feature, &file, None, None);
+    let read = |store: &mut CoreStore, number| {
+        store.add_draft_file(number, chat, feature, &file, Chosen::default())
+    };
+    let add = |store: &mut CoreStore| {
+        let number = store.next_draft_file()?;
+        assert!(read(store, number)?);
+        anyhow::Ok(number)
+    };
     let first = add(&mut store).unwrap();
     store.remove_draft_file(first).unwrap();
     let second = add(&mut store).unwrap();
@@ -68,6 +75,18 @@ fn a_number_of_a_waiting_file_is_never_given_out_twice() {
         first < second && second + 1 < last,
         "{first} {second} {last}"
     );
+    // They wait in the order of the clicks, whichever is read first. One that
+    // was left out before it was read does not come back.
+    let [slow, out, fast] = [(); 3].map(|()| store.next_draft_file().unwrap());
+    assert!(last < slow && slow < out && out < fast);
+    assert!(read(&mut store, fast).unwrap());
+    store.remove_draft_file(out).unwrap();
+    assert!(!read(&mut store, out).unwrap(), "it was left out");
+    assert!(read(&mut store, slow).unwrap());
+    let waiting: Vec<_> = store.files().unwrap().iter().map(|r| r.key.part).collect();
+    assert_eq!(waiting, [last, slow, fast]);
+    store.remove_draft_file(slow).unwrap();
+    store.remove_draft_file(fast).unwrap();
     // An old click removes nothing else.
     store.remove_draft_file(first).unwrap();
     store.remove_draft_file(second).unwrap();

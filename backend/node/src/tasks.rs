@@ -2,6 +2,7 @@
 use std::cell::Cell;
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 
+use anyhow::Context;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -128,6 +129,22 @@ impl NodeTasks {
         job: impl Future<Output = T> + Send + 'static,
     ) -> AbortOnDropHandle<T> {
         AbortOnDropHandle::new(network().spawn(self.tracker.track_future(job)))
+    }
+
+    /// The way back for what runs in the network runtime: a job that may take
+    /// the node's lock. It goes on when nobody waits for it any more, because
+    /// the end of a connection must not drop what is noted about it. Shutdown
+    /// waits for its end. The router closes only after that wait, so an answer
+    /// can still ask then: such a job does not start.
+    pub(crate) fn node<T, F>(&self, job: F) -> impl Future<Output = anyhow::Result<T>> + use<T, F>
+    where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        // Counted first, as in `spawn`.
+        let tracked = self.tracker.track_future(job);
+        let started = (!self.tracker.is_closed()).then(|| self.handle.spawn(tracked));
+        async move { Ok(started.context("closing")?.await?) }
     }
 
     /// A running blocking job cannot be aborted with its async parent.

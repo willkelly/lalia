@@ -250,59 +250,6 @@ management combines the two routing indexes; personal login and return
 discovery never choose a service. The destination object independently
 checks the signed marker even for a single matching route.
 
-#### Linux service setup
-
-Build `dart compile exe bin/lalia_service.dart -o /path/to/lalia-service`
-in `app/` after resolving the pinned dependencies. Install it beside the
-matching `lalia-peer` or set `LALIA_PEER` to its absolute path. On both
-machines configure `LALIA_RECOVERY_ORIGIN=https://auth.wilk.dev` and
-`LALIA_RECOVERY_SERVICE` with the independently verified public key.
-Use a private exchange directory (mode 0700) outside the profile on each
-machine. Run the host commands as the account that will own the profile.
-
-1. On the host choose an empty profile path and the smallest capability
-   list needed, in signed order. For a blind store use
-   `caps=blind_custody`; for a public search service use
-   `caps=public_read,search_helper`. Run `lalia-service code recovery`
-   and save the code securely offline. Then run
-   `lalia-service register user@host /path/to/profile "$caps" recovery proof`.
-   Start the printed forward on the browser computer before opening the
-   URL. Close the forward afterwards. If the port is occupied, cancel
-   setup with Ctrl-C and rerun for a new port.
-2. Transfer only `proof` to the founder computer. Compare the printed
-   service revision over a trusted channel. Close the founder profile
-   in Lalia and run
-   `lalia-service invite /path/to/founder "$caps" "$revision" proof link`
-   with the same capabilities and exact revision. Sign in locally as
-   the founder. The founder root stays on this computer.
-3. Transfer `link` privately to the host, mode 0600. Run
-   `lalia-service join user@host /path/to/profile "$caps" link`.
-   Follow the new browser instructions. After success remove the local
-   exchange copies, keeping the recovery code offline.
-4. To add another installation, on that host run
-   `lalia-service install user@other /path/to/new-profile "$revision"`.
-   No recovery code, invitation or copy of the first profile is needed.
-5. For a blind store start
-   `lalia-peer /path/to/profile network serve-copies 10000000000`
-   as the profile owner. The last argument is the local byte budget
-   (here 10 GB, maximum 1 TB). Use zero to serve existing copies without
-   accepting new ones. Restart with a new budget to change it. Keep the
-   recovery origin and key configured for directory updates. The service
-    holds the profile lock, checks the active installation, and opens only
-    roster and sealed storage links. Stop the process before using setup
-    commands on the same profile.
-6. For public history run
-   `lalia-peer /path/to/profile network serve-service 0` instead.
-   This requires `public_read`. On a combined installation the final
-   argument sets the same blind-copy budget as `serve-copies`; on a
-   public-only installation it must be zero. Public history is separate
-   from that budget. `serve-copies` alone never accepts public messages.
-
-Retry an interrupted command with the same inputs. For a lost reply
-retry `join` first without flags; use `--refresh` only to request a
-changed parent. Outputs never overwrite existing files. A service
-installation cannot be opened as a personal chat profile.
-
 #### Service coverage checks
 
 Keep the marker

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/scheduler.dart';
@@ -7,7 +9,7 @@ import '../core/protocol.dart' show WatchRoom;
 import 'ident.dart';
 import 'media_controls.dart';
 import 'model.dart';
-import 'pane.dart' show Glyph, iconButtonSize, iconScale;
+import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
 import 'player.dart';
 import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
@@ -67,7 +69,6 @@ class RoomAction extends StatelessWidget {
           )
         : null;
     final label = Text(button.label);
-    const rateHeight = 40.0;
     final control = switch (button.op) {
       'play' || 'pause' || 'pause_for_me' || 'rejoin' => _playbackButton(
         label: button.label,
@@ -75,38 +76,13 @@ class RoomAction extends StatelessWidget {
         play: button.op == 'play' || button.op == 'rejoin',
         scope: scope,
       ),
-      'set_rate' => PopupMenuButton<void>(
+      'set_rate' => SpeedButton(
         enabled: button.enabled,
-        tooltip: 'Playback speed',
-        menuPadding: EdgeInsets.zero,
-        offset: Offset(0, -rates.length * rateHeight - 6),
-        itemBuilder: (_) => [
-          for (final speed in rates)
-            PopupMenuItem<void>(
-              height: rateHeight,
-              onTap: () => store.watching(
-                ActionPressed('set_rate', nowMs: store.now(), rateMilli: speed),
-                observed: room,
-              ),
-              child: Semantics(
-                checked: speed == room?.rateMilli,
-                child: m.Row(
-                  children: [
-                    SizedBox(
-                      width: 24,
-                      child: speed == room?.rateMilli
-                          ? const Glyph(Icons.check, size: 16)
-                          : null,
-                    ),
-                    Text(rateLabel(speed)),
-                  ],
-                ),
-              ),
-            ),
-        ],
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Text(rateLabel(room?.rateMilli ?? 1000), style: Lalia.time),
+        speeds: rates,
+        speed: room?.rateMilli ?? 1000,
+        choose: (speed) => store.watching(
+          ActionPressed('set_rate', nowMs: store.now(), rateMilli: speed),
+          observed: room,
         ),
       ),
       'cancel' ||
@@ -549,42 +525,57 @@ class _RoomPanelState extends State<RoomPanel>
       label: 'Watch together',
       child: Container(
         color: Lalia.panel,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _header(view),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final details = SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(10, showing ? 0 : 10, 10, 6),
-                    child: controls,
-                  );
-                  if (!showing) return details;
-                  // Lay out transport and footer first; the picture takes the
-                  // remaining height. Long request lists scroll independently.
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(
-                        child: _surfaceOf(
-                          view,
-                          player,
-                          expandable ? _enterFullscreen : null,
-                        ),
-                      ),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: box.maxHeight * .8,
-                        ),
-                        child: details,
-                      ),
-                    ],
-                  );
-                },
+        // Two lines of title can fill a short window. Then the header
+        // scrolls away with the rest, so that every control can be reached.
+        child: LayoutBuilder(
+          builder: (context, panel) => SingleChildScrollView(
+            primary: false,
+            child: SizedBox(
+              height: max(panel.maxHeight, 100 * lineScale(context)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _header(view),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final details = SingleChildScrollView(
+                          padding: EdgeInsets.fromLTRB(
+                            10,
+                            showing ? 0 : 10,
+                            10,
+                            6,
+                          ),
+                          child: controls,
+                        );
+                        if (!showing) return details;
+                        // Lay out transport and footer first; the picture takes the
+                        // remaining height. Long request lists scroll independently.
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: _surfaceOf(
+                                view,
+                                player,
+                                expandable ? _enterFullscreen : null,
+                              ),
+                            ),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: box.maxHeight * .8,
+                              ),
+                              child: details,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

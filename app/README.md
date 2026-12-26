@@ -1,15 +1,13 @@
 # Lalia app
 
 The Flutter client. It draws what the core tells it and keeps window
-state, personal channel options, network chat drafts and private
-shared-note drafts of its own.
+state, personal channel options and network chat drafts of its own.
 
 ## Layout
 
 - `lib/core/` — the protocol to the core (`doc/contract.md`).
-  `ProcessCore` runs the real core as a child process; `ReferenceMachine`
-  is the same state machine in pure Dart, used as the test model and as
-  the core in a browser.
+  `FrbCore` runs the node inside the app; `ReferenceMachine` is the old
+  core in pure Dart, used by older tests.
 - `lib/ui/model.dart` — the window as a pure state machine:
   `step(state, event)` gives the next state and the effects to carry out.
   Every interaction rule lives here.
@@ -81,7 +79,7 @@ follows from two measurements the shell reports with `ViewportChanged`:
   (`heights`); a column too short for that shows only its focused item,
   whose header then says where it is in the stack.
 
-Click a channel, private message or note to visit it in place, keeping
+Click a channel or private message to visit it in place, keeping
 back and forward history. Shift+click, **Open beside** in the sidebar
 context menu, or Shift+Enter in the switcher adds a column to the right
 without taking focus. Choosing an already open item goes to it instead.
@@ -99,8 +97,7 @@ the model's heights with a draggable divider between them. A pane keeps
 its log when it moves between columns. The active
 chat's composer shows the destination and opens the conversation picker
 when pressed there. Switching chats swaps editors, keeping each draft,
-selection and reply separate. Notes keep their own editors; an active
-note hides the chat input. A column dragged by the name in one of its headers and
+selection and reply separate. A column dragged by the name in one of its headers and
 dropped on the lower edge of another is stacked under it. The active
 item's header has the buttons for stacking its column under the one on
 its left and for moving the item out to a column of its own; all three
@@ -125,16 +122,14 @@ The keyboard follows the active item at
 the start of the next frame, before the frame is built, so that in a
 browser the old input stops being listened to and the new one starts
 in the same frame. In a browser (`LaliaApp.passOn`) the rule until
-then is: every edit made in the composer or note being left is made instead
+then is: every edit made in the composer being left is made instead
 in the active item's draft, at its caret, as if the keyboard were
 already there, and the draft being left stays as it was, selection
 included. What is put in (a letter, a paste, what an input method
 commits) replaces the selection there; BackSpace and Delete delete
 there, BackSpace first taking back what was just passed on; Enter
-sends the active chat's draft or adds a line break in a note. On other
-platforms the runner keeps keys in order around a change of focus and
-nothing is passed on. Once the keyboard has arrived, moving focus to a
-note activates its pane even without a tap. A late focus
+sends the active chat's draft. On other platforms the runner keeps keys in order around a change of focus and
+nothing is passed on. A late focus
 change while the keyboard is on its way cannot undo that move.
 A click never leaves it anywhere but in an input: a click on nothing
 keeps it in the composer, and a click on a button, which in a browser
@@ -177,9 +172,8 @@ same fence.
 On Linux, the window saves network drafts by chat in the profile's
 `network-GENESIS-LOCAL.lock.drafts/saved`. The private checkpoint binds
 the canonical profile path, genesis statement ID and local endpoint.
-It is separate from paired note drafts and the network journal. Opening a
-profile never posts a chat draft. General note edits use the same private
-checkpoint and the recovery rules under **Shared notes** below.
+It is separate from the network journal. Opening a
+profile never posts a chat draft.
 
 The window reopens the last conversation you chose on this network and
 device if it appears in the profile's current chat list. Otherwise it
@@ -222,13 +216,33 @@ posted. Check the history before using **Next draft** to put it back in
 the composer. Newer typing stays separate. Read-only mode allows local
 editing and copying; a return to normal service never sends a draft.
 
+`lib/ui/store_drafts.dart` waits for recovery before showing the first
+snapshot. A worker isolate owns the file and checks and writes one
+checkpoint at a time; the window keeps only the latest changes waiting
+behind it. Closing the window normally waits for outstanding writes.
+
+`lib/ui/drafts_io.dart` keeps the checkpoint. Treat it as private text
+(directory mode 0700, file mode 0600).
+An exclusive directory lock covers the window's lifetime. A save flushes
+`next`, renames it over `saved` and syncs the directory. A crash before
+rename leaves the previous checkpoint authoritative. The file starts with
+the hex SHA-256 of the UTF-8 JSON after the first newline. It keeps
+unknown JSON fields, and checks that a new checkpoint can be read back
+before replacing the old one.
+
+For a damaged checkpoint, **Review drafts** lets you move the original to
+a private `recovery-*/saved` beside it and start fresh, and shows where it
+is. After a temporary write failure, fix the disk or permissions: the next
+change saves everything again, and so does closing the window. If the
+checkpoint changed externally, reopen the window instead.
+
 ## Personal channel options
 
 Use **Chat font on this device** (the text icon next to **Channels**) to
 switch between **Monospace chat** (the default) and **Variable-width chat**.
 This changes the log and composer across conversations in this profile,
 including Discord. Commands and code use a fixed-width face. The choice
-doesn't reformat shared notes or send a preference to other devices.
+doesn't send a preference to other devices.
 See [bundled fonts](fonts/README.md) for the faces and build options.
 
 Open **All channels** or press Ctrl+K, search for a channel, then use
@@ -867,201 +881,13 @@ events. Its clock moves only with the last of them.
 
 ## Shared notes
 
-A shared note is open in an item as a conversation is, under its link
-`lalia:doc/<chat>/<id>` (`noteLink` in `lib/core/links.dart`) in place of
-a chat's id: it is focused, stacked, moved between spaces, shown in
-Overview and closed like any item. The sidebar lists the core's notes
-under DOCUMENTS, and the same link in a message opens the note.
-
-On a network, **General** has a note only when the driver lists it for
-this device. **Safe mode** has none. The editor list shows who can edit;
-network notes do not share selections or show who is typing. With no
-links, the core can save edits on this device. **Waiting to sync** means
-delivery is pending. **Shared with a peer** does not imply that everyone
-has received the edit.
-
-Network note edits wait for a successful checkpoint before submission.
-After restart the last local edit token can confirm a submission even if
-other members have since edited the text. A changed history marker, a
-missing grant or an unsupported editor prevents automatic retry. Copy
-unsaved text from the read-only view or **Review drafts**. If the note
-returns, separate copies stay local.
-
-**In a pairing you can keep typing while a previously editable note is
-unavailable.** This includes a draft reopened from **Review drafts**.
-A note you could never edit stays read-only, and a listed note follows
-its current permission. While the note is missing, the editor says
-whether new typing can be shared automatically on return or will stay
-in a separate copy. No edits or selections go out during the omission.
-Text past the 16 KiB UTF-8 limit stays in the editor with a warning.
-
-Automatic sharing requires permission and a committed return with
-matching history. “Local draft saved for sharing” means the core saved
-the draft; the regular status reports delivery to a peer. Typing after
-access was revoked while the note is missing, or after a success without
-the document, stays separate. Even a **listed** editable note marked
-`saved: false` has no committed base for sharing. You can type in a
-separate copy there. Further provisional updates leave it in the field.
-When the committed note returns, the copy stays below it and is never
-sent. The checkpoint stores separate copies without a base or retry token.
-
-Each note that has been opened has a `NotesSync` in `UiState.notes`
-(`lib/ui/notes_sync.dart`), a pure state machine of its own that the
-model feeds: what the person does in the note (`NoteInput`), and from
-every snapshot the note's `Doc`, as the answer to the note's edit, as
-its refusal, or as news. It keeps the text in the editor and where each
-unit of it comes from in the core's text, sends one edit at a time
-with the whole text and the revision it changes, and merges what the
-core answers. Like a draft, the text belongs to the note and not to the
-item, and is kept when the item is closed.
-
-On Linux with a persistent core, `lib/ui/drafts.dart` checkpoints unsent
-notes, outstanding edits, later typing and separate copies. Moving the
-caret alone does not write a checkpoint. It saves neither undo history
-nor peer presence.
-The simulator without a state file and the browser have no lasting history.
-
-`lib/ui/store_drafts.dart` waits for recovery before showing the first
-snapshot. After that, typing appears immediately. A worker isolate owns
-the file and checks and writes one checkpoint at a time; the window keeps
-only the latest changes waiting behind it. Each edit waits for a durable
-checkpoint covering its submission and the committed state it has heard.
-An acknowledgement never replaces the editor's current text. Closing the
-window normally waits for outstanding writes. A sudden process or power
-loss can lose typing that has not yet reached a durable checkpoint.
-
-`lib/ui/drafts_io.dart` keeps the checkpoint in `STATE.lock.drafts/saved`,
-where `STATE` is the simulator state file, the profile's per-pair chat
-file or the network path described under **Network chat drafts**.
-Treat it as private text (directory mode 0700, file mode 0600).
-An exclusive directory lock covers the window's lifetime. A save flushes
-`next`, renames it over `saved` and syncs the directory. A crash before
-rename leaves the previous checkpoint authoritative. The file starts with
-the hex SHA-256 of the UTF-8 JSON after the first newline. The reader also
-accepts the earlier positional checkpoint. It keeps unknown JSON fields
-on the file and each surviving entry, and checks that a new checkpoint
-can be read back before replacing the old one.
-
-Select the status or error icon in the title bar to read the full message.
-It stays open even if another reply arrives.
-
-**Review drafts** (the note icon in a narrow title bar) shows text
-waiting for a missing note. Copy the text there or confirm discarding
-the local copies for that note. In a pairing, choose **Edit local draft**
-to keep writing. After a restart the paired draft also appears under
-Documents, by note ID until its title returns.
-If only separate copies remain, the latest opens for local editing.
-Discard does not retract an edit already sent, even if its reply comes later.
-Moving or restoring a profile, or changing the driver lock's permissions,
-can change its path or timestamp. If the simulator flag and both endpoints
-match, the drafts then return as separate, unsent copies. A matching edit
-token and exact committed text can prove that a submission with no later
-typing is already there.
-
-A checkpoint from a different pairing is never displayed. For that file
-or a damaged checkpoint, **Review drafts** lets you move the original to
-a private `recovery-*/saved` beside the checkpoint and start fresh. The
-window shows the backup path. New typing blocked by the error needs an
-explicit retry. After a temporary write failure, fix the disk or permissions
-and use **Retry saving drafts** to save the latest typing and release waiting
-edits. If the checkpoint changed externally, reopen the window instead.
-Copy new typing before closing a window that reports an error.
-If the core changes pairing or switches between real and simulated
-accounts mid-session, existing notes become local copies. They stay in
-the original archive. Reopen the window to load the new pairing's notes.
-
-`facts` holds the latest document, including its `saved` flag. `base`
-and `revision` identify the version the draft (`text`) changes. `sent`
-records the outstanding submission, including its original base, text
-and token.
-
-- What is typed is a change to a text the field is known to have held.
-  A field is drawn a frame after the state changes and can be typed
-  into in between, so the state counts its texts (`version`), the
-  field says which it was drawn with once the frame is out (`Drawn`),
-  and every `Typed` says which it was typed into. A field says what
-  it holds, not what was done to it: what is between what the two
-  texts begin and end with alike is what was replaced.
-- The core's text is followed by the splices the core sends with it.
-- Undoing (`Undo`, `Redo`; Ctrl+Z in the field) takes back the person's
-  own changes, latest first, as changes to the text as it is, and
-  leaves what anybody else has done since. Text that undoing puts back
-  before the core has heard that it was taken out is the text it was,
-  so what somebody else did to it meanwhile is done to it; after that
-  it is new text. The field's own history of its values, which cannot
-  tell whose a change was, is not used.
-- Where nobody says how the note's text came from the one before, a
-  snapshot never heard, the editor takes the note's text if it holds
-  nothing else. Text of the person's that the core does not have
-  stays as it is, and goes to the core as the change it was to the
-  revision it was typed on (`afterGap`).
-- Only the matching answer resolves an edit. `rebased` in
-  `lib/core/notes.dart` maps the selection and subsequent typing from
-  the submitted text into the merged reply. The reply's splices apply
-  to the previous snapshot, not the submitted text.
-- If the draft's base has gone, or carrying typing over would require
-  guessing (for example, a cut among repeated letters or separate edits
-  spanning a peer change), the editor shows the committed note. The
-  draft stays under it as an unsent copy (`kept`) to copy from or
-  discard. Keys on the old field before redraw update that copy.
-  Nothing sends it. Discard asks for confirmation on that copy.
-- Text the core refused is sent again when the person changes it or
-  asks (`SendAgain`), never on its own.
-- When an edit succeeds or its token is refused but the answer has
-  no document to rebase on, keep a separate copy rather than risking
-  sending the same text twice.
-- After an omission in a pairing, sharing requires the same checks as on
-  restart. “Editing locally” marks the omission and “Not shared”
-  marks unsent changes. An outstanding edit still needs its own reply
-  before later typing can go out.
-  If the note went missing before a new edit cleared its checkpoint,
-  the latest text can go out on verified return without another key.
-  The keyboard stays in the note. Escape or the button
-  under the status goes to the note's chat, or opens the conversation
-  picker if that chat is gone. Closing the note drops a clean cache.
-  Drafts and unsent copies stay in Documents in that window.
-  Retry requires the document to be listed again.
-- `RestoreNote` resumes a draft on a fresh snapshot of the same history,
-  before the note is opened. `recoverNote` uses `afterLost`: a matching
-  `last_edit` means success. Retrying the original token, base and text
-  requires one writer and known token support both at submission and
-  on recovery. Across a restart the driver lock alone cannot prove this:
-  retry only if the observed revision, text and last local token are
-  unchanged, or the revision advanced with the same nonempty preceding
-  local token. Otherwise the draft stays as a separate copy.
-- While a recovered paired note is missing, typing continues against the
-  checkpoint. A previous connection's sequence number cannot settle
-  an edit; the first listing resolves it by the same token rules.
-  A rollback or different text at the same revision strands the draft
-  as a separate copy. To carry never-submitted typing to a later revision,
-  require the same nonempty local token as before the gap.
-- Once the core has stopped (`Stopped`), the text is kept and the
-  status says that it is not saved.
-
-What the wiring owes the machine, and where it is kept:
-
-- Every edit carries a token no other edit ever has: the `Store` draws
-  128 random bits for each (`newActionId`). The core refuses an edit
-  that carries the token of the last one it took.
-- A paired core is told where the person is in a note (`doc_selection`)
-  only when no edit is on its way and the editor holds the core's text,
-  so that the place is one in a revision the core has, and one such
-  command at a time.
-- The active note receives typing under the same focus rules as chat
-  (`lib/ui/app.dart`). Enter in the note never sends a message.
-
-An edit is the whole text, so the core has to work out what the person
-changed, and where a text repeats it can take what was kept for cut and
-typed again: what somebody else cut meanwhile can then come back
-(`test/notes_real_test.dart`). The editor knows exactly what was
-changed and has no way to say so.
-
-The pane of a note (`lib/ui/note_pane.dart`) shows how the text stands,
-who it is shared with and who can edit it, the Markdown source to write
-in, and beside it, or in a narrow pane in its place at the press of a
-button, the same text as it reads. In a pairing, another editor's place is drawn
-into the source in that editor's colour: a selection as it is, a caret
-as the character it stands after.
+The note button in a chat's header opens the notes of that chat in a
+dialog: a list, and one note at a time to write in. What is typed goes
+to the core piece by piece, and an unfinished piece lies in the store of
+the profile until then. `lib/core/note_model.dart` is the text of an
+open note, `lib/core/note_desk.dart` the order of drafts, sends and rows,
+`lib/ui/notes_screen.dart` the screen and `lib/ui/note_field.dart` its
+text field. The states are in the design.
 
 ## Running
 
@@ -1070,205 +896,14 @@ as the character it stands after.
 On Linux, a plain launch opens the profile in
 `$XDG_DATA_HOME/lalia-profiles/default` (normally
 `~/.local/share/lalia-profiles/default`), or the one that
-`LALIA_V2_PROFILE` names. If it has not joined a network, the window only
-says so. The steps below are for earlier versions; joining comes back later.
+`LALIA_V2_PROFILE` names. If it has not joined a network, the window
+offers to sign in.
 
-### Add a Linux device to your network account
+Click an HTTP or HTTPS link to open it in the system handler. Right-click
+an address to copy it. The app never asks for the page of a link by itself.
 
-Open **Devices & recovery…** in chat on the original computer and
-start Lalia on the new device. To choose a separate directory instead,
-close the app and peer using that profile, then launch setup explicitly:
-
-```sh
-LALIA_PAIR_PROFILE="$HOME/.local/share/lalia/mine" ./lalia
-```
-
-Use the sibling `lalia-peer` or set `LALIA_PEER` to its path. Leave
-`LALIA_PROFILE` and `LALIA_SIMULATE_SETUP` unset. Keep the JSON private:
-copy it between your own devices over a trusted channel, never into a
-shell. Don't copy profile files.
-
-1. On the original device with the account root key, **Create offer**
-   and **Copy offer**. On the new device, **Paste offer**, enter its
-   reachable local IP and fixed UDP port, then **Create request**.
-2. **Copy request** on the new device. On the original, **Paste request**
-   locks the offer to that request. **Copy reveal** there and **Paste
-   reveal** on the new device.
-3. Read the three groups of four characters from the new screen in
-   person or over a separate trusted call. **Type** all 12 characters
-   without spaces on the original device. Never send the code with the
-   JSON. Choose **Approve device** only for your own device: it will be
-   able to read messages and post as you.
-4. Copy the approval to the new device, **Paste approval** and **Join
-   network**. Clear clipboard history. Choose **Open chat** on each.
-   On later launches use `LALIA_PROFILE` with that same local directory.
-
-If interrupted, relaunch with `LALIA_PAIR_PROFILE`. **Resume request**
-on the new device lets you copy the same request again. Paste it on the
-original device to repeat the reveal. If you already have the approval,
-choose **Paste approval** on the new device instead.
-
-Keep the original window open until the new device joins. If approval
-output was lost, **Retry approval** uses the same request and typed code.
-If the transfer failed, **Copy approval** again. **Create offer** resumes
-a pending offer, but after approval it creates a new commitment and you
-can no longer recover the previous approval that way.
-
-A wrong code invalidates the offer. To start fresh or abandon pairing,
-choose **Cancel pairing** and confirm on both devices. This discards the
-offer on the original device and resets the pending profile on the new
-one. It doesn't revoke a device already approved.
-
-### Create a Linux network account
-
-With the peer stopped, set `LALIA_PAIR_PROFILE` to a new or empty
-directory as above. Choose **Create or join a network**. Start a network
-or paste a trusted network pin and compare all six groups with your inviter.
-Enter this device’s reachable IP address and fixed UDP port.
-
-Leave `LALIA_RECOVERY_ORIGIN` and `LALIA_RECOVERY_SERVICE` unset for
-offline signup. For [linked recovery](../doc/recovery.md#coordinated-signup-offline-testing),
-set both before launching: the trusted HTTPS origin without a trailing
-slash and the independently obtained Ed25519 public key (64 lowercase
-hex digits). Partial settings block signup. Linking lets the service
-associate your Discord identity with the network account.
-
-1. For linked signup, choose **Link recovery** → **Open in browser**.
-   Sign in at the configured origin’s `/account#recovery` page. Copy its
-   challenge JSON, then **Paste challenge** in Lalia. **Copy enrollment
-   request** and paste it only into that same browser exchange. Copy the
-   receipt JSON back with **Paste receipt**. Keep it until signup finishes.
-2. For either mode, **Generate recovery code** in private. Choose **Copy
-   recovery code** or write down all 14 groups. Keep it safe, separate
-   from this device and your archives. Choose **I saved the code**, then
-   paste or type it back into Lalia to finish signup. Never enter the
-   code in the browser.
-3. Founders can now share their network pin. Guests choose **Copy request**,
-   send the membership request to their inviter and paste the returned
-   invitation to join. This is a separate exchange from the recovery page.
-
-If interrupted, reopen the same `LALIA_PAIR_PROFILE` with the original
-settings. If the peer cannot read the profile, close any other app using
-it and choose **Check profile**.
-
-* **Lost receipt:** first sign in with the original Discord account and
-  resubmit the original request unchanged. **Copy enrollment request**
-  retrieves it while signup is a draft.
-* **Challenge expired before linking:** challenges last ten minutes.
-  Sign in again with the same Discord account, copy the new challenge
-  JSON and choose **Paste new challenge** in Lalia. This refreshes the
-  saved request for the same account. **Copy enrollment request** again
-  and paste the refreshed request into the new browser exchange.
-* **Already signed:** retry with the original receipt and saved code.
-  Once the peer finishes, guests can copy the membership request again
-  while waiting for the invitation.
-
-On an installed profile choose **Check recovery code** to verify the
-saved code against every history key backup on this device. See
-[offline recovery](../doc/recovery.md) for replacing a lost device.
-
-### Replace a lost recovery code on Linux
-
-For [coordinated recovery](../doc/recovery.md#lost-code-local-coordinator-and-peer-testing),
-close chat and open setup with `LALIA_PAIR_PROFILE` pointing to an active,
-synced device and the trusted recovery settings from signup. Use the same
-profile throughout. Replacing a code does not revoke a lost device.
-
-1. Choose **Replacement alerts** → **Replace a lost code**. Generate the
-   code in private. Copy or write down all 14 groups, then choose **I
-   saved the code**. Paste or type the code and choose **Prepare request**.
-2. **Open in browser** and sign in again with the linked Discord account.
-   **Copy replacement request** into **Replace a lost code** on that page.
-   Compare the network, account and initiating device IDs before sharing
-   the directory. This discloses membership history, including other
-   members’ names, public keys, device changes and message header evidence.
-   Confirm in the browser, then copy the complete signed status and choose
-   **Paste status** in Lalia. Never type a recovery code in the browser.
-3. Wait until the verified time shown in Lalia: seven days on the original
-   root device or fourteen on a paired device, starting at service acceptance.
-   The old code stays active during the wait. On the initiating device,
-   choose **Use saved status** or paste the pending status, then choose
-   **Prepare final approval** and paste or type
-   the same new code. Sign in afresh with Discord and repeat the browser
-   exchange using **Copy final approval**. Finalization closes cancellation.
-4. Paste the complete finalized status into Lalia. **Install replacement**
-   with the same new code, then open chat to sync. Check the new code
-   before discarding any old copy. Clear the clipboard and its history.
-
-If interrupted, reopen **Replacement alerts** and choose **Use saved
-status** on the initiating device. This checks the signed receipt on disk;
-the service checks for changes before approving. If you lost the reply, use
-**Prepare request again** (or **Replace a lost code** if no alert was
-saved) and **Use saved code**. Review the same request in the
-browser to retrieve the status. Keep the new code for every retry.
-
-If the service has membership changes this device missed, choose **Catch
-up directory** → **Copy scope**. In **Catch up an enrolled device** on
-the account page, check the network and account IDs, then request the
-saved directory. Use **Paste directory** in Lalia and confirm the merge.
-The peer verifies signatures and keeps local changes, including any it
-has not sent yet. The directory may contain a revocation. Clear the
-directory from the page and clipboard and check the latest alert before
-retrying with the same paper code.
-
-To stop a pending attempt, choose **Copy device cancellation**. Sign in
-again with the linked Discord account and paste the request under **Stop
-a pending code replacement**. Compare the attempt and binding, confirm,
-then paste the signed status back into Lalia to verify cancellation.
-**Use old recovery code** signs a cancellation locally without Discord.
-
-### Pair two desktop profiles
-
-Set `LALIA_PROFILE` to a private directory for this device. The app uses
-the sibling `lalia-peer` (override with `LALIA_PEER`) in setup mode. For
-two windows on the same computer, launch the built app twice with
-different profile directories:
-
-```sh
-LALIA_PROFILE="$HOME/.local/share/lalia/alice" ./lalia
-LALIA_PROFILE="$HOME/.local/share/lalia/bob" ./lalia
-```
-
-1. On Alice, enter `127.0.0.1:48101` under **Invite the other device**.
-   Create and copy a private invitation. It is signed but not encrypted.
-2. On Bob, inspect that invitation. Check the routes and conversations.
-   Verify Alice's full public ID separately, then type it and your trusted
-   registrar (or select **Pair without registration**). Enter Bob's
-   own UDP address `127.0.0.1:48102` and approve.
-3. On Bob, create a return invitation. On Alice, repeat the review with
-   Bob's independently verified ID and Alice's original local address.
-   Choose **Open chat** on both devices. Future launches can go directly
-   to **Open chat**.
-
-Loopback addresses work only on one computer. Across computers use
-reachable addresses or a common HTTPS relay. Pairing and registering
-an account are separate decisions. The private setup stream ends before
-chat starts; the invitation is never put in a chat draft or history.
-Copying removes the link from the screen; create a new one if needed.
-To exercise the screen offline, start with `LALIA_SIMULATE_SETUP=1`
-instead of `LALIA_PROFILE` and follow the simulation hints.
-
-In a browser there is no core process; the app runs on the reference
-machine without sending chat messages to peers.
-
-    flutter build web --dart-define=LALIA_SEMANTICS=true
-
-`LALIA_SEMANTICS` keeps the semantics tree on from the start, which
-browser-driven tests (`ux/`) need in order to see the page.
-
-Click an HTTP or HTTPS link or its preview to open it in the system
-handler (a new tab on web). Right-click an address to copy it. After a
-local post is accepted, the desktop sender requests the first linked page
-for a title and description, including in the desktop simulator. This is
-independent of chat connectivity. Receivers display the supplied text
-without contacting the site. The web simulator, private addresses and
-connections requiring a proxy skip the fetch. If a preview is unavailable
-the original link remains usable.
-
-Every build serves all it needs from its own origin. The fonts are in
-`fonts/` (see `fonts/README.md`), and `web/flutter_bootstrap.js` tells
-the engine to load its renderer from the build and to fetch no font: a
-character the bundled fonts lack draws as a box.
+The fonts are in `fonts/` (see `fonts/README.md`). A character that they
+lack draws as a box.
 
 ## Tests
 
@@ -1285,51 +920,25 @@ take the same advisory lock on the `app` directory. From `app/`, use
 `flock . flutter test …` or `flock . flutter build …` for direct
 invocations. Use separate checkouts for concurrent Flutter commands.
 
-- `reference_core_test.dart` — the contract's delivery and shared-note
-  invariants on the reference machine, and its windowed answers
-  against its full ones.
-- `reference_notes_test.dart` — shared notes on the reference machine:
-  edits against an old text lose nothing, receipts, titles, refusals
-  and why.
 - `protocol_test.dart` — what the app accepts as a snapshot, full or
-  windowed, and the lines it sends for notes and for history.
+  windowed, and the lines it sends for history.
 - `history_test.dart` — the cache of windowed history
   (`lib/core/history.dart`) against the full view of the same machine:
   what it holds is true, nothing unfinished or in the window is
   missing, no gap is shown as continuous, paging back reaches the start, and
   a lost answer or a core started again asks for a new subscription.
-- `notes_test.dart` — the rule for merging edits to a shared note,
-  with the examples in `doc/vectors/notes.json`.
-- `notes_wiring_test.dart` — lost submissions and replies across a new
-  connection, including a restarted core.
-- `keyboard_test.dart`, `notes_app_test.dart` — focus changes with and
-  without a tap, typing between frames, and editing while a peer types,
-  including undo, retrying a refusal and discarding an unsent copy.
-- `notes_durable_test.dart` — generated checkpoint round trips and
-  restarts, recovery, old drivers, competing writers,
-  displaced or corrupt state, unavailable notes and failed writes.
+- `notes_test.dart` — what changed between two texts of a note, and
+  the caret after a change.
+- `note_model_test.dart` — random typing, answers, refusals, crashes and
+  other people's words against the text of an open note.
+- `note_field_test.dart` — its text field, with input methods.
+- `keyboard_test.dart` — focus changes with and without a tap, and
+  typing between frames.
 - `model_test.dart` — random events against the window state machine,
   with the core's answers delayed and replayed, plus each "Check" from
   the interaction reference and each row of N02 (stacks) and N03
   (spaces). `support/invariants.dart` states what must hold of the
   layout after every event.
-- `account_test.dart` — random presses, answers, cancels that cross
-  answers and restarts against the reference registration client
-  (`lib/core/reference_account.dart`, a mirror of `lalia-peer`'s
-  `account.rs`): one request at a time, no dead end, the private page
-  never shown or kept and opened only when it is the service's, failures
-  kept until dismissed or superseded, the code's shape and that nothing
-  typed is dropped unseen, the status check after a cancel and at
-  startup. Then each flow by example, the pages that are refused, and
-  the simulated service.
-- `account_screen_test.dart` — the account screen in the window: what
-  each state draws, the flows by tapping and typing, that no ticket is
-  anywhere in the widget or semantics tree or in anything the store
-  keeps, and that a simulator's page never reaches the browser.
-- `reference_watch_test.dart` — watching together on the reference
-  machine: each story of `support/watch.dart` with the outcome of every
-  step, what holds of every room random commands lead to, that a listed
-  control is taken, and what the app accepts as a `watch`.
 - `watch_test.dart` — the room's view for any room a core could show,
   known to this version or not: buttons only from `controls`, a state
   always said, the playhead within the media and never backwards; the
@@ -1337,9 +946,6 @@ invocations. Use separate checkouts for concurrent Flutter commands.
   reference core, random presses, keys and simulated events: nothing
   offered is refused, the chip is there exactly while a room is, opening
   and closing the panel change nothing, and no draft is touched.
-- `room_test.dart` — W03 and its Check in the window, the banners of
-  each state, a command left unanswered, a state this version does not
-  know, the keyboard, and that the room fits every window size.
 - `player_test.dart` — the player's machine against a pipeline that
   answers as the runner does, under random rooms, clock, answers and
   events that come late, twice and out of order: `ready` only on the
@@ -1368,8 +974,7 @@ invocations. Use separate checkouts for concurrent Flutter commands.
   characters the ids hold.
 - `fonts_test.dart` — every font the theme names is bundled, and so is
   one for every character on screen; the other widget tests check the
-  second at each step. With `LALIA_WEB` naming a built web client
-  (`build/web`), that the build carries each bundled font.
+  second at each step.
 
 Property tests use Hegel through `package:hegeltest_flutter`, a
 third-party binding that bundles a prebuilt engine.
@@ -1382,12 +987,6 @@ repository README. It ignores `LALIA_CORE` and `LALIA_STATE`.
 
 - `app_test.dart` — a message typed in the window, through the bundled
   simulator.
-- `peer_test.dart` — the window on the bundled `lalia-peer`, with a
-  second peer process that the test speaks to in the contract's JSON
-  lines as the other person: no simulation controls, a message each
-  way, a reply from the message menu, and one typed while the other
-  peer is stopped. Run once with the window's peer as the one that
-  connects and once as the one connected to.
 
 ## Semantics identifiers
 
@@ -1437,16 +1036,9 @@ never share a name, and an id with neither character is spelled as it is.
 | `space-name:<n>` | its label, a text field that names it |
 | `overview-column:<chat>` | in Overview, the grip of the column whose top item is `<chat>`; drag it to another column or row |
 | `move:<chat>` | that column's "Move column" menu |
-| `doc:<chat>:<id>` | sidebar row of a shared note (button, selected when active; label is the title and the chat, then "not shared" while it holds text the core does not have) |
-| `note:<chat>:<id>` | the note's Markdown source, a text field; its pane is `pane:<link>` with the note's link for the chat |
-| `note-status:<chat>:<id>` | how its text stands: "Saving…", "Saved on this device · Waiting to sync", "Not shared: …", "Read only" |
-| `note-preview:<chat>:<id>` | the note as it reads |
-| `note-toggle:<chat>:<id>` | in a narrow pane, the button that changes between the two |
-| `note-retry:<chat>:<id>` | "Retry", while text the core refused waits to be sent again |
-| `note-kept:<chat>:<id>` | selectable unsent copy below the current note |
-| `note-discard:<chat>:<id>` | ask to discard this copy; additional copies and their buttons have a numeric suffix |
-| `note-confirm-discard:<chat>:<id>`, `note-cancel-discard:<chat>:<id>` | discard or keep the copy in question |
-| `note-editor:<chat>:<id>:<member>` | one who can edit the note (label says "here now" for one who is in it) |
+| `new-note` | in the notes of a chat, the button for a new one |
+| `note-entry:<id>` | a note in the list |
+| `note-text` | the text field of the open note |
 | `file:<chat>:<sender>:<id>` | the card of a shared file, at its post; its key is the card's in `files[]` |
 | `file-action:<op>:<chat>:<sender>:<id>` | a button of the card: one for each of the core's `controls` (`download`, `cancel`, `open`, `export`, `verify`, `approve`, `revoke`, `expire`) and for nothing else; `open` only beside `export` |
 | `file-watch:<chat>:<sender>:<id>`, `shared-watch:<chat>:<sender>:<id>` | open a local preview from the card or Shared files |

@@ -8,7 +8,15 @@ pub const POSTS: &str = "posts";
 pub const WALK: &str = "walk";
 pub const PUSH: &str = "push";
 pub const RELAYED: &str = "relayed";
+pub const LEARNED: &str = "learned";
+pub const LEARNED_RELAYS: &str = "learned relays";
 pub const CONFIRMATIONS: &str = "confirmations";
+pub const CONFIRMED_LATER: &str = "sibling confirmed after it joined";
+/// Whether it was confirmed when it joined, or only after that.
+pub const OLD_KEYS: [&str; 2] = [
+    "sibling read under a later key from before it joined",
+    "sibling confirmed after it joined read under a later key from before",
+];
 pub const ROTATIONS: &str = "rotations";
 pub const WRITER_LOSSES: &str = "writer losses";
 pub const WRITER_REGAINS: &str = "writer regains";

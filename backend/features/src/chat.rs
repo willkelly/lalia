@@ -8,12 +8,17 @@ use lalia_contract::{
     decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
+    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, RETIRED_KINDS,
+    ReactionState, poll_understood,
 };
 use lalia_proto::ids::MemberId;
+use lalia_proto::origin::{Changing, Origin};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode, understood};
 use minicbor::{Decode, Encode};
+use sha2::{Digest, Sha256};
+
+use crate::poll::{PollPart, PollView, may_ask};
 
 /// Encode a Chat `MessageRef` into its canonical 48-byte `item` key (`device || event_id`).
 pub fn chat_item_key(target: MessageRef) -> Vec<u8> {
@@ -55,8 +60,16 @@ pub struct ChatItemData {
     /// It has a part that this version cannot show.
     #[n(5)]
     pub newer: bool,
-    /// The names are as the sender wrote them. Clean them before use.
     #[n(6)]
+    pub poll: Option<PollView>,
+    /// Of a mirrored message that is not deleted.
+    #[n(7)]
+    pub origin: Option<Box<Origin>>,
+    /// The part belongs to the text, so an edit here would drop it.
+    #[n(8)]
+    pub text_newer: bool,
+    /// The names are as the sender wrote them. Clean them before use.
+    #[n(9)]
     pub files: Vec<AttachmentRef>,
 }
 
@@ -75,11 +88,17 @@ pub struct ChatItemState {
     pub deleted: bool,
     pub reactions: BTreeMap<String, BTreeSet<AuthorId>>,
     pub attachments: Vec<AttachmentRef>,
-    /// The post has a part that this version cannot show.
+    pub mentions: Vec<MemberId>,
+    /// The post has a part, or got a change, that this version cannot show.
     pub post_newer: bool,
     /// The same for a part that belongs to the text. An edit replaces it.
     pub text_newer: bool,
-    pub mentions: Vec<MemberId>,
+    /// Only if a bridge's device wrote it.
+    pub origin: Option<Box<Origin>>,
+    pub poll: Option<PollView>,
+    /// The last votes and the last close that this version only half
+    /// understands. Nobody can say here what they do.
+    pub poll_newer: BTreeSet<PollPart>,
 }
 
 /// The members that one message can name. The rest is not looked at.
@@ -101,6 +120,18 @@ pub enum ChatRefuse {
     TargetMissing,
     Deleted,
     NotCreator,
+    /// The text has a part that this version cannot show. It would be lost.
+    Newer,
+    NotABridge,
+    /// The person saw another text than the one that would be replaced.
+    Changed,
+    /// A question or choices that this version does not write.
+    BadPoll,
+    NotPoll,
+    /// The poll has a part that this version does not know.
+    NewerPoll,
+    PollClosed,
+    BadVote,
     Reaction,
     EncodeFailed,
 }
@@ -111,6 +142,17 @@ impl std::fmt::Display for ChatRefuse {
             Self::TargetMissing => write!(f, "This message is damaged or not on this device."),
             Self::Deleted => write!(f, "A deleted message cannot be changed."),
             Self::NotCreator => write!(f, "Only the author can change a message."),
+            Self::NotABridge => write!(f, "Only a bridge can write for others."),
+            Self::Newer => write!(f, "Update Lalia to edit this message."),
+            Self::Changed => write!(f, "This message was edited in the meantime."),
+            Self::BadPoll => write!(
+                f,
+                "A poll needs a question and 2 to 20 different, short choices."
+            ),
+            Self::NotPoll => write!(f, "This message is not a poll."),
+            Self::NewerPoll => write!(f, "Unsupported message. Update Lalia."),
+            Self::PollClosed => write!(f, "This poll is closed."),
+            Self::BadVote => write!(f, "This poll does not allow these choices."),
             Self::Reaction => write!(f, "This cannot be used as a reaction."),
             Self::EncodeFailed => write!(f, "This message could not be saved."),
         }
@@ -128,12 +170,26 @@ pub enum ChatCommand {
         attachments: Option<Vec<AttachmentRef>>,
         link_preview: Option<LinkPreview>,
         mentioned_member_ids: Option<Vec<MemberId>>,
-        bridge_author: Option<String>,
+        poll: Option<Poll>,
+    },
+    /// A message from outside that the bridge's device writes for its author.
+    Mirror {
+        text: String,
+        origin: Box<Origin>,
+        /// The original may come later or never, as when sync brings a reply first.
+        reply_to: Option<MessageRef>,
+        requested_ms: i64,
+        /// Old history: shown, and never unread.
+        quiet: bool,
     },
     Edit {
         target: MessageRef,
         text: String,
         link_preview: Option<LinkPreview>,
+        /// Only for a mirrored message.
+        origin: Option<Box<Changing>>,
+        /// SHA-256 of the text that the person saw. None if nobody saw one.
+        base: Option<[u8; 32]>,
     },
     Delete {
         target: MessageRef,
@@ -142,6 +198,16 @@ pub enum ChatCommand {
         target: MessageRef,
         emoji: String,
         desired: ReactionState,
+    },
+    /// The whole vote: bit n stands for choice n, and 0 takes it back.
+    Vote {
+        target: MessageRef,
+        choices: u32,
+    },
+    /// Close a poll or open it again.
+    Close {
+        target: MessageRef,
+        closed: bool,
     },
 }
 
@@ -158,8 +224,22 @@ struct PostFingerprintBody<'a> {
     link_preview: &'a Option<LinkPreview>,
     // 3 was the list of mentions. It follows from the text and the names of
     // that moment, so a retry after a change of a name is still the same.
-    #[n(4)]
-    bridge_author: &'a Option<String>,
+    // 4 was the name of a mirrored writer. No command ever had one.
+    #[n(5)]
+    poll: &'a Option<Poll>,
+}
+
+#[derive(Encode)]
+#[cbor(map)]
+struct MirrorFingerprintBody<'a> {
+    #[n(0)]
+    text: &'a str,
+    #[n(1)]
+    origin: &'a Origin,
+    #[n(2)]
+    reply_to: &'a Option<MessageRef>,
+    #[n(3)]
+    quiet: bool,
 }
 
 #[derive(Encode)]
@@ -169,6 +249,8 @@ struct EditFingerprintBody<'a> {
     text: &'a str,
     #[n(1)]
     link_preview: &'a Option<LinkPreview>,
+    #[n(2)]
+    origin: &'a Option<Box<Changing>>,
 }
 
 #[derive(Encode)]
@@ -195,7 +277,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 0xacc9a369;
+    const VIEW_VERSION: u32 = 0x6068e2c3;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -205,18 +287,29 @@ impl FeatureDef for ChatFeature {
                 who: WriteWho::Creator,
             },
             Reduction::LastPerGroup,
+            // What a later version changed. One of each author is enough.
+            Reduction::LastPerGroup,
+            // The last vote of each person.
+            Reduction::LastPerGroup,
+            // The last close or reopening.
+            Reduction::LastBefore {
+                role: 1,
+                who: WriteWho::Creator,
+            },
         ],
         role: |decoded| match decoded {
             Some(ChatPayload::Withdraw { .. }) => 1,
             Some(ChatPayload::Edit { .. }) => 2,
             Some(ChatPayload::Reaction { .. }) => 3,
-            Some(ChatPayload::Post { .. } | ChatPayload::Unknown(_)) | None => 0,
+            Some(ChatPayload::Post { .. }) => 0,
+            Some(ChatPayload::Unknown(_)) | None => 4,
+            Some(ChatPayload::Vote { .. }) => 5,
+            Some(ChatPayload::Close { .. }) => 6,
         },
-        group: |decoded| {
-            let Some(ChatPayload::Reaction { emoji, .. }) = decoded else {
-                unreachable!("only reactions are grouped")
-            };
-            emoji.as_bytes()
+        group: |decoded| match decoded {
+            Some(ChatPayload::Reaction { emoji, .. }) => emoji.as_bytes(),
+            // A person has one vote, whatever they chose.
+            _ => &[],
         },
     });
 
@@ -230,28 +323,34 @@ impl FeatureDef for ChatFeature {
                 None,
             );
         };
-        // With only half of it understood, a deletion or a reaction must do
-        // nothing. A post or an edit shows its text and says so instead.
-        if let ChatPayload::Withdraw { .. } | ChatPayload::Reaction { .. } = &decoded
-            && !understood(&decoded, payload)
-        {
-            let signed_time_ms = None;
-            return (ItemAim::ForwardUnknown { signed_time_ms }, 0, None);
-        }
+        let stamp = lalia_proto::chat::payload_posted_ms(&decoded);
+        let newer = |target: Option<MessageRef>| {
+            let aim = ItemAim::Newer {
+                on: target.map(chat_item_key),
+                signed_time_ms: None,
+            };
+            (aim, checked_stamp(stamp).unwrap_or(0), None)
+        };
         let aim = match &decoded {
+            // With only half of it understood, a deletion or a reaction must do
+            // nothing. A post or an edit shows its text and says so instead.
+            ChatPayload::Withdraw { target, .. } | ChatPayload::Reaction { target, .. }
+                if !understood(&decoded, payload) =>
+            {
+                return newer(Some(*target));
+            }
+            ChatPayload::Unknown(kind) if RETIRED_KINDS.contains(&kind.tag()) => ItemAim::Retired,
+            ChatPayload::Unknown(kind) => return newer(kind.target()),
             ChatPayload::Post { .. } => ItemAim::Create,
             ChatPayload::Edit { target, .. }
             | ChatPayload::Withdraw { target, .. }
-            | ChatPayload::Reaction { target, .. } => ItemAim::On(chat_item_key(*target)),
-            ChatPayload::Unknown(_) => ItemAim::ForwardUnknown {
-                signed_time_ms: None,
-            },
+            | ChatPayload::Reaction { target, .. }
+            // Half understood, these stay a vote and a close, or the earlier
+            // one of the same writer would count.
+            | ChatPayload::Vote { target, .. }
+            | ChatPayload::Close { target, .. } => ItemAim::On(chat_item_key(*target)),
         };
-        (
-            aim,
-            lalia_proto::chat::payload_posted_ms(&decoded),
-            Some(decoded),
-        )
+        (aim, stamp, Some(decoded))
     }
 
     fn count(decoded: &Self::Decoded) -> Option<i64> {
@@ -270,13 +369,17 @@ impl FeatureDef for ChatFeature {
             attachments,
             link_preview,
             mentioned_member_ids,
-            bridge_author,
+            origin,
             sent_ms,
             count,
+            poll,
         }) = &entry.decoded
         else {
             return None;
         };
+        // Else a member could write in the name of somebody else.
+        let mirrored = matches!(entry.author, AuthorId::Device(_));
+        let kept = origin.clone().filter(|_| mirrored);
         Some(ChatItemState {
             target: MessageRef {
                 device: entry.device,
@@ -289,17 +392,25 @@ impl FeatureDef for ChatFeature {
             count: count.and_then(|c| checked_count(c.now)),
             reply_to: *reply_to,
             text: text.clone(),
-            edited: false,
+            edited: kept.as_ref().is_some_and(|o| o.now.edited_ms.is_some()),
             deleted: false,
             reactions: BTreeMap::new(),
-            attachments: attachments.clone().unwrap_or_default(),
-            // A part leaves this list when it is shown.
-            post_newer: bridge_author.is_some() || has_unknown_field(entry),
-            text_newer: link_preview.is_some(),
+            attachments: match &kept {
+                Some(origin) => origin.files(),
+                None => attachments.clone().unwrap_or_default(),
+            },
             mentions: (mentioned_member_ids.iter().flatten())
                 .take(MENTION_LIMIT)
                 .copied()
                 .collect(),
+            poll: poll
+                .as_ref()
+                .map(|poll| PollView::new(poll, !poll_understood(poll, entry.payload))),
+            poll_newer: BTreeSet::new(),
+            // A part leaves this list when it is shown.
+            post_newer: origin.is_some() && !mirrored || has_unknown_field(entry),
+            text_newer: link_preview.is_some(),
+            origin: kept,
         })
     }
 
@@ -310,11 +421,20 @@ impl FeatureDef for ChatFeature {
                 target: _,
                 text,
                 link_preview,
+                origin,
             }) => {
                 if !state.deleted {
                     state.text.clone_from(text);
-                    state.edited = true;
                     state.text_newer = link_preview.is_some() || has_unknown_field(entry);
+                    if let Some(kept) = &mut state.origin {
+                        kept.now = origin.as_deref().cloned().unwrap_or_default();
+                        // Another count or title is no edit.
+                        state.edited = kept.now.edited_ms.is_some();
+                        state.attachments = kept.files();
+                    } else {
+                        state.edited = true;
+                        state.text_newer |= origin.is_some();
+                    }
                 }
             }
             Some(ChatPayload::Withdraw { .. }) => {
@@ -322,6 +442,7 @@ impl FeatureDef for ChatFeature {
                 state.text.clear();
                 state.reactions.clear();
                 state.attachments.clear();
+                state.poll = None;
             }
             Some(ChatPayload::Reaction {
                 posted_time_ms: _,
@@ -341,7 +462,33 @@ impl FeatureDef for ChatFeature {
                     }
                 }
             }
-            Some(ChatPayload::Post { .. } | ChatPayload::Unknown(_)) | None => {}
+            // An ordinary or deleted message ignores both.
+            Some(ChatPayload::Vote {
+                posted_time_ms: _,
+                target: _,
+                choices,
+            }) => {
+                if let Some(poll) = &mut state.poll {
+                    // Half understood, it still replaces the earlier vote.
+                    let half = has_unknown_field(entry);
+                    PollPart::Vote(entry.author).note(&mut state.poll_newer, half);
+                    poll.cast(entry.author, if half { 0 } else { *choices });
+                }
+            }
+            Some(ChatPayload::Close {
+                posted_time_ms: _,
+                target: _,
+                closed,
+                seen,
+            }) => {
+                if let Some(poll) = &mut state.poll {
+                    let half = has_unknown_field(entry);
+                    PollPart::Close.note(&mut state.poll_newer, half);
+                    poll.close(*closed && !half, seen.as_ref());
+                }
+            }
+            Some(ChatPayload::Post { .. }) => {}
+            Some(ChatPayload::Unknown(_)) | None => state.post_newer = true,
         }
     }
 
@@ -365,10 +512,14 @@ impl FeatureDef for ChatFeature {
             edited: state.edited,
             reactions,
             post_nr: state.post_nr.max(0) as u64,
-            newer: !state.deleted && (state.post_newer || state.text_newer),
             files: state.attachments.clone(),
             mentions_me: (state.mentions.iter())
                 .any(|&m| local_author == Some(AuthorId::Member(m))),
+            newer: !state.deleted
+                && (state.post_newer || state.text_newer || !state.poll_newer.is_empty()),
+            poll: state.poll.clone(),
+            origin: state.origin.clone().filter(|_| !state.deleted),
+            text_newer: !state.deleted && state.text_newer,
         })
         .unwrap_or_default();
         ItemRowView {
@@ -396,10 +547,13 @@ impl FeatureDef for ChatFeature {
 
     fn command_op(cmd: &Self::Command) -> &'static str {
         match cmd {
-            ChatCommand::Post { .. } => "post",
+            // One item either way: the same event ID stays the same message.
+            ChatCommand::Post { .. } | ChatCommand::Mirror { .. } => "post",
             ChatCommand::Edit { .. } => "edit",
             ChatCommand::Delete { .. } => "withdraw",
             ChatCommand::React { .. } => "react",
+            ChatCommand::Vote { .. } => "vote",
+            ChatCommand::Close { .. } => "close",
         }
     }
 
@@ -409,21 +563,28 @@ impl FeatureDef for ChatFeature {
                 reply_to: Some(parent),
                 ..
             } => CommandTarget::NewOn(chat_item_key(*parent)),
-            ChatCommand::Post { reply_to: None, .. } => CommandTarget::New {
-                draft_scope: Vec::new(),
-            },
+            ChatCommand::Post { reply_to: None, .. } | ChatCommand::Mirror { .. } => {
+                CommandTarget::New {
+                    draft_scope: Vec::new(),
+                }
+            }
             ChatCommand::Edit { target, .. }
             | ChatCommand::Delete { target }
-            | ChatCommand::React { target, .. } => CommandTarget::Existing(chat_item_key(*target)),
+            | ChatCommand::React { target, .. }
+            | ChatCommand::Vote { target, .. }
+            | ChatCommand::Close { target, .. } => CommandTarget::Existing(chat_item_key(*target)),
         }
     }
 
     fn requested_time_ms(cmd: &Self::Command) -> Option<i64> {
         match cmd {
             ChatCommand::Post { requested_ms, .. } => *requested_ms,
-            ChatCommand::Edit { .. } | ChatCommand::Delete { .. } | ChatCommand::React { .. } => {
-                None
-            }
+            ChatCommand::Mirror { requested_ms, .. } => Some(*requested_ms),
+            ChatCommand::Edit { .. }
+            | ChatCommand::Delete { .. }
+            | ChatCommand::React { .. }
+            | ChatCommand::Vote { .. }
+            | ChatCommand::Close { .. } => None,
         }
     }
 
@@ -438,18 +599,36 @@ impl FeatureDef for ChatFeature {
                 attachments,
                 link_preview,
                 mentioned_member_ids: _,
-                bridge_author,
+                poll,
             } => encode(&PostFingerprintBody {
                 text,
                 attachments,
                 link_preview,
-                bridge_author,
+                poll,
+            }),
+            ChatCommand::Mirror {
+                text,
+                origin,
+                reply_to,
+                requested_ms: _,
+                quiet,
+            } => encode(&MirrorFingerprintBody {
+                text,
+                origin,
+                reply_to,
+                quiet: *quiet,
             }),
             ChatCommand::Edit {
                 target: _,
                 text,
                 link_preview,
-            } => encode(&EditFingerprintBody { text, link_preview }),
+                origin,
+                base: _,
+            } => encode(&EditFingerprintBody {
+                text,
+                link_preview,
+                origin,
+            }),
             ChatCommand::Delete { target: _ } => Ok(Vec::new()),
             ChatCommand::React {
                 target: _,
@@ -459,6 +638,8 @@ impl FeatureDef for ChatFeature {
                 emoji,
                 present: *desired == ReactionState::Present,
             }),
+            ChatCommand::Vote { target: _, choices } => encode(choices),
+            ChatCommand::Close { target: _, closed } => encode(closed),
         }
         .map_err(|_| ChatRefuse::EncodeFailed)
     }
@@ -478,8 +659,11 @@ impl FeatureDef for ChatFeature {
                 attachments,
                 link_preview,
                 mentioned_member_ids,
-                bridge_author,
+                poll,
             } => {
+                if poll.as_ref().is_some_and(|poll| !may_ask(text, poll)) {
+                    return DecideResult::Refuse(ChatRefuse::BadPoll);
+                }
                 let reply_ref = match reply_to {
                     Some(_) if now.is_none() => {
                         return DecideResult::Refuse(ChatRefuse::TargetMissing);
@@ -493,15 +677,42 @@ impl FeatureDef for ChatFeature {
                     attachments: attachments.clone(),
                     link_preview: link_preview.clone(),
                     mentioned_member_ids: mentioned_member_ids.clone(),
-                    bridge_author: bridge_author.clone(),
+                    origin: None,
                     sent_ms: Some(context.sent_ms),
                     count: context.count,
+                    poll: poll.clone(),
+                }
+            }
+            ChatCommand::Mirror {
+                text,
+                origin,
+                reply_to,
+                requested_ms: _,
+                quiet,
+            } => {
+                // Of the devices without a member, only a bridge can write.
+                if !matches!(act.author, AuthorId::Device(_)) {
+                    return DecideResult::Refuse(ChatRefuse::NotABridge);
+                }
+                ChatPayload::Post {
+                    posted_time_ms: context.stamp_ms,
+                    text: text.clone(),
+                    reply_to: *reply_to,
+                    attachments: None,
+                    link_preview: None,
+                    mentioned_member_ids: None,
+                    origin: Some(origin.clone()),
+                    sent_ms: Some(context.sent_ms),
+                    count: context.count.filter(|_| !quiet),
+                    poll: None,
                 }
             }
             ChatCommand::Edit {
                 target,
                 text,
                 link_preview,
+                origin,
+                base,
             } => {
                 let Some(st) = now else {
                     return DecideResult::Refuse(ChatRefuse::TargetMissing);
@@ -512,11 +723,28 @@ impl FeatureDef for ChatFeature {
                 if st.creator != act.author {
                     return DecideResult::Refuse(ChatRefuse::NotCreator);
                 }
+                if st.text_newer {
+                    return DecideResult::Refuse(ChatRefuse::Newer);
+                }
+                // Whatever it does not name would be gone: the last edit holds alone.
+                let origin = match (&st.origin, origin) {
+                    (None, None) => None,
+                    (None, Some(_)) => return DecideResult::Refuse(ChatRefuse::NotABridge),
+                    (Some(kept), now) => {
+                        let now = now.as_deref().cloned().unwrap_or_default();
+                        Some(Box::new(kept.next(now)))
+                    }
+                };
+                let seen = |base| Sha256::digest(&st.text).as_slice() == base;
+                if st.text != *text && !base.is_none_or(seen) {
+                    return DecideResult::Refuse(ChatRefuse::Changed);
+                }
                 ChatPayload::Edit {
                     posted_time_ms: context.stamp_ms,
                     target: *target,
                     text: text.clone(),
                     link_preview: link_preview.clone(),
+                    origin,
                 }
             }
             ChatCommand::Delete { target } => {
@@ -550,6 +778,57 @@ impl FeatureDef for ChatFeature {
                     target: *target,
                     emoji: emoji.clone(),
                     desired: *desired,
+                }
+            }
+            ChatCommand::Vote { target, choices } => {
+                let Some(st) = now else {
+                    return DecideResult::Refuse(ChatRefuse::TargetMissing);
+                };
+                if st.deleted {
+                    return DecideResult::Refuse(ChatRefuse::Deleted);
+                }
+                let Some(poll) = &st.poll else {
+                    return DecideResult::Refuse(ChatRefuse::NotPoll);
+                };
+                if poll.newer {
+                    return DecideResult::Refuse(ChatRefuse::NewerPoll);
+                }
+                if poll.closed {
+                    return DecideResult::Refuse(ChatRefuse::PollClosed);
+                }
+                if !poll.allows(*choices) {
+                    return DecideResult::Refuse(ChatRefuse::BadVote);
+                }
+                ChatPayload::Vote {
+                    posted_time_ms: context.stamp_ms,
+                    target: *target,
+                    choices: *choices,
+                }
+            }
+            ChatCommand::Close { target, closed } => {
+                let Some(st) = now else {
+                    return DecideResult::Refuse(ChatRefuse::TargetMissing);
+                };
+                if st.deleted {
+                    return DecideResult::Refuse(ChatRefuse::Deleted);
+                }
+                if st.creator != act.author {
+                    return DecideResult::Refuse(ChatRefuse::NotCreator);
+                }
+                let Some(poll) = &st.poll else {
+                    return DecideResult::Refuse(ChatRefuse::NotPoll);
+                };
+                if poll.newer {
+                    return DecideResult::Refuse(ChatRefuse::NewerPoll);
+                }
+                // Without the votes that only a later version understands, the
+                // numbers would say that others came after the close.
+                let sees = !st.poll_newer.iter().any(|p| matches!(p, PollPart::Vote(_)));
+                ChatPayload::Close {
+                    posted_time_ms: context.stamp_ms,
+                    target: *target,
+                    closed: *closed,
+                    seen: (*closed && sees).then(|| poll.tally()),
                 }
             }
         };

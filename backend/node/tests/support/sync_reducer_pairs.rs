@@ -67,6 +67,7 @@ impl View {
         match self.state {
             State::Idle(Reason::Protocol) => "protocol",
             State::Idle(Reason::Local) => "local",
+            State::Idle(Reason::PeerFailed) => "peerFailed",
             State::Idle(Reason::Permission) => "permission",
             State::Idle(Reason::UnknownAudience) => "unknownAudience",
             State::Idle(Reason::Restart) if self.pending => "ready",
@@ -83,8 +84,9 @@ fn observe(
     event: Event,
     effects: &[Effect],
     low: bool,
-    ready: bool,
+    store: Result<bool, Reason>,
 ) {
+    let ready = store == Ok(true);
     let accepted = matches!(effects.last(), Some(Effect::Accept(_)));
     let opened = matches!(effects.last(), Some(Effect::Open(..)));
     let transition = match event {
@@ -125,7 +127,7 @@ fn observe(
             Event::Want(_, n) if n < before.wanted && before.demand() == "covered" => "olderWant",
             Event::Trigger if opened && before.demand() == "wanted" => "start",
             Event::Trigger if opened => "ownStart",
-            Event::Committed if before.wanted > before.attempted && !ready => {
+            Event::Committed if before.wanted > before.attempted && store == Ok(false) => {
                 assert!(effects.is_empty());
                 assert_eq!(before, after);
                 "blocked"
@@ -173,6 +175,13 @@ fn observe(
             trace.observed("R", "remote", label(before), event_name, label(after));
         }
     }
+    if store.is_err()
+        && matches!(event, Event::Trigger | Event::Want(..) | Event::Open(..))
+        && before.state != after.state
+        && after.state == State::Idle(Reason::Local)
+    {
+        trace.observed("R", "failure", "ready", "unreadable", after.failure());
+    }
     let remedy = match (before.state, event) {
         (State::Idle(Reason::Protocol), Event::Committed) => "commit",
         (State::Idle(Reason::Protocol), Event::Want(_, g)) if low && g == before.wanted => {
@@ -184,6 +193,13 @@ fn observe(
             "ordinaryTrigger"
         }
         (State::Idle(Reason::Local), Event::Committed) if ready && (opened || !low) => "commit",
+        (State::Idle(Reason::PeerFailed), Event::Committed) => {
+            assert!(effects.is_empty());
+            assert_eq!(before, after);
+            "commit"
+        }
+        (State::Idle(Reason::PeerFailed), Event::Want(..)) if opened => "peerStarts",
+        (State::Idle(Reason::PeerFailed), Event::Open(..)) if accepted => "peerStarts",
         _ => return,
     };
     trace.observed("R", "failure", before.failure(), remedy, after.failure());
@@ -192,7 +208,7 @@ fn observe(
 fn blocked(pair: &Pair, facts: &Facts<'_>) -> Option<&'static str> {
     match (facts.ready, pair.state(), pair.demand()) {
         (
-            false,
+            Ok(false),
             State::Idle(Reason::Restart),
             Demand::Low {
                 local_pending: true,
@@ -200,7 +216,7 @@ fn blocked(pair: &Pair, facts: &Facts<'_>) -> Option<&'static str> {
             },
         ) => Some("notReady"),
         (
-            true,
+            Ok(true),
             State::Open(..),
             Demand::Low {
                 local_pending: false,
@@ -234,7 +250,7 @@ struct Endpoint {
     active: Option<(Start, Stage)>,
     interrupted: Option<Handle>,
     reason: Reason,
-    ready: bool,
+    ready: Result<bool, Reason>,
     wake: i64,
     consumed: i64,
 }
@@ -266,7 +282,7 @@ impl Endpoint {
             streams: vec![],
             active: None,
             reason: Reason::Restart,
-            ready,
+            ready: Ok(ready),
             start: START,
             contact_offset: 0,
             interrupted: None,
@@ -423,11 +439,17 @@ impl Endpoint {
                 if fresh {
                     self.cancel(&mut expected);
                 }
-                if fresh && self.ready {
+                if fresh && self.ready == Ok(true) {
                     let start = self.begin(h, o, cut, &mut expected);
                     expected.push(Effect::Accept(start));
                 } else {
-                    expected.push(Effect::Refuse(h, o, Reason::Restart));
+                    // H names its own fault, so that only H tries again.
+                    let why = self.ready.err().filter(|_| fresh);
+                    let why = why.unwrap_or(Reason::Restart);
+                    if fresh {
+                        self.reason = why;
+                    }
+                    expected.push(Effect::Refuse(h, o, why));
                 }
             }
             Event::Ended(b, why) => {
@@ -494,22 +516,30 @@ impl Endpoint {
             }
         }
         if self.low
-            && self.ready
+            && self.ready != Ok(false)
             && permitted
             && (self.pending() || self.wanted() > self.covered())
             && let Some(link) = self.links.iter().copied().find(|&h| self.keeper.agreed(h))
         {
-            self.cancel(&mut expected);
-            let o = Open {
-                audience: self.audience,
-                opener: DEVICES[0],
-                start: self.start,
-                counter: u64::try_from(self.attempts.len()).unwrap() + 1,
-                covers: self.wanted(),
-            };
-            self.attempts.push(o);
-            let s = self.begin(link, o, cut, &mut expected);
-            expected.push(Effect::Open(s, o));
+            if let Err(why) = self.ready {
+                // The demand waits for the store.
+                if let Some((s, _)) = self.active.take() {
+                    expected.push(Effect::Cancel(s.binding, why));
+                }
+                self.reason = why;
+            } else {
+                self.cancel(&mut expected);
+                let o = Open {
+                    audience: self.audience,
+                    opener: DEVICES[0],
+                    start: self.start,
+                    counter: u64::try_from(self.attempts.len()).unwrap() + 1,
+                    covers: self.wanted(),
+                };
+                self.attempts.push(o);
+                let s = self.begin(link, o, cut, &mut expected);
+                expected.push(Effect::Open(s, o));
+            }
         }
         let facts = Facts {
             keeper: &self.keeper,
@@ -549,6 +579,8 @@ impl Endpoint {
 #[derive(Clone, Copy)]
 enum Input {
     Change(usize, bool),
+    /// The store cannot be read from now on.
+    Unreadable(usize),
     Callback(usize, Event),
     Second,
     Restart(usize),
@@ -601,9 +633,25 @@ fn wants_cross_delayed_opens_and_explained_ends() {
             for (i, e) in ends.iter().enumerate().filter(|(_, e)| !e.links.is_empty()) {
                 choices.extend([Input::Change(i, true); 2]);
                 choices.push(Input::Change(i, false));
+                choices.push(Input::Unreadable(i));
                 choices.push(Input::Callback(i, Event::Committed));
+                if e.reason == Reason::PeerFailed && e.active.is_none() {
+                    choices.extend([Input::Callback(i, Event::Committed); 4]);
+                    // The other side has the fault and starts again.
+                    if ends[1 - i].active.is_none() {
+                        choices.extend([Input::Callback(1 - i, Event::Trigger); 4]);
+                    }
+                }
                 if let Some((s, stage)) = e.active {
-                    let why = pick(&tc, &[Reason::Restart, Reason::Local, Reason::Protocol]);
+                    let why = pick(
+                        &tc,
+                        &[
+                            Reason::Restart,
+                            Reason::Local,
+                            Reason::PeerFailed,
+                            Reason::Protocol,
+                        ],
+                    );
                     choices.push(Input::Callback(i, Event::Ended(s.binding, Some(why))));
                     // The other writer can still be carrying this generation
                     // when the first Open fails. Leave both delivery orders.
@@ -669,6 +717,9 @@ fn wants_cross_delayed_opens_and_explained_ends() {
             if !opens.is_empty() {
                 let i = tc.draw(gs::integers::<usize>().max_value(opens.len() - 1));
                 choices.extend([Input::Receive(i); 5]);
+                if ends[1].pair.state() == State::Idle(Reason::PeerFailed) {
+                    choices.extend([Input::Receive(i); 8]);
+                }
                 choices.extend([Input::Fail(i); 2]);
                 if ends[1].pair.newest().is_none() && !ends[0].pair.current(opens[i].0.binding) {
                     choices.push(Input::UnseenReset(i));
@@ -775,8 +826,13 @@ fn wants_cross_delayed_opens_and_explained_ends() {
                     writes = [writes[1], None];
                 }
                 Input::Change(i, ready) => {
-                    ends[i].ready = ready;
+                    ends[i].ready = Ok(ready);
                     inputs.push((i, Event::Trigger));
+                }
+                Input::Unreadable(i) => {
+                    ends[i].ready = Err(Reason::Local);
+                    let event = pick(&tc, &[Event::Trigger, Event::Committed]);
+                    inputs.push((i, event));
                 }
                 Input::Callback(i, e) => inputs.push((i, e)),
                 Input::Send(i) => {
@@ -879,7 +935,7 @@ fn wants_cross_delayed_opens_and_explained_ends() {
                             after.demand(),
                         );
                     }
-                    if before.state == State::Idle(Reason::Local) && e.ready {
+                    if before.state == State::Idle(Reason::Local) && e.ready == Ok(true) {
                         assert!(matches!(
                             effects.last(),
                             Some(Effect::Open(..) | Effect::WakeNetwork)
@@ -1042,7 +1098,7 @@ fn open_crosses_agreement_and_introduction() {
             let facts = Facts {
                 keeper: &k,
                 trust: &t,
-                ready: true,
+                ready: Ok(true),
                 cut: 1,
                 observed: 0,
             };

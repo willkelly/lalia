@@ -1,0 +1,13 @@
+device 9se5-51d6-v1p1 confirmed=true active=true founder=true
+device pj0y-kkr7-kaxp confirmed=true active=true founder=false
+app settings None
+channel "General" archived=false unread=Some(3) muted=false dimmed=false unconfirmed=0
+  24604601b13221facf82ac0e0d14fba2b06608ef56e11cd903baac4596ccf561713374d8520786059b17a5ae3565c3c8 Shown by "ada" mine=false delivered=None at 1798251718741 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  a255b4ce41cde8623795f2164e816dde94cad3c87bd630dc84ecd2842d834c7dad42cd99fd30059df075d2ae2cd296d8 Shown by "bo" mine=true delivered=Some(true) at 1798251718777 "Hi Ada" edited=false answers Some("24604601b13221facf82ac0e0d14fba2b06608ef56e11cd903baac4596ccf561713374d8520786059b17a5ae3565c3c8") 👍 by ["ada"]
+  a255b4ce41cde8623795f2164e816dde94cad3c87bd630dc84ecd2842d834c7d1354be7dcc9697773d8492bb8846d61b Deleted by "bo" mine=true delivered=Some(true) at 1798251718781 "" edited=false answers None
+  24604601b13221facf82ac0e0d14fba2b06608ef56e11cd903baac4596ccf5617e31b236d28954c5969b4cbaaa8af159 Shown by "ada" mine=false delivered=None at 1798251718804 "The file of ada" edited=false answers None
+  a255b4ce41cde8623795f2164e816dde94cad3c87bd630dc84ecd2842d834c7daf0ec757d8ba359295ca8f22df61c7f7 Shown by "bo" mine=true delivered=Some(true) at 1798251718817 "The file of bo" edited=false answers None
+  24604601b13221facf82ac0e0d14fba2b06608ef56e11cd903baac4596ccf56196ef00ee04cfada4ca2331536d690461 Shown by "ada" mine=false delivered=None at 1798251718862 "How are you?" edited=true answers None
+dm "ada" archived=false unread=Some(1) muted=false dimmed=false unconfirmed=0
+  24604601b13221facf82ac0e0d14fba2b06608ef56e11cd903baac4596ccf561830d2124bb8a32d9073f19d828b26920 Shown by "ada" mine=false delivered=None at 1798251718881 "Only for you" edited=false answers None
+  a255b4ce41cde8623795f2164e816dde94cad3c87bd630dc84ecd2842d834c7dcf8fd3ecd657a327a9662fb655d9b026 Shown by "bo" mine=true delivered=Some(true) at 1798251718913 "Thank you" edited=false answers None

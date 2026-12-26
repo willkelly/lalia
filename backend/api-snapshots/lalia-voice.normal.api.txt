@@ -1,4 +1,6 @@
-  pub field lalia_voice::mix::Position.degrees: f32
+  lalia_voice::noise::Strong::fn hush(self: &mut Self)
+  lalia_voice::noise::Strong::fn run(self: &mut Self, input: &Block, output: &mut Block) -> Option<u32>
+  pub field lalia_voice::mix::Mixer.positional: bool
   pub field lalia_voice::rate::Path.lost: u64
   pub field lalia_voice::rate::Path.minimum: std::time::Duration
   pub field lalia_voice::rate::Path.rtt: std::time::Duration
@@ -7,120 +9,162 @@
   pub field lalia_voice::wire::Frame.message: Message
   pub field lalia_voice::wire::Recovery.loss: std::num::NonZeroU64
   pub field lalia_voice::wire::Recovery.request: std::num::NonZeroU64
-  variant lalia_voice::mix::Layout::Headphones
-  variant lalia_voice::mix::Layout::Mono
-  variant lalia_voice::mix::Layout::Stereo
   variant lalia_voice::mix::Source::Concealed
   variant lalia_voice::mix::Source::Real
   variant lalia_voice::mix::Source::Silent
+  variant lalia_voice::noise::State::Broken
+  variant lalia_voice::noise::State::Loading
+  variant lalia_voice::noise::State::Slow
+  variant lalia_voice::noise::State::Strong
   variant lalia_voice::rate::Rate::High
   variant lalia_voice::rate::Rate::Low
   variant lalia_voice::rate::Rate::Medium
+  variant lalia_voice::wire::Kind::App
+  variant lalia_voice::wire::Kind::Voice
   variant lalia_voice::wire::Lane::Encoded
   variant lalia_voice::wire::Lane::Received
+  variant lalia_voice::wire::Lane::Shared
   variant lalia_voice::wire::Lane::ToPeer
   variant lalia_voice::wire::Lane::ToRunner
-  variant lalia_voice::wire::Message::Bind { stream: std::num::NonZeroU64, account: [u8; 32] }
+  variant lalia_voice::wire::Message::Bind { stream: std::num::NonZeroU64, account: [u8; 32], kind: Kind }
   variant lalia_voice::wire::Message::Close
   variant lalia_voice::wire::Message::Closed
-  variant lalia_voice::wire::Message::Deafen(bool)
   variant lalia_voice::wire::Message::Encoded { request: std::num::NonZeroU64, packet: Packet }
   variant lalia_voice::wire::Message::Flush(std::num::NonZeroU64)
   variant lalia_voice::wire::Message::Gate { request: std::num::NonZeroU64, open: bool }
-  variant lalia_voice::wire::Message::Mic { request: std::num::NonZeroU64, success: bool }
-  variant lalia_voice::wire::Message::Open { genesis: [u8; 32], call: [u8; 32] }
-  variant lalia_voice::wire::Message::OutputLost(std::num::NonZeroU64)
-  variant lalia_voice::wire::Message::Prepare(std::num::NonZeroU64)
+  variant lalia_voice::wire::Message::Mic { request: std::num::NonZeroU64, state: Microphone }
+  variant lalia_voice::wire::Message::Open
+  variant lalia_voice::wire::Message::OutputLost { loss: std::num::NonZeroU64, chosen: bool }
+  variant lalia_voice::wire::Message::Place { stream: std::num::NonZeroU64, degrees: i8 }
+  variant lalia_voice::wire::Message::Plays(bool)
+  variant lalia_voice::wire::Message::Prepare { request: std::num::NonZeroU64, way: Way }
   variant lalia_voice::wire::Message::Rate { request: std::num::NonZeroU64, rate: crate::rate::Rate, loss: u8 }
   variant lalia_voice::wire::Message::Ready { recovery: Option<Recovery>, route: Route }
   variant lalia_voice::wire::Message::Received { stream: std::num::NonZeroU64, arrival_us: u64, packet: Packet }
   variant lalia_voice::wire::Message::Revalidate(Recovery)
-  variant lalia_voice::wire::Route::Headphones
+  variant lalia_voice::wire::Message::Second
+  variant lalia_voice::wire::Message::Shared(Packet)
+  variant lalia_voice::wire::Message::Volume { stream: std::num::NonZeroU64, percent: u8 }
+  variant lalia_voice::wire::Microphone::Failed
+  variant lalia_voice::wire::Microphone::Missing
+  variant lalia_voice::wire::Microphone::Ready
+  variant lalia_voice::wire::Microphone::Refused
+  variant lalia_voice::wire::Microphone::Runs
+  variant lalia_voice::wire::Route::Duplex
   variant lalia_voice::wire::Route::ListenOnly
-  variant lalia_voice::wire::Route::MonoEchoControlled
+  variant lalia_voice::wire::Way::Hold
+  variant lalia_voice::wire::Way::Open
+  variant lalia_voice::wire::Way::Speak
 impl AsRef<[u8]> for lalia_voice::wire::Bytes
-impl Clone for lalia_voice::mix::Layout
-impl Clone for lalia_voice::mix::Position
 impl Clone for lalia_voice::mix::Source
+impl Clone for lalia_voice::noise::State
 impl Clone for lalia_voice::rate::Path
 impl Clone for lalia_voice::rate::Rate
 impl Clone for lalia_voice::wire::Frame
+impl Clone for lalia_voice::wire::Kind
 impl Clone for lalia_voice::wire::Lane
 impl Clone for lalia_voice::wire::Message
+impl Clone for lalia_voice::wire::Microphone
 impl Clone for lalia_voice::wire::Packet
 impl Clone for lalia_voice::wire::Recovery
 impl Clone for lalia_voice::wire::Route
-impl Copy for lalia_voice::mix::Layout
-impl Copy for lalia_voice::mix::Position
+impl Clone for lalia_voice::wire::Way
 impl Copy for lalia_voice::mix::Source
+impl Copy for lalia_voice::noise::State
 impl Copy for lalia_voice::rate::Path
 impl Copy for lalia_voice::rate::Rate
 impl Copy for lalia_voice::wire::Frame
+impl Copy for lalia_voice::wire::Kind
 impl Copy for lalia_voice::wire::Lane
 impl Copy for lalia_voice::wire::Message
+impl Copy for lalia_voice::wire::Microphone
 impl Copy for lalia_voice::wire::Packet
 impl Copy for lalia_voice::wire::Recovery
 impl Copy for lalia_voice::wire::Route
-impl Debug for lalia_voice::mix::Position
+impl Copy for lalia_voice::wire::Way
 impl Debug for lalia_voice::mix::Source
+impl Debug for lalia_voice::noise::State
 impl Debug for lalia_voice::rate::Rate
+impl Debug for lalia_voice::wire::Kind
 impl Debug for lalia_voice::wire::Lane
+impl Debug for lalia_voice::wire::Microphone
 impl Debug for lalia_voice::wire::Route
+impl Debug for lalia_voice::wire::Way
 impl Default for lalia_voice::mix::Limiter
+impl Default for lalia_voice::mix::Mixer
+impl Default for lalia_voice::mix::Talker
+impl Default for lalia_voice::noise::Noise
 impl Default for lalia_voice::rate::Controller
 impl Default for lalia_voice::rate::Rate
 impl Default for lalia_voice::wire::DeviceOutput
 impl Default for lalia_voice::wire::PeerOutput
-impl Eq for lalia_voice::mix::Layout
 impl Eq for lalia_voice::mix::Source
+impl Eq for lalia_voice::noise::State
 impl Eq for lalia_voice::rate::Rate
 impl Eq for lalia_voice::wire::Frame
+impl Eq for lalia_voice::wire::Kind
 impl Eq for lalia_voice::wire::Lane
 impl Eq for lalia_voice::wire::Message
+impl Eq for lalia_voice::wire::Microphone
 impl Eq for lalia_voice::wire::Packet
 impl Eq for lalia_voice::wire::Recovery
 impl Eq for lalia_voice::wire::Route
-impl PartialEq for lalia_voice::mix::Layout
-impl PartialEq for lalia_voice::mix::Position
+impl Eq for lalia_voice::wire::Way
 impl PartialEq for lalia_voice::mix::Source
+impl PartialEq for lalia_voice::noise::State
 impl PartialEq for lalia_voice::rate::Rate
 impl PartialEq for lalia_voice::wire::Frame
+impl PartialEq for lalia_voice::wire::Kind
 impl PartialEq for lalia_voice::wire::Lane
 impl PartialEq for lalia_voice::wire::Message
+impl PartialEq for lalia_voice::wire::Microphone
 impl PartialEq for lalia_voice::wire::Packet
 impl PartialEq for lalia_voice::wire::Recovery
 impl PartialEq for lalia_voice::wire::Route
-impl StructuralPartialEq for lalia_voice::mix::Layout
-impl StructuralPartialEq for lalia_voice::mix::Position
+impl PartialEq for lalia_voice::wire::Way
 impl StructuralPartialEq for lalia_voice::mix::Source
+impl StructuralPartialEq for lalia_voice::noise::State
 impl StructuralPartialEq for lalia_voice::rate::Rate
 impl StructuralPartialEq for lalia_voice::wire::Frame
+impl StructuralPartialEq for lalia_voice::wire::Kind
 impl StructuralPartialEq for lalia_voice::wire::Lane
 impl StructuralPartialEq for lalia_voice::wire::Message
+impl StructuralPartialEq for lalia_voice::wire::Microphone
 impl StructuralPartialEq for lalia_voice::wire::Packet
 impl StructuralPartialEq for lalia_voice::wire::Recovery
 impl StructuralPartialEq for lalia_voice::wire::Route
+impl StructuralPartialEq for lalia_voice::wire::Way
 pub const lalia_voice::BLOCK: usize
 pub const lalia_voice::FRAME: usize
 pub const lalia_voice::RATE: usize
+pub const lalia_voice::SHARED: usize
 pub const lalia_voice::mix::Limiter::LATENCY: usize
+pub const lalia_voice::noise::SURE: f32
+pub const lalia_voice::wire::MAX_PLACE: i8
 pub const lalia_voice::wire::MAX_STREAMS: usize
-pub enum lalia_voice::mix::Layout
+pub const lalia_voice::wire::MAX_VOLUME: u8
 pub enum lalia_voice::mix::Source
+pub enum lalia_voice::noise::State
 pub enum lalia_voice::rate::Rate
+pub enum lalia_voice::wire::Kind
 pub enum lalia_voice::wire::Lane
 pub enum lalia_voice::wire::Message
+pub enum lalia_voice::wire::Microphone
 pub enum lalia_voice::wire::Route
+pub enum lalia_voice::wire::Way
 pub lalia_voice::mix::Limiter::fn flush(self: &mut Self)
 pub lalia_voice::mix::Limiter::fn process(self: &mut Self, bus: &mut Stereo)
-pub lalia_voice::mix::Mixer::fn flush(self: &mut Self)
-pub lalia_voice::mix::Mixer::fn new(layout: Layout) -> Self
+pub lalia_voice::mix::Mixer::fn rebuild<'a>(self: &mut Self, survivors: impl Iterator<Item = &'a Talker>)
 pub lalia_voice::mix::Mixer::fn remote(self: &mut Self, talker: &mut Talker, source: Source, samples: &[f32; 480])
-pub lalia_voice::mix::Mixer::fn render(self: &mut Self, media: &Stereo, capture: Option<&[f32; 480]>, output: &mut Stereo)
-pub lalia_voice::mix::Seats::fn new(genesis: [u8; 32], call: [u8; 32]) -> Self
-pub lalia_voice::mix::Seats::fn reserve(self: &mut Self, account: [u8; 32]) -> Position
-pub lalia_voice::mix::Talker::fn new(position: Position, layout: Layout) -> Self
+pub lalia_voice::mix::Mixer::fn render(self: &mut Self, media: &Stereo, capture: Option<&[f32; 480]>, echoes: bool, output: &mut Stereo)
+pub lalia_voice::mix::Talker::fn place(self: &mut Self, degrees: i8)
 pub lalia_voice::mix::Talker::fn volume(self: &mut Self, value: f32)
+pub lalia_voice::noise::Noise::fn loaded(self: &mut Self, strong: Option<S>)
+pub lalia_voice::noise::Noise::fn pause(self: &mut Self)
+pub lalia_voice::noise::Noise::fn run(self: &mut Self, on: bool, input: &Block, light: &Block, sure: f32, output: &mut Block)
+pub lalia_voice::noise::Noise::fn slowest(self: &Self) -> [u32; 4]
+pub lalia_voice::noise::Noise::fn state(self: &Self) -> State
+pub lalia_voice::noise::Noise::fn turn(self: &mut Self, on: bool) -> bool
 pub lalia_voice::rate::Controller::fn loss_percent(self: &Self) -> u32
 pub lalia_voice::rate::Controller::fn migrated(self: &mut Self)
 pub lalia_voice::rate::Controller::fn observe(self: &mut Self, paths: &[Path])
@@ -132,20 +176,23 @@ pub lalia_voice::wire::DeviceOutput::fn ready(self: &mut Self, token: Option<Rec
 pub lalia_voice::wire::DeviceOutput::fn revalidate(self: &mut Self, token: Recovery) -> bool
 pub lalia_voice::wire::Frame::fn encode(self: &Self) -> io::Result<Bytes>
 pub lalia_voice::wire::Frame::fn lane(self: &Self) -> Lane
-pub lalia_voice::wire::Outbox::fn bind(self: &mut Self, generation: std::num::NonZeroU64, account: [u8; 32]) -> io::Result<std::num::NonZeroU64>
+pub lalia_voice::wire::Outbox::fn bind(self: &mut Self, generation: std::num::NonZeroU64, account: [u8; 32], kind: Kind) -> io::Result<std::num::NonZeroU64>
 pub lalia_voice::wire::Outbox::fn capture(self: &mut Self, generation: std::num::NonZeroU64, request: std::num::NonZeroU64) -> io::Result<()>
 pub lalia_voice::wire::Outbox::fn control(self: &mut Self, frame: Frame) -> io::Result<()>
 pub lalia_voice::wire::Outbox::fn encoded(self: &mut Self, generation: std::num::NonZeroU64, request: std::num::NonZeroU64, packet: Packet, permit: P) -> bool
 pub lalia_voice::wire::Outbox::fn flush(self: &mut Self, generation: std::num::NonZeroU64, stream: std::num::NonZeroU64) -> io::Result<()>
+pub lalia_voice::wire::Outbox::fn from_app(generation: std::num::NonZeroU64) -> Self
 pub lalia_voice::wire::Outbox::fn pending(self: &Self) -> Option<Lane>
 pub lalia_voice::wire::Outbox::fn purge(self: &mut Self)
 pub lalia_voice::wire::Outbox::fn received(self: &mut Self, generation: std::num::NonZeroU64, stream: std::num::NonZeroU64, arrival_us: u64, packet: Packet, permit: P) -> bool
+pub lalia_voice::wire::Outbox::fn shared(self: &mut Self, generation: std::num::NonZeroU64, packet: Packet, permit: P) -> bool
 pub lalia_voice::wire::Outbox::fn to_peer() -> Self
 pub lalia_voice::wire::Outbox::fn to_runner() -> Self
 pub lalia_voice::wire::Outbox::fn write(self: &mut Self, allowed: impl FnMut(&P) -> bool, send: impl FnOnce(Lane, &[u8]) -> io::Result<usize>) -> io::Result<()>
 pub lalia_voice::wire::Packet::fn new(sequence: u32, opus: &[u8]) -> Option<Self>
 pub lalia_voice::wire::Packet::fn opus(self: &Self) -> &[u8]
 pub lalia_voice::wire::Packet::fn sequence(self: &Self) -> u32
+pub lalia_voice::wire::Packet::fn shared(sequence: u32, opus: &[u8]) -> Option<Self>
 pub lalia_voice::wire::PeerOutput::fn live(self: &Self) -> bool
 pub lalia_voice::wire::PeerOutput::fn lost(self: &mut Self, loss: std::num::NonZeroU64, request: std::num::NonZeroU64) -> Option<Recovery>
 pub lalia_voice::wire::PeerOutput::fn newer(self: &Self, loss: std::num::NonZeroU64) -> bool
@@ -156,13 +203,13 @@ pub lalia_voice::wire::Reader::fn new(lane: Lane) -> Self
 pub lalia_voice::wire::Reader::fn read(self: &mut Self, input: impl Read) -> io::Result<Frame>
 pub mod lalia_voice
 pub mod lalia_voice::mix
+pub mod lalia_voice::noise
 pub mod lalia_voice::rate
 pub mod lalia_voice::wire
 pub struct lalia_voice::mix::Limiter
 pub struct lalia_voice::mix::Mixer
-pub struct lalia_voice::mix::Position
-pub struct lalia_voice::mix::Seats
 pub struct lalia_voice::mix::Talker
+pub struct lalia_voice::noise::Noise<S>
 pub struct lalia_voice::rate::Controller
 pub struct lalia_voice::rate::Path
 pub struct lalia_voice::wire::Bytes
@@ -173,7 +220,9 @@ pub struct lalia_voice::wire::Packet
 pub struct lalia_voice::wire::PeerOutput
 pub struct lalia_voice::wire::Reader
 pub struct lalia_voice::wire::Recovery
+pub trait lalia_voice::noise::Strong
 pub type lalia_voice::mix::Stereo = [[f32; 2]; 480]
+pub type lalia_voice::noise::Block = [f32; 480]
 pub use lalia_voice::mix::Limiter (= limiter::Limiter)
 pub use lalia_voice::wire::DeviceOutput (= output::DeviceOutput)
 pub use lalia_voice::wire::Outbox (= queue::Outbox)

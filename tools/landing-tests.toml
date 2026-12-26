@@ -5,39 +5,60 @@
 # `landing_tests.py write SUITE < LOG` puts the numbers of a finished run in here.
 # If a number falls, the commit message says why.
 #
+# With LALIA_SELECTS=FILE the suites rust and node and one batch of the main history write
+# down every SQL text of the core and whether it gave a row; `landing_tests.py selects FILE`
+# then names each SELECT that never did. [never_a_row] says for which that is right, and
+# what follows from the "no". It does not see a subquery, or a count that is always 0.
+# If a changed draw makes a rare text silent, the answer is a small test of that text. A
+# new entry is right only where a wrong "no" does no harm.
+#
 # In [not_run], `skip TEXT` is the reason with which tests skip themselves, `feature
 # CRATE/NAME` a feature that no suite names, `file PATH` a file that no suite runs (* is
 # anything). Files are found by name: a test in a file without "test" in its name is
 # seen only in Rust.
 
 # Features that are off by default and that a suite turns on.
-features = ["*/test-support", "lalia-voice/opus"]
+# The tests of lalia-screen turn on its invented pictures themselves.
+features = ["*/test-support", "*/convert", "lalia-voice/opus", "lalia-screen/codec", "lalia-screen/drawn"]
 
-# All of the workspace but the two suites after it. lalia-api turns on test-support.
+# All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
-command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice"
-passed = 123
+command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
+passed = 354
+skipped = 1
+
+# Alone, because a call with any other package would turn on test-support.
+[suite.product]
+command = "cargo test --offline --locked --release -p lalia-test-fixtures"
+passed = 1
 skipped = 0
 
-# Every test file of the crate but the two that the seeds run.
+# Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
-command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 85
+command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
+passed = 141
 skipped = 1
+
+# On one thread: its tests open and close many stores in one process. Side by side they
+# are no faster, and `saved_row_class_controls_membership_and_count` takes 31 s, not 2.
+[suite.props]
+command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --test feature_props -- --test-threads=1"
+passed = 12
+skipped = 0
 
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 126
+passed = 135
 skipped = 0
 
 # Needs libopus: the shell of desktop.scm has it.
 [suite.voice]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-voice --features opus"
-passed = 57
+passed = 80
 skipped = 0
 
-# The same shell: its libraries are compared with those of the download.
+# The shell of desktop.scm too: its libraries are compared with those of the download.
 [suite.voicelibs]
 command = "python3 -B tool/voice-libs-test.py -v"
 files = ["tool/voice-libs-test.py"]
@@ -47,31 +68,29 @@ skipped = 0
 # LALIA_API_LIB names the library of lalia-api with test-support. liblalia_service.so
 # and libdevices.so (its example `devices`) stand next to it.
 [suite.app]
-command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded $(find test -name '*_test.dart' | sort | grep -v '/notes_\\(authors\\|model\\)_test')"
+command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded test"
 files = ["app/test/*_test.dart"]
-passed = 2055
-skipped = 1
-
-[suite.notes]
-command = "cd app && flutter test --no-pub --concurrency=2 --reporter expanded test/notes_authors_test.dart test/notes_model_test.dart"
-passed = 42
+passed = 1627
 skipped = 0
-# Faults of the old editor, which opus/notes replaces. The draws hit them now and then.
-# Only a failure at exactly these places is known; both go with the old editor.
-[suite.notes.known_red]
-"app/test/notes_model_test.dart:521" = "the other author's deletion is undone"
-"app/test/notes_model_test.dart:813" = "the caret leaves what was typed"
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
 command = "cargo build --offline --locked --release -p lalia-api --bin lalia-bridge && LALIA_BRIDGE=${CARGO_TARGET_DIR:-$PWD/target}/release/lalia-bridge ${PYTHON:-python3} -B -m unittest discover -v -s bridge"
 files = ["bridge/test_*.py"]
-passed = 127
+passed = 203
 skipped = 3
 
+# test_planted.py builds a small crate, so it needs cargo, git and patch. The start program needs a static C library.
 [suite.tool]
-command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
-files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py"]
+command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
+files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
+passed = 36
+skipped = 0
+
+# LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
+# Every step of both ways round counts.
+[suite.versions]
+command = "cargo build --offline --locked --release -p lalia-api --features convert --example trial_peer --example convert_profile && python3 -B tool/two-computer-trial.py --programs ${LALIA_OLD_PROGRAM:?the kept trial_peer of the first version} ${CARGO_TARGET_DIR:-$PWD/target}/release/examples/trial_peer --seed 145"
 passed = 20
 skipped = 0
 
@@ -79,33 +98,67 @@ skipped = 0
 [suite.cloudflare]
 command = "cd cloudflare && node --test"
 files = ["cloudflare/*.test.mjs"]
-passed = 48
+passed = 67
 skipped = 0
 
 # FLUTTER_ENGINE names the engine folder of a Flutter SDK. Needs docker and the image of
 # tool/linux-runner/Dockerfile. It counts the files that the compiler of the download reads.
 [suite.runner]
 command = "tool/linux-runner/check.sh"
-passed = 5
+passed = 7
+skipped = 0
+
+# In `guix shell -m manifest.scm glib dbus pkg-config`. It starts a message bus of its own
+# and loads a scripted sound library, so it shows and plays nothing.
+[suite.notifier]
+command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && cd app/linux/runner && g++ -std=c++17 -shared -fPIC -pthread chime_test_pulse.cc -o $t/pulse.so && g++ -std=c++17 -pthread notifier_test.cc notifier.cc chime.cc -o $t/check $(pkg-config --cflags --libs gio-2.0) -ldl && $t/check $t/pulse.so"
+files = ["app/linux/runner/notifier_test.cc"]
+passed = 3
+skipped = 0
+
+# In the shell of desktop.scm. The stretcher of the film's sound, and the lock that holds
+# sleep back, against an invented logind on a message bus of its own. Neither plays sound.
+[suite.playback]
+command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && export CPLUS_INCLUDE_PATH=\"$GUIX_ENVIRONMENT/include\" && cd app/linux/runner && g++ -std=c++17 -O2 -Wall -Werror tempo.cc tempo_test.cc -o $t/tempo $(pkg-config --cflags --libs gstreamer-audio-1.0 rubberband) && g++ -std=c++17 -Wall -Werror sleep_lock.cc sleep_lock_test.cc -o $t/sleep $(pkg-config --cflags --libs gio-unix-2.0) && $t/tempo && echo '# pass 1' && $t/sleep && echo '# pass 1'"
+files = ["app/linux/runner/tempo_test.cc", "app/linux/runner/sleep_lock_test.cc"]
+passed = 2
+skipped = 0
+
+# In `guix shell -m manifest.scm gtk+@3 wayland wayland-protocols sway pkg-config xz zlib`.
+# It starts a Sway of its own without a screen.
+[suite.awake]
+command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && x=$(pkg-config --variable=pkgdatadir wayland-protocols)/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml && wayland-scanner client-header $x $t/idle-inhibit-client.h && wayland-scanner private-code $x $t/idle.c && gcc -c $t/idle.c -o $t/idle.o $(pkg-config --cflags wayland-client) && cd app/linux/runner && g++ -std=c++17 -Wall -Wextra -Werror -I. -I$t full_screen.cc screen_awake.cc screen_awake_test.cc $t/idle.o -o $t/check $(pkg-config --cflags --libs gtk+-3.0 gdk-wayland-3.0 wayland-client) && python3 -B ../../../tool/linux-awake.py $t/check && echo '# pass 1'"
+files = ["app/linux/runner/screen_awake_test.cc"]
+passed = 1
 skipped = 0
 
 [not_run]
 "skip started by a_killed_device_is_noticed" = "that test runs it, as a process to kill"
+"skip started by the histories" = "every_history_can_still_join runs it, as a process to cut off"
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
-"skip LALIA_WEB is not set" = "OPEN: needs a web build"
 "feature */bundled-sqlite" = "chooses the SQLite of the phone and desktop builds, hides no test"
+"feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
+"feature lalia-screen/capture" = "OPEN: needs PipeWire and Docker, see README.md: tool/screen-trial/run.sh"
+"file backend/vendor/moq-video/*" = "the library's own tests, outside the workspace; most need a graphics card"
 "file old-sync-tests/*" = "tests of the old sync, outside the workspace, see old-sync-tests/README.md"
 "file app/*/RunnerTests/*" = "the empty tests of the Flutter template"
+"file backend/vendor/netwatch/*" = "the tests of the package need crates and rights that are not here; what we changed is tested in port_taken.rs"
+"file backend/vendor/noq-proto/*" = "the tests of the package need crates that are not here; what we changed is tested in path_numbers.rs and path_keep_alive.rs"
 "file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
+"file app/linux/runner/app_sound_test.cc" = "OPEN: tool/linux-sound.py runs it in the shell of desktop.scm, no landing does"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
-"file app/linux/runner/notifier_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
+"file tool/start/*-test.py" = "need a static C library and the packed app: .github/workflows/native.yml runs both"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"
 "file tool/linux-player-test.py" = "OPEN: needs a shell with GStreamer and a matching clang"
 "file tool/linux-loopback-test.py" = "OPEN: needs Xvfb, which no landing shell has"
 "file tool/test-member-relay.py" = "OPEN: needs a built relay and tool/linux-loopback"
-"file app/integration_test/*" = "OPEN: needs the built desktop app, see tool/linux-test"
-"file ux/test.py" = "OPEN: needs a web build and Bombadil"
+"file app/integration_test/*" = "OPEN: needs the built desktop app, see tool/linux-test. Nothing else runs the watching side of sharing there: the decoder, picture_channel.cc, picture_texture.cc and the tile"
+
+[never_a_row]
+"SELECT 1 FROM (SELECT * FROM *) WHERE (*) > (*) ORDER BY * LIMIT 1" = "the page of a test's own look at the store ended exactly at the last row; no: the look is complete"
+"SELECT 1 FROM ranks WHERE chat=?1 AND generation<?2 LIMIT 1" = "more old ranks than one cleanup may delete; no: the cleanup is over. The DELETE before it asks the same"
+"SELECT id FROM sync_records WHERE * AND sender=(SELECT short FROM names WHERE id=?) AND kind=1 AND damage IS NULL ORDER BY id LIMIT 1" = "OPEN: two devices have sealed for one reader, the first of them has no right to; no: the reader waits for the next seal. No test shows that the comparison is right"

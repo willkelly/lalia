@@ -1,12 +1,19 @@
 // The notifier against a scripted server on a bus of its own. The server
 // answers late, refuses, closes, restarts or never answers, in drawn orders.
+// And its sound against a scripted sound library.
 #include "notifier.h"
+
+#include <dlfcn.h>
+#include <glib/gstdio.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <random>
 #include <set>
+
+#include "chime.h"
 
 namespace {
 unsigned seed;
@@ -284,12 +291,128 @@ void history(GTestDBus* test) {
   g_dbus_connection_close_sync(bus, nullptr, nullptr);
   g_object_unref(bus);
 }
+
+// The library is missing until it is installed, the sound server comes and
+// goes, does not answer for a while or breaks off.
+void sounds(GTestDBus* test, const char* pulse) {
+  std::mt19937 random(seed);
+  auto draw = [&](unsigned n) { return random() % n; };
+  // The same library, steered from here.
+  auto* steer = dlopen(pulse, RTLD_NOW | RTLD_LOCAL);
+  check(steer != nullptr, "the scripted sound library");
+  auto* set = reinterpret_cast<void (*)(bool, bool, bool)>(
+      dlsym(steer, "fake_set"));
+  auto* count = reinterpret_cast<void (*)(int*, size_t*)>(
+      dlsym(steer, "fake_count"));
+  auto* wait =
+      reinterpret_cast<void (*)(int, int)>(dlsym(steer, "fake_wait"));
+  g_autofree char* folder = g_dir_make_tmp("lalia-chime-XXXXXX", nullptr);
+  check(folder != nullptr, "a folder");
+  const std::string library = std::string(folder) + "/pulse.so";
+  const std::string wave = std::string(folder) + "/chime.wav";
+  check(g_file_set_contents(wave.c_str(), std::string(144, 'x').c_str(), 144,
+                            nullptr),
+        "a sound file");
+  std::vector<std::string> told;
+  Chime chime(library, wave,
+              [&](const std::string& why) { told.push_back(why); });
+  Server server(test);
+  auto* bus = connect(test);
+  server.name("RequestName");
+  Notifier notifier(bus, "app", wave, [](auto&, auto&) {},
+                    [&] { chime.play(); });
+  bool installed = false, running = false, breaks = false;
+  std::string expected;  // The kind of the last reason.
+  size_t changes = 0;
+  for (int step = 0; step < 12; ++step) {
+    switch (draw(4)) {
+      case 0:
+        if (!installed) check(symlink(pulse, library.c_str()) == 0, "install");
+        installed = true;
+        break;
+      case 1:
+        running = !running;
+        break;
+      case 2:
+        breaks = !breaks;
+        break;
+      default:
+        break;
+    }
+    const bool held = installed && draw(2);
+    set(running, held, breaks);
+    int calls, after;
+    size_t bytes, heard;
+    count(&calls, &bytes);
+    const auto title = std::to_string(step);
+    notifier.show("a", {title, "text", true});
+    if (held) notifier.show("b", {title, "text", true});
+    for (settle(bus, server.bus); !server.pending.empty();
+         settle(bus, server.bus))
+      server.answer(true);
+    // The notifications are there, whatever the sound does.
+    std::multiset<std::string> titles;
+    for (auto& [id, note] : server.shown) titles.insert(note.title);
+    check(titles.count(title) == (held ? 2 : 1), "the sound held it back");
+    if (held) check(chime.playing(), "a sound without an answer has ended");
+    set(running, false, breaks);
+    while (chime.playing()) g_main_context_iteration(nullptr, TRUE);
+    count(&after, &heard);
+    // One that comes while another one waits is dropped.
+    check(after - calls == (installed ? 1 : 0), "one sound at a time");
+    check(heard - bytes == (installed && running && !breaks ? 100 : 0),
+          "the whole sound");
+    const std::string kind = !installed ? "the sound library is missing: "
+                             : !running ? "no sound server: "
+                             : breaks   ? "the sound broke off: "
+                                        : "";
+    changes += kind != expected;
+    expected = kind;
+    check(told.size() == changes, "each reason is told once");
+    check(chime.silence().compare(0, kind.size(), kind) == 0 &&
+              chime.silence().empty() == kind.empty(),
+          "the reason");
+    check(told.empty() || told.back() == chime.silence(), "the last reason");
+  }
+  // Nobody is told after the end, also not by a sound that still waits.
+  told.clear();
+  int calls = 0;
+  if (installed) {
+    size_t bytes;
+    count(&calls, &bytes);
+    set(false, true, false);
+    Chime ended(library, wave,
+                [&](const std::string& why) { told.push_back(why); });
+    ended.play();
+    wait(calls + 1, 0);
+  }
+  set(false, false, false);
+  if (installed) wait(0, calls + 1);
+  while (g_main_context_iteration(nullptr, FALSE)) {
+  }
+  check(told.empty(), "told after the end");
+  notifier.close_all();
+  // Else the server gets this call after its end.
+  settle(bus, server.bus);
+  g_dbus_connection_close_sync(bus, nullptr, nullptr);
+  g_object_unref(bus);
+  g_unlink(library.c_str());
+  g_unlink(wave.c_str());
+  g_rmdir(folder);
+}
 }  // namespace
 
-int main() {
+int main(int count, char** args) {
+  check(count == 2, "usage: notifier_check SOUND-LIBRARY");
   auto* bus = g_test_dbus_new(G_TEST_DBUS_NONE);
   g_test_dbus_up(bus);
-  for (; seed < 2000; ++seed) history(bus);
+  g_autofree char* pulse = g_canonicalize_filename(args[1], nullptr);
+  // The landing counts the parts that came to their end.
+  int passed = 0;
+  for (; seed < 300; ++seed) sounds(bus, pulse);
+  ++passed;
+  for (seed = 0; seed < 2000; ++seed) history(bus);
+  ++passed;
   // Without a bus there is only the ring.
   int rings = 0;
   Notifier none(nullptr, "app", "", [](auto&, auto&) {}, [&] { ++rings; });
@@ -297,7 +420,8 @@ int main() {
   none.close("a");
   none.close_all();
   check(rings == 1, "no bus");
+  ++passed;
   g_test_dbus_down(bus);
   g_object_unref(bus);
-  std::puts("notifier: ok");
+  std::printf("# pass %d\n", passed);
 }

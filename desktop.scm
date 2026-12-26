@@ -1,4 +1,4 @@
-(use-modules (guix gexp) (guix profiles))
+(use-modules (gnu packages linux) (guix gexp) (guix profiles))
 (include "tool/linux-runtime.scm")
 
 ;; Use with -m manifest.scm and tool/linux-build. Before configuring CMake:
@@ -15,8 +15,10 @@
     "python-cbor2" "python-pynacl" "python-cryptography"))
  (cons* (manifest-entry (name "gst-plugins-good") (version good-version)
                         (item player-plugins))
+        (manifest-entry (name "lalia-noise-model") (version "3")
+                        (item noise-model))
         (package->manifest-entry desktop-mesa "bin")
-        ;; The server, monitor and autospawn control are test tools only.
+        ;; The servers, monitor and autospawn control are test tools only.
         ;; The runner links the client-only voice-pulse below.
         (manifest-entry
          (name "pulse-test-tools") (version (package-version pulse-base))
@@ -24,5 +26,20 @@
                            `(("bin/pulseaudio" ,(file-append pulseaudio "/bin/pulseaudio"))
                              ("bin/pactl" ,(file-append pulseaudio "/bin/pactl"))
                              ("bin/parec" ,(file-append pulseaudio "/bin/parec"))))))
+        (manifest-entry
+         (name "pipewire-test-tools") (version (package-version pipewire))
+         (item (file-union "pipewire-test-tools"
+                           `(("bin/pipewire" ,(file-append pipewire "/bin/pipewire"))
+                             ("bin/pipewire-pulse" ,(file-append pipewire "/bin/pipewire-pulse"))
+                             ("bin/wireplumber" ,(file-append wireplumber "/bin/wireplumber"))))))
+        ;; Only lalia-share links this library, never the app. Its programs
+        ;; stay out of the shell, because the tests start those above.
+        (manifest-entry
+         (name "pipewire-library") (version (package-version pipewire))
+         (item (file-union "pipewire-library"
+                           `(("lib/pkgconfig/libpipewire-0.3.pc"
+                              ,(file-append pipewire "/lib/pkgconfig/libpipewire-0.3.pc"))
+                             ("lib/pkgconfig/libspa-0.2.pc"
+                              ,(file-append pipewire "/lib/pkgconfig/libspa-0.2.pc"))))))
         (map package->manifest-entry
-             (cons* voice-apm voice-abseil voice-opus voice-pulse desktop-gtk desktop-gst))))
+             (cons* voice-apm voice-abseil voice-rnnoise voice-opus voice-pulse player-tempo desktop-gtk desktop-gst))))

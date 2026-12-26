@@ -37,8 +37,11 @@ class DevicesIo implements DevicesPort {
         DeviceAct.leave => NetworkAskDto.removeDevice,
         DeviceAct.removePerson => NetworkAskDto.removeMember,
         DeviceAct.letIn => NetworkAskDto.letIn,
+        DeviceAct.makeAdmin => NetworkAskDto.makeAdmin,
+        DeviceAct.removeAdmin => NetworkAskDto.removeAdmin,
       },
       targetHex: ask.target ?? '',
+      seen: ask.seen,
     );
     return (request: asked.request, refused: asked.refused);
   }
@@ -114,6 +117,7 @@ class SignInIo extends ServiceIo implements SignInPort {
     String folder,
     Account account,
     Uint8List roster,
+    DateTime? time,
     void Function(bool other) waiting,
   ) => _whenFree(
     folder,
@@ -127,6 +131,7 @@ class SignInIo extends ServiceIo implements SignInPort {
         defaultChatIdHex: '',
         rosterCbor: roster,
       ),
+      serviceTime: time,
       localOnly: _env['LALIA_V2_LOCAL_ONLY'] == '1',
     ),
   );

@@ -11,10 +11,10 @@ import '../core/private_files.dart';
 import '../core/protocol.dart' show isEndpointId;
 import 'drafts.dart';
 
-NoteDrafts? draftsFor(Core core) => core is DraftStore
-    ? NoteDrafts.using(NodeDraftStorage(core))
+SessionDrafts? draftsFor(Core core) => core is DraftStore
+    ? SessionDrafts(NodeDraftStorage(core))
     : core is LocalCore && core.stateFile != null && Platform.isLinux
-    ? NoteDrafts.using(
+    ? SessionDrafts(
         DraftWorker(core.stateFile!, peer: core is LineCore ? core : null),
       )
     : null;
@@ -67,8 +67,8 @@ class DraftWorker implements DraftWriter {
   }
 
   @override
-  Future<void> replace(DraftCheckpoint notes) async {
-    _commands!.send(notes);
+  Future<void> replace(DraftCheckpoint drafts) async {
+    _commands!.send(drafts);
     await _receive<bool>();
   }
 
@@ -116,12 +116,10 @@ Future<void> _serve((String, SendPort, bool) start) async {
           case DraftProfile profile:
             storage = selected
                 ? PeerDraftStorage(exchange)
-                : profile.networkId == null
-                ? DraftStorage(file)
                 : NetworkDraftStorage(file);
             replies.send(await storage.open(profile));
-          case DraftCheckpoint notes:
-            await storage.replace(notes);
+          case DraftCheckpoint drafts:
+            await storage.replace(drafts);
             replies.send(true);
           case _Control.setAside:
             replies.send(await storage.setAside());

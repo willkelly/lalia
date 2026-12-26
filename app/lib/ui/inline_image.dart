@@ -2,7 +2,6 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 /// One verified reply, keyed by request. Never put the image in Flutter's
@@ -99,11 +98,7 @@ Future<ui.Image?> decodeInlineImage(
     if (!wanted()) return null;
     descriptor = await ui.ImageDescriptor.encoded(buffer);
     if (!wanted()) return null;
-    // Web's descriptor has no dimensions, and its getTargetSize callback
-    // decodes a full frame. Only accept PNG with a leading IHDR there.
-    final (w, h) = kIsWeb
-        ? _pngDimensions(bytes)
-        : (descriptor.width, descriptor.height);
+    final (w, h) = (descriptor.width, descriptor.height);
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || w * h > 8000000) {
       throw const FormatException();
     }
@@ -120,18 +115,6 @@ Future<ui.Image?> decodeInlineImage(
     descriptor?.dispose();
     buffer.dispose();
   }
-}
-
-(int, int) _pngDimensions(Uint8List bytes) {
-  final header = ByteData.sublistView(bytes);
-  if (bytes.length < 33 ||
-      header.getUint32(0) != 0x89504e47 ||
-      header.getUint32(4) != 0x0d0a1a0a ||
-      header.getUint32(8) != 13 ||
-      header.getUint32(12) != 0x49484452) {
-    throw const FormatException();
-  }
-  return (header.getUint32(16), header.getUint32(20));
 }
 
 Uint8List _bytes(String hex) {

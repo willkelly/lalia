@@ -1,5 +1,5 @@
 use super::*;
-use crate::mix::{Limiter, Mixer, Seats, Source, Talker};
+use crate::mix::{Limiter, Mixer, Source, Talker};
 use hegel::{TestCase, generators as gs};
 
 fn tone(hz: f32, n: u16) -> Stereo {
@@ -104,7 +104,7 @@ fn sustained_low_and_high_synthetic_vowels_trigger_across_formant_changes() {
             hits += usize::from(active);
             let input = tone(1600., n);
             let mut output = [[0.; 2]; BLOCK];
-            duck.apply(&input, Layout::Stereo, active, &mut output);
+            duck.apply(&input, active, &mut output);
             dipped += usize::from(energy(&output) < 0.5 * energy(&input));
         }
         println!(
@@ -127,7 +127,7 @@ fn band_depth_and_recovery_follow_the_media_clock() {
         let mut out = [[0.; 2]; BLOCK];
         for n in 0..60 {
             let input = tone(hz, n);
-            eq.apply(&input, Layout::Stereo, n < 10, &mut out);
+            eq.apply(&input, n < 10, &mut out);
             if n == 0 {
                 assert_eq!(eq.wet, 16800);
             }
@@ -143,23 +143,21 @@ fn band_depth_and_recovery_follow_the_media_clock() {
             }
         }
         let input = tone(hz, 60);
-        eq.apply(&input, Layout::Stereo, false, &mut out);
+        eq.apply(&input, false, &mut out);
         assert_eq!(out, input);
     }
 }
 
 #[test]
 fn only_real_audible_speech_drives_one_shared_media_dip() {
-    let mut seats = Seats::new([1; 32], [2; 32]);
-    let pos = seats.reserve([1; 32]);
-    let mut local = Mixer::new(Layout::Stereo);
-    let mut remote = Mixer::new(Layout::Stereo);
-    let mut both = Mixer::new(Layout::Stereo);
-    let mut excluded = Mixer::new(Layout::Stereo);
-    let mut voice = Talker::new(pos, Layout::Stereo);
-    let mut other = Talker::new(pos, Layout::Stereo);
-    let mut muted = Talker::new(pos, Layout::Stereo);
-    let mut plc = Talker::new(pos, Layout::Stereo);
+    let mut local = Mixer::default();
+    let mut remote = Mixer::default();
+    let mut both = Mixer::default();
+    let mut excluded = Mixer::default();
+    let mut voice = Talker::default();
+    let mut other = Talker::default();
+    let mut muted = Talker::default();
+    let mut plc = Talker::default();
     muted.volume(0.);
     let mut phase = 0.;
     let mut dipped = 0;
@@ -167,29 +165,30 @@ fn only_real_audible_speech_drives_one_shared_media_dip() {
     for n in 0..200 {
         let samples = syllable(n, &mut phase);
         let media = tone(1600., n);
-        local.render(&media, Some(&samples), &mut out);
+        local.render(&media, Some(&samples), false, &mut out);
         remote.remote(&mut voice, Source::Real, &samples);
-        remote.render(&media, None, &mut out);
+        remote.render(&media, None, false, &mut out);
         both.remote(&mut other, Source::Real, &samples);
         let mut combined = [[0.; 2]; BLOCK];
-        both.render(&media, Some(&samples), &mut combined);
+        both.render(&media, Some(&samples), false, &mut combined);
         assert_eq!(combined, out, "no sidetone or stacked dips");
         assert_eq!(local.duck.wet, remote.duck.wet);
         excluded.remote(&mut muted, Source::Real, &samples);
         excluded.remote(&mut plc, Source::Concealed, &samples);
-        excluded.render(&samples.map(|v| [v, v]), None, &mut out);
+        excluded.render(&samples.map(|v| [v, v]), None, false, &mut out);
         assert_eq!(excluded.duck.wet, 0);
         if local.duck.wet == 33600 {
             dipped += 1;
         }
     }
     assert!(dipped > 60, "only {dipped} dipped blocks");
-    both.flush();
-    local.flush();
-    for _ in 0..35 {
+    both.rebuild(std::iter::empty());
+    local.rebuild(std::iter::empty());
+    // The dip holds for 15 blocks and takes 35 to go.
+    for _ in 0..51 {
         let mut media_tail = [[0.; 2]; BLOCK];
-        local.render(&[[0.; 2]; BLOCK], None, &mut media_tail);
-        both.render(&[[0.; 2]; BLOCK], None, &mut out);
+        local.render(&[[0.; 2]; BLOCK], None, false, &mut media_tail);
+        both.render(&[[0.; 2]; BLOCK], None, false, &mut out);
         assert_eq!(out, media_tail);
     }
     assert_eq!(out, [[0.; 2]; BLOCK]);
@@ -197,7 +196,7 @@ fn only_real_audible_speech_drives_one_shared_media_dip() {
 }
 
 #[hegel::test(test_cases = 48)]
-fn interrupted_envelope_follows_the_last_speech_and_deafen(tc: TestCase) {
+fn interrupted_envelope_follows_the_last_speech(tc: TestCase) {
     let mut duck = Duck::default();
     // Independent block model, depth in seventieths of the full dip.
     let mut depth = 0;
@@ -209,10 +208,6 @@ fn interrupted_envelope_follows_the_last_speech_and_deafen(tc: TestCase) {
         } else {
             tc.draw(gs::integers::<u8>().min_value(1).max_value(55))
         };
-        if tc.draw(gs::integers::<u8>().max_value(6)) == 0 {
-            duck.release();
-            quiet = 15;
-        }
         for _ in 0..duration {
             if speech {
                 depth = (depth + 35).min(70);
@@ -223,12 +218,7 @@ fn interrupted_envelope_follows_the_last_speech_and_deafen(tc: TestCase) {
                     depth = (depth - 2).max(0);
                 }
             }
-            duck.apply(
-                &[[0.; 2]; BLOCK],
-                Layout::Stereo,
-                speech,
-                &mut [[0.; 2]; BLOCK],
-            );
+            duck.apply(&[[0.; 2]; BLOCK], speech, &mut [[0.; 2]; BLOCK]);
             assert_eq!(i32::from(duck.wet), depth * 480);
         }
     }
@@ -236,42 +226,40 @@ fn interrupted_envelope_follows_the_last_speech_and_deafen(tc: TestCase) {
 
 #[test]
 fn revocation_removes_the_talker_without_a_gap_in_local_media() {
-    let mut mixer = Mixer::new(Layout::Stereo);
+    let mut mixer = Mixer::default();
     let mut out = [[0.; 2]; BLOCK];
-    let pos = Seats::new([0; 32], [1; 32]).reserve([3; 32]);
-    let mut talker = Talker::new(pos, Layout::Stereo);
+    let mut talker = Talker::default();
     let media = tone(700., 0);
     mixer.remote(&mut talker, Source::Real, &[0.05; BLOCK]);
-    mixer.render(&media, None, &mut out);
-    mixer.flush();
-    mixer.flush();
-    mixer.render(&[[0.; 2]; BLOCK], None, &mut out);
+    mixer.render(&media, None, false, &mut out);
+    mixer.rebuild(std::iter::empty());
+    mixer.rebuild(std::iter::empty());
+    mixer.render(&[[0.; 2]; BLOCK], None, false, &mut out);
     assert_eq!(out[..240], media[240..]);
     assert_eq!(out[240..], [[0.; 2]; 240]);
 }
 
 #[test]
-fn voice_bypasses_eq_and_mono_reference_includes_media_and_limiter_latency() {
-    let mut mixer = Mixer::new(Layout::Mono);
+fn voice_bypasses_eq_and_a_film_keeps_both_channels() {
+    let mut mixer = Mixer::default();
     let mut p = 0.;
     let silence = [[0.; 2]; BLOCK];
     let mut out = silence;
     let mut media = silence;
     media[0] = [0.1, 0.3];
-    mixer.render(&media, None, &mut out);
-    assert_eq!(out[Limiter::LATENCY], [0.2; 2]);
-    let mut plain = Mixer::new(Layout::Mono);
-    let pos = Seats::new([0; 32], [1; 32]).reserve([3; 32]);
-    let mut a = Talker::new(pos, Layout::Mono);
-    let mut b = Talker::new(pos, Layout::Mono);
+    mixer.render(&media, None, false, &mut out);
+    assert_eq!(out[Limiter::LATENCY], [0.1, 0.3]);
+    let mut plain = Mixer::default();
+    let mut a = Talker::default();
+    let mut b = Talker::default();
     let mut expected = silence;
     for n in 0..100 {
         let input = syllable(n, &mut p);
         let sample = [0.05; BLOCK];
         mixer.remote(&mut a, Source::Real, &sample);
         plain.remote(&mut b, Source::Real, &sample);
-        mixer.render(&silence, Some(&input), &mut out);
-        plain.render(&silence, None, &mut expected);
+        mixer.render(&silence, Some(&input), false, &mut out);
+        plain.render(&silence, None, false, &mut expected);
         assert_eq!(out, expected);
     }
 }

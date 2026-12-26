@@ -158,7 +158,7 @@ class _PickerState extends State<_Picker> {
                 ? FutureBuilder(future: _results, builder: _grid)
                 : const Center(
                     child: Text(
-                      'Enable external previews & GIFs in Settings.',
+                      'Turn on Load GIFs in Settings.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: Lalia.soft),
                     ),

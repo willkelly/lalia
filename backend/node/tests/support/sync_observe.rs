@@ -3,7 +3,12 @@
 use super::*;
 use lalia_contract::DamageItemData;
 use lalia_core::sync::{Charge, Inclusion, Job, JobKind, Kind, Waiting};
-use lalia_node::{ChatItemData, ChatStatus, ItemRowView, ItemStatus};
+use lalia_node::{
+    ChatItemData, ChatStatus, ItemRowView, ItemStatus, WindowCursor, WindowPage, WindowPart,
+};
+use lalia_proto::chat::MessageRef;
+use lalia_test_fixtures::corrupt_open_store;
+use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Observed {
@@ -37,6 +42,8 @@ pub(super) struct Observed {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Fact {
     pub audience: AudienceId,
+    /// The number of its row.
+    pub n: i64,
     pub kind: Kind,
     pub damaged: bool,
     pub slot: Option<(DeviceId, EventId)>,
@@ -91,9 +98,12 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
             edited: false,
             reactions: BTreeMap::new(),
             post_nr: u64::try_from(nr).unwrap(),
-            newer: false,
             files: Vec::new(),
             mentions_me: false,
+            newer: false,
+            origin: None,
+            text_newer: false,
+            poll: None,
         })
         .unwrap(),
     }
@@ -106,7 +116,17 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
     assert_eq!(s.entries.len(), s.entry_count);
     assert_eq!(s.items.len(), m.winners.len());
     assert_eq!(s.item_count, s.items.len());
-    assert!(s.store_damage.is_empty());
+    // A rebuild reports the entries whose record it could not read.
+    for d in &s.store_damage {
+        let unread = |(slot, (id, nr, _)): (&_, &(EntryHash, i64, i64))| {
+            let (a, device, event): &(AudienceId, DeviceId, EventId) = slot;
+            m.saved[id].damaged
+                && (d.chat_raw.as_slice(), d.nr) == (a.as_bytes().as_slice(), *nr)
+                && d.device_raw == device.as_bytes()
+                && d.event_raw == event.as_bytes()
+        };
+        assert!(m.winners.iter().any(unread), "{d:?}");
+    }
     assert!(!s.entries_truncated && !s.items_truncated);
     let mut seen = BTreeSet::new();
     let mut marks = m.departures.clone();
@@ -127,7 +147,6 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
             assert_eq!(e.item, key);
             assert_eq!(e.version, SnapshotVersion::Mark);
             assert!(e.author.is_empty() && e.payload.is_empty() && e.stamp.is_none());
-            assert_eq!(e.received, 0);
             assert!(
                 !store
                     .can_reconstruct_base(slot.0, feature, &key, first)
@@ -155,8 +174,7 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
         let r = &m.saved[&id];
         assert_eq!((e.nr, e.first, e.mark), (nr, first, 0));
         assert_eq!(e.version, r.post.version());
-        assert_eq!(e.received, r.received);
-        if r.post.unavailable {
+        if r.post.unavailable || r.damaged {
             assert!(e.payload.is_empty());
         } else {
             assert_eq!(e.payload, r.post.input.payload);
@@ -187,12 +205,29 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
             assert_eq!(e.stamp, r.post.input.signed_time_ms);
             assert!(!row.is_damage);
             assert_eq!(row.item, key);
-            let view = post_view(r, nr);
-            assert_eq!(ItemStatus::from_i64(row.status), Some(view.status));
-            assert_eq!((row.stamp, row.unread), (view.stamp, view.unread));
-            assert_eq!(row.data, view.data);
-            assert_eq!(row.count, view.count);
-            assert_eq!(row.text, view.text);
+            let mut view = Some(post_view(r, nr));
+            let status = ItemStatus::from_i64(row.status);
+            // A rebuild or not, it is damaged for everyone who reads it, and
+            // it counts as unread like before.
+            if r.damaged {
+                let view = view.as_ref().unwrap();
+                assert_eq!(status, Some(ItemStatus::Failed));
+                assert_eq!(
+                    (row.stamp, row.unread, row.count),
+                    (view.stamp, view.unread, view.count)
+                );
+                assert!(row.data.is_empty() && row.text.is_none());
+            } else {
+                let view = view.as_ref().unwrap();
+                assert_eq!(status, Some(view.status));
+                assert_eq!((row.stamp, row.unread), (view.stamp, view.unread));
+                assert_eq!(row.data, view.data);
+                assert_eq!(row.count, view.count);
+                assert_eq!(row.text, view.text);
+            }
+            if r.damaged {
+                view = None;
+            }
             if preparing != Some(slot.0) {
                 assert_eq!(
                     store.item_changed_nr(slot.0, feature, &key).unwrap(),
@@ -208,14 +243,15 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
                     store
                         .reconstruct_item_at_base(slot.0, feature, &key, nr, None)
                         .unwrap(),
-                    Some(view)
+                    view
                 );
             }
         }
     }
     assert!(marks.is_empty() && items.is_empty());
     assert_eq!(seen.len(), m.winners.len());
-    let chats: BTreeSet<_> = m.winners.keys().map(|slot| slot.0).collect();
+    let mut chats: BTreeSet<_> = m.winners.keys().map(|slot| slot.0).collect();
+    chats.extend(&m.viewed);
     assert_eq!(s.chats.len(), chats.len());
     for chat in chats {
         let run = s.chats.iter().find(|r| r.chat == chat.as_bytes()).unwrap();
@@ -255,19 +291,98 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
     }
 }
 
+fn checked_page(
+    store: &CoreStore,
+    a: AudienceId,
+    before: Option<&WindowCursor>,
+    limit: usize,
+) -> WindowPage {
+    let ctx = WindowVerifyCtx {
+        network_id: network(),
+        // Whoever compares the rows sees each one that is damaged.
+        show_damaged: true,
+    };
+    let worker = RebuildWorker::default();
+    let part = before.map_or(WindowPart::Newest, WindowPart::Before);
+    store
+        .window_with_worker::<ChatFeature>(a, &worker, None, part, limit, Some(ctx))
+        .unwrap()
+}
+
+/// A row that this run has written, and that no longer matches its signed
+/// entries: the page begins behind it until the walk decides.
+pub(super) fn differs_while_prepared(
+    store: &CoreStore,
+    db: &Path,
+    a: AudienceId,
+    trace: &mut Trace,
+) {
+    let page = checked_page(store, a, None, 50);
+    if !matches!(page.status, ChatStatus::Preparing { .. }) {
+        return;
+    }
+    let texts: Vec<_> = page
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(at, row)| match row {
+            WindowRow::Item { entry, view, .. } if view.text.is_some() => {
+                Some((at, (*entry)?, view))
+            }
+            WindowRow::Item { .. } | WindowRow::NotShown { .. } => None,
+        })
+        .collect();
+    // The two ends: behind the oldest one the newer rows stay, and before the
+    // newest one the older rows go. Every post here is all there is of its
+    // item, so its entry stands for it.
+    let ends: BTreeMap<_, _> = [texts.first(), texts.last()]
+        .into_iter()
+        .flatten()
+        .map(|(at, id, view)| (*at, (*id, *view)))
+        .collect();
+    for (at, ((device, event_id), view)) in ends {
+        let write = |count| {
+            let change = DiskCorruption::SetMessageCount {
+                audience_id: a,
+                id: MessageRef { device, event_id },
+                count,
+            };
+            assert_eq!(corrupt_open_store(db, change).unwrap(), 1);
+        };
+        write(Some(view.count.unwrap_or(0) + 1));
+        let without = checked_page(store, a, None, 50);
+        assert_eq!(without.status, page.status);
+        assert_eq!(
+            without.rows,
+            page.rows[at + 1..],
+            "a page that is not ready begins behind a row that differs"
+        );
+        if at > 0 {
+            trace.same("view", "preparing", "olderThanDiffers");
+        }
+        if at + 1 < page.rows.len() {
+            trace.same("view", "preparing", "newerThanDiffers");
+        }
+        // Nothing is saved for a count that equals the time, and 0 for none.
+        write(match view.count {
+            Some(count) => (count != view.stamp).then_some(count),
+            None => Some(0),
+        });
+        assert_eq!(checked_page(store, a, None, 50).rows, page.rows);
+    }
+}
+
 fn windows(
     store: &CoreStore,
     m: &Model,
-    book: &PersistedKeyBook,
     preparing: Option<AudienceId>,
+    items: &[lalia_node::SnapshotItem],
 ) -> BTreeMap<EntryHash, bool> {
-    let mut keys = SenderKeyState::new_device(seed_sk(1), seed_enc(1));
-    keys.restore_persisted_key_book(book.clone());
     let mut shown = BTreeMap::new();
     for a in audiences() {
         let mut expected = BTreeMap::new();
         let allowed = m.writes(a, seed_dev(1));
-        if allowed && preparing != Some(a) {
+        if allowed {
             for (&(chat, d, e), &(id, nr, _)) in &m.winners {
                 if chat != a {
                     continue;
@@ -294,34 +409,49 @@ fn windows(
                         (*chat == a && d == seed_dev(1) && e == event).then(|| action.clone())
                     });
                     let key = item(d, e);
-                    let row = WindowRow::Item {
-                        item_key: key.clone(),
-                        place,
-                        view,
-                        author: Some(profile::fixture_author(d)),
-                        entry: Some((d, e)),
-                        client_id,
-                        delivered: saved.delivered,
+                    let row = if saved.damaged {
+                        WindowRow::NotShown {
+                            nr,
+                            entry: Some((d, e)),
+                            item_key: key.clone(),
+                            place,
+                            why: lalia_node::NotShown::Damaged,
+                            reason: "missing or invalid signed envelope".into(),
+                        }
+                    } else {
+                        WindowRow::Item {
+                            item_key: key.clone(),
+                            place,
+                            view,
+                            author: Some(profile::fixture_author(d)),
+                            entry: Some((d, e)),
+                            client_id,
+                            delivered: saved.delivered,
+                        }
                     };
                     assert!(expected.insert((place, false, key), row).is_none());
                 }
             }
         }
+        let mut expected: Vec<_> = expected.into_iter().collect();
+        if allowed && preparing == Some(a) {
+            // Which rows are written yet is the store's own word: a row it left out
+            // too long only makes the page shorter here. What stands in the rows,
+            // and that the page has no gap, is checked against the history.
+            let run = store.rows_of_run(a).unwrap();
+            let written: BTreeSet<_> = items
+                .iter()
+                .filter(|r| run.contains(&r.row))
+                .map(|r| (r.place, r.is_damage, r.item.clone()))
+                .collect();
+            let stands = |r: &((i64, bool, Vec<u8>), WindowRow)| {
+                let readable = r.0.1 || matches!(r.1, WindowRow::Item { .. });
+                readable && written.contains(&r.0)
+            };
+            expected = window::prepared(expected.into_iter(), 50, |r| r.0.1, stands);
+        }
         let page = window::pages(expected.len(), 50, |cursor, limit| {
-            store
-                .window_with_worker::<ChatFeature>(
-                    a,
-                    &RebuildWorker::default(),
-                    None,
-                    cursor,
-                    limit,
-                    Some(WindowVerifyCtx {
-                        network_id: network(),
-                        keys: Some(&keys),
-                        show_damaged: false,
-                    }),
-                )
-                .unwrap()
+            checked_page(store, a, cursor, limit)
         });
         if !allowed {
             assert_eq!(page.status, ChatStatus::Denied);
@@ -345,7 +475,10 @@ fn windows(
             );
         }
         assert!(!page.has_more && page.older_cursor.is_none());
-        assert_eq!(page.rows, expected.into_values().collect::<Vec<_>>());
+        assert_eq!(
+            page.rows,
+            expected.into_iter().map(|r| r.1).collect::<Vec<_>>()
+        );
         for row in page.rows {
             if let WindowRow::Item {
                 item_key,
@@ -434,7 +567,7 @@ fn inspect(
             );
             assert_eq!(r.signer, c.env.signer);
             assert_eq!(r.status, Status::Control);
-            assert_eq!(r.received_ms, c.received);
+            assert_eq!(r.n, m.rows[&id]);
             assert_eq!(
                 r.damage,
                 c.damaged
@@ -494,6 +627,7 @@ fn inspect(
                 id,
                 Fact {
                     audience: a,
+                    n: r.n,
                     kind: r.kind,
                     damaged: r.damage.is_some(),
                     signer: r.signer,
@@ -548,7 +682,7 @@ fn inspect(
                 .damaged
                 .then(|| *blake3::hash(p.envelope.as_bytes()).as_bytes())
         );
-        assert_eq!(r.received_ms, expected.received);
+        assert_eq!(r.n, m.rows[&id]);
         assert_eq!(
             r.unavailable,
             p.unavailable && expected.status == Status::Admitted
@@ -562,6 +696,7 @@ fn inspect(
             id,
             Fact {
                 audience: a,
+                n: r.n,
                 kind: r.kind,
                 damaged: r.damage.is_some(),
                 slot: r.event.map(|e| (r.signer, e)),
@@ -619,9 +754,9 @@ fn inspect(
         }
         if let Due::Recount(a, d) = key {
             assert!(m.frozen.contains_key(&(a, d)));
-            for (id, row) in &rows {
+            for row in rows.values() {
                 if (row.audience, row.signer) == (a, d)
-                    && id.as_bytes().as_slice() <= p.cursor.as_slice()
+                    && row.n.to_be_bytes().as_slice() <= p.cursor.as_slice()
                 {
                     partial.records += u64::from(row.charge > 0);
                     partial.bytes += u64::try_from(row.charge).unwrap();
@@ -668,14 +803,14 @@ fn inspect(
         }
         if r.sequence.is_some() != (m.listed(d) && !r.damaged) {
             assert!(
-                enumerating || ahead(Due::Inclusion(a, d), id.as_bytes()),
+                enumerating || ahead(Due::Inclusion(a, d), &r.n.to_be_bytes()),
                 "uncovered inclusion discrepancy: {id:?}"
             );
         }
         if let Some(c) = m.controls.get(&id) {
             if !c.fact.membership() && (r.charge > 0) != m.distrusted(a, d) {
                 assert!(
-                    ahead(Due::Recount(a, d), id.as_bytes()),
+                    ahead(Due::Recount(a, d), &r.n.to_be_bytes()),
                     "charge discrepancy behind cursor: {id:?}"
                 );
             }
@@ -713,7 +848,7 @@ fn inspect(
             }
             if m.needs_seal(id) {
                 assert!(
-                    ahead(Due::Seals(a, d), id.as_bytes()),
+                    ahead(Due::Seals(a, d), &r.n.to_be_bytes()),
                     "missing seal work: {id:?}"
                 );
             }
@@ -845,9 +980,7 @@ fn inspect(
     assert_eq!(high, m.high);
     allowed.extend(own_home(m));
     assert_eq!(store.access_grants().unwrap(), allowed);
-    // A test verifier may still hold the original keys after a withdrawal.
-    // Check those projected bytes independently of the installed key book.
-    let visible = windows(store, m, verification_keys, preparing);
+    let visible = windows(store, m, preparing, &snapshot.items);
     Observed {
         body,
         slots,

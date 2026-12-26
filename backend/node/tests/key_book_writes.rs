@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lalia_core::Writer;
 use lalia_node::sync::Node;
-use lalia_node::sync::profile::{Member, Reach};
+use lalia_node::sync::profile::{Member, Offer, Reach};
 use lalia_node::{
     AudienceId, AudienceRecord, ChatCommand, ChatFeature, CommandOutcome, CommandRefusal,
     CommandRequest, DeviceId, DeviceKind, DeviceProvenance, DeviceRecord, MemberId, NetworkId,
@@ -72,8 +72,9 @@ async fn open(path: &Path, offer: Option<SignedEnvelope>) -> Arc<Node> {
                 port: None,
                 peers: Vec::new(),
             },
-            offer,
+            offer.map(Offer::from),
             Arc::new(lalia_node::SystemClock),
+            Arc::new(lalia_screen::NoScreen),
         )
         .await
         .unwrap()
@@ -94,7 +95,7 @@ async fn send(node: &Node, chat: AudienceId, action: &str) {
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,
-                bridge_author: None,
+                poll: None,
             },
         })
         .await

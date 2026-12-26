@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::Clock;
 
-/// Deterministic manual clock for testing stalled rebuild backoff without real sleeps (`C10`).
+/// Deterministic manual clock for the stamps of a test.
 #[derive(Debug)]
 pub struct ManualClock {
     now_ms: AtomicI64,
@@ -13,12 +13,6 @@ impl ManualClock {
         Self {
             now_ms: AtomicI64::new(initial_ms),
         }
-    }
-
-    pub fn advance_ms(&self, delta_ms: i64) -> i64 {
-        self.now_ms
-            .fetch_add(delta_ms, Ordering::SeqCst)
-            .saturating_add(delta_ms)
     }
 
     pub fn set_ms(&self, ms: i64) {

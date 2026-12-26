@@ -11,7 +11,7 @@ import 'key_fence.dart' show onDesktop, usesGtk;
 import 'model.dart';
 import 'pane.dart' show Glyph, lineHeight, lineScale, logStrut;
 import 'path.dart';
-import 'path_web.dart' if (dart.library.io) 'path_io.dart';
+import 'path_io.dart';
 import 'room.dart' show RoomInvite;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
@@ -999,7 +999,6 @@ class FileOffer extends StatelessWidget {
     if (d is FileOfferDialog && d.selection != null) {
       final paths = d.selection!;
       final blocked = s.attachBlocked(d.chat);
-      final notice = working ?? blocked ?? d.refused;
       final share = paths.length == 1
           ? 'Share the file'
           : 'Share ${paths.length} files';
@@ -1045,15 +1044,18 @@ class FileOffer extends StatelessWidget {
                     ),
                 ],
               ),
-            if (notice != null)
+            for (final (notice, color) in [
+              if (working != null)
+                (working, Lalia.aqua)
+              else if (blocked != null)
+                (blocked, Lalia.amber),
+              if (d.refused case final refused?
+                  when sent != null || blocked == null)
+                (refused, Lalia.amber),
+            ])
               Semantics(
                 liveRegion: true,
-                child: Text(
-                  notice,
-                  style: TextStyle(
-                    color: working == null ? Lalia.amber : Lalia.aqua,
-                  ),
-                ),
+                child: Text(notice, style: TextStyle(color: color)),
               ),
             Wrap(
               alignment: WrapAlignment.end,

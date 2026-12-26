@@ -189,7 +189,7 @@ impl Boundary {
         let a = peer.audience;
         let pairs = posts.iter().map(|p| (p.input.event_id, p.id())).collect();
         let k = (a, seed_dev(2), peer.peer);
-        let s = self.apply(t, Step::Controls(peer, vec![seal(a, 3, pairs, 14)]));
+        let s = self.apply(t, Step::Controls(peer, vec![seal(a, 4, pairs, 14)]));
         assert!(s.history.seen.waiting[&k].restart.is_some());
         // Consume the seal notification before promotion. Only the
         // promotion itself can signal the newly freed room now.
@@ -374,7 +374,6 @@ fn lose_relay(t: &mut Trace, s: Boundary, refused: &Post) {
             plaintext: Some(refused.open_with(&s.history.model.book)),
         }],
         origin: Some(successor),
-        received_ms: 24,
     });
     let result = s.store.commit_tx_plan(&receive).unwrap();
     assert_eq!(result.sync.outcomes, [Outcome::Stored]);

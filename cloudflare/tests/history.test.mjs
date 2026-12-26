@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { Response } from "miniflare";
-import { founder } from "../founder.mjs";
+import { bridge, founder, people } from "../founder.mjs";
 import { app, describe, devices, logged, origin, service, settings } from "./runtime.mjs";
 
 const rules = new WebAssembly.Module(readFileSync("rules.wasm"));
@@ -20,6 +20,7 @@ const seen = new Map();
 let failed = false;
 const PEOPLE = 4;
 const DEVICES = 6;
+const BRIDGES = [20, 21];
 const discordId = p => String(1000 + p);
 const member = p => createHmac("sha256", Buffer.from(settings.MEMBER_KEY, "hex"))
   .update(`lalia/member/v1\n${settings.NETWORK_ID}\n${discordId(p)}\n`).digest("hex");
@@ -32,6 +33,9 @@ class World {
   members = new Map();
   devices = new Map();
   roster = null;
+  bridge = null;
+  /** The name of the one Discord channel here. */
+  mirrored = null;
   // Every login that was given out. Only the last of a person counts.
   logins = [];
 
@@ -174,7 +178,7 @@ class World {
     login.device = d;
     if (!known) {
       this.version++;
-      if (!this.members.has(login.p)) this.members.set(login.p, { name, active: true });
+      if (!this.members.has(login.p)) this.members.set(login.p, { name, active: true, role: login.p ? "Member" : "Founder" });
       this.devices.set(d, { owner: login.p, active: true, confirmed: false });
       this.follow();
     }
@@ -237,8 +241,53 @@ class World {
     this.version++;
     known.active = false;
     this.follow();
+    const active = [...this.members.values()].filter(m => m.active).length;
+    assert.deepEqual(await people(keys, rules, post), { all: active, without: 0 });
     const left = this.own(0).filter(d => d.confirmed).length;
     assert.equal(said.filter(line => line.endsWith("  confirmed")).length, left);
+  }
+
+  // The holder of the key lets in the bridge of a line, or removes the one there is.
+  async letBridge(d, letIn) {
+    const said = [];
+    const post = async (what, request) => (await this.app.post(`/network/${what}`, { request })).body;
+    const keys = { network: settings.NETWORK_ID, signer: settings.SIGNER, secrets: settings };
+    const worked = await bridge(letIn ? devices.bridgeLine(d) : undefined, keys, rules, post, line => said.push(line));
+    const { d: there, active } = this.bridge ?? {};
+    const [expected, words, signed] = !this.version ? [false, /^There is no network yet/]
+      : !letIn && !this.bridge ? [false, /^There is no bridge/]
+      : !letIn ? [true, active ? /can't come back/ : /^The bridge is removed already/, active]
+      : !this.bridge ? [true, /^The bridge is in\. .*\nnetwork-[0-9a-f]{128}-[0-9a-f]{8}$/, true]
+      : there !== d ? [false, /^A bridge was here before/]
+      : active ? [true, /^This bridge is in already.*\nnetwork-/] : [false, /^This bridge was removed/];
+    this.count(letIn ? "bridge in" : "bridge out", words);
+    assert.match(said.join("\n"), words);
+    assert.equal(worked, expected);
+    if (!signed) return;
+    this.version++;
+    this.bridge = { d: letIn ? d : there, active: letIn };
+  }
+
+  heard(d) {
+    return !this.version ? "not_set_up" : this.bridge?.d !== d ? "device_unknown" : this.bridge.active ? null : "device_removed";
+  }
+
+  // The bridge gives the channel another name, at times from an old one.
+  async mirror(d, right, to) {
+    const from = right ? this.mirrored : "an old name";
+    const { status, body } = await this.app.post("/network/change", { request: devices.mirror(d, 0, 7, from, to) });
+    assert.equal(status, 200);
+    const refused = this.heard(d);
+    this.count("mirror", refused);
+    if (refused) {
+      assert.deepEqual(body, { refused });
+      return;
+    }
+    if ((this.mirrored === null || right) && this.mirrored !== to) {
+      this.version++;
+      this.mirrored = to;
+    }
+    this.check(body.roster);
   }
 
   async change(kind, by, p, behind) {
@@ -247,24 +296,29 @@ class World {
     assert.equal(status, 200);
     const from = this.devices.get(by);
     const known = this.members.get(p);
-    const holds = known && known.active === (kind === "letIn");
+    const owner = from && this.members.get(from.owner);
+    const sets = kind === "makeAdmin" || kind === "removeAdmin";
+    const holds = known && (sets ? known.active && known.role === (kind === "makeAdmin" ? "Admin" : "Member")
+      : known.active === (kind === "letIn"));
+    // A device by login acts for a plain member.
+    const role = from?.confirmed ? owner.role : "Member";
+    const right = kind === "letIn" ? role !== "Member"
+      : role === "Founder" ? known?.role !== "Founder" : role === "Admin" && !sets && known?.role === "Member";
     let refused = null;
     if (!this.version) refused = "not_set_up";
     else if (!from) refused = "device_unknown";
     else if (!this.members.get(from.owner).active) refused = "person_removed";
     else if (!from.active) refused = "device_removed";
-    else if (from.owner === 0 && holds) refused = null;
+    // Who is in already may be let in by anybody. Everything else needs the
+    // right, also when it is done already, and a login does not have it.
+    else if (holds && (kind === "letIn" || right)) refused = null;
     else if (behind) refused = "stale";
     else if (!known) refused = "unknown_member";
-    else if (from.owner !== 0 && !(kind === "letIn" && holds)) refused = "not_allowed";
-    // What holds already needs no right, so also none from a device by login.
-    else if (!from.confirmed && !holds) refused = "device_unconfirmed";
+    else if (sets && !known.active) refused = "removed_already";
+    else if (role !== owner.role) refused = "device_unconfirmed";
+    else if (!right) refused = "not_allowed";
+    else if (kind === "makeAdmin" && !this.own(p).some(d => d.confirmed)) refused = "no_confirmed_device";
     this.count(from && !from.confirmed && holds ? `${kind}, held, by login` : kind, refused);
-    if (refused === "stale" && holds) {
-      // What holds for a plain member is up to the rules, not to this history.
-      assert.ok(!body.refused || ["stale", "not_allowed", "device_unconfirmed"].includes(body.refused));
-      return;
-    }
     if (refused) {
       assert.equal(body.refused, refused);
       if (refused !== "stale") assert.equal(body.roster, undefined);
@@ -273,7 +327,9 @@ class World {
     }
     if (!holds) {
       this.version++;
-      known.active = kind === "letIn";
+      if (sets) known.role = kind === "makeAdmin" ? "Admin" : "Member";
+      else known.active = kind === "letIn";
+      if (kind === "letIn") known.role = "Member";
       if (kind === "remove") this.devices.forEach(d => { if (d.owner === p) d.active = false; });
     }
     this.check(body.roster);
@@ -288,6 +344,18 @@ class World {
     this.count("read", refused);
     if (refused) assert.deepEqual(body, { refused });
     else this.check(body.roster);
+  }
+
+  async bridgeStarts(d) {
+    const { body } = await this.app.post("/network/read", { request: devices.read(d, null) });
+    const refused = this.heard(d);
+    if (refused) assert.deepEqual(body, { refused });
+    else this.check(body.roster);
+    if (!this.version) return;
+    const reply = await this.app.relay(devices.id(d));
+    this.count("relay for a bridge", !refused);
+    assert.equal(reply.status, refused ? 403 : 200);
+    assert.equal(await reply.text(), String(!refused));
   }
 
   async relay(d) {
@@ -311,12 +379,17 @@ class World {
     const said = describe(roster);
     assert.ok(said, "a device refuses this roster");
     assert.equal(said.version, this.version);
-    assert.deepEqual(said.members, new Map([...this.members].map(([p, { active, name }]) => [member(p), { active, name }])));
+    assert.deepEqual(said.members, new Map([...this.members].map(([p, { active, role, name }]) => [member(p), { active, role, name }])));
     assert.deepEqual(said.devices, new Map([...this.devices]
       .map(([d, { active, owner }]) => [devices.id(d), { active, owner: member(owner) }])));
+    assert.deepEqual(said.bridges, this.bridge ? [{ id: devices.id(this.bridge.d), active: this.bridge.active }] : []);
+    assert.deepEqual(said.mirrored, this.mirrored === null ? [] : [this.mirrored]);
     // A removed person stays in the list of a channel, and may read nothing.
     const readers = said.readers.filter(id => said.members.get(id).active);
-    assert.deepEqual(readers.sort(), [...this.members].filter(([, m]) => m.active).map(([p]) => member(p)).sort());
+    const active = [...this.members].filter(([, m]) => m.active).map(([p]) => member(p));
+    // Everybody is in General and in the channel from Discord.
+    const all = this.mirrored === null ? active : [...active, ...active];
+    assert.deepEqual(readers.sort(), all.sort());
     this.roster = roster;
   }
 }
@@ -332,13 +405,22 @@ const step = fc.oneof(
   { weight: 2, arbitrary: fc.record({ op: fc.constant("ask"), pick: fc.nat(), right: often(true, false) }) },
   { weight: 4, arbitrary: fc.record({ op: fc.constant("discord"), p: person, state: fc.constantFrom("role", "none", "pending", "away") }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant("down"), step: fc.constantFrom(null, "token", "user", "member", "token error", "user error", "member error") }) },
-  { weight: 5, arbitrary: fc.record({ op: fc.constant("change"), kind: fc.constantFrom("remove", "letIn"), pick: fc.nat(), by: device, p: often(1, 2, 3), own: fc.boolean(), behind: often(0, 1) }) },
+  { weight: 9, arbitrary: fc.record({ op: fc.constant("change"), kind: fc.constantFrom("remove", "letIn", "makeAdmin", "makeAdmin", "removeAdmin"), pick: fc.nat(), by: device, p: often(1, 0, 2, 3), own: fc.boolean(), behind: often(0, 1) }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant("read"), d: device, brings: fc.boolean() }) },
   { weight: 5, arbitrary: fc.record({ op: fc.constant("yes"), pick: fc.nat(), d: device, own: often(true, false) }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant("lost"), d: device }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant("relay"), d: device }) },
+  { weight: 6, arbitrary: fc.record({ op: fc.constant("bridge"), d: often(...BRIDGES), what: fc.constantFrom("mirror", "mirror", "mirror", "start", "in", "in", "in", "out"),
+    right: often(true, false), to: fc.constantFrom("tea", "🫖 Tea Time") }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant("restart"), aged: fc.boolean() }) },
 );
+
+// The founder's device by login asks to remove who is removed already.
+const again = [2, [
+  { op: "change", kind: "remove", pick: 0, by: 0, p: 1, own: false, behind: 0 },
+  { op: "sign in", p: 0, fault: null, join: true, d: 2 },
+  ...[0, 1].map(behind => ({ op: "change", kind: "remove", pick: 3, by: 1, p: 1, own: false, behind })),
+]];
 
 const runs = Number(process.env.RUNS ?? 30);
 // The tests of the app run the same cases against their model of the logins.
@@ -411,6 +493,11 @@ test("signing in follows its tables", async () => {
             break;
           }
           case "lost": await w.lost(s.d); break;
+          case "bridge": {
+            if (s.what === "mirror") await w.mirror(s.d, s.right, s.to);
+            else if (s.what === "start") await w.bridgeStarts(s.d);
+            else await w.letBridge(s.d, s.what === "in");
+          } break;
           case "read": await w.read(s.d, s.brings ? w.roster : null); break;
           case "relay": await w.relay(s.d); break;
           case "restart": await w.restart(s.aged); break;
@@ -436,7 +523,7 @@ test("signing in follows its tables", async () => {
         secret: login.secret, request: devices.join(DEVICES + 1 + i, member(login.p), "late") })));
       late.forEach((login, i) => {
         w.version++;
-        if (!w.members.has(login.p)) w.members.set(login.p, { name: "late", active: true });
+        if (!w.members.has(login.p)) w.members.set(login.p, { name: "late", active: true, role: "Member" });
         w.devices.set(DEVICES + 1 + i, { owner: login.p, active: true });
         login.device = DEVICES + 1 + i;
         assert.equal(replies[i].body.refused, undefined);
@@ -446,7 +533,7 @@ test("signing in follows its tables", async () => {
     } finally {
       await w.close();
     }
-  }), { numRuns: runs, seed: Number(process.env.SEED ?? Date.now() % 1e9),
+  }), { numRuns: runs, examples: process.env.PATH_OF ? [] : [again], seed: Number(process.env.SEED ?? Date.now() % 1e9),
     // To see a failure at once, and again without the runs before it.
     endOnFailure: Boolean(process.env.QUICK || process.env.PATH_OF), path: process.env.PATH_OF ?? "" });
   assert.deepEqual([...new Set(logged)], failed ? ["The service could not answer"] : []);

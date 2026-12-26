@@ -5,6 +5,22 @@ import 'package:flutter/services.dart';
 
 import '../core/player_device.dart';
 
+typedef SoundLevel = ({int level, bool muted, bool failed});
+
+/// A player whose loudness is mine to choose. Nobody else is told.
+abstract interface class LocalSound {
+  /// Null while nothing with sound is open.
+  ValueListenable<SoundLevel>? get sound;
+
+  /// The level that I chose last, also while nothing is open.
+  ValueListenable<SoundLevel> get chosen;
+
+  /// For the next film. It is not muted, or it would begin silent for a
+  /// reason long forgotten.
+  void beginAt(int level);
+  Future<void> volume(int level, {required bool muted});
+}
+
 /// The player the runner provides, over the method channel
 /// `lalia/player` and the event channel `lalia/player/events`.
 ///
@@ -12,7 +28,7 @@ import '../core/player_device.dart';
 /// know is ignored, and so is an event it does not know; a value of the
 /// wrong type is refused.  A runner without a player answers nothing,
 /// which is [PlayerFailure.absent].
-class ChannelPlayerDevice implements PlayerDevice {
+class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
   ChannelPlayerDevice({BinaryMessenger? messenger})
     : _messenger = messenger,
       _methods = MethodChannel(
@@ -38,9 +54,17 @@ class ChannelPlayerDevice implements PlayerDevice {
   int? _opening;
   int? _audible;
   final _sound = ValueNotifier((level: 100, muted: false, failed: false));
-  ValueListenable<({int level, bool muted, bool failed})>? get sound =>
-      _audible == null ? null : _sound;
+  @override
+  ValueListenable<SoundLevel> get chosen => _sound;
 
+  @override
+  void beginAt(int level) =>
+      _sound.value = (level: level, muted: false, failed: false);
+
+  @override
+  ValueListenable<SoundLevel>? get sound => _audible == null ? null : _sound;
+
+  @override
   Future<void> volume(int level, {required bool muted}) async {
     final player = _audible;
     if (player == null) return;
@@ -114,7 +138,13 @@ class ChannelPlayerDevice implements PlayerDevice {
     } on MissingPluginException {
       throw const PlayerFailure(PlayerFailure.absent);
     } on PlatformException catch (e) {
-      throw PlayerFailure(_kind(e.code));
+      throw PlayerFailure(
+        _kind(e.code),
+        format: switch (e.details) {
+          final String name when name.isNotEmpty => name,
+          _ => null,
+        },
+      );
     }
   }
 
@@ -124,15 +154,43 @@ class ChannelPlayerDevice implements PlayerDevice {
     String path,
     int revision, {
     String? stamp,
-  }) async {
+  }) => _open(player, {
+    'path': path,
+    'revision': revision,
+    // Absent when the core gave none: the runner takes no null.
+    'stamp': ?stamp,
+  });
+
+  @override
+  Future<void> keepAwake(bool on) async {
+    try {
+      await MethodChannel(
+        'lalia/window',
+        const StandardMethodCodec(),
+        _messenger,
+      ).invokeMethod<void>('awake', on);
+    } on MissingPluginException {
+      // Then the screen goes dark as always.
+    } on PlatformException {
+      // The same.
+    }
+  }
+
+  @override
+  Future<PlayerSurface> openFilm(int player, Film film, int revision) =>
+      _open(player, {
+        'session': film.session,
+        'film': film.id,
+        'size': film.size,
+        'revision': revision,
+      });
+
+  Future<PlayerSurface> _open(int player, Map<String, Object> film) async {
     _opening = player;
     _audible = null;
     final answer = await _call<Map<Object?, Object?>>('open', {
       'player': player,
-      'path': path,
-      'revision': revision,
-      // Absent when the core gave none: the runner takes no null.
-      'stamp': ?stamp,
+      ...film,
     });
     try {
       final surface = PlayerSurface(
@@ -180,7 +238,7 @@ T _need<T>(Map<Object?, Object?>? map, String key) => switch (map?[key]) {
 };
 
 const Set<String> _known = {
-  'aligned', 'position', 'stalled', 'resumed', 'ended', 'error', //
+  'aligned', 'position', 'stalled', 'resumed', 'slow', 'ended', 'error', //
 };
 
 /// One event of `lalia/player/events`, or null for one this version does
@@ -214,6 +272,7 @@ PlayerEvent? decodeEvent(Object? message) {
     'position' => PlayerPosition.new,
     'stalled' => PlayerStalled.new,
     'resumed' => PlayerResumed.new,
+    'slow' => PlayerSlow.new,
     _ => PlayerEnded.new,
   };
   return make(

@@ -4,7 +4,7 @@ import '../core/protocol.dart' show folderPageSize;
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
-import 'path_web.dart' if (dart.library.io) 'path_io.dart' show displayPath;
+import 'path_io.dart' show displayPath;
 import 'store.dart';
 import 'theme.dart';
 

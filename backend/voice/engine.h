@@ -20,16 +20,12 @@ typedef struct {
 } LaliaPacket;
 
 size_t lalia_voice_latency(void);  // 48 kHz samples
-LaliaVoice* lalia_voice_create(uint64_t generation, const uint8_t genesis[32],
-                               const uint8_t call[32], bool headphones);
+LaliaVoice* lalia_voice_create(uint64_t generation);
 void lalia_voice_destroy(LaliaVoice*);
 
 // Control operations, off the audio callback. Route reset purges bindings
-// and closes capture; seat reservations and high-water marks survive.
-bool lalia_voice_route(LaliaVoice*, uint64_t generation, bool headphones);
-// Retires bindings and cancels pending or current capture. Undeafening
-// restores neither: bind new stream IDs and prepare a fresh request.
-bool lalia_voice_deafen(LaliaVoice*, uint64_t generation, bool deafened);
+// and closes capture; high-water marks survive.
+bool lalia_voice_route(LaliaVoice*, uint64_t generation);
 bool lalia_voice_bind(LaliaVoice*, uint64_t generation, uint64_t stream,
                       const uint8_t account[32]);
 bool lalia_voice_flush(LaliaVoice*, uint64_t generation, uint64_t stream);

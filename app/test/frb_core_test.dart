@@ -1,16 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
-import 'package:lalia/core/core.dart' show CoreFailure;
+import 'package:lalia/core/core.dart' show CoreFailure, DraftStore, SavedDraft;
 import 'package:lalia/core/drain.dart' show cutGoodbye, drainProfile;
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/shared_folders.dart' show noFolders;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -34,6 +37,66 @@ String _findApiLibrary() {
   );
 }
 
+/// Sends [late] while closing waits only for a draft that is being saved, and
+/// saves it when the answer is there.
+class _LateNo implements DraftStore {
+  _LateNo(this.inner);
+  final FrbCore inner;
+  void Function()? settling;
+  Command? late;
+  var _turn = Completer<void>();
+  final answers = <String?>[];
+
+  @override
+  Stream<Snapshot> get snapshots => inner.snapshots;
+
+  @override
+  void send(Command command, int seq) => inner.send(command, seq);
+
+  @override
+  Future<List<SavedDraft>> loadDrafts() => inner.loadDrafts();
+
+  @override
+  Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {
+    if (late case final command?) {
+      late = null;
+      await _turn.future;
+      final seq = 1000 + answers.length;
+      final answer = snapshots.firstWhere((s) => s.seq == seq);
+      send(command, seq);
+      answers.add((await answer).error);
+    }
+    await inner.saveDrafts(chat, drafts);
+  }
+
+  @override
+  Future<List<int>?> loadSettings() => inner.loadSettings();
+
+  @override
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) =>
+      inner.saveSettings(settings, keepOld: keepOld);
+
+  @override
+  Future<bool> settled([Future<void> Function()? last]) async {
+    _turn = Completer();
+    settling?.call();
+    settling = null;
+    final all = await inner.settled(
+      last == null
+          ? null
+          : () {
+              _turn.complete();
+              return last();
+            },
+    );
+    if (!_turn.isCompleted) _turn.complete();
+    return all;
+  }
+
+  @override
+  Future<void> close() => inner.close();
+}
+
 ItemRowDto _row({
   required String device,
   required String event,
@@ -48,6 +111,7 @@ ItemRowDto _row({
   id: _rustUiId(device, event),
   status: RowStatusDto.shown,
   place: place,
+  at: _rustUiId(device, event),
   changed: 1,
   unread: 1,
   author: author,
@@ -56,10 +120,12 @@ ItemRowDto _row({
   clientId: clientId,
   body: BodyDto(
     chat: ChatBodyDto(
+      channels: const [],
       text: text,
       postedMs: posted,
       edited: false,
       newer: false,
+      textNewer: false,
       files: const [],
       replyTo: replyTo,
       reactions: const [],
@@ -77,6 +143,7 @@ ItemRowDto _changed(
   id: old.id,
   status: deleted ? RowStatusDto.deleted : old.status,
   place: old.place,
+  at: old.at,
   changed: old.changed + 1,
   unread: old.unread,
   author: old.author,
@@ -86,10 +153,12 @@ ItemRowDto _changed(
   clientId: old.clientId,
   body: BodyDto(
     chat: ChatBodyDto(
+      channels: const [],
       text: text ?? old.body.chat!.text,
       postedMs: old.body.chat!.postedMs,
       edited: edited || old.body.chat!.edited,
       newer: old.body.chat!.newer,
+      textNewer: old.body.chat!.textNewer,
       files: old.body.chat!.files,
       replyTo: old.body.chat!.replyTo,
       reactions: reactions ?? old.body.chat!.reactions,
@@ -104,52 +173,77 @@ StatusDto _status(String? error) => StatusDto(
   text: error,
 );
 
+final _preparing = StatusDto(
+  state: StateDto.preparing,
+  done: BigInt.one,
+  total: BigInt.two,
+);
+
+final _stalled = StatusDto(
+  state: StateDto.stalled,
+  done: BigInt.one,
+  total: BigInt.two,
+  text: 'disk busy',
+);
+
 WindowDto _window(
   String chat,
   int limit,
   List<ItemRowDto> rows, {
-  bool hasMore = false,
+  bool hasOlder = false,
   String? error,
   String? item,
+  String? at,
+  StatusDto? status,
 }) => WindowDto(
   chatIdHex: chat,
   feature: FeatureDto.chat,
   item: item,
+  at: at,
   limit: limit,
-  status: _status(error),
+  status: status ?? _status(error),
   rows: rows,
-  hasMore: hasMore,
+  older: rows.length,
+  hasOlder: hasOlder,
+  hasNewer: false,
   arrival: 7,
 );
 
 String _rustUiId(String deviceHex, String eventIdHex) => deviceHex + eventIdHex;
 
-ChannelsViewDto _channelsDto(String defHex, int rev, {bool online = true}) =>
-    ChannelsViewDto(
-      online: online,
-      localEndpoint: 'ep-local',
-      networkIdHex: '07' * 32,
-      defaultChatIdHex: defHex,
-      personalChatIdHex: '09' * 32,
-      canManageChannels: true,
-      canRenameChannels: true,
-      channels: [
-        ChannelViewDto(
-          idHex: defHex,
-          name: 'General',
-          kind: 'channel',
-          archived: false,
-          unreadCount: 0,
-          status: _status(null),
-          dimmed: false,
-          unconfirmed: BigInt.zero,
-        ),
-      ],
-      pendingReaders: const [],
-      waiting: const [],
-      networkNames: const [],
-      routes: const [],
-    );
+ChannelsViewDto _channelsDto(
+  String defHex,
+  int rev, {
+  bool online = true,
+  int relayRefusals = 0,
+}) => ChannelsViewDto(
+  online: online,
+  relayRefusals: relayRefusals,
+  localEndpoint: 'ep-local',
+  networkIdHex: '07' * 32,
+  defaultChatIdHex: defHex,
+  personalChatIdHex: '09' * 32,
+  canManageChannels: true,
+  canRenameChannels: true,
+  channels: [
+    ChannelViewDto(
+      idHex: defHex,
+      name: 'General',
+      kind: 'channel',
+      archived: false,
+      unreadCount: 0,
+      status: _status(null),
+      dimmed: false,
+      needsNewer: false,
+      unconfirmed: BigInt.zero,
+    ),
+  ],
+  pendingReaders: const [],
+  waiting: const [],
+  damagedChats: 0,
+  networkNames: const [],
+  routes: const [],
+);
 
 /// A chosen picture and what the core must say of it.
 class _Waits {
@@ -268,6 +362,8 @@ void main() {
             return SessionFrameReceived(
               SessionFrameDto(
                 number: BigInt.one,
+                folders: noFolders,
+                folderViews: const [],
                 files: const [],
                 showNumber: currentShow,
                 stateRev: BigInt.from(i + 1),
@@ -275,9 +371,16 @@ void main() {
                   defHex,
                   i + 1,
                   online: tc.draw(booleans()),
+                  relayRefusals: tc.draw(integers(min: 0, max: 3)),
                 ),
                 windows: [
-                  _window(defHex, 20, rows, hasMore: tc.draw(booleans())),
+                  _window(
+                    defHex,
+                    20,
+                    rows,
+                    hasOlder: tc.draw(booleans()),
+                    status: tc.draw(booleans()) ? _preparing : null,
+                  ),
                   // Another window of the same chat replaces nothing.
                   for (final row in rows.take(1))
                     _window(defHex, 1, [row], item: row.id),
@@ -294,6 +397,8 @@ void main() {
             return SessionFrameReceived(
               SessionFrameDto(
                 number: BigInt.one,
+                folders: noFolders,
+                folderViews: const [],
                 files: const [],
                 showNumber: staleShow,
                 stateRev: BigInt.from(i + 1),
@@ -308,7 +413,7 @@ void main() {
                       posted: 500,
                       place: 500,
                     ),
-                  ], hasMore: true),
+                  ], hasOlder: true),
                 ],
                 alerts: AlertsDto(rings: BigInt.zero, chats: const []),
               ),
@@ -353,8 +458,18 @@ void main() {
           currentShow = ev.frame.showNumber;
           expectedRowCount = ev.frame.windows.first.rows!.length;
           expect(snap.online, equals(ev.frame.channels.online));
+          expect(snap.relayRefusals, equals(ev.frame.channels.relayRefusals));
           expect(snap.rows.length, equals(expectedRowCount));
           expect(snap.seq, isNull);
+          // The newest rows can be read before the whole chat is prepared,
+          // and an empty chat then says why it is empty.
+          final waits =
+              ev.frame.windows.first.status.state == StateDto.preparing &&
+              expectedRowCount == 0;
+          expect(
+            state.chatWindow(defHex)!.error,
+            waits ? 'Preparing chat (1 of 2)' : isNull,
+          );
         } else if (ev is CommandAnswered) {
           expect(snap.seq, equals(ev.seq));
           expect(snap.error, isNull);
@@ -367,6 +482,52 @@ void main() {
       }
     },
   );
+
+  test('rows far back stay while the core prepares their place', () {
+    final chat = 'ab' * 32, device = 'cd' * 32;
+    var state = FrbAdapterState.initial(
+      defaultChatIdHex: chat,
+      localEndpoint: device,
+      networkIdHex: '07' * 32,
+    );
+    final row = _row(
+      device: device,
+      event: '01' * 16,
+      author: 'bob',
+      text: 'old',
+      posted: 1,
+      place: 1,
+    );
+    var number = 0;
+    List<String> show(WindowDto window) {
+      number++;
+      final (next, snap) = stepFrbAdapter(
+        state,
+        SessionFrameReceived(
+          SessionFrameDto(
+            number: BigInt.from(number),
+            showNumber: BigInt.zero,
+            stateRev: BigInt.from(number),
+            channels: _channelsDto(chat, number),
+            windows: [window],
+            files: const [],
+            alerts: AlertsDto(rings: BigInt.zero, chats: const []),
+            folders: noFolders,
+            folderViews: const [],
+          ),
+        ),
+      );
+      state = next;
+      return [for (final row in snap!.rows) row.text];
+    }
+
+    expect(show(_window(chat, 20, [row], at: 'x')), ['old']);
+    expect(show(_window(chat, 20, [], at: 'x', status: _preparing)), ['old']);
+    expect(show(_window(chat, 20, [], at: 'x', status: _stalled)), ['old']);
+    expect(state.chatWindow(chat)!.error, isNull);
+    // The newest rows that are ready take their place.
+    expect(show(_window(chat, 20, [], status: _preparing)), isEmpty);
+  });
 
   final pdTotalCoverage = <String, int>{
     'cases': 0,
@@ -414,6 +575,8 @@ void main() {
         chatB: null,
         badChat: 'invalid chat_id: $badChat',
       };
+      // A window that cannot be read keeps what it showed.
+      final shown = <String, List<ItemRowDto>>{};
       final staleFrames = <SessionFrameDto>[];
       var showNum = BigInt.from(1);
       var stateRev = BigInt.from(1);
@@ -430,12 +593,14 @@ void main() {
             final list = modelRows[c]!;
             final start = list.length > lim ? list.length - lim : 0;
             final slice = list.sublist(start);
-            final hasMore = start > 0;
-            wins.add(_window(c, lim, slice, hasMore: hasMore));
+            final hasOlder = start > 0;
+            wins.add(_window(c, lim, slice, hasOlder: hasOlder));
           }
         }
         return SessionFrameDto(
           number: BigInt.one,
+          folders: noFolders,
+          folderViews: const [],
           showNumber: sNum,
           stateRev: sRev,
           channels: _channelsDto(chatA, sRev.toInt()),
@@ -636,10 +801,14 @@ void main() {
         expect(state.lastStateRev, equals(stateRev));
         expect(state.lastDeliveredShowNumber, equals(showNum));
 
+        shown.removeWhere((chat, _) => !visibleLimits.containsKey(chat));
         for (final expWin in expectedFrame.windows) {
+          final expRows = expWin.status.text == null
+              ? shown[expWin.chatIdHex] = expWin.rows!
+              : shown[expWin.chatIdHex] ?? const <ItemRowDto>[];
           final actualWin = state.chatWindow(expWin.chatIdHex)!;
           expect(actualWin.error, equals(expWin.status.text));
-          expect(actualWin.window.hasMore, equals(expWin.hasMore));
+          expect(actualWin.window.hasOlder, equals(expWin.hasOlder));
           expect(actualWin.window.limit, equals(expWin.limit));
 
           final uiChat = state.toUiChatId(expWin.chatIdHex);
@@ -666,7 +835,7 @@ void main() {
                 ),
             ],
             equals([
-              for (final r in expWin.rows!)
+              for (final r in expRows)
                 (
                   (r.clientId != null && r.clientId!.isNotEmpty)
                       ? r.clientId!
@@ -722,6 +891,8 @@ void main() {
         SessionFrameReceived(
           SessionFrameDto(
             number: BigInt.one,
+            folders: noFolders,
+            folderViews: const [],
             files: const [],
             showNumber: BigInt.one,
             stateRev: BigInt.one,
@@ -772,17 +943,9 @@ void main() {
 
         // Unwired op fails loudly.
         final unwiredFail = aliceCore.snapshots.firstWhere((s) => s.seq == 99);
-        aliceCore.send(
-          Command.edit(
-            chat: generalChannel.id,
-            id: 'n1',
-            base: 0,
-            text: 'draft',
-          ),
-          99,
-        );
+        aliceCore.send(const Command('not_there', {}), 99);
         final failSnap = await unwiredFail;
-        expect(failSnap.error, equals('not available yet: edit'));
+        expect(failSnap.error, equals('not available yet: not_there'));
 
         // Unknown reply target fails loudly in Rust (`V3`).
         final badReplyFail = aliceCore.snapshots.firstWhere((s) => s.seq == 98);
@@ -1521,31 +1684,43 @@ void main() {
       expect(store.state.conv('#general').draft, '');
       store.dispatch(Reply('#general', first));
       store.dispatch(const DraftChanged('#general', '/an answer', 0, 0));
-      store.dispatch(OpenPost('#general', first, delete: false));
-      store.dispatch(const PostTextChanged('the first, changed'));
+      store.dispatch(EditPost('#general', first));
+      final opened = store.state.conv('#general').editing!.draft;
+      expect((opened.text, opened.base, opened.extent), ('the first', 9, 9));
+      store.dispatch(
+        DraftChanged('#general', 'the first, changed', 0, 0, edit: first),
+      );
       for (var i = 0; i < 2; i++) {
         store = await restart(store);
         final conv = store.state.conv('#general');
         expect((conv.draft, conv.quote), ('/an answer', first));
         expect(conv.composer.postId, isNull, reason: 'it was never sent');
-        final edit = store.state.dialog! as PostDialog;
+        final edit = conv.editing!;
         expect(
-          (edit.msg, edit.text, edit.base),
-          (first, 'the first, changed', 'the first'),
+          (edit.msg, edit.draft.text, edit.seen),
+          (
+            first,
+            'the first, changed',
+            '${sha256.convert(utf8.encode('the first'))}',
+          ),
         );
       }
       final changed = core.snapshots.firstWhere(
-        (s) => s.rows.any((r) => r.text == 'the first, changed'),
+        (s) =>
+            s.seq != null && s.rows.any((r) => r.text == 'the first, changed'),
       );
-      store.dispatch(const SavePost());
+      store.dispatch(const Submit('#general', nowMs: 2));
       await changed;
+      // It can be the answer to an earlier command, while the box still holds
+      // the edit.
+      await until(store, (s) => s.conv('#general').editing == null);
       store.dispatch(const DraftChanged('#general', '', 0, 0));
       store.dispatch(const CancelQuote('#general'));
       store.dispatch(
         SetChatFont(store.state.channelScope, variableWidth: true),
       );
       store = await restart(store);
-      expect(store.state.dialog, isNull);
+      expect(store.state.conv('#general').editing, isNull);
       expect(await core.loadDrafts(), isEmpty);
       // It can come after the drafts.
       await store.flushChannelPreferences();
@@ -1607,6 +1782,53 @@ void main() {
     }, skip: !Platform.isLinux);
   }
 
+  test('a message is watched while it is edited, far back too', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_edit_far_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final core = await foundCore('${tmp.path}/a', memberName: 'a', limit: 1);
+    final store = Store(core, clientId: 'a');
+    const id = '#general';
+    await until(store, (s) => s.baseline && s.listed(id));
+    store.dispatch(const ViewportChanged(fit: 1, lines: 1));
+    store.dispatch(const SelectChat(id));
+    void post(String text) {
+      store.dispatch(DraftChanged(id, text, 0, 0));
+      store.dispatch(const Submit(id, nowMs: 1));
+    }
+
+    Row? row(UiState s, String text) =>
+        s.core.rows.where((r) => r.chat == id && r.text == text).firstOrNull;
+    post('the first');
+    await until(store, (s) => row(s, 'the first')?.eventId != null);
+    final first = row(store.state, 'the first')!.eventId!;
+    store.dispatch(const DraftChanged(id, 'meanwhile', 0, 0));
+    store.dispatch(EditPost(id, first));
+    store.dispatch(DraftChanged(id, 'changed here', 0, 0, edit: first));
+
+    // Others write until it is out of the loaded part.
+    core.send(Command.submit(chat: id, id: 'x', text: 'the second'), 900);
+    await until(
+      store,
+      (s) =>
+          row(s, 'the second') != null &&
+          s.core.rows.every((r) => r.eventId != first),
+    );
+    expect(store.state.core.editedMessage(id, first), (
+      text: 'the first',
+      deleted: false,
+    ));
+    expect(store.state.conv(id).box.text, 'changed here');
+
+    core.send(Command.withdrawPost(chat: id, msg: first, opid: 'd'), 901);
+    await until(store, (s) => s.conv(id).editing == null);
+    final conv = store.state.conv(id);
+    expect(conv.box.text, 'meanwhile');
+    expect(conv.otherDrafts.map((d) => d.text), ['changed here']);
+    expect(conv.commandError, contains('was deleted'));
+    store.dispose();
+    await core.close();
+  });
+
   test('an old change of the marker does not end a goodbye', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_old_');
     addTearDown(() => tmp.delete(recursive: true));
@@ -1653,6 +1875,44 @@ void main() {
     expect(done, ['save', 'hide', 'close']);
   }, skip: !Platform.isLinux);
 
+  test('closing hears what is refused while the drafts are saved', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_late_no_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final core = _LateNo(await foundCore('${tmp.path}/a', memberName: 'alice'));
+    final store = Store(core, clientId: 'a');
+    await until(store, (s) => s.baseline && s.listed('#general'));
+    store.dispatch(const ViewportChanged(fit: 1, lines: 40));
+    store.dispatch(const SelectChat('#general'));
+    await store.flushDrafts();
+    var closed = 0;
+    Future<bool> exit() => store.requestExit(closeWindow: () async => closed++);
+    for (final (i, command) in [
+      Command.renameChannel('#general', from: 'other', to: 'tea'),
+      Command.react(
+        chat: '#general',
+        msg: 'e' * 96,
+        emoji: '👍',
+        want: true,
+        opid: 'react-1',
+      ),
+    ].indexed) {
+      // Typed while closing waits for the other actions. Its save goes on
+      // after them.
+      core.settling = () {
+        core.late = command;
+        store.dispatch(DraftChanged('#general', 'text $i', 6, 6));
+      };
+      expect(await exit(), isFalse, reason: command.op);
+      expect(core.late, isNull, reason: 'it was sent');
+      expect(core.answers, hasLength(i + 1));
+      expect(core.answers.last, isNotNull, reason: 'it was refused');
+      expect(closed, 0);
+    }
+    expect(await exit(), isTrue);
+    expect(closed, 1);
+    await core.close();
+  });
+
   test('closing keeps what was just sent, or says that it could not', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_leave_');
     final profile = '${tmp.path}/alice';
@@ -1690,6 +1950,7 @@ void main() {
         chat: '#general',
         msg: 'e' * 96,
         text: 'text 6',
+        base: '0' * 64,
         opid: 'edit-6',
       );
       // The window learns of a refusal before it goes, and stays.
@@ -1698,6 +1959,23 @@ void main() {
       core.send(unknown, 5);
       expect(await core.settled(), isFalse);
       expect((await heard).error, isNotNull);
+      expect(await core.settled(), isTrue);
+      // Words in a note take their time to be saved. What is refused
+      // meanwhile holds the window as well.
+      core.notes
+        ..openChat(core.noteChat('#general'))
+        ..newNote();
+      core.send(unknown, 7);
+      core.notes.open!.typed('words', 5, 5);
+      core.notes.changed();
+      expect(await core.settled(), isFalse);
+      expect(await core.settled(), isTrue);
+      // So does what is sent while the window already waits.
+      core.notes.open!.typed('words, more', 11, 11);
+      core.notes.changed();
+      final leaving = core.settled();
+      core.send(unknown, 8);
+      expect(await leaving, isFalse);
       expect(await core.settled(), isTrue);
       // Sent at the last moment, so its answer is still on its way.
       core.send(unknown, 6);
@@ -1801,19 +2079,6 @@ void main() {
         );
         expect((await outOfWindowEditAck).error, isNull);
 
-        // V2: `through`/`after` MUST NOT mutate the window limit!
-        final throughAck = core.snapshots.firstWhere((s) => s.seq == 10);
-        core.send(
-          Command('snapshot', {
-            'chat': generalChannel.id,
-            'limit': 1,
-            'through': uiIds[5]!,
-          }),
-          10,
-        );
-        expect((await throughAck).error, isNull);
-        expect(core.windowLimitFor('#general'), equals(2));
-
         // V2 addition: `snapshot(chat, limit: 4)` on an ALREADY-OPEN quiet chat updates limit to 4!
         final resizeAck = core.snapshots.firstWhere((s) => s.seq == 11);
         core.send(
@@ -1827,18 +2092,10 @@ void main() {
           for (final r in resizeSnap.rows) r.text,
         ], equals(['msg-2', 'msg-3', 'msg-4', 'msg-5']));
 
-        // Grow window via `Command.page` to 6 -> loads msg-1 (already edited out-of-window!)
-        final w1 = core.adapterState.chatWindow('#general')!;
-        expect(w1.window.hasMore, isTrue);
+        // A window of 6 -> loads msg-1 (already edited out-of-window!)
+        expect(resizeSnap.loadedPart(generalChannel.id)!.hasOlder, isTrue);
         final pageAck = core.snapshots.firstWhere((s) => s.seq == 12);
-        core.send(
-          Command.page(
-            chat: generalChannel.id,
-            limit: 2,
-            before: w1.rows.first.eventId!,
-          ),
-          12,
-        );
+        core.send(Command.openWindow(generalChannel.id, limit: 6), 12);
         final pageSnap = await pageAck;
         expect(pageSnap.error, isNull);
         expect(
@@ -1852,9 +2109,25 @@ void main() {
           ]),
         );
         expect(
-          core.adapterState.chatWindow('#general')!.window.hasMore,
+          core.adapterState.chatWindow('#general')!.window.hasOlder,
           isFalse,
         );
+
+        // Around msg-3: one row before it, and it.
+        final aroundAck = core.snapshots.firstWhere((s) => s.seq == 21);
+        final place = pageSnap.rows[2].place;
+        core.send(
+          Command.openWindow(generalChannel.id, at: place, limit: 2),
+          21,
+        );
+        final around = await aroundAck;
+        expect([for (final r in around.rows) r.text], ['msg-2', 'msg-3']);
+        final part = around.loadedPart(generalChannel.id)!;
+        expect((part.at, part.limit), (place, 2));
+        expect((part.hasOlder, part.hasNewer), (true, true));
+        final backAck = core.snapshots.firstWhere((s) => s.seq == 22);
+        core.send(Command.openWindow(generalChannel.id, limit: 6), 22);
+        expect((await backAck).rows, hasLength(5));
 
         // Live withdraw of OLDER loaded row `msg-2` updates immediately on screen!
         final withdrawAck = core.snapshots.firstWhere((s) => s.seq == 13);
@@ -1890,7 +2163,7 @@ void main() {
         final post2Snap = await post2Ack;
         expect(post2Snap.error, isNull);
 
-        // Bare 32-hex alias MUST be refused by edit_post AND displayed (`V3`)!
+        // Bare 32-hex alias MUST be refused by edit_post (`V3`)!
         final bareEditAck = core.snapshots.firstWhere((s) => s.seq == 15);
         core.send(
           Command('edit_post', {
@@ -1904,12 +2177,13 @@ void main() {
         );
         expect((await bareEditAck).error, isNotNull);
 
+        // `displayed` takes the place of a row, never its message.
         final bareDispAck = core.snapshots.firstWhere((s) => s.seq == 16);
         core.send(
-          Command.displayed(
+          Command.displayedTo(
             generalChannel.id,
-            p1RawEventHex,
-            arrival: post2Snap.arrivalOf(generalChannel.id),
+            uiIds[1]!,
+            arrival: post2Snap.arrivalOf(generalChannel.id)!,
           ),
           16,
         );
@@ -1944,7 +2218,7 @@ void main() {
         expect(text(uiIds[1]!), equals('msg-1-edited-out-of-window'));
         expect(text(post2MsgId), equals('post-2-edited-via-ui-id'));
 
-        // Reply & `displayed` via `UiState.messageId` round-trip cleanly!
+        // Reply via `UiState.messageId` round-trips cleanly!
         final replyAck = core.snapshots.firstWhere((s) => s.seq == 18);
         core.send(
           Command.submit(
@@ -1967,10 +2241,10 @@ void main() {
 
         final dispAck = core.snapshots.firstWhere((s) => s.seq == 19);
         core.send(
-          Command.displayed(
+          Command.displayedTo(
             generalChannel.id,
-            post2MsgId,
-            arrival: replySnap.arrivalOf(generalChannel.id),
+            replySnap.rows.last.place!,
+            arrival: replySnap.arrivalOf(generalChannel.id)!,
           ),
           19,
         );
@@ -2117,6 +2391,8 @@ void main() {
       SessionFrameReceived(
         SessionFrameDto(
           number: BigInt.one,
+          folders: noFolders,
+          folderViews: const [],
           files: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.one,

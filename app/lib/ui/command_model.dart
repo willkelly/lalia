@@ -18,7 +18,7 @@ List<RecalledCommand> _restoreCommands(List<RecalledCommand> history) {
   return List.unmodifiable(entries.reversed);
 }
 
-String _commandHelp(String? topic, {required bool nick}) {
+String _commandHelp(String? topic, {required bool nick, required bool polls}) {
   final descriptions = {
     'reply': 'Reply to the selected message.',
     'msg':
@@ -32,10 +32,14 @@ String _commandHelp(String? topic, {required bool nick}) {
               'holding your account root. Previous names remain in signed history.',
     'help': 'Show all commands or help for one command.',
     'me': 'Post an action as plain text, like * waves.',
+    'poll': !polls
+        ? 'Not in this version yet.'
+        : 'Ask a question with choices to pick from.',
   };
   return [
     for (final MapEntry(:key, :value) in commandUsage.entries)
-      if (topic == null || topic == key) '$value — ${descriptions[key]}',
+      if (topic == key || topic == null && (polls || key != 'poll'))
+        '$value — ${descriptions[key]}',
     if (topic == null) 'Start with // to send a literal slash.',
   ].join('\n\n');
 }
@@ -233,9 +237,28 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
         _commandHelp(
           topic,
           nick: s.core.accountSetup || s.core.networkId == null,
+          polls: s.core.polls,
         ),
         commandHelp: true,
       );
+      c.edit((text: '', quote: c.quote, base: 0, extent: 0));
+      return;
+    case PollCommand(:final question):
+      if (!s.canAsk(chat)) {
+        c.commandError =
+            s.core.networkReadOnly ?? 'You cannot create a poll in this chat.';
+        return;
+      }
+      if (s.dialog != null) return;
+      final poll = PollDialog(chat, question: question);
+      if (question.isNotEmpty && s.aside.containsKey(poll.form)) {
+        c.commandError =
+            'Another poll waits here. Open it with /poll, '
+            'and create or discard it first.';
+        return;
+      }
+      remember();
+      s.dialog = poll;
       c.edit((text: '', quote: c.quote, base: 0, extent: 0));
       return;
     case JoinCommand(channel: final name) || QueryCommand(target: final name):
@@ -330,7 +353,6 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
       rename: null,
     ),
     retry: retry != null,
-    previewEpoch: s.previewEpoch,
     files: files,
   );
   _send(
@@ -347,4 +369,6 @@ void _submitChat(UiState s, List<Effect> effects, String chat, int? nowMs) {
   );
   remember();
   c.composer = Conv.empty;
+  // Whoever sends sees it, however far back they were reading.
+  s.conv(destination).toLatest();
 }

@@ -4,6 +4,7 @@ use super::*;
 use crate::meta;
 use lalia_proto::ids::MemberId;
 use lalia_proto::seal::{entry_envelope_hash, signed_content_len};
+use lalia_proto::sender_keys::SymmetricKey;
 use lalia_proto::trust::{Change, Control, DmBody, Event, SyncScope};
 
 impl State {
@@ -11,12 +12,18 @@ impl State {
         tx.raw().execute_batch(include_str!("schema.sql"))?;
         let book = crate::store::key_book(tx)?;
         self.keys = KeyBase::of(&book);
+        tx.keys.unlock(self.config.network, &book);
+        check_keys(tx, &book).map_err(|error| tx.health.distrust(error))?;
         self.policy = Arc::new(share::Policy::from(book));
         meta::save(tx, "store_mode", &mode(self.config))?;
         let mut trust = Trust::new(self.config.network, self.config.service, self.config.local);
         if let Some(raw) = meta::read::<Vec<u8>>(tx, "latest_roster_env")? {
-            trust::step_mut(&mut trust, Event::Roster(SignedEnvelope::from_bytes(&raw)?))
-                .map_err(invalid)?;
+            SignedEnvelope::from_bytes(&raw)
+                .map_err(anyhow::Error::from)
+                .and_then(|roster| {
+                    trust::step_mut(&mut trust, Event::Roster(roster)).map_err(invalid)
+                })
+                .map_err(|error| tx.health.distrust(error))?;
         }
         let mut startup = Vec::new();
         let mut after = Vec::new();
@@ -51,7 +58,8 @@ impl State {
             restore(tx, &mut trust, a, body, |report| {
                 startup.push(report);
                 Ok(())
-            })?;
+            })
+            .map_err(|error| tx.health.distrust(error))?;
         }
         if startup.is_empty() {
             self.trust = Arc::new(trust);
@@ -61,7 +69,12 @@ impl State {
         // the usual guards, then derive jobs as on reacquiring a dormant DM.
         let mut pending = Pending::default();
         let mut effects = Effects::default();
-        let mut changes = Changes::new(crate::CURRENT_VIEW_VERSION);
+        // Without features on both sides of the comparison: this runs before
+        // anyone reads a summary.
+        let mut changes = Changes::new(
+            crate::CURRENT_VIEW_VERSION,
+            &crate::FeatureRegistry::default(),
+        );
         let mut batch = Batch {
             tx,
             state: self.clone(),
@@ -86,6 +99,37 @@ impl State {
         *self = batch.state;
         Ok(())
     }
+}
+
+/// Without its key a saved record can be neither read nor passed on. No commit
+/// can write any of what is refused here.
+fn check_keys(db: &Connection, book: &lalia_proto::sender_keys::PersistedKeyBook) -> Result<()> {
+    let (mut held, mut sending) = (BTreeSet::new(), BTreeSet::new());
+    for key in &book.keys {
+        ensure!(
+            SymmetricKey::from_bytes(*key.key_bytes).key_id() == key.key_id,
+            "a saved key is damaged"
+        );
+        ensure!(
+            held.insert((key.audience_id, key.sender_device, key.key_id)),
+            "the key book has a key twice"
+        );
+        ensure!(
+            !key.is_outbound || sending.insert(key.audience_id),
+            "two saved keys of a chat send"
+        );
+    }
+    let mut stmt = db.prepare("SELECT a,sender,key_id FROM sync_installed")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let key = (
+            AudienceId::from_bytes(r.get(0)?),
+            DeviceId::from_bytes(r.get(1)?),
+            lalia_proto::ids::KeyId::from_bytes(r.get(2)?),
+        );
+        ensure!(held.contains(&key), "key book lost a key");
+    }
+    Ok(())
 }
 
 // Read one slot at a time: no SQL statement depends on the size of a
@@ -182,8 +226,8 @@ fn remove_slot(
     ensure!(
         n == 1
             && tx.execute(
-                "DELETE FROM sync_records WHERE a=? AND id=? AND raw=?",
-                params![a.as_bytes(), id.as_bytes(), raw]
+                "DELETE FROM sync_records WHERE record_no=? AND raw=?",
+                params![records::find(tx, a, id)?, raw]
             )? == 1,
         "membership damage guard"
     );
@@ -234,7 +278,6 @@ impl Batch<'_, '_> {
         &mut self,
         staged: &Staged,
         origin: Option<Session>,
-        received: i64,
         leave: Option<&Leave>,
     ) -> Result<()> {
         if !Arc::ptr_eq(&self.state.trust, &staged.before) {
@@ -255,11 +298,7 @@ impl Batch<'_, '_> {
                 }
                 meta::save(self.tx, "latest_roster_env", env.as_bytes())?;
                 for &signer in dropped.union(added) {
-                    if self
-                        .tx
-                        .prepare("SELECT 1 FROM sync_records WHERE signer=? LIMIT 1")?
-                        .exists([signer.as_bytes()])?
-                    {
+                    if self.read().next_chat(signer, &[])?.is_some() {
                         self.queue(JobKind::Enumerate, None, Some(signer))?;
                     }
                 }
@@ -272,6 +311,12 @@ impl Batch<'_, '_> {
                     .chain(after.roster().audience_ids())
                     .chain(after.dm_ids())
                     .collect();
+                // In a roster that never came here, somebody can have been let
+                // in, got a key that still sends and lost the right again.
+                let held = before.roster().version();
+                if held > 0 && after.roster().version() > held + 1 {
+                    self.pending.retire.extend(&audiences);
+                }
                 for a in audiences {
                     self.authority_jobs(a, before, Cause::Roster)?;
                 }
@@ -343,18 +388,14 @@ impl Batch<'_, '_> {
         } = &staged.change
         {
             let signer = env.signer;
-            if let Some(old) = replaced {
-                if self
-                    .tx
-                    .prepare("SELECT 1 FROM sync_records WHERE a=? AND id=? AND seq IS NOT NULL")?
-                    .exists(params![a.as_bytes(), old.as_bytes()])?
-                {
-                    self.inclusion(a, Set::Membership, Key::Id(*old), false, None)?;
+            if let Some(old) = replaced
+                && let Some(row) = self.read().record(a, *old)?
+            {
+                if row.sequence.is_some() {
+                    self.inclusion(a, row.n, Set::Membership, Key::Id(*old), false, None)?;
                 }
-                self.tx.execute(
-                    "DELETE FROM sync_records WHERE a=? AND id=?",
-                    params![a.as_bytes(), old.as_bytes()],
-                )?;
+                self.tx
+                    .execute("DELETE FROM sync_records WHERE record_no=?", [row.n])?;
             }
             let verified = after.control(a, env).map_err(invalid)?;
             let kind = match verified.body() {
@@ -381,20 +422,24 @@ impl Batch<'_, '_> {
                 }
                 Control::Seal(_) | Control::Wrap(_) => anyhow::bail!("invalid membership"),
             };
-            self.tx.execute(
-                "INSERT INTO sync_records(a,id,signer,kind,received,status,size,charge,own,raw)
-                VALUES(?,?,?,?,?,0,?,0,0,?)",
+            ensure!(
+                records::find(self.tx, a, *id)?.is_none(),
+                "membership record twice"
+            );
+            let n = self.tx.query_row(
+                "INSERT INTO sync_records(a,id,signer,kind,status,size,charge,own,raw)
+                VALUES(?,?,?,?,0,?,0,0,?) RETURNING record_no",
                 params![
-                    a.as_bytes(),
+                    number(self.tx, a.as_bytes())?,
                     id.as_bytes(),
-                    signer.as_bytes(),
+                    number(self.tx, signer.as_bytes())?,
                     kind as u8,
-                    received,
                     i64::try_from(signed_content_len(env))?,
                     env.as_bytes()
                 ],
+                |r| r.get(0),
             )?;
-            self.inclusion(a, Set::Membership, Key::Id(*id), true, origin)?;
+            self.inclusion(a, n, Set::Membership, Key::Id(*id), true, origin)?;
             recheck |= *availability_changed || *departure_changed;
         }
         if let Some(request) = leave {
@@ -459,10 +504,7 @@ impl Batch<'_, '_> {
             Target::Key(set, key) => {
                 let row = self.read().record(a, key.id())?;
                 if row.as_ref().is_some_and(|r| r.sequence.is_some())
-                    || !self
-                        .tx
-                        .prepare("SELECT 1 FROM sync_keys WHERE a=? AND s=? AND k=?")?
-                        .exists(params![a.as_bytes(), set as u8, key.bytes()])?
+                    || !directory::holds(self.tx, a, set, key)?
                 {
                     self.pending.skip = true;
                     return Ok(());
@@ -502,7 +544,16 @@ impl Batch<'_, '_> {
                 };
                 if row.sequence.is_some() {
                     let (set, key) = row.kind.key(id, row.hour)?;
-                    self.inclusion(a, set, key, false, None)?;
+                    if directory::holds(self.tx, a, set, key)? {
+                        self.inclusion(a, row.n, set, key, false, None)?;
+                    } else {
+                        // Its hour is what was damaged. Whoever compares next
+                        // finds the key without a record and takes it out.
+                        self.tx.execute(
+                            "UPDATE sync_records SET seq=NULL,origin=NULL WHERE record_no=?",
+                            [row.n],
+                        )?;
+                    }
                 }
                 match row.kind {
                     Kind::Left | Kind::Attestation => {
@@ -534,9 +585,11 @@ impl Batch<'_, '_> {
                     }
                     Kind::Entry | Kind::Wrap | Kind::Seal => {
                         self.tx.execute(
-                            "UPDATE sync_records SET damage=? WHERE a=? AND id=?",
-                            params![hash, a.as_bytes(), id.as_bytes()],
+                            "UPDATE sync_records SET damage=? WHERE record_no=?",
+                            params![hash, row.n],
                         )?;
+                        self.tx
+                            .execute("DELETE FROM unreadable WHERE record=?", [row.n])?;
                         if row.kind == Kind::Wrap {
                             let sender = row.sender.context("missing wrap sender")?;
                             let reader = row.recipient.context("missing wrap recipient")?;

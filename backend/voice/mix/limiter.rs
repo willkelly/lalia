@@ -134,10 +134,7 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        BLOCK,
-        mix::{Layout, Seats, Talker},
-    };
+    use crate::{BLOCK, mix::Talker};
 
     #[test]
     fn isolated_peak_at_a_block_boundary_and_return_to_unity() {
@@ -195,10 +192,10 @@ mod tests {
 
     #[test]
     fn fifteen_full_scale_onsets_plus_media_stay_below_minus_one_dbtp() {
-        let mut seats = Seats::new([1; 32], [2; 32]);
         let mut talkers: Vec<_> = (0..15)
-            .map(|id| {
-                let mut t = Talker::new(seats.reserve([id; 32]), Layout::Headphones);
+            .map(|n| {
+                let mut t = Talker::default();
+                t.place(n * 12 - 84);
                 t.volume(2.);
                 t.add(&[0.; BLOCK], &mut [[0.; 2]; BLOCK]);
                 t

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use hegel::TestCase;
 use hegel::generators as gs;
 use image::ImageFormat;
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use tokio::runtime::Runtime;
 
@@ -66,10 +67,10 @@ impl Waits {
         if self.original {
             return hash(&photo);
         }
-        match lalia_pictures::without_place(&photo) {
-            lalia_pictures::Place::Removed(clean) => hash(&clean),
-            _ => panic!("the photo has a place"),
-        }
+        let lalia_pictures::Place::Removed(clean) = lalia_pictures::without_place(&photo) else {
+            panic!("the photo has a place");
+        };
+        hash(&clean)
     }
 }
 
@@ -98,6 +99,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
         feature: FeatureDto::Chat,
         item: None,
         limit: 1,
+        at: None,
     };
     show_windows(open.0, 1, vec![window.clone()], vec![]).unwrap();
     // What lies at each path now. A folder is no file that can be read.
@@ -118,10 +120,12 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
             0 | 1 => {
                 let (file, place) = (below(&tc, 3), u8::try_from(below(&tc, 3)).unwrap());
                 let path = path(format!("{file}.png"));
-                let _ = fs::remove_dir(&path);
+                if Path::new(&path).is_dir() {
+                    fs::remove_dir(&path).unwrap();
+                }
                 fs::write(&path, photo(place)).unwrap();
                 disk[file] = Disk::Photo(place);
-                let added = do_add_draft_file(a, chat.clone(), path, false);
+                let added = choose_file(a, chat.clone(), path, false);
                 let number = added.unwrap().unwrap().number;
                 assert!(waits.iter().all(|w| w.number < number));
                 waits.push(Waits {
@@ -136,7 +140,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 let at = below(&tc, waits.len());
                 let original = tc.draw(gs::booleans());
                 let w = &mut waits[at];
-                let done = do_use_original(a, w.number, original);
+                let done = wait(do_use_original(a, w.number, original));
                 if !w.known || w.original == original {
                     done.unwrap();
                 } else if !original || disk[w.file] == Disk::Photo(w.place) {
@@ -158,8 +162,11 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
             7 | 8 => {
                 let file = below(&tc, 3);
                 let path = path(format!("{file}.png"));
-                let _ = fs::remove_file(&path);
-                let _ = fs::remove_dir(&path);
+                if Path::new(&path).is_dir() {
+                    fs::remove_dir(&path).unwrap();
+                } else if Path::new(&path).exists() {
+                    fs::remove_file(&path).unwrap();
+                }
                 disk[file] = match below(&tc, 4) {
                     0 => Disk::Nothing,
                     1 => {
@@ -188,7 +195,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                             node.remove_draft_file(number).await.unwrap();
                         }
                     };
-                    let _ = tokio::join!(
+                    let (_, (), _) = tokio::join!(
                         node.use_original(number, first),
                         removed,
                         node.use_original(number, last),
@@ -206,7 +213,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 if leaves {
                     waits.remove(at);
                     // A late wish touches no other file.
-                    do_use_original(a, number, true).unwrap();
+                    wait(do_use_original(a, number, true)).unwrap();
                 }
             }
             10 => {
@@ -218,6 +225,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 let files = waiting(&rt, a, &chat).into_iter();
                 let named = files.map(|f| f.file).collect();
                 let id = format!("post {posts}");
+                let named = looked(a, named).unwrap();
                 let sent = do_send_post(a, chat.clone(), id, String::new(), None, named);
                 sent.unwrap();
                 let shown = read_window(a, &window).unwrap().rows.unwrap();
@@ -225,7 +233,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 let sent: Vec<_> = post.files.iter().map(|f| f.hash_hex.clone()).collect();
                 assert_eq!(sent, waits.iter().map(Waits::hash).collect::<Vec<_>>());
                 for w in waits.drain(..) {
-                    do_use_original(a, w.number, true).unwrap();
+                    wait(do_use_original(a, w.number, true)).unwrap();
                 }
             }
             _ => {
@@ -278,6 +286,7 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
         feature: FeatureDto::Chat,
         item: None,
         limit: 1,
+        at: None,
     };
     show_windows(open.0, 1, vec![window], vec![]).unwrap();
     let mut photos = Vec::new();
@@ -295,22 +304,24 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
         let name = format!("{number}{}", [".jpg", ".txt", ""][below(&tc, 3)]);
         let added = if tc.draw(gs::booleans()) {
             fs::write(path(&name), &photo).unwrap();
-            do_add_draft_file(open.0, chat.clone(), path(&name), false)
+            choose_file(open.0, chat.clone(), path(&name), false)
                 .unwrap()
                 .unwrap()
         } else {
-            do_add_draft_picture(open.0, chat.clone(), name.clone(), photo.clone()).unwrap()
+            choose_picture(open.0, chat.clone(), name.clone(), photo.clone()).unwrap()
         };
         let original = tc.draw(gs::booleans());
-        do_use_original(open.0, added.number, original).unwrap();
+        wait(do_use_original(open.0, added.number, original)).unwrap();
         tc.note(&format!("{name} {kind:?} {turn:?} original: {original}"));
         photos.push((photo, original));
     }
     let waits = waiting(&rt, open.0, &chat);
     assert_eq!(waits.len(), photos.len());
     let named = waits.iter().map(|f| f.file.clone()).collect();
+    let named = looked(open.0, named).unwrap();
     let sent = do_send_post(open.0, chat.clone(), "x".into(), String::new(), None, named);
     let item = sent.unwrap().item.unwrap();
+    std::fs::create_dir(path("saved")).unwrap();
     for (part, ((photo, original), said)) in photos.iter().zip(&waits).enumerate() {
         let key = FileKeyDto {
             chat_id_hex: chat.clone(),

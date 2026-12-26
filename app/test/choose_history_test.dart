@@ -12,7 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, Generator, integers, lists, sampled, TestCase;
 import 'package:lalia/core/protocol.dart';
-import 'package:lalia/ui/desktop_files.dart' show desktopPaths, stillChoosing;
+import 'package:lalia/ui/desktop_files.dart'
+    show addSelection, desktopPaths, stillChoosing;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/model.dart';
@@ -184,6 +185,12 @@ class _World {
     await tester.pumpAndSettle();
   }
 
+  Finder _nameIn(Finder row) => find.descendant(
+    of: row,
+    matching: find.byType(FileName, skipOffstage: false),
+    skipOffstage: false,
+  );
+
   Iterable<String> _texts(Finder within) => [
     for (final t in tester.widgetList<Text>(
       find.descendant(
@@ -200,7 +207,14 @@ class _World {
   void checkWaiting(String after) {
     final rows = find.byType(MessageFile, skipOffstage: false);
     expect(
-      [for (var i = 0; i < rows.evaluate().length; i++) _texts(rows.at(i))],
+      [
+        for (var i = 0; i < rows.evaluate().length; i++)
+          [
+            // In a narrow window the middle of it is left out.
+            tester.widget<FileName>(_nameIn(rows.at(i))).name,
+            ..._texts(rows.at(i)).skip(1),
+          ],
+      ],
       [
         for (final w in model.waiting)
           () {
@@ -272,7 +286,12 @@ class _World {
       undecided.length,
       reason: after,
     );
-    expect(count('Leave out'), undecided.length, reason: after);
+    // The hint of a button under the mouse has the name behind it.
+    expect(
+      find.text('Leave out', skipOffstage: false),
+      findsNWidgets(undecided.length),
+      reason: after,
+    );
     expect(s.canSubmit(model.active), model.canSend, reason: after);
     if (model.mayWrite) {
       final send = tester.widget<IconButton>(
@@ -393,9 +412,14 @@ void main() {
     // The core sends by content, so it could take the copy that goes.
     var heldBackTwins = 0;
     // An exchange is refused after its file was removed.
-    var refusedGone = 0;
-    // What the person did before the clipboard answered.
+    var refusedGone = 0, leftOut = 0;
+    // What the person did before the clipboard answered, or the chooser.
+    const whileOpen = [
+      'type', 'delete', 'chat', 'search', 'dialog', 'send', 'right', //
+      'withdrawn', 'gone', 'twice',
+    ];
     final during = {
+      for (final what in whileOpen) 'choose $what': 0,
       for (final what in const [
         'type',
         'front',
@@ -474,6 +498,8 @@ void main() {
             sampled(const ['all', 'photos', 'photos', 'slow', 'pastes']),
           ),
           'twins' || 'outrun' => 'photos',
+          'leave out' => 'all',
+          _ when opening.startsWith('choose ') => 'slow',
           _ => 'pastes',
         };
         final photos = kind == 'photos', slow = kind == 'slow';
@@ -504,12 +530,15 @@ void main() {
           final w = q.exchange;
           // The text of a message only comes back into an empty field.
           final mayRefuse =
-              q.send == null || (model.draft[q.send!.chat] ?? '').isEmpty;
+              q.leave == null &&
+              (q.send == null || (model.draft[q.send!.chat] ?? '').isEmpty);
           // What it takes to have the same photo twice, or to meet a refusal
           // for a file that is gone.
           final gone = w != null && !model.all.contains(w);
           final forced = few && !heldBack || outrun && !outran;
-          final needed = !forced
+          final needed = q.settled
+              ? Took.refused
+              : !forced
               ? null
               : q.add != null
               ? Took.removed
@@ -526,6 +555,7 @@ void main() {
                       if (w.took == Took.removed) Took.forgotten,
                     ],
                     null => const [Took.plain],
+                    _ when q.settled => const <Took>[],
                     (picture: true, chat: _, name: _, original: _) => [
                       Took.plain,
                       Took.removed,
@@ -640,7 +670,8 @@ void main() {
           expect(pane(_b), findsOneWidget);
         }
         expect(store.state.activeChat, model.active, reason: 'at the start');
-        final steps = draw(integers(min: photos ? 7 : 1, max: 9));
+        final leaves = opening == 'leave out';
+        final steps = draw(integers(min: photos || leaves ? 7 : 1, max: 9));
         for (var step = 0; step < steps; step++) {
           // The person waits until the line at the bottom has gone. Any other
           // would cover what they press next.
@@ -656,9 +687,11 @@ void main() {
           final twins = few && !heldBack;
           final outruns = outrun && !outran;
           final String deed;
-          final first = twins && step < 2 || outruns && step == 0;
+          final first = twins && step < 2 || (outruns || leaves) && step == 0;
           if (first) {
             deed = 'drop';
+          } else if (leaves && step == 1 && model.reading.isNotEmpty) {
+            deed = 'leave out';
           } else if (twins && model.twinGoes) {
             deed = 'send';
           } else if (twins && model.twins && model.hold == null) {
@@ -669,6 +702,8 @@ void main() {
             deed = 'answer';
           } else if (outruns && model.canExchange) {
             deed = 'exchange';
+          } else if (slow && step == 0 && opening != null) {
+            deed = 'choose';
           } else if (pastes &&
               (step == steps - 1 ||
                   opening != null && step == 0 ||
@@ -691,6 +726,10 @@ void main() {
                 if (model.waiting.any(model.exchanges)) ...[
                   for (var i = 0; i < 6; i++) 'remove exchanged',
                 ],
+                if (model.reading.isNotEmpty && !photos) ...[
+                  'leave out',
+                  'leave out',
+                ],
                 if (model.canExchange) ...['exchange', if (photos) 'exchange'],
                 if (model.canSend) ...['send', 'send'],
                 if (model.undecided.any((a) => a.chat == model.active))
@@ -699,19 +738,23 @@ void main() {
             );
           }
           // What the person does before the desktop has answered.
-          var typed = false, left = false, twice = false;
           final chat = model.active;
           final other = chat == _a ? _b : _a;
           var meanwhile = 'nothing', had = '';
           var menu = false, start = 0, end = 0;
-          if (deed == 'paste') {
-            final opens = pastes && opening != null && step == 0;
+          final chooses =
+              deed == 'choose' &&
+              byId(ident('attach', chat)).evaluate().isNotEmpty;
+          if (deed == 'paste' || chooses) {
+            final opens = opening != null && step == 0;
             if (opens || pastes && draw(booleans())) {
               final text = draw(
                 sampled(['ab\u{1F600}cd', if (!opens) '\u{1F600}']),
               );
               await tester.enterText(composer(chat), text);
               model.type(text);
+              // A button that is pressed next has its place then.
+              await tester.pumpAndSettle();
             }
             had = model.draft[chat] ?? '';
             // Where a caret can be: not between the halves of a character.
@@ -726,10 +769,10 @@ void main() {
               return a < b ? (a, b) : (b, a);
             }
 
-            menu = !opens && draw(booleans());
+            menu = !opens && !chooses && draw(booleans());
             // A click into the text would put the caret there.
-            (start, end) = menu ? (had.length, had.length) : piece();
-            if (opens) {
+            (start, end) = menu || chooses ? (had.length, had.length) : piece();
+            if (opens && !chooses) {
               const marks = {'marked', 'within'};
               (start, end) = (marks.contains(opening) ? 1 : 4, 4);
             }
@@ -739,9 +782,26 @@ void main() {
             ];
             final smile = had.indexOf('\u{1F600}');
             // These histories end with a chat that is withdrawn.
-            meanwhile = opens
+            final last = step == steps - 1;
+            meanwhile = chooses
+                ? opens
+                      ? opening.substring(7)
+                      : draw(
+                          sampled([
+                            'nothing',
+                            for (final what in whileOpen)
+                              if (switch (what) {
+                                'withdrawn' || 'gone' => last,
+                                'delete' => had.isNotEmpty,
+                                'send' => model.canSend,
+                                _ => true,
+                              })
+                                what,
+                          ]),
+                        )
+                : opens
                 ? (opening == 'marked' ? 'type' : opening)
-                : pastes && step == steps - 1
+                : pastes && last
                 ? draw(sampled(const ['withdrawn', 'gone']))
                 : pastes && had.isNotEmpty && draw(booleans())
                 ? draw(
@@ -770,7 +830,8 @@ void main() {
               start = end = smile + 2;
             }
             if (start < end) during.update('marked', (n) => n + 1);
-            during.update(meanwhile, (n) => n + 1, ifAbsent: () => 1);
+            final counts = chooses ? 'choose $meanwhile' : meanwhile;
+            during.update(counts, (n) => n + 1, ifAbsent: () => 1);
             world.meanwhile = switch (meanwhile) {
               'type' => () {
                 final (from, to) = piece();
@@ -798,10 +859,11 @@ void main() {
               // Another paste begins while this one waits.
               'again' => () async {
                 await world.put(chat, start, end, sign());
-                model.beginPaste(start + 1, start + 1);
+                model.ask(start + 1, start + 1);
                 await world.pressPaste();
               },
               'delete' => () => world.put(chat, 0, had.length, ''),
+              'twice' => () => clickButton(tester, ident('attach', chat)),
               'chat' => () => show(other),
               'search' => () async => store.dispatch(FindInChat(chat)),
               'dialog' => () async => store.dispatch(const OpenSettings()),
@@ -834,31 +896,19 @@ void main() {
               },
               _ => null,
             };
-          } else if (deed == 'choose') {
-            switch (draw(integers(min: 0, max: 4))) {
-              case 0:
-                typed = true;
-                world.meanwhile = () async {
-                  await tester.enterText(composer(chat), 'typed $step');
-                  model.type('typed $step');
-                };
-              case 1:
-              case 4 when slow:
-                left = true;
-                world.meanwhile = () => show(other);
-              case 2:
-                world.meanwhile = () async {
-                  core.readOnly = 'Not now.';
-                  model.mayWrite = false;
-                  core.push();
-                  await tester.pump();
-                };
-              case 3:
-                twice = true;
-                world.meanwhile = () =>
-                    clickButton(tester, ident('attach', chat));
-            }
           }
+          // Neither the paste nor the choice takes the person back.
+          void stillOpen(String what) {
+            if (meanwhile != 'search' && meanwhile != 'dialog') return;
+            final s = store.state;
+            expect(
+              meanwhile == 'search' ? s.finding : s.dialog,
+              isNotNull,
+              reason: '$what closed it',
+            );
+            store.dispatch(const Escape());
+          }
+
           var what = deed;
           switch (deed) {
             case 'paste':
@@ -880,25 +930,17 @@ void main() {
                   'paste $thing menu $menu into $had $start-$end '
                   'meanwhile $meanwhile';
               await world.write(chat, had, start, end);
-              model.beginPaste(start, end);
+              model.ask(start, end);
               await world.paste(menu: menu);
               while (model.pastings.isNotEmpty) {
                 model.paste(thing);
               }
-              if (meanwhile == 'search' || meanwhile == 'dialog') {
-                final s = store.state;
-                expect(
-                  meanwhile == 'search' ? s.finding : s.dialog,
-                  isNotNull,
-                  reason: '$what closed it',
-                );
-                store.dispatch(const Escape());
-              }
+              stillOpen(what);
             case 'drop':
               final thing = _thing(tc, system, [
                 What.files,
                 if (!few && !first) What.picture,
-                if (!photos) ...[
+                if (!photos && !first) ...[
                   if (world.gtk) What.link,
                   What.nothing,
                   What.tooMany,
@@ -915,23 +957,22 @@ void main() {
               );
               model.drop(to, thing);
             case 'choose':
-              world.choice = slow || draw(booleans())
+              world.choice =
+                  opening != null && step == 0 || slow || draw(booleans())
                   ? _thing(tc, system, const [What.files, What.tooMany])
                   : null;
-              final button = byId(ident('attach', chat));
-              if (button.evaluate().isEmpty) {
+              if (!chooses) {
                 expect(model.mayWrite, isFalse, reason: 'no paperclip');
-                world.meanwhile = null;
-                typed = left = twice = false;
                 break;
               }
-              what = 'choose ${world.choice} typed $typed left $left';
-              what = '$what twice $twice';
+              what = 'choose ${world.choice} meanwhile $meanwhile';
               final choosers = world.choosers;
+              model.ask(start, end);
               await world.attach(chat);
               expect(world.choosers, choosers + 1, reason: what);
-              if (twice) model.said = stillChoosing;
-              model.chosen(chat, world.choice, stale: left);
+              if (meanwhile == 'twice') model.said = stillChoosing;
+              model.chosen(world.choice);
+              stillOpen(what);
             case 'type':
               await tester.enterText(composer(chat), 'text $step');
               model.type('text $step');
@@ -947,6 +988,23 @@ void main() {
               final at = draw(integers(min: 0, max: model.waiting.length - 1));
               await _press(tester, find.byTooltip('Remove').at(at));
               model.remove(model.waiting[at]);
+            case 'leave out':
+              final at = draw(integers(min: 0, max: model.reading.length - 1));
+              final q = model.reading[at];
+              what = 'leave out ${q.add!.name}';
+              await _press(
+                tester,
+                find
+                    .byWidgetPredicate(
+                      (w) =>
+                          w is IconButton &&
+                          (w.tooltip?.startsWith('Leave out ') ?? false),
+                      skipOffstage: false,
+                    )
+                    .at(at),
+              );
+              model.leaveOut(q);
+              leftOut++;
             case 'remove twin':
               final at = model.waiting.indexWhere(model.hasTwin);
               await _press(tester, find.byTooltip('Remove').at(at));
@@ -1006,6 +1064,7 @@ void main() {
               core.open.isNotEmpty &&
               deed != 'remove twin' &&
               !(outruns && deed.contains('exchange')) &&
+              !(leaves && step == 0) &&
               (photos && deed != 'exchange' || draw(booleans()))) {
             while (core.open.isNotEmpty) {
               what = await answer();
@@ -1025,7 +1084,7 @@ void main() {
 
     await checkProperty(history, testCases: 120);
     // Drawn freely, any of these may be missing in a run.
-    for (final opening in [...during.keys, 'twins', 'outrun']) {
+    for (final opening in [...during.keys, 'twins', 'outrun', 'leave out']) {
       if (opening != 'nothing') {
         await checkProperty(
           (tc) => history(tc, opening: opening),
@@ -1035,6 +1094,199 @@ void main() {
     }
     expect(heldBackTwins, greaterThan(0));
     expect(refusedGone, greaterThan(0));
+    expect(leftOut, greaterThan(0));
     expect(during.values, everyElement(greaterThan(0)), reason: '$during');
+  });
+
+  // The rules of the table for the message field, with a text that is being
+  // edited in it. How each system hands things over is drawn above.
+  testWidgets('pasting, dropping and choosing at an open edit', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    const held = 'Save or cancel this edit first.';
+    const text = Thing(What.text, text: 'words');
+    const files = Thing(What.files, names: ['/home/ada/a.png']);
+    const picture = Thing(What.picture, names: ['']);
+    final item = '0' * 64;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final core = PictureCore()
+      ..rows = [
+        Row(
+          id: 'row-1',
+          chat: _a,
+          author: localMember,
+          text: 'said',
+          status: 'sent',
+          eventId: item,
+        ),
+      ];
+    final store = await pumpApp(tester, core: core, disposeAtEnd: false);
+    final world = _World(
+      tester,
+      TargetPlatform.linux,
+      store,
+      core,
+      ChooseModel(_a, at: ''),
+    );
+    messenger.setMockMethodCallHandler(desktopPaths, world.answer);
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => switch (call.method) {
+        'Clipboard.getData' when world.clipboard.text != null => {
+          'text': world.clipboard.text,
+        },
+        _ => null,
+      },
+    );
+    try {
+      core.push();
+      store.dispatch(const SelectChat(_a));
+      await tester.pumpAndSettle();
+      Conv conv() => store.state.conv(_a);
+      for (final editing in [true, false]) {
+        for (final (thing, menu) in [
+          (text, false),
+          (text, true),
+          (files, false),
+          (picture, false),
+        ]) {
+          for (final meanwhile in [
+            'nothing',
+            'search',
+            'type',
+            'turns',
+            // The same message is in the field again, and takes it.
+            if (editing) 'again',
+          ]) {
+            final after = '$thing, edit $editing, menu $menu, then $meanwhile';
+            final asked = core.asked.length;
+            // As a person begins: the draft, then the edit above it.
+            store.dispatch(const DraftChanged(_a, 'mine', 4, 4));
+            if (editing) store.dispatch(EditPost(_a, item));
+            await tester.pumpAndSettle();
+            await tester.showKeyboard(composer(_a));
+            world
+              ..clipboard = thing
+              ..meanwhile = switch (meanwhile) {
+                'search' => () async => store.dispatch(const FindInChat(_a)),
+                'type' => () => world.write(
+                  _a,
+                  editing ? 'said!' : 'mine!',
+                  5,
+                  5,
+                ),
+                'turns' => () async => store.dispatch(
+                  editing ? const CancelEdit(_a) : EditPost(_a, item),
+                ),
+                'again' => () async {
+                  store
+                    ..dispatch(const CancelEdit(_a))
+                    ..dispatch(EditPost(_a, item));
+                },
+                _ => null,
+              };
+            await world.paste(menu: menu);
+            final edits = editing != (meanwhile == 'turns');
+            final typed = meanwhile == 'type' ? '!' : '';
+            final taken = meanwhile != 'turns';
+            final pasted = taken && thing == text ? 'words' : '';
+            // What is pasted stands where it began, before what was typed.
+            expect(
+              conv().editing?.draft.text,
+              edits ? 'said${editing ? '$pasted$typed' : ''}' : null,
+              reason: after,
+            );
+            expect(
+              conv().draft,
+              editing ? 'mine' : 'mine$pasted$typed',
+              reason: after,
+            );
+            expect(
+              core.asked.length - asked,
+              taken && !editing && thing != text ? 1 : 0,
+              reason: after,
+            );
+            if (meanwhile == 'search') {
+              expect(store.state.finding, isNotNull, reason: after);
+              store.dispatch(const Escape());
+              await tester.pumpAndSettle();
+            }
+            expect(
+              find.text(held),
+              taken && editing && thing != text ? findsOneWidget : findsNothing,
+              reason: after,
+            );
+            expect(
+              find.text(otherMessage),
+              taken ? findsNothing : findsOneWidget,
+              reason: after,
+            );
+            // The next one begins with nothing said and nothing asked.
+            store.dispatch(const CancelEdit(_a));
+            while (core.open.isNotEmpty) {
+              core.answer(error: folder);
+            }
+            store.dispatch(const FilesRefused(_a, '', afterwards: true));
+            await tester.pumpAndSettle();
+          }
+        }
+      }
+      // The chooser is refused before the person has looked for a file.
+      store.dispatch(EditPost(_a, item));
+      await tester.pumpAndSettle();
+      await world.attach(_a);
+      expect(world.choosers, 0);
+      expect(find.text(held), findsOneWidget);
+      store.dispatch(const CancelEdit(_a));
+      store.dispatch(EditPost(_a, item));
+      await tester.pumpAndSettle();
+      expect(find.text(held), findsNothing);
+      final asked = core.asked.length;
+      await world.drop(tester.getCenter(pane(_a)), files);
+      expect(core.asked.length, asked);
+      expect(find.text(held), findsOneWidget);
+      // The core has not answered yet whether the new text is saved.
+      const saving =
+          'Nothing was taken while the edit was being saved. Try again.';
+      for (final loose in [false, true]) {
+        store
+          ..dispatch(const CancelEdit(_a))
+          ..dispatch(EditPost(_a, item))
+          ..dispatch(DraftChanged(_a, 'new $loose', 8, 8, edit: item))
+          ..dispatch(const Submit(_a));
+        expect(conv().editing?.sent, isNotNull);
+        addSelection(store, _a, [
+          loose ? ['', Uint8List(1)] : '/home/ada/a.png',
+        ]);
+        await tester.pumpAndSettle();
+        expect(core.asked.length, asked);
+        expect(find.text(saving), findsOneWidget);
+        store.dispatch(const FilesRefused(_a, '', afterwards: true));
+        await tester.pumpAndSettle();
+      }
+      expect(conv().editing, isNull);
+      // A photo chosen before the edit began belongs to the draft, also when
+      // the question about its original is answered during the edit.
+      await world.drop(tester.getCenter(pane(_a)), files);
+      core.answer(placeDataStays: true);
+      await tester.pumpAndSettle();
+      store.dispatch(EditPost(_a, item));
+      await tester.pumpAndSettle();
+      await _press(tester, find.text('Send the original'));
+      final command = core.asked.last;
+      expect(command.args['original'], isTrue);
+      const photo = NamedFile(hash: 'photo', size: 5, name: 'a.png');
+      core.answer(waits: core.wait(command, photo));
+      await tester.pumpAndSettle();
+      expect(conv().editing?.draft.text, 'said');
+      expect(find.byType(MessageFile), findsNothing);
+      store.dispatch(const CancelEdit(_a));
+      await tester.pumpAndSettle();
+      expect(tester.widget<MessageFile>(find.byType(MessageFile)).named, photo);
+    } finally {
+      messenger.setMockMethodCallHandler(desktopPaths, null);
+      await tester.pumpWidget(const SizedBox());
+      store.dispose();
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

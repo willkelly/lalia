@@ -43,9 +43,10 @@ fn write(store: &mut CoreStore, n: u64) {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         sent_ms: None,
         count: None,
+        poll: None,
     })
     .unwrap();
     let input = AcceptedInput {
@@ -53,7 +54,6 @@ fn write(store: &mut CoreStore, n: u64) {
         device: seed_dev(d),
         event_id: seed_event(n),
         author: AuthorId::Member(seed_member(d)),
-        received_ms: at,
         signed_time_ms: None,
         payload,
     };

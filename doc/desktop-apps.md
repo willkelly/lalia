@@ -13,14 +13,21 @@ is contacted.
 
 | | Built on | Needs | Left out |
 | --- | --- | --- | --- |
-| Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL | voice, player |
+| Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL, libpulse. PipeWire to share a screen | nothing |
 | Windows | Windows Server 2025 | Windows 10 or 11 | voice, player |
 | macOS | macOS 15, Intel | macOS 10.15 | voice, player |
 
 `desktop-pack.py` refuses an app that needs anything else, or that holds other
-fonts than the source. Security keys (FIDO2) are not part of these builds.
-Only the older Linux app has voice, video and screen streaming. The new
-backend does not offer them yet, so no screen shows them.
+fonts than the source. `hook_check.py` finds the hooks for our tests in a
+finished program; one of them makes every key known. The packing of every
+program that leaves our machines calls it, also of a phone app once we build one.
+Security keys (FIDO2) are not part of these builds.
+Those for Windows and macOS have no sound worker, so they show who is in voice
+and say that this version cannot join, and nobody can share a screen with them.
+On Linux the program `lalia-share` lies beside the app and does that. It alone
+needs PipeWire, 0.3.48 or newer; without it the app works, and sharing says why it
+does not. [`share-check.py`](../tool/share-check.py) starts it with an invented
+screen in every finished app. `tool/linux-build` builds and checks it too.
 
 GitHub often has no machine with an Apple processor: on 2026-12-23 the build
 got one in 2 of 6 tries, and the check on Intel got its machine in 5 of 6. So
@@ -29,21 +36,32 @@ the app for macOS is built on an Intel one, for both processors, and
 If no Apple processor is free for the check, the run says "NOT CHECKED on an
 Apple processor", and the other checks count as usual.
 
-## What GitHub's machines have shown
+## Voice in the downloads
 
-The number is the last run in which the row was green on that machine. A change
-to the code of a row makes it NOT CHECKED again. State of 2026-12-24; the app has
-no voice yet, so that row is only about its libraries.
+Agreed on 2026-12-24. Linux comes first. The
+downloads for Windows and macOS have no voice yet. "Linux" is the build in
+Ubuntu 22.04.
 
-| | Windows | Mac, Intel | Mac, Apple |
+| | Linux | Windows | macOS, Apple and Intel |
 | --- | --- | --- | --- |
-| Two copies: start, messages, files, restart | 51556027919 | 51556027919 | 51556027919 |
-| Log off with a sent message and unsent words (the check sends the event) | 51556027919 | 51556027919 | 51556027919 |
-| A second Cmd+Q while Lalia closes | - | 51556027919 | NOT CHECKED |
-| Files and pictures: paste, drop, choose | 51556027919 | 51556027919 | 51556027919 |
-| Several pictures or promised files at once | NOT CHECKED | 51556027919 | 51556027919 |
-| Edits of a shared file | 51556027919 | 51556027919 | 51537094145 |
-| Voice libraries: Opus, echo, noise | 51530887248 | 51530887248 | 51530887248 |
+| Opus, WebRTC's echo canceller with Abseil, RNNoise | `tool/voice-libs.sh`, static | The same script, green on GitHub | The same script, green on GitHub for both |
+| Strong noise suppression | Rust, from `media.cmake` | Rust, only in `voice-probe` | Rust, only in `voice-probe` |
+| Its model, 36 MB | `tool/noise-model.sh`, by checksum, with its license | The same | The same |
+| Sound input and output | libpulse of the system. PulseAudio or PipeWire answers | Not built: steps 2 to 5 of "Sound on Windows and Mac" in [voice](voice.md) | Not built: the same steps |
+| Player | Comes with it: `LALIA_MEDIA` needs GStreamer, from `tool/player-libs.sh` | None | None |
+| Who builds | Libraries and pack: the author of the downloads. App and checks: the author of the voice screens. Sound worker: the author of the voice engine | Sound input and output: the author of the voice engine, after the echo repair and after voice for Linux has landed. Until then voice is visibly off there | The same |
+| What proves it | `check_voice` in the build, and a call between two packed apps (below) | `voice-probe` for the libraries. For the app nothing yet | The same |
+
+`LALIA_NOISE_MODEL` names the folder of the model for the build and for
+`check_voice`. Without it both take the one of the Guix shell.
+`check_voice` needs no sound server. `tool/linux-voice.py` needs private ones,
+but it runs `worker_check`, the worker with test hooks, and not the packed app.
+`tool/linux-sound.py` needs them too. It runs `sound_check` against made-up apps:
+the recording of a shared app hears that app and nothing else.
+
+`tool/voice-trial-check.py` calls between two packed apps in two containers, with
+PulseAudio, PipeWire or the unchanged image of Fedora Silverblue. No real
+microphone, loudspeaker or graphics card was part of it, and no relay.
 
 ## Licenses and source
 
@@ -53,9 +71,8 @@ standard library in `RUST-LIBRARY.html`, and `SOURCES.txt` with the place of
 each part's source. The app lists its Dart packages, the
 Flutter engine and the fonts under Settings, "Licenses and source". Packing
 stops at a program or library that the table `PARTS` does not name, and at a
-Rust crate without its license text. At the end it unpacks the finished archive
-and stops if the text or the source of a program, a library, a Rust crate or a
-Dart package is not in it, or the text of a font.
+Rust crate or a library of voice and the player without its license text or its
+source.
 [`desktop-notices-test.py`](../tool/desktop-notices-test.py) finds such a crate
 for all three systems on any of them, so run it after a change of `Cargo.lock`.
 `THIRD-PARTY.txt` and the app link the
@@ -64,7 +81,12 @@ published copy.
 
 ## Starting on Linux
 
-The program `lalia` in the download is a small static one. It runs
+The program `lalia` in the download is a small static one,
+[`linux.c`](../tool/start/linux.c). It chooses the version in `versions`, and goes
+back to the one before if the first run of a new one goes wrong
+(the rules). An app never replaces it, so run
+`python3 tool/start/linux-test.py --faults` after each change of it;
+`linux-app-test.py` tries it with the packed app. The version starts with
 [`linux.sh`](../tool/start/linux.sh), which asks the system's loader what is
 missing and then becomes `lalia-app`, or names the packages in a window, on the
 terminal and in the log. Tried in clean containers of Ubuntu 22.04 and 24.04,
@@ -107,12 +129,28 @@ through the relays on the Internet.
     python3 tool/public-snapshot.py OUT --words FILE --on REPOSITORY
 
 makes one commit on top of the branch `main` of REPOSITORY, the address of the
-public copy, in the new folder OUT and lists every file it would publish. It refuses private details and sends nothing. FILE
+public copy, in the new folder OUT. It names every file that is new, changed or
+gone, and writes the difference into OUT.diff. It refuses private details and sends nothing. FILE
 holds more names that must never appear, one in each line. Keep it outside the
 repository. A person reads the difference, then pushes the commit to `main`
 without force. Nothing starts by that. The builds start by hand:
 
     gh workflow run native.yml --ref main
+
+## One part on real machines
+
+    gh workflow run part.yml --ref main -f part=sound -f system=windows-2025
+
+builds one part of the app on GitHub's Windows or Macs and runs its tests, without
+the rest of the app. [`part.yml`](../.github/workflows/part.yml) says how a part is
+added in `tool/parts`. The libraries and what Cargo built are kept for the next
+run. `native.yml` keeps nothing and builds everything anew.
+
+| Part | What it shows |
+| --- | --- |
+| `core` | The Rust library of the app compiles, and the tests of files and folders that differ between systems |
+| `sound` | Our own sound code with the chosen settings, on invented sound: `apm_test`, `engine_test` and the Rust tests |
+| `player` | GStreamer's own packages play every format that we promise, with the plug-ins of our player only |
 
 ## Libraries for voice
 
@@ -122,8 +160,8 @@ WebRTC and RNNoise with [`voice-libs.sh`](../tool/voice-libs.sh), and the
 strong noise suppression DeepFilterNet 3. [`voice-probe`](../tool/voice-probe)
 then gives each of them invented sound and looks at what comes out. It says
 nothing about real microphones and loudspeakers, and keeps no files. The Mac
-with an Intel processor also builds them for Apple processors, but only the
-other Mac can run those.
+with an Intel processor only builds for Apple processors; the other Mac runs
+that.
 
 `voice-libs.sh` is also the way for the Linux download, because Guix cannot
 build for the oldest system we support. Our own app from `tool/linux-build`
@@ -182,24 +220,19 @@ folder from there.
 ## Files on Windows and macOS: checked in part
 
 On 2026-12-24 two copies pasted files, sent them to each other and downloaded
-them, before and after a restart, on GitHub's Windows and on its Macs with an
-Intel and with an Apple processor.
+them, before and after a restart, on GitHub's Windows and on its Mac with an
+Intel processor. On Windows the workflow also tests what the clipboard and a
+drop hand over.
 
-The workflow also pastes, drops and chooses files and pictures in the real
-window (`tool/desktop-files.py`), with a core that only writes down what comes.
-All of it came as it should on Windows and on the Macs with both processors.
-
-NOT CHECKED: no person has tried any of it. Try it on a real Windows computer and
-on a real Mac, with files made for the test:
+NOT CHECKED: nobody has chosen or dropped a file in the real window there, and
+no person has tried any of it. Try it on a real Windows computer and on a real
+Mac, with files made for the test:
 
 - Press the paperclip twice quickly. Only one dialog may come. Choose two files
   at once: both wait above the message field.
 - Drop two files on the open chat. Both wait, in their order. A folder is refused
   in words.
 - Copy a file in Explorer or Finder and paste it with Ctrl+V or Cmd+V. It waits.
-- Paste a screenshot, and drag a picture out of a browser. Each waits as a
-  picture.
-- Drag an attachment out of a mail program, and a file out of an opened archive.
-  Such files exist only inside the other program. On Windows they were tried only
-  with the test's own source, never with a real program.
+- Paste a screenshot, and drag a picture out of a browser. Nothing waits, and a
+  line says that only files can be attached so far.
 - Enter a full path where one is asked for: `C:\…`, `\\server\…` or `/Users/…`.

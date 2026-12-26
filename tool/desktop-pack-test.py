@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""The archives have the same rights on every machine, and a license text and a source for every part."""
+"""The archives have the same rights on every machine, and a license text and a source for every part.
+Nothing with the hooks for our tests is packed. The Linux download brings every library its build asks for."""
 import gzip
 import importlib.util
 import os
 from pathlib import Path
+import re
 import sys
 import tarfile
 import tempfile
@@ -21,18 +23,69 @@ def rights(archive):
         return {entry.name: entry.mode for entry in tar}
 
 
+ROOT = Path(__file__).resolve().parent.parent
+# Our own shell has every library. The download is built without it: who brings each one there?
+UBUNTU, PLAYER, VOICE = ".github/workflows/native.yml", "tool/player-libs.sh", "tool/voice-libs.sh"
+BROUGHT = {
+    **dict.fromkeys(["gtk+-3.0", "glib-2.0", "gio-2.0", "wayland-client", "wayland-protocols"], (UBUNTU, " libgtk-3-dev ")),
+    "libpulse": (UBUNTU, " libpulse-dev "),
+    **{f"gstreamer-{part}-1.0": (PLAYER, "\nmeson_install gst-plugins-base-") for part in ("app", "video", "audio", "pbutils")},
+    "rubberband": (PLAYER, "\nmeson_install rubberband-"),
+    "webrtc-audio-processing-2": (VOICE, " setup webrtc webrtc-audio-processing-2"),
+    "absl_base": (VOICE, "\nlibrary abseil-cpp-"),
+    "rnnoise": (VOICE, "\nlibrary rnnoise-"),
+    "opus": (VOICE, "\nlibrary opus-"),
+}
+# What Ubuntu brings to the build stays out of the app. So every desktop must have it.
+LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.0": "libgio-2.0.so.0",
+            "libpulse": "libpulse.so.0", "wayland-client": "libwayland-client.so.0",
+            "wayland-protocols": None}  # only descriptions, no library
+
+
+class Libraries(unittest.TestCase):
+    def test_the_download_brings_what_the_build_asks_for(self):
+        asked = set()
+        for file in [*(ROOT / "app/linux").rglob("CMakeLists.txt"), *(ROOT / "app/linux").rglob("*.cmake")]:
+            for call, words in re.findall(r"\b(pkg_\w+)\(([^)]*)\)", re.sub("#.*", "", file.read_text())):
+                words = [w for w in words.split() if w not in ("REQUIRED", "IMPORTED_TARGET", "QUIET", "STATIC", "GLOBAL")]
+                asked |= {re.split("[<>=]", w)[0] for w in (words[1:2] if call == "pkg_get_variable" else words[1:])}
+        self.assertEqual(asked, set(BROUGHT), "say in BROUGHT who brings it, and let that one build it")
+        for name, (file, text) in BROUGHT.items():
+            self.assertIn(text, (ROOT / file).read_text(), name)
+        self.assertEqual({name for name, (file, _) in BROUGHT.items() if file == UBUNTU}, set(LEFT_OUT))
+        for library in filter(None, LEFT_OUT.values()):
+            self.assertTrue(packing.SYSTEM.fullmatch(library), f"{library}: does every desktop have it? Then add it to SYSTEM")
+
+
+class Names(unittest.TestCase):
+    def test_the_rust_library_shows_only_names_that_may_be_shown(self):
+        source = ROOT / "backend/api/src"
+        # Only a build for tests has this module.
+        self.assertIn('#[cfg(feature = "test-support")]\nmod observe;', (source / "api.rs").read_text())
+        files = [file for file in source.rglob("*.rs") if file != source / "api/observe.rs"]
+        shown = {name for file in files for name in re.findall(
+            r"no_mangle\)\]\s+(?:#\[.*\]\s+)*[^{(]*\bfn (\w+)", file.read_text())}
+        self.assertEqual(len(shown), sum(file.read_text().count("no_mangle)]") for file in files))
+        self.assertTrue(shown, "found none, so the source writes them in another way now")
+        self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
+                         "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
+
+
 class Archive(unittest.TestCase):
     def test_rights(self):
-        wanted = {"lalia": 0o755, "lalia/lib": 0o755, "lalia/lalia": 0o755, "lalia/lib/start.sh": 0o644}
+        wanted = {"lalia": 0o755, "lalia/lalia": 0o755, "lalia/versions": 0o755, "lalia/versions/7": 0o755,
+                  "lalia/versions/7/lalia-app": 0o755, "lalia/versions/7/start.sh": 0o644,
+                  "lalia/versions/7.chosen": 0o644}
         for umask in (0o002, 0o022, 0o077):
             with self.subTest(umask=f"{umask:o}"), tempfile.TemporaryDirectory() as folder:
                 here = Path(folder)
                 before = os.umask(umask)
                 try:
-                    (here / "built/lib").mkdir(parents=True)
-                    (here / "built/lib/start.sh").write_text("start")
-                    (here / "built/lalia").write_text("program")
-                    (here / "built/lalia").chmod(0o777 & ~umask)
+                    version = here / "built/versions/7"
+                    version.mkdir(parents=True)
+                    (version / "lalia").write_text("program")
+                    (version / "lalia").chmod(0o777 & ~umask)
+                    packing.add_start(here / "built", version)
                     archive = here / "lalia-linux.tar.gz"
                     packing.archive_linux(here / "built", archive)
                     packing.write_sum(archive)
@@ -46,6 +99,21 @@ class Archive(unittest.TestCase):
                     self.assertEqual(rights(archive), wanted | {"lalia/typefaces.pack": 0o644})
                 finally:
                     os.umask(before)
+
+    def test_hooks(self):
+        mark = packing.hook_check.mark()
+        for place in ("none", "library", "tool"):
+            with self.subTest(place=place), tempfile.TemporaryDirectory() as folder:
+                app, tools = Path(folder, "app"), Path(folder, "tools")
+                (app / "lib").mkdir(parents=True)
+                tools.mkdir()
+                (app / "lib/liblalia_api.so").write_bytes(b"code" + mark * (place == "library"))
+                (tools / "lalia-profile").write_bytes(b"code" + mark * (place == "tool"))
+                if place == "none":
+                    packing.check_hooks(app, tools)
+                else:
+                    with self.assertRaises(SystemExit):
+                        packing.check_hooks(app, tools)
 
     def test_every_part_has_its_license_and_source(self):
         notices = packing.desktop_notices
@@ -86,6 +154,9 @@ class Archive(unittest.TestCase):
                 line, = [x for x in files["SOURCES.txt"].splitlines(True) if x.startswith(part.encode() + b": ")]
                 self.assertEqual(unnamed(without(line)), [f"{part}: not in SOURCES.txt"])
         self.assertEqual(unnamed(without(b"the font's terms")), ["Mono-Bold.ttf: no license text"])
+        # Without the name of a family it would count for every font.
+        nameless = without(b"the font's terms") | {"data/fonts/-LICENSE.txt": b"some terms"}
+        self.assertEqual(unnamed(nameless), ["Mono-Bold.ttf: no license text"])
         with self.assertRaises(SystemExit):
             unnamed(files | {"lib/libnew.so": b"\x7fELF"})
 

@@ -36,6 +36,29 @@ const account = () => ({
   "pages list": [{ name: "site", deployment_configs: { production: { d1_databases: { DB: { id: id(4) } } }, preview: {} } }],
 });
 
+// The same after the first step of the deployment: the service with a network is
+// live and has no database, and all that the old one had is still there.
+const replaced = () => {
+  const answers = account();
+  const ours = answers[`workers versions get ${id(1)} --worker=lalia-registration`];
+  ours.bindings = [...ours.bindings.filter(b => !["d1", "assets"].includes(b.type) && b.name !== "BETTER_AUTH_SECRET"),
+    secret("MEMBER_KEY"), secret("ROSTER_SIGNING_KEY"), plain("NETWORK_ID"), plain("SIGNER"), plain("FOUNDER_DISCORD_ID"),
+    plain("SOURCE_COMMIT"), { name: "AUTH_BURST", type: "ratelimit" }];
+  answers["workers secrets list --worker=lalia-registration"].push(secret("MEMBER_KEY"), secret("ROSTER_SIGNING_KEY"));
+  answers["durable-objects namespaces list --per-page 1000"].push(
+    { id: hex(6), name: "z", class: "Network", script: "lalia-registration", use_sqlite: true });
+  return answers;
+};
+// And after the last one: the old data is gone.
+const cleared = () => {
+  const answers = replaced();
+  answers["workers secrets list --worker=lalia-registration"].shift();
+  answers["durable-objects namespaces list --per-page 1000"].shift();
+  answers["d1 list --per-page 1000"].shift();
+  return answers;
+};
+const states = { "the old service": account, "the new service beside the old data": replaced };
+
 function ask(answers, faults = {}) {
   const lines = [];
   const unplanned = [];
@@ -66,6 +89,26 @@ test("a plain account has an answer to every question", () => {
   assert.match(said, /lead to it\?\n +auth\.example\.org\n/);
   assert.doesNotMatch(said, /unknown|MISSING|ALSO|STANDS OUT/);
   assert.match(said, /and nothing stands out\.$/);
+});
+
+test("the new service has an answer to every question, before and after the old data is deleted", () => {
+  const before = ask(replaced());
+  assert.equal(before.open, 0, before.said);
+  assert.match(before.said, /MEMBER_KEY: there\n +ROSTER_SIGNING_KEY: there\n +NETWORK_ID: there\n/);
+  assert.match(before.said, /does not use: BETTER_AUTH_SECRET\n/);
+  assert.match(before.said, /Database of the old service: lalia-accounts\n +Its objects: Registration, Network\n +Used by nothing else/);
+  assert.match(before.said, /and nothing stands out\.$/);
+  const after = ask(cleared());
+  assert.equal(after.open, 0, after.said);
+  assert.match(after.said, /does not use: none\n/);
+  assert.match(after.said, /Database of the old service: none\n +Its objects: Network\n +Used by nothing else/);
+  assert.match(after.said, /and nothing stands out\.$/);
+});
+
+test("a key that the new service lost is named", () => {
+  const answers = replaced();
+  answers["workers secrets list --worker=lalia-registration"].pop();
+  assert.match(ask(answers).said, /STANDS OUT:\n +ROSTER_SIGNING_KEY: there, but not as expected\n\n.*Do not go on yet\.$/);
 });
 
 test("a missing value is named", () => {
@@ -105,9 +148,9 @@ const users = {
   "a Pages project": a => { a["pages list"][0].deployment_configs.preview = { d1_databases: { X: { id: id(3) } } }; },
   "a reference": a => a["workers get lalia-registration"].references.queues.push({ queue_id: hex(5), queue_name: "mail" }),
 };
-for (const [who, change] of Object.entries(users)) {
-  test(`${who} is another user`, () => {
-    const answers = account();
+for (const [state, made] of Object.entries(states)) for (const [who, change] of Object.entries(users)) {
+  test(`${who} is another user of ${state}`, () => {
+    const answers = made();
     change(answers);
     const { open, said } = ask(answers);
     assert.equal(open, 0, said);
@@ -117,7 +160,6 @@ for (const [who, change] of Object.entries(users)) {
 }
 
 test("what the tool fails to say is unknown, for every command", () => {
-  const keys = Object.keys(account());
   const bad = {
     "an error": { status: 1, stdout: "", stderr: `Not allowed for someone@example.org ${hex(7)}` },
     "no JSON": { status: 0, stdout: `someone@example.org ${hex(7)}`, stderr: "" },
@@ -126,15 +168,23 @@ test("what the tool fails to say is unknown, for every command", () => {
     "an error after a whole answer": null,
     "nothing": { status: null, stdout: null, stderr: null },
   };
-  for (const key of keys) {
+  for (const made of Object.values(states)) for (const key of Object.keys(made())) {
     for (const [what, reply] of Object.entries(bad)) {
-      const { open, said } = ask(account(), { [key]: reply ?? { status: 1, stdout: JSON.stringify(account()[key]),
+      const { open, said } = ask(made(), { [key]: reply ?? { status: 1, stdout: JSON.stringify(made()[key]),
         stderr: `result_info: {"total_count":0}\n` } });
       assert.ok(open > 0, `${key}: ${what}\n${said}`);
       assert.match(said, /unknown: /);
       assert.match(said, /Do not go on/);
     }
   }
+});
+
+test("a database that the new service should not have is unknown", () => {
+  const answers = replaced();
+  answers[ours].bindings.push({ name: "AUTH_DB", type: "d1", database_id: id(3) });
+  const { open, said } = ask(answers);
+  assert.equal(open, 1, said);
+  assert.match(said, /unknown: it uses a database, but this version has none/);
 });
 
 test("a list that goes on is unknown, as is one that does not say", () => {
@@ -150,6 +200,8 @@ test("a list that goes on is unknown, as is one that does not say", () => {
 
 const surprises = {
   "another database": a => { a["d1 list --per-page 1000"][0].name = "other"; },
+  "the old service without its database": a => { a[ours].bindings = a[ours].bindings.filter(b => b.type !== "d1"); },
+  "two databases of the same name": a => { a["d1 list --per-page 1000"][1].name = "lalia-accounts"; },
   "two live versions": a => {
     a["workers deployments list --per-page 100 --worker=lalia-registration"] = deployed(id(1), id(6));
     a[`workers versions get ${id(6)} --worker=lalia-registration`] = version(6, []);

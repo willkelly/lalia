@@ -1,46 +1,14 @@
+import 'spoilers.dart';
+
 /// Keep the displayed spelling (including case) and the parsed destination
 /// together. A preview may describe a link but never chooses its target.
 typedef MessageLink = ({int start, String text, Uri uri});
 
 final _url = RegExp(
-  r'''(?:https?://|lalia:doc/)[^\s<>"']+''',
+  // It ends before the mark that closes a spoiler.
+  r'''https?://(?:(?!\|\|)[^\s<>"'])+''',
   caseSensitive: false,
 );
-
-/// A shared note: the chat it belongs to and its id there.
-typedef NoteRef = ({String chat, String id});
-
-final _note = RegExp(
-  r'^lalia:doc/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)'
-  r'/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)$',
-);
-
-/// The link that names the note [id] of [chat], as it is written in a
-/// message: `lalia:doc/<chat>/<id>`, each percent-encoded.
-String noteLink(String chat, String id) =>
-    'lalia:doc/${_component(chat)}/${_component(id)}';
-
-// Even punctuation that Uri leaves alone can end a link in prose.
-String _component(String part) => Uri.encodeComponent(part).replaceAllMapped(
-  RegExp(r"[!'()*.]"),
-  (m) => '%${m[0]!.codeUnitAt(0).toRadixString(16).toUpperCase()}',
-);
-
-/// The note a link written by [noteLink] names, or null for any other
-/// text.
-NoteRef? noteAt(String link) {
-  final match = _note.firstMatch(link);
-  if (match == null) return null;
-  try {
-    return (
-      chat: Uri.decodeComponent(match[1]!),
-      id: Uri.decodeComponent(match[2]!),
-    );
-  } on ArgumentError {
-    // Escapes that are no text.
-    return null;
-  }
-}
 
 // Check the original authority before Uri can normalize empty user info,
 // malformed escapes or nondecimal ports. Uri validates the IPv6 literal.
@@ -63,19 +31,67 @@ Uri? webAddress(String text) {
   return Uri.tryParse(text);
 }
 
-Iterable<MessageLink> messageLinks(String text) sync* {
+/// The chat that a sign for a channel names, or null for any other link.
+String? channelAt(MessageLink link) =>
+    link.text.startsWith('<#') ? link.uri.pathSegments.last : null;
+
+/// [text] as people read it, with what [label] says of each chat in place of
+/// its sign.
+String withChannels(
+  String text,
+  Map<String, String> channels,
+  String Function(String chat) label,
+) {
+  final read = StringBuffer();
+  var at = 0;
+  for (final link in messageLinks(text, channels: channels)) {
+    final chat = channelAt(link);
+    if (chat == null) continue;
+    read
+      ..write(text.substring(at, link.start))
+      ..write(label(chat));
+    at = link.start + link.text.length;
+  }
+  return (read..write(text.substring(at))).toString();
+}
+
+final _sign = RegExp('<#[0-9]+>');
+
+/// The links in [text], in order. [channels] has the chat for each sign that
+/// Discord writes in place of a channel's name, such as `<#123>`.
+Iterable<MessageLink> messageLinks(
+  String text, {
+  Map<String, String> channels = const {},
+}) => [
+  ..._addresses(text),
+  if (channels.isNotEmpty)
+    for (final match in _sign.allMatches(text))
+      if (channels[match[0]] case final chat?)
+        (
+          start: match.start,
+          text: match[0]!,
+          uri: Uri(scheme: 'lalia', pathSegments: ['channel', chat]),
+        ),
+]..sort((a, b) => a.start.compareTo(b.start));
+
+Iterable<MessageLink> _addresses(String text) sync* {
   for (final match in _url.allMatches(text)) {
     final address = _address(match.group(0)!);
-    final uri = noteAt(address) == null
-        ? webAddress(address)
-        : Uri.tryParse(address);
+    final uri = webAddress(address);
     if (uri != null) yield (start: match.start, text: address, uri: uri);
   }
 }
 
-/// Only web links may have preview metadata in the local protocol.
-Iterable<MessageLink> previewLinks(String text) =>
-    messageLinks(text).where((link) => link.uri.scheme != 'lalia');
+/// Only web links may have preview metadata in the local protocol. A card
+/// or a picture would show what a spoiler hides.
+Iterable<MessageLink> previewLinks(String text) {
+  final hidden = spoilers(text).toList();
+  return messageLinks(text).where(
+    (link) =>
+        link.uri.scheme != 'lalia' &&
+        !hidden.any((s) => link.start >= s.start && link.start < s.end),
+  );
+}
 
 /// A closing bracket stays when the address opened it, as in
 /// `https://example.org/wiki/Test_(foo)`.

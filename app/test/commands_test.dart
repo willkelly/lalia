@@ -120,6 +120,7 @@ void main() {
       'query',
       'nick',
       'me',
+      'poll',
       'help',
     ]) {
       for (final arg in [topic, '/${topic.toUpperCase()}']) {
@@ -132,6 +133,20 @@ void main() {
     invalid('/help unknown');
     invalid('/help msg Sam');
     invalid('/help /');
+  });
+
+  test('a poll may start without its question', () {
+    for (final (draft, question) in [
+      ('/poll', ''),
+      ('/POLL  ', ''),
+      ('/poll  Lunch at "Sam Lee"? ', 'Lunch at "Sam Lee"?'),
+    ]) {
+      expect(
+        parseCommand(draft),
+        isA<PollCommand>().having((c) => c.question, 'question', question),
+      );
+    }
+    invalid('/poll Lunch?\nPizza');
   });
 
   test('unknown, incomplete and malformed commands fail locally', () {

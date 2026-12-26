@@ -4,6 +4,7 @@ use std::io::{Seek, SeekFrom, Write};
 
 use hegel::TestCase;
 use hegel::generators as gs;
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_pictures::MAX_BYTES;
 use tokio::runtime::Runtime;
@@ -67,10 +68,11 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
             feature: FeatureDto::Chat,
             item: None,
             limit: 10,
+            at: None,
         };
         show_windows(session, 1, vec![window], vec![]).unwrap();
     }
-    let add = |name: &str, original| do_add_draft_file(a, chat.clone(), sub(name), original);
+    let add = |name: &str, original| choose_file(a, chat.clone(), sub(name), original);
 
     let png = lalia_pictures::pasted(pixels());
     let photo = with_text(&png);
@@ -84,13 +86,13 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     assert_eq!((film.file.width, film.file.height), (None, None));
     let photo = add("photo.png", false).unwrap().unwrap();
     assert_eq!((photo.file.width, photo.file.height), (Some(3), Some(1)));
-    let paste = do_add_draft_picture(a, chat.clone(), "Paste.bmp".into(), pixels()).unwrap();
+    let paste = choose_picture(a, chat.clone(), "Paste.bmp".into(), pixels()).unwrap();
     assert_eq!(paste.file.name, "Paste.png");
     // Without its text it is the same file as the pasted one.
     assert_eq!(photo.file.hash_hex, paste.file.hash_hex);
     // Bytes of any other kind are an ordinary file.
     let bill = b"%PDF-1.7\n\x01\xff".to_vec();
-    let bill = do_add_draft_picture(a, chat.clone(), "bill.pdf".into(), bill).unwrap();
+    let bill = choose_picture(a, chat.clone(), "bill.pdf".into(), bill).unwrap();
     assert_eq!(
         (bill.file.name.as_str(), bill.file.width),
         ("bill.pdf", None)
@@ -113,7 +115,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     ];
     assert_eq!(said, expected);
 
-    let named = vec![photo.file.clone(), film.file];
+    let named = looked(a, vec![photo.file.clone(), film.file]).unwrap();
     let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, named);
     let item = sent.unwrap().item.unwrap();
     // Another device draws the box from the message alone, and has no pixels
@@ -124,7 +126,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         item: item.clone(),
         part,
     };
-    assert_eq!(do_picture(b, photo.file.clone(), 100).unwrap(), None);
+    assert_eq!(wait(do_picture(b, photo.file.clone(), 100)).unwrap(), None);
     let mut last = 0;
     for part in [0, 1] {
         while !do_want_file(b, key(part), None).unwrap() {
@@ -139,22 +141,22 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     };
     let part = |n| here.iter().find(|f| f.key.part == n).unwrap().file.clone();
     assert_eq!(part(0), photo.file);
-    let shown = do_picture(b, part(0), 100).unwrap().unwrap();
+    let shown = wait(do_picture(b, part(0), 100)).unwrap().unwrap();
     assert_eq!((shown.width, shown.height), (3, 1));
     let colours = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
     assert_eq!(shown.rgba, colours);
-    let small = do_picture(b, part(0), 1).unwrap().unwrap();
+    let small = wait(do_picture(b, part(0), 1)).unwrap().unwrap();
     assert_eq!((small.width, small.height, small.rgba.len()), (1, 1, 4));
-    assert_eq!(do_picture(b, part(1), 100).unwrap(), None, "a film");
+    assert_eq!(wait(do_picture(b, part(1), 100)).unwrap(), None, "a film");
     // Asked for, but nobody can give it: there are no pixels, and no error.
-    let paste = do_add_draft_picture(a, chat.clone(), "Paste.bmp".into(), wide()).unwrap();
+    let paste = choose_picture(a, chat.clone(), "Paste.bmp".into(), wide()).unwrap();
     let sent = do_send_post(
         a,
         chat.clone(),
         "z".into(),
         String::new(),
         None,
-        vec![paste.file.clone()],
+        looked(a, vec![paste.file.clone()]).unwrap(),
     );
     let key = FileKeyDto {
         item: sent.unwrap().item.unwrap(),
@@ -174,7 +176,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     }
     close_session(a).unwrap();
     assert!(do_want_file(b, key, None).unwrap());
-    assert_eq!(do_picture(b, paste.file, 100).unwrap(), None);
+    assert_eq!(wait(do_picture(b, paste.file, 100)).unwrap(), None);
     close_session(b).unwrap();
 }
 
@@ -196,17 +198,17 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     let members = [&b, &c].map(|s| s.member_id_hex.clone());
     let b = b.session_id;
     let chat = do_create_dm(a, members.to_vec()).unwrap().dm_id_hex;
-    let picture = do_add_draft_picture(a, chat.clone(), "x.bmp".into(), pixels()).unwrap();
+    let picture = choose_picture(a, chat.clone(), "x.bmp".into(), pixels()).unwrap();
     // Nobody has sent it yet, and the message field shows it.
     let file = picture.file;
-    assert!(do_picture(a, file.clone(), 100).unwrap().is_some());
+    assert!(wait(do_picture(a, file.clone(), 100)).unwrap().is_some());
     let sent = do_send_post(
         a,
         chat.clone(),
         "x".into(),
         String::new(),
         None,
-        vec![file.clone()],
+        looked(a, vec![file.clone()]).unwrap(),
     );
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
@@ -228,6 +230,7 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     };
     show_windows(b, 1, vec![window], vec![]).unwrap();
     while !do_want_file(b, key.clone(), None).unwrap() {
@@ -235,11 +238,11 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     }
     let state = |last: &mut u64| files(&rt, b, last).first().map(|f| f.state);
     while state(&mut last) != Some(FileStateDto::Here) {}
-    assert!(do_picture(b, file.clone(), 100).unwrap().is_some());
+    assert!(wait(do_picture(b, file.clone(), 100)).unwrap().is_some());
 
     do_leave_dm(b, chat.clone()).unwrap();
     // Nothing is waited for: the right is gone with the answer.
-    let error = do_picture(b, file.clone(), 100).unwrap_err();
+    let error = wait(do_picture(b, file.clone(), 100)).unwrap_err();
     assert!(format!("{error:?}").contains("no longer read"), "{error:?}");
     // It is not saved either.
     fs::create_dir(sub("saved")).unwrap();
@@ -258,9 +261,9 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     rt.block_on(node.files_loaded()).unwrap();
     assert_eq!(fs::read_dir(sub("saved")).unwrap().count(), 0);
     // The same picture in another chat opens it again.
-    let own = do_add_draft_picture(b, founder.default_chat_id_hex, "x.bmp".into(), pixels());
+    let own = choose_picture(b, founder.default_chat_id_hex, "x.bmp".into(), pixels());
     assert_eq!(own.unwrap().file.hash_hex, file.hash_hex);
-    assert!(do_picture(b, file, 100).unwrap().is_some());
+    assert!(wait(do_picture(b, file, 100)).unwrap().is_some());
     for session in [a, b, c.session_id] {
         close_session(session).unwrap();
     }
@@ -309,6 +312,7 @@ fn a_large_file_is_sent_as_it_was_judged_or_not_at_all() {
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     };
     show_windows(a, 1, vec![window], vec![]).unwrap();
     let node = session_node(a).unwrap();
@@ -345,7 +349,7 @@ fn a_large_file_is_sent_as_it_was_judged_or_not_at_all() {
             file.seek(SeekFrom::Start(at.try_into().unwrap())).unwrap();
             file.write_all(b"c").unwrap();
         });
-        let added = do_add_draft_file(a, chat.clone(), path.to_str().unwrap().into(), false);
+        let added = choose_file(a, chat.clone(), path.to_str().unwrap().into(), false);
         let large = len > max;
         if kind < 2 && large {
             assert_eq!(added.unwrap(), None, "a part of a picture is no picture");

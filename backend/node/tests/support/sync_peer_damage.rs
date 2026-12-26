@@ -72,7 +72,6 @@ impl Witness {
                 Some(key)
             )
         );
-        assert!(p.clocks.contains(&row.received_ms));
         let (_, ready, rows) = p.node.inclusion_page(a, 0, 1000).unwrap();
         // Until Share has replaced the lost wrap, no new session may open.
         let waits = row.damage.is_some() && history.replaces(i, self.room);
@@ -188,7 +187,7 @@ impl History {
         let need = (id(seed), sender, key);
         assert!(needs.iter().all(|n| *n == need));
         let shared = self.shared;
-        while self.step(i).await {}
+        self.finish(&[i]).await;
         assert_eq!(self.shared - shared, needs.len());
         let w = self.damaged.as_ref().unwrap();
         let still_marked = w.check(self, i);

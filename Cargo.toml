@@ -10,8 +10,11 @@ members = [
     "backend/service",
     "backend/voice",
     "backend/pictures",
+    "backend/screen",
     "backend/test-fixtures",
 ]
+# Not ours, so neither our lints nor our formatting apply.
+exclude = ["backend/vendor"]
 default-members = [
     "backend/proto",
     "backend/contract",
@@ -44,3 +47,13 @@ dbg_macro = "warn"
 # checks. Keep the curve arithmetic fast even with the debugger attached.
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
+
+# The same for the picture codec, which its tests run.
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+
+# Until their owners release the repairs, see LALIA.md in each folder.
+[patch.crates-io]
+moq-video = { path = "backend/vendor/moq-video" }
+netwatch = { path = "backend/vendor/netwatch" }
+noq-proto = { path = "backend/vendor/noq-proto" }

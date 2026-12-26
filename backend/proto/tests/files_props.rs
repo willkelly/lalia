@@ -5,7 +5,7 @@ use hegel::generators as gs;
 use hegel::{Settings, TestCase};
 use lalia_proto::files::{
     Access, Exchange, Fetch, FileId, LinkId, MAX_NAME_BYTES, MAX_OPEN, Moment, Note, Outbox,
-    Outcome, SMALL, clean_name, numbered_name,
+    Outcome, SMALL, Turn, clean_name, numbered_name,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId};
 
@@ -82,6 +82,49 @@ fn every_name_becomes_one_that_every_disk_takes() {
     .run();
 }
 
+/// All that turns the direction of a line or hides, by Unicode 16.
+const TURNING: [char; 17] = [
+    '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200b}', '\u{2060}', '\u{feff}', '\u{2028}',
+    '\0',
+];
+
+/// So `exe` never looks like `mkv`: what is shown and saved ends as the name
+/// that was sent, and nothing in it turns the line.
+#[test]
+fn any_name_ends_as_it_was_sent() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let mut raw: String = tc.draw(gs::text().max_size(300));
+        let mut ending = String::from(".");
+        raw.push('.');
+        for _ in 0..=below(&tc, 20) {
+            if below(&tc, 2) == 0 {
+                raw.push(TURNING[below(&tc, TURNING.len())]);
+            }
+            let letter = ['e', 'x', 'm', 'k', 'v', '7', '\u{5d0}', '\u{627}'][below(&tc, 8)];
+            raw.push(letter);
+            // Longer than any ending that a system knows.
+            if ending.len() + letter.len_utf8() > 32 {
+                raw.pop();
+                break;
+            }
+            ending.push(letter);
+        }
+        if below(&tc, 2) == 0 {
+            raw.push(TURNING[below(&tc, TURNING.len())]);
+        }
+        tc.note(&format!("{raw:?}"));
+        let name = clean_name(&raw);
+        assert!(!name.contains(TURNING), "{name:?}");
+        // Nothing before the dot: that name would be hidden.
+        if name != format!("_{}", &ending[1..]) {
+            assert!(name.ends_with(&ending), "{name:?}");
+            assert!(numbered_name(&name, 7).ends_with(&ending));
+        }
+    })
+    .run();
+}
+
 #[test]
 fn a_name_keeps_its_real_ending() {
     for (raw, clean) in [
@@ -115,6 +158,10 @@ fn file(chat_n: usize, hash: usize) -> FileId {
         chat: chat(chat_n),
         hash: BlobHash::from_bytes([hash as u8 + 1; 32]),
     }
+}
+
+fn turn(tc: &TestCase) -> Turn {
+    [Turn::First, Turn::Chosen, Turn::Followed][below(tc, 3)]
 }
 
 /// The first file of each chat is a film, the others are pictures.
@@ -183,32 +230,90 @@ fn a_repeated_note_moves_behind_what_came_between() {
     assert!(out.is_empty());
 }
 
-/// A peer that asks and never reads costs a bounded amount of memory.
+/// A peer that asks and never reads costs a bounded amount of memory, however
+/// often our disk stops and goes on: for each open question one answer and one
+/// note about the disk, and beside them one question of our own for each file
+/// that we may ask for.
 #[test]
 fn a_peer_cannot_make_us_hold_more_than_its_open_questions() {
-    let mut world = World::new();
-    world.connect(0, 1);
-    let link = world.links[&(0, 1)].0;
-    let state = &mut world.devices[0].state;
-    let numbered = |n: usize| FileId {
-        chat: chat(0),
-        hash: BlobHash::from_bytes(*blake3::hash(&n.to_be_bytes()).as_bytes()),
-    };
-    for n in 0..4 * MAX_OPEN {
-        assert!(state.note(link, Note::Want(numbered(n))));
-        assert!(state.note(link, Note::Enough(numbered(n))));
-    }
-    assert_eq!(state.unsent(link), 0);
-    let mut n = 0;
-    while n < 4 * MAX_OPEN && state.note(link, Note::Want(numbered(n))) {
-        n += 1;
-        assert!(
-            state.note(link, Note::Want(numbered(0))),
-            "a repeat is free"
-        );
-    }
-    assert_eq!(n, 2 * MAX_OPEN);
-    assert_eq!(state.unsent(link), n);
+    let files: Vec<_> = (0..4 * MAX_OPEN)
+        .map(|n| FileId {
+            chat: chat(0),
+            hash: BlobHash::from_bytes(*blake3::hash(&n.to_be_bytes()).as_bytes()),
+        })
+        .collect();
+    hegel::Hegel::new(|tc: TestCase| {
+        let mut world = World::new();
+        world.rights.0 = (0..2).map(|n| (device(n), chat(0))).collect();
+        world.devices[0].state.set_access(world.rights.clone());
+        world.connect(0, 1);
+        let link = world.links[&(0, 1)].0;
+        let state = &mut world.devices[0].state;
+        // What happens to one file after the other, over and over.
+        let steps: Vec<_> = (0..1 + below(&tc, 6)).map(|_| below(&tc, 5)).collect();
+        // Some of them are not here, so our disk says nothing about them.
+        let every = 1 + below(&tc, 3);
+        let here = files.iter().copied().enumerate();
+        let here: BTreeSet<_> = here.filter(|(n, _)| n % every == 0).map(|f| f.1).collect();
+        state.set_here(here.clone());
+        if below(&tc, 2) == 1 {
+            state.set_wanted(files.iter().map(|&f| (f, 1, Turn::First)).collect());
+        }
+        let own = state.unsent(link);
+        assert!(own <= MAX_OPEN);
+        let (mut asked, mut disk) = (BTreeSet::new(), BTreeSet::new());
+        let mut full = 0;
+        for (n, &file) in files.iter().enumerate() {
+            // A note about the disk looks at all questions, so only some, and
+            // all that come near the limit.
+            let drawn = n % 64 == 0 || asked.len().abs_diff(2 * MAX_OPEN) < 20 && n % 16 == 0;
+            let steps = if drawn { steps.as_slice() } else { &[] };
+            if asked.len() == 2 * MAX_OPEN {
+                let unsent = state.unsent(link);
+                for again in [asked.first(), asked.last()].into_iter().flatten() {
+                    assert!(state.note(link, Note::Want(*again)), "a repeat is free");
+                }
+                assert_eq!(state.unsent(link), unsent, "a repeat adds nothing");
+                full += 1;
+            }
+            for step in [0].iter().chain(steps) {
+                match step {
+                    0 | 1 => {
+                        let taken = state.note(link, Note::Want(file));
+                        let may = asked.contains(&file) || asked.len() < 2 * MAX_OPEN;
+                        assert_eq!(taken, may, "question {n}");
+                        if taken {
+                            asked.insert(file);
+                        }
+                    }
+                    2 | 3 => {
+                        state.say_disk(device(1), file.hash, *step == 2);
+                        if asked.contains(&file) && here.contains(&file) {
+                            disk.insert(file);
+                        }
+                    }
+                    _ => {
+                        assert!(state.note(link, Note::Enough(file)));
+                        asked.remove(&file);
+                        disk.remove(&file);
+                    }
+                }
+            }
+            assert!(asked.len() <= 2 * MAX_OPEN && disk.is_subset(&asked));
+            assert_eq!(
+                state.unsent(link),
+                own + asked.len() + disk.len(),
+                "after file {n}"
+            );
+        }
+        assert!(full > 0, "the limit was never reached");
+        for &file in &files {
+            assert!(state.note(link, Note::Enough(file)));
+        }
+        assert_eq!(state.unsent(link), own);
+    })
+    .settings(Settings::new().test_cases(15))
+    .run();
 }
 
 /// Neither side ever has more open than the other allows, in any order of
@@ -227,7 +332,7 @@ fn many_wanted_files_stay_within_the_limit() {
             hash: BlobHash::from_bytes(*blake3::hash(&n.to_be_bytes()).as_bytes()),
         })
         .collect();
-    let all: Vec<_> = files.iter().map(|&f| (f, 1)).collect();
+    let all: Vec<_> = files.iter().map(|&f| (f, 1, Turn::First)).collect();
     let state = &mut world.devices[0].state;
     state.set_wanted(all.clone());
     state.set_wanted(all[10..].to_vec());
@@ -270,9 +375,12 @@ impl Access for Rights {
 struct Device {
     state: Exchange<Rights>,
     here: BTreeSet<FileId>,
-    wanted: Vec<(FileId, u64)>,
+    wanted: Vec<(FileId, u64, Turn)>,
     known: Rights,
     running: Option<Fetch>,
+    /// All bytes of it are here, and only the row is missing. From then on
+    /// it needs nobody.
+    saves: bool,
 }
 
 /// Devices whose Links lose nothing in order, as the product's do.
@@ -283,6 +391,8 @@ struct World {
     /// How often in a row a connection of the first device to the second
     /// ended without a byte, for a file.
     failed: BTreeMap<(usize, usize, FileId), u8>,
+    /// Ends of fetches that are easily never drawn.
+    ends: BTreeMap<&'static str, usize>,
 }
 
 impl World {
@@ -294,6 +404,7 @@ impl World {
                 wanted: Vec::new(),
                 known: Rights::default(),
                 running: None,
+                saves: false,
             })
             .collect();
         Self {
@@ -301,10 +412,12 @@ impl World {
             rights: Rights::default(),
             links: BTreeMap::new(),
             failed: BTreeMap::new(),
+            ends: BTreeMap::new(),
         }
     }
 
-    /// Most devices read most chats and are linked, as in daily use.
+    /// Most devices read most chats and are linked, and files are here or
+    /// wanted, as in daily use.
     fn drawn(tc: &TestCase) -> Self {
         let mut world = Self::new();
         for at in 0..DEVICES {
@@ -316,6 +429,28 @@ impl World {
             world.learn(at);
             for other in (0..at).filter(|_| below(tc, 4) != 0) {
                 world.connect(at, other);
+            }
+            for n in 0..CHATS * HASHES {
+                let f = file(n / HASHES, n % HASHES);
+                match below(tc, 3) {
+                    0 => {}
+                    1 => world.devices[at].wanted.push((f, size(f), turn(tc))),
+                    _ => {
+                        world.devices[at].here.insert(f);
+                    }
+                }
+            }
+            world.publish(at);
+        }
+        // Fetches already run in half of the histories.
+        if below(tc, 2) == 1 {
+            let pairs = |n| (n / DEVICES, n % DEVICES);
+            while (0..DEVICES * DEVICES)
+                .map(pairs)
+                .any(|(a, b)| world.carry(a, b))
+            {}
+            for at in 0..DEVICES {
+                world.start(at);
             }
         }
         world
@@ -386,8 +521,26 @@ impl World {
         if let Some(fetch) = fetch {
             let sent = (at, self.number(fetch.link.peer), fetch.file);
             assert!(self.failed.get(&sent) < Some(&2), "dials without news");
+            assert!(
+                self.devices[at].state.goes_on(fetch, true),
+                "starts what it ends at once: {fetch:?}"
+            );
         }
         fetch.is_some()
+    }
+
+    /// The last byte has come. The giver may go away before the row is saved.
+    fn all_came(&mut self, at: usize) {
+        let Some(fetch) = self.devices[at].running else {
+            return;
+        };
+        let giver = self.number(fetch.link.peer);
+        if self.devices[at].state.is_up(fetch.link)
+            && self.devices[giver].state.gives(device(at), fetch.file.hash)
+        {
+            self.devices[at].saves = true;
+            self.devices[at].state.saves(fetch.link.peer);
+        }
     }
 
     /// The end of a fetch as the giving device decides it now.
@@ -397,6 +550,7 @@ impl World {
         };
         let giver = self.number(fetch.link.peer);
         let gives = self.devices[giver].state.gives(device(at), fetch.file.hash);
+        let saves = std::mem::take(&mut self.devices[at].saves);
         let goes_on = self.devices[at].state.goes_on(fetch, starts);
         let wants = self.devices[at].wanted.iter().any(|w| w.0 == fetch.file);
         let known = &self.devices[at].known;
@@ -404,13 +558,26 @@ impl World {
             .iter()
             .all(|&d| known.reads(d, fetch.file.chat));
         let has = self.devices[at].here.contains(&fetch.file);
-        let reason = (wants || has) && shared;
-        // Only a film stops while it has a reason, and only for a picture.
-        let picture = self.devices[at].wanted.iter().any(|w| w.1 <= SMALL);
-        let may_stop = starts && !has && fetch.size > SMALL && picture;
+        // What is here by another way needs no fetch.
+        let reason = (if has { saves } else { wants }) && shared;
+        if has && !saves {
+            *self.ends.entry("it came another way").or_default() += 1;
+        }
+        if saves && !self.devices[at].state.is_up(fetch.link) {
+            let end = self.ends.entry("the giver went away before it was saved");
+            *end.or_default() += 1;
+        }
+        // It stops while it has a reason only for one that goes before it.
+        let place = |w: &(FileId, u64, Turn)| (w.2, w.1 > SMALL);
+        let wanted = &self.devices[at].wanted;
+        let mine = wanted.iter().find(|w| w.0 == fetch.file).map(place);
+        let earlier = wanted.iter().any(|w| Some(place(w)) < mine);
+        let may_stop = starts && !has && earlier;
         assert!(goes_on == reason || reason && may_stop, "{fetch:?}");
         let outcome = match broken {
-            _ if !goes_on || !self.devices[at].state.is_up(fetch.link) => Outcome::Cancelled,
+            _ if !goes_on => Outcome::Cancelled,
+            _ if saves => Outcome::Done,
+            _ if !self.devices[at].state.is_up(fetch.link) => Outcome::Cancelled,
             Some(progress) => Outcome::Lost { progress },
             None if !gives => Outcome::Refused,
             None => Outcome::Done,
@@ -441,9 +608,15 @@ impl World {
 
     fn step(&mut self, tc: &TestCase) {
         let at = below(tc, DEVICES);
-        let other = (at + 1 + below(tc, DEVICES - 1)) % DEVICES;
-        let f = file(below(tc, CHATS), below(tc, HASHES));
-        match below(tc, 11) {
+        // Much of what matters happens to a fetch that runs.
+        let running = self.devices[at].running.filter(|_| below(tc, 2) == 1);
+        let (other, f) = if let Some(fetch) = running {
+            (self.number(fetch.link.peer), fetch.file)
+        } else {
+            let other = (at + 1 + below(tc, DEVICES - 1)) % DEVICES;
+            (other, file(below(tc, CHATS), below(tc, HASHES)))
+        };
+        match below(tc, 12) {
             0 => self.connect(at, other),
             1 => self.disconnect(at, other),
             2 => {
@@ -469,12 +642,17 @@ impl World {
                 if let Some(n) = d.wanted.iter().position(|w| w.0 == f) {
                     d.wanted.remove(n);
                 } else {
-                    d.wanted.push((f, size(f)));
+                    d.wanted.push((f, size(f), turn(tc)));
                 }
                 self.publish(at);
             }
+            // Often a whole question and its answer.
             7 | 8 => {
-                self.carry(at, other);
+                for _ in 0..below(tc, 8) {
+                    if !self.carry(at, other) {
+                        self.carry(other, at);
+                    }
+                }
             }
             9 => {
                 self.start(at);
@@ -482,6 +660,12 @@ impl World {
             10 => {
                 let broken = [None, None, Some(true), Some(false)][below(tc, 4)];
                 self.end(at, broken, below(tc, 4) > 0);
+            }
+            11 => {
+                self.all_came(at);
+                if below(tc, 2) == 1 {
+                    self.disconnect(at, other);
+                }
             }
             _ => unreachable!(),
         }
@@ -523,6 +707,7 @@ impl World {
 
 #[test]
 fn a_file_comes_as_soon_as_somebody_can_give_it() {
+    let mut ends = BTreeMap::new();
     hegel::Hegel::new(|tc: TestCase| {
         let mut world = World::drawn(&tc);
         for _ in 0..below(&tc, 80) {
@@ -531,7 +716,7 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
         }
         world.settle();
         for at in 0..DEVICES {
-            for &(f, _) in &world.devices[at].wanted {
+            for &(f, ..) in &world.devices[at].wanted {
                 if world.holder(at, f) {
                     // Only connections that carry nothing can keep it away.
                     let mut failed = world.failed.iter();
@@ -543,6 +728,9 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
                 }
             }
         }
+        for (end, n) in std::mem::take(&mut world.ends) {
+            *ends.entry(end).or_insert(0) += n;
+        }
         // A click tries those again too.
         world.failed.clear();
         for d in &mut world.devices {
@@ -550,7 +738,7 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
         }
         world.settle();
         for at in 0..DEVICES {
-            for &(f, _) in &world.devices[at].wanted {
+            for &(f, ..) in &world.devices[at].wanted {
                 assert!(
                     !world.holder(at, f),
                     "a holder is linked and the file waits"
@@ -575,6 +763,67 @@ fn a_file_comes_as_soon_as_somebody_can_give_it() {
     })
     .settings(Settings::new().test_cases(2000))
     .run();
+    eprintln!("fetch-ends {ends:?}");
+    assert_eq!(ends.len(), 2);
+}
+
+/// Somebody chose the file here, or the table was read before the last fetch
+/// noted it. The device may never answer, and its other files must not wait.
+#[test]
+fn a_fetch_ends_when_its_file_came_another_way() {
+    let mut world = World::new();
+    let (first, second) = (file(0, 1), file(0, 2));
+    world.rights.0 = (0..2).map(|n| (device(n), first.chat)).collect();
+    world.learn(0);
+    world.learn(1);
+    world.connect(0, 1);
+    world.devices[1].here = [first, second].into();
+    world.publish(1);
+    let both = [first, second].map(|f| (f, size(f), Turn::First)).to_vec();
+    world.devices[0].state.set_wanted(both.clone());
+    while world.carry(0, 1) | world.carry(1, 0) {}
+    let state = &mut world.devices[0].state;
+    let fetch = state.next_fetch().unwrap();
+    state.saves(fetch.link.peer);
+    state.set_here([first].into());
+    assert!(state.goes_on(fetch, true), "it is just ending");
+    state.finished(fetch.link.peer, Outcome::Done);
+
+    state.set_here(BTreeSet::new());
+    state.set_wanted(both.clone());
+    let again = state.next_fetch().unwrap();
+    assert_eq!(again.file, first);
+    assert!(state.goes_on(again, true));
+    state.set_here([first].into());
+    state.set_wanted(both[1..].to_vec());
+    assert!(!state.goes_on(again, true), "it is here without this fetch");
+    state.finished(again.link.peer, Outcome::Cancelled);
+    assert_eq!(state.next_fetch().unwrap().file, second);
+}
+
+/// The rows and the store can disagree for a moment, or by a mistake. A fetch
+/// that starts and ends for it at once would do so for ever.
+#[test]
+fn what_is_here_is_never_fetched_and_holds_up_nothing() {
+    let mut world = World::new();
+    let (film, picture) = (file(0, 0), file(0, 1));
+    world.rights.0 = (0..2).map(|n| (device(n), film.chat)).collect();
+    world.learn(0);
+    world.learn(1);
+    world.connect(0, 1);
+    world.devices[1].here = [film, picture].into();
+    world.publish(1);
+    let state = &mut world.devices[0].state;
+    state.set_wanted([film, picture].map(|f| (f, size(f), Turn::First)).to_vec());
+    while world.carry(0, 1) | world.carry(1, 0) {}
+    let state = &mut world.devices[0].state;
+    state.set_here([picture].into());
+    let fetch = state.next_fetch().unwrap();
+    assert_eq!(fetch.file, film, "fetches what is here");
+    assert!(state.goes_on(fetch, true), "waits for what is here");
+    state.finished(fetch.link.peer, Outcome::Cancelled);
+    state.set_here([film, picture].into());
+    assert_eq!(state.next_fetch(), None, "fetches what is here");
 }
 
 #[test]
@@ -591,14 +840,18 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     let carry = |world: &mut World| while world.carry(0, 1) | world.carry(1, 0) {};
     world.devices[1].here.insert(film);
     world.publish(1);
-    world.devices[0].wanted.push((film, size(film)));
+    world.devices[0]
+        .wanted
+        .push((film, size(film), Turn::First));
     world.publish(0);
     carry(&mut world);
     let running = world.devices[0].state.next_fetch().unwrap();
     assert_eq!(running.file, film);
 
     // Nobody can give the picture yet, so the film goes on.
-    world.devices[0].wanted.push((picture, size(picture)));
+    world.devices[0]
+        .wanted
+        .push((picture, size(picture), Turn::First));
     world.publish(0);
     carry(&mut world);
     assert!(world.devices[0].state.goes_on(running, true));
@@ -615,7 +868,9 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     let next = state.next_fetch().unwrap();
     assert_eq!(next.file, picture);
     assert_eq!(state.next_fetch(), None);
-    world.devices[0].wanted.push((second, size(second)));
+    world.devices[0]
+        .wanted
+        .push((second, size(second), Turn::First));
     world.publish(0);
     world.devices[1].here.insert(second);
     world.publish(1);
@@ -632,6 +887,34 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     assert_eq!(state.next_fetch().unwrap().file, film);
 }
 
+#[test]
+fn what_nobody_clicked_on_waits_for_everything_else() {
+    let (mut world, by_itself) = pair();
+    let film = file(0, 0);
+    let files = [file(0, 1), film, file(0, 2)];
+    assert!(size(film) > SMALL && by_itself == film);
+    let (chosen, followed) = (files[0], files[2]);
+    world.devices[0].wanted = vec![
+        (followed, size(followed), Turn::Followed),
+        (chosen, size(chosen), Turn::Chosen),
+        (film, size(film), Turn::First),
+    ];
+    world.devices[1].here.extend(files);
+    world.publish(0);
+    world.publish(1);
+    while world.carry(0, 1) | world.carry(1, 0) {}
+    let device = &mut world.devices[0];
+    let state = &mut device.state;
+    for expected in [film, chosen, followed] {
+        let fetch = state.next_fetch().unwrap();
+        assert_eq!(fetch.file, expected);
+        assert!(state.goes_on(fetch, true), "nothing goes before it");
+        state.finished(fetch.link.peer, Outcome::Done);
+        device.wanted.retain(|w| w.0 != expected);
+        state.set_wanted(device.wanted.clone());
+    }
+}
+
 /// Two linked devices of a chat. The second has the file, the first wants it.
 fn pair() -> (World, FileId) {
     let mut world = World::new();
@@ -645,7 +928,7 @@ fn pair() -> (World, FileId) {
     world.connect(0, 1);
     world.devices[1].here.insert(f);
     world.publish(1);
-    world.devices[0].wanted.push((f, 1));
+    world.devices[0].wanted.push((f, 1, Turn::First));
     world.publish(0);
     while world.carry(0, 1) | world.carry(1, 0) {}
     (world, f)
@@ -690,7 +973,7 @@ fn a_silent_source_is_dialled_twice_and_then_left_until_news() {
             let g = file(0, 1);
             world.devices[1].here.insert(g);
             world.publish(1);
-            world.devices[0].wanted.push((g, 1));
+            world.devices[0].wanted.push((g, 1, Turn::First));
             world.publish(0);
             while world.carry(0, 1) | world.carry(1, 0) {}
             let state = &mut world.devices[0].state;

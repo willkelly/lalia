@@ -61,14 +61,22 @@ class PictureCore implements PictureStore {
   void send(Command command, int seq) {
     final message = command.op == 'submit';
     if (command.op.endsWith('_file') ||
-        const {'add_picture', 'use_original'}.contains(command.op) ||
+        const {
+          'add_picture',
+          'leave_out',
+          'use_original',
+        }.contains(command.op) ||
         message && holdsMessages) {
       if (!message) asked.add(command);
+      _sent[seq] = command;
       open.add((command, seq));
     } else {
       scheduleMicrotask(() => push(seq: seq));
     }
   }
+
+  final Map<int, Command> _sent = {};
+  final Map<Command, int> _made = {};
 
   /// The file that waits as [number].
   FileUse? waiting(int number) =>
@@ -91,7 +99,7 @@ class PictureCore implements PictureStore {
       originalKnown: originalKnown,
     );
     uses.add(use);
-    return use.part;
+    return _made[command] = use.part;
   }
 
   /// [named] waits instead of [use], under its number and at its place.
@@ -121,6 +129,10 @@ class PictureCore implements PictureStore {
     final (command, seq) = open.removeAt(at);
     if (error == null) {
       switch (command.op) {
+        case 'leave_out':
+          // It can wait already, before the app has heard of it.
+          final number = _made[_sent[command.args['asked']! as int]];
+          if (number != null) uses.remove(waiting(number));
         case 'remove_file':
           uses.remove(waiting(command.args['number']! as int));
         case 'submit':

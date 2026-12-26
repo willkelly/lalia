@@ -131,7 +131,7 @@ impl DirectoryHistory {
             let row = db.record(self.chat, post.id()).unwrap();
             (
                 row.as_ref().and_then(|r| r.sequence),
-                row.map(|r| (r.damage, r.received_ms, r.raw)),
+                row.map(|r| (r.damage, r.raw)),
                 db.high_water(self.chat).unwrap(),
             )
         };

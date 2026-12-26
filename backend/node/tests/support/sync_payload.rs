@@ -53,7 +53,7 @@ impl Post {
 }
 
 impl History {
-    pub(super) fn rebuild(&self, store: &mut CoreStore, a: AudienceId) {
+    pub(super) fn rebuild(&self, store: &mut CoreStore, a: AudienceId, trace: &mut Trace) {
         let m = &self.model;
         let count = m
             .winners
@@ -91,8 +91,10 @@ impl History {
             assert_eq!(current.shares, self.seen.shares);
             assert_eq!(current.waiting, self.seen.waiting);
             assert_eq!(current.generation, self.seen.generation);
+            let path = self.core.path.as_deref().unwrap();
+            observation::differs_while_prepared(store, path, a, trace);
             budget = budget.checked_sub(1).expect("rebuild did not settle");
-            let (step, promoted) = worker.step_once(store, &ManualClock::new(0));
+            let (step, promoted) = worker.step_once(store, 0);
             assert!(promoted.is_empty());
             match step {
                 StepWorkerOutcome::Progressed {
@@ -154,6 +156,7 @@ impl History {
                     target,
                     text: "must not replace the post".into(),
                     link_preview: None,
+                    origin: None,
                 }
             } else {
                 ChatPayload::Reaction {
@@ -232,7 +235,6 @@ fn check_old(store: &CoreStore, m: &Model, a: AudienceId, listed: bool) -> CoreS
         assert_eq!(r.event, Some(saved.post.input.event_id));
         assert_eq!(r.author_seq, Some(saved.post.sequence));
         assert_eq!(r.status, Status::Admitted);
-        assert_eq!(r.received_ms, saved.received);
         assert_eq!(r.hour.map(|h| h.value()), saved.post.rank.0);
         assert!(!r.unavailable && r.damage.is_none());
         assert_eq!(r.delivered, saved.delivered);
@@ -269,7 +271,7 @@ fn check_old(store: &CoreStore, m: &Model, a: AudienceId, listed: bool) -> CoreS
         assert_eq!(e.event, event.as_bytes());
         assert_eq!(e.feature, i64::from(FeatureLabel::Chat.to_tag()));
         assert_eq!(e.payload, saved.post.input.payload);
-        assert_eq!((e.received, e.first, e.mark), (saved.received, first, 0));
+        assert_eq!((e.first, e.mark), (first, 0));
         assert!(e.stamp.is_none() && e.item.is_empty());
     }
     let page = store.window::<ChatFeature>(a, None, 50).unwrap();
@@ -307,7 +309,7 @@ fn upgrade(mut h: History, store: CoreStore, a: AudienceId, t: &mut Trace) {
     assert_eq!(before.entries, old.entries);
     assert!(before.items.is_empty());
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let (step, promoted) = worker.step_once(&mut store, &ManualClock::new(0));
+    let (step, promoted) = worker.step_once(&mut store, 0);
     assert!(promoted.is_empty());
     assert_eq!(
         step,

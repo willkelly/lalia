@@ -250,14 +250,17 @@ uses GPL-enabled FFmpeg including x264 and x265. Check the [actual linked
 libraries](https://ffmpeg.org/legal.html), licence compatibility, corresponding
 source and notices for each package. Check channel terms, including
 TestFlight, against redistribution rights before shipping. If incompatible,
-revisit the decoder build or channel with the owner. Inventory Rust and
-Dart dependencies as well as native libraries. For Apple distribution,
-check whether the owner can separately license all shipped code; that
-cannot be assumed after outside contributions or if third-party copyleft
-code ships. On Google Play verify that signing, delivery and store terms
-permit redistribution and installation of modified builds. The Worker in
-`cloudflare/` shares the project licence. Provide
-the running revision's corresponding source to remote users.
+revisit the decoder build or channel with the owner. On every platform
+films at another speed use the same Rubber Band as on Linux (GPL 2 or
+later). Its authors say that it may not go through an Apple App Store
+without their commercial licence, so check that before choosing one.
+Inventory Rust and Dart dependencies as well as native libraries. For
+Apple distribution, check whether the owner can separately license all
+shipped code; that cannot be assumed after outside contributions or if
+third-party copyleft code ships. On Google Play verify that signing,
+delivery and store terms permit redistribution and installation of
+modified builds. The Worker in `cloudflare/` shares the project licence.
+Provide the running revision's corresponding source to remote users.
 
 **Open: channels and updates.** Who controls the signing keys,
 arranges recovery and rotation, publishes updates and covers enrolment

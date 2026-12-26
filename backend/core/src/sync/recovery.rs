@@ -72,9 +72,10 @@ impl Read<'_> {
         // sync_coverage also orders competing originals within a key.
         // A failed opening must not hide a later, usable wrap of that key.
         let mut stmt = self.db.prepare(
-            "SELECT sender,key_id,signer,id FROM sync_records
-             WHERE a=? AND recipient=? AND kind=1 AND damage IS NULL
-             AND (sender,key_id,signer,id)>(?,?,?,?)
+            "SELECT (SELECT id FROM names WHERE short=sender),(SELECT id FROM names WHERE short=key_id),(SELECT id FROM names WHERE short=signer),id FROM sync_records
+             WHERE a=(SELECT short FROM names WHERE id=?) AND recipient=(SELECT short FROM names WHERE id=?) AND kind=1 AND damage IS NULL
+             AND (sender,key_id,signer,id)>(ifnull((SELECT short FROM names WHERE id=?),0),
+             (SELECT short FROM names WHERE id=?),(SELECT short FROM names WHERE id=?),?)
              ORDER BY sender,key_id,signer,id LIMIT ?",
         )?;
         let mut rows = stmt.query(params![

@@ -88,6 +88,18 @@ pub(super) struct Roles {
     // Device 2 stays in the roster, but no longer active.
     pub revoked: bool,
     pub sealer: Sealer,
+    pub founder: First,
+}
+
+/// Which devices of the founder are confirmed: device 1, which is the local
+/// one, device 3, both or none. Any other is a login that nobody confirmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum First {
+    #[default]
+    Local,
+    Both,
+    Other,
+    Neither,
 }
 
 // The device of a third person: a channel administrator, and a member of
@@ -97,6 +109,8 @@ pub(super) struct Roles {
 pub(super) enum Sealer {
     #[default]
     Active,
+    /// It writes and reads as before, but nobody has confirmed it.
+    Login,
     Inactive,
     Unlisted,
 }
@@ -129,6 +143,10 @@ pub(super) struct Model {
     pub limits: Limits,
     pub saved: BTreeMap<EntryHash, Saved>,
     pub controls: BTreeMap<EntryHash, Control>,
+    /// The order in which the records came: the number of their rows.
+    pub rows: BTreeMap<EntryHash, i64>,
+    /// No number is given out twice, also not that of a record that is gone.
+    last_row: i64,
     // Published totals remain at the last completed recount while the
     // signer is blocked. No page cursor or work queue is predicted.
     pub frozen: BTreeMap<(AudienceId, DeviceId), Charge>,
@@ -144,6 +162,9 @@ pub(super) struct Model {
     pub waiting: BTreeMap<(AudienceId, DeviceId, DeviceId), bool>,
     /// A covering wrap was lost here, and Share has not replaced it yet.
     pub uncovered: BTreeSet<AudienceId>,
+    /// A store without views gets one for every chat with a right in it, also
+    /// for those without a message.
+    pub viewed: BTreeSet<AudienceId>,
 }
 
 impl Model {
@@ -162,6 +183,8 @@ impl Model {
             limits,
             saved: BTreeMap::new(),
             controls: BTreeMap::new(),
+            rows: BTreeMap::new(),
+            last_row: 0,
             frozen: BTreeMap::new(),
             high: scopes().map(|a| (a, 0)).collect(),
             nr: 0,
@@ -172,6 +195,7 @@ impl Model {
             proofs: BTreeMap::new(),
             waiting: BTreeMap::new(),
             uncovered: BTreeSet::new(),
+            viewed: BTreeSet::new(),
         }
     }
 
@@ -206,6 +230,20 @@ impl Model {
         self.listed(d)
             && (d != device(2) || !self.roles.revoked)
             && (d != device(4) || self.roles.sealer != Sealer::Inactive)
+    }
+
+    /// Whether the roster names this device as one that nobody had to confirm.
+    pub fn first(&self, d: DeviceId) -> bool {
+        self.owner(d).is_some()
+            && if d == device(1) {
+                matches!(self.roles.founder, First::Local | First::Both)
+            } else if d == device(3) {
+                matches!(self.roles.founder, First::Other | First::Both)
+            } else if d == device(4) {
+                self.roles.sealer != Sealer::Login
+            } else {
+                self.second_owner == 2
+            }
     }
 
     // Whether a record signed by this device needs another signature to
@@ -281,11 +319,13 @@ impl Model {
         if old.is_none_or(|prior| id < prior) {
             if let Some(prior) = old {
                 self.controls.remove(&prior);
+                self.rows.remove(&prior);
             }
             if let Some(person) = c.fact.person() {
                 self.marks.remove(&(d, person));
             }
             c.inclusion = self.include(a, origin);
+            self.number(id);
             self.controls.insert(id, c);
         }
         self.changed_rights(&before, a);
@@ -300,6 +340,7 @@ impl Model {
         let before = self.clone();
         if let Some(id) = id {
             let c = self.controls.remove(&id).unwrap();
+            self.rows.remove(&id);
             if let Some(person) = c.fact.person() {
                 self.marks.insert((c.env.signer, person));
             }
@@ -342,19 +383,33 @@ impl Model {
     }
 
     // All seals in this history name device 2. In a channel an active
-    // administrator can attest even outside the audience. This does not
-    // confer access to classify an entry or exempt a control from charge.
+    // administrator can attest even outside the audience, if the device is
+    // confirmed. This does not confer access to classify an entry or exempt
+    // a control from charge. A login can seal for its own person while nobody
+    // of them is confirmed.
     pub fn sealer(&self, a: AudienceId, d: DeviceId) -> bool {
         if a.is_group_dm_id() {
             return self.established()
                 && self.listed(device(2))
                 && d != device(2)
-                && !self.distrusted(a, d);
+                && !self.distrusted(a, d)
+                && self.vouches(d);
         }
-        self.listed(seed_dev(2))
-            && (d == seed_dev(3)
-                || d == seed_dev(1) && !self.roles.blind
-                || d == seed_dev(4) && self.roles.sealer == Sealer::Active)
+        self.listed(device(2))
+            && d != device(2)
+            && self.active(d)
+            && (self.first(d) || self.vouches(d) && self.writes(a, d))
+    }
+
+    fn vouches(&self, d: DeviceId) -> bool {
+        let sure = |e: DeviceId| self.active(e) && self.first(e);
+        let own = |e: DeviceId| self.owner(e).is_some() && self.owner(e) == self.owner(device(2));
+        sure(d)
+            || own(d)
+                && ![1, 2, 3, 4]
+                    .map(device)
+                    .into_iter()
+                    .any(|e| own(e) && sure(e))
     }
 
     pub fn sources(&self, post: &Post) -> BTreeSet<EntryHash> {
@@ -388,6 +443,25 @@ impl Model {
             && self.sources(&r.post).is_empty()
     }
 
+    pub fn number(&mut self, id: EntryHash) {
+        self.rows.entry(id).or_insert_with(|| {
+            self.last_row += 1;
+            self.last_row
+        });
+    }
+
+    /// A converted store counts on from the highest number that is left. No
+    /// entry and no job in it knows a number whose record has gone.
+    pub fn converted(&mut self) {
+        self.last_row = self.rows.values().copied().max().unwrap_or(0);
+    }
+
+    /// Is this record in the part of a walk by number that a page covers?
+    fn walked(&self, id: &EntryHash, cursor: &[u8], through: Option<&[u8]>) -> bool {
+        let n = &self.rows[id].to_be_bytes()[..];
+        n > cursor && through.is_none_or(|end| n <= end)
+    }
+
     pub fn seal_page(
         &self,
         a: AudienceId,
@@ -395,13 +469,17 @@ impl Model {
         cursor: &[u8],
     ) -> Vec<(EventId, EntryHash)> {
         // Covered and damaged admitted rows consume page space too.
-        self.saved
+        let mut rows: Vec<_> = self
+            .saved
             .iter()
             .filter(|(id, r)| {
                 (r.slot().0, r.slot().1) == (a, d)
                     && r.status == Status::Admitted
-                    && id.as_bytes().as_slice() > cursor
+                    && self.walked(id, cursor, None)
             })
+            .collect();
+        rows.sort_by_key(|(id, _)| self.rows[id]);
+        rows.into_iter()
             .take(K)
             .filter(|(id, _)| self.needs_seal(**id))
             .map(|(&id, r)| (r.slot().2, id))
@@ -565,6 +643,7 @@ impl Model {
         if matches!(c.fact, ControlFact::Seal(_)) && self.sealer(a, d) {
             self.room(a, seed_dev(2));
         }
+        self.number(id);
         self.controls.insert(id, c);
         Outcome::Stored
     }
@@ -658,6 +737,7 @@ impl Model {
         } else {
             None
         };
+        self.number(id);
         self.saved.insert(id, Saved { inclusion, ..row });
         self.admit(id);
         Outcome::Stored
@@ -763,11 +843,9 @@ impl Model {
                             .map(|(&id, c)| (id, c.damaged, c.inclusion.is_some())),
                     )
                     .collect();
-                ids.sort();
+                ids.sort_by_key(|(id, ..)| self.rows[id]);
                 for (id, damaged, included) in ids {
-                    if id.as_bytes().as_slice() <= cursor
-                        || through.is_some_and(|end| id.as_bytes().as_slice() > end)
-                    {
+                    if !self.walked(&id, cursor, through) {
                         continue;
                     }
                     let wanted = self.listed(d) && !damaged;
@@ -784,13 +862,15 @@ impl Model {
             }
             Due::Recount(a, d) => {
                 let charged = self.distrusted(a, d);
-                for (&id, c) in &mut self.controls {
-                    if !c.fact.membership()
-                        && c.a == a
-                        && c.env.signer == d
-                        && id.as_bytes().as_slice() > cursor
-                        && through.is_none_or(|end| id.as_bytes().as_slice() <= end)
-                    {
+                let ids: Vec<_> = self
+                    .controls
+                    .keys()
+                    .copied()
+                    .filter(|id| self.walked(id, cursor, through))
+                    .collect();
+                for id in ids {
+                    let c = self.controls.get_mut(&id).unwrap();
+                    if !c.fact.membership() && c.a == a && c.env.signer == d {
                         c.charge = if charged { charge_bytes(&c.env) } else { 0 };
                     }
                 }

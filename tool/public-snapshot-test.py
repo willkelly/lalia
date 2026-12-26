@@ -23,12 +23,20 @@ class Snapshot(unittest.TestCase):
         for text in ("-----BEGIN OPENSSH " + "PRIVATE KEY-----\nabc", "gh" + "p_" + "a" * 36,
                      "to" + "ken = '" + "a1" * 16 + "'", "someone" + "@posteo.de",
                      "ssh 192.168" + ".77.5", "100.101" + ".102.103", "/home" + "/someone/x",
-                     "C:\\Users" + "\\someone", "/mnt" + "/disk"):
+                     "C:\\Users" + "\\someone", "/mnt" + "/drive", "Id: 1234567890" + "98765432",
+                     "ask a01234567" + "89abcdef"):
             self.assertEqual(len(found(text)), 1, text)
 
     def test_lets_examples_through(self):
-        for text in ("192.168.1.20", "a@example.org", "/home/alice/x", "git@github.com", "token = token()"):
+        for text in ("192.168.1.20", "a@example.org", "/home/alice/x", "git@github.com", "token = token()",
+                     "id 123456789012345678", "x" * 300_000):
             self.assertEqual(found(text), [], text)
+
+    def test_agent_names_only_in_our_own_files(self):
+        agent = "a01234567" + "89abcdef"
+        for name in ("Cargo.lock", "backend/vendor/a/b.rs"):
+            self.assertEqual(found(agent, name), [], name)
+        self.assertEqual(found(b"\xff" + agent.encode(), "a.sqlite3")[1:], [f"line 1: a name like an agent's: {agent}"])
 
     def test_names_of_this_computer(self):
         self.assertEqual(found("on Mybox, today", words=["mybox"]), ["line 1: the name mybox"])

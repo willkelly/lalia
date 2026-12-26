@@ -61,7 +61,7 @@ impl FeatureDef for PersonalFeature {
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 0x1df1ba2e;
+    const VIEW_VERSION: u32 = 0x41e82dcf;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -74,7 +74,14 @@ impl FeatureDef for PersonalFeature {
             Ok(value) if understood(&value, payload) => value,
             Ok(PersonalPayload { stamp_ms, .. }) => {
                 let signed_time_ms = Some(stamp_ms);
-                return (ItemAim::ForwardUnknown { signed_time_ms }, stamp_ms, None);
+                return (
+                    ItemAim::Newer {
+                        on: None,
+                        signed_time_ms,
+                    },
+                    stamp_ms,
+                    None,
+                );
             }
             Err(_) => {
                 let signed_time_ms = PersonalPayload::readable_stamp(payload);
@@ -94,7 +101,8 @@ impl FeatureDef for PersonalFeature {
             ),
             Setting::Unknown(_) => {
                 return (
-                    ItemAim::ForwardUnknown {
+                    ItemAim::Newer {
+                        on: None,
                         signed_time_ms: Some(stamp_ms),
                     },
                     stamp_ms,

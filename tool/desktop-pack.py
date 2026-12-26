@@ -18,19 +18,27 @@ import tempfile
 import zipfile
 
 import desktop_notices
+import hook_check
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-# What a Linux desktop with GTK 3 has. Everything else must be in the bundle.
+# What a Linux desktop with GTK 3 and sound has. Everything else must be in the bundle.
 SYSTEM = re.compile(r"(ld-linux-x86-64|lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|gtk-3|gdk-3|gdk_pixbuf-2\.0"
                     r"|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|cairo|cairo-gobject|pango-1\.0"
-                    r"|pangocairo-1\.0|harfbuzz|atk-1\.0|epoxy|fontconfig))\.so[.0-9]*")
+                    r"|pangocairo-1\.0|harfbuzz|atk-1\.0|epoxy|fontconfig|wayland-client"
+                    r"|pulse|z|mvec))\.so[.0-9]*")
+# The app itself must start without PipeWire.
+SHARING = re.compile(r"libpipewire-0\.3\.so\.0")
 # Names that our files show to every library in the process. Any others, as of a
 # C library inside them, would take the place of the same names of the system.
 SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+|url_launcher_\w+"
                    r"|frb_\w+|free_zero_copy_buffer_\w+|store_dart_post_cobject"
                    # Flutter's engine, with the memory functions of C++.
-                   r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override")
+                   r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override"
+                   # GStreamer comes with the app, for the player and voice.
+                   r"|_?gst_\w+|GST_\w+"
+                   # The player takes a film from the Rust library, by this name.
+                   r"|lalia_take_film")
 GLIBC = (2, 35)
 # Part of every Windows 10 and 11.
 WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|shell32|ole32|oleaut32"
@@ -57,16 +65,20 @@ def check_linux(app):
     shipped = {path.name for path in libraries}
     if "liblalia_api.so" not in shipped:
         refuse("the Rust library is missing")
+    if not (share := app / "lalia-share").is_file():
+        refuse("lalia-share is missing, the program that shares a screen")
     newest, missing = (0,), []
-    for path in [app / "lalia", *libraries]:
+    for path in [app / "lalia", share, *libraries]:
         about = output("readelf", "--wide", "--dynamic", "--version-info", path)
         needed = re.findall(r"\(NEEDED\).*\[(.+)\]", about)
-        missing += [f"{path.name}: {n}" for n in needed if n not in shipped and not SYSTEM.fullmatch(n)]
+        missing += [f"{path.name}: {n}" for n in needed if n not in shipped and not SYSTEM.fullmatch(n)
+                    and not (path == share and SHARING.fullmatch(n))]
         for version in re.findall(r"\bGLIBC_([0-9.]+)", about):
             newest = max(newest, tuple(map(int, version.split("."))))
-        names = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +([^@\s]+)",
-                           output("readelf", "--wide", "--dyn-syms", path))
-        if not names:
+        table = output("readelf", "--wide", "--dyn-syms", path)
+        names = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +([^@\s]+)", table)
+        # lalia-share shows none, and only uses those of others.
+        if not names and (path != share or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
             refuse(f"no names found in {path.name}, so readelf writes them in another form now")
         if foreign := sorted({name for name in names if not SHOWN.fullmatch(name)}):
             refuse(f"{path.name} shows names to the system's libraries: {', '.join(foreign[:20])}\n"
@@ -147,20 +159,21 @@ def check_fonts(app):
         refuse(f"other fonts than in the source: {sorted(found.items() ^ sums.items())}")
 
 
-def check_hooks(app):
-    """No library with the hooks for our tests: one of them ends the process."""
-    mark = re.search(r'TEST_SUPPORT: &str = "(.+)"', (ROOT / "backend/core/src/fault.rs").read_text())[1]
+def check_hooks(app, tools):
     library, = [p for p in app.rglob("*lalia_api.*") if p.suffix in (".so", ".dll", ".dylib")]
-    if mark.encode() in library.read_bytes():
-        refuse(f"{library.name} was built with the feature test-support")
+    programs = [p for p in tools.iterdir() if p.is_file()]
+    if found := hook_check.marked([library, *programs]):
+        refuse(f"built with the feature test-support: {', '.join(found)}")
 
 
-def add_start(app):
-    """`lalia` looks what the system has, and then becomes `lalia-app`."""
-    (app / "lalia").rename(app / "lalia-app")
-    subprocess.run(["cc", "-static", "-Os", "-s", "-Wall", "-Werror", "-o", app / "lalia", ROOT / "tool/start/linux.c"],
-                   check=True)
-    shutil.copy(ROOT / "tool/start/linux.sh", app / "lib/start.sh")
+def add_start(app, version):
+    """`lalia` in APP starts the finished VERSION, see doc/design/releases.md."""
+    (version / "lalia").rename(version / "lalia-app")
+    shutil.copy(ROOT / "tool/start/linux.sh", version / "start.sh")
+    # Whoever unpacks a download wants it.
+    version.with_name(version.name + ".chosen").touch()
+    subprocess.run(["cc", "-static", "-Os", "-s", "-Wall", "-Wextra", "-Werror", "-o", app / "lalia",
+                    ROOT / "tool/start/linux.c"], check=True)
 
 
 def anyone(entry):
@@ -190,15 +203,24 @@ def pack(system, out):
     tools.mkdir(parents=True)
     stage = out / "stage"
     app = stage / ("Lalia.app" if system == "macos" else "lalia")
+    # Several versions stand beside each other on Linux. A build for developers is 0.
+    number = os.environ.get("LALIA_RELEASE", "0").split()[0]
+    inner = app / "versions" / number if system == "linux" else app
     # macOS bundles are full of links. Copy them as links.
-    shutil.copytree(ROOT / build, app, symlinks=True)
+    shutil.copytree(ROOT / build, inner, symlinks=True)
     check_fonts(app)
-    check_hooks(app)
-    check(app)
+    if system == "macos":
+        subprocess.run(["lipo", "-create", "-output", tools / "lalia-profile", *(
+            TARGET / f"{arch}-apple-darwin/release/lalia-profile" for arch in ("aarch64", "x86_64"))], check=True)
+    else:
+        name = "lalia-profile" + (".exe" if system == "windows" else "")
+        shutil.copy(TARGET / "release" / name, tools / name)
+    check_hooks(app, tools)
+    check(inner)
     if system == "linux":
-        add_start(app)
-    beside = stage if system == "macos" else app
-    shutil.copy(ROOT / f"tool/start/{system}.txt", beside / "READ ME.txt")
+        add_start(app, inner)
+    shutil.copy(ROOT / f"tool/start/{system}.txt", (stage if system == "macos" else app) / "READ ME.txt")
+    beside = stage if system == "macos" else inner
     shutil.copy(ROOT / "LICENSE", beside / "LICENSE.txt")
     shutil.copy(desktop_notices.rust_notices() / "COPYRIGHT-library.html", beside / "RUST-LIBRARY.html")
     (beside / "THIRD-PARTY.txt").write_text("".join(desktop_notices.third_party(system, app)), "utf-8")
@@ -209,15 +231,10 @@ def pack(system, out):
         archive_linux(app, archive)
     elif system == "macos":
         subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", stage, archive], check=True)
-        subprocess.run(["lipo", "-create", "-output", tools / "lalia-profile", *(
-            TARGET / f"{arch}-apple-darwin/release/lalia-profile" for arch in ("aarch64", "x86_64"))], check=True)
     else:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
             for path in sorted(p for p in stage.rglob("*") if p.is_file()):
                 target.write(path, path.relative_to(stage).as_posix())
-    if system != "macos":
-        name = "lalia-profile" + (".exe" if system == "windows" else "")
-        shutil.copy(TARGET / "release" / name, tools / name)
     shutil.rmtree(stage)
     write_sum(archive)
     with tempfile.TemporaryDirectory() as folder:

@@ -3,12 +3,14 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
+import 'package:lalia/core/shared_folders.dart' show noFolders;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -71,10 +73,13 @@ class _Node {
         SessionFrameDto(
           alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           number: BigInt.from(_revision),
+          folders: noFolders,
+          folderViews: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.from(_revision),
           channels: ChannelsViewDto(
             online: true,
+            relayRefusals: 0,
             localEndpoint: 'local',
             networkIdHex: '07' * 32,
             defaultChatIdHex: _general,
@@ -91,11 +96,13 @@ class _Node {
                   unreadCount: 0,
                   status: ready,
                   dimmed: false,
+                  needsNewer: false,
                   unconfirmed: BigInt.zero,
                 ),
             ],
             pendingReaders: const [],
             waiting: const [],
+            damagedChats: 0,
             networkNames: const [
               NetworkNameDto(
                 deviceHex: 'local',
@@ -106,6 +113,7 @@ class _Node {
                 manages: true,
                 admin: false,
                 canRemove: false,
+                canSetAdmin: false,
                 memberIdHex: 'me',
                 active: true,
               ),
@@ -119,7 +127,9 @@ class _Node {
               limit: 200,
               status: ready,
               rows: lines,
-              hasMore: false,
+              older: lines.length,
+              hasOlder: false,
+              hasNewer: false,
               arrival: 7,
             ),
           ],
@@ -128,6 +138,9 @@ class _Node {
       ),
     );
   }
+
+  void lose(String op) =>
+      _apply(CommandFailed(wire.seqs(op).last, 'No answer.'));
 
   void refuse(String op, RefusalKindDto kind, String sentence) => _apply(
     refusedCommand(
@@ -142,9 +155,16 @@ class _Node {
   );
 }
 
-ItemRowDto _line({required bool mine, bool deleted = false}) => ItemRowDto(
+ItemRowDto _line({
+  required bool mine,
+  bool deleted = false,
+  bool poll = false,
+  bool newer = false,
+  bool textNewer = false,
+}) => ItemRowDto(
   id: '${mine ? '02' * 32 : '04' * 32}${'1'.padLeft(32, '0')}',
   status: deleted ? RowStatusDto.deleted : RowStatusDto.shown,
+  at: 'at',
   place: 1,
   changed: deleted ? 2 : 1,
   unread: 0,
@@ -153,42 +173,56 @@ ItemRowDto _line({required bool mine, bool deleted = false}) => ItemRowDto(
   mine: mine,
   body: BodyDto(
     chat: ChatBodyDto(
+      textNewer: textNewer,
       text: deleted ? '' : 'the message',
       postedMs: 1,
       edited: false,
-      newer: false,
+      newer: newer,
       files: const [],
       reactions: const [],
+      channels: const [],
+      poll: poll
+          ? const PollBodyDto(
+              choices: ['one', 'two'],
+              most: 1,
+              votes: [],
+              closed: false,
+              newer: false,
+            )
+          : null,
     ),
   ),
 );
 
 void main() {
-  // The menu stays open while its message goes, and its line with it.
+  // Something can be chosen just before the menu goes with its message.
   for (final (choice, mine) in [
     ('Reply', false),
     ('React 👍', false),
     ('Edit message', true),
     ('Delete message', true),
+    ('Close poll', true),
   ]) {
     testWidgets('$choice says that the message was deleted', (tester) async {
       final node = await _Node.open(tester);
       final store = node.store;
       store.dispatch(SelectChat(generalChannel.id));
       store.dispatch(DraftChanged(generalChannel.id, 'typed', 5, 5));
-      node.list(lines: [_line(mine: mine)]);
+      node.list(
+        lines: [_line(mine: mine, poll: choice == 'Close poll')],
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('message-menu')));
       await tester.pumpAndSettle();
+      final item = choice.startsWith('React')
+          ? find.bySemanticsLabel(choice)
+          : find.textContaining(choice);
       node.list(lines: [_line(mine: mine, deleted: true)]);
+      await tester.idle();
+      await tester.tap(item);
       await tester.pumpAndSettle();
       expect(find.text('Message deleted'), findsOneWidget);
-      await tester.tap(
-        choice.startsWith('React')
-            ? find.bySemanticsLabel(choice)
-            : find.textContaining(choice),
-      );
-      await tester.pumpAndSettle();
+      expect(item, findsNothing);
       // To delete it was the wish, and it is so.
       expect(
         find.textContaining('This message was deleted.'),
@@ -198,8 +232,85 @@ void main() {
       expect(store.state.conv(generalChannel.id).draft, 'typed');
       expect(store.state.conv(generalChannel.id).quote, isNull);
       expect(node.wire.seqs('react'), isEmpty);
+      expect(node.wire.seqs('close_poll'), isEmpty);
     });
   }
+
+  testWidgets('only a text with a part that this version cannot show has no '
+      '"Edit message"', (tester) async {
+    final node = await _Node.open(tester);
+    node.store.dispatch(SelectChat(generalChannel.id));
+    for (final (newer, textNewer) in [
+      (false, false),
+      (true, false),
+      (true, true),
+    ]) {
+      node.list(
+        lines: [_line(mine: true, newer: newer, textNewer: textNewer)],
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Part of this message needs a newer Lalia.'),
+        newer ? findsOneWidget : findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('message-menu')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Edit message'),
+        textNewer ? findsNothing : findsOneWidget,
+      );
+      expect(find.text('Delete message'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+    '"Edit message" does nothing for a text that just got such a part',
+    (tester) async {
+      const why = 'Update Lalia to edit this message.';
+      final node = await _Node.open(tester);
+      final store = node.store;
+      final chat = generalChannel.id;
+      store.dispatch(SelectChat(chat));
+      node.list(lines: [_line(mine: true)]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('message-menu')));
+      await tester.pumpAndSettle();
+      // It comes from another device while the menu is open.
+      node.list(lines: [_line(mine: true, newer: true, textNewer: true)]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit message'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(why), findsOneWidget);
+      expect(store.state.conv(chat).editing, isNull);
+    },
+  );
+
+  testWidgets('words for a text that got such a part stay in the box', (
+    tester,
+  ) async {
+    const why = 'Update Lalia to edit this message.';
+    final node = await _Node.open(tester);
+    final store = node.store;
+    final chat = generalChannel.id;
+    store.dispatch(SelectChat(chat));
+    node.list(lines: [_line(mine: true)]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('message-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit message'));
+    await tester.pumpAndSettle();
+    final edit = store.state.conv(chat).editing!.msg;
+    store.dispatch(DraftChanged(chat, 'my words', 8, 8, edit: edit));
+    node.list(lines: [_line(mine: true, newer: true, textNewer: true)]);
+    store.dispatch(Submit(chat));
+    expect(node.wire.seqs('edit_post'), hasLength(1));
+    node.refuse('edit_post', RefusalKindDto.feature, why);
+    await tester.pumpAndSettle();
+    expect(find.textContaining(why), findsOneWidget);
+    expect(store.state.conv(chat).editing!.draft.text, 'my words');
+  });
 
   test('the list has refusals of both sorts', () {
     expect({for (final r in _refusals) r.about}, {'channel', 'message'});
@@ -242,11 +353,9 @@ void main() {
         node.list();
         await tester.pumpAndSettle();
 
-        store.dispatch(
-          OpenChannel(nativeChannelId(_tea), ChannelChange.rename),
-        );
+        store.dispatch(EditTitle(nativeChannelId(_tea)));
         store.dispatch(const ChannelRenamed('soup'));
-        store.dispatch(const SaveChannel());
+        store.dispatch(const SaveTitle());
         if (closed) store.dispatch(const Escape());
         node.refuse('rename_channel', kind, sentence);
         await shows(sentence);
@@ -262,27 +371,44 @@ void main() {
   ) async {
     final node = await _Node.open(tester);
     final store = node.store;
-    store.dispatch(OpenChannel(nativeChannelId(_tea), ChannelChange.rename));
-    await tester.pumpAndSettle();
-    expect(find.text('New name for “tea”'), findsOneWidget);
+    store.dispatch(EditTitle(nativeChannelId(_tea)));
     store.dispatch(const ChannelRenamed('cake'));
-    store.dispatch(const SaveChannel());
+    store.dispatch(const SaveTitle());
     // Somebody is faster, but this try fails for another reason.
     node.list(tea: 'soup');
     node.refuse('rename_channel', RefusalKindDto.later, 'Not saved yet.');
     await tester.pumpAndSettle();
     expect(
-      find.text(
-        'Not saved yet. Meanwhile somebody has renamed this channel to “soup”.',
-      ),
+      find.text('Not saved yet. Somebody has renamed this channel to “soup”.'),
       findsOneWidget,
     );
-    expect(find.text('New name for “soup”'), findsOneWidget);
-    store.dispatch(const SaveChannel());
+    store.dispatch(const SaveTitle());
     expect(
       [for (final op in node.wire.ops('rename_channel')) op['from']],
       ['tea', 'soup'],
     );
+  });
+
+  testWidgets('the old name can be taken once an answer was lost', (
+    tester,
+  ) async {
+    final node = await _Node.open(tester);
+    final store = node.store;
+    final taken = find.text('A channel already has this name.');
+    // Two channels are called General. One of them gets another name.
+    node.list(tea: 'General');
+    store.dispatch(EditTitle(generalChannel.id));
+    store.dispatch(const ChannelRenamed('General '));
+    await tester.pumpAndSettle();
+    expect(taken, findsNothing, reason: 'it is still the name of this one');
+    store.dispatch(const ChannelRenamed('tea'));
+    store.dispatch(const SaveTitle());
+    node.lose('rename_channel');
+    await tester.pumpAndSettle();
+    expect(find.text('No answer.'), findsOneWidget);
+    store.dispatch(const ChannelRenamed('General'));
+    await tester.pumpAndSettle();
+    expect(taken, findsOneWidget, reason: 'whether the name is taken');
   });
 
   test('the real node gives the sentences of the list', () async {
@@ -328,6 +454,7 @@ void main() {
     addTearDown(() => tmp.delete(recursive: true));
     final core = await foundCore('${tmp.path}/alice', memberName: 'Alice');
     addTearDown(core.close);
+    await core.snapshots.first;
     await closeSession(sessionId: core.opened.sessionId);
     for (final (seq, command) in [
       Command.createChannel('a', 'tea'),

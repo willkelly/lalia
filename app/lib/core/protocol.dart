@@ -1,8 +1,7 @@
 /// The local chat protocol spoken between the app and the Lalia core.
 ///
 /// See `doc/contract.md`.  Commands go to the core as one JSON object per
-/// line; the core answers with [Snapshot]s, full ones unless asked for
-/// windows (see `history.dart`).  Decoding is tolerant:
+/// line; the core answers with [Snapshot]s.  Decoding is tolerant:
 /// unknown snapshot fields and enum strings survive copies. Unknown
 /// fields within individual views are ignored unless otherwise noted.
 library;
@@ -16,7 +15,7 @@ import 'calendar.dart';
 import 'catalog.dart';
 import 'devices.dart';
 import 'library.dart';
-import 'notes.dart';
+import 'outside.dart';
 import 'setup.dart' show validAccountName;
 import 'watch.dart';
 
@@ -28,8 +27,6 @@ export 'watch.dart';
 
 part 'discord.dart';
 part 'folders.dart';
-part 'history_search.dart';
-part 'voice.dart';
 
 /// The local member's name in `author` and reaction `members`.
 const String localMember = 'will';
@@ -82,11 +79,11 @@ class Chat {
     required this.kind,
     this.encrypted,
     this.searchKey,
-    this.creationKey,
     this.person,
     this.ownAlert,
     this.alert,
     this.dimmed = false,
+    this.needsNewer = false,
     this.archived = false,
     this.unread,
   });
@@ -107,6 +104,9 @@ class Chat {
   /// [Snapshot.keepsFlags].
   final bool dimmed;
 
+  /// It has something that only a later version can show.
+  final bool needsNewer;
+
   /// `channel` or `dm`; other values are kept so they survive display.
   final String kind;
 
@@ -115,9 +115,6 @@ class Chat {
 
   /// Optional compatibility spelling for discovery, never an address.
   final String? searchKey;
-
-  /// The original bare name key when the driver qualified the title.
-  final String? creationKey;
 
   /// Put away. Its messages stay readable.
   final bool archived;
@@ -136,10 +133,6 @@ class Chat {
       final String key when key.isNotEmpty => key,
       _ => null,
     },
-    creationKey: switch (j['creation_key']) {
-      final String key when key.isNotEmpty => key,
-      _ => null,
-    },
     encrypted: switch (j['encrypted']) {
       final bool value => value,
       _ => null,
@@ -149,6 +142,7 @@ class Chat {
     ownAlert: alertLevelFrom(j['own_alert']),
     alert: alertLevelFrom(j['alert']),
     dimmed: j['dimmed'] == true,
+    needsNewer: j['needs_newer'] == true,
     archived: j['archived'] == true,
   );
 
@@ -159,10 +153,10 @@ class Chat {
     'own_alert': ?ownAlert?.name,
     'alert': ?alert?.name,
     if (dimmed) 'dimmed': true,
+    if (needsNewer) 'needs_newer': true,
     if (archived) 'archived': true,
     'encrypted': ?encrypted,
     'search_key': ?searchKey,
-    'creation_key': ?creationKey,
     'person': ?person,
   };
 }
@@ -185,6 +179,60 @@ class Reaction {
   Map<String, Object?> toJson() => {'members': members, 'pending': pending};
 }
 
+/// The poll in a message, whose text is the question.
+class Poll {
+  const Poll({
+    required this.choices,
+    this.most = 1,
+    this.votes = const {},
+    this.closed = false,
+    this.seen,
+    this.newer = false,
+  });
+
+  final List<String> choices;
+
+  /// How many choices one person may take.
+  final int most;
+
+  /// The numbers of the choices of everybody who has a vote.
+  final Map<String, List<int>> votes;
+  final bool closed;
+
+  /// The votes for each choice that the creator saw when closing.
+  final List<int>? seen;
+
+  /// This version does not understand all of the poll: its numbers could be
+  /// wrong, and nobody can vote here.
+  final bool newer;
+
+  factory Poll.fromJson(Map<String, Object?> j) => Poll(
+    choices: [
+      for (final c in _need<List<Object?>>(j, 'choices')) _as<String>(c),
+    ],
+    most: _need<int>(j, 'most'),
+    votes: {
+      for (final e in _need<Map<String, Object?>>(j, 'votes').entries)
+        e.key: [for (final n in _as<List<Object?>>(e.value)) _as<int>(n)],
+    },
+    closed: _need<bool>(j, 'closed'),
+    seen: switch (_opt<List<Object?>>(j, 'seen')) {
+      final seen? => [for (final n in seen) _as<int>(n)],
+      null => null,
+    },
+    newer: _opt<bool>(j, 'newer') ?? false,
+  );
+
+  Map<String, Object?> toJson() => {
+    'choices': choices,
+    'most': most,
+    'votes': votes,
+    'closed': closed,
+    'seen': ?seen,
+    if (newer) 'newer': true,
+  };
+}
+
 class LinkPreview {
   const LinkPreview(this.url, this.title, this.description);
 
@@ -203,20 +251,6 @@ class LinkPreview {
     'title': title,
     'description': description,
   };
-}
-
-/// The author and text of the message a reply answers, which may lie
-/// outside the rows a windowed snapshot carries.
-class Quote {
-  const Quote({required this.author, required this.text});
-
-  final String author;
-  final String text;
-
-  factory Quote.fromJson(Map<String, Object?> j) =>
-      Quote(author: _need<String>(j, 'author'), text: _need<String>(j, 'text'));
-
-  Map<String, Object?> toJson() => {'author': author, 'text': text};
 }
 
 class CourierCopy {
@@ -292,6 +326,10 @@ enum FileUseState {
   here,
   saving,
   cannotSave,
+
+  /// The folder that the person chose, [FileUse.reason], is not there. It
+  /// waits for a click.
+  notThere,
   saved,
 
   /// This device may not read the chat any more.
@@ -308,6 +346,33 @@ enum FileUseState {
 
   /// It does not fit, as [FileUse.reason] says.
   noRoom,
+
+  /// The disk of [FileUse.from] has not answered that device yet.
+  waitingForDisk,
+
+  /// Here, where the person has it, and nobody else has got it yet.
+  onlyHere,
+
+  /// It is not any more where the person had it.
+  moved,
+
+  /// The disk where the person has it does not answer.
+  diskAway;
+
+  /// Whether this device has all of it.
+  bool get isHere => switch (this) {
+    here ||
+    onlyHere ||
+    saving ||
+    cannotSave ||
+    notThere ||
+    saved ||
+    unreadable => true,
+    _ => false,
+  };
+
+  /// The person's own file is not where it was. Nothing is done by itself.
+  bool get isLeft => this == moved || this == diskAway;
 }
 
 /// What this device does with one file of a message now. A file without
@@ -360,7 +425,9 @@ class Row {
     this.ts,
     this.edited = false,
     this.newer = false,
+    this.textNewer = false,
     this.files = const [],
+    this.outside,
     required this.status,
     this.attempt = 0,
     this.reason,
@@ -371,17 +438,18 @@ class Row {
     this.courier,
     this.viaCourier = false,
     this.reactions = const {},
+    this.poll,
     this.preview,
-    this.index,
-    this.quoted,
     this.file,
     this.gap,
     DirectGap? directGap,
     this.late = false,
+    this.place,
     this.alreadyDisplayed = false,
     this.eventId,
     this.disputed = false,
     this.discord,
+    this.channels = const {},
   }) : _directGap = directGap;
 
   final String chat;
@@ -389,12 +457,19 @@ class Row {
   final String author;
   final String text;
 
+  /// The chat for each channel's sign in [text], such as `<#123>`.
+  final Map<String, String> channels;
+
   /// A placeholder occupies a position in the log, but is not a message.
   /// Unknown reasons remain placeholders.
   final String? gap;
   final DirectGap? _directGap;
   DirectGap? get directGap => _directGap?._known == true ? _directGap : null;
   final bool late;
+
+  /// Its place in the chat, for [Command.openWindow]. Opaque, and good also
+  /// when the message is gone.
+  final String? place;
 
   /// Present when this device's display passed the message's position.
   final bool alreadyDisplayed;
@@ -407,6 +482,9 @@ class Row {
   /// disagree about the imported message.
   final bool disputed;
   final DiscordImport? discord;
+
+  /// Set only if a bridge's device wrote the row; the core has checked that.
+  final Outside? outside;
 
   /// The file this row is the post of, if it is one: join it to
   /// [Snapshot.files] by this row's chat and these two.  The card may
@@ -424,6 +502,9 @@ class Row {
   /// The message has a part that this version cannot show.
   final bool newer;
   final List<NamedFile> files;
+
+  /// That part belongs to the text, so an edit here would drop it.
+  final bool textNewer;
 
   /// Caller-supplied milliseconds since the epoch; display only.
   final int? ts;
@@ -450,13 +531,8 @@ class Row {
   final bool viaCourier;
 
   final Map<String, Reaction> reactions;
+  final Poll? poll;
   final LinkPreview? preview;
-
-  /// The row's place in its chat's history, counting from zero, and on a
-  /// reply the message it answers.  Only windowed snapshots say; null
-  /// otherwise.
-  final int? index;
-  final Quote? quoted;
 
   bool get outgoing => gap == null && author == localMember;
   bool get confirmed => peer || history || device;
@@ -465,24 +541,25 @@ class Row {
       reply != null ||
       replyEvent != null ||
       replyUnavailable ||
-      quoted != null ||
       preview != null ||
+      poll != null ||
       reactions.isNotEmpty;
 
-  /// Whether a windowed snapshot repeats this row wherever it lies, as
-  /// far as the row itself says: its delivery or a reaction is
-  /// unfinished.  The core also repeats a row whose preview a peer has
-  /// yet to accept, which no field of the row tells.
+  /// Whether its delivery or a reaction is unfinished, as far as the row
+  /// itself says.
   bool get unfinished =>
       const {'queued', 'sending', 'unconfirmed', 'rejected'}.contains(status) ||
       reactions.values.any((r) => r.pending);
 
-  /// An [indexed] row, one of a windowed snapshot, must say its index.
-  factory Row.fromJson(Map<String, Object?> j, {bool indexed = false}) => Row(
+  factory Row.fromJson(Map<String, Object?> j) => Row(
     chat: _need<String>(j, 'chat'),
     id: _need<String>(j, 'id'),
     author: _need<String>(j, 'author'),
     text: _need<String>(j, 'text'),
+    channels: {
+      for (final e in (_opt<Map<String, Object?>>(j, 'channels') ?? {}).entries)
+        e.key: _as<String>(e.value),
+    },
     gap: _opt<String>(j, 'gap'),
     directGap: switch (_opt<Map<String, Object?>>(j, 'direct_gap')) {
       final gap? => DirectGap.fromJson(gap),
@@ -490,6 +567,7 @@ class Row {
     },
     late: _opt<bool>(j, 'late') ?? false,
     alreadyDisplayed: _opt<bool>(j, 'already_displayed') ?? false,
+    place: _opt<String>(j, 'place'),
     eventId: switch (_opt<String>(j, 'event_id')) {
       final id? => _networkKey(id),
       null => null,
@@ -508,6 +586,11 @@ class Row {
     },
     replyUnavailable: _opt<bool>(j, 'reply_unavailable') ?? false,
     newer: _opt<bool>(j, 'newer') ?? false,
+    textNewer: _opt<bool>(j, 'text_newer') ?? false,
+    outside: switch (_opt<Map<String, Object?>>(j, 'outside')) {
+      final outside? => Outside.fromJson(outside),
+      null => null,
+    },
     ts: _opt<int>(j, 'ts'),
     status: _need<String>(j, 'status'),
     attempt: _need<int>(j, 'attempt'),
@@ -528,9 +611,8 @@ class Row {
       for (final e in _need<Map<String, Object?>>(j, 'reactions').entries)
         e.key: Reaction.fromJson(_as<Map<String, Object?>>(e.value)),
     },
-    index: indexed ? _need<int>(j, 'index') : _opt<int>(j, 'index'),
-    quoted: switch (_opt<Map<String, Object?>>(j, 'quoted')) {
-      final quoted? => Quote.fromJson(quoted),
+    poll: switch (_opt<Map<String, Object?>>(j, 'poll')) {
+      final poll? => Poll.fromJson(poll),
       null => null,
     },
     file: switch (_opt<Map<String, Object?>>(j, 'file')) {
@@ -544,12 +626,16 @@ class Row {
     'id': id,
     'author': author,
     'text': text,
+    if (channels.isNotEmpty) 'channels': channels,
     'gap': ?gap,
     'direct_gap': ?_directGap?._fields,
     if (late) 'late': true,
     if (alreadyDisplayed) 'already_displayed': true,
+    'place': ?place,
     'event_id': ?eventId,
     if (newer) 'newer': true,
+    if (textNewer) 'text_newer': true,
+    'outside': ?outside?.toJson(),
     if (disputed || discord != null) 'disputed': disputed,
     ...?discord?.toJson(),
     'reply': reply,
@@ -567,8 +653,7 @@ class Row {
     if (viaCourier) 'via_courier': true,
     'preview': ?preview?.toJson(),
     'reactions': {for (final e in reactions.entries) e.key: e.value.toJson()},
-    'index': ?index,
-    'quoted': ?quoted?.toJson(),
+    'poll': ?poll?.toJson(),
     'file': ?file?.toJson(),
   };
 }
@@ -857,290 +942,6 @@ class FilePending {
     'filename': ?filename,
     if (phase != null) ...{'phase': phase, 'bytes': bytes, 'total': total},
     if (cancelling) 'cancelling': true,
-  };
-}
-
-/// Which of a chat's rows a windowed snapshot carries: those from index
-/// [start] on, of [total] in the chat's history.
-class Window {
-  const Window({required this.start, required this.total});
-
-  final int start;
-  final int total;
-
-  factory Window.fromJson(Map<String, Object?> j) =>
-      Window(start: _need<int>(j, 'start'), total: _need<int>(j, 'total'));
-
-  Map<String, Object?> toJson() => {'start': start, 'total': total};
-}
-
-Splice _splice(Map<String, Object?> j) => Splice(
-  _need<int>(j, 'at'),
-  _need<int>(j, 'delete'),
-  _need<String>(j, 'insert'),
-);
-
-/// Where another editor of a note is: a caret if the two are equal,
-/// else what is selected from [anchor] to [head], the end that moves.
-/// Both are UTF-16 offsets into the text of the snapshot they came in.
-class Selection {
-  const Selection({
-    required this.member,
-    required this.anchor,
-    required this.head,
-  });
-
-  final String member;
-  final int anchor;
-  final int head;
-
-  factory Selection.fromJson(Map<String, Object?> j) => Selection(
-    member: _need<String>(j, 'member'),
-    anchor: _need<int>(j, 'anchor'),
-    head: _need<int>(j, 'head'),
-  );
-
-  Map<String, Object?> toJson() => {
-    'member': member,
-    'anchor': anchor,
-    'head': head,
-  };
-}
-
-/// A conflicting edit, outside the shared text. Earlier edits may be
-/// missing, in which case the event is known but its text is not.
-class NoteAlternative {
-  const NoteAlternative({
-    required this.eventId,
-    required this.endpoint,
-    required this.text,
-  });
-
-  final String eventId;
-  final String endpoint;
-  final String? text;
-
-  Map<String, Object?> toJson() => {
-    'event_id': eventId,
-    'endpoint': endpoint,
-    'text': text,
-  };
-}
-
-List<NoteAlternative> _noteAlternatives(Map<String, Object?> j) {
-  if (!j.containsKey('alternatives')) return const [];
-  final entries = _need<List<Object?>>(j, 'alternatives');
-  if (entries.isNotEmpty && j['disputed'] != true) {
-    throw const FormatException('Invalid note dispute');
-  }
-  final seen = <String>{};
-  final alternatives = <NoteAlternative>[];
-  for (final entry in entries) {
-    if (entry case {
-      'event_id': String id,
-      'endpoint': String endpoint,
-      'text': String? text,
-    } when isEndpointId(id) && isEndpointId(endpoint) && seen.add(id)) {
-      alternatives.add(
-        NoteAlternative(eventId: id, endpoint: endpoint, text: text),
-      );
-    } else {
-      throw const FormatException('Invalid note alternative');
-    }
-  }
-  return alternatives;
-}
-
-/// A shared note, keyed by `(chat, id)`.
-class Doc {
-  const Doc({
-    required this.chat,
-    required this.id,
-    required this.title,
-    required this.text,
-    required this.revision,
-    required this.saved,
-    required this.pending,
-    required this.shared,
-    required this.retained,
-    required this.editable,
-    required this.editors,
-    this.selections = const [],
-    required this.from,
-    this.splices = const [],
-    this.refused,
-    this.editTokens,
-    this.lastEdit,
-    this.disputed = false,
-    this.alternatives = const [],
-    this.alternativesOmitted = 0,
-    this.incomplete = false,
-    this.recoveryText,
-    this.recoveryOnly = false,
-    this.successor,
-  });
-
-  final String chat;
-  final String id;
-  final String title;
-  final String text;
-
-  /// How many edits, by anyone, this device has integrated.
-  final int revision;
-
-  /// Whether the core has committed this copy.
-  final bool saved;
-
-  /// Whether some local edit has no receipt yet.
-  final bool pending;
-
-  /// The highest local edit revision acknowledged by a peer and by a
-  /// history recorder, or zero.  Independent facts.
-  final int shared;
-  final int retained;
-
-  /// Whether the local member may edit.
-  final bool editable;
-  final List<String> editors;
-
-  /// Where the other editors are in [text]; never the local one.
-  final List<Selection> selections;
-
-  /// An explicit capability, even before the first edit. Older cores
-  /// may only demonstrate support by returning a token.
-  final bool? editTokens;
-  bool get supportsEditTokens => editTokens == true || lastEdit != null;
-
-  /// The `edit_token` of the last local edit the core committed, if it
-  /// had one, even if it left the text as it was.  After a lost answer
-  /// it tells whether the draft sent with that token went in.
-  final String? lastEdit;
-
-  /// The revision the previous snapshot showed, and what turns its text
-  /// into [text], in order.  Not necessarily the fewest splices.
-  final int from;
-  final List<Splice> splices;
-
-  /// Why the peer refused the oldest local edit not yet handed over, if
-  /// it did; the edit stays [pending].
-  final String? refused;
-
-  /// Conflicting edits by one author at the same sequence are excluded
-  /// from [text]. Only [editable] says whether this member may edit it.
-  final bool disputed;
-  final List<NoteAlternative> alternatives;
-  final int alternativesOmitted;
-
-  /// Some edits could not be applied to [text].
-  final bool incomplete;
-
-  /// The last locally authored text when an edit is blocked. Never a
-  /// draft or a base for editing the shared note.
-  final String? recoveryText;
-  final bool recoveryOnly;
-  final String? successor;
-
-  /// What turns the text of [previous], an earlier view of this note,
-  /// into [text], in order; null if [previous] is another note or
-  /// [splices] lead from another revision, when only [text] says what
-  /// the note is now.
-  List<Splice>? since(Doc previous) =>
-      chat == previous.chat && id == previous.id && from == previous.revision
-      ? splices
-      : null;
-
-  factory Doc.fromJson(Map<String, Object?> j) => Doc(
-    chat: _need<String>(j, 'chat'),
-    id: _need<String>(j, 'id'),
-    title: _need<String>(j, 'title'),
-    text: _need<String>(j, 'text'),
-    revision: _need<int>(j, 'revision'),
-    saved: _need<bool>(j, 'saved'),
-    pending: _need<bool>(j, 'pending'),
-    shared: _need<int>(j, 'shared'),
-    retained: _need<int>(j, 'retained'),
-    editable: _need<bool>(j, 'editable'),
-    editors: [
-      for (final e in _need<List<Object?>>(j, 'editors')) _as<String>(e),
-    ],
-    selections: [
-      // An older core says nothing of them, which is not saying null.
-      if (j.containsKey('selections'))
-        for (final s in _need<List<Object?>>(j, 'selections'))
-          Selection.fromJson(_as<Map<String, Object?>>(s)),
-    ],
-    from: _need<int>(j, 'from'),
-    splices: [
-      for (final s in _need<List<Object?>>(j, 'splices'))
-        _splice(_as<Map<String, Object?>>(s)),
-    ],
-    refused: _opt<String>(j, 'refused'),
-    editTokens: switch (j['edit_tokens']) {
-      final bool value => value,
-      _ => null,
-    },
-    lastEdit: _opt<String>(j, 'last_edit'),
-    disputed: _opt<bool>(j, 'disputed') ?? false,
-    alternatives: _noteAlternatives(j),
-    alternativesOmitted: switch (j['alternatives_omitted']) {
-      null when !j.containsKey('alternatives_omitted') => 0,
-      final int count when count > 0 && j['disputed'] == true => count,
-      _ => throw const FormatException('Invalid omitted note alternatives'),
-    },
-    incomplete: _opt<bool>(j, 'incomplete') ?? false,
-    recoveryText: _opt<String>(j, 'recovery_text'),
-    successor: switch (j['successor']) {
-      null => null,
-      final String id
-          when isNamedNote(id) && id != j['id'] && j['editable'] == false =>
-        id,
-      _ => throw const FormatException('Invalid note continuation'),
-    },
-    recoveryOnly: switch (j) {
-      _ when j['recovery_only'] == null || j['recovery_only'] == false => false,
-      {
-        'recovery_only': true,
-        'recovery_text': String _,
-        'editable': false,
-        'editors': [],
-        'text': '',
-        'pending': false,
-        'shared': 0,
-      }
-          when j['last_edit'] == null =>
-        true,
-      _ => throw const FormatException('Invalid local note copy'),
-    },
-  );
-
-  Map<String, Object?> toJson() => {
-    'chat': chat,
-    'id': id,
-    'title': title,
-    'text': text,
-    'revision': revision,
-    'saved': saved,
-    'pending': pending,
-    'shared': shared,
-    'retained': retained,
-    'editable': editable,
-    'editors': editors,
-    'selections': [for (final s in selections) s.toJson()],
-    'from': from,
-    'splices': [for (final s in splices) s.toJson()],
-    'refused': ?refused,
-    'edit_tokens': ?editTokens,
-    'last_edit': ?lastEdit,
-    if (disputed) 'disputed': true,
-    if (alternatives.isNotEmpty)
-      'alternatives': [
-        for (final alternative in alternatives) alternative.toJson(),
-      ],
-    if (alternativesOmitted > 0) 'alternatives_omitted': alternativesOmitted,
-    if (incomplete) 'incomplete': true,
-    'recovery_text': ?recoveryText,
-    if (recoveryOnly) 'recovery_only': true,
-    'successor': ?successor,
   };
 }
 
@@ -1488,23 +1289,6 @@ typedef RecalledCommand = ({String text, String? target});
 
 typedef RecoveredText = ({String chat, String text, String? note});
 
-typedef NoteBudget = ({
-  String? prefix,
-  int documents,
-  int? accountDocuments,
-  int events,
-  int bytes,
-  int operations,
-  bool full,
-  bool omitted,
-});
-
-final _namedNote = RegExp(r'^note-[0-9a-f]{32}$');
-bool isNamedNote(String id) => _namedNote.hasMatch(id);
-
-/// The local audio link, independent of device permission and call state.
-enum VoiceLink { connecting, connected, unavailable }
-
 class AlwaysOnStore {
   AlwaysOnStore._(Map<String, Object?> row)
     : device = _need<String>(row, 'device'),
@@ -1523,6 +1307,46 @@ class AlwaysOnStore {
   final String status;
   final int? used;
   final int? limit;
+}
+
+/// The rows around [at], or the latest ones without it. [at] and [limit] are
+/// those of the [Command.openWindow] that this answers.
+class LoadedPart {
+  LoadedPart._(Map<String, Object?> j)
+    : at = _opt<String>(j, 'at'),
+      limit = _opt<int>(j, 'limit') ?? 0,
+      older = _opt<int>(j, 'older') ?? 0,
+      hasOlder = _opt<bool>(j, 'has_older') ?? false,
+      hasNewer = _opt<bool>(j, 'has_newer') ?? false,
+      badPlace = _opt<bool>(j, 'bad_place') ?? false,
+      failure = _opt<String>(j, 'failure'),
+      prepared = _opt<double>(j, 'prepared'),
+      stopped = _opt<String>(j, 'stopped');
+
+  final String? at;
+  final int limit;
+
+  /// How many of the rows stand before [at].
+  final int older;
+  final bool hasOlder;
+  final bool hasNewer;
+
+  /// Whether it has at least as many rows on each side as are on screen, and
+  /// as many again to scroll through while the next ones load.
+  bool fits(int count) => limit >= 4 * count;
+
+  /// How much of the chat is prepared, from 0 to 1, or null if all of it is.
+  /// Until then the core has only the newest rows, for no other place.
+  final double? prepared;
+
+  /// Why preparing does not go on at the moment.
+  final String? stopped;
+
+  /// Another version of Lalia has written [at].
+  final bool badPlace;
+
+  /// Why it could not be read. The rows are those from before.
+  final String? failure;
 }
 
 typedef PaneAnchor = ({String id, int top});
@@ -1631,9 +1455,6 @@ class Snapshot {
     this.reactions,
     required this.chats,
     required this.rows,
-    this.windows,
-    this.extra,
-    this.docs,
     this.calendar,
     this.calendarError,
     Map<String, Object?>? calendarWire,
@@ -1688,10 +1509,7 @@ class Snapshot {
   final int? seq;
   final String? error;
 
-  /// Why a command about a note failed, when the core can say:
-  /// `unknown_document`, `base`, `permission`, `size`, `edit_token` or
-  /// `offset`.  Other values
-  /// are kept.
+  /// Why a command failed, when the core can say.
   final String? errorKind;
   final String? storageError;
   final bool online;
@@ -1743,9 +1561,6 @@ class Snapshot {
     'reactions',
     'chats',
     'rows',
-    'windows',
-    'extra',
-    'docs',
     'calendar',
     'calendar_error',
     'account',
@@ -1793,6 +1608,17 @@ class Snapshot {
   bool get changesPosts =>
       networkId != null && _extensions['changes_posts'] == true;
 
+  /// It is a [SearchingCore].
+  bool get findsMessages =>
+      networkId != null && _extensions['finds_messages'] == true;
+
+  /// The chats that cannot be shown or searched yet.
+  Iterable<String> get preparingChats =>
+      (_extensions['preparing_chats'] as Map? ?? const {}).keys.cast();
+
+  /// Everybody can ask, vote and close their own polls.
+  bool get polls => networkId != null && _extensions['polls'] == true;
+
   /// The answer to an action is certain: saved or not. Asking again with
   /// the same ID and another text is refused if the first was saved, and
   /// [alreadySent] then names its message, or is empty if that is gone.
@@ -1814,6 +1640,19 @@ class Snapshot {
     _ => null,
   };
 
+  /// What a message says that is being edited in a chat on the screen.
+  ({String text, bool deleted})? editedMessage(String chat, String msg) =>
+      switch (_opt<Map>(_extensions, 'edited_messages')?[chat]) {
+        {
+          'msg': final String id,
+          'text': final String text,
+          'deleted': final bool deleted,
+        }
+            when id == msg =>
+          (text: text, deleted: deleted),
+        _ => null,
+      };
+
   /// Devices and recovery are managed by the service of the old network.
   bool get accountSetup =>
       networkId != null && _extensions['account_setup'] != false;
@@ -1826,6 +1665,10 @@ class Snapshot {
   /// the settings are prepared.
   AlertLevel? get channelAlert => alertLevelFrom(_extensions['channel_alert']);
 
+  /// The core said no to the command. An [error] without this can also mean
+  /// that nobody knows whether it was done.
+  bool get refused => _extensions['refused'] == true;
+
   /// Whether the core keeps [Chat.alert] and [Chat.dimmed]. Else nothing is
   /// announced, and the app has the other one in a file of its own.
   bool get keepsFlags => _extensions['chat_flags'] == true;
@@ -1835,6 +1678,12 @@ class Snapshot {
   bool get opensWindows => _extensions['chat_windows'] == true;
   Map? get _bounds => _opt<Map>(_extensions, 'timeline_bounds');
   bool hasWindow(String chat) => _bounds?.containsKey(chat) ?? false;
+
+  /// Which part of a chat its rows are, if the core opens windows.
+  LoadedPart? loadedPart(String chat) => switch (_bounds?[chat]) {
+    final Map j => LoadedPart._(j.cast()),
+    _ => null,
+  };
 
   /// See [Command.displayed].
   int? arrivalOf(String chat) => switch (_bounds?[chat]) {
@@ -1850,6 +1699,15 @@ class Snapshot {
       nativeChannels && _extensions['manages_channels'] == true;
   bool get renamesChannels =>
       nativeChannels && _extensions['renames_channels'] == true;
+
+  /// How often our relays have refused this device since one admitted it.
+  int get relayRefusals => switch (_extensions['relay_refusals']) {
+    final int n => n,
+    _ => 0,
+  };
+
+  /// Private chats that are missing until another device sends them again.
+  int get damagedChats => _opt<int>(_extensions, 'damaged_chats') ?? 0;
 
   bool get directMessages =>
       networkId != null && _extensions['direct_messages'] == true;
@@ -1988,15 +1846,6 @@ class Snapshot {
     );
   }
 
-  VoiceLink? get voiceLink => networkId == null
-      ? null
-      : switch (_extensions['voice_runner']) {
-          'connecting' => VoiceLink.connecting,
-          'connected' => VoiceLink.connected,
-          'unavailable' => VoiceLink.unavailable,
-          _ => null,
-        };
-
   bool dmBlocked(String account) => switch (_extensions['blocked_accounts']) {
     List<Object?> accounts => accounts.contains(account),
     _ => false,
@@ -2088,65 +1937,12 @@ class Snapshot {
   String? get createdChannel =>
       networkId == null ? null : _opt<String>(_extensions, 'created_channel');
 
-  String? get createdNote =>
-      networkId == null ? null : _opt<String>(_extensions, 'created_note');
-
-  bool get notesUnavailable =>
-      networkId != null && _extensions['notes_unavailable'] == true;
-
-  bool get notesPaused =>
-      notesUnavailable ||
-      (networkId != null && _extensions['notes_continuing'] == true);
-
-  bool get canCreateNote =>
-      networkId != null &&
-      !notesPaused &&
-      _extensions['can_create_note'] == true;
-
-  NoteBudget? get noteBudget => switch (_extensions['note_budget']) {
-    {
-      'documents': int documents,
-      'events': int events,
-      'bytes': int bytes,
-      'operations': int operations,
-      'full': bool full,
-      'omitted': bool omitted,
-    }
-        when networkId != null &&
-            documents >= 0 &&
-            events >= 0 &&
-            bytes >= 0 &&
-            operations >= 0 =>
-      (
-        prefix: switch (_extensions['note_budget']) {
-          {'continue': String digest} when _hexId.hasMatch(digest) => digest,
-          _ => null,
-        },
-        documents: documents,
-        accountDocuments: switch (_extensions['note_budget']) {
-          {'account_documents': int left} when left >= 0 => left,
-          _ => null,
-        },
-        events: events,
-        bytes: bytes,
-        operations: operations,
-        full: full,
-        omitted: omitted,
-      ),
-    _ => null,
-  };
-
   /// Null for aggregate General imports. Even an empty directory signals
   /// that the network has switched to per-source windows.
   final Map<String, DiscordChannelWindow>? discordChannels;
 
   bool get discordPreparing =>
       networkId != null && _extensions['discord_preparing'] == true;
-
-  /// The current page only. Absence withdraws all earlier results.
-  HistorySearchPage? get historySearch => networkId == null
-      ? null
-      : HistorySearchPage._read(_extensions['history_search']);
 
   /// An absent or unreadable history view leaves the current rows readable.
   DiscordHistory? get discordHistory =>
@@ -2161,17 +1957,6 @@ class Snapshot {
 
   final List<Chat> chats;
   final List<Row> rows;
-
-  /// By chat id, which rows [rows] holds; null in a full snapshot, which
-  /// holds them all.  See "History scaling" in the contract.
-  final Map<String, Window>? windows;
-
-  /// In a windowed snapshot, the rows outside the windows that changed
-  /// since the last snapshot or are [Row.unfinished]; null in a full one.
-  final List<Row>? extra;
-
-  /// The shared notes, or null from a core that has none.
-  final List<Doc>? docs;
 
   /// An empty list advertises a calendar. Networks expose it only in
   /// General and can be read-only. Null means no calendar, with
@@ -2450,7 +2235,7 @@ class Snapshot {
     final cards = (files ?? const <FileRow>[]).where((f) => !f.folder);
     if (networkId == null || cards.isEmpty) return cards;
     final posts = {
-      for (final r in rows.followedBy(extra ?? const []))
+      for (final r in rows)
         if (r.file != null) r.eventId: r,
     };
     return [
@@ -2525,12 +2310,8 @@ class Snapshot {
   /// be null (`seq`,
   /// `error`, and a row's `reply`, `ts` and `reason`) may also be absent,
   /// which means null, and so may `simulated`, which then is false, and
-  /// `docs`, `account` and everything about files, which then are null.
-  /// `windows` may be absent too, which
-  /// makes the snapshot a full one; with it, `extra` and every row's
-  /// `index` are promised as well.
+  /// `account` and everything about files, which then are null.
   factory Snapshot.fromJson(Map<String, Object?> j) {
-    final windows = _opt<Map<String, Object?>>(j, 'windows');
     final account = _opt<Map<String, Object?>>(j, 'account');
     final catalog = CatalogPage.decode(j['catalog']);
     final network = _opt<String>(j, 'network_id');
@@ -2543,7 +2324,7 @@ class Snapshot {
         if (r case {'origin': Object()} when network == null)
           throw const FormatException('Import outside a network')
         else
-          Row.fromJson(_as<Map<String, Object?>>(r), indexed: windows != null),
+          Row.fromJson(_as<Map<String, Object?>>(r)),
     ];
     final snapshot = Snapshot(
       rev: _need<int>(j, 'rev'),
@@ -2656,15 +2437,6 @@ class Snapshot {
           Chat.fromJson(_as<Map<String, Object?>>(c)),
       ],
       rows: rows('rows'),
-      windows: windows?.map(
-        (chat, w) =>
-            MapEntry(chat, Window.fromJson(_as<Map<String, Object?>>(w))),
-      ),
-      extra: windows == null && j['extra'] == null ? null : rows('extra'),
-      docs: _opt<List<Object?>>(
-        j,
-        'docs',
-      )?.map((d) => Doc.fromJson(_as<Map<String, Object?>>(d))).toList(),
       calendar: calendar,
       calendarError: calendarError,
       calendarWire:
@@ -2809,7 +2581,7 @@ class Snapshot {
     final ids = <(String, String)>{};
     final events = <String>{};
     final imports = <String, int>{};
-    for (final row in rows.followedBy(extra ?? const [])) {
+    for (final row in rows) {
       final event = row.eventId;
       if (!ids.add((row.chat, row.id)) || event != null && !events.add(event)) {
         throw const FormatException('Duplicate network row or event');
@@ -2905,23 +2677,15 @@ class Snapshot {
     safeMode: safeMode,
     updateNeeded: updateNeeded,
     commandHistory: dropHistory ? null : commandHistory,
-    extensions:
-        !answered &&
-            (createdChannel != null ||
-                createdNote != null ||
-                selfNameSet != null)
+    extensions: !answered && (createdChannel != null || selfNameSet != null)
         ? (Map.of(_extensions)
             ..remove('created_channel')
-            ..remove('created_note')
             ..remove('self_name_set'))
         : _extensions,
     simulated: simulated,
     reactions: reactions,
     chats: chats,
     rows: rows,
-    windows: windows,
-    extra: extra,
-    docs: docs,
     calendar: calendar,
     calendarError: calendarError,
     calendarWire: _calendarWire,
@@ -2988,9 +2752,6 @@ class Snapshot {
     'reactions': ?reactions,
     'chats': [for (final c in chats) c.toJson()],
     'rows': [for (final r in rows) r.toJson()],
-    'windows': ?windows?.map((chat, w) => MapEntry(chat, w.toJson())),
-    'extra': ?extra?.map((r) => r.toJson()).toList(),
-    'docs': ?docs?.map((d) => d.toJson()).toList(),
     if (_calendarWire case final wire?) ...{
       if (wire.containsKey('calendar')) 'calendar': wire['calendar'],
       if (wire.containsKey('calendar_error'))
@@ -3056,47 +2817,33 @@ class Snapshot {
   };
 }
 
+/// The message says something else than the person saw when they edited it.
+const editedMeanwhile = 'edited_meanwhile';
+
+/// The answer to a message that the person took back before it went.
+const takenBack = 'Taken back.';
+
 /// A command for the core.  [seq] is filled in by the sender.
 class Command {
   const Command(this.op, [this.args = const {}]);
 
-  /// Asks for a full snapshot, and for full ones from then on.
+  /// Asks for a snapshot.
   const Command.snapshot() : this('snapshot');
-
-  /// Asks for the latest [limit] rows of every chat, in this answer and
-  /// in every one after it.
-  Command.subscribe({required int limit}) : this('snapshot', {'limit': limit});
 
   /// The chats on screen in a focused window. The core announces nothing
   /// that arrives in them.
-  Command.looking(List<String> chats) : this('looking', {'chats': chats});
+  /// It keeps the messages of [editing] in view, also outside the loaded part
+  /// of their chats: see [Snapshot.editedMessage].
+  Command.looking(List<String> chats, {Map<String, String> editing = const {}})
+    : this('looking', {
+        'chats': chats,
+        if (editing.isNotEmpty) 'editing': editing,
+      });
 
-  /// Asks for the latest rows of [chat] in this answer and in every one
-  /// after it.
-  Command.openWindow(String chat) : this('snapshot', {'chat': chat});
-
-  /// Asks once for up to [limit] rows of [chat] before the row [before],
-  /// leaving the subscription as it is.
-  Command.page({
-    required String chat,
-    required int limit,
-    required String before,
-  }) : this('snapshot', {'chat': chat, 'limit': limit, 'before': before});
-
-  /// Asks once for up to [limit] rows of [chat] ending with the row
-  /// [through], as for the post of a file's card.
-  Command.pageThrough({
-    required String chat,
-    required int limit,
-    required String through,
-  }) : this('snapshot', {'chat': chat, 'limit': limit, 'through': through});
-
-  /// Asks once for up to [limit] rows of [chat] after the row [after].
-  Command.pageAfter({
-    required String chat,
-    required int limit,
-    required String after,
-  }) : this('snapshot', {'chat': chat, 'limit': limit, 'after': after});
+  /// Asks for the latest rows of [chat], or for those around the place [at]
+  /// of a row, in this answer and in every one after it.
+  Command.openWindow(String chat, {String? at, int? limit})
+    : this('snapshot', {'chat': chat, 'at': ?at, 'limit': ?limit});
 
   Command.submit({
     required String chat,
@@ -3127,6 +2874,14 @@ class Command {
   /// What is no file, from the clipboard or another window.
   Command.addPicture(String chat, String name, Uint8List bytes)
     : this('add_picture', {'chat': chat, 'name': name, 'bytes': bytes});
+
+  /// The person does not want the file any more that [asked], the `seq` of
+  /// [Command.addFile] or [Command.addPicture], is still reading.
+  Command.leaveOut(int asked) : this('leave_out', {'asked': asked});
+
+  /// The message [id] shall not go, if it still waits. Its own request is then
+  /// answered with [takenBack].
+  Command.takeBack(String id) : this('take_back', {'id': id});
   Command.removeFile(int number) : this('remove_file', {'number': number});
 
   /// Fetch a file of the message [item] and save it for the person, in
@@ -3147,15 +2902,16 @@ class Command {
 
   Command.online(bool value) : this('online', {'value': value});
 
-  /// The person saw the chat down to this message. [arrival] is what the core
-  /// gave with these rows: what came later was not on screen, wherever it
-  /// stands. Only a core that opens no windows has none.
-  Command.displayed(String chat, String eventId, {required int? arrival})
-    : this('displayed', {
-        'chat': chat,
-        'event_id': eventId,
-        'arrival': ?arrival,
-      });
+  /// The person saw the chat down to this message, for a core that opens no
+  /// windows.
+  Command.displayed(String chat, String eventId)
+    : this('displayed', {'chat': chat, 'event_id': eventId});
+
+  /// The person saw the chat down to the row at [place], also if it cannot be
+  /// shown. [arrival] is what the core gave with these rows: what came later
+  /// was not on screen, wherever it stands.
+  Command.displayedTo(String chat, String place, {required int arrival})
+    : this('displayed', {'chat': chat, 'at': place, 'arrival': arrival});
 
   /// See [Chat.dimmed].
   Command.setDim(String chat, {required bool on})
@@ -3185,16 +2941,6 @@ class Command {
   /// Ends the wait of command [seq], one of the three above. The network may
   /// have made the change already.
   Command.stopChannel(int seq) : this('stop_channel', {'seq': seq});
-
-  Command.createNote(String title, String token)
-    : this('create_note', {
-        'chat': generalChannel.id,
-        'title': title,
-        'edit_token': token,
-      });
-
-  Command.continueNotes(String prefix)
-    : this('continue_notes', {'chat': generalChannel.id, 'prefix': prefix});
 
   Command.setSelfName(String name) : this('set_self_name', {'name': name});
 
@@ -3239,18 +2985,6 @@ class Command {
   Command.rememberCommand(RecalledCommand entry)
     : this('remember_command', {'text': entry.text, 'target': entry.target});
 
-  factory Command.historySearch(String chat, String literal) {
-    if (!isPublicChannel(chat) && discordSource(chat) == null) {
-      throw const FormatException('Invalid history search chat');
-    }
-    if (literal.isEmpty ||
-        wellFormed(literal) != literal ||
-        utf8.encode(literal).length > 256) {
-      throw const FormatException('Invalid history search literal');
-    }
-    return Command('history-search', {'chat': chat, 'literal': literal});
-  }
-
   /// Opt in to source-specific windows, loading only the visible chats.
   factory Command.discordChannels(List<String> visible) {
     RangeError.checkValueInInterval(
@@ -3277,9 +3011,6 @@ class Command {
          'cursor': ?cursor,
        });
 
-  Command.preview(String chat, String id, LinkPreview preview)
-    : this('preview', {'chat': chat, 'id': id, ...preview.toJson()});
-
   Command.retry({required String chat, required String id})
     : this('retry', {'chat': chat, 'id': id});
 
@@ -3297,16 +3028,61 @@ class Command {
          'opid': opid,
        });
 
+  /// A message with [question] as its text. The same [msg] is one poll.
+  Command.newPoll({
+    required String chat,
+    required String msg,
+    required String question,
+    required List<String> choices,
+    required bool several,
+  }) : this('new_poll', {
+         'chat': chat,
+         'msg': msg,
+         'question': question,
+         'choices': choices,
+         'several': several,
+       });
+
+  /// Our whole vote. It replaces the one before, and none takes it back.
+  Command.vote({
+    required String chat,
+    required String msg,
+    required List<int> choices,
+    required String opid,
+  }) : this('vote', {
+         'chat': chat,
+         'msg': msg,
+         'choices': choices,
+         'opid': opid,
+       });
+
+  /// Closes our own poll, or opens it again.
+  Command.closePoll({
+    required String chat,
+    required String msg,
+    required bool closed,
+    required String opid,
+  }) : this('close_poll', {
+         'chat': chat,
+         'msg': msg,
+         'closed': closed,
+         'opid': opid,
+       });
+
   /// Replaces the text of our own message. The same [opid] is one change.
+  /// [base] is the SHA-256 of the text that the person saw. If it is another
+  /// one by now, the answer is [editedMeanwhile].
   Command.editPost({
     required String chat,
     required String msg,
     required String text,
+    required String base,
     required String opid,
   }) : this('edit_post', {
          'chat': chat,
          'msg': msg,
          'text': text,
+         'base': base,
          'opid': opid,
        });
 
@@ -3315,39 +3091,6 @@ class Command {
     required String msg,
     required String opid,
   }) : this('withdraw_post', {'chat': chat, 'msg': msg, 'opid': opid});
-
-  /// Replaces a note's text as it stood at revision [base].  With an
-  /// [editToken], 1 to 128 ASCII letters, digits, `_` or `-` and new
-  /// for each edit, [Doc.lastEdit] says once it has gone in.
-  Command.edit({
-    required String chat,
-    required String id,
-    required int base,
-    required String text,
-    String? editToken,
-  }) : this('edit', {
-         'chat': chat,
-         'id': id,
-         'base': base,
-         'text': text,
-         'edit_token': ?editToken,
-       });
-
-  /// Shares where the local editor is in a note's text as it stood at
-  /// revision [base]: both offsets, or neither to say nowhere.
-  Command.docSelection({
-    required String chat,
-    required String id,
-    required int base,
-    required int? anchor,
-    required int? head,
-  }) : this('doc_selection', {
-         'chat': chat,
-         'id': id,
-         'base': base,
-         'anchor': anchor,
-         'head': head,
-       });
 
   Command.calendar(CalendarAction action)
     : this('calendar', {'action': action.toJson()});
@@ -3579,43 +3322,6 @@ class Command {
          'want': want,
          'opid': opid,
        });
-
-  /// Another member's change to a note's current text.
-  Command.edited({
-    required String chat,
-    required String id,
-    required String author,
-    required int at,
-    required int delete,
-    required String insert,
-  }) : this('edited', {
-         'chat': chat,
-         'id': id,
-         'author': author,
-         'at': at,
-         'delete': delete,
-         'insert': insert,
-       });
-
-  /// [kind] is `peer` or `history`; [revision] names a local edit.
-  Command.docReceipt({
-    required String chat,
-    required String id,
-    required int revision,
-    required String kind,
-  }) : this('doc_receipt', {
-         'chat': chat,
-         'id': id,
-         'revision': revision,
-         'kind': kind,
-       });
-
-  /// Whether the local member may edit a note.
-  Command.docAccess({
-    required String chat,
-    required String id,
-    required bool editable,
-  }) : this('doc_access', {'chat': chat, 'id': id, 'editable': editable});
 
   // Watching together; see `doc/watch.md`.
 

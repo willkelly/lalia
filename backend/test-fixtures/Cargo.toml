@@ -10,5 +10,13 @@ anyhow = "1"
 lalia-proto = { path = "../proto" }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["modern_sqlite"] }
 
+[dev-dependencies]
+ed25519-dalek = "3"
+hex = "0.4"
+lalia-node = { path = "../node" }
+lalia-screen = { path = "../screen" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
 [lints]
 workspace = true

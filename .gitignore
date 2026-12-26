@@ -2,3 +2,4 @@
 /app/private-fonts/
 typefaces.pack
 .hegel/
+__pycache__/

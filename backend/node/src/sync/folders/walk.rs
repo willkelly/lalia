@@ -4,6 +4,7 @@
 //! The walk goes down from the shared folder and never follows a link. All
 //! of it can wait for a long time on a drive that is gone, so it belongs on
 //! a thread that nothing else waits for.
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lalia_proto::files::{MAX_FOLDER_FILES, is_shareable_path};
 
-use crate::own_folder::MARK;
+use super::observe::wait_if_silent;
+use crate::own_folder::{LOADED, MARK};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Found {
@@ -34,6 +36,8 @@ pub struct LeftOut {
     pub names: u32,
     /// Pipes, sockets and devices.
     pub special: u32,
+    /// Another program is still loading them.
+    pub unfinished: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,6 +126,18 @@ fn is_marked_hidden(meta: &Metadata) -> bool {
     }
 }
 
+/// The names that are hidden on every system.
+pub(super) fn is_private(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+/// Browsers and other programs give these names to what they are loading.
+pub(super) fn is_unfinished(name: &OsStr) -> bool {
+    const ENDINGS: [&str; 5] = ["part", "partial", "crdownload", "download", "!qB"];
+    let ending = Path::new(name).extension();
+    ending.is_some_and(|ending| ENDINGS.iter().any(|of| ending.eq_ignore_ascii_case(of)))
+}
+
 /// Symlinks, and on Windows everything else that leads somewhere else.
 fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
@@ -149,55 +165,32 @@ fn nanos(time: SystemTime) -> i64 {
 // Whatever this file asks a disk goes through these, so that a test can let
 // a drive be silent for all of it.
 fn look_at(path: &Path) -> Result<Metadata> {
-    #[cfg(feature = "test-support")]
-    silence::wait(path);
+    wait_if_silent(path);
     std::fs::symlink_metadata(path)
 }
 
-fn real_path(path: &Path) -> Result<PathBuf> {
-    #[cfg(feature = "test-support")]
-    silence::wait(path);
-    std::fs::canonicalize(path)
+/// The size of a shared file and when it was changed. None if there is no file
+/// there now.
+pub(super) fn mark(path: &Path) -> Result<Option<(u64, i64)>> {
+    match look_at(path) {
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {
+            Ok(Some((meta.len(), nanos(meta.modified()?))))
+        }
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
-#[cfg(feature = "test-support")]
-pub mod silence {
-    use std::path::{Path, PathBuf};
-    use std::sync::{Condvar, Mutex, PoisonError};
-
-    static DRIVES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    static ANSWERS: Condvar = Condvar::new();
-
-    /// The drive answers again when this is dropped.
-    pub struct Silent(PathBuf);
-
-    /// Nothing at `drive` or below it answers.
-    pub fn drive(drive: PathBuf) -> Silent {
-        let mut drives = DRIVES.lock().unwrap_or_else(PoisonError::into_inner);
-        drives.push(drive.clone());
-        Silent(drive)
-    }
-
-    impl Drop for Silent {
-        fn drop(&mut self) {
-            let mut drives = DRIVES.lock().unwrap_or_else(PoisonError::into_inner);
-            drives.retain(|drive| *drive != self.0);
-            ANSWERS.notify_all();
-        }
-    }
-
-    pub(super) fn wait(path: &Path) {
-        let mut drives = DRIVES.lock().unwrap_or_else(PoisonError::into_inner);
-        while drives.iter().any(|drive| path.starts_with(drive)) {
-            drives = ANSWERS.wait(drives).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
+fn real_path(path: &Path) -> Result<PathBuf> {
+    wait_if_silent(path);
+    std::fs::canonicalize(path)
 }
 
 /// Such a folder is known by itself, however it is reached and also when it
 /// was moved, and no other disk is asked about it.
-fn is_marked(folder: &Path) -> Result<bool> {
-    match look_at(&folder.join(MARK)) {
+fn is_marked(folder: &Path, mark: &str) -> Result<bool> {
+    match look_at(&folder.join(mark)) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -205,11 +198,15 @@ fn is_marked(folder: &Path) -> Result<bool> {
 }
 
 /// Whether this real path is Lalia's own or lies in what is. `own` are the
-/// known paths, for a folder that has lost its mark.
+/// known paths, for a folder that has lost its mark. What came out of a shared
+/// folder is not private, although it lies among what is.
 pub(super) fn is_own(path: &Path, own: &[PathBuf]) -> Result<bool> {
     for folder in path.ancestors() {
-        if own.iter().any(|own| own == folder) || is_marked(folder)? {
+        if own.iter().any(|own| own == folder) || is_marked(folder, MARK)? {
             return Ok(true);
+        }
+        if is_marked(folder, LOADED)? {
+            return Ok(false);
         }
     }
     Ok(false)
@@ -222,6 +219,20 @@ pub(super) fn real(folder: &Path) -> PathBuf {
         Some(real.join(folder.strip_prefix(above).ok()?))
     });
     real.unwrap_or_else(|| folder.to_owned())
+}
+
+/// Whether the file that was opened by this path lies there, without a link
+/// on the way and on the disk of the shared folder.
+pub(in crate::sync) fn is_inside(root: &Path, path: &Path, opened: &Metadata) -> Result<bool> {
+    let (top, found) = (look_at(root)?, look_at(path)?);
+    let (top, place) = (Place::of(&top), Place::of(&found));
+    Ok(path.starts_with(root)
+        && real_path(path)? == path
+        && found.is_file()
+        && !is_link(&found)
+        && !is_marked_hidden(&found)
+        && place == Place::of(opened)
+        && place.disk == top.disk)
 }
 
 /// The real path of a folder that somebody chose, if it may be shared.
@@ -241,7 +252,7 @@ pub fn root(chosen: &Path, own: &[PathBuf]) -> std::result::Result<PathBuf, NoWa
             continue;
         };
         let of_disks = cfg!(target_os = "macos") && folder == Path::new("/Volumes");
-        if name.as_encoded_bytes().starts_with(b".") || is_marked_hidden(&meta) && !of_disks {
+        if is_private(name) || is_marked_hidden(&meta) && !of_disks {
             return Err(NoWalk::Hidden);
         }
     }
@@ -273,6 +284,16 @@ struct Folder {
 pub fn walk(
     root: &Path,
     own: &[PathBuf],
+    progress: impl FnMut(usize) -> bool,
+) -> std::result::Result<Walked, NoWalk> {
+    walk_entering(root, own, |_| {}, progress)
+}
+
+/// `enter` hears of every folder before it is read.
+pub(super) fn walk_entering(
+    root: &Path,
+    own: &[PathBuf],
+    mut enter: impl FnMut(&Path),
     mut progress: impl FnMut(usize) -> bool,
 ) -> std::result::Result<Walked, NoWalk> {
     let top = look_at(root)?;
@@ -290,6 +311,15 @@ pub fn walk(
         let mut inside = Vec::new();
         let before = walked.files.len();
         let mut goes_on = true;
+        let at = folder.way.last().map_or(root, |(path, _)| path);
+        let is_marked = || {
+            // What came by itself does not go on by itself.
+            let is_loaded = !folder.path.is_empty() && is_marked(at, LOADED)?;
+            Ok::<_, Error>(is_loaded || is_marked(at, MARK)?)
+        };
+        if !is_marked().unwrap_or_default() {
+            enter(at);
+        }
         let read = look_into(&folder, own, top, &mut found, &mut inside, |files| {
             goes_on = progress(before + files);
             goes_on
@@ -300,9 +330,8 @@ pub fn walk(
         // Somebody can have put a link in the place of a folder just before
         // it was read. Then this came from somewhere else.
         // Lalia marks a folder before it saves there, so this is asked last.
-        let at = folder.way.last().map_or(root, |(path, _)| path);
         let read = read.and_then(|()| {
-            let marked = is_marked(at)?;
+            let marked = is_marked()?;
             same_way(&folder.way).map(|()| marked)
         });
         match read {
@@ -379,8 +408,10 @@ fn look_into(
                 continue;
             }
         };
-        if name.as_encoded_bytes().starts_with(b".") || is_marked_hidden(&meta) {
+        if is_private(&name) || is_marked_hidden(&meta) {
             left_out.hidden += 1;
+        } else if is_unfinished(&name) {
+            left_out.unfinished += 1;
         } else if is_link(&meta) {
             left_out.links += 1;
         } else if !meta.is_dir() && !meta.is_file() {
@@ -414,12 +445,13 @@ impl LeftOut {
         self.disks += more.disks;
         self.names += more.names;
         self.special += more.special;
+        self.unfinished += more.unfinished;
     }
 }
 
 #[cfg(test)]
 #[path = "walk_tests.rs"]
 mod walk_tests;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "walk_windows_tests.rs"]
 mod walk_windows_tests;

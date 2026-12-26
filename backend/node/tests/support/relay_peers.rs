@@ -1,16 +1,11 @@
 //! Peers made of in-memory streams, for tests that look at where a node dials.
 use super::lalia::link_io::{AudienceStream, IoFuture, Route, Socket, Streams, Transport};
 use super::lalia::sync::{Node, Setup};
-use super::lalia::{CoreConfig, LinkClock, ManualClock, SigningKey, X25519Secret};
+use super::lalia::{CoreConfig, Entropy, LinkClock, ManualClock, X25519Secret};
 use iroh::endpoint::Builder;
 use iroh::{Endpoint, RelayUrl, SecretKey, TransportAddr};
-use lalia_proto::ids::{AUDIENCE_TAG_CHANNEL, AudienceId, DeviceId, MemberId, NetworkId};
+use lalia_proto::ids::{DeviceId, NetworkId};
 use lalia_proto::link::{Frame, Handle};
-use lalia_proto::roster::{
-    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, MemberRecord, Role, RosterBody,
-    sign_device_enrollment, sign_roster,
-};
-use lalia_proto::wire::SignedEnvelope;
 use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::net::Ipv4Addr;
@@ -20,70 +15,13 @@ use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use tokio::sync::{mpsc, oneshot, watch};
 
 const NOW: i64 = 1_700_000_000_000;
-const SERVICE: u8 = 250;
 
-pub fn network() -> NetworkId {
-    NetworkId::from_bytes([8; 32])
-}
-
-pub fn key(seed: u8) -> SigningKey {
-    SigningKey::from_bytes(&[seed; 32])
-}
+#[path = "small_network.rs"]
+mod small_network;
+pub use small_network::*;
 
 pub fn secret(seed: u8) -> SecretKey {
     SecretKey::from_bytes(&[seed; 32])
-}
-
-pub fn device(seed: u8) -> DeviceId {
-    DeviceId::from_bytes(key(seed).verifying_key().to_bytes())
-}
-
-/// One device per member. Member 1 is this node.
-pub fn roster(version: u64, devices: &[(u8, bool)], room: &[u8]) -> SignedEnvelope {
-    let member = |seed| MemberId::from_bytes([seed; 32]);
-    let mut channel = [1; 32];
-    channel[0] = AUDIENCE_TAG_CHANNEL;
-    let members = devices.iter().map(|&(seed, _)| MemberRecord {
-        first: vec![device(seed)],
-        member_id: member(seed),
-        role: if seed == 1 {
-            Role::Founder
-        } else {
-            Role::Member
-        },
-        active: true,
-        display_name: None,
-    });
-    let records = devices.iter().map(|&(seed, active)| {
-        let enc_key = X25519Secret::from_bytes([seed; 32]).public_key();
-        let proof = sign_device_enrollment(&key(seed), network(), member(seed), enc_key).unwrap();
-        DeviceRecord {
-            device_id: device(seed),
-            kind: DeviceKind::MemberDevice {
-                member_id: member(seed),
-                enc_key,
-                provenance: DeviceProvenance::ServiceReadmitted,
-                enrollment_proof: Some(proof),
-            },
-            active,
-        }
-    });
-    let body = RosterBody {
-        network_id: network(),
-        version,
-        members: members.collect(),
-        devices: records.collect(),
-        audiences: vec![AudienceRecord {
-            audience_id: AudienceId::from_bytes(channel),
-            members: room.iter().map(|&seed| member(seed)).collect(),
-            bridged: Some(false),
-            initial_name: Some("General".into()),
-            archived: None,
-            dm_nonce: None,
-            original_members: None,
-        }],
-    };
-    sign_roster(&key(SERVICE), &body).unwrap()
 }
 
 pub fn url(port: u16) -> RelayUrl {
@@ -116,20 +54,32 @@ pub fn setup(
         transport,
         deadlines,
         clock: Arc::new(ManualClock::new(NOW)),
+        screen: Arc::new(lalia_screen::NoScreen),
+        entropy: Entropy::system(),
     }
 }
 
-/// The dialer, the relay task and the one for files each hold the clock for as
-/// long as they run.
-/// One that panicked or returned has let go of it already.
+/// Each of these holds the clock from its start, also before its first turn,
+/// for as long as it runs. One that panicked or returned has let go of it. A
+/// new task that keeps the clock belongs here too, or its early end would hide
+/// behind the others.
+const TASKS: [&str; 7] = [
+    "the dialer",
+    "the look for a closed endpoint, with the relay task in it",
+    "the retry timer",
+    "the worker",
+    "voice",
+    "the look of voice for a sleep",
+    "the timer of the shared folders",
+];
+
 pub async fn shutdown<C: LinkClock>(node: &Node, clock: &Arc<C>) {
     let running = Arc::strong_count(clock);
     node.shutdown().await.unwrap();
     let ended = running - Arc::strong_count(clock);
-    assert_eq!(
-        ended, 3,
-        "the dialer, the relay task or the one for files died early"
-    );
+    let all = TASKS.len();
+    assert!(ended >= all, "{ended} of {TASKS:?} ran, one died early");
+    assert_eq!(ended, all, "a task holds the clock and is not in {TASKS:?}");
 }
 
 /// Time moves only when the test says so.

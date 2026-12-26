@@ -29,8 +29,9 @@ enum End {
     /// The writer posts without a Link, and its disk then damages every wrap
     /// of the new key. It meets the others and goes back to an older copy.
     DamagedAndBack,
-    /// The same, but it stays and signs the wraps again.
-    DamagedAndShared,
+    /// The same, but it stays and signs the wraps again. If true, its disk is
+    /// full for a while when it first wants to.
+    DamagedAndShared(bool),
 }
 
 /// Every device writes the new key, and every end follows.
@@ -74,7 +75,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
             1 => End::Cut(position),
             2 => End::CutAndBack(position),
             3 => End::DamagedAndBack,
-            _ => End::DamagedAndShared,
+            _ => End::DamagedAndShared(coin()),
         },
     };
     let mut from = proof::after_blocks(changes);
@@ -90,7 +91,104 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
     changes.insert(at, Change::Overtake(overtake));
 }
 
+/// A short history that reaches this row for certain. In the long histories
+/// chance alone brings some rows together, and often too late.
+pub(super) fn on_purpose(
+    row: [&'static str; 5],
+    tc: &hegel::TestCase,
+    t: &mut Trace,
+    totals: &mut Seen,
+) {
+    let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
+    let coin = || tc.draw(gs::booleans());
+    let low = usize::from(id(2) < id(1));
+    let position = below(lalia_proto::link::MAX_SENT_FRAME_BYTES);
+    let [_, _, who, what, end] = row;
+    let mut changes = Vec::new();
+    let writer = match who {
+        "third" => {
+            changes.push(Change::AddPeer(below(2), 3_600_000));
+            2
+        }
+        "low" => low,
+        _ => 1 - low,
+    };
+    for _ in 0..below(6) {
+        changes.push(match below(4) {
+            0 => Change::Link,
+            1 => Change::Work(below(2)),
+            _ => Change::Post(below(2), CHANNELS[below(2)]),
+        });
+    }
+    changes.push(Change::Overtake(Overtake {
+        writer,
+        room: CHANNELS[below(2)],
+        old: [coin(), coin(), coin()],
+        lost: [4, 5][below(2)],
+        sender: low,
+        hold: Hold::Select(Set::Entries),
+        end: match (what, end) {
+            ("damaged", "back") => End::DamagedAndBack,
+            ("damaged", _) => End::DamagedAndShared(coin()),
+            (_, "whole") => End::Whole,
+            (_, "cut") => End::Cut(position),
+            _ => End::CutAndBack(position),
+        },
+    }));
+    let (first, early, plan) = (below(2), coin(), live::draw(tc));
+    eprintln!("peer-overtake {row:?} first={first} early={early} {changes:?}");
+    eprintln!("peer-live {plan:?}");
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut history = History::new(dir.path(), [3_600_000; 2], early).await;
+        history.features.draw(tc);
+        history.run(&changes, &plan, first, t, totals).await;
+        totals.add(&history.features.seen);
+    });
+    assert!(t.rows().any(|&seen| seen == row), "never reached {row:?}");
+    totals.count(row.join(" "));
+}
+
+impl Overtake {
+    pub(super) fn within(self, room: Room) -> Self {
+        Self { room, ..self }
+    }
+
+    /// The writer whose jobs the test has to run one by one.
+    pub(super) fn paged(self) -> Option<usize> {
+        let damaged = matches!(self.end, End::DamagedAndBack | End::DamagedAndShared(_));
+        damaged.then_some(self.writer)
+    }
+
+    // The third device writes every second time, if there is one.
+    /// Without the third device one of the other two takes its place.
+    pub(super) fn settle_writer(&mut self, third: bool) {
+        self.writer = if third {
+            self.writer.min(2)
+        } else {
+            self.writer % 2
+        };
+    }
+}
+
 impl History {
+    /// A full device refuses the wraps of a revoked writer. Another writer has
+    /// then given the key to whoever still reads, before the entry came.
+    fn replaced(&self, p: &Peer, r: Room, w: Wrap) -> bool {
+        let m = self.newest();
+        let mut wraps = self
+            .originals
+            .iter()
+            .filter_map(|(k, o)| Some((k, o.wrap?)));
+        self.refuses(p, w.by)
+            && (!m.readers(r).eligible.contains(&id(w.to))
+                || wraps.any(|(&(room, hash), by)| {
+                    (room, by.key, by.to) == (r, w.key, w.to)
+                        && m.writes(r, by.by)
+                        && p.node.record(r.a(), hash).unwrap().is_some()
+                }))
+    }
+
     /// Whoever has an entry got every wrap of its key first that the sender
     /// had saved before that entry.
     pub(super) fn check_order(&self) {
@@ -127,6 +225,7 @@ impl History {
                         assert!(
                             Some(self.keys[&(r, w.key)]) != entry.key_id
                                 || damaged
+                                || self.replaced(p, r, w)
                                 || p.node.record(r.a(), wrap).unwrap().is_some(),
                             "entry before its key: at={} from={} room={r:?} {hash:?} needs {w:?}",
                             p.seed,
@@ -150,12 +249,7 @@ impl History {
             self.connect().await;
         }
         let r = plan.room;
-        // The third device writes every second time, if there is one.
-        let w = if self.peers.len() == 3 {
-            plan.writer.min(2)
-        } else {
-            plan.writer % 2
-        };
+        let w = plan.writer;
         if !self.head.listed(plan.lost) {
             self.roster(0, plan.lost).await;
         }
@@ -173,9 +267,7 @@ impl History {
         // Every key that this reader could open is over.
         self.service(self.head.next().with(plan.lost, Missing))
             .await;
-        for i in 0..self.peers.len() {
-            while self.step(i).await {}
-        }
+        self.finish(&self.everyone()).await;
         let back = matches!(plan.end, End::CutAndBack(_) | End::DamagedAndBack);
         if back {
             self.restore(Step::Copy(w), t, totals).await;
@@ -186,14 +278,15 @@ impl History {
             _ if w == low => "low",
             _ => "high",
         };
-        if matches!(plan.end, End::DamagedAndBack | End::DamagedAndShared) {
+        if matches!(plan.end, End::DamagedAndBack | End::DamagedAndShared(_)) {
             self.post(w, r, totals).await;
             assert_ne!(
                 self.last_post(w, r).2,
                 old,
                 "the lost reader must end the key"
             );
-            self.damaged_wraps(w, r, back).await;
+            let full = plan.end == End::DamagedAndShared(true);
+            self.damaged_wraps(w, r, back, full, totals).await;
             let end = if back { "back" } else { "shared" };
             t.observed("N", "overtake", who, "damaged", end);
         } else {
@@ -213,7 +306,14 @@ impl History {
 
     /// No device may get the post of a key whose wraps the writer has lost.
     /// Its chat waits until the writer has signed them again.
-    async fn damaged_wraps(&mut self, w: usize, r: Room, back: bool) {
+    async fn damaged_wraps(
+        &mut self,
+        w: usize,
+        r: Room,
+        back: bool,
+        mut full: bool,
+        totals: &mut Seen,
+    ) {
         let a = r.a();
         let (post, _, key) = self.last_post(w, r);
         let wraps: Vec<_> = self
@@ -266,6 +366,11 @@ impl History {
                     self.hole(seed, r, hash);
                 }
             }
+            if waits && std::mem::take(&mut full) {
+                self.full_disk(w, r).await;
+                totals.count(TIMED_SHARE);
+                continue;
+            }
             if waits {
                 // Only this job can open the chat again.
                 while self.shares(w, r) {
@@ -284,7 +389,33 @@ impl History {
         }
     }
 
-    fn shares(&self, i: usize, r: Room) -> bool {
+    /// The chat is closed, and the disk is full until nothing moves any more.
+    /// Then there is room again, but nobody writes and every Link stays up.
+    /// Only the timer is left to bring the work back.
+    pub(super) async fn full_disk(&mut self, w: usize, r: Room) {
+        self.peers[w].fail(0, disk::BROKEN);
+        let goal = Goal {
+            run: &[w],
+            leaves: &[],
+            all: false,
+        };
+        assert!(!self.run_out(goal).await, "the disk stopped nothing");
+        self.peers[w].mend();
+        let before = self.work_done();
+        assert!(!self.run_out(goal).await);
+        assert_eq!(self.work_done(), before, "a try before its time");
+        let p = &self.peers[w];
+        assert!(!p.node.inclusion_page(r.a(), 0, 1).unwrap().1);
+        assert!(self.shares(w, r));
+        let mark = p.mark();
+        let due = p.route.due();
+        p.route
+            .advance(due.unwrap_or_else(|| panic!("no timer{}", self.state())));
+        self.quiet().await;
+        self.peers[w].released("timer", mark);
+    }
+
+    pub(super) fn shares(&self, i: usize, r: Room) -> bool {
         let jobs = self.peers[i].node.jobs(0).unwrap();
         jobs.iter()
             .any(|j| (j.position.kind, j.position.audience) == (JobKind::Share, Some(r.a())))
@@ -323,7 +454,7 @@ impl History {
         let end = match plan.end {
             End::Whole => "whole",
             End::Cut(_) => "cut",
-            _ => "back",
+            End::CutAndBack(_) | End::DamagedAndBack | End::DamagedAndShared(_) => "back",
         };
         if let End::Cut(position) | End::CutAndBack(position) = plan.end {
             if !over {
@@ -342,6 +473,7 @@ impl History {
             until(self, |g| g.held.is_none()).await;
         }
         self.traffic.lock().unwrap().audience = None;
+        self.absorb();
         self.check_order();
         if let Some(Message::Select(range, _)) = frame
             && range.set() == Set::Entries

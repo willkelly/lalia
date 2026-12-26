@@ -9,11 +9,20 @@ use lalia_node::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApiError {
     InvalidIdentity,
+    NewerProfile,
+    /// The system does not let us open a file of the profile, and why.
+    Unreadable(String),
     IncompatibleStore(String),
     ProfileInUse,
     ProfileNotJoined,
     ProfileNotPrepared,
     DatabaseLost,
+    /// The person decides. Without a way back no service can give this profile
+    /// the newest roster.
+    Damaged {
+        way_back: bool,
+    },
+    NoServiceTime,
     ProfileNotFounder,
     RecordTooLarge(RecordTooLarge),
     ReaderEnrolled {
@@ -69,14 +78,30 @@ impl From<RosterError> for ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidIdentity => f.write_str("damaged or unreadable identity"),
-            Self::IncompatibleStore(reason) => write!(f, "incompatible profile: {reason}"),
+            Self::InvalidIdentity => f.write_str(
+                "damaged identity: the file with the keys of this device is damaged or gone, and \
+                 nobody else has these keys. Nothing in this profile was changed.",
+            ),
+            Self::NewerProfile => f.write_str(
+                "This profile was last used by a newer Lalia. Update Lalia to open it. Nothing \
+                 in it was changed.",
+            ),
+            Self::Unreadable(reason) | Self::IncompatibleStore(reason) => {
+                write!(f, "cannot open this profile: {reason}")
+            }
             Self::ProfileInUse => f.write_str("this profile is already open in another Lalia"),
             Self::ProfileNotJoined => f.write_str("this profile has not joined a network yet"),
             Self::DatabaseLost => f.write_str(
                 "the database of this profile is missing or empty; what is left of it stays in \
                  its folder; put lalia.sqlite3 back from a copy, or join the network again",
             ),
+            Self::Damaged { .. } => f.write_str(
+                "the messages or keys in the database of this profile are damaged; nothing was \
+                 changed",
+            ),
+            Self::NoServiceTime => {
+                f.write_str("The sign-in service did not say what time it is. Try again later.")
+            }
             Self::ProfileNotPrepared => f.write_str("this profile is not prepared to join yet"),
             Self::ProfileNotFounder => f.write_str("this profile was prepared to join a network"),
             Self::RecordTooLarge(size) => size.fmt(f),
@@ -105,6 +130,10 @@ impl std::fmt::Display for ApiError {
             Self::Rejected(RosterError::DuplicateDevice(_)) => f.write_str(
                 "This device already belongs to somebody else in this network. Sign in again \
                  with a profile of your own.",
+            ),
+            Self::Rejected(RosterError::BridgeBefore) => f.write_str(
+                "A bridge was here before. Letting in a new one isn't built yet: it would \
+                 write every message a second time.",
             ),
             Self::Rejected(reason) => write!(f, "rejected: {reason:?}"),
             Self::Ignored(reason) => write!(f, "ignored: {reason:?}"),
@@ -142,5 +171,24 @@ impl std::error::Error for ApiError {}
 impl From<ApiError> for String {
     fn from(error: ApiError) -> Self {
         error.to_string()
+    }
+}
+
+/// Why a feature refuses, in its own words. Not in `api`: the generator of the
+/// bridge would hand it to the app.
+pub(crate) trait Reason: std::fmt::Display {
+    fn changed_meanwhile(&self) -> bool {
+        false
+    }
+}
+impl Reason for lalia_node::PersonalRefuse {}
+impl Reason for lalia_node::FoldersRefuse {}
+/// What others write meanwhile goes into the note beside it.
+impl Reason for lalia_node::NoteRefuse {}
+/// Read marks have no reason of a feature.
+impl Reason for std::convert::Infallible {}
+impl Reason for lalia_node::ChatRefuse {
+    fn changed_meanwhile(&self) -> bool {
+        matches!(self, Self::Changed)
     }
 }

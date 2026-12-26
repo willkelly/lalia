@@ -1,8 +1,20 @@
 //! Generated commands, loss and restart on real writers and stream drivers.
 //! Only the transport and clocks are synthetic. No store seeding.
+// The modules that may use wildcards only observe: they pick a few kinds of
+// event and pass over the rest on purpose. Where a match decides what is
+// expected, all kinds are written out, so that a new one is not missed.
+// They all pass over a new kind of Observation: who adds one has to add it
+// to the module that needs it.
 #[path = "support/sync_peer_app.rs"]
 mod app;
+#[path = "support/sync_peer_auto.rs"]
+mod auto;
+#[path = "support/sync_peer_bridge.rs"]
+mod bridge;
+#[path = "support/damage.rs"]
+mod broken;
 #[path = "support/sync_peer_causes.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod causes;
 #[path = "support/chat_command.rs"]
 mod chat_command;
@@ -13,15 +25,21 @@ mod contact;
 #[path = "support/sync_peer_converge.rs"]
 mod converge;
 #[path = "support/sync_peer_credit.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod credit;
 #[path = "support/sync_peer_damage.rs"]
 mod damage;
 #[path = "support/sync_peer_departure.rs"]
 mod departure;
 #[path = "support/sync_peer_discovery.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod discovery;
+#[path = "support/sync_peer_disk.rs"]
+mod disk;
 #[path = "support/sync_peer_edges.rs"]
 mod edges;
+#[path = "support/sync_peer_endpoint.rs"]
+mod endpoint;
 #[path = "support/sync_evidence.rs"]
 #[allow(dead_code)]
 pub mod evidence;
@@ -29,6 +47,12 @@ pub mod evidence;
 mod features;
 #[path = "support/sync_peer_files.rs"]
 mod files;
+#[path = "support/sync_peer_film.rs"]
+mod film;
+#[path = "support/sync_peer_folders.rs"]
+mod folders;
+#[path = "support/sync_peer_gone.rs"]
+mod gone;
 #[path = "support/sync_harness.rs"]
 pub mod harness;
 #[path = "support/sync_peer_helper.rs"]
@@ -40,8 +64,10 @@ mod left;
 #[path = "support/sync_peer_limits.rs"]
 mod limits;
 #[path = "support/sync_peer_link.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod link;
 #[path = "support/sync_peer_live.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod live;
 #[path = "support/sync_share_model.rs"]
 #[allow(dead_code)]
@@ -68,6 +94,10 @@ mod read;
 mod read_store;
 #[path = "support/sync_peer_restore.rs"]
 mod restore;
+#[path = "support/sync_peer_screen.rs"]
+mod screen;
+#[path = "support/sync_peer_search.rs"]
+mod search;
 #[path = "support/sync_peer_seen.rs"]
 mod seen;
 #[path = "support/sync_peer_share.rs"]
@@ -76,16 +106,29 @@ mod share;
 #[allow(dead_code)]
 mod store;
 #[path = "support/sync_peer_stream.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod stream;
 #[path = "support/sync_peer_tie.rs"]
 mod tie;
+#[path = "support/sync_peer_voice.rs"]
+mod voice;
+#[path = "support/voice_recorder.rs"]
+mod voice_recorder;
+#[path = "support/voice_screen.rs"]
+mod voice_screen;
+#[path = "support/voice_worker.rs"]
+mod voice_worker;
 #[path = "support/sync_wire.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod wire;
 #[path = "support/sync_wire_lists.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod wire_lists;
 #[path = "support/sync_wire_push.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod wire_push;
 #[path = "support/sync_wire_walk.rs"]
+#[allow(clippy::wildcard_enum_match_arm)]
 mod wire_walk;
 #[path = "support/worker.rs"]
 #[allow(dead_code)]
@@ -95,6 +138,7 @@ mod wrap_cut;
 #[path = "support/sync_peer_writer.rs"]
 mod writer;
 
+use edges::Goal;
 use evidence::Trace;
 use features::{Ask, Pick};
 use hegel::generators as gs;
@@ -131,29 +175,36 @@ const SHARED: [Room; 4] = [Channel, Bridged, Direct, Group];
 struct Peer {
     seed: u8,
     model: Model,
+    auto: bool,
+    // Every model that a newer one took the place of since the last look at
+    // the automatic worker.
+    earlier: Vec<Model>,
     rights_changes: usize,
+    // How often this device itself lost the right to read a chat.
+    chats_lost: BTreeMap<AudienceId, usize>,
     // How often it was opened again.
     opened: usize,
     now: i64,
     clock: Arc<lalia_core::ManualClock>,
-    // Every value this clock had. Receipts are one of them.
-    clocks: BTreeSet<i64>,
     core: CoreConfig,
     // Rules of its version that panic.
     fault: Option<features::faulty::Fault>,
     limits: Limits,
     route: Arc<link::Route>,
-    node: Arc<Node>,
+    closings: endpoint::Waits,
+    // Its connection closes first: only the writer clears the WAL at the end.
     app: app::App,
+    voice: voice::App,
+    node: Arc<Node>,
     wiring: wire::Process,
 }
 
 impl Peer {
     async fn open(seed: u8, core: CoreConfig, now: i64) -> Self {
-        Self::open_with(seed, core, now, Limits::default()).await
+        Self::open_with(seed, core, now, Limits::default(), false).await
     }
-    async fn open_with(seed: u8, core: CoreConfig, now: i64, limits: Limits) -> Self {
-        Self::open_as(seed, core, now, limits, None).await
+    async fn open_with(seed: u8, core: CoreConfig, now: i64, limits: Limits, auto: bool) -> Self {
+        Self::open_as(seed, core, now, limits, None, auto).await
     }
     async fn open_as(
         seed: u8,
@@ -161,42 +212,77 @@ impl Peer {
         now: i64,
         limits: Limits,
         fault: Option<features::faulty::Fault>,
+        auto: bool,
     ) -> Self {
         // The second Link is dialled by the newcomer: 3 -> 1 -> 2. Device
         // 2 dials too, but gets a socket only for one more Link to 1.
-        let route = link::Route::new(if seed == 1 { 2 } else { 1 });
-        let mut setup = harness::configured(seed, &core, Some(route.clone())).await;
+        let route = link::Route::new(seed, if seed == 1 { 2 } else { 1 });
+        let micros = voice::micros(seed);
+        route
+            .micros
+            .store(micros, std::sync::atomic::Ordering::SeqCst);
+        let mut setup = harness::configured(seed, &core, Some(route.online())).await;
         setup.network = network();
         let clock = Arc::new(lalia_core::ManualClock::new(now));
         setup.clock = clock.clone();
         setup.deadlines = route.clone();
         setup.limits = limits;
+        let desktop = Arc::<voice_screen::Desktop>::default();
+        setup.screen = desktop.clone();
+        setup.entropy = evidence::entropy();
         // Rules that panic are not the built-in ones, which the node would add.
         if fault.is_none() {
             live::forget_features(seed, &mut setup.store.features);
         }
-        let node = Node::manual(setup).await.unwrap();
+        let node = if auto {
+            Node::open(setup).await.unwrap()
+        } else {
+            Node::manual(setup).await.unwrap()
+        };
+        let model = Model {
+            local: seed,
+            ..Model::empty()
+        };
         Self {
             wiring: wire::Process::start(&node),
-            app: app::App::new(&node),
+            app: app::App::new(&node, &core),
+            voice: voice::App::new(&node, desktop),
             seed,
-            model: Model {
-                local: seed,
-                ..Model::empty()
-            },
+            auto,
+            earlier: Vec::new(),
+            model,
             rights_changes: 0,
+            chats_lost: BTreeMap::new(),
             opened: 0,
             now,
             clock,
-            clocks: BTreeSet::from([now]),
             core,
             fault,
             limits,
             route,
+            closings: Default::default(),
             node,
         }
     }
-    // Only the devices of one person hold their settings.
+    /// After its shutdown no task may keep the node, whose files would then
+    /// stay open, or the clock that a timer waits for.
+    fn let_go(self) -> wire::Process {
+        let Peer {
+            app,
+            node,
+            route,
+            wiring,
+            ..
+        } = self;
+        drop(app);
+        let left = Arc::downgrade(&node);
+        drop(node);
+        assert_eq!(left.strong_count(), 0, "a task keeps a closed node");
+        assert_eq!(Arc::strong_count(&route), 1, "a task keeps its clock");
+        wiring
+    }
+    // Only the devices of one person hold their settings, and a bridge has
+    // one room.
     fn rooms(&self) -> Vec<Room> {
         let mut rooms = ROOMS.to_vec();
         rooms.retain(|&r| self.model.reads(r, self.seed));
@@ -204,7 +290,11 @@ impl Peer {
     }
     // Whether records of this room can arrive here at all.
     fn keeps(&self, r: Room) -> bool {
-        r != Personal || self.seed != 2
+        match self.seed {
+            2 => r != Personal,
+            profile::BRIDGE => r == Bridged,
+            _ => true,
+        }
     }
     fn settled(&self, other: &Peer, a: AudienceId) -> bool {
         self.end().settled(other.end(), a)
@@ -270,6 +360,7 @@ impl Peer {
         &mut self,
         head: &Head,
         originals: &mut BTreeMap<(Room, EntryHash), share::Original>,
+        learner: bool,
     ) {
         let roster = Roster(head.clone());
         let event = roster.event().unwrap();
@@ -280,11 +371,19 @@ impl Peer {
         self.model.apply(&roster, Some(&event), &[], self.now);
         // Each writer creates both DMs under its first head. The approved
         // sibling can therefore join with an independent revocation history.
-        for r in PRIVATE {
+        let private = if self.seed == profile::BRIDGE {
+            &[][..]
+        } else {
+            &PRIVATE
+        };
+        for &r in private {
             let join = Join(r, self.seed);
             let intro = join.event().unwrap();
-            self.model.apply(&join, Some(&intro), &[], self.now);
-            self.node.create_dm(r.body()).await.unwrap();
+            // A learner signs the same attestation once it knows the DM.
+            if !learner {
+                self.model.apply(&join, Some(&intro), &[], self.now);
+                self.node.create_dm(r.body()).await.unwrap();
+            }
             let Event::Introduce { attestation, .. } = intro else {
                 unreachable!()
             };
@@ -297,20 +396,43 @@ impl Peer {
         }
     }
 
+    /// The service tells this device a head.
+    async fn hear(&mut self, head: &Head) {
+        self.act("roster", || self.node.apply_roster(head.signed()))
+            .await;
+        self.see_head(head);
+    }
+
+    /// The worker may have acted on the model that ends here.
+    fn turn(&mut self, next: Model) -> Model {
+        let before = std::mem::replace(&mut self.model, next);
+        if self.auto {
+            self.earlier.push(before.clone());
+        }
+        before
+    }
+
+    fn learn(&mut self, input: &Input, event: Option<&Event>) -> Model {
+        let mut next = self.model.clone();
+        next.apply(input, event, &[], self.now);
+        self.turn(next)
+    }
+
     fn see_head(&mut self, head: &Head) {
         if self.model.head.version == head.version {
             return;
         }
-        let before = self.model.clone();
         let input = Roster(head.clone());
-        self.model
-            .apply(&input, input.event().as_ref(), &[], self.now);
+        let before = self.learn(&input, input.event().as_ref());
         for r in ROOMS {
             for d in DEVICES {
                 let old = (before.reads(r, d), before.writes(r, d));
                 let new = (self.model.reads(r, d), self.model.writes(r, d));
                 if old != new {
                     self.rights_changes += 1;
+                    if d == self.seed && old.0 && !new.0 {
+                        *self.chats_lost.entry(r.a()).or_default() += 1;
+                    }
                     eprintln!(
                         "peer-rights peer={} head={} room={r:?} device={d} before={old:?} after={new:?}",
                         self.seed, head.version
@@ -335,6 +457,8 @@ enum Change {
     DamageWrap(usize, Room),
     RepairWrap(usize, Room),
     Private(usize, Room),
+    /// A private message that says something new. One before it is deleted.
+    Text(usize, Room),
     Confirm(usize, Room, u8),
     Post(usize, Room),
     Clock(usize, i64),
@@ -343,6 +467,13 @@ enum Change {
     Restart(usize),
     Work(usize),
     Drain,
+    Fail(auto::Fault),
+    /// One disk stays broken for this whole step.
+    Outage(edges::Outage),
+    /// The disks of the hub and of one leaf are full for this whole step.
+    Full(edges::Full),
+    /// Let everything run that does not wait for a cause.
+    Idle,
     Credit(proof::Act),
     Restore(restore::Step),
     /// Only this leaf meets the hub, until both have the same.
@@ -351,6 +482,8 @@ enum Change {
     File(usize, features::Pick),
     /// Ask a device for the bytes of every file, with and without the right.
     TakeFiles(usize, usize),
+    /// Open a film, and look at those that are open.
+    Play(usize, features::Pick),
     /// The disk of a device refuses the next file that arrives, and with
     /// `true` also the note that it has come in full.
     FileFault(usize, bool, Pick),
@@ -362,28 +495,90 @@ enum Change {
     FreeRoom(usize, usize, Pick),
     /// The files of a device are gone at its next start.
     LoseFiles(usize),
+    /// The person moves a file that was sent without a copy, or puts something
+    /// else in its place, or the file back.
+    OwnFile(usize, Pick),
     Overtake(overtake::Overtake),
     Later(features::Pick),
+    Closing(endpoint::Closing),
+    Voice(usize, voice::Act),
 }
 
+const BOTH_FULL: &str = "two full disks each stopped a chat that the other one completed";
+const TIMED_SHARE: &str = "the timer opened a closed chat";
+const TIMED_SIGNER: &str = "the timer opened a chat whose signer was revoked";
+const SAVED_NOTHING: &str = "saving nothing left a wait alone";
+const OWN_FAULT: &str = "an own fault did not wait for another's disk";
+/// In the wait, or just when it was over.
+const OUTAGE_STOPS: [&str; 2] = [
+    "a waiting device stopped",
+    "a device stopped when its wait was over",
+];
+/// What happened to a page of several messages in one record.
+const PAGE_WRITTEN: &str = "a page written";
+const PAGE_REFUSED: &str = "a page that the disk refused at first";
+const PAGE_RECEIVED: &str = "a page received";
+const PAGE_RESTARTED: &str = "a page read after a restart";
+const PAGE_KEYLESS: &str = "a page kept without its key";
+const PAGE_BLIND: &str = "a page kept by a device that cannot read it";
+const PAGE_DAMAGED: &str = "a page damaged and repaired";
+const PAGE_OLDER: &str = "a page lost with an older copy put back";
+const UNSIGNED: &str = "an entry given without its key";
+
 /// What a run must have seen happen, and not only have tried.
-const HAPPENED: [&str; 10] = [
+const HAPPENED: [&str; 38] = [
+    PAGE_WRITTEN,
+    PAGE_REFUSED,
+    PAGE_RECEIVED,
+    PAGE_RESTARTED,
+    PAGE_KEYLESS,
+    PAGE_BLIND,
+    PAGE_DAMAGED,
+    PAGE_OLDER,
+    seen::OLD_KEYS[0],
+    seen::OLD_KEYS[1],
+    restore::LOST,
+    bridge::JOINED,
     seen::CONFIRMATIONS,
     "limits refused",
     "limits sealed",
     "limits returned",
     "quiet leaves",
     "quiet damage of a control record that still decodes",
+    "quiet damage of a part of a record",
+    quiet::FOUND_BY_WALK,
+    quiet::FOUND_AFTER_STOP,
     "quiet shown",
     "quiet shown, edited",
     "quiet outdated",
+    "quiet stalled",
+    quiet::CLOCK_SET[0],
+    quiet::CLOCK_SET[1],
     "removed device heard out",
+    UNSIGNED,
+    TIMED_SHARE,
+    TIMED_SIGNER,
+    OWN_FAULT,
+    limits::NOTED,
+    limits::ROOM_LIST,
+    SAVED_NOTHING,
+    BOTH_FULL,
+    OUTAGE_STOPS[0],
+    OUTAGE_STOPS[1],
 ];
 
 struct History {
     peers: Vec<Peer>,
     dir: std::path::PathBuf,
     early: bool,
+    /// The third device is a bridge.
+    bridge: bool,
+    /// The third device signs in and nobody has confirmed it yet: the step
+    /// before which its person does, and on which device the service says so.
+    unconfirmed: Option<(usize, usize)>,
+    confirmed_later: bool,
+    /// The later keys of each sender that the third device was not there for.
+    before_joining: BTreeSet<(Room, Key)>,
     // The next Link keeps its records back.
     hold: bool,
     connected: Option<CancellationToken>,
@@ -405,39 +600,65 @@ struct History {
     unsent: Option<(u8, Room, EntryHash)>,
     damaged: Option<damage::Witness>,
     shared: usize,
+    /// Counts every packet of anybody's voice.
+    said: u32,
+    /// Said while nobody was there to hear it, and in which room.
+    into_nothing: BTreeMap<u32, voice::Spot>,
+    /// People who left voice because another device of theirs joined later.
+    moved: usize,
+    /// Steps at a film that came, or did not.
+    contacts: Vec<voice::Contact>,
     credit: credit::Ledger,
     restored: restore::Restored,
     retired: Vec<wire::Process>,
+    run: auto::Run,
     after: Vec<quiet::Change>,
+    /// Once everybody is linked and has everything.
+    call: Vec<(usize, voice::Act)>,
     quiet: quiet::Ledger,
     tight: Option<limits::Tight>,
     limits: Option<limits::Plan>,
+    /// The bridge is removed at the very end.
+    gone: Option<gone::Plan>,
+    /// A device looks for a message of a page that waits for its key.
+    late_page: std::cell::Cell<Option<(u8, search::Late)>>,
 }
 
 impl History {
     async fn open(dir: &std::path::Path, seed: u8, now: i64) -> Peer {
+        Self::open_auto(dir, seed, now, false).await
+    }
+    async fn open_auto(dir: &std::path::Path, seed: u8, now: i64, auto: bool) -> Peer {
         let path = dir.join(format!("{seed}.sqlite"));
         let mut core = CoreConfig::persistent(path, features::ops());
         // The chats here never reach the real limit.
         if seed == 2 {
             core.unread_limit = 3;
         }
-        Peer::open(seed, core, now).await
+        Peer::open_with(seed, core, now, Limits::default(), auto).await
     }
     async fn new(dir: &std::path::Path, clocks: [i64; 2], early: bool) -> Self {
+        Self::with(dir, clocks, early, Default::default()).await
+    }
+
+    async fn with(dir: &std::path::Path, clocks: [i64; 2], early: bool, run: auto::Run) -> Self {
         let head = Head::new().with(3, Missing);
         let mut peers = vec![
-            Self::open(dir, 1, clocks[0]).await,
-            Self::open(dir, 2, clocks[1]).await,
+            Self::open_auto(dir, 1, clocks[0], run.auto(0)).await,
+            Self::open_auto(dir, 2, clocks[1], run.auto(1)).await,
         ];
         let mut originals = BTreeMap::new();
         for peer in &mut peers {
-            peer.initialize(&head, &mut originals).await;
+            peer.initialize(&head, &mut originals, false).await;
         }
         Self {
             peers,
             dir: dir.to_owned(),
             early,
+            bridge: false,
+            unconfirmed: None,
+            confirmed_later: false,
+            before_joining: BTreeSet::new(),
             hold: false,
             connected: None,
             traffic: Default::default(),
@@ -454,25 +675,57 @@ impl History {
             unsent: None,
             damaged: None,
             shared: 0,
+            said: 0,
+            into_nothing: BTreeMap::new(),
+            moved: 0,
+            contacts: Vec::new(),
             credit: Default::default(),
             restored: Default::default(),
             retired: Vec::new(),
+            run,
             after: Vec::new(),
+            call: Vec::new(),
             quiet: Default::default(),
             tight: None,
             limits: None,
+            gone: None,
+            late_page: Default::default(),
         }
     }
 
     async fn add_peer(&mut self, i: usize, now: i64) {
         assert_eq!(self.peers.len(), 2);
-        self.update(i, self.head.next().with(3, Approved(1, 1)))
+        let [sibling, bridge] = bridge::THIRD;
+        let (seed, kind) = if self.bridge {
+            (bridge, Bridge)
+        } else if self.unconfirmed.is_some() {
+            (sibling, Member(1))
+        } else {
+            (sibling, Approved(1, 1))
+        };
+        let later = self.keys.keys().filter(|(_, k)| k.1 != 0);
+        self.before_joining = later.copied().collect();
+        self.update(i, self.head.next().with(seed, kind)).await;
+        let mut peer = Self::open_auto(&self.dir, seed, now, self.run.auto(2)).await;
+        peer.initialize(&self.head, &mut self.originals, self.run.learner)
             .await;
-        let mut peer = Self::open(&self.dir, 3, now).await;
-        peer.initialize(&self.head, &mut self.originals).await;
         self.peers.push(peer);
+        self.keep_due();
         if self.connected.is_some() {
             self.secondary = Some(self.connect_edge(2, false).await);
+        }
+    }
+
+    /// The person says on the first device that the new one is theirs.
+    async fn confirm_joined(&mut self) {
+        if self.peers.len() == 3
+            && let Some((_, i)) = self.unconfirmed.take()
+        {
+            let head = self.head.next().with(bridge::THIRD[0], Approved(1, 1));
+            self.update(i, head).await;
+            self.absorb();
+            self.confirmed_later = true;
+            self.features.seen.count(seen::CONFIRMED_LATER);
         }
     }
 
@@ -489,30 +742,53 @@ impl History {
     }
 
     async fn update(&mut self, i: usize, head: Head) {
+        // The first devices of a DM depend on the head it arrives under. A
+        // Link that is gone by now can have brought one.
+        if self.learning() {
+            self.quiet().await;
+            self.absorb();
+        }
         self.head = head;
-        self.peers[i]
-            .node
-            .apply_roster(self.head.signed())
-            .await
-            .unwrap();
-        self.peers[i].see_head(&self.head);
-        if let Some(primary) = &self.connected {
-            for j in 1..self.peers.len() {
-                let cut = if j == 1 {
-                    primary
+        let before: Vec<_> = self.peers.iter().map(Peer::failures).collect();
+        self.peers[i].hear(&self.head).await;
+        if self.connected.is_none() {
+            return;
+        }
+        for j in 1..self.peers.len() {
+            let cut = if j == 1 {
+                &self.connected
+            } else {
+                &self.secondary
+            };
+            let version = self.head.version;
+            let (hub, leaf) = (&self.peers[0], &self.peers[j]);
+            let lost = tokio::select! {
+                _ = cut.as_ref().unwrap().cancelled() => true,
+                _ = async { tokio::join!(hub.agreed(id(leaf.seed), version), leaf.agreed(id(1),version)); } => false
+            };
+            if lost {
+                // A head that cannot be saved ends the Link it came over.
+                // Dial again.
+                let mut ends = [0, j].into_iter().filter(|&at| at != i);
+                assert!(
+                    ends.any(|at| self.peers[at].failures() > before[at]),
+                    "lost Link to {} during roster {version}",
+                    leaf.seed
+                );
+                tokio::join!(hub.closed(id(leaf.seed)), leaf.closed(id(1)));
+                // One of them has the head, also if it came over another
+                // Link and the model does not know that yet.
+                let head = self.head.clone();
+                let cut = Some(self.connect_under(j, head, false).await);
+                if j == 1 {
+                    self.connected = cut;
                 } else {
-                    self.secondary.as_ref().unwrap()
-                };
-                let version = self.head.version;
-                let (hub, leaf) = (&self.peers[0], &self.peers[j]);
-                tokio::select! {
-                    _ = cut.cancelled() => panic!("lost Link to {} during roster {version}",leaf.seed),
-                    _ = async { tokio::join!(hub.agreed(id(leaf.seed), version), leaf.agreed(id(1),version)); } => {}
+                    self.secondary = cut;
                 }
             }
-            for p in &mut self.peers {
-                p.see_head(&self.head)
-            }
+        }
+        for p in &mut self.peers {
+            p.see_head(&self.head)
         }
     }
 
@@ -576,6 +852,16 @@ impl History {
 
     async fn connect_edge(&mut self, leaf: usize, interrupting: bool) -> CancellationToken {
         let head = self.meet(leaf).await;
+        self.connect_under(leaf, head, interrupting).await
+    }
+
+    /// Until both ends agree on this head, which one of them brings along.
+    async fn connect_under(
+        &mut self,
+        leaf: usize,
+        head: Head,
+        interrupting: bool,
+    ) -> CancellationToken {
         let seed = self.peers[leaf].seed;
         self.features.ways.get_mut().linked.insert(seed);
         let (a, b) = (&self.peers[0], &self.peers[leaf]);
@@ -590,14 +876,29 @@ impl History {
         if self.early && !self.hold {
             release.cancel();
         }
-        let cut = from
-            .route
-            .connect(&from.node, &to.node, traffic.clone(), release.clone());
         let version = head.version;
-        tokio::select! {
-            _=cut.cancelled()=>assert!(interrupting,"Link lost during Hello"),
-            _=async { tokio::join!(a.agreed(id(b.seed),version),b.agreed(id(a.seed),version)); }=>{}
-        }
+        let cut = loop {
+            let marks = [a, b].map(Peer::mark);
+            let before = a.failures() + b.failures();
+            let cut = from
+                .route
+                .connect(&from.node, &to.node, traffic.clone(), release.clone());
+            tokio::select! {
+                _=cut.cancelled()=>if !interrupting {
+                    // The newer head could not be saved. Dial again.
+                    assert!(a.failures() + b.failures() > before, "Link lost during Hello");
+                    tokio::join!(a.closed(id(b.seed)), b.closed(id(a.seed)));
+                    continue;
+                },
+                _=async { tokio::join!(a.agreed(id(b.seed),version),b.agreed(id(a.seed),version)); }=>{
+                    // Most Links hold their sessions back until later.
+                    for (p, mark) in [a, b].into_iter().zip(marks) {
+                        p.released("contact", mark);
+                    }
+                }
+            }
+            break cut;
+        };
         for (p, other) in [(a, b), (b, a)] {
             // With early opens a complete handshake and the drawn prefix
             // can both pass before this task wakes. Never infer a handle.
@@ -614,6 +915,12 @@ impl History {
         for i in [0, leaf] {
             self.peers[i].see_head(&head);
         }
+        let fresh = |r| !self.learned(&self.peers[leaf], r);
+        if self.learning() && !self.early && PRIVATE.into_iter().any(fresh) {
+            // No session can wake a device now. A new private chat alone
+            // must make it attest, also when its disk fails.
+            self.finish(&[0, leaf]).await;
+        }
         if !release.is_cancelled() {
             tokio::select! {
                 _ = cut.cancelled() => assert!(interrupting, "Link lost before the streams"),
@@ -621,6 +928,10 @@ impl History {
             }
         }
         self.pass(release);
+        if !interrupting {
+            self.met(leaf, &cut).await;
+        }
+        self.passed_on(leaf, &cut, interrupting).await;
         cut
     }
 
@@ -676,8 +987,14 @@ impl History {
         if i == 1 {
             self.disconnect_secondary(t).await;
         }
-        let p = &self.peers[i];
+        let p = &mut self.peers[i];
+        // A choice in the last moment. Only the end of the node can save it,
+        // if the disk lets it.
+        let (before, failures) = (p.voice.volumes.clone(), p.failures());
+        p.voice.hears_clicks(&p.node);
         p.node.shutdown().await.unwrap();
+        p.voice.unsaved = (p.failures() > failures).then_some(before);
+        let p = &self.peers[i];
         if i != 2
             && let Some(cut) = self.connected.take()
         {
@@ -691,7 +1008,8 @@ impl History {
         let updated = core.view_version != p.core.view_version;
         self.peers[i].core = core;
         self.reopen(i, None).await;
-        if updated {
+        // An automatic worker can read them at any moment.
+        if updated && !self.peers[i].auto {
             let (p, event) = (&self.peers[i], self.next_event());
             let rooms = SHARED.map(Room::a);
             for r in p.rooms() {
@@ -708,6 +1026,7 @@ impl History {
 
     // The old node is closed. Damage its file before it opens again.
     async fn reopen(&mut self, i: usize, fault: Option<DiskCorruption>) {
+        self.features.films.close(self.peers[i].seed).await;
         let p = &self.peers[i];
         if let Some(fault) = fault {
             let path = p.core.path.as_deref().unwrap();
@@ -721,36 +1040,56 @@ impl History {
                 self.features.seen.count(files::LOST);
                 self.restored.lost_files(p.seed);
             }
+            let ways = self.features.ways.get_mut();
+            ways.starts(p.node.device_id(), lost);
         }
-        let mut reopened = Peer::open_as(p.seed, p.core.clone(), p.now, p.limits, p.fault).await;
+        let auto = self.run.auto(i);
+        let mut reopened =
+            Peer::open_as(p.seed, p.core.clone(), p.now, p.limits, p.fault, auto).await;
         let rows = reopened.node.file_table().unwrap();
         if rows.iter().any(|r| r.bytes == lalia_core::Bytes::Wanted) {
             self.features.seen.count(files::WANTED_AT_START);
         }
+        // An older copy of the file brings back older ones.
+        if !self.restored.any() {
+            if p.voice.unsaved.as_ref() != Some(&reopened.voice.volumes) {
+                assert_eq!(reopened.voice.volumes, p.voice.volumes);
+            }
+            assert_eq!(reopened.voice.places, p.voice.places);
+            assert_eq!(reopened.voice.way, p.voice.way);
+            assert_eq!(reopened.voice.muted, p.voice.muted);
+        }
+        reopened.voice.starts_after(&p.voice);
         reopened.model = p.model.clone();
+        reopened.earlier = p.earlier.clone();
+        reopened.wiring.go_on(p.wiring.places());
         reopened.rights_changes = p.rights_changes;
+        reopened.chats_lost = p.chats_lost.clone();
         reopened.opened = p.opened + 1;
-        reopened.clocks = p.clocks.clone();
-        let previous = std::mem::replace(&mut self.peers[i], reopened);
-        self.retired.push(previous.wiring);
+        let mut previous = std::mem::replace(&mut self.peers[i], reopened);
+        previous.voice.closed().await;
+        self.retired.push(previous.let_go());
         assert_eq!(self.peers[i].handle(self.peers[i].remote()), None);
     }
 
     async fn confirm(&mut self, i: usize, r: Room, d: u8) -> Confirmation {
-        let p = &self.peers[i];
-        let mut view = self.view(p, r, i64::MAX);
+        let mut view = self.latest(i, r);
         let expected = view.confirmation(r, d);
-        let result = p.node.confirm_reader(r.a(), id(d)).await.unwrap();
+        let node = &self.peers[i].node;
+        let result = self.peers[i]
+            .act("commit", || node.confirm_reader(r.a(), id(d)))
+            .await;
         if result != expected {
             assert_eq!(expected, Confirmation::Saved);
             assert_eq!(result, Confirmation::AlreadyReached);
-            view = self.view(p, r, i64::MAX);
+            self.absorb();
+            view = self.latest(i, r);
             assert_eq!(view.confirmation(r, d), result);
         }
         share::evidence(&view, r, "confirm");
         if result == Confirmation::Saved {
             let p = &mut self.peers[i];
-            p.model.apply(&Click(r, d), None, &[], p.now);
+            p.learn(&Click(r, d), None);
             assert!(p.model.clicks.contains(&(r, d)));
         }
         result
@@ -759,7 +1098,11 @@ impl History {
     async fn post(&mut self, i: usize, r: Room, totals: &mut Seen) {
         // There are only settings here. The device must first know them all.
         while r == Personal && !self.features.ready(&self.peers[i], r.a()) {
-            assert!(self.step(i).await);
+            if !self.step(i).await {
+                // Its worker or its timer has to run.
+                self.finish(&[i]).await;
+                assert!(self.features.ready(&self.peers[i], r.a()));
+            }
         }
         if r == Personal
             && let Some(mut pick) = self.features.looks_next()
@@ -796,10 +1139,10 @@ impl History {
         totals: &mut Seen,
     ) -> Option<(EntryHash, features::Written, Key)> {
         self.check_acks();
+        self.read_chats(i).await;
         let p = &self.peers[i];
         let n = &p.node;
         let a = r.a();
-        let d = id(p.seed);
         assert!(p.model.writes(r, p.seed));
         let (before, _, _) = n.inclusion_page(a, 0, 1).unwrap();
         let readers = self.push_readers(i, r);
@@ -809,6 +1152,76 @@ impl History {
         let write = self.features.write(p, a, &rooms, name, ask, made);
         let written = write.await?;
         let event = written.fact.id.1.event_id;
+        let all = std::slice::from_ref(&written);
+        let (hash, key) = self.wrote((i, r), before, &readers, event, all, totals);
+        Some((hash, written, key))
+    }
+
+    /// Several new posts in one signed record.
+    async fn page(&mut self, i: usize, r: Room, pick: usize, totals: &mut Seen) {
+        self.check_acks();
+        self.read_chats(i).await;
+        let before = self.peers[i].node.inclusion_page(r.a(), 0, 1).unwrap().0;
+        let readers = self.push_readers(i, r);
+        let p = &self.peers[i];
+        let next = u64::try_from(self.posts.len()).unwrap() + 1;
+        let many = 1 + u64::try_from(pick % 4).unwrap();
+        let messages: Vec<_> = (next..next + many)
+            .map(|n| p.message(seed_event(n)))
+            .collect();
+        if next.is_multiple_of(3) {
+            p.fail_next();
+        }
+        let written = self.features.page(p, r.a(), &messages, pick / 4).await;
+        let record = self.features.record_of(messages[0]);
+        self.wrote((i, r), before, &readers, record, &written, totals);
+        self.features.seen.count(PAGE_WRITTEN);
+    }
+
+    /// The pages that a device holds: under `cell`, or else those of others.
+    fn count_pages(&self, i: usize, cell: Option<&str>, totals: &Seen) {
+        let p = &self.peers[i];
+        let n = &p.node;
+        for r in ROOMS {
+            for row in n.inclusion_page(r.a(), 0, 1000).unwrap().2 {
+                let saved = n.record(r.a(), row.key.id()).unwrap().unwrap();
+                if !saved.event.is_some_and(|e| self.features.is_page(e)) {
+                    continue;
+                }
+                let foreign = usize::from(row.origin.is_some());
+                totals.many(cell.unwrap_or(PAGE_RECEIVED), cell.map_or(foreign, |_| 1));
+                let blind = usize::from(!p.model.reads(r, p.seed));
+                totals.many(PAGE_BLIND, blind);
+            }
+        }
+    }
+
+    /// Look at the one entry that a device has just signed, and at the wraps
+    /// that went with it.
+    fn wrote(
+        &mut self,
+        (i, r): (usize, Room),
+        before: i64,
+        readers: &[(usize, lalia_proto::sync::pair::Start)],
+        event: EventId,
+        all: &[features::Written],
+        totals: &mut Seen,
+    ) -> (EntryHash, Key) {
+        self.absorb_records();
+        let p = &self.peers[i];
+        let n = &p.node;
+        let (a, d) = (r.a(), id(p.seed));
+        let stamp = all.iter().map(|w| w.stamp).max().unwrap();
+        // A wrap can still have come in before this was written.
+        let (_, _, mut rows) = n.inclusion_page(a, before, 1000).unwrap();
+        let post = rows.iter().find(|row| {
+            let saved = n.record(a, row.key.id()).unwrap().unwrap();
+            saved.signer == d && saved.event == Some(event)
+        });
+        let end = post.unwrap().sequence;
+        self.give_up(i, end);
+        let p = &self.peers[i];
+        let n = &p.node;
         // Bind only random values: the first key id and signed bytes. Predict
         // all identities, wrap destinations, reuse and visible rows separately.
         let mut outbound = p
@@ -818,7 +1231,19 @@ impl History {
             .filter_map(|(&(a, k), &out)| (a == r && out).then_some(k));
         let existing = outbound.next();
         assert!(outbound.next().is_none());
-        let (_, _, rows) = n.inclusion_page(a, before, 1000).unwrap();
+        // The worker can commit around the command. The wraps of the
+        // command carry its new key, and that key had no reader before.
+        let used = rows.iter().find_map(|row| {
+            let saved = n.record(a, row.key.id()).unwrap().unwrap();
+            (saved.signer == d && saved.event == Some(event)).then_some(saved.key_id)
+        });
+        rows.retain(|row| {
+            let saved = n.record(a, row.key.id()).unwrap().unwrap();
+            row.origin.is_none()
+                && (!p.auto
+                    || saved.kind == Kind::Entry
+                    || (existing.is_none() && Some(saved.key_id) == used))
+        });
         let (key, mut expected) = if let Some(k) = existing {
             (k, BTreeSet::new())
         } else {
@@ -838,6 +1263,7 @@ impl History {
         };
         assert_eq!(key.0, p.seed);
         let mut entries = Vec::new();
+        let mut number = None;
         for row in rows.into_iter().filter(|row| row.origin.is_none()) {
             let hash = row.key.id();
             let saved = n.record(a, hash).unwrap().unwrap();
@@ -855,38 +1281,40 @@ impl History {
                 }
                 Kind::Entry => {
                     assert_eq!((saved.event, saved.status), (Some(event), Status::Admitted));
-                    assert_eq!(
-                        saved.hour.unwrap().value(),
-                        written.stamp.div_euclid(3_600_000)
-                    );
-                    if let Some(push) = self.before_ack(i, r, hash, &saved, &readers) {
+                    assert_eq!(saved.hour.unwrap().value(), stamp.div_euclid(3_600_000));
+                    if let Some(push) = self.before_ack(i, r, hash, &saved, readers) {
                         self.credit.pushes.insert((i, r), push);
                     }
                     entries.push(hash);
+                    number = saved.author_seq;
                 }
-                kind => panic!("unexpected command output {kind:?}"),
+                kind @ (Kind::Seal | Kind::Attestation | Kind::Left) => {
+                    panic!("unexpected command output {kind:?}")
+                }
             }
-            assert_eq!(saved.received_ms, p.now);
             let mut original = share::Original::local(r, hash, p, &saved, key);
-            original.stamp = Some(written.stamp);
+            original.stamp = Some(stamp);
             assert!(self.originals.insert((r, hash), original).is_none());
         }
         assert!(expected.is_empty());
         let [hash] = entries[..] else {
             panic!("expected one entry: {entries:?}")
         };
+        self.restored.number(d, r, number.unwrap());
         // What is sent again takes the place that its name already has.
-        let post = (r, d, event);
-        if let std::collections::btree_map::Entry::Vacant(place) = self.posts.entry(post) {
-            place.insert((written.clone(), key));
-            self.order.push(post);
+        for written in all {
+            let post = (r, d, written.fact.id.1.event_id);
+            if let std::collections::btree_map::Entry::Vacant(place) = self.posts.entry(post) {
+                place.insert((written.clone(), key));
+                self.order.push(post);
+            }
         }
         totals.count(seen::POSTS);
         totals.many("apart", usize::from(self.connected.is_none()));
         if existing.is_none() {
             assert!(self.peers[i].model.keys.insert((r, key), true).is_none());
         }
-        Some((hash, written, key))
+        (hash, key)
     }
 
     async fn interrupt(
@@ -910,8 +1338,8 @@ impl History {
         } else {
             // Enumeration or Inclusion might have survived a prior loss.
             // The new entry must be in a ready index before the first cut.
+            self.finish(&self.everyone()).await;
             for j in 0..self.peers.len() {
-                while self.step(j).await {}
                 assert!(self.peers[j].node.inclusion_page(r.a(), 0, 1).unwrap().1);
             }
         }
@@ -930,7 +1358,7 @@ impl History {
         self.traffic
             .lock()
             .unwrap()
-            .arm(link::Target::Post(event), position);
+            .arm(link::Target::Post(signer, event), position);
         // The cut waits for this event.
         let sent = self.send(i, r, Some(event), Ask::Any, totals).await;
         assert!(sent.is_some());
@@ -1004,7 +1432,7 @@ impl History {
                 {
                     Some(start)
                 }
-                _ => None,
+                PairState::Idle(_) | PairState::Open(..) => None,
             }
         }) else {
             return;
@@ -1066,6 +1494,11 @@ impl History {
 
     fn check(&self, settled: bool) {
         self.check_ways();
+        let posts = self.posts.iter();
+        let locked = posts.filter(|&(&(r, ..), &(_, key))| self.locked(r, key));
+        let locked =
+            locked.map(|(&(r, device, event_id), _)| (r.a(), MessageRef { device, event_id }));
+        let locked: BTreeSet<_> = locked.collect();
         for p in &self.peers {
             let n = &p.node;
             assert_eq!(n.now_ms(), p.now);
@@ -1075,17 +1508,32 @@ impl History {
                 }
                 let linked = match (p.seed, other.seed) {
                     (1, 2) | (2, 1) => self.connected.is_some(),
-                    (1, 3) | (3, 1) => self.secondary.is_some(),
+                    (1, _) | (_, 1) => self.secondary.is_some(),
                     _ => false,
                 };
                 assert_eq!(p.handle(id(other.seed)).is_some(), linked);
                 let trust = n.trust().unwrap();
                 for r in ROOMS {
+                    // It can have learned the chat since the model looked.
+                    if self.learning() && r.dm() && !p.model.established(r) {
+                        continue;
+                    }
                     let expected = edges::scope(&p.model, r, [p.seed, other.seed]);
                     assert_eq!(trust.session(id(other.seed), r.a()), expected, "{r:?}");
                 }
             }
-            assert!(n.stalled_work().is_empty());
+            let stalled = n.stalled_work();
+            // A step of files can fail alone.
+            let failures = p.failures() + usize::from(n.files_refused() > 0);
+            assert!(
+                stalled.len() <= failures,
+                "{failures} failures, {stalled:?}"
+            );
+            assert!(!settled || stalled.is_empty(), "at the end {stalled:?}");
+            if self.learning() && PRIVATE.into_iter().any(|r| !self.learned(p, r)) {
+                assert!(!settled);
+                continue;
+            }
             let trust = n.trust().unwrap();
             assert_eq!(trust.roster().version(), p.model.head.version);
             assert_eq!(trust.roster().body_hash(), p.model.hash);
@@ -1094,18 +1542,25 @@ impl History {
                     let rights = trust.rights(id(d), r.a());
                     assert_eq!(
                         (rights.reads, rights.writes),
-                        (p.model.reads(r, d), p.model.writes(r, d))
+                        (p.model.reads(r, d), p.model.writes(r, d)),
+                        "peer={} room={r:?} device={d} heads={}/{}",
+                        p.seed,
+                        trust.roster().version(),
+                        p.model.head.version
                     );
                 }
             }
             let snap = n.observe_snapshot().unwrap();
             let book = snap.key_book().unwrap();
             let keys = self.installed(&book);
-            assert_eq!(keys, p.model.keys);
+            assert_eq!(keys, p.model.keys, "peer={} settled={settled}", p.seed);
             // The first private chat writes both sets. A helper hub's
-            // history begins without one.
+            // history begins without one, and a bridge never has one. After a
+            // loss it can take a while until one comes back.
             assert!(
                 self.helper()
+                    || p.seed == profile::BRIDGE
+                    || (self.restored.begun_again(p.seed) && !p.model.written)
                     || (book.confirmed_private_devices.is_some()
                         && book.revoked_approvals.is_some())
             );
@@ -1142,7 +1597,16 @@ impl History {
                 if (k.0 == p.seed && !self.restored.lost_key(r, k))
                     || (settled && p.model.reads(r, p.seed) && !gone)
                 {
-                    assert!(keys.contains_key(&(r, k)));
+                    let knows = |q: &&Peer| q.model.keys.contains_key(&(r, k));
+                    let known: Vec<_> = self.peers.iter().filter(knows).map(|q| q.seed).collect();
+                    let here = self.originals.iter().filter(|((room, _), _)| *room == r);
+                    let wraps = here.filter_map(|(_, o)| o.wrap);
+                    let to: BTreeSet<_> = wraps.filter(|w| w.key == k).map(|w| w.to).collect();
+                    assert!(
+                        keys.contains_key(&(r, k)),
+                        "device {} lacks key {k:?} of {r:?}, known by {known:?}, wrapped for {to:?}",
+                        p.seed
+                    );
                 }
             }
             let path = p.core.path.as_deref().unwrap();
@@ -1173,7 +1637,7 @@ impl History {
                         || (settled && !blind)
                     {
                         assert!(
-                            accepted.contains(&(d, e)),
+                            accepted.contains(&(d, e)) || self.locked(r, self.posts[&(r, d, e)].1),
                             "peer {} misses {r:?} {d:?} {e:?} settled={settled}",
                             p.seed
                         );
@@ -1241,9 +1705,10 @@ impl History {
                         (Some(row.sequence), row.signer, row.origin)
                     );
                     assert!(saved.damage.is_none() && !saved.unavailable);
-                    assert!(p.clocks.contains(&saved.received_ms));
                     if saved.kind == Kind::Entry {
-                        assert!(expected.contains(&(row.signer, saved.event.unwrap())));
+                        let all = self.features.messages(saved.event.unwrap());
+                        let all = all.into_iter().map(|e| (row.signer, e));
+                        assert!(all.clone().all(|post| expected.contains(&post)));
                         if blind {
                             assert_eq!(saved.status, Status::Blind);
                         } else {
@@ -1259,11 +1724,11 @@ impl History {
                         } else if reads && p.model.head.listed(k.0) && keys.contains_key(&(r, k)) {
                             Self::check_waiter(p, r, row.signer, key, hash, JobKind::Recheck);
                         }
-                        if settled && !blind {
+                        if settled && !blind && !self.locked(r, k) {
                             assert_eq!(saved.status, Status::Admitted);
                         }
                         if saved.status == Status::Admitted {
-                            admitted.push((row.signer, saved.event.unwrap()));
+                            admitted.extend(all);
                         }
                     } else {
                         assert!(matches!(
@@ -1294,8 +1759,16 @@ impl History {
             }
             let rooms: Vec<_> = p.rooms().into_iter().map(Room::a).collect();
             let settled_rooms = if settled { &rooms[..] } else { &[] };
-            self.features.check(p, Personal.a(), settled_rooms);
+            self.features.check(p, Personal.a(), settled_rooms, &locked);
             if settled {
+                (p.app.search).go_on(n, settled_rooms, &self.features.seen);
+                if let Some((seed, late)) = self.late_page.take() {
+                    let late = match seed == p.seed {
+                        true => late.try_on(n, settled_rooms, &self.features.seen),
+                        false => Some(late),
+                    };
+                    self.late_page.set(late.map(|late| (seed, late)));
+                }
                 assert!(n.jobs(0).unwrap().is_empty());
                 assert!(n.live_streams().values().all(|&(_, dirty)| !dirty));
             }
@@ -1313,78 +1786,40 @@ impl History {
         };
         p.node.unconfirmed(r.a()).unwrap() == waiting
     }
-    fn complete(&self, p: &Peer) -> bool {
-        let n = &p.node;
-        assert!(n.stalled_work().is_empty());
-        let trust = n.trust().unwrap();
-        let current = self
-            .peers
-            .iter()
-            .filter(|other| (p.seed == 1) != (other.seed == 1))
-            .all(|other| {
-                ROOMS.into_iter().all(|r| {
-                    let shared = p.model.reads(r, p.seed) && p.model.reads(r, other.seed);
-                    let scope = if shared {
-                        SyncScope::Full
-                    } else {
-                        SyncScope::None
-                    };
-                    assert_eq!(trust.session(id(other.seed), r.a()), scope);
-                    !shared || p.settled(other, r.a())
-                })
-            });
-        // A Share job may have signed a wrap after the last post was
-        // admitted. A Full push can still have that original in flight.
-        if !current
-            || self
-                .originals
-                .keys()
-                .filter(|(r, _)| p.model.reads(*r, p.seed))
-                .any(|&(r, hash)| n.record(r.a(), hash).unwrap().is_none())
-        {
-            return false;
-        }
-        let snap = n.observe_snapshot().unwrap();
-        p.rooms().into_iter().all(|r| {
-            self.confirmed(p, r)
-                && self.expected(r).len() == snap.accepted_ids(r.a(), 1000).unwrap().len()
-        })
-    }
     async fn drain(&mut self, first: usize) {
         assert!(self.connected.is_some());
         assert_eq!(self.secondary.is_some(), self.peers.len() == 3);
-        let mut progress = Moves::new(self.peers.iter().map(|p| &p.node));
-        loop {
-            progress.seen();
-            let mut advanced = false;
-            for i in [first, 1 - first, 2].into_iter().take(self.peers.len()) {
-                advanced |= self.step(i).await;
-            }
-            if advanced {
-                continue;
-            }
-            if self.peers.iter().all(|p| self.complete(p)) {
-                let clean = self
-                    .peers
-                    .iter()
-                    .all(|p| p.node.live_streams().values().all(|&(_, dirty)| !dirty));
-                if clean && !progress.moved() {
-                    break;
-                }
-                progress.changed().await;
-                continue;
-            }
-            self.check(false);
-            for i in 0..self.peers.len() {
-                for r in ROOMS {
-                    self.check_transfer(i, r);
-                }
-            }
-            progress.changed().await;
-        }
+        // Until then the old private chats stay closed on the new device.
+        self.confirm_joined().await;
+        let mut run = vec![first, 1 - first];
+        run.extend(2..self.peers.len());
+        let leaves = &self.everyone()[1..];
+        let goal = Goal {
+            run: &run,
+            leaves,
+            all: true,
+        };
+        self.settle(goal).await;
         self.check(true);
     }
+    /// What the sibling reads although its key was not the first one of the
+    /// sender, and older than the sibling. Of private chats only.
+    fn count_old_keys(&self, totals: &mut Seen) {
+        let Some(p) = self.peers.get(2).filter(|_| !self.bridge) else {
+            return;
+        };
+        for &(r, hash) in self.originals.keys().filter(|(r, _)| r.private()) {
+            let record = p.node.record(r.a(), hash).unwrap().unwrap();
+            if record.kind == Kind::Entry && record.status == Status::Admitted {
+                let k = self.sender_key(r, record.signer, record.event.unwrap(), hash);
+                let old = self.before_joining.contains(&(r, k));
+                let cell = seen::OLD_KEYS[usize::from(self.confirmed_later)];
+                totals.many(cell, usize::from(old));
+            }
+        }
+    }
     fn count_deliveries(&self, totals: &mut Seen) {
+        let mut witnesses = BTreeSet::new();
         for p in &self.peers {
             for &(r, hash) in self.originals.keys() {
                 if !p.model.reads(r, p.seed) {
@@ -1395,6 +1830,27 @@ impl History {
                 let own = record.signer == id(p.seed);
                 if own && !lost {
                     assert_eq!(record.origin, self.credit.repaired(p.seed, r, hash));
+                    continue;
+                }
+                let again = self.restored.begun_again(p.seed);
+                if (self.learning() && p.seed == 3 || again)
+                    && record.kind == Kind::Attestation
+                    && record.origin.is_none()
+                {
+                    if own {
+                        // Its own word, which it gives again.
+                        continue;
+                    }
+                    // It came with the DM itself, on the network stream.
+                    assert!(
+                        r.dm() && witnesses.insert((p.seed, r)),
+                        "two introductions of {r:?}"
+                    );
+                    totals.count(seen::LEARNED);
+                    totals.many(
+                        seen::LEARNED_RELAYS,
+                        usize::from(p.seed != 1 && record.signer != id(1)),
+                    );
                     continue;
                 }
                 // A relisting is a fresh local inclusion. Count the first
@@ -1415,9 +1871,9 @@ impl History {
                 if p.seed == 1 && !lost {
                     assert_eq!(origin.peer, record.signer);
                 }
-                let secondary = p.seed == 3 || origin.peer == id(3);
-                let leaf = if secondary { 3 } else { 2 };
-                assert_eq!(origin.peer, id(if p.seed == 1 { leaf } else { 1 }));
+                let secondary = bridge::third(id(p.seed)) || bridge::third(origin.peer);
+                let leaf = &self.peers[if secondary { 2 } else { 1 }];
+                assert_eq!(origin.peer, id(if p.seed == 1 { leaf.seed } else { 1 }));
                 let traffic = if secondary {
                     &self.secondary_traffic
                 } else {
@@ -1465,6 +1921,13 @@ impl History {
         };
         for (index, &change) in changes.iter().enumerate() {
             schedule.step = index;
+            if self.unconfirmed.is_some_and(|(at, _)| at == index) {
+                self.confirm_joined().await;
+            }
+            let clicks = matches!(change, Change::Voice(..));
+            if !self.begin(index, change).await {
+                continue;
+            }
             match change {
                 Change::WrapCut(mode, r, position) => {
                     assert_eq!(index, 0);
@@ -1481,11 +1944,18 @@ impl History {
                 }
                 Change::AddPeer(i, now) => {
                     self.add_peer(i, now).await;
+                    self.count_bridge(2, bridge::JOINED, totals);
                     totals.count("rosters");
                     totals.count("newcomers");
                 }
                 Change::Private(i, r) => {
                     self.post(i, r, totals).await;
+                    totals.count("private");
+                }
+                Change::Text(i, r) => {
+                    self.delete_waiting_hit(i, r, totals).await;
+                    let text = format!("late {}", self.posts.len());
+                    self.post_text(i, r, text, totals).await;
                     totals.count("private");
                 }
                 Change::Roster(i, d) => {
@@ -1527,7 +1997,10 @@ impl History {
                 Change::Interrupt(i, r, bytes) => {
                     self.interrupt(i, r, bytes, first, t, totals).await
                 }
-                Change::Link if self.connected.is_some() => self.disconnect(t).await,
+                Change::Link if self.connected.is_some() => {
+                    self.count_bridge(2, bridge::CUT, totals);
+                    self.disconnect(t).await;
+                }
                 Change::Link => {
                     if let Some(&Change::AwaitKey(i, r)) = changes.get(index + 1) {
                         let (hash, _, _) = self.last_post(0, r);
@@ -1543,45 +2016,84 @@ impl History {
                 Change::Restart(i) => {
                     totals.count("restarts");
                     totals.many("linked restarts", usize::from(self.connected.is_some()));
+                    self.count_bridge(i, bridge::RESTARTED, totals);
                     self.restart(i, t).await;
+                    self.count_pages(i, Some(PAGE_RESTARTED), totals);
                     if let Some(cut) = repair_cut {
                         self.check_mark(i, cut);
                     }
                 }
                 Change::Work(i) => {
-                    self.step(i).await;
+                    self.work(i).await;
                 }
                 Change::Drain if self.connected.is_some() => self.drain(first).await,
                 Change::Credit(act) => self.act(act, first, t, totals).await,
                 Change::Only(leaf) => self.meet_only(leaf, t).await,
                 Change::File(i, pick) => self.click_file(i, pick).await,
-                Change::TakeFiles(i, j) => self.take_files(i, j).await,
-                Change::FileFault(i, notes, pick) => self.fail_file(i, notes, pick).await,
+                Change::Play(i, pick) => self.play_film(i, pick).await,
+                Change::TakeFiles(i, j) => {
+                    self.take_files(i, j).await;
+                }
+                Change::FileFault(i, notes, pick) => {
+                    self.fail_file(i, notes, pick).await;
+                }
                 Change::LoseFiles(i) => self.lose_files(i),
+                Change::OwnFile(i, pick) => self.own_file(i, pick),
                 Change::UnreadFile(i) => self.unread_file(i),
                 Change::FileLimit(i, small) => self.limit_files(i, small).await,
                 Change::FreeRoom(i, little, pick) => self.free_room(i, little, pick).await,
                 Change::Later(pick) => self.later(pick, totals).await,
+                Change::Closing(plan) => self.closing(plan, t, totals).await,
+                Change::Voice(i, act) => self.act_voice(i, act, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
                 Change::Overtake(plan) => self.overtake(plan, first, t, totals).await,
                 Change::Restore(step) => self.restore(step, t, totals).await,
-                Change::Drain => {
-                    for j in 0..self.peers.len() {
-                        while self.step(j).await {}
+                Change::Drain => self.finish(&self.everyone()).await,
+                Change::Fail(f) => {
+                    self.peers[f.peer].fail(f.after, f.n);
+                    totals.count("faults");
+                }
+                Change::Idle => self.idle(&self.everyone()).await,
+                Change::Full(plan) => {
+                    if self.connected.is_none() {
+                        self.connect().await;
+                    }
+                    self.drain(first).await;
+                    self.both_full(plan, t, totals).await;
+                }
+                Change::Outage(plan) => {
+                    let up = self.connected.is_some();
+                    if !up {
+                        self.connect().await;
+                    }
+                    self.drain(first).await;
+                    self.outage(plan, t, totals).await;
+                    // Its last restart can have ended the Link already.
+                    if up && self.connected.is_none() {
+                        self.connect().await;
+                    } else if !up && self.connected.is_some() {
+                        self.disconnect(t).await;
                     }
                 }
             }
-            self.check_acks();
-            self.check(false);
+            self.end().await;
             self.check_fetches().await;
             self.check_order();
+            self.voices(totals, clicks).await;
             self.named_again();
+            for i in 0..self.peers.len() {
+                self.look_at_films(i).await;
+            }
         }
         schedule.step = changes.len();
         if self.connected.is_none() {
             self.connect().await;
         }
         self.drain(first).await;
+        for (i, act) in std::mem::take(&mut self.call) {
+            self.act_voice(i, act, totals).await;
+            self.voices(totals, true).await;
+        }
         if self.restored.any() {
             // Only a second contact confirms what the first one returned.
             self.disconnect(t).await;
@@ -1596,19 +2108,28 @@ impl History {
             p.node.barrier().await.unwrap();
         }
         self.rebuild(first).await;
-        self.settle_files().await;
+        self.settle_files(t).await;
+        for i in 0..self.peers.len() {
+            self.look_at_films(i).await;
+        }
         self.check(true);
         self.check_fetches().await;
         self.check_order();
         self.named_again();
         self.read_all(first, totals).await;
+        self.count_workers(totals);
         self.count_deliveries(totals);
+        self.count_old_keys(totals);
         for p in &self.peers {
             self.features.count(p, self.posts.values().map(|(w, _)| w));
+        }
+        for i in 0..self.peers.len() {
+            self.count_pages(i, None, totals);
         }
         self.account(totals, &start);
         wire::check(self, t);
         eprintln!("peer-shared {}", self.shared);
+        self.stop_workers(first, t).await;
         let head = self.head.signed();
         self.features.older(&self.dir, &self.peers[0], head).await;
         if let Some(plan) = self.limits.take() {
@@ -1616,12 +2137,20 @@ impl History {
         }
         let after = std::mem::take(&mut self.after);
         quiet::run(self, &after, first, t, totals).await;
+        self.look_anew();
         self.credit.emit(t);
         self.restored.emit(t);
+        self.emit_released(t);
         for (i, p) in self.peers.iter().enumerate() {
             totals.many(format!("rights {i}"), p.rights_changes);
         }
-        live::run(self, plan, first, totals).await;
+        // A drawn fault can still wait for more commits.
+        self.heal().await;
+        if let Some(plan) = self.gone.take() {
+            gone::run(self, &plan, t, totals).await;
+        } else {
+            live::run(self, plan, first, totals).await;
+        }
         wire::check_ended(self, t);
     }
 }
@@ -1651,6 +2180,7 @@ fn commands_loss_and_restart() {
             .chain(&overtake::OWNED)
             .chain(&quiet::OWNED)
             .chain(&limits::OWNED)
+            .chain(&disk::ROWS)
     };
     let run = |tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen| {
         let side = || usize::from(tc.draw(gs::booleans()));
@@ -1702,7 +2232,11 @@ fn commands_loss_and_restart() {
                 _ => {}
             }
         }
+        let mut confirmed = None;
         if tc.draw(gs::booleans()) {
+            // How many steps later the person says that the newcomer is theirs.
+            let after = gs::integers::<usize>().max_value(9);
+            confirmed = (tc.draw(gs::booleans())).then(|| (tc.draw(after), side()));
             // Never disturb the optional two-writer split. The newcomer
             // can read history written before its device was listed.
             let at = tc.draw(
@@ -1711,6 +2245,14 @@ fn commands_loss_and_restart() {
                     .max_value(changes.len()),
             );
             let tail = changes.split_off(at);
+            if tc.draw(gs::booleans()) {
+                // One of the two steps removes a reader, whether it was there
+                // or not. So the newcomer needs more than the first key.
+                let (i, r, d) = (side(), PRIVATE[side()], sibling());
+                let post = Change::Private(i, r);
+                let toggle = Change::Roster(side(), d);
+                changes.extend([post, toggle, post, toggle, post]);
+            }
             changes.push(Change::AddPeer(side(), clock()));
             for change in tail {
                 changes.push(change);
@@ -1744,13 +2286,16 @@ fn commands_loss_and_restart() {
             );
             changes.insert(at, Change::Only(1 + side()));
         }
+        endpoint::draw(&mut changes, from, &tc);
         files::draw(&mut changes, from, devices, &tc);
         clock::draw(&mut changes, &tc);
         let limits = limits::draw(clock(), &tc);
         let peers = if third || limits.is_some() { 3 } else { 2 };
         let after = quiet::draw(peers, &tc);
         let plan = live::draw(&tc);
-        eprintln!("peer-schedule first={first} clocks={clocks:?} early={early} {changes:?}");
+        voice::draw(&mut changes, &tc);
+        let call = voice::call(&tc);
+        film::draw(&mut changes, &tc);
         eprintln!("peer-live {plan:?}");
         let dir = tempfile::tempdir().unwrap();
         if let Some(steps) = helped {
@@ -1770,11 +2315,39 @@ fn commands_loss_and_restart() {
             totals.add(&kit.seen);
             return;
         }
+        let run = auto::draw(&mut changes, &tc);
+        eprintln!("peer-schedule first={first} clocks={clocks:?} early={early} {changes:?}");
         worker::run(async {
-            let mut history = History::new(dir.path(), clocks, early).await;
+            let mut history = History::with(dir.path(), clocks, early, run).await;
             history.after = after;
+            history.call = call;
             history.limits = limits;
             history.features.draw(&tc);
+            let mut changes = changes;
+            if bridge::draw(&changes, history.limits.is_some(), &tc) {
+                history.bridge = true;
+                // It has no private chats that it could learn of.
+                history.run.learner = false;
+                bridge::fit(&mut changes);
+                let call = std::mem::take(&mut history.call).into_iter();
+                history.call = call.map(voice::beside_a_bridge).collect();
+                bridge::fit_quiet(&mut history.after);
+                eprintln!("peer-bridge {changes:?} {:?}", history.after);
+            }
+            // A writer that goes missing has a block of its own, which counts on
+            // the confirmation. It begins with a post.
+            let joined = |c: &Change| matches!(c, Change::AddPeer(..));
+            let removed = |c: &Change| matches!(c, Change::RemoveWriter(..));
+            let end = changes.iter().position(removed);
+            let end = end.map_or(changes.len(), |at| at - 1);
+            if let Some((after, i)) = confirmed
+                && let Some(at) = changes.iter().position(joined)
+                && at < end
+                && !history.bridge
+            {
+                history.unconfirmed = Some(((at + 1 + after).min(end), i));
+                eprintln!("peer-confirmed {:?}", history.unconfirmed);
+            }
             if let Some(i) = history.features.outdate(&mut history.peers) {
                 history.restart(i, t).await;
             }
@@ -1789,14 +2362,55 @@ fn commands_loss_and_restart() {
     let required = |seen: &Seen| {
         let mut all = features::required(seen);
         all.extend(live::KINDS.map(live::cell));
+        all.extend(folders::cells());
+        all.extend(voice::CELLS.map(voice::cell));
         all.extend(HAPPENED.map(str::to_owned));
+        all.extend(endpoint::CELLS.map(str::to_owned));
         all.extend(quiet::faulty_cells());
         all.extend(owned().map(|row| row.join(" ")));
         all
     };
+    let bridges = evidence::side_by_side("peer-bridge", bridge::BATCHES, 8, |tc, t, totals| {
+        bridge::on_purpose(&tc, t, totals);
+    });
+    let whole = bridges.len() == bridge::BATCHES.count();
+    let outside = Seen::default();
+    bridges.iter().for_each(|own| outside.add(own));
+    for cell in bridge::required() {
+        eprintln!("peer-bridge {} {cell}", outside.of(&cell));
+    }
+    if whole {
+        outside.check(bridge::required());
+    }
+    // The long histories no longer have to reach these rows. What else the short
+    // ones meet does not count: the long ones have to reach that themselves.
+    for cell in features::from_outside() {
+        seen.add_of(&outside, &cell);
+    }
+    let rows = overtake::OWNED.len() as u64;
+    for own in evidence::side_by_side("peer-overtake", 13..14, rows, |tc, t, totals| {
+        let row = overtake::OWNED[evidence::history()];
+        overtake::on_purpose(row, &tc, t, totals);
+    }) {
+        for row in overtake::OWNED {
+            seen.add_of(&own, &row.join(" "));
+        }
+    }
+    for own in evidence::side_by_side("peer-resume", 14..15, 4, disk::on_purpose) {
+        seen.add_of(&own, &disk::ROWS[0].join(" "));
+    }
+    // About one of three goes that far: it needs a file, and a version that
+    // reads all that is here.
+    for own in evidence::side_by_side("peer-strays", 19..20, 24, |tc, t, totals| {
+        files::strays_on_purpose(&tc, t, totals);
+    }) {
+        own.check(vec![files::STRAY_GONE.to_owned()]);
+    }
     let mut ran = 0;
     // A rare cell can be missing by chance. Then a few more batches run.
+    let mut first = None;
     for batches in [0..7, 7..10, 10..13] {
+        let used = batches.end;
         for own in evidence::side_by_side("peer-history", batches, 20, run) {
             // So a planted fault can run in one batch that would show it.
             let lacks = own.missing(required(&own));
@@ -1805,14 +2419,16 @@ fn commands_loss_and_restart() {
             ran += 1;
         }
         let missing = seen.missing(required(&seen));
+        let first_missed = first.get_or_insert_with(|| missing.clone());
         if missing.is_empty() {
+            evidence::batches("peer-history", used, first_missed);
             break;
         }
         eprintln!("peer-history: not yet reached {missing:?}");
     }
     seen.print();
-    // One batch repeated alone cannot reach every command.
-    if ran > 1 {
+    // Only a whole run can be expected to reach every command.
+    if std::env::var_os("LALIA_BATCH").is_none() {
         seen.check(required(&seen));
         eprintln!("peer-history: nothing is missing after {ran} batches");
     }

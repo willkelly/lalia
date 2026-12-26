@@ -3,13 +3,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hegeltest_flutter/hegeltest_flutter.dart';
-import 'package:lalia/core/notes.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
-
-import 'support/commands.dart';
-import 'support/hegel.dart';
 
 void main() {
   Map<String, Object?> sample() {
@@ -24,26 +19,7 @@ void main() {
       'opid': 'o',
       'member': 'mira',
     });
-    return machine.handle({
-      'op': 'edit',
-      'chat': '#dev',
-      'id': 'notes',
-      'base': 0,
-      'text': 'Bring a cable',
-      'seq': 7,
-    }).toJson();
-  }
-
-  /// The sample's note that has been edited.
-  Map<String, Object?> firstDoc(Map<String, Object?> j) {
-    if (j['docs'] case final List<Object?> docs) {
-      for (final doc in docs) {
-        if (doc case final Map<String, Object?> doc when doc['revision'] == 1) {
-          return doc;
-        }
-      }
-    }
-    throw StateError('the sample has no edited note');
+    return machine.handle({'op': 'snapshot', 'seq': 7}).toJson();
   }
 
   Snapshot decode(Map<String, Object?> j) => Snapshot.decode(jsonEncode(j));
@@ -60,304 +36,22 @@ void main() {
     j['future'] = {'x': 1};
     final rows = j['rows'];
     final chats = j['chats'];
-    final docs = j['docs'];
-    if (rows is List<Object?> &&
-        chats is List<Object?> &&
-        docs is List<Object?>) {
-      for (final r in [...rows, ...chats, ...docs]) {
+    if (rows is List<Object?> && chats is List<Object?>) {
+      for (final r in [...rows, ...chats]) {
         if (r is Map<String, Object?>) r['future'] = [1, 2];
       }
-    }
-    if (firstDoc(j)['splices'] case [final Map<String, Object?> splice]) {
-      splice['future'] = 'x';
-    } else {
-      fail('the sample has no splice');
     }
     final snapshot = decode(j);
     expect(snapshot.toJson(), {...plain, 'future': j['future']});
     expect(snapshot.unprompted.toJson()['future'], j['future']);
   });
 
-  property('whatever the machine says of notes survives decoding', (tc) {
-    final machine = ReferenceMachine();
-    var docs = machine.handle({'op': 'snapshot'}).docs;
-    final n = tc.draw(integers(min: 1, max: 10));
-    for (var i = 0; i < n; i++) {
-      final snapshot = machine.handle(drawCommand(tc, notes: docs));
-      docs = snapshot.docs;
-      final j = snapshot.toJson();
-      expect(j['docs'], hasLength(snapshot.chats.length));
-      expect(decode(j).toJson(), j);
-    }
-  });
-
-  test('a core without notes leaves docs out, and so does the app', () {
-    final j = sample()..remove('docs');
-    expect(decode(j).docs, isNull);
-    expect(decode(j).toJson(), j);
-    expect(decode(j).toJson().containsKey('docs'), isFalse);
-    expect(Snapshot.empty.toJson().containsKey('docs'), isFalse);
-    // None is not the same as no notes yet, nor as nonsense.
-    expect(decode(sample()..['docs'] = <Object?>[]).docs, isEmpty);
-    for (final wrong in [
-      7,
-      'none',
-      {},
-      [7],
-      [null],
-    ]) {
-      final j = sample()..['docs'] = wrong;
-      expect(() => decode(j), throwsFormatException, reason: '$wrong');
-    }
-  });
-
-  test('a note missing a field, or with one of the wrong kind, is refused', () {
-    final doc = firstDoc(sample());
-    expect(doc.keys, [
-      'chat',
-      'id',
-      'title',
-      'text',
-      'revision',
-      'saved',
-      'pending',
-      'shared',
-      'retained',
-      'editable',
-      'editors',
-      'selections',
-      'from',
-      'splices',
-      'edit_tokens',
-    ]);
-    expect(doc['splices'], [
-      {'at': 0, 'delete': 0, 'insert': 'Bring a cable'},
-    ]);
-    for (final key in doc.keys) {
-      if (key == 'edit_tokens') continue; // Optional capability, tested below.
-      for (final wrong in [
-        null,
-        1.5,
-        [7],
-        {},
-      ]) {
-        final j = sample();
-        firstDoc(j)[key] = wrong;
-        expect(() => decode(j), throwsFormatException, reason: '$key $wrong');
-      }
-      final j = sample();
-      firstDoc(j).remove(key);
-      if (key == 'selections') {
-        // An older core says nothing of them: there are none.
-        expect(decode(j).docs?.expand((d) => d.selections), isEmpty);
-      } else {
-        expect(() => decode(j), throwsFormatException, reason: 'without $key');
-      }
-    }
-    for (final key in ['at', 'delete', 'insert']) {
-      for (final change in [
-        (Map<String, Object?> s) => s.remove(key),
-        (Map<String, Object?> s) => s[key] = true,
-      ]) {
-        final j = sample();
-        if (firstDoc(j)['splices'] case [final Map<String, Object?> splice]) {
-          change(splice);
-        }
-        expect(() => decode(j), throwsFormatException, reason: 'splice.$key');
-      }
-    }
-  });
-
-  test('only a positive capability or a previous token proves support', () {
-    for (final flag in [null, true, false, 'true', 1, {}, []]) {
-      final j = sample();
-      final note = firstDoc(j)..['edit_tokens'] = flag;
-      Doc edited() => decode(j).docs!.singleWhere((d) => d.revision == 1);
-      expect(edited().supportsEditTokens, flag == true);
-      note.remove('edit_tokens');
-      expect(edited().supportsEditTokens, isFalse);
-      note['last_edit'] = 'previous';
-      expect(edited().supportsEditTokens, isTrue);
-      expect(decode(j).toJson(), j);
-      note['edit_tokens'] = flag;
-      expect(edited().supportsEditTokens, isTrue);
-    }
-  });
-
-  test('what a core says only sometimes of a note or an error is kept', () {
-    final j = sample();
-    expect(decode(j).errorKind, isNull);
-    expect(decode(j).docs?.map((d) => d.refused), everyElement(isNull));
-    j['error'] = 'no';
-    j['error_kind'] = 'base';
-    firstDoc(j)['refused'] = 'not now';
-    firstDoc(j)['last_edit'] = 'draft-72';
-    firstDoc(j)['selections'] = [
-      {'member': 'Mira', 'anchor': 13, 'head': 8},
-    ];
-    final decoded = decode(j);
-    final edited = decoded.docs?.where((d) => d.revision == 1).single;
-    expect(edited?.lastEdit, 'draft-72');
-    expect([
-      for (final s in edited?.selections ?? const <Selection>[]) s.toJson(),
-    ], firstDoc(j)['selections']);
-    expect(decoded.errorKind, 'base');
-    expect(
-      decoded.docs?.where((d) => d.revision == 1).single.refused,
-      'not now',
-    );
-    expect(decoded.toJson(), j);
-    // A kind this app has not heard of is kept as it is.
-    expect(decode(j..['error_kind'] = 'novel').errorKind, 'novel');
-    for (final change in [
-      (Map<String, Object?> j) => j['error_kind'] = 7,
-      (Map<String, Object?> j) => firstDoc(j)['refused'] = 7,
-      (Map<String, Object?> j) => firstDoc(j)['last_edit'] = 7,
-      (Map<String, Object?> j) => firstDoc(j)['selections'] = [7],
-      (Map<String, Object?> j) => firstDoc(j)['selections'] = [
-        {'member': 'Mira', 'anchor': 13},
-      ],
-      (Map<String, Object?> j) => firstDoc(j)['selections'] = [
-        {'member': 'Mira', 'anchor': 13, 'head': 1.5},
-      ],
-    ]) {
-      final j = sample();
-      change(j);
-      expect(() => decode(j), throwsFormatException);
-    }
-  });
-
-  test('a note\'s splices lead from the revision it names and no other', () {
-    Doc doc(
-      int revision,
-      int from, [
-      List<Splice> splices = const [],
-      String chat = '#dev',
-      String id = 'notes',
-    ]) => Doc(
-      chat: chat,
-      id: id,
-      title: 'Notes',
-      text: '',
-      revision: revision,
-      saved: true,
-      pending: false,
-      shared: 0,
-      retained: 0,
-      editable: true,
-      editors: const [],
-      from: from,
-      splices: splices,
-    );
-    const splices = [Splice(0, 0, 'a')];
-    expect(doc(3, 2, splices).since(doc(2, 2)), splices);
-    expect(doc(3, 3).since(doc(3, 2)), isEmpty);
-    // One answer was missed, or this is the first.
-    expect(doc(3, 2, splices).since(doc(1, 1)), isNull);
-    expect(doc(3, 3).since(doc(2, 2)), isNull);
-    // Another note's revisions are not this one's.
-    expect(doc(3, 2, splices).since(doc(2, 2, const [], '@mira')), isNull);
-    expect(doc(3, 2, splices).since(doc(2, 2, const [], '#dev', 'b')), isNull);
-  });
-
-  test('the commands for notes are the contract\'s lines', () {
-    expect(
-      Command.edit(
-        chat: '#dev',
-        id: 'notes',
-        base: 0,
-        text: 'Bring a cable',
-      ).encode(1),
-      '{"op":"edit","chat":"#dev","id":"notes","base":0,'
-      '"text":"Bring a cable","seq":1}',
-    );
-    expect(
-      Command.edited(
-        chat: '#dev',
-        id: 'notes',
-        author: 'mira',
-        at: 13,
-        delete: 0,
-        insert: '\nMeet at six',
-      ).encode(),
-      '{"op":"edited","chat":"#dev","id":"notes","author":"mira","at":13,'
-      r'"delete":0,"insert":"\nMeet at six"}',
-    );
-    expect(
-      Command.docReceipt(
-        chat: '#dev',
-        id: 'notes',
-        revision: 1,
-        kind: 'peer',
-      ).encode(),
-      '{"op":"doc_receipt","chat":"#dev","id":"notes","revision":1,'
-      '"kind":"peer"}',
-    );
-    expect(
-      Command.edit(
-        chat: '#dev',
-        id: 'notes',
-        base: 0,
-        text: 'Bring a cable',
-        editToken: 'draft-72',
-      ).encode(1),
-      '{"op":"edit","chat":"#dev","id":"notes","base":0,'
-      '"text":"Bring a cable","edit_token":"draft-72","seq":1}',
-    );
-    expect(
-      Command.docSelection(
-        chat: '#dev',
-        id: 'notes',
-        base: 1,
-        anchor: 13,
-        head: 8,
-      ).encode(2),
-      '{"op":"doc_selection","chat":"#dev","id":"notes","base":1,'
-      '"anchor":13,"head":8,"seq":2}',
-    );
-    expect(
-      Command.docSelection(
-        chat: '#dev',
-        id: 'notes',
-        base: 1,
-        anchor: null,
-        head: null,
-      ).encode(3),
-      '{"op":"doc_selection","chat":"#dev","id":"notes","base":1,'
-      '"anchor":null,"head":null,"seq":3}',
-    );
-    expect(
-      Command.docAccess(chat: '#dev', id: 'notes', editable: false).encode(),
-      '{"op":"doc_access","chat":"#dev","id":"notes","editable":false}',
-    );
-  });
-
-  /// A windowed answer with a reply in `rows` and a row in `extra`.
-  Map<String, Object?> windowed() {
-    final machine = ReferenceMachine();
-    var last = Snapshot.empty;
-    for (final line in windowScript.take(3)) {
-      last = machine.handleLine(line);
-    }
-    // As decoded from a line, so that any part of it can be replaced.
-    if (jsonDecode(jsonEncode(last.toJson()))
-        case final Map<String, Object?> j) {
-      return j;
-    }
-    throw StateError('a snapshot is not an object');
-  }
-
   Map<String, Object?> firstOf(Map<String, Object?> j, String key) {
     if (j[key] case [final Map<String, Object?> first, ...]) return first;
     throw StateError('the sample has no $key');
   }
 
-  Map<String, Object?> inside(Map<String, Object?> j, String key) {
-    if (j[key] case final Map<String, Object?> value) return value;
-    throw StateError('the sample has no $key');
-  }
-
-  test('a full snapshot is written as it was before there were windows', () {
+  test('a snapshot is written as the contract says', () {
     final machine = ReferenceMachine(chats: const []);
     final first = machine.handleLine(
       '{"op":"submit","chat":"#dev","id":"m42","text":"hi","seq":2}',
@@ -365,7 +59,7 @@ void main() {
     expect(
       jsonEncode(first.toJson()),
       '{"rev":1,"seq":2,"error":"unknown chat","online":false,'
-      '"simulated":true,"chats":[],"rows":[],"docs":[],'
+      '"simulated":true,"chats":[],"rows":[],'
       '"account":{"origin":"https://registry.invalid",'
       '"endpoint":"${'ab' * 32}","state":"unknown"},'
       // What a core that shares files says besides, after everything
@@ -391,115 +85,13 @@ void main() {
       '"history":false,"device":false,'
       '"reactions":{"👍":{"members":["mira"],"pending":false}}}',
     );
-    final decoded = decode(sample());
-    expect(decoded.windows, isNull);
-    expect(decoded.extra, isNull);
-    expect([decoded.rows.first.index, decoded.rows.first.quoted], [null, null]);
-  });
-
-  test('a windowed snapshot says where each row lies and what it quotes', () {
-    final decoded = decode(windowed());
-    expect(decoded.windows?.length, decoded.chats.length);
-    final dev = decoded.windows?['#dev'];
-    expect([dev?.start, dev?.total], [1, 2]);
-    final reply = decoded.rows.single, unsent = decoded.extra?.single;
-    expect([reply.id, reply.index], ['b', 1]);
-    expect([reply.quoted?.author, reply.quoted?.text], ['will', 'hi']);
-    expect([unsent?.id, unsent?.index, unsent?.quoted], ['a', 0, null]);
-    expect(decoded.toJson(), windowed());
-  });
-
-  property('whatever the machine says of windows survives decoding', (tc) {
-    final machine = ReferenceMachine();
-    var rows = const <Row>[];
-    final n = tc.draw(integers(min: 1, max: 15));
-    for (var i = 0; i < n; i++) {
-      final snapshot = machine.handle(
-        drawCommand(tc, aim: rows, windows: true),
-      );
-      rows = [...snapshot.rows, ...?snapshot.extra];
-      final j = snapshot.toJson();
-      expect(j.containsKey('windows'), j.containsKey('extra'));
-      expect(decode(j).toJson(), j);
-    }
-  });
-
-  test('a windowed snapshot missing what windows promise is refused', () {
-    for (final key in ['rows', 'extra']) {
-      expect(
-        () => decode(windowed()..remove(key)),
-        throwsFormatException,
-        reason: 'without $key',
-      );
-      for (final field in ['index', 'chat']) {
-        final j = windowed();
-        firstOf(j, key).remove(field);
-        expect(() => decode(j), throwsFormatException, reason: '$key.$field');
-      }
-    }
-    for (final field in ['start', 'total']) {
-      final j = windowed();
-      inside(inside(j, 'windows'), '#dev').remove(field);
-      expect(() => decode(j), throwsFormatException, reason: 'window.$field');
-    }
-    for (final field in ['author', 'text']) {
-      final j = windowed();
-      inside(firstOf(j, 'rows'), 'quoted').remove(field);
-      expect(() => decode(j), throwsFormatException, reason: 'quoted.$field');
-    }
-    // A reply need not say what it quotes, and then says nothing.
-    final j = windowed();
-    firstOf(j, 'rows').remove('quoted');
-    expect(decode(j).rows.single.quoted, isNull);
-    expect(decode(j).toJson(), j);
-    // A full snapshot promises none of it, and may still say some.
-    final full = sample();
-    firstOf(full, 'rows')['index'] = 0;
-    full['extra'] = <Object?>[];
-    expect(decode(full).rows.first.index, 0);
-    expect(decode(full).extra, isEmpty);
-    expect(decode(full).toJson(), full);
-  });
-
-  test('a window, index or quote of the wrong kind is refused', () {
-    final changes = <String, void Function(Map<String, Object?>)>{
-      'windows': (j) => j['windows'] = [1],
-      'a window': (j) => inside(j, 'windows')['#dev'] = 7,
-      'start': (j) => inside(inside(j, 'windows'), '#dev')['start'] = '1',
-      'total': (j) => inside(inside(j, 'windows'), '#dev')['total'] = 1.5,
-      'extra': (j) => j['extra'] = {},
-      'an extra row': (j) => j['extra'] = [7],
-      'index': (j) => firstOf(j, 'rows')['index'] = '1',
-      'fractional index': (j) => firstOf(j, 'extra')['index'] = 0.5,
-      'quoted': (j) => firstOf(j, 'rows')['quoted'] = 'hi',
-      'quoted author': (j) =>
-          inside(firstOf(j, 'rows'), 'quoted')['author'] = 1,
-    };
-    for (final change in changes.entries) {
-      final j = windowed();
-      change.value(j);
-      expect(() => decode(j), throwsFormatException, reason: change.key);
-    }
-  });
-
-  test('fields the app does not know are ignored in windows and quotes', () {
-    final j = windowed();
-    final plain = decode(j).toJson();
-    inside(inside(j, 'windows'), '#dev')['future'] = 1;
-    inside(firstOf(j, 'rows'), 'quoted')['future'] = [1];
-    firstOf(j, 'extra')['future'] = 'x';
-    expect(decode(j).toJson(), plain);
   });
 
   test('the commands for history are the contract\'s lines', () {
     expect(const Command.snapshot().encode(1), '{"op":"snapshot","seq":1}');
     expect(
-      Command.subscribe(limit: 50).encode(),
-      '{"op":"snapshot","limit":50}',
-    );
-    expect(
-      Command.page(chat: '#dev', limit: 50, before: 'm80').encode(9),
-      '{"op":"snapshot","chat":"#dev","limit":50,"before":"m80","seq":9}',
+      Command.openWindow('#dev', at: '01ff', limit: 50).encode(9),
+      '{"op":"snapshot","chat":"#dev","at":"01ff","limit":50,"seq":9}',
     );
   });
 

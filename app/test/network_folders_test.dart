@@ -828,6 +828,51 @@ void main() {
   );
 
   testWidgets(
+    'a folder that is chosen too late says why it was not taken',
+    (tester) async {
+      const opened = 'No folder was taken, because something else was opened.';
+      const lost =
+          'Nothing was taken: that conversation cannot take it any more.';
+      final core = _Network();
+      final store = await pumpApp(tester, core: core);
+      core.push();
+      await tester.pumpAndSettle();
+      late Completer<String?> chosen;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('lalia/path'),
+        (_) => chosen.future,
+      );
+      for (final (meanwhile, sentence) in [
+        (() => store.dispatch(const FindInChat(_chat)), opened),
+        (() => store.dispatch(SelectChat(safeChannel.id)), opened),
+        (() => store.dispatch(const OpenSettings()), opened),
+        (() => core.push(extra: {'file_offer_chats': <String>[]}), lost),
+      ]) {
+        chosen = Completer();
+        await chooseAttachment(tester, _chat, 'Share folder…');
+        meanwhile();
+        await tester.pumpAndSettle();
+        final UiState(:activeChat, :finding, :dialog) = store.state;
+        chosen.complete('/local/Photos');
+        await tester.pumpAndSettle();
+        expect(find.text(sentence), findsOneWidget);
+        expect(core.actions, isEmpty);
+        // The person stays where they are.
+        expect(store.state.activeChat, activeChat);
+        expect(store.state.finding, finding);
+        expect(store.state.dialog, dialog);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(Scaffold).first),
+        ).clearSnackBars();
+        store.dispatch(const Escape());
+        store.dispatch(const SelectChat(_chat));
+        await tester.pumpAndSettle();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
     'GTK picks a private scan, never consent to publish',
     (tester) async {
       final core = _Network();
@@ -1255,7 +1300,7 @@ void main() {
     });
   });
 
-  for (final origin in ['General', 'DM', 'Notes']) {
+  for (final origin in ['General', 'DM']) {
     testWidgets('Settings changes downloads without leaving $origin', (
       tester,
     ) async {
@@ -1265,30 +1310,11 @@ void main() {
       final extra = {
         'direct_messages': true,
         'network_members': {_me: '1' * 64, _peer: account},
-        'docs': [
-          const Doc(
-            chat: _chat,
-            id: 'notes',
-            title: 'Plans',
-            text: 'Draft',
-            revision: 1,
-            saved: true,
-            pending: false,
-            shared: 0,
-            retained: 0,
-            editable: true,
-            editTokens: true,
-            editors: [],
-            from: 1,
-          ).toJson(),
-        ],
       };
       core.push(extra: extra);
-      if (origin == 'Notes') store.dispatch(const OpenNote(_chat, 'notes'));
       if (origin == 'DM') store.dispatch(SelectChat('@$account'));
       await tester.pumpAndSettle();
       final active = store.state.activeChat;
-      if (origin == 'Notes') expect(store.state.docAt(active!)?.id, 'notes');
       if (origin == 'DM') expect(active, '@$account');
       await tester.tap(byId('settings'));
       await tester.pumpAndSettle();

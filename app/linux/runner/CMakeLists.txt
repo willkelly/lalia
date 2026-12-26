@@ -7,11 +7,13 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME}
+  "chime.cc"
   "main.cc"
   "my_application.cc"
   "notifier.cc"
   "notify.cc"
   "path_chooser.cc"
+  "full_screen.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 
@@ -34,11 +36,19 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 find_package(Threads REQUIRED)
 target_link_libraries(${BINARY_NAME} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
-add_executable(notifier_check EXCLUDE_FROM_ALL notifier_test.cc notifier.cc)
+add_executable(notifier_check EXCLUDE_FROM_ALL
+  notifier_test.cc notifier.cc chime.cc)
 apply_standard_settings(notifier_check)
-target_link_libraries(notifier_check PRIVATE PkgConfig::GTK)
+target_link_libraries(notifier_check PRIVATE PkgConfig::GTK Threads::Threads
+  ${CMAKE_DL_LIBS})
+# The sound library that the check loads instead of the computer's.
+add_library(chime_test_pulse MODULE EXCLUDE_FROM_ALL chime_test_pulse.cc)
+apply_standard_settings(chime_test_pulse)
+target_link_libraries(chime_test_pulse PRIVATE Threads::Threads)
 # It starts a message bus of its own and never talks to the session's.
-add_custom_target(check_notifier COMMAND notifier_check DEPENDS notifier_check)
+add_custom_target(check_notifier
+  COMMAND notifier_check $<TARGET_FILE:chime_test_pulse>
+  DEPENDS notifier_check chime_test_pulse)
 if(LALIA_MEDIA)
   include(media.cmake)
 endif()

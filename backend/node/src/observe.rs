@@ -18,6 +18,11 @@ impl crate::sync::Node {
         self.state.lock()?.store.rebuild_work(chat)
     }
 
+    /// How many pieces of rebuild work have run, or 0 once the node has ended.
+    pub fn rebuild_turns(&self) -> u64 {
+        self.state.lock().map_or(0, |s| s.worker.turns())
+    }
+
     pub fn set_store_fault(&self, fault: StoreFault) {
         let mut state = self.state.lock().expect("the node runs");
         state.store.set_fault(fault);

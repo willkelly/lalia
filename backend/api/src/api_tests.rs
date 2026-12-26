@@ -1,8 +1,129 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::task::Poll;
 
 use lalia_node::{HmacSecretOutput, WindowRow};
 
+use super::files::*;
+use super::search::*;
+use super::voice::*;
 use super::*;
+
+/// The rules of the call itself. What a search finds is compared with the
+/// windows in the histories of `sync_peers`.
+#[test]
+fn a_search_comes_in_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let chat = session.default_chat_id_hex;
+    for i in 0..120 {
+        let (post, text) = (format!("post-{i}"), format!("Nr {i}: \u{1f600} CAF\u{c9}"));
+        do_send_post(sid, chat.clone(), post, text, None, Vec::new()).unwrap();
+    }
+    let last_number = Cell::new(0);
+    let ask = |words: &str, chats: &[&String], more| {
+        last_number.set(last_number.get() + 1);
+        let search = SearchDto {
+            number: last_number.get(),
+            words: words.into(),
+            chats: chats.iter().map(|&c| c.clone()).collect(),
+            more,
+        };
+        search_messages(sid, search)
+    };
+    let now = |words: &str, more| runtime().block_on(ask(words, &[], more)).unwrap();
+    let text = |hit: &SearchHitDto| hit.row.body.chat.as_ref().unwrap().text.clone();
+    let mut hits = Vec::new();
+    for (count, state) in [
+        (50, SearchStateDto::More),
+        (50, SearchStateDto::More),
+        (20, SearchStateDto::Done),
+        // Asked once more after the end.
+        (0, SearchStateDto::Done),
+    ] {
+        let page = now("cafe\u{301} nr", !hits.is_empty());
+        assert_eq!((page.hits.len(), page.state), (count, state));
+        hits.extend(page.hits);
+    }
+    for (i, hit) in (0..120).rev().zip(&hits) {
+        assert_eq!(text(hit), format!("Nr {i}: \u{1f600} CAF\u{c9}"));
+        assert_eq!(hit.chat_id_hex, chat);
+        let units: Vec<_> = text(hit).encode_utf16().collect();
+        let mark = |m: &MarkDto| String::from_utf16_lossy(&units[m.start as usize..m.end as usize]);
+        let marks: Vec<_> = hit.marks.iter().map(mark).collect();
+        assert_eq!(marks, ["Nr", "CAF\u{c9}"]);
+    }
+    // The app opens the chat at the place of a hit.
+    let request = WindowRequestDto {
+        chat_id_hex: chat.clone(),
+        feature: FeatureDto::Chat,
+        item: None,
+        limit: 60,
+        at: None,
+    };
+    let window = observe::read_window(sid, &request).unwrap();
+    let place = |row: &ItemRowDto| (row.id.clone(), row.at.clone());
+    let shown: Vec<_> = observe::rows(&window).iter().rev().map(place).collect();
+    let found: Vec<_> = hits[..60].iter().map(|hit| place(&hit.row)).collect();
+    assert_eq!(found, shown);
+    // All 120 are found with the first answer, and 70 wait. What happens to a
+    // waiting one still counts: it is deleted, loses the word, or says more.
+    let id = |hit: &SearchHitDto| hit.row.id.clone();
+    let first = now("caf", false).hits;
+    assert_eq!(first.len(), 50);
+    let [deleted, emptied, longer] = [60, 61, 63].map(|i| id(&hits[i]));
+    do_withdraw_post(sid, chat.clone(), "delete".into(), deleted.clone()).unwrap();
+    for (item, text) in [(&emptied, "Nr"), (&longer, "Nr: caf\u{e9} open")] {
+        do_edit_post(
+            sid,
+            chat.clone(),
+            item.clone(),
+            item.clone(),
+            text.into(),
+            None,
+        )
+        .unwrap();
+    }
+    let mut rest = now("caf", true).hits;
+    rest.extend(now("caf", true).hits);
+    let still = hits[50..].iter().map(id);
+    let still: Vec<_> = still
+        .filter(|i| ![&deleted, &emptied].contains(&i))
+        .collect();
+    assert_eq!(rest.iter().map(id).collect::<Vec<_>>(), still);
+    let changed = rest.iter().find(|hit| id(hit) == longer).unwrap();
+    assert_eq!(text(changed), "Nr: caf\u{e9} open");
+    // More of another question begins that one.
+    assert_eq!(text(&now("nr", true).hits[0]), text(&hits[0]));
+    assert_eq!(now("7:", false).hits.len(), 12);
+    // Neither a question without words nor a chat that is not here finds anything.
+    let nothing = now(" ", false);
+    assert!(nothing.hits.is_empty() && nothing.state == SearchStateDto::Done);
+    for (address, found) in [(&chat, 50), (&"11".repeat(32), 0), (&"no".into(), 0)] {
+        let page = runtime().block_on(ask("nr", &[address], false)).unwrap();
+        assert_eq!(page.hits.len(), found, "in {address}");
+    }
+    // The next letter ends the call before it, and so does the end of the session.
+    let begin = |words, more| {
+        let mut call = Box::pin(ask(words, &[], more));
+        let once = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx)));
+        assert!(runtime().block_on(once).is_pending());
+        call
+    };
+    let old = begin("n", false);
+    assert_eq!(now("nr", false).hits.len(), 50);
+    assert!(runtime().block_on(old).is_none());
+    // Calls can arrive in another order than they were made.
+    let (first, second) = (ask("7:", &[], false), ask("nr", &[], false));
+    assert_eq!(runtime().block_on(second).unwrap().hits.len(), 50);
+    assert!(runtime().block_on(first).is_none());
+    assert_eq!(now("nr", true).hits.len(), 50);
+    let last = begin("nr", true);
+    close_session(sid).unwrap();
+    assert!(runtime().block_on(last).is_none());
+    assert!(runtime().block_on(ask("nr", &[], false)).is_none());
+}
 
 /// `W1`: after a commit and a `show` between two calls, the next frame
 /// covers both. It never names the commit's number while its window is still without the post.
@@ -18,6 +139,7 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
             feature: FeatureDto::Chat,
             item: None,
             limit,
+            at: None,
         };
         show_windows(sid, number, vec![window], vec![]).unwrap();
     };
@@ -76,6 +198,95 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
     close_session(sid).unwrap();
 }
 
+/// T1b: after an update the chat that the person opens is prepared before the
+/// others, its page is there before the rest of it, and the work goes on
+/// although the app asks for frames without a stop.
+#[test]
+fn an_opened_chat_is_prepared_before_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let mut chats = vec![session.default_chat_id_hex];
+    for name in ["tea", "work", "games"] {
+        let made = do_create_channel(sid, name.into(), name.into()).unwrap();
+        chats.push(made.answer.item.unwrap());
+    }
+    for (chat, n) in chats.iter().flat_map(|chat| (0..3).map(move |n| (chat, n))) {
+        do_send_post(
+            sid,
+            chat.clone(),
+            format!("{chat} {n}"),
+            "x".into(),
+            None,
+            vec![],
+        )
+        .unwrap();
+    }
+    let node = &get_session(sid).unwrap().node;
+    let ids: Vec<_> = (chats.iter())
+        .map(|chat| AudienceId::from_bytes(parse_hex32("chat", chat).unwrap()))
+        .collect();
+    let mut app = App::open(sid);
+    // The app keeps the window of the start in front, and says only now and
+    // then what the person looks at.
+    for (n, (opened, looking)) in [(3, false), (2, false), (1, true)].into_iter().enumerate() {
+        let quiet = runtime().block_on(node.pause_work());
+        for &id in &ids {
+            runtime().block_on(node.rebuild(id)).unwrap();
+        }
+        let mut order = chats.clone();
+        if !looking {
+            let last = order.remove(opened);
+            order.push(last);
+        }
+        let windows = order.into_iter().map(|chat| WindowRequestDto {
+            chat_id_hex: chat,
+            feature: FeatureDto::Chat,
+            item: None,
+            limit: 60,
+            at: None,
+        });
+        let looking_at = Vec::from_iter(looking.then(|| chats[opened].clone()));
+        show_windows(sid, n as u64 + 1, windows.collect(), looking_at).unwrap();
+        let mut quiet = Some(quiet);
+        let mut early = false;
+        loop {
+            let state = |chat| node.chat_state(chat).unwrap().0;
+            let ready = |&chat: &AudienceId| matches!(state(chat), ChatStatus::Ready { .. });
+            let others = ids.iter().filter(|id| **id != ids[opened]);
+            let ahead = others.copied().filter(ready).count();
+            let frame = app.paused();
+            let shown = (frame.windows.iter())
+                .find(|w| w.chat_id_hex == chats[opened])
+                .unwrap();
+            let rows = observe::rows(shown).len();
+            if shown.status.state == StateDto::Ready {
+                assert_eq!(rows, 3);
+                break;
+            }
+            assert_eq!(ahead, 0, "another chat was prepared before the opened one");
+            early |= rows == 3;
+            // Whoever waits already gets one piece of work done, then this looks
+            // again. So this asks for its next turn before it ends the last one.
+            quiet = Some(runtime().block_on(async {
+                let mut next = std::pin::pin!(node.pause_work());
+                let asked = std::future::poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx)));
+                assert!(asked.await.is_pending());
+                drop(quiet.take());
+                next.await
+            }));
+        }
+        assert!(early, "the page came only with the whole chat");
+        drop(quiet);
+        let ready =
+            |&id: &AudienceId| matches!(node.chat_state(id).unwrap().0, ChatStatus::Ready { .. });
+        while !ids.iter().all(ready) {
+            app.lose();
+        }
+    }
+    close_session(sid).unwrap();
+}
+
 fn said<T: std::fmt::Debug>(answer: Result<T, impl std::fmt::Debug>) -> String {
     format!("{answer:?}")
 }
@@ -104,6 +315,21 @@ impl Fido2Provider for NoKey {
     }
 }
 
+/// The ends of the sound worker for a join.
+#[cfg(unix)]
+fn worker_ends(sid: u64, join: u64) -> [std::os::unix::net::UnixStream; 2] {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let sockets = voice_sockets(sid, join).unwrap().unwrap();
+    [sockets.control, sockets.packets].map(|fd| {
+        // SAFETY: the call gives both away, and each is taken once here.
+        let end = std::os::unix::net::UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        end.set_nonblocking(false).unwrap();
+        let limit = Some(std::time::Duration::from_secs(60));
+        end.set_read_timeout(limit).unwrap();
+        end
+    })
+}
+
 /// A panic while the node's state is held leaves the state half changed. Every
 /// call then says so at once, also one that already waits, and closing works.
 #[test]
@@ -121,6 +347,14 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     let mut app = App::open(sid);
     let shown = app.settle().unwrap();
     let (last, personal) = (shown.number, shown.channels.personal_chat_id_hex);
+    let place = hex::encode(
+        WindowCursor {
+            place: 1,
+            damage: false,
+            tie: Vec::new(),
+        }
+        .to_bytes(),
+    );
     let draft = DraftDto {
         chat_id_hex: chat.clone(),
         item_hex: String::new(),
@@ -129,6 +363,16 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         files: vec![],
         base_fp_hex: String::new(),
     };
+    // In a call, whose microphone must not outlive the node.
+    do_join_voice(sid, chat.clone()).unwrap();
+    let voice = |last| runtime().block_on(next_voice(sid, last));
+    let mut call = voice(0).unwrap();
+    while call.mine.is_none() {
+        call = voice(call.number).unwrap();
+    }
+    let join = call.mine.unwrap().join;
+    #[cfg(unix)]
+    let mut worker = worker_ends(sid, join);
     let node = observe::session_node(sid).unwrap();
     // One waits for news and one for the writer, which the panic holds.
     let (held, holds) = std::sync::mpsc::channel();
@@ -159,6 +403,13 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         let end = runtime().block_on(next_frame(sid, number)).unwrap_err();
         assert_eq!(end, SessionEndDto::MustRestart);
     }
+    // Nobody asked voice for anything, and it has ended too.
+    let ended = runtime().block_on(next_voice(sid, call.number));
+    assert!(ended.is_none());
+    #[cfg(unix)]
+    for end in &mut worker {
+        std::io::Read::read_to_end(end, &mut Vec::new()).unwrap();
+    }
     let hex = "11".repeat(32);
     let request = JoinRequest {
         member_id_hex: hex.clone(),
@@ -169,6 +420,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     };
     let (c, me, op) = (|| chat.clone(), || personal.clone(), || String::from("op"));
     let (item, text) = (|| item.clone(), || String::from("text"));
+    let someone = || "11".repeat(32);
     // It only has to look like a roster: after the end nobody reads it.
     let signer = SigningKey::from_bytes(&[1; 32]);
     let roster = SignedEnvelope::sign(&signer, "lalia/roster/v1", &0u8).unwrap();
@@ -189,6 +441,12 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         item: item(),
         part: 0,
     };
+    let film = || FilmIdDto {
+        feature: FeatureDto::Chat,
+        item: item(),
+        part: 0,
+    };
+    let rt = runtime();
     // Every call that takes a session, or the test names the one it lacks.
     let calls: Vec<(&str, String)> = vec![
         (
@@ -198,8 +456,12 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("export_join", said(export_join(sid))),
         ("do_send_post", said(send("late"))),
         (
+            "do_look_before_send",
+            said(wait(do_look_before_send(sid, vec![named()]))),
+        ),
+        (
             "do_edit_post",
-            said(do_edit_post(sid, c(), op(), item(), text())),
+            said(do_edit_post(sid, c(), op(), item(), text(), None)),
         ),
         (
             "do_withdraw_post",
@@ -210,8 +472,24 @@ fn a_session_whose_node_has_ended_answers_every_call() {
             said(do_set_reaction(sid, c(), op(), item(), "👍".into(), true)),
         ),
         (
+            "do_send_poll",
+            said(do_send_poll(
+                sid,
+                c(),
+                op(),
+                text(),
+                vec!["yes".into(), "no".into()],
+                false,
+            )),
+        ),
+        ("do_vote", said(do_vote(sid, c(), op(), item(), vec![0]))),
+        (
+            "do_close_poll",
+            said(do_close_poll(sid, c(), op(), item(), true)),
+        ),
+        (
             "do_mark_read",
-            said(do_mark_read(sid, me(), c(), op(), item(), 1)),
+            said(do_mark_read(sid, me(), c(), op(), place.clone(), 1)),
         ),
         ("do_set_dim", said(do_set_dim(sid, me(), c(), op(), true))),
         (
@@ -229,19 +507,43 @@ fn a_session_whose_node_has_ended_answers_every_call() {
             said(do_save_drafts(sid, c(), vec![draft])),
         ),
         ("do_load_drafts", said(do_load_drafts(sid))),
+        ("do_new_note", said(do_new_note(sid, c(), op(), text()))),
         (
-            "do_add_draft_file",
-            said(do_add_draft_file(sid, c(), own, false)),
+            "do_edit_note",
+            said(do_edit_note(
+                sid,
+                c(),
+                op(),
+                item(),
+                0,
+                vec![],
+                0,
+                0,
+                text(),
+            )),
         ),
+        (
+            "do_set_note_deleted",
+            said(do_set_note_deleted(sid, c(), op(), item(), true)),
+        ),
+        (
+            "do_save_note_drafts",
+            said(do_save_note_drafts(sid, c(), vec![])),
+        ),
+        ("do_load_note_drafts", said(do_load_note_drafts(sid))),
+        ("do_next_draft_file", said(do_next_draft_file(sid))),
+        ("do_add_draft_file", said(choose_file(sid, c(), own, false))),
         (
             "do_add_draft_picture",
-            said(do_add_draft_picture(sid, c(), "a".into(), vec![1])),
+            said(choose_picture(sid, c(), "a".into(), vec![1])),
         ),
-        ("do_picture", said(do_picture(sid, named(), 1))),
-        ("do_use_original", said(do_use_original(sid, 1, true))),
+        ("do_picture", said(wait(do_picture(sid, named(), 1)))),
+        ("do_use_original", said(wait(do_use_original(sid, 1, true)))),
         ("do_remove_draft_file", said(do_remove_draft_file(sid, 1))),
         ("do_want_file", said(do_want_file(sid, key(), None))),
         ("do_cancel_file", said(do_cancel_file(sid, key()))),
+        ("do_file_name", said(rt.block_on(do_file_name(sid, key())))),
+        ("do_film", said(rt.block_on(do_film(sid, key())))),
         ("do_file_room", said(do_file_room(sid))),
         ("do_set_file_limit", said(do_set_file_limit(sid, None))),
         (
@@ -284,12 +586,53 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_confirm_reader", said(do_confirm_reader(sid, me(), hex))),
         (
             "ask_network",
-            said(ask_network(sid, NetworkAskDto::Read, String::new())),
+            said(ask_network(
+                sid,
+                NetworkAskDto::Read,
+                String::new(),
+                Vec::new(),
+            )),
         ),
         (
             "take_roster",
             said(take_roster(sid, roster.as_bytes().to_vec())),
         ),
+        ("do_join_voice", said(do_join_voice(sid, c()))),
+        ("do_join_film", said(do_join_film(sid, c(), film()))),
+        (
+            "do_press_film",
+            said(do_press_film(sid, join, true, 0, 0, 1000)),
+        ),
+        ("do_sign_film", said(do_sign_film(sid, join, None, 0))),
+        ("do_leave_voice", said(do_leave_voice(sid))),
+        ("do_talk", said(do_talk(sid, join))),
+        ("do_hush", said(do_hush(sid))),
+        ("do_mute_mic", said(do_mute_mic(sid, join, false))),
+        (
+            "do_choose_way",
+            said(do_choose_way(sid, VoiceWayDto::Always)),
+        ),
+        (
+            "do_set_voice_volume",
+            said(do_set_voice_volume(sid, someone(), 50)),
+        ),
+        (
+            "do_place_person",
+            said(do_place_person(sid, someone(), None)),
+        ),
+        ("do_reset_places", said(do_reset_places(sid))),
+        ("voice_sockets", said(voice_sockets(sid, join))),
+        ("do_share_screen", said(do_share_screen(sid))),
+        ("do_stop_share", said(do_stop_share(sid))),
+        ("do_share_sound", said(do_share_sound(sid, None))),
+        ("sound_socket", said(sound_socket(sid, 1))),
+        (
+            "do_set_app_volume",
+            said(do_set_app_volume(sid, someone(), 50)),
+        ),
+        ("do_watch", said(do_watch(sid, someone(), 1))),
+        ("do_stop_watching", said(do_stop_watching(sid))),
+        ("stream_feed", said(stream_feed(sid, someone(), 1))),
     ];
     let other = |(_, answer): &&(&str, String)| {
         // A recovery only knows that the session is over.
@@ -300,11 +643,18 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     let elsewhere = [
         // Asked above, and closing at the end.
         "next_frame",
+        "next_voice",
+        "search_messages",
         "close_session",
         // Notes what the app wants to see. The call for a frame answers.
         "show_windows",
         // Has nothing to wait for, so that the app can end.
         "stop_session",
+        // They end with a film, and without a session there is none.
+        "do_film_gone",
+        "drop_film",
+        // Reads the clock of this computer.
+        "film_clock_us",
         // The same calls with the person's own key.
         "do_enroll_fido2_reader",
         "do_recover_dms",
@@ -316,7 +666,13 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         .map(|(name, _)| *name)
         .chain(elsewhere)
         .collect();
-    let source = include_str!("api.rs").split("\npub ").skip(1);
+    let files = [
+        include_str!("api.rs"),
+        include_str!("api/search.rs"),
+        include_str!("api/files.rs"),
+        include_str!("api/voice.rs"),
+    ];
+    let source = files.iter().flat_map(|f| f.split("\npub ").skip(1));
     let all = source.filter_map(|item| {
         let item = item.strip_prefix("async ").unwrap_or(item);
         let (name, rest) = item.strip_prefix("fn ")?.split_once('(')?;
@@ -332,6 +688,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     };
     show_windows(sid, 1, vec![window], vec![]).unwrap();
     do_send_post(
@@ -381,7 +738,7 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     };
     let source = format!("{path}/a file.txt");
     std::fs::write(&source, "content").unwrap();
-    let file = do_add_draft_file(session.session_id, chat.clone(), source, false)
+    let file = choose_file(session.session_id, chat.clone(), source, false)
         .unwrap()
         .unwrap()
         .file;
@@ -408,10 +765,10 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         let on = done.item_hex.clone();
         match &*op {
             "" => {}
-            "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text).unwrap()),
+            "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text, None).unwrap()),
             _ => {
                 let on = Some(on).filter(|on| !on.is_empty());
-                let files = done.files.clone();
+                let files = looked(id, done.files.clone()).unwrap();
                 do_send_post(id, chat.clone(), op.clone(), text, on, files).unwrap();
             }
         }
@@ -472,6 +829,7 @@ fn a_row_without_a_readable_body_is_damaged_at_its_place() {
     )
     .unwrap();
     let rt = get_session(id).unwrap();
+    do_new_note(id, chat.clone(), "note".into(), "text".into()).unwrap();
     let personal = derive_personal_replica_id(rt.network_id, rt.member_id);
     do_set_dim(
         id,
@@ -483,6 +841,7 @@ fn a_row_without_a_readable_body_is_damaged_at_its_place() {
     .unwrap();
     let general = AudienceId::from_bytes(parse_hex32("chat", &chat).unwrap());
     each_change_of_a_row::<ChatFeature>(&rt, general, |row| row.body.chat.is_some());
+    each_change_of_a_row::<NotesFeature>(&rt, general, |row| row.body.note.is_some());
     each_change_of_a_row::<PersonalFeature>(&rt, personal, |row| row.body.setting.is_some());
     close_session(id).unwrap();
 }
@@ -492,9 +851,12 @@ fn each_change_of_a_row<F: View>(
     chat: AudienceId,
     has_body: fn(&ItemRowDto) -> bool,
 ) {
-    let read = rt.node.window_with_names::<F>(chat, None, None, 1).unwrap();
-    let row = read.page.rows[0].clone();
-    let shown = item_row::<F>(row.clone(), &read, rt.member_id);
+    let read = rt
+        .node
+        .window_with_names::<F>(chat, None, WindowPart::Newest, 1)
+        .unwrap();
+    let (row, at) = (read.page.rows[0].clone(), &read.page.places[0]);
+    let shown = item_row::<F>(row.clone(), at, &read, rt.network_id, rt.member_id, true);
     assert!(has_body(&shown), "{shown:?}");
     assert_eq!((shown.status, &shown.reason), (RowStatusDto::Shown, &None));
     let changes: [fn(&mut Vec<u8>, &mut lalia_node::ItemRowView); 4] = [
@@ -510,7 +872,7 @@ fn each_change_of_a_row<F: View>(
             panic!("{row:?}");
         };
         change(item_key, view);
-        let bad = item_row::<F>(row, &read, rt.member_id);
+        let bad = item_row::<F>(row, at, &read, rt.network_id, rt.member_id, true);
         assert_eq!(
             (bad.status, bad.place),
             (RowStatusDto::Damaged, shown.place)
@@ -519,9 +881,148 @@ fn each_change_of_a_row<F: View>(
             bad.reason.is_some() && bad.id.starts_with("entry:"),
             "{bad:?}"
         );
-        assert!(
-            bad.body.chat.is_none() && bad.body.setting.is_none(),
-            "{bad:?}"
-        );
+        assert_eq!(bad.body, BodyDto::default());
     }
+}
+
+/// Two stretches typed on one version, the second without waiting for the
+/// first to be shown. Then everything else that a person can do to a note.
+#[test]
+fn a_note_through_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let session = create_profile(path.clone(), "one".into(), true).unwrap();
+    let (id, chat) = (session.session_id, session.default_chat_id_hex);
+    let read = |id, item| {
+        let request = WindowRequestDto {
+            chat_id_hex: chat.clone(),
+            feature: FeatureDto::Notes,
+            item,
+            limit: 10,
+            at: None,
+        };
+        let window = observe::read_window(id, &request).unwrap();
+        let [row] = observe::rows(&window) else {
+            panic!("{window:?}");
+        };
+        (row.clone(), row.body.note.clone().unwrap())
+    };
+    // The open note says who its characters are, and the list does not.
+    let show = |id| {
+        let (row, mut listed) = read(id, None);
+        assert!(listed.origins.is_empty());
+        let (open, body) = read(id, Some(row.id.clone()));
+        listed.origins.clone_from(&body.origins);
+        assert_eq!(
+            (&open.id, open.changed, &body),
+            (&row.id, row.changed, &listed)
+        );
+        let named: usize = body.origins.iter().map(|s| s.len as usize).sum();
+        assert_eq!(named, body.text.chars().count());
+        (row, body)
+    };
+    let saved = |answer: Result<AnswerDto, ApiError>| {
+        let answer = answer.unwrap();
+        assert_eq!(answer.refusal, None, "{}", answer.reason);
+        (answer.item.unwrap(), answer.entry.unwrap())
+    };
+    let new = || do_new_note(id, chat.clone(), "new".into(), "Käse 🧀\nbread".into());
+    let (note, entry) = saved(new());
+    assert_eq!(note, entry);
+    let (base, body) = show(id);
+    assert_eq!((&base.id, &*body.title), (&note, "Käse 🧀"));
+    assert!(body.begun.is_some() && body.changed.is_none());
+
+    let edit = |op: &str, base, entries: &[&str], at, out, text: &str| {
+        let entries = entries.iter().map(|&e| e.to_owned()).collect();
+        let (chat, note) = (chat.clone(), note.clone());
+        do_edit_note(
+            id,
+            chat,
+            op.into(),
+            note,
+            base,
+            entries,
+            at,
+            out,
+            text.into(),
+        )
+    };
+    let base = base.changed;
+    // Both numbers are places after the wide character.
+    let (item, one) = saved(edit("one", base, &[], 7, 5, "milk"));
+    assert_eq!(item, note);
+    let (_, two) = saved(edit("two", base, &[&one], 11, 0, ", eggs"));
+    assert!(one != two && one != note);
+    let (now, body) = show(id);
+    assert_eq!(body.text, "Käse 🧀\nmilk, eggs");
+    assert!(body.changed.is_some() && body.pieces.is_empty() && !body.newer);
+    let names = body.origins.iter().map(|s| (&*s.entry, s.first, s.len));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [(&*note, 0, 7), (&*one, 0, 4), (&*two, 0, 6)]
+    );
+    // The same action has the same entry.
+    assert_eq!(saved(edit("one", base, &[], 7, 5, "milk")).1, one);
+    let refused = |answer: Result<AnswerDto, ApiError>| answer.unwrap().refusal;
+    let after = refused(edit("after", now.changed + 100, &[], 0, 0, "x"));
+    assert_eq!(after, Some(RefusalKindDto::BaseChanged));
+    let outside = refused(edit("outside", now.changed, &[], 100, 0, "x"));
+    assert_eq!(outside, Some(RefusalKindDto::Feature));
+
+    let delete = |op: &str, on| do_set_note_deleted(id, chat.clone(), op.into(), note.clone(), on);
+    saved(delete("delete", true));
+    let (row, gone) = show(id);
+    assert_eq!(row.status, RowStatusDto::Deleted);
+    assert!(gone.deleted.is_some() && gone.text == body.text);
+    saved(delete("restore", false));
+    let (row, back) = show(id);
+    assert_eq!(
+        (row.status, row.unread, back),
+        (RowStatusDto::Shown, 0, body)
+    );
+
+    let draft = DraftDto {
+        chat_id_hex: chat.clone(),
+        item_hex: note.clone(),
+        action_id: "draft".into(),
+        text: "words of the app".into(),
+        base_fp_hex: String::new(),
+        files: Vec::new(),
+    };
+    do_save_note_drafts(id, chat.clone(), vec![draft]).unwrap();
+    // The drafts of messages are a list of their own.
+    do_save_drafts(id, chat.clone(), Vec::new()).unwrap();
+    saved(edit("three", now.changed, &[], 0, 0, "x"));
+    close_session(id).unwrap();
+    let id = open_local_session(path, true).unwrap().session_id;
+    let kept = do_load_note_drafts(id).unwrap();
+    let kept: Vec<_> = kept.iter().map(|d| (&*d.item_hex, &*d.text)).collect();
+    assert_eq!(kept, [(&*note, "words of the app")]);
+    assert!(do_load_drafts(id).unwrap().is_empty());
+    assert_eq!(show(id).1.text, "xKäse 🧀\nmilk, eggs");
+    close_session(id).unwrap();
+}
+
+/// Every frame comes once, and the sockets of a join are given once.
+#[test]
+fn voice_frames_follow_the_clicks() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let (id, chat) = (opened.session_id, opened.default_chat_id_hex);
+    let next = |last| runtime().block_on(next_voice(id, last));
+    let first = next(0).unwrap();
+    assert!(first.mine.is_none() && first.places.is_empty());
+    do_join_voice(id, chat.clone()).unwrap();
+    let mut joined = next(first.number).unwrap();
+    while joined.mine.is_none() {
+        joined = next(joined.number).unwrap();
+    }
+    let mine = joined.mine.unwrap();
+    assert_eq!((mine.chat_id_hex, mine.mic), (chat, VoiceMicDto::Opening));
+    assert!(voice_sockets(id, mine.join + 1).unwrap().is_none());
+    assert!(voice_sockets(id, mine.join).unwrap().is_some());
+    assert!(voice_sockets(id, mine.join).unwrap().is_none());
+    close_session(id).unwrap();
+    assert!(next(joined.number).is_none());
 }

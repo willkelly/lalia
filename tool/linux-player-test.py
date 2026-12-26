@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import math
 import os
 from pathlib import Path
 import runpy
@@ -13,7 +14,8 @@ import unittest
 
 
 tool = Path(__file__).resolve().parent
-exercise = runpy.run_path(tool / "linux-player.py")["exercise"]
+player = runpy.run_path(tool / "linux-player.py")
+exercise = player["exercise"]
 frozen = "froze host preroll"
 synced = "both in_sync"
 control = "host delay control passed"
@@ -37,6 +39,41 @@ class NativeCardDelay(unittest.TestCase):
             subprocess.run([test], check=True, env=dict(
                 os.environ, GST_REGISTRY_1_0=f"{scratch}/registry.bin",
                 GST_PLUGIN_SYSTEM_PATH_1_0="", GST_PLUGIN_PATH_1_0="", G_DEBUG="fatal-criticals"))
+
+
+class Pitch(unittest.TestCase):
+    def check(self, *parts, gap=.35):
+        # Each part of the recording: how long it is, and where in the tone it
+        # begins. Without a place it is silent.
+        samples = [0 if at is None else round(20000 * math.sin(math.tau * 440 * (at + n / 48000)))
+                   for seconds, at in parts for n in range(round(seconds * 48000))]
+        with contextlib.redirect_stdout(io.StringIO()):
+            player["check_pitch"](samples, 4096, gap=gap)
+
+    def test_waits_pass_and_faults_do_not(self):
+        whole = (.1, None), (2.6, 0), (.5, None)
+        self.check(*whole)
+        self.check((.1, None), (1, 0), (.15, None), (.8, 1.15), (.15, None), (.5, 2.1), (.5, None))
+        # The longest wait that a busy machine explains is none on another one.
+        with self.assertRaisesRegex(player["Late"], "silent for 0.02 s"):
+            self.check((1, 0), (.02, None), (1.6, 1.02), gap=0)
+        for seconds, gap in (2.61, .35), (2.63, 0):
+            self.check((seconds, 0), (.5, None), gap=gap)
+        with self.assertRaisesRegex(player["Late"], "takes 2.61 s"):
+            self.check((2.61, 0), (.5, None), gap=0)
+        for fault, parts in (
+            ("silent for 0.40 s", [(1, 0), (.4, None), (1.2, 1.4)]),
+            ("silent for 0.40 s", [(1, 0), (.2, None), (.5, 1.2), (.2, None), (1, 1.9)]),
+            # Half a wave is lost.
+            ("keep its pitch", [(1, 0), (1.6, 1 + .5 / 440)]),
+            ("keep its pitch", [(.9, 0)]),
+            ("takes 2.40 s", [(2.4, 0), (.5, None)]),
+            ("takes 2.00 s", [(1, 0), (.2, None), (.8, 1.2)]),
+            # Its start is played twice.
+            ("takes 2.75 s", [(.04, 0), (.05, None), (2.66, 0)]),
+        ):
+            with self.subTest(parts=parts), self.assertRaisesRegex(RuntimeError, fault):
+                self.check(*parts)
 
 
 class Transcript(unittest.TestCase):

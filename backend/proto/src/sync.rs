@@ -2,6 +2,7 @@
 pub mod discovery;
 mod frame;
 pub mod pair;
+pub mod retry;
 mod transfer;
 pub mod walk;
 pub use frame::{Ack, Head, ListPage, Message, Network, Open, RecordBatch};

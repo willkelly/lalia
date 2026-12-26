@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart';
-import 'package:lalia/ui/sidebar.dart' show Badge;
+import 'package:lalia/ui/sidebar.dart' show Badge, markerLabel;
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
@@ -81,6 +81,102 @@ void main() {
     await tester.pump();
     expect(textIn('more', '!'), findsNothing);
   });
+
+  testWidgets('a chat shows "!" for a failed message, else a pencil for text', (
+    tester,
+  ) async {
+    for (final failed in [false, true]) {
+      for (final words in ['none', 'draft', 'edit', 'put aside']) {
+        for (final active in [false, true]) {
+          final store = await pumpApp(tester);
+          void inject(Command command) => store.dispatch(Inject(command));
+          inject(Command.online(true));
+          store.dispatch(const SelectChat('#dev'));
+          inject(Command.submit(chat: '#dev', id: 'mine', text: 'hi'));
+          inject(
+            failed
+                ? Command.timeout(chat: '#dev', id: 'mine', attempt: 1)
+                : Command.receipt(chat: '#dev', id: 'mine', kind: 'peer'),
+          );
+          await tester.pumpAndSettle();
+          if (words == 'draft') {
+            store.dispatch(const DraftChanged('#dev', 'later', 5, 5));
+          } else if (words != 'none') {
+            // This core of a test offers no editing.
+            store.state.conv('#dev').editing = PostEdit(
+              'mine',
+              draft: (text: 'new', quote: null, base: 3, extent: 3),
+              seen: 'another text',
+            );
+          }
+          if (words == 'put aside') {
+            store.dispatch(const CancelEdit('#dev'));
+            expect(store.state.conv('#dev').copies, hasLength(1));
+          }
+          if (!active) store.dispatch(const SelectChat('#general'));
+          await tester.pumpAndSettle();
+          final reason = 'failed: $failed, words: $words, active: $active';
+          final pencil = !failed && words != 'none' && !active;
+          expect(
+            textIn('chat:#dev', '!'),
+            failed ? findsOneWidget : findsNothing,
+            reason: reason,
+          );
+          expect(
+            find.descendant(
+              of: byId('chat:#dev'),
+              matching: find.byTooltip('You have unsent text here'),
+            ),
+            pencil ? findsOneWidget : findsNothing,
+            reason: reason,
+          );
+          expect(
+            markerLabel(store.state, '#dev'),
+            failed
+                ? ', send needs attention'
+                : pencil
+                ? ', unsent text'
+                : '',
+            reason: reason,
+          );
+        }
+      }
+    }
+  });
+
+  testWidgets(
+    'a long text that another device wrote leaves room for the chat',
+    (tester) async {
+      final store = await pumpApp(tester, size: const Size(900, 700));
+      say(store, '#general', 'old', 'OK');
+      await tester.pumpAndSettle();
+      final long = [for (var i = 0; i < 400; i++) 'line $i'].join('\n');
+      store.state.conv('#general').editing = PostEdit(
+        'old',
+        draft: (text: 'mine', quote: null, base: 4, extent: 4),
+        seen: 'other',
+        error: 'This message was edited in the meantime:\n$long',
+      );
+      store.dispatch(const FocusItem('#general'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final box = find.ancestor(
+        of: byId('edit-error:#general'),
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(tester.getSize(box.first).height, lessThan(700 / 4));
+      expect(find.text('OK').hitTestable(), findsOneWidget);
+      expect(composer('#general').hitTestable(), findsOneWidget);
+      // Its end can be reached.
+      final notice = find.textContaining('line 399');
+      await tester.drag(box.first, const Offset(0, -20000));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(notice).bottom,
+        moreOrLessEquals(tester.getRect(box.first).bottom),
+      );
+    },
+  );
 
   testWidgets('unread messages are counted wherever the conversation shows', (
     tester,
@@ -291,7 +387,10 @@ void main() {
     store.dispatch(Inject(Command.retry(chat: '#nowhere', id: 'x')));
     store.dispatch(const CoreStopped('The core exited.'));
     await tester.pump();
-    expect(textIn('status', 'Stopped: The core exited.'), findsOneWidget);
+    expect(textIn('status', 'Stopped'), findsOneWidget);
+    // The line below the bar says it, and nothing says it again.
+    expect(find.textContaining('The core exited.'), findsOneWidget);
+    expect(textIn('core-stopped', 'The core exited.'), findsOneWidget);
     expect(textIn('presence', 'Chat offline'), findsOneWidget);
   });
 
@@ -417,6 +516,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(byId('latest:#general'), findsNothing);
     expect(find.text('new two').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('the way to the newest message covers no line, also in a low '
+      'window', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester, size: const Size(320, 480));
+    for (var i = 0; i < 20; i++) {
+      say(store, '#general', 'h$i', 'line $i');
+    }
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(Log), const Offset(0, 200));
+    await tester.pumpAndSettle();
+    final way = byId('latest:#general');
+    expect(
+      tester.getRect(find.byType(Log)).bottom,
+      lessThanOrEqualTo(tester.getRect(way).top),
+    );
+    expect(textIn('latest:#general', 'Jump to latest'), findsOneWidget);
+    await tester.tap(way);
+    await tester.pumpAndSettle();
+    expect(way, findsNothing);
+    expect(find.text('line 19').hitTestable(), findsOneWidget);
   });
 
   testWidgets('a message says how far it has got, step by step', (

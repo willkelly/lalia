@@ -1,0 +1,2278 @@
+//! One device shares a folder and another one looks into it, gets files out of
+//! it, follows it and sees what is new (`doc/design/folders.md` 5, 11.3 to
+//! 11.6), over real nodes and real disks. What the disk holds is drawn, and the model knows it only
+//! from that.
+#[allow(dead_code, reason = "used by other tests")]
+#[path = "support/gated_node.rs"]
+mod gated_node;
+#[path = "../../test_common.rs"]
+mod test_common;
+#[path = "support/worker.rs"]
+mod worker;
+
+use gated_node::{Device, Loss, network};
+use hegel::{Hegel, Settings, TestCase, generators as gs};
+use lalia_core::Bytes;
+use lalia_node::film::{FilmSource, serve};
+use lalia_node::sync::files::FileState;
+use lalia_node::sync::folders::observe::Watches;
+use lalia_node::sync::folders::view::{Asked, Change, Order, Place, Question};
+use lalia_node::sync::folders::{
+    FirstLook, KnownShare, ListState, Look, OwnFolder, Pick, PickState, Seen, is_saved,
+};
+use lalia_node::{
+    CommandOutcome, FileKey, FileRow, FolderState, FoldersFeature, SignedEnvelope, WindowRow,
+    folder_film,
+};
+use lalia_proto::files::{FolderFile, write_list};
+use lalia_proto::ids::BlobHash;
+use lalia_proto::link::State;
+use lalia_proto::roster::{AudienceKind, Role};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, UNIX_EPOCH};
+use test_common::{TestRosterBuilder, seed_aud};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+const SHARER: u8 = 1;
+const VIEWER: u8 = 2;
+/// The last one does not go to the others.
+const PATHS: [&str; 6] = ["a.txt", "b/c.txt", "b/d/e.txt", "b/é.txt", "f", "b/.hidden"];
+
+/// The larger one has check values of its own.
+const SIZES: [usize; 4] = [0, 1, 3, 40_000];
+
+/// The size of each file, when it was changed, in milliseconds, and its hash.
+type File = (u64, i64, [u8; 32]);
+type Files = BTreeMap<String, File>;
+
+fn roster(version: u64, sharer_is_in: bool) -> SignedEnvelope {
+    let mut r = TestRosterBuilder::new(network(), 250).version(version);
+    r = r.member(SHARER, Role::Member, true);
+    r = r.device(SHARER, SHARER, sharer_is_in);
+    r = r
+        .member(VIEWER, Role::Member, true)
+        .device(VIEWER, VIEWER, true);
+    r = r.audience(seed_aud(1), AudienceKind::Channel, &[SHARER, VIEWER]);
+    r.audiences[0].initial_name = Some("general".to_owned());
+    r.sign()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    /// Written with this size and content, or one of those there is gone.
+    File(usize, Option<(usize, u8)>),
+    /// The disk is unplugged, or plugged in again.
+    Plug,
+    Look,
+    /// A file is written, and nobody clicks. It is written so many times more,
+    /// each time before Lalia asks for it again.
+    Notice {
+        path: usize,
+        more: usize,
+        /// The last list is older than an hour.
+        old_list: bool,
+        /// Another file goes at the same time.
+        other_goes: bool,
+        /// In the end it is deleted instead of finished.
+        dropped: bool,
+    },
+    /// The sharer looks again, and the viewer hears of it.
+    Show,
+    /// Two clicks, one after the other.
+    LookTwice,
+    /// The drive answers only when everything else is done.
+    Hang,
+    RestartSharer,
+    RestartViewer,
+    /// The viewer clicks on one of the files that they see.
+    Get(usize),
+    /// One that they have is changed, and they click on it again.
+    GetNewer(usize),
+    Cancel(usize),
+    /// The viewer deletes the copy.
+    Remove(usize),
+    /// Or only what comes later.
+    Follow(bool),
+    StopFollow,
+    /// The viewer has no room for files of others.
+    Tight,
+    /// The viewer has seen what is on the screen, or what was there before it.
+    MarkSeen(bool),
+    Meet,
+    /// Both play one of the listed files, and the viewer leaves it open.
+    Watch(usize),
+    /// Somebody has asked the sharer for each file.
+    Asked,
+}
+
+fn ops(tc: &TestCase) -> Vec<Op> {
+    let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
+    // Half of the runs are only about what the viewer takes out of it.
+    let viewer = tc.draw(gs::booleans());
+    let kinds: Vec<usize> = if viewer {
+        vec![
+            0, 0, 0, 0, 6, 11, 13, 13, 16, 16, 16, 16, 17, 17, 18, 18, 18, 20, 22, 22, 22, 22, 26,
+            26, 26, 27, 27, 27, 29, 29, 30, 30, 32,
+        ]
+    } else {
+        (0..33).chain([11, 11, 12]).collect()
+    };
+    let op = |_| match kinds[below(kinds.len())] {
+        0..=5 => {
+            let content = (below(3) > 0).then(|| (below(SIZES.len()), below(3) as u8));
+            Op::File(below(PATHS.len()).min(below(PATHS.len())), content)
+        }
+        6 => Op::Plug,
+        7 | 8 => Op::Look,
+        9 => Op::LookTwice,
+        10 => Op::Hang,
+        11 => Op::RestartSharer,
+        12 => Op::RestartViewer,
+        13..=15 => Op::Get(below(PATHS.len())),
+        16 => Op::Cancel(below(PATHS.len())),
+        17 => Op::Remove(below(PATHS.len())),
+        18 | 19 => Op::Follow(tc.draw(gs::booleans())),
+        20 => Op::StopFollow,
+        21 => Op::Tight,
+        22..=25 => Op::Show,
+        26 => Op::GetNewer(below(PATHS.len())),
+        27 => Op::MarkSeen(below(4) == 0),
+        28 => Op::Meet,
+        29 => Op::Watch(below(PATHS.len())),
+        32 => Op::Asked,
+        _ => Op::Notice {
+            path: below(PATHS.len() - 1),
+            more: below(4).saturating_sub(1),
+            old_list: tc.draw(gs::booleans()),
+            other_goes: tc.draw(gs::booleans()),
+            dropped: below(4) == 0,
+        },
+    };
+    // What seldom comes about by itself is the start of some.
+    let first = match below(12) {
+        _ if !viewer => vec![],
+        // Nobody can give the file, so it cannot be here before the click.
+        0 | 1 => vec![
+            Op::Meet,
+            Op::Plug,
+            Op::Follow(false),
+            Op::Meet,
+            Op::Cancel(0),
+        ],
+        2 => vec![Op::Meet, Op::Get(0), Op::Meet, Op::GetNewer(0)],
+        3 => vec![Op::Notice {
+            path: 1,
+            more: 0,
+            old_list: true,
+            other_goes: true,
+            dropped: false,
+        }],
+        4 => vec![
+            Op::Meet,
+            Op::MarkSeen(false),
+            Op::File(0, Some((3, 1))),
+            Op::File(1, Some((3, 2))),
+            Op::Show,
+            Op::MarkSeen(false),
+            Op::File(0, None),
+            Op::Show,
+        ],
+        5 => vec![
+            Op::File(0, Some((3, 1))),
+            // An empty folder would count as away.
+            Op::File(1, Some((3, 2))),
+            Op::Show,
+            Op::Watch(0),
+            Op::RestartViewer,
+            Op::Watch(0),
+            Op::File(0, None),
+            Op::Show,
+            Op::RestartViewer,
+        ],
+        // A list comes back before the one after it has arrived.
+        6 => {
+            let goes = |path, dropped| Op::Notice {
+                path,
+                more: 0,
+                old_list: true,
+                other_goes: true,
+                dropped,
+            };
+            let changed = Op::File(1, Some((2, 1)));
+            let follow = Op::Follow(false);
+            vec![
+                Op::Meet,
+                follow,
+                goes(2, false),
+                changed,
+                goes(0, true),
+                Op::Show,
+            ]
+        }
+        // Somebody asks for a file while its folder is away, and it comes back
+        // as it was.
+        7 => vec![Op::Plug, Op::Asked, Op::Plug, Op::Show],
+        _ => vec![Op::Meet],
+    };
+    let later: Vec<_> = (0..below(16) + 1).map(op).collect();
+    first.into_iter().chain(later).collect()
+}
+
+/// A file that the viewer asked for or that came by itself.
+#[derive(Clone, Debug)]
+struct Use {
+    file: File,
+    saved: bool,
+    followed: bool,
+    /// The person took the copy away.
+    removed: bool,
+}
+
+/// A film with its player.
+struct Film {
+    key: FileKey,
+    file: File,
+    player: UnixStream,
+}
+
+impl Film {
+    async fn open(device: &Device, share: &[u8], file: File) -> Self {
+        let key = folder_film(seed_aud(1), share, BlobHash::from_bytes(file.2));
+        assert!(device.node.posted_name(&key).await.unwrap().is_some());
+        let film = device.node.film_when_here(&key).await.unwrap().unwrap();
+        assert_eq!(film.size(), file.0);
+        let (player, _) = serve(film).unwrap();
+        player.set_nonblocking(true).unwrap();
+        let player = UnixStream::from_std(player).unwrap();
+        let mut film = Self { key, file, player };
+        assert!(film.plays().await);
+        film
+    }
+
+    /// Whether the player still gets all of it, and nothing else.
+    async fn plays(&mut self) -> bool {
+        let mut bytes = vec![0; usize::try_from(self.file.0).unwrap()];
+        if !bytes.is_empty() {
+            let mut question = 0_u64.to_le_bytes().to_vec();
+            question.extend((bytes.len() as u32).to_le_bytes());
+            if self.player.write_all(&question).await.is_err()
+                || self.player.read_exact(&mut bytes).await.is_err()
+            {
+                return false;
+            }
+        }
+        *blake3::hash(&bytes).as_bytes() == self.file.2
+    }
+}
+
+struct World {
+    sharer: Device,
+    viewer: Device,
+    base: PathBuf,
+    share: Vec<u8>,
+    /// What lies on the disk.
+    disk: Files,
+    /// So many files were written.
+    written: i64,
+    plugged: bool,
+    /// The last look has seen what lies there now.
+    looked: bool,
+    /// The system tells of what changes there.
+    watched: bool,
+    /// What the newest list says.
+    listed: Files,
+    /// What any list ever said.
+    ever: BTreeSet<(String, File)>,
+    /// The time of the newest list. The next one always has a later one.
+    sent: i64,
+    /// Every list that went out.
+    lists: Vec<BlobHash>,
+    /// The viewer knew them, and a list since the last meeting lacks them.
+    missed: BTreeSet<String>,
+    /// What the viewer knows of the newest list.
+    known: Files,
+    /// The names in it, also of files that are not ready.
+    known_names: BTreeSet<String>,
+    uses: BTreeMap<String, Use>,
+    /// What the follow leaves alone, if there is one.
+    follow: Option<BTreeSet<String>>,
+    /// The list on the viewer's screen, and the one before it.
+    screens: Vec<(BlobHash, Files)>,
+    /// What stood in the list that the viewer has marked as seen.
+    marked: Option<Files>,
+    /// What the viewer watches.
+    film: Option<Film>,
+    /// The same of those that were stopped.
+    stopped: Vec<BTreeSet<String>>,
+    /// Asked for, and no list had them any more before they were seen here.
+    gone: BTreeSet<String>,
+    seen: BTreeSet<&'static str>,
+}
+
+fn nth<T>(of: &BTreeMap<String, T>, n: usize) -> Option<String> {
+    let n = n.checked_rem(of.len())?;
+    of.keys().nth(n).cloned()
+}
+
+fn visible(disk: &Files) -> Files {
+    let shown = disk.iter().filter(|(path, _)| !path.contains("/."));
+    shown.map(|(path, file)| (path.clone(), *file)).collect()
+}
+
+fn names(share: &KnownShare) -> Files {
+    let files = share.files.iter().filter_map(|listed| {
+        assert!(!listed.newer);
+        let file = &listed.file;
+        let hash = *file.hash?.as_bytes();
+        Some((file.path.clone(), (file.size, file.date_ms.unwrap(), hash)))
+    });
+    files.collect()
+}
+
+const HOUR: u64 = 3_600_000;
+const MINUTE: u64 = 60_000;
+
+/// Until everything that the last look has found is read and told. Time goes
+/// on only to what is due.
+async fn settled(device: &Device) {
+    loop {
+        device.node.looks_end().await.unwrap();
+        let Some(due) = device.node.folders_due() else {
+            return;
+        };
+        device.advance(due.max(device.now()));
+    }
+}
+
+/// The content of the list with exactly these files.
+fn list_of(files: &Files) -> BlobHash {
+    let files = files.iter().map(|(path, &(size, date, hash))| FolderFile {
+        path: path.clone(),
+        size,
+        hash: Some(BlobHash::from_bytes(hash)),
+        date_ms: Some(date),
+    });
+    let list = write_list(&files.collect::<Vec<_>>()).unwrap();
+    BlobHash::from_bytes(*blake3::hash(&list).as_bytes())
+}
+
+/// Until it holds. Whatever a screen shows has changed before that.
+async fn until(device: &Device, mut done: impl FnMut(&Device) -> bool) {
+    let mut files = device.node.watch_files();
+    let mut state = device.node.watch_state();
+    while !done(device) {
+        tokio::select! {
+            r = files.changed() => r.unwrap(),
+            r = state.changed() => r.unwrap(),
+        }
+    }
+}
+
+async fn pass(from: &mut Device, to: &Device) {
+    if let State::Waiting { due_ms } = from.contact(to) {
+        from.advance(due_ms);
+    }
+    if let Some(dial) = from.asked(to.id) {
+        dial.go(to, Loss::None).await;
+    }
+}
+
+/// The share as this device has it.
+fn folder(device: &Device) -> Option<FolderState> {
+    let page = device.node.window::<FoldersFeature>(seed_aud(1), None, 10);
+    let row = page.ok()?.rows.into_iter().next()?;
+    let WindowRow::Item { view, .. } = row else {
+        panic!("a damaged share")
+    };
+    Some(lalia_node::decode_cbor(&view.data).unwrap())
+}
+
+impl World {
+    async fn new(base: &Path, profiles: &Path, first: u64) -> Self {
+        let mut written = 0;
+        let disk = [("a.txt", first), ("b/.hidden", 1)].map(|(path, size)| {
+            written += 1;
+            let file = write_at(&base.join("Films"), path, size, 0, written);
+            (path.to_owned(), file)
+        });
+        let sharer = Device::open(SHARER, profiles).await;
+        let viewer = Device::open(VIEWER, &profiles.join("other")).await;
+        for device in [&sharer, &viewer] {
+            device.apply(&roster(1, true)).await;
+        }
+        let mut world = Self {
+            sharer,
+            viewer,
+            base: base.to_owned(),
+            share: Vec::new(),
+            disk: Files::from(disk),
+            written,
+            plugged: true,
+            looked: true,
+            watched: false,
+            listed: BTreeMap::new(),
+            ever: BTreeSet::new(),
+            sent: 0,
+            lists: vec![],
+            missed: BTreeSet::new(),
+            known: BTreeMap::new(),
+            known_names: BTreeSet::new(),
+            uses: BTreeMap::new(),
+            follow: None,
+            screens: Vec::new(),
+            marked: None,
+            film: None,
+            stopped: Vec::new(),
+            gone: BTreeSet::new(),
+            seen: BTreeSet::new(),
+        };
+        world.start().await;
+        world.start_viewer().await;
+        world.share().await;
+        world
+    }
+
+    async fn start(&self) {
+        let downloads = self.base.join("Films/Lalia");
+        let downloads = downloads.to_str().unwrap().to_owned();
+        self.sharer.node.start_folders(downloads).await.unwrap();
+    }
+
+    /// Where the viewer finds what came out of the folder.
+    fn loaded(&self) -> PathBuf {
+        self.base.join("Viewer/Lalia/Films")
+    }
+
+    async fn start_viewer(&self) {
+        let downloads = self.base.join("Viewer/Lalia");
+        let downloads = downloads.to_str().unwrap().to_owned();
+        self.viewer.node.start_folders(downloads).await.unwrap();
+    }
+
+    async fn share(&mut self) {
+        let node = self.sharer.node.clone();
+        assert!(node.choose_folder(seed_aud(1), self.base.join("Films")));
+        until(&self.sharer, |d| {
+            !matches!(d.node.first_look(), Some(FirstLook::Looking { .. }))
+        })
+        .await;
+        let Some(FirstLook::Reviewed(review)) = node.first_look() else {
+            panic!("{:?}", node.first_look())
+        };
+        let shown = visible(&self.disk);
+        assert_eq!((&*review.name, review.wide), ("Films", None));
+        assert_eq!(review.files, shown.len() as u64);
+        assert_eq!(review.bytes, shown.values().map(|file| file.0).sum::<u64>());
+        // One at a time, and nobody else sees anything yet.
+        assert!(!node.choose_folder(seed_aud(1), self.base.clone()));
+        assert_eq!(folder(&self.sharer), None);
+        let shared = node.share_folder("share".into()).await.unwrap();
+        let CommandOutcome::Done {
+            device, event_id, ..
+        } = shared
+        else {
+            panic!("{shared:?}")
+        };
+        self.share = lalia_node::chat_item_key(lalia_node::MessageRef { device, event_id });
+        self.looked().await;
+        self.after_look();
+    }
+
+    fn own(&self) -> OwnFolder {
+        let mut own = self.sharer.node.own_folders().unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].share.share, self.share);
+        own.remove(0)
+    }
+
+    async fn looked(&self) {
+        settled(&self.sharer).await;
+    }
+
+    /// Compare with the disk after a look has ended.
+    fn after_look(&mut self) {
+        let shown = visible(&self.disk);
+        let own = self.own();
+        let is_there = self.plugged && !shown.is_empty();
+        (self.looked, self.watched) = (is_there, self.plugged);
+        assert_eq!((own.unread, own.silent), (0, false), "{own:?}");
+        assert_eq!(own.written, [""; 0]);
+        assert_eq!(own.look == Look::Quiet, is_there, "{own:?}");
+        assert_eq!(own.problem.is_none(), is_there, "{own:?}");
+        if !is_there {
+            self.seen.insert("away");
+        } else if self.sent == 0 || shown != self.listed {
+            self.listed = shown.clone();
+            self.ever.extend(shown);
+            assert!(self.stamp() > self.sent, "no new list");
+            self.sent = self.stamp();
+            self.lists.push(list_of(&self.listed));
+            self.list_lacks();
+        } else {
+            self.seen.insert("nothing new");
+        }
+        assert_eq!(
+            self.stamp(),
+            self.sent,
+            "a list goes out only if it differs"
+        );
+        let list = folder(&self.sharer).unwrap().list.unwrap();
+        assert_eq!(list.hash, list_of(&self.listed));
+        assert_eq!(list.files, self.listed.len() as u64);
+        assert_eq!(
+            list.bytes,
+            self.listed.values().map(|file| file.0).sum::<u64>()
+        );
+    }
+
+    fn stamp(&self) -> i64 {
+        let list = folder(&self.sharer).unwrap().list;
+        list.map_or(0, |list| list.stamp_ms)
+    }
+
+    fn known(&self) -> Option<KnownShare> {
+        let known = self.viewer.node.known_shares()?;
+        assert!(known.len() <= 1);
+        let ((_, share), known, _) = known.into_iter().next()?;
+        assert_eq!(share, self.share);
+        Some(known)
+    }
+
+    /// What the viewer has heard changes what it wants.
+    fn follow_list(&mut self) {
+        self.known.clone_from(&self.listed);
+        self.known_names = self.listed.keys().cloned().collect();
+        let listed = &self.listed;
+        self.uses.retain(|path, of| {
+            let now = listed.get(path);
+            if let Some(now) = now.filter(|_| !of.saved) {
+                of.file = *now;
+            }
+            if !of.saved && now.is_none() {
+                self.gone.insert(path.clone());
+            }
+            of.saved || now.is_some()
+        });
+        let Some(skip) = &self.follow else { return };
+        for (path, file) in listed {
+            if !skip.contains(path) && !self.uses.contains_key(path) {
+                let of = Use {
+                    file: *file,
+                    saved: false,
+                    followed: true,
+                    removed: false,
+                };
+                self.uses.insert(path.clone(), of);
+            }
+        }
+    }
+
+    /// Whether the viewer has every file that somebody can give, and nothing
+    /// that nobody wanted.
+    fn has_all(&self) -> bool {
+        let can_give = self.looked && self.plugged;
+        let uses = self.viewer.node.folder_uses();
+        let has = |(path, of): (&String, &Use)| {
+            let key = ((seed_aud(1), self.share.clone()), path.clone());
+            let now = uses.get(&key).map(|(row, _)| row);
+            let ended = || self.may_have_ended(path, of);
+            now.map_or_else(ended, |row| {
+                let hash = *row.file.hash.as_bytes();
+                // It was saved just before it was changed, and a copy stays.
+                let is_older = !of.saved && is_saved(row) && of.file.2 != hash;
+                is_older || of.file.2 == hash && (is_saved(row) || !can_give)
+            })
+        };
+        // What is no longer listed goes a moment after the new list is here.
+        let is_wanted = |((_, path), (row, _)): (&(_, String), &(FileRow, _))| {
+            is_saved(row) || self.uses.contains_key(path)
+        };
+        self.uses.iter().all(has) && uses.iter().all(is_wanted)
+    }
+
+    /// Compare the viewer's disk with the model.
+    fn after_meet(&mut self) {
+        let uses = self.viewer.node.folder_uses();
+        for ((_, path), (row, _)) in &uses {
+            let size = row.file.size;
+            let hash = *row.file.hash.as_bytes();
+            let was_listed = self
+                .ever
+                .iter()
+                .find(|(listed, file)| listed == path && (file.0, file.2) == (size, hash));
+            let Some((_, was_listed)) = was_listed else {
+                panic!("{path} was never offered like that")
+            };
+            let of = self.uses.entry(path.clone()).or_insert_with(|| {
+                // It was here before the list came that does not have it.
+                let mut follows = self.follow.iter().chain(&self.stopped);
+                let followed = follows.any(|skip| !skip.contains(path));
+                let is_asked = followed || self.gone.contains(path);
+                assert!(is_asked && is_saved(row), "nobody asked for {path}");
+                Use {
+                    file: *was_listed,
+                    saved: false,
+                    followed,
+                    removed: false,
+                }
+            });
+            if !is_saved(row) || of.removed {
+                continue;
+            }
+            let lalia_core::Save::Done { folder, name } = &row.save else {
+                unreachable!()
+            };
+            if !of.saved {
+                of.file = *was_listed;
+            }
+            let copy = fs::read(Path::new(folder).join(name)).unwrap();
+            assert_eq!(*blake3::hash(&copy).as_bytes(), of.file.2, "{path}");
+            of.saved = true;
+            self.seen
+                .insert(if of.followed { "came by itself" } else { "got" });
+            if path.contains('/') {
+                self.seen.insert("a file in a folder");
+            }
+        }
+    }
+
+    fn list_lacks(&mut self) {
+        let paths = self.known.keys().chain(self.uses.keys());
+        let lacks = paths.filter(|path| !self.listed.contains_key(*path));
+        self.missed.extend(lacks.cloned());
+    }
+
+    /// The click on it may have ended with a list that did not have it, also
+    /// when the newest one has it again. A follow would bring it back.
+    fn may_have_ended(&self, path: &str, of: &Use) -> bool {
+        let is_followed = self
+            .follow
+            .as_ref()
+            .is_some_and(|skip| !skip.contains(path));
+        !of.saved && !is_followed && self.missed.contains(path)
+    }
+
+    async fn meet(&mut self) {
+        self.viewer.knows(&self.sharer);
+        let mut files = self.viewer.node.watch_files();
+        self.follow_list();
+        loop {
+            pass(&mut self.sharer, &self.viewer).await;
+            pass(&mut self.viewer, &self.sharer).await;
+            if let Some(due) = self.viewer.node.files_due() {
+                self.viewer.advance(due.max(self.viewer.now()));
+            }
+            self.viewer.node.files_loaded().await.unwrap();
+            let sent = folder(&self.sharer);
+            let known = self.known();
+            let shown = known.is_some_and(|known| {
+                Some(&known.state) == sent.as_ref()
+                    && known.list == ListState::Here
+                    && known.shown == sent.as_ref().and_then(|sent| Some(sent.list?.hash))
+            });
+            if shown && self.has_all() {
+                break;
+            }
+            tokio::select! {
+                () = self.sharer.changed() => {}
+                () = self.viewer.changed() => {}
+                r = files.changed() => r.unwrap(),
+            }
+        }
+        assert_eq!(names(&self.known().unwrap()), self.listed);
+        self.seen.insert("shown to the other");
+        let here = self.viewer.node.folder_uses();
+        let is_here = |path: &str| here.keys().any(|(_, here)| here == path);
+        for path in std::mem::take(&mut self.missed) {
+            // One that was saved must be here, as the loop has asked.
+            if !is_here(&path) && self.uses.remove(&path).is_some() {
+                self.seen.insert("a click ended by a list in between");
+            }
+        }
+        self.after_meet();
+        if let Some(film) = &mut self.film {
+            // Whatever has become of the file, and whatever room there is.
+            assert!(film.plays().await);
+            if !self.listed.values().any(|file| file.2 == film.file.2) {
+                self.seen.insert("a film that is no longer listed");
+            }
+        }
+        // Files on their way would come while this looks.
+        if self.looked && self.plugged {
+            self.look_at_views().await;
+        }
+    }
+
+    /// Compare what the viewer's screen shows with the model.
+    async fn look_at_views(&mut self) {
+        let node = &self.viewer.node;
+        let view = |place, not_here, order, words: &str| Asked {
+            question: Question {
+                place,
+                share: Some((seed_aud(1), self.share.clone())),
+                path: String::new(),
+                words: words.to_owned(),
+                kind: None,
+                not_here,
+                order,
+                descending: true,
+            },
+            limit: 500,
+        };
+        node.lists_read().await.unwrap();
+        // Only the newest question of a view is answered at the end.
+        for words in ["a", "É.TXT"] {
+            node.show_folder_views(BTreeMap::from([
+                ("new".into(), view(Place::WhatsNew, false, Order::Name, "")),
+                ("wanted".into(), view(Place::All, true, Order::Size, "")),
+                ("here".into(), view(Place::Here, false, Order::Name, "")),
+                ("words".into(), view(Place::All, false, Order::Name, words)),
+            ]));
+        }
+        node.views_answered().await.unwrap();
+        let answers = node.folder_answers();
+        let rows = |name: &str| {
+            let rows = answers[name].rows.iter();
+            rows.map(|row| row.file.path.clone()).collect::<Vec<_>>()
+        };
+
+        let shown = self.known().unwrap().shown.unwrap();
+        for answer in answers.values() {
+            assert!(!answer.gone && answer.missing.is_empty());
+            assert_eq!(answer.lists, [((seed_aud(1), self.share.clone()), shown)]);
+        }
+        if self.screens.last().is_none_or(|(list, _)| *list != shown) {
+            self.screens.push((shown, self.listed.clone()));
+        }
+
+        let mut words: Vec<_> = self.listed.keys().cloned().collect();
+        words.retain(|path| path.ends_with("é.txt"));
+        assert_eq!(rows("words"), words);
+
+        let mut wanted: Vec<_> = self.listed.iter().collect();
+        let uses = node.folder_uses().into_iter();
+        let uses: BTreeMap<_, _> = uses.map(|((_, path), (row, _))| (path, row)).collect();
+        wanted.retain(|(path, file)| {
+            let row = uses.get(*path);
+            !row.is_some_and(|row| is_saved(row) && *row.file.hash.as_bytes() == file.2)
+        });
+        wanted.sort_by_key(|(_, file)| std::cmp::Reverse(file.0));
+        let sizes: Vec<_> = answers["wanted"].rows.iter().map(|r| r.file.size).collect();
+        assert_eq!(sizes, wanted.iter().map(|w| w.1.0).collect::<Vec<_>>());
+        let can_get = wanted.iter().filter(|(path, _)| {
+            // A file that is wanted follows its path to a new content.
+            uses.get(*path).is_none_or(is_saved)
+        });
+        assert_eq!(answers["wanted"].can_get, can_get.count());
+
+        let here: BTreeSet<_> = rows("here").into_iter().collect();
+        assert_eq!(here, uses.into_keys().collect());
+
+        let new = &answers["new"];
+        let folders: Vec<_> = new.folders.iter().map(|f| (f.first, f.files)).collect();
+        let changes = new.rows.iter().map(|row| (&*row.file.path, row.change));
+        let Some(marked) = &self.marked else {
+            assert_eq!(folders, [(true, self.listed.len())]);
+            assert_eq!(changes.count(), 0);
+            return;
+        };
+        assert_eq!(folders, []);
+        let all: BTreeSet<_> = marked.keys().chain(self.listed.keys()).collect();
+        let expected = all.into_iter().filter_map(|path| {
+            let change = match (marked.get(path), self.listed.get(path)) {
+                (Some(old), Some(now)) if old.2 == now.2 => return None,
+                (Some(_), Some(_)) => Change::Changed,
+                (None, _) => Change::Added,
+                (_, None) => Change::Gone,
+            };
+            Some((&**path, Some(change)))
+        });
+        let expected: BTreeMap<_, _> = expected.collect();
+        assert_eq!(changes.collect::<BTreeMap<_, _>>(), expected);
+        let kinds = expected.values().map(|change| match change {
+            Some(Change::Added) => "added",
+            Some(Change::Changed) => "changed",
+            Some(Change::Gone) | None => "taken away",
+        });
+        self.seen.extend(kinds);
+    }
+
+    /// The person marks the list that they see. One that came since stays new.
+    /// One that is replaced can be marked only while Lalia still has it.
+    async fn mark_seen(&mut self, too_late: bool) {
+        let back = 1 + usize::from(too_late);
+        let Some(at) = self.screens.len().checked_sub(back) else {
+            return;
+        };
+        let (list, files) = self.screens[at].clone();
+        let is_shown = |world: &Self| world.known().is_some_and(|known| known.shown == Some(list));
+        let was_shown = is_shown(self);
+        let marks = vec![((seed_aud(1), self.share.clone()), list)];
+        self.viewer.node.mark_folders_seen(marks).await.unwrap();
+        self.viewer.node.files_loaded().await.unwrap();
+        self.viewer.node.lists_read().await.unwrap();
+        let seen = self.known().map(|known| known.seen);
+        let is_marked = matches!(seen, Some(Seen::Files(seen, _)) if seen == list);
+        // A newer one may have come just before the click.
+        if is_marked || was_shown && is_shown(self) {
+            self.marked = Some(files);
+        }
+    }
+
+    /// The lists stay, although nothing has room.
+    async fn collect(&mut self) {
+        self.meet().await;
+        let node = &self.viewer.node;
+        node.set_file_limit(Some(0)).await.unwrap();
+        // The app has no store before it needs one.
+        if let Some(stored) = node.stored_files().await.unwrap() {
+            let list = folder(&self.viewer).unwrap().list.unwrap();
+            assert!(stored.contains(&list.hash), "a needed list went");
+            self.seen.insert("no room for others");
+        }
+    }
+
+    /// Another folder is looked through, and not shared.
+    async fn choose_another(&self) {
+        let node = &self.sharer.node;
+        let other = self.base.join("Other");
+        write(&other, "x.txt", 1);
+        assert!(node.choose_folder(seed_aud(1), other));
+        until(&self.sharer, |d| {
+            matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+        })
+        .await;
+        node.cancel_choice().await.unwrap();
+        assert_eq!(node.first_look(), None);
+    }
+
+    /// The viewer may have heard of a newer list by itself.
+    fn hear(&mut self) {
+        if let Some(known) = self.known() {
+            self.known = names(&known);
+            let names = known.files.iter().map(|listed| listed.file.path.clone());
+            self.known_names = names.collect();
+            for (path, file) in &self.known {
+                assert!(self.ever.contains(&(path.clone(), *file)), "{path}");
+            }
+        }
+    }
+
+    /// The click on a file, as the viewer sees it.
+    async fn get(&mut self, path: &str) {
+        let Some(file) = self.known.get(path).copied() else {
+            return;
+        };
+        let pick = Pick {
+            key: (seed_aud(1), self.share.clone()),
+            path: path.to_owned(),
+            size: file.0,
+            hash: Some(BlobHash::from_bytes(file.2)),
+        };
+        let taken = self.uses.get(path).is_some_and(|of| of.file.2 == file.2);
+        // It may be on its way by itself, or have come before the follow ended.
+        let mut follows = self.follow.iter().chain(&self.stopped);
+        let comes = !self.uses.contains_key(path) && follows.any(|skip| !skip.contains(path));
+        let got = self.viewer.node.get_folder_files(vec![pick]).await.unwrap();
+        let was_taken = got == [PickState::Taken];
+        assert!(was_taken || got == [PickState::Good], "{path} {got:?}");
+        // What is on its way takes the newest version by itself.
+        let on_way = self.uses.get(path).filter(|of| !of.saved);
+        let on_way = on_way.map(|of| of.followed);
+        let may_differ = comes || on_way.is_some();
+        assert!(was_taken == taken || may_differ, "{path} {got:?}");
+        if taken {
+            return;
+        }
+        if self.uses.get(path).is_some_and(|of| of.saved) {
+            self.seen.insert("a newer version");
+        }
+        let of = Use {
+            file,
+            saved: false,
+            followed: was_taken && on_way.unwrap_or(true),
+            removed: false,
+        };
+        self.uses.insert(path.to_owned(), of);
+    }
+
+    async fn cancel(&mut self, path: &str) {
+        self.viewer.node.files_loaded().await.unwrap();
+        let key = ((seed_aud(1), self.share.clone()), path.to_owned());
+        let Some((row, _)) = self.viewer.node.folder_uses().remove(&key) else {
+            return;
+        };
+        self.viewer.node.cancel_file(row.key).await.unwrap();
+        let now = self.viewer.node.file_table().unwrap();
+        // It may have been on its way here without a meeting.
+        if self.uses.get(path).is_none_or(|of| !of.saved)
+            && !now.iter().any(|now| now.file == row.file && is_saved(now))
+        {
+            self.uses.remove(path);
+            if let Some(skip) = &mut self.follow {
+                skip.insert(path.to_owned());
+                self.seen.insert("cancelled while followed");
+            }
+        }
+    }
+
+    async fn watch(&mut self, n: usize) {
+        self.meet().await;
+        let Some(path) = nth(&self.listed, n).filter(|_| self.looked && self.plugged) else {
+            return;
+        };
+        let file = self.listed[&path];
+        for device in [&self.sharer, &self.viewer] {
+            let film = Film::open(device, &self.share, file);
+            self.film = Some(worker::ends("a click on Play", film).await);
+        }
+        self.seen.insert("watched");
+        // Nothing of it counts as chosen, or is saved.
+        self.meet().await;
+    }
+
+    /// The viewer has closed it. It goes with its file, but its room does not.
+    async fn after_film(&mut self, film: &FileKey) {
+        let node = &self.viewer.node;
+        assert!(!node.is_film_over(film).await.unwrap());
+        let known = self.known().unwrap();
+        let mut files = known.files.iter().filter(|listed| !listed.newer);
+        let is_listed = files.any(|listed| {
+            *film == {
+                let hash = listed.file.hash.unwrap_or(BlobHash::from_bytes([0; 32]));
+                folder_film(seed_aud(1), &self.share, hash)
+            }
+        });
+        if known.list != ListState::Here {
+            return;
+        }
+        let rows = node.file_table().unwrap();
+        let is_kept = rows.iter().any(|row| row.key == *film);
+        if !is_listed {
+            // As after a click on Cancel: nothing of it is left, and I stay.
+            assert!(!is_kept, "a film nobody has");
+            self.seen.insert("a film went with its file");
+        } else if node.file_room().await.unwrap().0 != Some(0) {
+            assert!(is_kept, "a film that is still there was forgotten");
+            self.seen.insert("a film stayed");
+        }
+    }
+
+    fn write(&mut self, path: &str, size: usize) {
+        self.written += 1;
+        let root = self.base.join("Films");
+        let file = write_at(&root, path, size as u64, 0, self.written);
+        self.disk.insert(path.to_owned(), file);
+        self.looked = false;
+    }
+
+    /// What the newest list of the sharer says of a file.
+    async fn told(&self, path: &str) -> Option<(u64, Option<BlobHash>)> {
+        self.sharer.node.lists_read().await.unwrap();
+        let known = self.sharer.node.known_shares().unwrap().remove(0).1;
+        let mut files = known.files.iter().map(|listed| &listed.file);
+        let file = files.find(|file| file.path == path)?;
+        Some((file.size, file.hash))
+    }
+
+    /// The system tells of a new file, and it goes to the others by itself when
+    /// nobody writes into it any more.
+    async fn notice(&mut self, op: Op) {
+        let Op::Notice {
+            path,
+            more,
+            old_list,
+            other_goes,
+            dropped,
+        } = op
+        else {
+            return;
+        };
+        let path = PATHS[path];
+        // The system may have told of what was written before.
+        settled(&self.sharer).await;
+        if self.stamp() != self.sent {
+            let shown = visible(&self.disk);
+            let list = folder(&self.sharer).unwrap().list.unwrap();
+            assert_eq!(list.hash, list_of(&shown), "a list of something else");
+            self.ever.extend(shown.clone());
+            (self.sent, self.listed) = (self.stamp(), shown);
+            self.lists.push(list.hash);
+            self.list_lacks();
+        }
+        if old_list {
+            for device in [&self.sharer, &self.viewer] {
+                device.wall_goes_on(HOUR as i64);
+            }
+        }
+        // An hour can also have gone by before, without a new list.
+        let age = self.sharer.wall_now() - self.stamp();
+        let rest = HOUR.saturating_sub(age.max(0) as u64);
+        let other = visible(&self.disk).into_keys().find(|other| other != path);
+        if let Some(other) = other.filter(|_| other_goes) {
+            fs::remove_file(self.base.join("Films").join(&other)).unwrap();
+            self.disk.remove(&other);
+        }
+        let before = self.told(path).await;
+        let began = self.sharer.now();
+        self.write(path, 5);
+        self.sharer.node.folder_noticed().await;
+        for n in 0..=more {
+            let Some(due) = self.sharer.node.folders_due() else {
+                break;
+            };
+            self.sharer.advance(due.max(self.sharer.now()));
+            self.sharer.node.looks_end().await.unwrap();
+            if self.own().written == [path] {
+                let told = self.told(path).await;
+                let old = before.map(|(size, _)| (size, None));
+                assert!(told == before || told == old, "{told:?}, not {before:?}");
+                self.seen.insert("still being written");
+            }
+            if n < more {
+                self.write(path, 6 + n);
+            }
+        }
+        if dropped {
+            fs::remove_file(self.base.join("Films").join(path)).unwrap();
+            self.disk.remove(path);
+        }
+        if visible(&self.disk).is_empty() {
+            settled(&self.sharer).await;
+            let own = self.own();
+            assert_eq!(own.look, Look::Away, "{own:?}");
+            assert_eq!((own.unread, &*own.written), (0, &[][..]), "{own:?}");
+            // The system still tells of what comes into it.
+            self.write(path, 9);
+            self.sharer.node.folder_noticed().await;
+        }
+        let shown = visible(&self.disk);
+        loop {
+            settled(&self.sharer).await;
+            let list = folder(&self.sharer).unwrap().list.unwrap();
+            if list.hash == list_of(&shown) {
+                break;
+            }
+            self.sharer.node.folder_noticed().await;
+        }
+        let took = self.sharer.now() - began;
+        assert!(took <= HOUR + (more as u64 + 8) * MINUTE, "{took}");
+        if dropped {
+            self.seen.insert("gone before it was finished");
+        } else if rest > MINUTE {
+            assert!(took >= rest, "a list went out {took} ms after another one");
+            self.seen.insert("noticed, and waited for the hour");
+        } else if more == 0 {
+            // Together with the end of the other file.
+            assert!(took <= 3 * MINUTE, "{took} ms for one new file");
+            self.seen.insert("noticed, and told at once");
+        }
+        self.after_look();
+    }
+
+    async fn step(&mut self, op: Op) {
+        let films = self.base.join("Films");
+        let away = self.base.join("unplugged");
+        let chat = seed_aud(1);
+        match op {
+            Op::File(at, size) => {
+                let root = if self.plugged { films } else { away };
+                let path = PATHS[at];
+                match size {
+                    Some((size, content)) => {
+                        self.written += 1;
+                        let size = SIZES[size] as u64;
+                        let file = write_at(&root, path, size, content, self.written);
+                        self.disk.insert(path.to_owned(), file);
+                        self.looked = false;
+                    }
+                    None => {
+                        let Some(path) = nth(&self.disk, at) else {
+                            return;
+                        };
+                        self.disk.remove(&path);
+                        fs::remove_file(root.join(path)).unwrap();
+                        self.looked = false;
+                    }
+                }
+            }
+            Op::Plug => {
+                let (from, to) = if self.plugged {
+                    (films, away)
+                } else {
+                    (away, films)
+                };
+                fs::rename(from, to).unwrap();
+                self.plugged = !self.plugged;
+                (self.looked, self.watched) = (false, false);
+            }
+            Op::Notice { .. } => {
+                if self.watched {
+                    self.notice(op).await;
+                }
+            }
+            Op::Look | Op::LookTwice | Op::Show => {
+                for _ in 0..1 + usize::from(matches!(op, Op::LookTwice)) {
+                    self.sharer.node.look_again((chat, self.share.clone()));
+                }
+                self.looked().await;
+                self.after_look();
+                if matches!(op, Op::Show) {
+                    self.meet().await;
+                }
+            }
+            Op::Hang => {
+                let answers = self.sharer.node.hold_next_look();
+                self.sharer.node.look_again((chat, self.share.clone()));
+                self.sharer.node.look_is_held().await;
+                assert_eq!(self.own().look, Look::Looking { files: 0 });
+                assert_eq!(self.stamp(), self.sent, "a drive that is gone");
+                self.sharer.node.look_again((chat, self.share.clone()));
+                let other = self.choose_another();
+                worker::ends("another folder is looked through while one hangs", other).await;
+                assert_eq!(self.own().look, Look::Looking { files: 0 });
+                answers.send(()).unwrap();
+                self.looked().await;
+                self.after_look();
+                self.seen.insert("hung");
+            }
+            Op::RestartSharer => {
+                self.sharer.restart().await;
+                self.start().await;
+                self.looked().await;
+                self.after_look();
+                self.seen.insert("restart");
+            }
+            Op::RestartViewer => {
+                let film = self.film.take().map(|film| film.key);
+                let before = self.known().and_then(|known| known.shown);
+                self.viewer.restart().await;
+                self.start_viewer().await;
+                let mut files = self.viewer.node.watch_files();
+                self.viewer.node.lists_read().await.unwrap();
+                // Another one may have come just before the restart.
+                while before.is_some() && self.known().is_none_or(|known| known.shown.is_none()) {
+                    files.changed().await.unwrap();
+                }
+                self.viewer.node.lists_read().await.unwrap();
+                if let Some(before) = before {
+                    // One that is not among them went out since the last look.
+                    let after = self.known().unwrap().shown.unwrap();
+                    let was = self.lists.iter().position(|list| *list == before);
+                    let is = self.lists.iter().rposition(|list| *list == after);
+                    let [was, is] = [was, is].map(|at| at.unwrap_or(self.lists.len()));
+                    assert!(is >= was, "an older list is back");
+                    self.seen.insert("a list shown again");
+                }
+                if let Some(film) = film {
+                    self.after_film(&film).await;
+                }
+            }
+            Op::Get(n) => {
+                self.viewer.node.files_loaded().await.unwrap();
+                self.hear();
+                if let Some(path) = nth(&self.known, n) {
+                    self.get(&path).await;
+                }
+            }
+            Op::GetNewer(n) => {
+                let Some(path) = nth(&self.uses, n).filter(|_| self.plugged) else {
+                    return;
+                };
+                self.written += 1;
+                let size = 10 + self.written as u64;
+                let file = write_at(&films, &path, size, 0, self.written);
+                self.disk.insert(path.clone(), file);
+                self.sharer.node.look_again((chat, self.share.clone()));
+                self.looked().await;
+                self.after_look();
+                self.meet().await;
+                self.get(&path).await;
+                self.meet().await;
+            }
+            Op::Cancel(n) => {
+                // One that is still on its way, if there is any.
+                let mut waits = self.uses.clone();
+                waits.retain(|_, of| !of.saved);
+                if let Some(path) = nth(&waits, n).or_else(|| nth(&self.uses, n)) {
+                    self.cancel(&path).await;
+                }
+            }
+            Op::Remove(n) => {
+                let Some(path) = nth(&self.uses, n) else {
+                    return;
+                };
+                let copy = self.loaded().join(&path);
+                if let Some(of) = self.uses.get_mut(&path)
+                    && of.saved
+                    && !of.removed
+                {
+                    of.removed = true;
+                    if copy.exists() {
+                        fs::remove_file(copy).unwrap();
+                        self.seen.insert("a copy was removed");
+                    }
+                }
+            }
+            Op::Follow(only_later) => {
+                self.hear();
+                if self.known_names.is_empty() || self.follow.is_some() {
+                    return;
+                }
+                let key = (chat, self.share.clone());
+                let node = &self.viewer.node;
+                let followed = node.follow_folder(key, String::new(), only_later);
+                followed.await.unwrap();
+                let skip = self.known_names.iter().filter(|_| only_later);
+                self.follow = Some(skip.cloned().collect());
+                if self.known == self.listed {
+                    self.follow_list();
+                }
+            }
+            Op::StopFollow => {
+                let Some(skip) = self.follow.take() else {
+                    return;
+                };
+                self.stopped.push(skip);
+                let node = &self.viewer.node;
+                let key = (chat, self.share.clone());
+                assert_eq!(node.follows().unwrap().len(), 1);
+                node.stop_follow(key, String::new()).await.unwrap();
+                assert_eq!(node.follows().unwrap(), []);
+                self.uses.retain(|_, of| of.saved || !of.followed);
+                self.seen.insert("no longer followed");
+            }
+            Op::Tight => self.collect().await,
+            Op::MarkSeen(too_late) => self.mark_seen(too_late).await,
+            Op::Meet => self.meet().await,
+            Op::Watch(n) => self.watch(n).await,
+            Op::Asked => self.sharer.node.look_at_files().await.unwrap(),
+        }
+    }
+
+    /// The other one has heard of the end.
+    async fn until_stopped(&mut self) {
+        while !folder(&self.viewer).unwrap().stopped {
+            pass(&mut self.sharer, &self.viewer).await;
+            pass(&mut self.viewer, &self.sharer).await;
+            tokio::select! {
+                () = self.sharer.changed() => {}
+                () = self.viewer.changed() => {}
+            }
+        }
+    }
+
+    /// It ends for both: by the click of the sharer, or with the device.
+    async fn end(mut self, stopped: bool) -> BTreeSet<&'static str> {
+        self.meet().await;
+        if stopped {
+            let (chat, share) = (seed_aud(1), self.share.clone());
+            let node = self.sharer.node.clone();
+            node.stop_folder(chat, share, "stop".into()).await.unwrap();
+            assert_eq!(node.own_folders().unwrap(), []);
+            // Nothing is kept or given for it any more.
+            assert_eq!(node.file_table().unwrap(), []);
+            // Of the folder itself nothing is changed.
+            let root = if self.plugged { "Films" } else { "unplugged" };
+            for (path, file) in &self.disk {
+                let now = on_disk(&self.base.join(root).join(path));
+                assert_eq!(now, *file);
+            }
+        } else {
+            let rows = |device: &Device| {
+                let channels = device
+                    .node
+                    .channels(&[seed_aud(1)], |_| Default::default())
+                    .unwrap();
+                (channels.tokens[&seed_aud(1)], folder(device))
+            };
+            let (token, share) = rows(&self.viewer);
+            self.viewer.apply(&roster(2, false)).await;
+            let (now, same) = rows(&self.viewer);
+            // No entry has changed, but the app must read the row again: it
+            // says that the folder is gone.
+            assert_eq!(same, share);
+            assert_ne!(now, token);
+            self.seen.insert("device removed");
+        }
+        if stopped {
+            self.until_stopped().await;
+        }
+        self.viewer.node.lists_read().await.unwrap();
+        assert_eq!(self.known(), None);
+        assert_eq!(self.viewer.node.folder_uses(), BTreeMap::new());
+        assert_eq!(self.viewer.node.follows().unwrap(), []);
+        if let Some(mut film) = self.film.take() {
+            let node = &self.viewer.node;
+            let gone = worker::ends("the end of a film", node.film_gone(&film.key)).await;
+            gone.unwrap();
+            assert_eq!(node.posted_name(&film.key).await.unwrap(), None);
+            assert!(node.is_film_over(&film.key).await.unwrap());
+            assert!(film.file.0 == 0 || !film.plays().await);
+            self.seen.insert("a film ended");
+        }
+        // What was saved stays with the person.
+        for (path, of) in self.uses.iter().filter(|(_, of)| of.saved && !of.removed) {
+            let above = self.loaded().join(path);
+            let copies = fs::read_dir(above.parent().unwrap()).unwrap();
+            let mut copies = copies.map(|copy| fs::read(copy.unwrap().path()));
+            let kept = copies
+                .any(|copy| copy.is_ok_and(|copy| *blake3::hash(&copy).as_bytes() == of.file.2));
+            assert!(kept, "the copy of {path} is gone");
+        }
+        worker::shutdown(&self.sharer.node, "sharer").await;
+        worker::shutdown(&self.viewer.node, "viewer").await;
+        self.seen
+    }
+}
+
+/// Its name must not begin with a dot, or the folder counts as hidden.
+fn place() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("lalia").tempdir().unwrap()
+}
+
+fn on_disk(file: &Path) -> File {
+    let meta = fs::metadata(file).unwrap();
+    let time = meta.modified().unwrap().duration_since(UNIX_EPOCH);
+    let hash = *blake3::hash(&fs::read(file).unwrap()).as_bytes();
+    let time = time.unwrap().as_millis().try_into().unwrap();
+    (meta.len(), time, hash)
+}
+
+fn write(root: &Path, path: &str, size: u64) -> File {
+    write_at(root, path, size, 0, 0)
+}
+
+/// Each time another second, or a quick change could keep the old time.
+fn write_at(root: &Path, path: &str, size: u64, content: u8, second: i64) -> File {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, vec![content; size as usize]).unwrap();
+    let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + second as u64);
+    let opened = fs::File::options().write(true).open(&file).unwrap();
+    opened.set_modified(time).unwrap();
+    on_disk(&file)
+}
+
+#[test]
+fn a_folder_is_shared_looked_at_and_stopped() {
+    let mut counts = BTreeMap::<_, u64>::new();
+    Hegel::new(|tc: TestCase| {
+        let first = tc.draw(gs::integers::<u64>().max_value(3));
+        let ops = ops(&tc);
+        let stopped = tc.draw(gs::booleans());
+        eprintln!("folder {first} {ops:?} {stopped}");
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        // What Lalia saved in the middle of it stays private.
+        write(&base.join("Films/Lalia"), "from a private chat.txt", 5);
+        let mut seen = BTreeSet::new();
+        worker::run(async {
+            let mut world = World::new(&base, profiles.path(), first).await;
+            for op in &ops {
+                world.step(*op).await;
+            }
+            seen = world.end(stopped).await;
+        });
+        for event in seen {
+            *counts.entry(event).or_default() += 1;
+        }
+    })
+    .settings(Settings::new().test_cases(250))
+    .run();
+    eprintln!("folders {counts:?}");
+    let expected = [
+        "a copy was removed",
+        "a file in a folder",
+        "a list shown again",
+        "a film ended",
+        "a film stayed",
+        "a film that is no longer listed",
+        "a film went with its file",
+        "a newer version",
+        "added",
+        "away",
+        "came by itself",
+        "cancelled while followed",
+        "changed",
+        "device removed",
+        "gone before it was finished",
+        "got",
+        "hung",
+        "no longer followed",
+        "no room for others",
+        "nothing new",
+        "noticed, and told at once",
+        "noticed, and waited for the hour",
+        "restart",
+        "shown to the other",
+        "still being written",
+        "taken away",
+        "watched",
+    ];
+    assert!(
+        expected.iter().all(|e| counts.contains_key(e)),
+        "{counts:?}"
+    );
+}
+
+/// The app brings its panes back once it is known which folders there are. So
+/// every start gets there, whatever does not answer.
+#[test]
+fn every_start_gets_to_know_the_folders() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    let known = async |device: &Device| {
+        let read = device.node.lists_read();
+        worker::ends("reading which folders there are", read)
+            .await
+            .unwrap();
+        device.node.known_shares().expect("it is known")
+    };
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        assert_eq!(known(&world.viewer).await, []);
+        world.meet().await;
+        // Its own folder lies on a drive that is gone.
+        world.sharer.restart().await;
+        let answers = world.sharer.node.hold_next_look();
+        world.start().await;
+        world.sharer.node.look_is_held().await;
+        assert_eq!(known(&world.sharer).await.len(), 1);
+        answers.send(()).unwrap();
+        world.looked().await;
+        // Lalia cannot open its files.
+        let files = profiles.path().join(format!("other/{VIEWER}.sqlite-files"));
+        assert!(files.is_dir());
+        world.viewer.node.shutdown().await.unwrap();
+        fs::rename(&files, base.join("files")).unwrap();
+        fs::write(&files, "").unwrap();
+        world.viewer.restart().await;
+        world.start_viewer().await;
+        let shares = known(&world.viewer).await;
+        assert_eq!((shares.len(), shares[0].1.list), (1, ListState::NotHere));
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// Only what may be shared starts a look, and reading it starts none.
+#[test]
+fn a_private_change_starts_no_look() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    let marked = "loaded/.lalia-loaded";
+    for path in ["a.txt", ".hidden/b.txt", "Lalia/a.txt", "c/d.txt", marked] {
+        write(&films, path, 3);
+    }
+    worker::run(async {
+        let device = Device::open(SHARER, profiles.path()).await;
+        device.apply(&roster(1, true)).await;
+        let node = &device.node;
+        let downloads = films.join("Lalia").to_str().unwrap().to_owned();
+        node.start_folders(downloads).await.unwrap();
+        assert!(node.choose_folder(seed_aud(1), films.clone()));
+        until(&device, |d| {
+            matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+        })
+        .await;
+        node.share_folder("share".into()).await.unwrap();
+        settled(&device).await;
+        let changes = [
+            (".new", None),
+            (".hidden/b.txt", None),
+            ("Lalia/new.txt", None),
+            ("film.mkv.part", None),
+            ("loaded/film.mkv", None),
+            ("c/x.CRDOWNLOAD", None),
+            ("c/new.txt", Some("c/new.txt")),
+            ("e/f/g.txt", Some("e")),
+        ];
+        for (n, (path, told)) in changes.into_iter().enumerate() {
+            fs::read(films.join("a.txt")).unwrap();
+            fs::read_dir(&films).unwrap().for_each(drop);
+            write(&films, path, 4);
+            // The system tells of everything in its order.
+            let last = format!("{n}.txt");
+            write(&films, &last, 1);
+            let mut news = node.folder_news(&last).await;
+            // One file can be told of more than once.
+            news.retain(|path| !path.starts_with(|c: char| c.is_ascii_digit()));
+            assert_eq!(news, told.into_iter().map(str::to_owned).collect());
+        }
+        while folder(&device).unwrap().list.unwrap().files != 12 {
+            node.folder_noticed().await;
+            settled(&device).await;
+        }
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// A drive can be gone for hours. Only its own share waits for it.
+#[test]
+fn a_look_that_hangs_holds_up_nothing_else() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let device = Device::open(SHARER, profiles.path()).await;
+        device.apply(&roster(1, true)).await;
+        let node = &device.node;
+        let downloads = base.join("Lalia").to_str().unwrap().to_owned();
+        node.start_folders(downloads).await.unwrap();
+        for name in ["gone", "here"] {
+            write(&base.join(name), "a.txt", 1);
+            assert!(node.choose_folder(seed_aud(1), base.join(name)));
+            until(&device, |d| {
+                matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+            })
+            .await;
+            node.share_folder(name.into()).await.unwrap();
+            settled(&device).await;
+        }
+        // Sorted by where they lie.
+        let [gone, here] = &node.own_folders().unwrap()[..] else {
+            panic!("two folders are shared")
+        };
+        let answers = node.hold_next_look();
+        node.look_again((seed_aud(1), gone.share.share.clone()));
+        node.look_is_held().await;
+        let looks = || {
+            let own = node.own_folders().unwrap();
+            [own[0].look, own[1].look]
+        };
+        node.look_again((seed_aud(1), here.share.share.clone()));
+        let other = until(&device, |_| looks()[1] == Look::Quiet);
+        worker::ends("the look at another shared folder", other).await;
+        for (folder, shared) in [("gone/x", true), ("here", true), ("Lalia", false)] {
+            let asked = node.is_in_shared_folder(base.join(folder));
+            let asked = worker::ends("the question where a file is saved", asked).await;
+            assert_eq!(asked.unwrap(), shared, "{folder}");
+        }
+        assert_eq!(looks()[0], Look::Looking { files: 0 });
+        let stopped = node.stop_folder(seed_aud(1), gone.share.share.clone(), "stop".into());
+        worker::ends("the end of the share", stopped).await.unwrap();
+        assert_eq!(node.own_folders().unwrap().len(), 1);
+        worker::ends("closing Lalia", worker::shutdown(node, "sharer")).await;
+        answers.send(()).unwrap();
+    });
+}
+
+/// One device that shares this folder. Every look at it has ended.
+async fn sharing(base: &Path, profiles: &Path, watches: Option<Watches>) -> Device {
+    let device = Device::open(SHARER, profiles).await;
+    device.apply(&roster(1, true)).await;
+    device.node.set_watches(watches);
+    let downloads = base.join("Lalia").to_str().unwrap().to_owned();
+    device.node.start_folders(downloads).await.unwrap();
+    share_another(&device, &base.join("Films")).await;
+    device
+}
+
+async fn share_another(device: &Device, folder: &Path) {
+    let node = &device.node;
+    assert!(node.choose_folder(seed_aud(1), folder.to_owned()));
+    until(device, |d| {
+        matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+    })
+    .await;
+    let action = folder.to_str().unwrap().to_owned();
+    node.share_folder(action).await.unwrap();
+    settled(device).await;
+}
+
+/// A chosen folder waits for the click on "Share", and another one gets a new
+/// list meanwhile. Each keeps its own place.
+#[test]
+fn a_new_list_does_not_take_the_folder_that_waits() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let [films, music] = ["Films", "Music"].map(|name| base.join(name));
+    write(&films, "old.txt", 1);
+    write(&music, "song.txt", 2);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        assert!(node.choose_folder(seed_aud(1), music.clone()));
+        until(&device, |d| {
+            matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+        })
+        .await;
+        write(&films, "new.txt", 3);
+        node.folder_news("new.txt").await;
+        settled(&device).await;
+        let there = ["new.txt", "old.txt"];
+        let there = there.map(|path| (path.to_owned(), on_disk(&films.join(path))));
+        let list = folder(&device).unwrap().list.unwrap();
+        assert_eq!(list.hash, list_of(&there.into()), "the list is old");
+        node.share_folder("music".into()).await.unwrap();
+        settled(&device).await;
+        let own = node.own_folders().unwrap();
+        let roots: BTreeSet<_> = own.iter().map(|f| f.share.root.as_str()).collect();
+        assert_eq!(roots, [&films, &music].map(|p| p.to_str().unwrap()).into());
+        assert_ne!(own[0].share.share, own[1].share.share);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// The next thing that is due begins.
+fn goes_on(device: &Device) {
+    let due = device.node.folders_due().expect("something is due");
+    device.advance(due.max(device.now()));
+}
+
+/// No disk answers until what this gives is dropped.
+fn hold_disks(holds: Arc<Mutex<()>>) -> mpsc::Sender<()> {
+    let ((end, ended), (says, held)) = (mpsc::channel(), mpsc::channel());
+    std::thread::spawn(move || {
+        let _held = holds.lock().unwrap();
+        says.send(()).unwrap();
+        ended.recv().ok();
+    });
+    held.recv().unwrap();
+    end
+}
+
+/// A file is changed after it was read, while another one is still read with
+/// it. Nobody clicks, and the list does not keep what is no longer there.
+#[test]
+fn a_change_after_the_read_is_not_lost() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "old.txt", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        write_at(&films, "a.txt", 3, 1, 1);
+        write(&films, "b.txt", 4);
+        // The system has told of both when it tells of this one.
+        write(&films, "c.txt", 2);
+        node.folder_news("c.txt").await;
+        // The small ones are read first.
+        let held = hold_disks(node.disk_holds());
+        let hung = node.only_hung(films.join("b.txt"), 0);
+        // The look, and the question a minute later.
+        goes_on(&device);
+        node.looks_end().await.unwrap();
+        goes_on(&device);
+        tokio::task::spawn_blocking(move || hung.recv().unwrap())
+            .await
+            .unwrap();
+        write_at(&films, "a.txt", 5, 2, 2);
+        node.folder_news("a.txt").await;
+        drop(held);
+        settled(&device).await;
+        let there = ["a.txt", "b.txt", "c.txt", "old.txt"];
+        let there = there.map(|path| (path.to_owned(), on_disk(&films.join(path))));
+        let list = folder(&device).unwrap().list.unwrap();
+        assert_eq!(list.hash, list_of(&there.into()), "the list is old");
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// A computer lets a program watch only so many folders. Then the person hears
+/// that a click is needed, and a click finds everything.
+#[test]
+fn a_folder_that_is_not_watched_says_so() {
+    for watches in [Watches::None, Watches::Only(0), Watches::Only(1)] {
+        let (base, profiles) = (place(), place());
+        let base = fs::canonicalize(base.path()).unwrap();
+        let films = base.join("Films");
+        write(&films, "a.txt", 1);
+        write(&films, "b/c.txt", 1);
+        worker::run(async {
+            let device = sharing(&base, profiles.path(), Some(watches)).await;
+            let node = &device.node;
+            let own = || node.own_folders().unwrap().remove(0);
+            let files = || folder(&device).unwrap().list.unwrap().files;
+            let is_silent = |silent: bool| {
+                let own = own();
+                assert_eq!(own.silent, silent, "{watches:?} {own:?}");
+                assert_eq!((own.look, own.problem), (Look::Quiet, None), "{watches:?}");
+            };
+            is_silent(true);
+            assert_eq!(files(), 2);
+            write(&films, "b/new.txt", 1);
+            let click = || node.look_again((seed_aud(1), own().share.share));
+            click();
+            settled(&device).await;
+            is_silent(true);
+            assert_eq!(files(), 3, "{watches:?}");
+            // Another program has given some back.
+            node.set_watches(None);
+            click();
+            settled(&device).await;
+            is_silent(false);
+            write(&films, "b/newer.txt", 1);
+            node.folder_noticed().await;
+            settled(&device).await;
+            assert_eq!(files(), 4, "{watches:?}");
+            worker::shutdown(node, "sharer").await;
+        });
+    }
+}
+
+/// A drive goes in the minute in which a new file on it waits to be asked
+/// again: when that file is asked, or in a look before that. Only its own
+/// share waits.
+#[cfg(unix)]
+#[test]
+fn a_file_that_does_not_answer_holds_up_nothing_else() {
+    use lalia_node::sync::folders::observe::silence;
+    for (looks, comes_back) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (base, profiles) = (place(), place());
+        let base = fs::canonicalize(base.path()).unwrap();
+        let (films, here) = (base.join("Films"), base.join("here"));
+        write(&films, "a.txt", 1);
+        write(&here, "a.txt", 1);
+        worker::run(async {
+            let device = sharing(&base, profiles.path(), None).await;
+            share_another(&device, &here).await;
+            let node = &device.node;
+            node.lists_read().await.unwrap();
+            let own = |root: &Path| {
+                let mut own = node.own_folders().unwrap();
+                own.retain(|own| Path::new(&own.share.root) == root);
+                own.remove(0)
+            };
+            let files = |root: &Path| {
+                let share = own(root).share.share;
+                let known = node.known_shares().unwrap();
+                let known = known.into_iter().find(|((_, known), ..)| *known == share);
+                known.unwrap().1.files.len()
+            };
+            // Moved in, it is one notice of the system. Written there, it is
+            // several, and a late one asks for another look.
+            write(&base, "new.txt", 1);
+            fs::rename(base.join("new.txt"), films.join("new.txt")).unwrap();
+            node.folder_noticed().await;
+            goes_on(&device);
+            node.looks_end().await.unwrap();
+            let drive = Arc::new(silence::drive(films.clone()));
+            if looks {
+                node.look_again((seed_aud(1), own(&films).share.share));
+            } else {
+                goes_on(&device);
+            }
+            let asked = drive.clone();
+            tokio::task::spawn_blocking(move || asked.is_asked())
+                .await
+                .unwrap();
+            // Every screen asks this, and must not wait for the drive.
+            let asks = node.clone();
+            let state = tokio::task::spawn_blocking(move || asks.own_folders().map(drop));
+            let state = worker::ends("the question how the folders stand", state).await;
+            state.unwrap().unwrap();
+            let waits = if looks {
+                Look::Looking { files: 0 }
+            } else {
+                Look::Reading { left: 1 }
+            };
+            assert_eq!((own(&films).look, own(&films).problem), (waits, None));
+            // The other one still hears, looks, asks and tells.
+            write(&here, "new.txt", 1);
+            node.folder_noticed().await;
+            let told = until(&device, |d| {
+                if let Some(due) = d.node.folders_due() {
+                    d.advance(due.max(d.now()));
+                }
+                files(&here) == 2
+            });
+            worker::ends("the list of another folder", told).await;
+            assert_eq!((files(&films), own(&films).look), (1, waits));
+            if comes_back {
+                drop(drive);
+                settled(&device).await;
+                node.lists_read().await.unwrap();
+                assert_eq!((files(&films), own(&films).look), (2, Look::Quiet));
+                worker::shutdown(node, "sharer").await;
+            } else {
+                let stopped = node.stop_folder(seed_aud(1), own(&films).share.share, "stop".into());
+                worker::ends("the end of the share", stopped).await.unwrap();
+                worker::ends("closing Lalia", worker::shutdown(node, "sharer")).await;
+                drop(drive);
+            }
+        });
+    }
+}
+
+/// Nobody has confirmed the other place.
+#[cfg(unix)]
+#[test]
+fn a_shared_folder_that_became_a_link_is_not_followed() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    write(&base.join("Films"), "a.txt", 1);
+    write(&base.join("private"), "secret.txt", 1);
+    worker::run(async {
+        let device = Device::open(SHARER, profiles.path()).await;
+        device.apply(&roster(1, true)).await;
+        let node = &device.node;
+        let downloads = base.join("Lalia").to_str().unwrap().to_owned();
+        node.start_folders(downloads).await.unwrap();
+        assert!(node.choose_folder(seed_aud(1), base.join("Films")));
+        until(&device, |d| {
+            matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+        })
+        .await;
+        node.share_folder("share".into()).await.unwrap();
+        settled(&device).await;
+        let before = folder(&device);
+        fs::rename(base.join("Films"), base.join("Old")).unwrap();
+        std::os::unix::fs::symlink(base.join("private"), base.join("Films")).unwrap();
+        // Known by the path that was confirmed. Nobody asks where it leads now.
+        let private = node.is_in_shared_folder(base.join("private")).await;
+        assert!(!private.unwrap(), "the other place is not shared");
+        let own = node.own_folders().unwrap().remove(0);
+        node.look_again((seed_aud(1), own.share.share));
+        settled(&device).await;
+        let own = node.own_folders().unwrap().remove(0);
+        assert_eq!(own.look, Look::Away);
+        assert!(own.problem.unwrap().contains("another place"));
+        assert_eq!(folder(&device), before);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// Lalia has saved files on a drive that is off now. That holds up only what
+/// lies on it.
+#[cfg(unix)]
+#[test]
+fn a_silent_download_folder_holds_up_no_other_one() {
+    use lalia_node::sync::folders::observe::silence;
+    // A drive can also be mounted in the middle of what is shared, and one
+    // beside it can be reached through a link. A newer folder may follow.
+    for (inside, through_link, earlier) in [
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        eprintln!("inside={inside} through_link={through_link} earlier={earlier}");
+        let (base, profiles) = (place(), place());
+        let base = fs::canonicalize(base.path()).unwrap();
+        write(&base.join("Films"), "a.txt", 1);
+        let drive = base.join(if inside { "Films/drive" } else { "drive" });
+        write(&drive, "private.txt", 1);
+        std::os::unix::fs::symlink(&drive, base.join("way")).unwrap();
+        worker::run(async {
+            let device = Device::open(SHARER, profiles.path()).await;
+            device.apply(&roster(1, true)).await;
+            let node = &device.node;
+            let silent = silence::drive(drive.clone());
+            let start = async |folder: PathBuf| {
+                let folder = folder.to_str().unwrap().to_owned();
+                let started = node.start_folders(folder);
+                let what = "the start with a silent download folder";
+                worker::ends(what, started).await.unwrap();
+            };
+            let way = base.join("way");
+            start(if through_link { way } else { drive }).await;
+            if earlier {
+                start(base.join("new")).await;
+            }
+            assert!(node.choose_folder(seed_aud(1), base.join("Films")));
+            let reviewed = until(&device, |d| {
+                matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+            });
+            worker::ends("the first look at a folder on another disk", reviewed).await;
+            let Some(FirstLook::Reviewed(review)) = node.first_look() else {
+                panic!("it was reviewed")
+            };
+            assert_eq!((review.files, review.left_out.own), (1, inside.into()));
+            node.share_folder("share".into()).await.unwrap();
+            let looked = settled(&device);
+            worker::ends("the look at a folder on another disk", looked).await;
+            assert_eq!(folder(&device).unwrap().list.unwrap().files, 1);
+            let asked = node.is_in_shared_folder(base.join("Films/new"));
+            let asked = worker::ends("the question where a file is saved", asked).await;
+            assert!(asked.unwrap());
+            worker::ends("closing Lalia", worker::shutdown(node, "sharer")).await;
+            drop(silent);
+        });
+    }
+}
+
+/// Two names in the shared folder can be one name on the disk of who loads
+/// them, and the person can have put something there. All of it arrives beside
+/// each other, and nothing goes through a link.
+#[test]
+fn names_that_fall_together_all_arrive() {
+    // What the person has put there, and which name comes first.
+    for (there, turned) in [
+        (0, false),
+        (0, true),
+        (1, false),
+        (1, true),
+        (2, false),
+        (2, true),
+    ] {
+        let paths = [
+            "a:b.txt", "a_b.txt", "x?/f", "x*/f", "x_/g", "e_", "e:/f", "CON", "_CON",
+        ];
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        worker::run(async {
+            let mut world = World::new(&base, profiles.path(), 1).await;
+            world.meet().await;
+            // This makes the folder for the copies.
+            world.get("a.txt").await;
+            world.meet().await;
+            let outside = base.join("outside");
+            fs::create_dir(&outside).unwrap();
+            match there {
+                0 => {}
+                #[cfg(unix)]
+                1 => std::os::unix::fs::symlink(&outside, world.loaded().join("x_")).unwrap(),
+                _ => fs::write(world.loaded().join("x_"), "mine").unwrap(),
+            }
+            for (n, path) in paths.iter().enumerate() {
+                world.write(path, n + 2);
+            }
+            world
+                .sharer
+                .node
+                .look_again((seed_aud(1), world.share.clone()));
+            world.looked().await;
+            world.after_look();
+            world.meet().await;
+            let mut left = paths;
+            if turned {
+                left.reverse();
+            }
+            // Some come one by one, and the others all at once after a restart.
+            for (n, path) in left.into_iter().enumerate() {
+                world.get(path).await;
+                match n {
+                    0..=3 => world.meet().await,
+                    4 => world.step(Op::RestartViewer).await,
+                    _ => {}
+                }
+            }
+            world.meet().await;
+            let loaded = world.loaded();
+            let mut copies = BTreeSet::new();
+            for ((_, path), (row, _)) in world.viewer.node.folder_uses() {
+                let lalia_core::Save::Done { folder, name } = row.save else {
+                    panic!("{path} is not saved")
+                };
+                let copy = Path::new(&folder).join(name);
+                assert!(copy.starts_with(&loaded), "{copy:?}");
+                assert_eq!(fs::canonicalize(&copy).unwrap(), copy);
+                assert_eq!(fs::metadata(&copy).unwrap().len(), row.file.size);
+                assert!(copies.insert(copy), "one copy for two files");
+            }
+            assert_eq!(copies.len(), paths.len() + 1);
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+            let numbered = copies
+                .iter()
+                .filter(|c| c.to_str().unwrap().contains("(2)"));
+            assert!(numbered.count() >= 4, "{copies:?}");
+            if there == 2 {
+                assert_eq!(fs::read(loaded.join("x_")).unwrap(), b"mine");
+            }
+            worker::shutdown(&world.sharer.node, "sharer").await;
+            worker::shutdown(&world.viewer.node, "viewer").await;
+        });
+    }
+}
+
+/// The folder with the copies is the person's: it can be on a stick or have
+/// another name. Nothing is put into its place by itself.
+#[test]
+fn a_folder_of_copies_that_is_gone_is_not_made_by_itself() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        world.step(Op::Follow(false)).await;
+        world.meet().await;
+        let (loaded, away) = (world.loaded(), base.join("Viewer/away"));
+        fs::rename(&loaded, &away).unwrap();
+        world.write("new.txt", 7);
+        let key = (seed_aud(1), world.share.clone());
+        world.sharer.node.look_again(key.clone());
+        world.looked().await;
+        world.after_look();
+        world.sharer.knows(&world.viewer);
+        let problem = |world: &World| {
+            let follows = world.viewer.node.follows().unwrap();
+            follows[0].2.clone()
+        };
+        while problem(&world).is_none() {
+            pass(&mut world.sharer, &world.viewer).await;
+            pass(&mut world.viewer, &world.sharer).await;
+            let mut files = world.viewer.node.watch_files();
+            if problem(&world).is_some() {
+                break;
+            }
+            tokio::select! {
+                () = world.sharer.changed() => {}
+                () = world.viewer.changed() => {}
+                r = files.changed() => r.unwrap(),
+            }
+        }
+        assert!(problem(&world).unwrap().contains("not there"));
+        assert!(!loaded.exists(), "nobody has asked for a new one");
+        let new = (key, "new.txt".to_owned());
+        assert!(!world.viewer.node.folder_uses().contains_key(&new));
+        // Back again: the next change of anything asks for it.
+        fs::rename(&away, &loaded).unwrap();
+        world.step(Op::RestartViewer).await;
+        world.meet().await;
+        assert_eq!(problem(&world), None);
+        assert_eq!(fs::read(loaded.join("new.txt")).unwrap(), [0; 7]);
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// Who follows a folder does not click. Its files come when the folder for
+/// them is back, also without a newer list.
+#[test]
+fn a_followed_file_waits_for_its_folder_without_a_click() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        // Nobody can give it, so it is not here before its folder goes.
+        world.step(Op::Plug).await;
+        world.step(Op::Follow(false)).await;
+        world.meet().await;
+        let (loaded, away) = (world.loaded(), base.join("Viewer/away"));
+        fs::rename(&loaded, &away).unwrap();
+        world.step(Op::Plug).await;
+        let key = ((seed_aud(1), world.share.clone()), "a.txt".to_owned());
+        let state = |world: &World| world.viewer.node.folder_uses()[&key].1.clone();
+        world.viewer.knows(&world.sharer);
+        passes(&mut world, |w| matches!(state(w), FileState::NotThere(_))).await;
+        world.viewer.node.files_rest().await.unwrap();
+        let first = world.viewer.node.files_due().expect("the first try");
+        world.viewer.advance(first);
+        let later = |d: &Device| d.node.files_due().is_some_and(|due| due > first);
+        until(&world.viewer, later).await;
+        assert!(matches!(state(&world), FileState::NotThere(_)));
+        assert!(!loaded.exists(), "it was made");
+        fs::rename(&away, &loaded).unwrap();
+        let second = world.viewer.node.files_due().expect("the second try");
+        world.viewer.advance(second);
+        until(&world.viewer, |_| {
+            matches!(state(&world), FileState::Saved(_))
+        })
+        .await;
+        assert_eq!(fs::read(loaded.join("a.txt")).unwrap(), [0; 1]);
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// A list comes while a click waits for the disk. The click was on what the
+/// list before it said, and what comes of it is as the new one says.
+#[test]
+fn a_click_that_a_list_overtakes_follows_that_list() {
+    enum Click {
+        Follow,
+        Changed,
+        Gone,
+    }
+    for click in [Click::Follow, Click::Changed, Click::Gone] {
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        worker::run(async {
+            let mut world = World::new(&base, profiles.path(), 1).await;
+            world.write("b.txt", 2);
+            let key = (seed_aud(1), world.share.clone());
+            world.sharer.node.look_again(key.clone());
+            world.looked().await;
+            world.after_look();
+            world.meet().await;
+            let node = world.viewer.node.clone();
+            let old = world.known["b.txt"];
+            let clicked = async {
+                if matches!(click, Click::Follow) {
+                    let all = node.follow_folder(key.clone(), String::new(), false);
+                    return all.await.unwrap();
+                }
+                let pick = Pick {
+                    key: key.clone(),
+                    path: "b.txt".into(),
+                    size: old.0,
+                    hash: Some(BlobHash::from_bytes(old.2)),
+                };
+                let got = node.get_folder_files(vec![pick]).await.unwrap();
+                assert_eq!(got, [PickState::Good]);
+            };
+            let mut clicked = std::pin::pin!(clicked);
+            let held = node.hold_clicks().await;
+            let waits = n0_future::future::poll_once(&mut clicked).await;
+            assert!(waits.is_none(), "the click did not wait");
+
+            match click {
+                Click::Follow | Click::Changed => world.write("b.txt", 7),
+                Click::Gone => {
+                    fs::remove_file(base.join("Films/b.txt")).unwrap();
+                    world.disk.remove("b.txt");
+                }
+            }
+            world.sharer.node.look_again(key.clone());
+            world.looked().await;
+            world.after_look();
+            world.meet().await;
+            node.lists_read().await.unwrap();
+            let followed = node.lists_followed();
+            worker::ends("the new list is followed", followed).await;
+            drop(held);
+            clicked.await;
+            // Before that a file that is still wanted looks like one that is not.
+            node.files_loaded().await.unwrap();
+
+            let listed = world.listed.get("b.txt").map(|file| file.2);
+            let wanted = |device: &Device| {
+                let uses = device.node.folder_uses();
+                let of = uses.get(&(key.clone(), "b.txt".to_owned()));
+                of.map(|(row, _)| *row.file.hash.as_bytes())
+            };
+            let follows = until(&world.viewer, |viewer| wanted(viewer) == listed);
+            worker::ends("the click takes what the new list says", follows).await;
+            worker::shutdown(&world.sharer.node, "sharer").await;
+            worker::shutdown(&world.viewer.node, "viewer").await;
+        });
+    }
+}
+
+/// The lists are being read while the person clicks Follow for the first time,
+/// and the folder for the copies vanishes at once. The person is told why
+/// nothing comes, and it comes when the folder is back.
+#[test]
+fn a_folder_that_vanishes_at_the_click_is_told_and_asked_again() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        let node = world.viewer.node.clone();
+        let key = (seed_aud(1), world.share.clone());
+        let problem = || node.follows().unwrap()[0].2.clone();
+        let goes_on = worker::ends("the lists are read again", node.hold_lists()).await;
+        let turn = node.hold_follow(key.clone()).await;
+        let follow = node.follow_folder(key.clone(), String::new(), false);
+        follow.await.unwrap();
+        let (loaded, away) = (world.loaded(), base.join("Viewer/away"));
+        fs::rename(&loaded, &away).unwrap();
+        drop(turn);
+        let what = "the click has found no folder";
+        worker::ends(what, node.lists_followed()).await;
+        assert!(problem().unwrap().contains("not there"));
+
+        goes_on.send(()).unwrap();
+        node.lists_read().await.unwrap();
+        worker::ends("the lists are followed", node.lists_followed()).await;
+        let told = problem().is_some_and(|why| why.contains("not there"));
+        assert!(told, "nothing comes, and nobody says why");
+
+        fs::rename(&away, &loaded).unwrap();
+        // The next change of anything asks for it.
+        drop(worker::ends("a change", node.hold_lists()).await);
+        let wants = |device: &Device| {
+            let uses = device.node.folder_uses();
+            uses.contains_key(&(key.clone(), "a.txt".to_owned()))
+        };
+        worker::ends("it is asked again", until(&world.viewer, wants)).await;
+        worker::ends("the lists are followed", node.lists_followed()).await;
+        assert_eq!(problem(), None);
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// Two lists came after the one on the screen, and only the first of them is
+/// here. So it is shown while Lalia still has the one that the person marks as
+/// seen. That counts, and what came since is new.
+#[test]
+fn a_list_that_was_just_replaced_can_be_marked() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        world.sharer.knows(&world.viewer);
+        let node = world.viewer.node.clone();
+        // Each reading of the lists waits, and the next one is told to wait
+        // before it goes on.
+        let mut goes_on = worker::ends("a reading", node.hold_lists()).await;
+        let mut sent = Vec::new();
+        for (path, last) in [("b.txt", false), ("c.txt", true)] {
+            world.write(path, 2);
+            let key = (seed_aud(1), world.share.clone());
+            world.sharer.node.look_again(key);
+            world.looked().await;
+            world.after_look();
+            let list = *world.lists.last().unwrap();
+            sent.push(list);
+            let named = |world: &World| {
+                let now = folder(&world.viewer).unwrap().list;
+                now.is_some_and(|now| now.hash == list)
+            };
+            let names = passes(&mut world, named);
+            worker::ends("the name of the list", names).await;
+            let next = node.hold_lists().await;
+            std::mem::replace(&mut goes_on, next).send(()).unwrap();
+            // It is wanted now, and the first of them comes.
+            let comes = passes(&mut world, |world| {
+                let rows = world.viewer.node.file_table().unwrap();
+                let mut rows = rows.iter().filter(|row| row.file.hash == list);
+                rows.any(|row| last || row.bytes == Bytes::Here)
+            });
+            worker::ends("the list itself", comes).await;
+        }
+        let next = node.hold_lists().await;
+        std::mem::replace(&mut goes_on, next).send(()).unwrap();
+        let shown = |world: &World| world.known().unwrap().shown;
+        let shows = passes(&mut world, |world| shown(world) == Some(sent[0]));
+        worker::ends("the first of them is shown", shows).await;
+
+        let after_the_click = async {
+            node.mark_folders_seen(Vec::new()).await.unwrap();
+            goes_on.send(()).unwrap();
+        };
+        tokio::join!(biased; world.mark_seen(false), after_the_click);
+        worker::ends("the last list", world.meet()).await;
+        assert!(world.marked.is_some(), "the click was lost");
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+/// Let everything through between the two until it holds.
+async fn passes(world: &mut World, done: impl Fn(&World) -> bool) {
+    let mut files = world.viewer.node.watch_files();
+    while !done(world) {
+        pass(&mut world.sharer, &world.viewer).await;
+        pass(&mut world.viewer, &world.sharer).await;
+        if done(world) {
+            return;
+        }
+        tokio::select! {
+            () = world.sharer.changed() => {}
+            () = world.viewer.changed() => {}
+            r = files.changed() => r.unwrap(),
+        }
+    }
+}

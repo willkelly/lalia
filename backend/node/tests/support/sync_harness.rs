@@ -10,7 +10,7 @@ use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode};
 use lalia_core::{CoreConfig, ManualClock, StoreFault};
 use lalia_node::LinkClock;
-use lalia_node::link_io::{ALPN, AudienceStream, IoFuture, Socket, Streams, Transport};
+use lalia_node::link_io::{ALPN, AudienceStream, IoFuture, Opener, Socket, Streams, Transport};
 use lalia_node::sync::{Node, Setup};
 use lalia_proto::ids::DeviceId;
 use lalia_proto::link::{Frame, Handle, State};
@@ -53,7 +53,7 @@ fn own_address() -> Ipv4Addr {
 }
 
 // The Links of these tests never touch the endpoint. Only files do.
-async fn endpoint(seed: u8) -> Endpoint {
+pub async fn endpoint(seed: u8) -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(iroh::SecretKey::from_bytes(&seed_sk(seed).to_bytes()))
@@ -71,8 +71,10 @@ pub fn introduce(a: &Node, b: &Node) {
     for (a, b) in [(a, b), (b, a)] {
         let b = b.endpoint();
         let addr = EndpointAddr::new(b.id()).with_ip_addr(b.bound_sockets()[0]);
-        let lookup = a.endpoint().address_lookup().unwrap();
-        lookup.add(MemoryLookup::from_endpoint_info([addr]));
+        let a = a.endpoint();
+        a.address_lookup()
+            .unwrap()
+            .add(MemoryLookup::from_endpoint_info([addr]));
     }
 }
 
@@ -94,7 +96,17 @@ fn setup(
         transport,
         deadlines: Arc::new(Frozen),
         clock: Arc::new(ManualClock::new(now)),
+        screen: Arc::new(lalia_screen::NoScreen),
+        entropy: lalia_node::Entropy::system(),
     }
+}
+
+/// Files go over the endpoint, everything else over the route.
+pub fn over(endpoint: Endpoint, transport: Option<Arc<dyn Transport>>) -> Arc<dyn Transport> {
+    Arc::new(ManualRoute {
+        endpoint,
+        transport,
+    })
 }
 
 struct ManualRoute {
@@ -113,9 +125,29 @@ impl Transport for ManualRoute {
             None => Box::pin(pending()),
         }
     }
+
+    fn closed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        match &self.transport {
+            Some(route) => route.closed(),
+            None => Box::pin(pending()),
+        }
+    }
+
+    fn opener(&self) -> Arc<dyn Opener> {
+        self.transport
+            .as_ref()
+            .expect("a history of Links")
+            .opener()
+    }
+
     fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
         let dial = self.endpoint.files(peer);
+        let route = self.transport.as_ref().map(|route| route.files(peer));
         Box::pin(async move {
+            // A route never connects here. It can only keep the dial waiting.
+            if let Some(route) = route {
+                route.await.ok();
+            }
             let dialled = dial.await;
             // A dial that nobody answers must end because something happened,
             // not because the network library gives up some time.
@@ -150,10 +182,7 @@ pub async fn configured(
     transport: Option<Arc<dyn Transport>>,
 ) -> Setup {
     let endpoint = endpoint(seed).await;
-    let route = Arc::new(ManualRoute {
-        endpoint: endpoint.clone(),
-        transport,
-    });
+    let route = over(endpoint.clone(), transport);
     setup(seed, core.clone(), endpoint, route, NOW)
 }
 

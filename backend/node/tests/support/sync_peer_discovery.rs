@@ -667,7 +667,7 @@ fn check_peer(h: &History, p: &Peer, rooms: &[Room]) {
                 }
             ));
         }
-        h.features.check(p, Personal.a(), &[a]);
+        h.features.check(p, Personal.a(), &[a], &BTreeSet::new());
     }
 }
 
@@ -688,6 +688,10 @@ pub(super) async fn fresh(dir: &std::path::Path, clocks: [i64; 3]) -> History {
         head,
         dir: dir.to_owned(),
         early: false,
+        bridge: false,
+        unconfirmed: None,
+        confirmed_later: false,
+        before_joining: BTreeSet::new(),
         hold: false,
         connected: None,
         secondary: None,
@@ -703,13 +707,21 @@ pub(super) async fn fresh(dir: &std::path::Path, clocks: [i64; 3]) -> History {
         unsent: None,
         damaged: None,
         shared: 0,
+        said: 0,
+        into_nothing: BTreeMap::new(),
+        moved: 0,
+        contacts: Vec::new(),
         credit: Default::default(),
         restored: Default::default(),
         retired: Vec::new(),
         after: Vec::new(),
+        call: Vec::new(),
         quiet: Default::default(),
         tight: None,
         limits: None,
+        gone: None,
+        late_page: Default::default(),
+        run: Default::default(),
     }
 }
 

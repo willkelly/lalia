@@ -13,7 +13,7 @@ pub struct Manifest {
     pub keys: u64,
     /// [`crate::Keys::sha256`] of the list in the app. A new list needs a new generation.
     pub list: [u8; 32],
-    /// Counts the releases within a generation.
+    /// Counts all releases, also over the generations: the starter takes the highest folder.
     pub number: u64,
     /// For people only; nothing is decided by it.
     pub version: String,

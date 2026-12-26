@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/gestures.dart' show kSecondaryButton;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -26,7 +26,6 @@ CoreSnapshot _view(
   String? error,
   String? before,
   String? searchKey,
-  String? creationKey,
   bool incoming = false,
   Row? echo,
 }) => CoreSnapshot(
@@ -52,7 +51,6 @@ CoreSnapshot _view(
           'kind': 'channel',
           'encrypted': true,
           'search_key': ?searchKey,
-          'creation_key': ?creationKey,
         },
       if (listed) _chat.toJson(),
     ],
@@ -265,7 +263,7 @@ void main() {
       final sent = waiting.removeAt(at);
       final create = sent.command.op == 'create_channel';
       final before = roster.length;
-      final asked = s.dialog;
+      final asked = s.dialog, title = s.title;
       final result = done
           ? core(sent.command)
           : (error: null, created: null, spent: null);
@@ -285,27 +283,21 @@ void main() {
       }
       final error = fault ?? result.error;
       if (error == null) return;
-      // In the dialog that asked, or above the chat if that is closed.
+      if (title != null && title.sent == sent.seq && s.title == null) {
+        // The answer was lost, but the list shows the name that was asked for.
+        expect(fault, isNotNull);
+        expect(s.chat(title.chat)!.name, sent.command.args['to']);
+        return;
+      }
+      // Where it was asked, or above the chat if that is closed.
       final shown = switch (asked) {
+        _ when title?.sent == sent.seq => s.title!.error,
         NewChannelDialog() when create => s.creation.error,
         ChannelDialog(sent: final seq) when seq == sent.seq =>
           (s.dialog! as ChannelDialog).error,
         _ => s.lastError,
       };
       expect(shown, contains(error), reason: 'every refusal is shown');
-      if ((asked, s.dialog) case (
-        final ChannelDialog old,
-        final ChannelDialog now,
-      ) when old.name != now.name) {
-        expect(now.name, s.chat(now.chat)!.name);
-        expect(now.error, contains(now.name), reason: 'the new name is said');
-      }
-    }
-
-    void open(ChannelChange change) {
-      if (roster.isEmpty) return;
-      final id = tc.draw(sampled(roster.keys.toList()));
-      apply(OpenChannel(id, change));
     }
 
     for (var i = tc.draw(integers(min: 1, max: 40)); i > 0; i--) {
@@ -319,13 +311,20 @@ void main() {
         case 3 || 4:
           apply(const CreateChannel());
           apply(const SaveChannel());
+          apply(const SaveTitle());
         case 5:
           if (waiting.isEmpty) break;
           answer(fault: tc.draw(booleans()) ? 'disk error' : null);
         case 6:
           apply(const Escape());
         case 7:
-          open(tc.draw(sampled(ChannelChange.values)));
+          if (roster.isEmpty) break;
+          final id = tc.draw(sampled(roster.keys.toList()));
+          apply(
+            tc.draw(booleans())
+                ? EditTitle(id)
+                : OpenChannel(id, archive: tc.draw(booleans())),
+          );
         case 8:
           // Somebody else is faster.
           if (roster.isNotEmpty) {
@@ -358,6 +357,9 @@ void main() {
         lessThan(2),
       );
       final shown = {for (final c in s.core.chats) c.id: c};
+      if (s.title case final title? when title.sent == null) {
+        expect(title.name, shown[title.chat]!.name, reason: 'the present name');
+      }
       for (final c in shown.values.where((c) => c.archived)) {
         expect(s.primary.map((p) => p.id), isNot(contains(c.id)));
         expect(s.canSendText(c.id), isFalse);
@@ -461,11 +463,69 @@ void main() {
         await tester.pumpAndSettle();
         tester.testTextInput.enterText(' #1 fans of General ');
         await tester.pump();
-        await click(tester, find.text('Rename'));
+        await click(tester, find.byTooltip('Save name'));
         final sent = wire.ops('rename_channel').single;
         expect(sent['chat'], '#general');
         expect(sent['from'], 'General');
         expect(sent['to'], '#1 fans of General');
+      },
+    );
+  }
+
+  for (final rename in [false, true]) {
+    testWidgets(
+      'Enter tries again after "Stop" (${rename ? 'rename' : 'create'})',
+      variant: TargetPlatformVariant.desktop(),
+      (tester) async {
+        final wire = Wire(ReferenceMachine())..hold = true;
+        final store = await pumpApp(tester, core: wire);
+        void view(int rev, {int? seq, String? error}) => store.dispatch(
+          CoreSnapshot(
+            Snapshot(
+              rev: rev,
+              seq: seq,
+              error: error,
+              online: true,
+              networkId: 'a' * 64,
+              localEndpoint: 'b' * 64,
+              extensions: const {
+                'native_channels': true,
+                'manages_channels': true,
+                'renames_channels': true,
+              },
+              chats: [generalChannel, _chat],
+              rows: const [],
+            ),
+          ),
+        );
+        view(1);
+        await tester.pumpAndSettle();
+        if (rename) {
+          await tester.tap(byId('chat:$_id'), buttons: kSecondaryButton);
+          await tester.pumpAndSettle();
+          await click(tester, find.text('Rename channel'));
+        } else {
+          store.dispatch(const OpenNewChannel());
+        }
+        await tester.pumpAndSettle();
+        tester.testTextInput.enterText('films');
+        await tester.pump();
+        // What the system makes of Enter in a field that is active.
+        Future<void> enter() async {
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+          await tester.pumpAndSettle();
+        }
+
+        final op = rename ? 'rename_channel' : 'create_channel';
+        await enter();
+        expect(wire.ops(op), hasLength(1));
+        await tester.tap(find.text('Stop'), kind: PointerDeviceKind.mouse);
+        expect(wire.ops('stop_channel'), hasLength(1));
+        view(2, seq: wire.seqs(op).single, error: 'Stopped.');
+        await tester.pumpAndSettle();
+        expect(find.text('Stop'), findsNothing);
+        await enter();
+        expect(wire.ops(op), hasLength(2));
       },
     );
   }
@@ -575,11 +635,6 @@ void main() {
       final warning = find.textContaining('A channel already has this name');
       expect(warning, findsNothing);
       store.dispatch(_view(2, listed: true));
-      await tester.pump();
-      expect(warning, findsOneWidget);
-      store.dispatch(
-        _view(3, before: '#studio (22222222)', creationKey: 'studio'),
-      );
       await tester.pump();
       expect(warning, findsOneWidget);
       tester.testTextInput.enterText('Studios');

@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/links.dart';
 import 'package:lalia/ui/model.dart';
 
 import 'support/app.dart';
@@ -159,28 +158,5 @@ void main() {
     expect(store.state.rowsOf('#general').single.text, 'here too');
     expect(store.state.rowsOf('#dev'), hasLength(1));
     expect(store.state.conv('#dev').draft, isEmpty);
-  });
-
-  testWidgets('an active note leaves only its own editor for typing', (
-    tester,
-  ) async {
-    final store = await pumpApp(tester, size: const Size(1600, 900));
-    final note = noteLink('#dev', 'notes');
-    tester.testTextInput.enterText('chat draft');
-    store.dispatch(const OpenNote('#dev', 'notes', beside: true));
-    await tester.pumpAndSettle();
-    checkScreen(tester, store.state, 'note beside chat');
-    await tester.tap(composer(note));
-    await tester.pumpAndSettle();
-    expect(store.state.activeChat, note);
-    checkScreen(tester, store.state, 'writing in the note');
-    tester.testTextInput.enterText('meeting notes');
-    await tester.pumpAndSettle();
-    await click(tester, pane('#general'));
-    await tester.pumpAndSettle();
-    expect(store.state.activeChat, '#general');
-    expect(store.state.conv('#general').draft, 'chat draft');
-    expect(store.state.notes[note]!.text, 'meeting notes');
-    checkScreen(tester, store.state, 'back in chat');
   });
 }

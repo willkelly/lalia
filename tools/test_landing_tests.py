@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 
-from landing_tests import LIST, counted, existing, known_red, problems, verdict, written
+from landing_tests import LIST, counted, existing, known_red, problems, silent, verdict, written
 
 TREE = {
     "Cargo.toml": '[workspace]\nmembers = ["one"]\n',
@@ -49,6 +49,16 @@ class LandingTests(unittest.TestCase):
         for item in FOUND:
             self.assertEqual(problems(FOUND, list(FOUND - {item})), [f"in no list: {item}"])
             self.assertEqual(problems(FOUND - {item}, list(FOUND)), [f"fits nothing: {item}"])
+
+    def test_a_select_without_a_row_needs_a_reason(self):
+        # Two processes ran the same text, and only one of them got a row.
+        lines = ["0\tSELECT a", "0\tSELECT b", "0\tWITH c AS (SELECT a) DELETE FROM a", "0\tSELECT a", "1\tSELECT a"]
+        self.assertEqual(silent(lines, []), ["in no list: SELECT b"])
+        self.assertEqual(silent(lines, ["SELECT b"]), [])
+        self.assertEqual(silent(lines, ["SELECT b", "SELECT c"]), ["no longer needed: SELECT c"])
+        # The reason is over once the text gives a row.
+        self.assertEqual(silent(lines, ["SELECT a", "SELECT b"]), ["no longer needed: SELECT a"])
+        self.assertEqual(silent([], []), ["no SELECT ran"])
 
     def test_only_the_exact_numbers_are_green(self):
         for output, (passed, skipped, reasons) in OUTPUTS.items():

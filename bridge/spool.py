@@ -47,8 +47,8 @@ def _text(value):
     return value
 
 
-def _number(value):
-    if type(value) is not int or not 0 <= value <= _MAX_ID:
+def _number(value, most=_MAX_ID):
+    if type(value) is not int or not 0 <= value <= most:
         raise ValueError("Invalid message number")
     return value
 
@@ -125,6 +125,10 @@ def _compact(payload):
     return json.dumps(_receipt(json.loads(payload)))
 
 
+# A key that no JSON has, so never one from Discord. See inbox.origin.
+ORIGIN = object()
+
+
 def _normalize(key, raw, previous, pending):
     author = _object(raw.get("author", {}))
     name = author.get("global_name") or author.get("username")
@@ -166,6 +170,8 @@ def _normalize(key, raw, previous, pending):
         if type(raw["pinned"]) is not bool:
             raise ValueError("Invalid pinned flag")
         row["pinned"] = raw["pinned"]
+    if ORIGIN in raw:
+        row["origin"] = raw[ORIGIN]
     if "reactions" in raw:
         row["reactions"] = [_reaction(r) for r in _array(raw["reactions"])]
 
@@ -195,6 +201,8 @@ def _normalize(key, raw, previous, pending):
 
 class _Pending(dict):
     """Keep the local delivery token out of the JSON record."""
+
+    title = None  # That of a forum's thread, once this row is written with it.
 
     def __init__(self, sequence, payload, backlog=False):
         super().__init__(json.loads(payload))
@@ -647,12 +655,12 @@ class Spool:
             ) ORDER BY length(message), message LIMIT ?
         """, (_PER_CHANNEL,))
 
-    def pending(self, *, unsigned=False) -> list[dict]:
+    def pending(self, *, unsigned=False, most=_PAGE_BYTES) -> list[dict]:
         """Alternate message pages and standalone titles while both are pending."""
         if self._prefer_title and (title := self._pending_title(unsigned)):
             return title
         rows = []
-        remaining = _PAGE_BYTES
+        remaining = most
         for seq, payload, backlog in self._messages(unsigned):
             # json.dumps defaults to ASCII. Two bytes per record pay for the
             # array delimiters and comma-space separators, or a newline.

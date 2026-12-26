@@ -3,27 +3,32 @@ import 'dart:convert' show jsonEncode;
 import 'dart:developer' show Timeline, log;
 
 import 'package:flutter/foundation.dart';
-import 'package:pool/pool.dart';
 
 import '../core/core.dart';
+import '../core/frb/api/folders.dart' show FileChangeDto, FolderFileDto;
 import '../core/line_core.dart';
-import '../core/links.dart' show noteLink;
+import '../core/locked.dart';
+import '../core/note_desk.dart' show NotesCore;
 import '../core/player_device.dart';
 import '../core/protocol.dart';
+import '../core/search.dart';
+import '../core/shared_folders.dart';
+import '../core/voice.dart';
 import 'account.dart';
 import 'calendar_time.dart';
 import 'channel_choices.dart';
-import 'channel_file_web.dart' if (dart.library.io) 'channel_file_io.dart';
+import 'channel_file_io.dart';
 import 'drafts.dart';
-import 'drafts_web.dart' if (dart.library.io) 'drafts_io.dart';
+import 'drafts_io.dart';
+import 'film.dart';
 import 'general_watch.dart';
 import 'klipy.dart';
 import 'launch.dart';
 import 'model.dart';
-import 'notes_sync.dart' show NotesSync, InFlight;
 import 'path.dart';
-import 'path_web.dart' if (dart.library.io) 'path_io.dart' show downloadPath;
+import 'path_io.dart' show downloadPath;
 import 'player.dart';
+import 'player_channel.dart' show LocalSound;
 import 'watch.dart';
 
 part 'store_drafts.dart';
@@ -36,9 +41,7 @@ class Store extends ChangeNotifier {
     this.core, {
     required String clientId,
     this.launch = launchExternal,
-    this.preview,
     Klipy? klipy,
-    this.editToken = newActionId,
     int Function()? clock,
     this.wallClock = _wallClock,
     this.calendarOffset = deviceOffset,
@@ -49,9 +52,7 @@ class Store extends ChangeNotifier {
        _state = UiState(clientId: clientId),
        now = clock ?? _monotonic() {
     final storage = drafts ?? draftsFor(core);
-    _drafts = storage == null
-        ? null
-        : _DraftQueue(this, storage, automatic: drafts == null);
+    _drafts = storage == null ? null : _DraftQueue(this, storage);
     _born = now();
     // Listened to from the start and for as long as the window lives:
     // a device closes its players when nobody listens.
@@ -61,6 +62,9 @@ class Store extends ChangeNotifier {
           _play(DeviceLost(e is PlayerFailure ? e.kind : 'unknown')),
       onDone: () => _play(const DeviceLost('closed')),
     );
+    if (player case final LocalSound sound) {
+      sound.chosen.addListener(_keepVolume);
+    }
     void receive(Snapshot s, int at) {
       _clearOpening();
       final late = _state.baseline && s.rev <= _state.core.rev;
@@ -153,14 +157,39 @@ class Store extends ChangeNotifier {
           receive(s, at);
         }
       },
-      onError: (Object e) => dispatch(CoreStopped('$e')),
+      onError: (Object e) {
+        if (e is LockedCore) locked = e;
+        dispatch(CoreStopped('$e'));
+      },
       onDone: () => dispatch(const CoreStopped('The core exited.')),
     );
+    if (core case final VoiceCore core) {
+      _voice = core.voice.listen(
+        (view) {
+          dispatch(VoiceTold(view));
+          _followRoom();
+        },
+        onError: _voiceFailed,
+        onDone: () {
+          dispatch(const VoiceEnded());
+          _followRoom();
+        },
+      );
+    }
+    if (_folders case final core?) {
+      core.folders.addListener(_foldersTold);
+      core.folderAnswers.addListener(_foldersAnswered);
+      _foldersTold();
+    }
     register(const AccountStarted());
     // Ask for a directory first. Only visible Discord logs need message
     // bodies. Drivers without the extension return their ordinary snapshot.
     dispatch(Inject(Command.discordChannels(const [])));
   }
+
+  void _foldersTold() => dispatch(FoldersTold(_folders!.folders.value));
+  void _foldersAnswered() =>
+      dispatch(FoldersAnswered(_folders!.folderAnswers.value));
 
   // Reuse the normal transcript renderer, with its own scroll state.
   // This view never listens to the transport, restores drafts, or runs
@@ -170,8 +199,6 @@ class Store extends ChangeNotifier {
       core = owner.core,
       klipy = owner.klipy,
       launch = owner.launch,
-      preview = null,
-      editToken = owner.editToken,
       now = owner.now,
       wallClock = owner.wallClock,
       calendarOffset = owner.calendarOffset,
@@ -182,7 +209,7 @@ class Store extends ChangeNotifier {
       ..core = pane
       ..windowFocused = false;
     _state.convs[pane.chats.single.id] = Conv();
-    _state = step(_state, const RestorePanes(), token: editToken).state;
+    _state = step(_state, const RestorePanes()).state;
   }
 
   final bool _displayOnly;
@@ -200,6 +227,15 @@ class Store extends ChangeNotifier {
   }
 
   final Core core;
+
+  /// Why the core stopped, if its database is damaged.
+  LockedCore? locked;
+
+  /// The same core, if it has shared folders.
+  late final FolderStore? _folders = switch (core) {
+    final FolderStore core => core,
+    _ => null,
+  };
   final Klipy klipy;
   StreamSubscription<HistoryRecovery>? _recovery;
   HistoryRecovery? _historyRecovery;
@@ -215,18 +251,11 @@ class Store extends ChangeNotifier {
     final targets = _drafts?.storage.unsaved;
     if (targets == null || targets.isEmpty) return null;
     return targets
-        .map((target) {
-          final (chat, document) = target;
-          final title = document.isEmpty
-              ? null
-              : _state.name(noteLink(chat, document));
-          final label = [
-            _state.labelName(chat),
-            if (document.isNotEmpty)
-              title == null || title.isEmpty ? 'Shared note' : title,
-          ].join(' · ');
-          return '$label: Typing not saved. A newer Lalia wrote this draft. Copy your text before closing.';
-        })
+        .map(
+          (chat) =>
+              '${_state.labelName(chat)}: Typing not saved. A newer Lalia '
+              'wrote this draft. Copy your text before closing.',
+        )
         .join('\n');
   }
 
@@ -238,34 +267,39 @@ class Store extends ChangeNotifier {
   String? get draftError {
     final failure = _drafts?.failure;
     if (failure == null) return null;
-    if (_drafts?.network == true) {
-      final notes = _state.notes.isEmpty && _state.documents.isEmpty
-          ? ''
-          : ' Note edits wait for draft storage. Copy new typing before closing.';
-      return '${failure.chatMessage}$notes You can still send chat messages. '
-          'Pending and unsent posts may be held only in memory and lost when '
-          'you close this window. Copy them first.';
-    }
-    return '${failure.message} Copy new typing before closing.';
+    return '${failure.message} You can still send chat messages. '
+        'Pending and unsent posts may be held only in memory and lost when '
+        'you close this window. Copy them first.';
   }
 
   bool get canSetAside => _drafts?.canSetAside ?? false;
-  bool get canRetryDrafts => _drafts?.retryable ?? false;
   bool get savingDrafts => _drafts?.saving ?? false;
-  bool _exitBlocked = false;
-  bool get exitBlocked => _exitBlocked;
+
+  /// The way out that was refused last, because typing was not saved: the name
+  /// of its button, or null for the window itself. Taken again it goes on.
+  ({String? button})? _refusedExit;
+
+  /// What the person loses by taking that way again.
+  String? get exitWarning => switch (_refusedExit) {
+    _? when draftError == null && unsavedDrafts == null => null,
+    (button: final button?) =>
+      'Lalia could not save what you typed last. '
+          'Press “$button” once more to go on without it.',
+    (button: null) =>
+      'Close the window again to exit without saving new typing.',
+    null => null,
+  };
   String? get draftBackup => _drafts?.backup;
   bool get draftsUnchecked =>
       _drafts != null && !_state.baseline && _state.coreStopped != null;
-  Iterable<NotesSync> get unavailableDrafts sync* {
-    if (_state.core.notesPaused && _state.coreStopped == null) return;
-    if (_drafts case final drafts?) yield* drafts.storage.pending;
-    for (final note in _state.notes.values) {
-      if (note.unavailable && note.atRisk) {
-        yield note;
-      }
-    }
-  }
+
+  /// Every text that is here alone, or perhaps so, with those of the notes.
+  List<Unsent> get unsent => [
+    ..._state.unsent,
+    if (core case final NotesCore core)
+      for (final (:chat, :words) in core.unsavedNotes)
+        (title: '${_state.labelName(chat)} · Note · Not saved', text: words),
+  ];
 
   void _draftsChanged() {
     if (!_disposed) notifyListeners();
@@ -276,33 +310,30 @@ class Store extends ChangeNotifier {
     _drafts!.setAside();
   }
 
-  void retryDrafts() {
-    if (!canRetryDrafts || _disposed || _state.dialog is! DraftsDialog) return;
-    _exitBlocked = false;
-    _drafts!.retry();
-  }
-
-  void discardUnavailable(NotesSync note) {
-    if (draftError != null || _disposed || _state.dialog is! DraftsDialog) {
-      return;
-    }
-    if (note.unavailable) {
-      dispatch(DiscardUnavailable(note));
-      return;
-    }
-    _drafts?.storage.discardPending(note);
-    _drafts?.pump();
-    notifyListeners();
-  }
-
-  /// Makes the token of each edit to a shared note.
-  final String Function() editToken;
   final Future<bool> Function(Uri) launch;
-  final Future<LinkPreview?> Function(String)? preview;
-  final _requests = Pool(3);
   bool _disposed = false;
   bool get closed => _disposed;
   StreamSubscription<Snapshot>? _snapshots;
+  StreamSubscription<VoiceView>? _voice;
+
+  void _voiceFailed(Object error) {
+    debugPrint('voice: $error');
+    dispatch(VoiceEnded(error));
+    _followRoom();
+  }
+
+  /// False if the core throws. What else is to be done at the time must
+  /// still happen.
+  bool _askVoice(VoiceDeed deed) {
+    try {
+      (core as VoiceCore).doVoice(deed);
+      return true;
+    } on Object catch (error) {
+      debugPrint('voice: $error');
+      return false;
+    }
+  }
+
   Timer? _jumpTimer;
   UiState _state;
 
@@ -358,9 +389,21 @@ class Store extends ChangeNotifier {
     } else if (event is SetExternalMedia &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingMedia = event.enabled;
+    } else if (event is SetVoiceEffect &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingEffects[event.effect] = event.enabled;
+    } else if (event is SetFilmVolume &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingVolume = event.level;
+    } else if (event is SetSpeechMark &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingMark = (event.mark,);
     } else if (event is SetChatFont &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingFont = event.variableWidth;
+    } else if (event is NoLongerAdminRead &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingAdmin = false;
     } else if (event is SetMessageAlerts) {
       final history = _channelHistory;
       history?.pendingSound = event.sound ?? history.pendingSound;
@@ -372,7 +415,7 @@ class Store extends ChangeNotifier {
     } else if (_state.core.networkId != null &&
         previous.activeChat != _state.activeChat &&
         _state.activeChat != null &&
-        !_state.notes.containsKey(_state.activeChat)) {
+        _state.composes(_state.activeChat!)) {
       // Saved at once, for an app that is never closed in order. During a
       // read or a write only the last of several changes waits.
       final history = _channelHistory;
@@ -381,6 +424,16 @@ class Store extends ChangeNotifier {
     } else {
       return;
     }
+    _scheduleChannelIO();
+  }
+
+  /// Kept from the first roster that says so, whatever the event was: the one
+  /// that takes the role away can come after a restart.
+  void _rememberAdmin() {
+    final history = _channelHistory;
+    if (history == null || history.busy || history._choices == null) return;
+    if (_state.isAdmin != true || history._choices!.admin) return;
+    history.pendingAdmin = true;
     _scheduleChannelIO();
   }
 
@@ -458,11 +511,10 @@ class Store extends ChangeNotifier {
       _playing.active ||
       _playing.host != null ||
       _joining != null ||
+      _film != null ||
       _watch.busy ||
       _watch.room?.joined == true ||
-      _state.voicePending != null ||
-      _state.voiceReview != null ||
-      (_state.voice?.phase ?? VoicePhase.idle) != VoicePhase.idle;
+      _state.voice?.mine != null;
 
   /// The room's request each watch command sent answers to, by the
   /// `seq` it went out with.
@@ -542,6 +594,238 @@ class Store extends ChangeNotifier {
 
   /// The device a room's media is played with, if this build has one.
   final PlayerDevice? player;
+
+  void _keepVolume() {
+    if (player case LocalSound(chosen: ValueListenable(value: final sound))) {
+      if (sound.level > 0 && sound.level != _state.channelPrefs.filmVolume) {
+        dispatch(SetFilmVolume(_state.channelScope, sound.level));
+      }
+    }
+  }
+
+  /// The film that I watch, alone or in the room of [RoomFilm]. One at most.
+  MyFilm? get film => _film;
+  MyFilm? _film;
+
+  bool get canPlayFilms => player is FilmDevice;
+
+  /// Opens a film for me alone, instead of the one before. Nobody is told.
+  void playFilm(
+    String name,
+    Future<Film> Function() open, {
+    PostedFilm? of,
+    int startMs = 0,
+    int speed = 1000,
+  }) {
+    final room = _film is RoomFilm;
+    _show(
+      of,
+      (device) => MyFilm(
+        name: name,
+        device: device,
+        open: open,
+        now: now,
+        startMs: startMs,
+        speed: speed,
+      ),
+    );
+    if (room) dispatch(const DoVoice(LeaveVoice()));
+  }
+
+  void _show(PostedFilm? of, MyFilm Function(FilmDevice device) make) {
+    if (player case final FilmDevice device) {
+      // The pane is for the next one now.
+      final before = _film;
+      _film = null;
+      before?.close();
+      if (player case final LocalSound sound) {
+        sound.beginAt(_state.channelPrefs.filmVolume);
+      }
+      final film = make(device);
+      film.addListener(() => _onFilm(film));
+      _filmOf = of;
+      _film = film;
+      dispatch(FilmNamed(film.name));
+      dispatch(const ShowPage(filmPane, asked: false));
+      _tellSign();
+      notifyListeners();
+    }
+  }
+
+  void _onFilm(MyFilm film) {
+    if (film != _film) return;
+    if (film.phase == FilmPhase.closed) {
+      // Sleep closes it too.
+      _film = null;
+      return dispatch(const FilmNamed(null));
+    }
+    if (film.name != _state.film) dispatch(FilmNamed(film.name));
+    _tellSign();
+  }
+
+  /// The join whose film was opened. After I closed it, what the core tells of
+  /// that join may still be on the way.
+  BigInt? _roomShown;
+
+  /// In the room of a film its player is open, and nowhere else.
+  void _followRoom() {
+    final voice = _state.voice, mine = voice?.mine, told = mine?.film;
+    final shown = _film;
+    if (shown is RoomFilm) {
+      if (told != null && shown.join == mine!.join) {
+        return shown.told(told, name: voice!.filmNames[voice.film]);
+      }
+    }
+    final store = core;
+    if (told == null || mine!.join == _roomShown || store is! FilmStore) {
+      if (shown is RoomFilm) shown.close();
+      return;
+    }
+    final film = voice!.film!;
+    final (chat, item, part) = film;
+    _roomShown = mine.join;
+    // Where nobody is, the film that I watched goes on for all from my place.
+    final begin =
+        shown != null &&
+            shown is! RoomFilm &&
+            _filmOf == film &&
+            shown.phase != FilmPhase.end &&
+            (voice.films[film] ?? const []).isEmpty
+        ? shown.positionMs
+        : 0;
+    _show(
+      film,
+      (device) => RoomFilm(
+        name: voice.filmNames[film] ?? 'Video',
+        device: device,
+        open: () => store.film(chat, item, part),
+        now: () => (core as VoiceCore).filmClock() ~/ 1000,
+        join: mine.join,
+        film: told,
+        beginMs: begin,
+        tell: _tellVoice,
+      ),
+    );
+  }
+
+  void _tellVoice(VoiceDeed deed) {
+    if (!_askVoice(deed)) dispatch(const VoiceRefused());
+  }
+
+  (BigInt, FilmSignDto?, int)? _signed;
+
+  /// What the others see beside my name.
+  void _tellSign() {
+    final film = _film;
+    if (film is! RoomFilm) return;
+    final sign = film.sign, use = filmFile;
+    final loaded = sign != FilmSignDto.loads
+        ? 0
+        : use == null
+        ? 0
+        : use.state.isHere || use.file.size == 0
+        ? 100
+        : use.done * 100 ~/ use.file.size ~/ 5 * 5;
+    final now = (film.join, sign, loaded);
+    if (now == _signed) return;
+    _signed = now;
+    _tellVoice(SignFilm(film.join, sign, loaded: loaded));
+  }
+
+  /// Null for a file that nobody can watch together from here.
+  PostedFilm? filmRoomOf(Row row, int part, NamedFile file) =>
+      canPlayPosted(row, file) && core is VoiceCore && _state.voice != null
+      ? (row.chat, row.eventId!, part)
+      : null;
+
+  /// The message of my own film, if I could watch it together from here.
+  PostedFilm? get ownFilmRoom => switch (_filmOf) {
+    final of? when _film is! RoomFilm && _state.canJoinFilm(of) => of,
+    _ => null,
+  };
+
+  /// Opens the room of a film, or joins the people there.
+  void watchPosted(PostedFilm film) => dispatch(DoVoice(JoinFilm(film)));
+
+  /// Leaves the room, and goes on from my place.
+  void continueAlone() {
+    final film = _film, of = _filmOf, store = core;
+    if (film is! RoomFilm || of == null || store is! FilmStore) return;
+    playFilm(
+      film.name,
+      () => store.film(of.$1, of.$2, of.$3),
+      of: of,
+      startMs: film.positionMs,
+      speed: film.speed,
+    );
+  }
+
+  /// Whether a file of a message has a Play button. Its name decides, since
+  /// nothing of it is read before the click.
+  bool canPlayPosted(Row row, NamedFile file) =>
+      row.eventId != null && _canPlay(file.name);
+
+  bool _canPlay(String name) =>
+      canPlayFilms &&
+      core is FilmStore &&
+      _state.coreStopped == null &&
+      _filmName.hasMatch(name);
+
+  /// The name of a film of a shared folder, which nobody needs to keep. Null if
+  /// the file is no film, or cannot be played from there now.
+  PostedFilm? filmIn(FolderFileDto file) =>
+      _state.files.can.watch &&
+          !file.newer &&
+          file.change != FileChangeDto.gone &&
+          _canPlay(file.path)
+      ? _folders?.filmOf(file)
+      : null;
+
+  /// What this device does with a file of a shared folder now.
+  FileUse? useIn(FolderFileDto file) => _folders?.useOf(file);
+
+  void playIn(FolderFileDto file) {
+    final film = filmIn(file), store = core;
+    if (film == null || store is! FilmStore) return;
+    playFilm(
+      file.path.split('/').last,
+      () => store.film(film.$1, film.$2, film.$3),
+      of: film,
+    );
+  }
+
+  static final _filmName = RegExp(
+    r'\.(avi|m4v|mkv|mov|mp4|ogv|webm)$',
+    caseSensitive: false,
+  );
+
+  /// Plays a file of a message, and fetches it first if need be.
+  void playPosted(Row row, int part) {
+    final store = core, item = row.eventId;
+    final file = row.files.elementAtOrNull(part);
+    if (store is! FilmStore || item == null || file == null) return;
+    if (!canPlayPosted(row, file)) return;
+    playFilm(
+      file.name,
+      () => store.film(row.chat, item, part),
+      of: (row.chat, item, part),
+    );
+  }
+
+  PostedFilm? _filmOf;
+  bool get filmIsInFolder => _filmOf != null && isFolderFilm(_filmOf!);
+
+  /// What this device does with the file of the film now.
+  FileUse? get filmFile => _state.core.fileUses
+      ?.where((use) => (use.chat, use.item, use.part) == _filmOf)
+      .firstOrNull;
+
+  /// Leaves the room too, if it is a film of one.
+  void closeFilm() {
+    final film = _film;
+    film?.close();
+    if (film is RoomFilm) dispatch(const DoVoice(LeaveVoice()));
+  }
 
   /// The room's player, which [playerStep] decides.
   PlayerUi _playing = PlayerUi();
@@ -886,21 +1170,26 @@ class Store extends ChangeNotifier {
   }
 
   void dispatch(UiEvent event) {
+    if (event case CancelFile(
+      :final use,
+    ) when (use.chat, use.item, use.part) == _filmOf) {
+      final film = _film;
+      film is RoomFilm ? film.stopped() : closeFilm();
+    }
     if (_disposed || event is CoreSnapshot && _state.coreStopped != null) {
       return;
     }
     if (_displayOnly) {
       if (event is Scrolled) {
-        _state = step(_state, event, token: editToken).state;
+        _state = step(_state, event).state;
         notifyListeners();
       }
       return;
     }
     if (event is CoreStopped) _clearOpening();
     final drafts = _drafts;
-    if (event is NoteInput ||
-        event is DraftChanged && drafts?.network == true) {
-      _exitBlocked = false;
+    if (event is DraftChanged && drafts?.network == true) {
+      _refusedExit = null;
     }
     // Never replay an early Enter against a composer restored from disk.
     if (event is Submit && drafts?.starting == true) return;
@@ -916,7 +1205,6 @@ class Store extends ChangeNotifier {
     final result = step(
       _state,
       event,
-      token: editToken,
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
@@ -925,6 +1213,7 @@ class Store extends ChangeNotifier {
             event is ChannelInput ||
             previous.activeChat != _state.activeChat)) {
       _channelPreferences(previous, event);
+      _rememberAdmin();
     }
     if (event is ChannelInput) {
       notifyListeners();
@@ -938,34 +1227,11 @@ class Store extends ChangeNotifier {
     }
     _checkHost();
     notifyListeners();
+    var voiceRefused = false;
     for (final effect in result.effects) {
       switch (effect) {
         case LaunchLink(:final uri):
           unawaited(_open(uri));
-        case FetchPreview(:final chat, :final id, :final url):
-          final fetch = preview;
-          if (fetch == null || !externalMedia || isKlipyGif(url)) continue;
-          final epoch = result.state.previewEpoch;
-          bool current() =>
-              !_disposed &&
-              externalMedia &&
-              _state.coreStopped == null &&
-              _state.canShare(chat) &&
-              _state.previewEpoch == epoch;
-          unawaited(
-            _requests.withResource(() async {
-              if (!current()) return;
-              final details = await fetch(url);
-              if (!current() || details == null || details.url != url) return;
-              final row = _state.row(chat, id);
-              if (row != null &&
-                  row.outgoing &&
-                  row.status != 'rejected' &&
-                  row.preview == null) {
-                dispatch(Inject(Command.preview(chat, id, details)));
-              }
-            }),
-          );
         case OpenFile(:final path):
           unawaited(_open(fileAddress(path)));
         case PrepareDownload request:
@@ -974,18 +1240,51 @@ class Store extends ChangeNotifier {
               if (!_disposed) dispatch(DownloadReady(request, path));
             }),
           );
+        case SendVoice(:final deed):
+          voiceRefused |= !_askVoice(deed);
         case SendCommand(:final command, :final seq):
-          if (command.op == 'edit' && drafts != null) continue;
           if (command.op == 'submit' && drafts?.network == true) continue;
           core.send(command, seq);
+        case AskSearch():
+          unawaited(_findMessages(effect));
+        case CallFolders():
+          unawaited(_callFolders(effect));
         case StartJumpTimer(:final token):
           _jumpTimer?.cancel();
           _jumpTimer = Timer(jumpWait, () => dispatch(JumpTimeout(token)));
       }
     }
     drafts?.pump();
+    if (voiceRefused) dispatch(const VoiceRefused());
+    if (event is CoreSnapshot) _tellSign();
     // A jump that ended some other way no longer needs its timer.
     if (_state.jump == null) _jumpTimer?.cancel();
+  }
+
+  Future<void> _callFolders(CallFolders asked) async {
+    UiEvent? event;
+    try {
+      event = await asked.call(_folders!);
+    } on Object catch (e) {
+      event = asked.failed('$e');
+    }
+    if (!_disposed && event != null) dispatch(event);
+  }
+
+  Future<void> _findMessages(AskSearch asked) async {
+    final from = core;
+    if (from is! SearchingCore) return;
+    FoundPage? page;
+    try {
+      page = await from.findMessages(
+        asked.question ?? (words: '', chat: null),
+        more: asked.more,
+      );
+    } on Object catch (e) {
+      page = FoundPage(more: false, failure: '$e');
+    }
+    if (_disposed || page == null) return;
+    dispatch(SearchAnswered(asked.number, page));
   }
 
   Future<void> _open(Uri uri) async {
@@ -1004,7 +1303,7 @@ class Store extends ChangeNotifier {
   }
 
   /// Wait for saves already requested, including changes coalesced while
-  /// a write was in progress. An edit reply may arrive separately later.
+  /// a write was in progress.
   Future<bool> flushDrafts() async {
     await _drafts?.flush();
     return draftError == null && unsavedDrafts == null;
@@ -1012,29 +1311,29 @@ class Store extends ChangeNotifier {
 
   Future<bool>? _exit;
 
-  // Opening a moved profile leaves its checkpoint untouched. Keep offering
-  // review on open, but don't ask to discard work that doesn't exist.
-  bool get _onlyForeignDrafts =>
+  // A checkpoint that could not be read or replaced stays as it is. Keep
+  // offering review, but don't ask to discard work that doesn't exist.
+  bool get _nothingToLose =>
       _drafts?.network == true &&
-      _drafts?.failure == DraftFailure.foreign &&
+      unsavedDrafts == null &&
       _state.pending.isEmpty &&
-      !_state.convs.values.any((c) => c.hasDraft || c.copies.isNotEmpty) &&
-      !_state.notes.values.any((note) => note.atRisk);
+      !_state.convs.values.any((c) => c.keeps);
 
   /// A normal window close waits for disk. On failure give the person
-  /// a chance to copy their work or retry before closing anyway.
+  /// a chance to copy their work or close again, which saves again too.
+  /// A [button] leaves only the chats, by the same rule.
   Future<bool> requestExit({
-    bool forSetup = false,
+    String? button,
     bool keepHeld = false,
     Future<void> Function()? closeWindow,
   }) => _exit ??= _requestExit(
-    forSetup,
+    button,
     keepHeld,
     closeWindow,
   ).whenComplete(() => _exit = null);
 
   Future<bool> _requestExit(
-    bool forSetup,
+    String? button,
     bool keepHeld,
     Future<void> Function()? closeWindow,
   ) async {
@@ -1046,22 +1345,24 @@ class Store extends ChangeNotifier {
     // they say why, and a text is in its field again. What waits for its
     // draft is sent first.
     await _drafts?.flush();
-    if (core case final DraftStore node when !await node.settled()) {
-      return false;
+    var kept = false;
+    Future<void> flush() async => kept = await flushDrafts();
+    if (core case final DraftStore node) {
+      if (!await node.settled(flush)) return false;
+    } else {
+      await flush();
     }
-    // Switching to setup must release the profile but is never consent
-    // to discard drafts, even after a blocked window close.
-    if (!await flushDrafts() &&
-        !_onlyForeignDrafts &&
-        (forSetup || !_exitBlocked)) {
-      if (!forSetup) _exitBlocked = true;
+    // Only the same way out, taken again after the warning, is consent to
+    // discard drafts.
+    if (!kept && !_nothingToLose && _refusedExit != (button: button)) {
+      _refusedExit = (button: button);
       dispatch(const ReviewDrafts());
       // A different modal can prevent the warning from being shown.
-      if (_state.dialog is! DraftsDialog) _exitBlocked = false;
+      if (_state.dialog is! DraftsDialog) _refusedExit = null;
       return false;
     }
     // An invitation can arrive while the switch is waiting on draft I/O.
-    if (forSetup && _state.inFriends && usingMedia) return false;
+    if (button != null && _state.inFriends && usingMedia) return false;
     // The core checkpoints local reading positions on EOF, independently
     // of whether this platform has a draft writer.
     await close();
@@ -1069,7 +1370,7 @@ class Store extends ChangeNotifier {
       if (core case LineCore peer when _state.core.recoveryHold) {
         if (keepHeld) peer.sendLine('{"op":"keep_held"}');
         await peer.finishRecovery();
-      } else if (forSetup || closeWindow == null) {
+      } else if (closeWindow == null) {
         await core.close();
       } else {
         await closeWindow();
@@ -1101,14 +1402,24 @@ class Store extends ChangeNotifier {
         );
       }
     }
+    if (_folders case final core? when !_displayOnly) {
+      core.folders.removeListener(_foldersTold);
+      core.folderAnswers.removeListener(_foldersAnswered);
+    }
     unawaited(flushChannelPreferences());
     _disposed = true;
     unawaited(_drafts?.close());
-    unawaited(_requests.close());
     _jumpTimer?.cancel();
     unawaited(_snapshots?.cancel());
+    unawaited(_voice?.cancel());
+    // Nobody would see the microphone. Closing takes longer than that.
+    if (core is VoiceCore && !_displayOnly) _askVoice(const LeaveVoice());
     unawaited(_recovery?.cancel());
+    if (player case final LocalSound sound) {
+      sound.chosen.removeListener(_keepVolume);
+    }
     // A player does not outlive the window.
+    _film?.dispose();
     final device = player, open = _playing.player ?? _playing.opening;
     if (device != null && open != null) unawaited(_close(device, open));
     unawaited(_said?.cancel());
@@ -1123,19 +1434,27 @@ class _ChannelHistory {
   _ChannelHistory(this._file, this.scope);
   final ChoiceStore _file;
   final ChannelScope scope;
-  final pending = <(String, SidebarOption), bool>{};
+  final pending = <(String, ChannelOption), bool>{};
   String? pendingChat;
   bool? pendingFont;
   bool? pendingMedia;
+  int? pendingVolume;
   bool? pendingSound;
   bool? pendingText;
+  bool? pendingAdmin;
+  final pendingEffects = <VoiceEffect, bool>{};
+  (int?,)? pendingMark;
   bool get hasPending =>
       pending.isNotEmpty ||
       pendingChat != null ||
       pendingFont != null ||
       pendingMedia != null ||
+      pendingVolume != null ||
       pendingSound != null ||
-      pendingText != null;
+      pendingText != null ||
+      pendingAdmin != null ||
+      pendingEffects.isNotEmpty ||
+      pendingMark != null;
   bool busy = false;
   bool saved(String chat) => !busy && _choices?.lastChat == chat;
   late final _opened = _open();
@@ -1168,10 +1487,18 @@ class _ChannelHistory {
     pendingFont = null;
     final media = pendingMedia;
     pendingMedia = null;
+    final volume = pendingVolume;
+    pendingVolume = null;
     final sound = pendingSound;
     pendingSound = null;
     final text = pendingText;
     pendingText = null;
+    final admin = pendingAdmin;
+    pendingAdmin = null;
+    final effects = Map.of(pendingEffects);
+    pendingEffects.clear();
+    final mark = pendingMark;
+    pendingMark = null;
     if (loaded == null) {
       pending.clear();
       return ChannelPreferencesReceived(
@@ -1186,15 +1513,24 @@ class _ChannelHistory {
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
         media != null && media != loaded.externalMedia ||
+        volume != null && volume != loaded.filmVolume ||
         sound != null && sound != loaded.messageSound ||
-        text != null && text != loaded.messageText) {
-      choices = choices.copyWith(
-        lastChat: chat,
-        variableWidth: font,
-        externalMedia: media,
-        messageSound: sound,
-        messageText: text,
-      );
+        text != null && text != loaded.messageText ||
+        admin != null && admin != loaded.admin ||
+        effects.isNotEmpty ||
+        mark != null) {
+      choices = choices
+          .switched(effects)
+          .copyWith(
+            lastChat: chat,
+            variableWidth: font,
+            externalMedia: media,
+            messageSound: sound,
+            messageText: text,
+            admin: admin,
+            speechMark: mark,
+            filmVolume: volume,
+          );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);
       }

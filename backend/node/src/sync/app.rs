@@ -29,6 +29,7 @@ pub struct Window {
     pub directory: Directory,
 }
 
+#[derive(Clone)]
 pub struct Directory {
     pub local: DeviceId,
     trust: Arc<Trust>,
@@ -66,6 +67,10 @@ impl Directory {
             .chain([general])
             .chain(roster.audience_ids())
             .find(|&a| a.is_channel_id() && self.trust.rights(self.local, a).reads)
+    }
+
+    pub(super) fn writes(&self, a: AudienceId) -> bool {
+        self.trust.rights(self.local, a).writes
     }
 
     pub fn roster(&self) -> &RosterState {
@@ -127,6 +132,8 @@ pub struct ChatList {
     pub waiting: BTreeSet<(AudienceId, DeviceId)>,
     /// Clicks for private audiences, including Personal.
     pub pending_readers: BTreeSet<(AudienceId, DeviceId)>,
+    /// Private chats that are not here until a peer sends them again.
+    pub damaged: u64,
 }
 
 pub struct Channels {
@@ -134,11 +141,26 @@ pub struct Channels {
     pub tokens: BTreeMap<AudienceId, TimelineToken>,
     pub directory: Directory,
     pub routes: BTreeMap<DeviceId, Route>,
+    /// How often our relays have refused this device since one admitted it. A
+    /// removed one is refused for ever. That is no proof: while the service is
+    /// silent, they also refuse a device that they do not remember.
+    pub relay_refusals: u32,
     pub list: ChatList,
     pub problem: Option<String>,
 }
 
 impl Node {
+    /// Opens everything that is saved, while `go_on` says so.
+    #[cfg(feature = "convert")]
+    pub fn check(&self, go_on: &dyn Fn() -> bool) -> Result<lalia_core::Checked> {
+        self.state.lock()?.store.check(go_on)
+    }
+
+    /// See [`Channels::relay_refusals`].
+    pub fn relay_refusals(&self) -> anyhow::Result<u32> {
+        Ok(self.state.lock()?.devices.relay_refusals)
+    }
+
     pub fn directory(&self) -> Result<Directory, Ended> {
         Ok(self.state.lock()?.directory())
     }
@@ -172,15 +194,18 @@ impl Node {
                 .collect(),
             directory: s.directory(),
             routes,
+            relay_refusals: s.devices.relay_refusals,
             list,
             problem,
         })
     }
 
-    pub fn set_priority_rebuild_chat(&self, chat: Option<AudienceId>) {
+    /// See `RebuildWorker::show`.
+    pub fn show(&self, chats: Vec<AudienceId>) {
         let Ok(mut s) = self.state.lock() else { return };
-        s.worker.set_priority_chat(chat);
-        if chat.is_some() {
+        let any = !chats.is_empty();
+        s.worker.show(chats);
+        if any {
             s.work.notify.notify_one();
         }
     }
@@ -194,16 +219,35 @@ impl Node {
         F::Command: Send + 'static,
     {
         self.input(move |s| {
+            let before = s.store.changes();
             s.store.save_drafts::<F>(chat, &drafts)?;
-            // The disk works, though this shows nothing new.
-            s.work_ready();
+            s.saved(s.store.changes() > before, None);
             Ok(())
         })
         .await
     }
 
     pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {
-        self.state.lock()?.store.load_drafts(feature)
+        let mut s = self.state.lock()?;
+        let drafts = s.store.load_drafts(feature);
+        if drafts.is_err() {
+            s.work.read_failed = true;
+            s.retry.fault();
+        }
+        drafts
+    }
+
+    /// When the first message of this device was sent that others can have unread.
+    pub fn first_counted(&self, chat: AudienceId, label: FeatureLabel) -> Result<Option<i64>> {
+        let (mut first, mut after) = (None, Some(0));
+        // Others can get their turn between two steps.
+        while let Some(from) = after {
+            let s = self.state.lock()?;
+            let found;
+            (found, after) = s.store.first_counted(chat, label, s.local, from)?;
+            first = first.into_iter().chain(found).min();
+        }
+        Ok(first)
     }
 
     pub async fn save_app_settings(&self, settings: Vec<u8>, keep_old: bool) -> Result<()> {
@@ -249,6 +293,7 @@ impl State {
         let read = self.store.sync()?;
         let directory = self.directory();
         let mut list = ChatList {
+            damaged: read.damaged_chats()?,
             channel_alert: self.store.alert_of_channels()?,
             ..ChatList::default()
         };

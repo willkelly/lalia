@@ -37,3 +37,15 @@ endif()
 
 install(TARGETS rnnoise ARCHIVE DESTINATION lib)
 install(FILES include/rnnoise.h DESTINATION include)
+
+# The app finds it as it finds the one of Guix.
+file(WRITE "${CMAKE_BINARY_DIR}/rnnoise.pc" "prefix=${CMAKE_INSTALL_PREFIX}
+
+Name: rnnoise
+Description: RNN-based noise suppression
+Version: 0.2
+Libs: -L\${prefix}/lib -lrnnoise
+Libs.private: -lm
+Cflags: -I\${prefix}/include
+")
+install(FILES "${CMAKE_BINARY_DIR}/rnnoise.pc" DESTINATION lib/pkgconfig)

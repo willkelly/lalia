@@ -35,6 +35,22 @@ impl Node {
         Ok(result)
     }
 
+    /// Our relays ask the service about every device, so it says more than a
+    /// peer that hangs up. A removed device can hear it with nobody online.
+    pub(super) fn relay_answered(&self, admitted: bool) -> Result<(), Ended> {
+        let mut s = self.state.lock()?;
+        let refusals = s.devices.relay_refusals;
+        let before = s.store.observe_state(refusals);
+        let now = if admitted {
+            0
+        } else {
+            refusals.saturating_add(1)
+        };
+        s.devices.relay_refusals = now;
+        s.store.finish_observation(before, now);
+        Ok(())
+    }
+
     pub(crate) fn candidate_input(
         &self,
         h: Handle,
@@ -164,9 +180,11 @@ impl Node {
             std::future::pending::<()>().await;
         };
         // Packets must not wait with this task for the node's lock.
-        let one_way = weak.upgrade().map(|node| {
-            let job = super::one_way::run(node.files.clone(), h.peer, socket.clone());
-            node.tasks.network(job)
+        let one_way = weak.upgrade().and_then(|node| {
+            let run = node.state.lock().unwrap().devices.keeper.run(h)?;
+            let owners = (node.files.clone(), node.voice.lines.clone());
+            let job = super::one_way::run(owners, h, run, socket.clone());
+            Some(node.tasks.network(job))
         });
         let Some(one_way) = one_way else {
             return Failure::Inactive;
@@ -224,7 +242,7 @@ impl State {
     }
 
     fn roster_input(&mut self, env: SignedEnvelope) -> Result<(), Failure> {
-        self.authority(trust::Event::Roster(env), None, self.clock.now_ms())
+        self.authority(trust::Event::Roster(env), None)
             .map_err(|error| {
                 if rejection(&error) == Reason::Protocol {
                     Failure::Protocol
@@ -262,10 +280,13 @@ impl State {
                 let reply = self.lists.reply(keeper, trust.trust(), h, frame);
                 self.observer.record(|| O::Reply(h, &reply));
                 if let Reply::Introduce(event) = reply.map_err(|_| Failure::Protocol)?
-                    && let Err(error) = self.authority(*event, None, self.clock.now_ms())
+                    && let Err(error) = self.authority(*event, None)
                 {
                     let why = rejection(&error);
                     self.lists.rejected(h, g, a, why);
+                    if why == Reason::Local {
+                        self.retry.fault();
+                    }
                     self.observer.record(|| O::Rejected(h, g, a, why));
                 }
             }

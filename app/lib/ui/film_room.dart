@@ -1,0 +1,392 @@
+part of 'film.dart';
+
+/// How far my player may be from the others, on the clock.
+const _nearMs = 500;
+
+/// So long after a press the film starts, for the way to the others.
+const _soonMs = 300;
+
+/// The film of a room. The step that the core tells says where it is for all;
+/// my player follows it, or stands while I have paused for myself. The tables
+/// are 2.1 to 2.5 of `doc/design/watch-together.md`.
+class RoomFilm extends MyFilm {
+  RoomFilm({
+    required super.name,
+    required super.device,
+    required super.open,
+    required super.now,
+    required this.join,
+    required MyFilmDto film,
+    required void Function(VoiceDeed) tell,
+    int beginMs = 0,
+  }) : _step = film.step,
+       _wait = film.waits,
+       _beginMs = beginMs,
+       _tell = tell {
+    _follow();
+    _begin();
+  }
+
+  /// Where I was as I came, if nobody was here.
+  int _beginMs;
+
+  /// Takes everybody there, unless somebody has moved the film before.
+  void _begin() {
+    if (_wait != null) return;
+    if (_beginMs > 0 && _step.count == BigInt.zero) jump(_beginMs);
+    _beginMs = 0;
+  }
+
+  /// Of my voice. A later join has a player of its own.
+  final BigInt join;
+  final void Function(VoiceDeed) _tell;
+
+  FilmStepDto _step;
+  FilmWaitsDto? _wait;
+
+  /// Somebody tells a later step that I cannot place yet, or never can.
+  FilmWaitsDto? get wait => _wait;
+
+  /// Nobody could tell me yet where the film is.
+  bool get joining => _wait != null && _step.count == BigInt.zero;
+
+  int? _lengthMs;
+
+  int get _sinceMs => _step.atUs ~/ 1000;
+
+  /// Where the film is for all at [ms].
+  int _placeAt(int ms) {
+    final on = _step.playing
+        ? mediaAdvance(max(0, ms - _sinceMs), _step.speedMilli)
+        : 0;
+    return min(_step.positionMs + on, _lengthMs ?? _step.positionMs + on);
+  }
+
+  int get roomMs => _placeAt(_now());
+
+  bool get atEnd => _lengthMs != null && roomMs >= _lengthMs!;
+
+  /// Whether it goes on for the others. Only the step counts, not my player.
+  bool get runs => _step.playing && !atEnd;
+
+  /// Where I stand, after [pause].
+  int? _pausedAt;
+  bool get pausedForMe => _pausedAt != null;
+
+  @override
+  int get speed => _step.speedMilli;
+
+  @override
+  int get positionMs =>
+      _pausedAt ?? (_phase == FilmPhase.playing ? super.positionMs : roomMs);
+
+  // What only moves me.
+
+  bool get canPause => _wait == null && !pausedForMe && runs;
+
+  @override
+  void pause() {
+    if (!canPause) return;
+    _pausedAt = positionMs;
+    _follow();
+  }
+
+  /// Back to the others. It never moves them.
+  @override
+  void play() {
+    if (!pausedForMe) return;
+    _pausedAt = null;
+    _follow();
+  }
+
+  /// A click on the picture, or Space. False if it moves nothing, because the
+  /// film stands for all.
+  bool pauseOrReturn() {
+    if (pausedForMe) {
+      play();
+    } else if (_wait == null) {
+      if (!runs) return false;
+      pause();
+    }
+    return true;
+  }
+
+  // What moves everybody. The step that comes back moves me too.
+
+  bool get canPress => _wait == null;
+  bool get canMove => canPress && !pausedForMe;
+
+  /// The place that I asked for last, until the core has told it.
+  int? _asked;
+
+  /// When somebody else turned Play into Pause, or back.
+  int? _turnedMs;
+
+  void pauseOrPlayForAll() {
+    final now = _now();
+    // The hand was on its way to what the button said before, and now it is so.
+    if (_turnedMs case final at? when now - at < _nearMs) return;
+    if (runs) return _press(_placeAt(now), now, playing: false);
+    _press(atEnd ? 0 : _placeAt(now), now + _soonMs, playing: true);
+  }
+
+  @override
+  void jump(int positionMs) {
+    if (!canMove) return;
+    _asked = positionMs.clamp(0, _lengthMs ?? max(0, positionMs));
+    _press(_asked!, _now() + (_step.playing ? _soonMs : 0));
+  }
+
+  void jumpBy(int ms) => jump((_asked ?? roomMs) + ms);
+
+  @override
+  void setSpeed(int speed) {
+    if (!canMove || speed == this.speed) return;
+    final at = _now() + (_step.playing ? _soonMs : 0);
+    _press(_placeAt(at), at, speed: speed);
+  }
+
+  void _press(int positionMs, int atMs, {bool? playing, int? speed}) {
+    if (!canPress) return;
+    _tell(
+      PressFilm(
+        join,
+        playing: playing ?? _step.playing,
+        positionMs: positionMs,
+        atUs: atMs * 1000,
+        speed: speed ?? _step.speedMilli,
+      ),
+    );
+  }
+
+  /// What the core says of this room now.
+  void told(MyFilmDto film, {String? name}) {
+    this.name = name ?? this.name;
+    final before = _step, after = film.step, ran = runs, waited = joining;
+    _wait = film.waits;
+    if (_wait != null) _asked = null;
+    if ((before.count, before.byHex, before.join) ==
+        (after.count, after.byHex, after.join)) {
+      notifyListeners();
+      return _begin();
+    }
+    _step = after;
+    _asked = _tooMuch = null;
+    _turnedMs = !after.mine && ran != runs ? _now() : null;
+    // The step that I waited for as I came can be an hour old. And who has
+    // pressed nothing only came.
+    if (!after.mine && !waited && after.count > BigInt.zero) {
+      _notice(before, after);
+    }
+    _follow();
+    _begin();
+  }
+
+  /// What somebody did, or why my key did nothing.
+  String? get said => _saidNow;
+  String? _saidNow;
+  Timer? _saidEnds;
+
+  void say(String? words) {
+    _saidEnds?.cancel();
+    _saidNow = words;
+    _saidEnds = words == null
+        ? null
+        : Timer(const Duration(seconds: 6), () => say(null));
+    notifyListeners();
+  }
+
+  (FilmStepDto, int)? _noticed;
+
+  void _notice(FilmStepDto before, FilmStepDto after) {
+    // A search with five jumps reads as one.
+    final from = switch (_noticed) {
+      (final first, final at)
+          when before.byHex == after.byHex && _now() - at < 2000 =>
+        first,
+      _ => before,
+    };
+    _noticed = (from, _now());
+    final speed = after.speedMilli == from.speedMilli
+        ? null
+        : rateLabel(after.speedMilli);
+    final what = switch (after.playing) {
+      _ when after.playing == from.playing =>
+        speed != null
+            ? 'set the speed to $speed'
+            : 'jumped to ${time(after.positionMs)}',
+      true => ['started the film', ?speed].join(' · '),
+      false => ['paused', ?speed].join(' · '),
+    };
+    say('${after.byName} $what');
+  }
+
+  // My player.
+
+  /// It begins to play then.
+  Timer? _start;
+  int _startMs = 0;
+
+  /// The last move began then, and the next one may take so long.
+  int _movedMs = 0;
+  int _leadMs = _nearMs;
+
+  /// Since then my picture stands while the film goes on for the others.
+  int? _lagsSince;
+
+  /// It is said after a second. Most moves are over by then.
+  int get _saysLagIn => _lagsSince == null ? 1000 : 1000 + _lagsSince! - _now();
+  bool get catchingUp => _lagsSince != null && _saysLagIn <= 0;
+
+  void _follow() {
+    _start?.cancel();
+    _start = null;
+    _plays = !pausedForMe && runs;
+    if (!_isOpen) return notifyListeners();
+    if (!_plays) return _stand(_pausedAt ?? roomMs);
+    final now = _now();
+    if (_phase == FilmPhase.playing && _isNear(now)) {
+      if (_speed == speed) return notifyListeners();
+      return _playFrom(max(now, _sinceMs), () => roomMs);
+    }
+    if (_phase == FilmPhase.standing &&
+        _sentMs == _step.positionMs &&
+        now <= _sinceMs + _nearMs) {
+      return _playFrom(_sinceMs, () => _sentMs);
+    }
+    _prepare();
+  }
+
+  /// Whether my player is where the others are, or will be at the step.
+  bool _isNear(int now) {
+    final at = max(now, _sinceMs);
+    final mine = _positionMs + mediaAdvance(at - _heardMs, _speed);
+    return (mine - _placeAt(at)).abs() <= mediaAdvance(_nearMs, speed);
+  }
+
+  void _stand(int ms) {
+    _speed = speed;
+    final there = _phase == FilmPhase.end
+        ? ms >= _lengthMs!
+        : _phase == FilmPhase.standing && ms == _sentMs;
+    if (there) return notifyListeners();
+    _positionMs = ms;
+    _send(playing: false);
+  }
+
+  /// Goes ahead of the others and holds the picture until they are there.
+  void _prepare() {
+    _movedMs = _now();
+    _startMs = max(_sinceMs, _movedMs + _leadMs);
+    _positionMs = _placeAt(_startMs);
+    _speed = speed;
+    _send(playing: false);
+  }
+
+  void _playFrom(int atMs, int Function() place) {
+    _start = Timer(Duration(milliseconds: max(0, atMs - _now())), () {
+      _start = null;
+      _positionMs = place();
+      _speed = speed;
+      _send(playing: true);
+    });
+    notifyListeners();
+  }
+
+  @override
+  void _opened() {
+    final length = _lengthMs = _surface!.durationMs;
+    // I may have paused before anybody could tell me where it ends.
+    if (_pausedAt case final at? when at > length) _pausedAt = length;
+    _follow();
+  }
+
+  @override
+  int _saidAt(PlayerReport event) => event.atMs;
+
+  @override
+  void _came(FilmPhase next) {
+    if (next == FilmPhase.standing && _plays) {
+      if (_start != null) return;
+      final now = _now();
+      final took = now - _movedMs;
+      _leadMs = max(_nearMs, 2 * took);
+      debugPrint(
+        'film: moved in $took ms, ${_startMs - now} ms before its time',
+      );
+      return now > _startMs + _nearMs
+          ? _prepare()
+          : _playFrom(_startMs, () => _sentMs);
+    }
+    if (next == FilmPhase.end) _plays = false;
+    // It never played for the person if it has to move on at once.
+    if (next == FilmPhase.playing &&
+        _start == null &&
+        _tooMuch == null &&
+        !_isNear(_now())) {
+      return _prepare();
+    }
+    _enter(next);
+  }
+
+  /// The speed belongs to all, so it stays.
+  @override
+  void _slow() {
+    _tooMuch = _speed;
+    notifyListeners();
+  }
+
+  @override
+  void _release() {
+    _start?.cancel();
+    _start = null;
+    super._release();
+  }
+
+  /// The person stopped the download. They stay with the others.
+  void stopped() => _fail(PlayerFailure.stopped);
+
+  /// What the others see beside my name.
+  FilmSignDto? get sign => switch (_phase) {
+    FilmPhase.cannotPlay => FilmSignDto.cannotPlay,
+    FilmPhase.noFile || FilmPhase.opening => FilmSignDto.loads,
+    FilmPhase.moving when _waits => FilmSignDto.loads,
+    _ when catchingUp => FilmSignDto.loads,
+    _ when pausedForMe => FilmSignDto.paused,
+    _ => null,
+  };
+
+  /// While my player says nothing the time of the others still goes on. They
+  /// can also reach the end before it does.
+  Timer? _clock;
+
+  @override
+  void notifyListeners() {
+    _clock?.cancel();
+    _clock = null;
+    final lags = runs && _isOpen && !pausedForMe && _phase != FilmPhase.playing;
+    final now = _now();
+    // After a press the film goes on for nobody until it begins there.
+    _lagsSince = lags ? (_sinceMs > now ? _sinceMs : _lagsSince ?? now) : null;
+    if (runs && _phase != FilmPhase.closed) {
+      final quiet = _phase != FilmPhase.playing;
+      final wait = catchingUp ? 1000 : min(1000, _saysLagIn);
+      final left = _lengthMs == null
+          ? null
+          : _sinceMs +
+                ((_lengthMs! - _step.positionMs) * 1000 / speed).ceil() -
+                now;
+      _clock = Timer(
+        Duration(milliseconds: min(left ?? 1000, quiet ? wait : left!)),
+        notifyListeners,
+      );
+    }
+    super.notifyListeners();
+  }
+
+  @override
+  void close() {
+    _saidEnds?.cancel();
+    super.close();
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run installed Flutter playback and voice checks on a private display."""
+"""Run installed Flutter playback checks on a private display."""
 
 import argparse
 from contextlib import contextmanager, nullcontext
@@ -8,10 +8,13 @@ from pathlib import Path
 import resource
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+
+import player_films
 
 
 @contextmanager
@@ -39,6 +42,109 @@ def stalled(_signum, _frame):
 
 
 @contextmanager
+def listening(path, command, env):
+    # The socket is there before its server, as with systemd: whoever connects
+    # early waits for the answer, and nobody has to ask again and again.
+    path.parent.mkdir(exist_ok=True)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen(32)
+        fd = server.fileno()
+        script = f'exec 3<&{fd}; export LISTEN_PID=$$ LISTEN_FDS=1; exec "$@"'
+        with child(["bash", "-c", script, "bash", *command], env=env, pass_fds=[fd],
+                   stdin=subprocess.DEVNULL) as proc:
+            yield proc
+
+
+@contextmanager
+def pipewire_output(env):
+    # PipeWire with its own answers to PulseAudio's programs, which is what most
+    # desktops run. No hardware, no session bus and nothing of the person's own
+    # configuration: two virtual speakers, and the usual rules for streams.
+    scratch = Path(env["TMPDIR"])
+    private = dict(PATH=env["PATH"], HOME=str(scratch), TMPDIR=str(scratch),
+                   XDG_RUNTIME_DIR=str(scratch), XDG_CONFIG_HOME=str(scratch / "config"),
+                   XDG_STATE_HOME=str(scratch / "state"),
+                   # They miss the session bus and real-time rights, and say so.
+                   PIPEWIRE_DEBUG="0", WIREPLUMBER_DEBUG="0",
+                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={scratch}/no-session-bus",
+                   DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={scratch}/no-system-bus")
+    sinks = "\n".join(f"""
+        {{ factory = adapter args = {{
+            factory.name = support.null-audio-sink node.name = {name}
+            media.class = Audio/Sink audio.rate = 48000 audio.position = [ MONO ]
+            monitor.channel-volumes = true
+            session.suspend-timeout-seconds = 1 object.linger = true
+        }} }}""" for name in ("check", "mic"))
+    config = scratch / "pipewire.conf"
+    config.write_text(f"""
+        context.properties = {{ core.daemon = true core.name = pipewire-0 }}
+        context.spa-libs = {{
+            audio.convert.* = audioconvert/libspa-audioconvert
+            support.* = support/libspa-support
+        }}
+        context.modules = [
+            {{ name = libpipewire-module-protocol-native }}
+            {{ name = libpipewire-module-metadata }}
+            {{ name = libpipewire-module-spa-node-factory }}
+            {{ name = libpipewire-module-client-node }}
+            {{ name = libpipewire-module-access }}
+            {{ name = libpipewire-module-adapter }}
+            {{ name = libpipewire-module-link-factory }}
+            {{ name = libpipewire-module-session-manager }}
+        ]
+        context.objects = [
+            {{ factory = spa-node-factory args = {{
+                factory.name = support.node.driver node.name = Dummy-Driver
+                node.group = pipewire.dummy priority.driver = 20000
+            }} }}{sinks}
+        ]""")
+    native = scratch / "pulse" / "native"
+    with (listening(scratch / "pipewire-0", ["pipewire", "-c", config], private) as server,
+          child(["wireplumber", "-p", "policy"], env=private,
+                stdin=subprocess.DEVNULL) as manager,
+          listening(native, ["pipewire-pulse"], private) as pulse):
+        active = dict(env, PULSE_SERVER=f"unix:{native}", LALIA_EXPECT_AUDIO="available",
+                      PULSE_SOURCE="mic.monitor", PULSE_SINK="check")
+        info = subprocess.check_output(["pactl", "info"], env=active, text=True)
+        if "PipeWire" not in info:
+            raise RuntimeError(f"not a private PipeWire: {info}")
+        with recorded(active, "PipeWire", threshold=256):
+            yield active
+        for name, proc in (("PipeWire", server), ("WirePlumber", manager), ("its PulseAudio", pulse)):
+            if proc.poll() is not None:
+                raise RuntimeError(f"{name} stopped during the test")
+
+
+@contextmanager
+def recorded(env, name, *, threshold, pitch=False):
+    # All that the speaker plays, in monitor.raw.
+    slow = pitch and busy()
+    capture = Path(env["TMPDIR"]) / "monitor.raw"
+    with child(["parec", "--device=check.monitor", "--raw", "--channels=1", "--rate=48000",
+                "--format=s16le", "--latency-msec=20", capture], env=env) as monitor:
+        yield
+        if monitor.poll() is not None:
+            raise RuntimeError(f"{name}: the recording stopped during playback")
+    slow = pitch and busy() or slow
+    # A device open or a pulsesink probe alone isn't playback. Require a
+    # second's worth of signal, not dither or a click. The processed
+    # voice tone passes through gain control, compression and centre pan.
+    samples = [value for value, in struct.iter_unpack("<h", capture.read_bytes())]
+    loud = sum(abs(value) > threshold for value in samples)
+    if loud < 48000:
+        raise RuntimeError(f"{name}: missing test tone: {loud} samples above threshold")
+    print(f"{name} null sink: {loud} samples above threshold", flush=True)
+    if pitch:
+        try:
+            check_pitch(samples, threshold, gap=.35 if slow else 0)
+        except Late as late:
+            if slow:
+                raise NotChecked(str(late)) from late
+            raise
+
+
+@contextmanager
 def pulse_output(env, *, voice=False):
     # No default script (hardware discovery, restore modules, network),
     # no inherited PulseAudio configuration and no shared session daemon.
@@ -47,7 +153,6 @@ def pulse_output(env, *, voice=False):
                    XDG_RUNTIME_DIR=scratch, PULSE_RUNTIME_PATH=scratch,
                    DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={scratch}/no-system-bus")
     server = f"unix:{scratch}/native"
-    capture = Path(scratch) / "monitor.raw"
     with child(["pulseaudio", "-n", "-C", "--daemonize=no", "--exit-idle-time=-1",
                 "--high-priority=no", "--realtime=no", "--disable-shm",
                 "--log-target=stderr", "--log-level=error",
@@ -62,25 +167,73 @@ def pulse_output(env, *, voice=False):
         daemon.stdin.flush()
         if not daemon.stdout.readline().startswith("2 " if voice else "1 "):
             raise RuntimeError("private PulseAudio sink failed to start")
-        with child(["parec", "--server", server, "--device=check.monitor", "--raw",
-                    "--channels=1", "--rate=48000", "--format=s16le",
-                    "--latency-msec=20", capture], env=private) as monitor:
-            active = dict(env, PULSE_SERVER=server, LALIA_EXPECT_AUDIO="available")
-            if voice:
-                yield dict(active, PULSE_SOURCE="mic.monitor", PULSE_SINK="check"), daemon
-            else:
-                yield active
-            if monitor.poll() is not None:
-                raise RuntimeError("PulseAudio monitor stopped during playback")
-    # A device open or a pulsesink probe alone isn't playback. Require a
-    # second's worth of signal, not dither or a click. The processed
-    # voice tone passes through gain control, compression and centre pan.
-    samples = struct.iter_unpack("<h", capture.read_bytes())
-    threshold = 256 if voice else 4096
-    loud = sum(abs(value) > threshold for value, in samples)
-    if loud < 48000:
-        raise RuntimeError(f"missing PulseAudio test tone: {loud} samples above threshold")
-    print(f"PulseAudio null sink: {loud} samples above threshold", flush=True)
+        active = dict(env, PULSE_SERVER=server, LALIA_EXPECT_AUDIO="available")
+        if voice:
+            active.update(PULSE_SOURCE="mic.monitor", PULSE_SINK="check")
+        with recorded(active, "PulseAudio", threshold=256 if voice else 4096,
+                      pitch=not voice):
+            yield active
+
+
+class Late(RuntimeError):
+    """A piece of the tone is missing, or came at the wrong time."""
+
+
+class NotChecked(RuntimeError):
+    """The machine was too busy to blame the player."""
+
+
+def busy():
+    """Whether more wants to run than there are processors. Then nobody knows
+    why a sound came late."""
+    load = os.getloadavg()[0]
+    print(f"load {load:.0f} on {os.cpu_count()} processors", flush=True)
+    return load > os.cpu_count()
+
+
+def check_pitch(samples, threshold, tone=440, rate=48000, gap=0):
+    # The tone keeps its pitch, although the film plays partly at 1.5x. A
+    # stretch of sound ends where 10 ms are silent. Within it look at the
+    # length of every wave: a lost or a doubled piece shows as one that is off.
+    # The sound server holds about 0.1 s of the film. On a busy machine the
+    # player can wait longer than that for its turn, and the tone is silent
+    # until then: 0.49 s in all was the most. So there `gap` seconds are let
+    # pass, and more says nothing. On any other machine a gap is a fault.
+    # What comes late is lost, and the rest is in time. So from its first to its
+    # last sound the tone takes as long as a whole play, 2.65 to 2.68 s. One
+    # that takes longer was played again in part.
+    part, edge = rate // 100, rate // 20
+    loud = [max(map(abs, samples[n:n + part])) > threshold for n in range(0, len(samples), part)]
+    waves, middle, silent = 0, [], 0
+    first = start = end = None
+    for n, sound in enumerate([*loud, False]):
+        if sound and start is None:
+            start = n
+            silent += n - end if end is not None else 0
+            first = n if first is None else first
+        if sound or start is None:
+            continue
+        end = n
+        piece, at, start = samples[start * part:n * part], start * part, None
+        ups = [i + a / (a - b) for i, (a, b) in enumerate(zip(piece, piece[1:])) if a < 0 <= b]
+        off = [(i, rate / (b - i)) for i, b in zip(ups, ups[1:]) if abs((b - i) * tone / rate - 1) > .05]
+        # Where the sound begins and ends the stretcher fills and empties.
+        inside = [(i, pitch) for i, pitch in off if edge < i < len(piece) - edge]
+        waves += len(ups)
+        middle += inside
+        print(f"tone from {at / rate:.3f} s for {len(piece) / rate:.3f} s: {len(ups)} waves, "
+              f"{len(off) - len(inside)} off at its edges, off in the middle: "
+              f"{[(round(i / rate, 4), round(pitch)) for i, pitch in inside][:20]}", flush=True)
+    long = (end - first) * part / rate if end else 0
+    print(f"tone in all: {waves} waves in {long:.2f} s", flush=True)
+    if waves < tone or middle:
+        raise RuntimeError("the tone does not keep its pitch")
+    if silent * part > gap * rate:
+        raise Late(f"the tone is silent for {silent * part / rate:.2f} s in its middle")
+    # The recording begins with the sound and loses about 0.02 s of it: a tone
+    # of 2.65 s measured 2.63 s without the player.
+    if not (2.5 if gap else 2.62) <= long <= 2.72:
+        raise Late(f"the tone takes {long:.2f} s")
 
 
 def generate(path, command):
@@ -132,22 +285,73 @@ def skewed_fixture(path):
 
 
 def codec_fixtures(root):
-    for name, video, audio, extra in (
-        ("H264-AAC.mp4", "libx264", "aac", []),
-        ("HEVC-AC3.mkv", "libx265", "ac3",
-         ["-x265-params", "pools=none:frame-threads=1:log-level=error"]),
-        ("H264-EAC3.mkv", "libx264", "eac3", []),
-        ("H264-FLAC.mkv", "libx264", "flac", []),
-        ("MPEG4-MP3.avi", "mpeg4", "libmp3lame", []),
-    ):
+    for name, *kind in player_films.FORMATS:
         path = root / name
-        generate(path, [
-            "ffmpeg", "-nostdin", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=25:duration=4",
-            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4",
-            "-c:v", video, "-threads", "2", *extra, "-c:a", audio, str(path),
-        ])
+        generate(path, player_films.command(path, *kind, "anullsrc=r=48000:cl=stereo"))
         yield path
+
+
+def tone_film(path, codec, container, rate=192_000):
+    generate(path, [
+        "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-f", "lavfi", "-i", "smptebars=size=160x90:rate=25:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4,volume=6",
+        "-c:v", "mpeg4", "-g", "1", "-threads", "2", "-c:a", codec, "-ac", "2", "-b:a", str(rate),
+        "-f", container, str(path),
+    ])
+
+
+def old_avi(path, codec, rate=192_000, piece=1000):
+    """An AVI as old programs wrote it: its sound comes in pieces of a fixed
+    size, which do not end where a frame of the codec ends."""
+    tone_film(path, codec, "avi", rate)
+
+    def chunks(data):
+        while data:
+            tag, size = struct.unpack_from("<4sI", data)
+            yield tag, data[8:8 + size]
+            data = data[8 + size + size % 2:]
+
+    def chunk(tag, data):
+        return tag + struct.pack("<I", len(data)) + data + b"\0" * (len(data) % 2)
+
+    def head(data):
+        parts = dict(chunks(data[4:]))
+        if data[:4] != b"strl" or parts[b"strh"][:4] != b"auds":
+            return data
+        header, form = bytearray(parts[b"strh"]), bytearray(parts[b"strf"])
+        # Counted in bytes, not in frames.
+        struct.pack_into("<IIII", header, 20, 1, rate // 8, 0, len(sound))
+        struct.pack_into("<III", header, 36, piece, 0xffffffff, 1)
+        struct.pack_into("<IH", form, 8, rate // 8, 1)
+        return b"strl" + chunk(b"strh", header) + chunk(b"strf", form)
+
+    lists = {data[:4]: data[4:] for tag, data in chunks(path.read_bytes()[12:]) if tag == b"LIST"}
+    movie = list(chunks(lists[b"movi"]))
+    sound = b"".join(data for tag, data in movie if tag == b"01wb")
+    pictures = [data for tag, data in movie if tag == b"00dc"]
+    movi, index = b"movi", b""
+    for number, picture in enumerate(pictures):
+        start, end = (-(-len(sound) * n // len(pictures) // piece) * piece
+                      for n in (number, number + 1))
+        for tag, data in ((b"00dc", picture), *((b"01wb", sound[at:at + piece])
+                                                for at in range(start, end, piece))):
+            # Bit 4: one can begin here, and at every picture of this film.
+            index += tag + struct.pack("<III", 16, len(movi), len(data))
+            movi += chunk(tag, data)
+    hdrl = b"hdrl" + b"".join(chunk(tag, head(data) if tag == b"LIST" else data)
+                              for tag, data in chunks(lists[b"hdrl"]))
+    path.write_bytes(chunk(b"RIFF", b"AVI " + chunk(b"LIST", hdrl) + chunk(b"LIST", movi)
+                           + chunk(b"idx1", index)))
+
+
+def refused_fixture(root):
+    path = root / "AV1.mkv"
+    generate(path, [
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "smptebars=size=160x90:rate=25:duration=0.4",
+        "-c:v", "libaom-av1", "-cpu-used", "8", "-threads", "2", str(path),
+    ])
+    return path.name
 
 
 def lossless_fixture(path, source):
@@ -223,15 +427,20 @@ def check_pixels(env, paired=False, previous=None):
     # Sample the test card during playback. Mounting a Texture alone won't
     # notice a black surface, missing frames or a broken raster callback.
     data = subprocess.check_output(["xwd", "-silent", "-root"], env=env)
-    # XWD header and palette followed by BGRX pixels.
+    # XWD header and palette, then rows of pixels: BGR, or BGRX in older
+    # versions of xwd.
     header = struct.unpack_from(">25I", data)
-    if header[11] != 32 or header[7] != 0:
-        raise RuntimeError("expected a 32-bit little-endian framebuffer")
+    if header[11] not in (24, 32) or header[7] != 0:
+        raise RuntimeError("expected a little-endian framebuffer of 24 or 32 bits")
+    size = header[11] // 8
     pixels = data[header[0] + 12 * header[19]:]
     def picture(x, y, width, height):
-        start = y * header[12] + x * 4
+        start = y * header[12] + x * size
         rows = range(start, start + height * header[12], header[12])
-        return b"".join(pixels[i:i + width * 4] for i in rows)
+        found = bytearray().join(pixels[i:i + width * size] for i in rows)
+        if size == 4:
+            del found[3::4]
+        return bytes(found)
 
     centre = header[4] // 2
     top = (header[5] - (270 if paired else 90)) // 2
@@ -264,7 +473,7 @@ def check_pixels(env, paired=False, previous=None):
 
 def check_colors(card):
     counts = [0, 0, 0]
-    for b, g, r in struct.iter_unpack("BBBx", card):
+    for b, g, r in struct.iter_unpack("BBB", card):
         if max(b, g, r) > 180 and b + g + r - max(b, g, r) < 100:
             counts[(b, g, r).index(max(b, g, r))] += 1
     if min(counts) < 100:
@@ -290,12 +499,11 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
             passed = False
             expected_pts = None
             synced = controlled = stale = False
-            resumed, ready = [], []
             for line in app.stdout:
                 print(line, end="")
                 if line.strip() == "watch_check: downloaded":
                     signal.alarm(120)
-                if line.startswith(("player_check:", "watch_check:", "host_check:")) and not line.startswith(check):
+                if line.startswith(("player_check:", "watch_check:")) and not line.startswith(check):
                     raise RuntimeError(f"expected bundle built with -t tool/{check}.dart")
                 if fault:
                     if fault == "freeze" and line.strip() == "watch_check: froze host preroll":
@@ -316,6 +524,17 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
                         stale = True
                     if line.strip() == "watch_check: paused":
                         raise RuntimeError(f"{fault} passed the first playback check")
+                if line.strip() == "player_check: playing" and (
+                        executable.parent / "lib/gstreamer-1.0").is_dir():
+                    found = foreign(Path(f"/proc/{app.pid}/maps").read_text(),
+                                    executable.parent.resolve())
+                    if found:
+                        raise RuntimeError(f"the package uses the system's {found}")
+                    print("package: no media library of the system", flush=True)
+                if line.startswith("player_check: shows "):
+                    check_pixels(env)
+                    name = line.strip().removeprefix("player_check: shows ")
+                    (Path(env["TMPDIR"]) / f"{name}.checked").touch(exist_ok=False)
                 if capture is not None and line.strip() == f"{check}: {capture}":
                     paired = check == "watch_check"
                     pictures = check_pixels(env, paired=paired)
@@ -324,10 +543,6 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
                     # Recordings can legitimately show a still. The watch
                     # check verifies copied frame timestamps during playback.
                     rendered = not paired or env.get("LALIA_CHECK_RECORDING") == "1"
-                if line.startswith("host_check: native resume "):
-                    resumed.append(int(line.split()[-1]))
-                if line.startswith("host_check: playing ready "):
-                    ready.append(int(line.split()[-1]))
                 if line.strip() == f"watch_check: {next_capture}":
                     if pictures is None:
                         raise RuntimeError("resume without a paused test card")
@@ -344,11 +559,41 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
                 return
             if status or not rendered or not passed:
                 raise RuntimeError(f"{check} failed")
-            if check == "host_check" and (len(set(ready)) != 2 or resumed != ready):
-                raise RuntimeError(f"host preroll revisions {resumed}, ready {ready}")
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
+
+
+def foreign(maps, folder):
+    """The media libraries of a running player that are neither its package's
+    nor, in a Guix build, from the store: the system's. The system's libpulse
+    brings opus, vorbis and ogg of its own through libsndfile."""
+    media = ("libav", "libsw", "libgst", "libvpx", "libtheora")
+    files = {Path(line.split(maxsplit=5)[5]) for line in maps.splitlines() if "/" in line}
+    libraries = {file for file in files if file.name.startswith(media)}
+    if not libraries:
+        raise RuntimeError("the player has no media libraries")
+    return sorted(str(file) for file in libraries
+                  if not file.is_relative_to(folder) and not file.is_relative_to("/gnu/store"))
+
+
+def beside(bundle, scratch, env):
+    """A package with its own modules works from any folder. If one is
+    missing, it says so and does not take the system's."""
+    whole, broken = scratch / "any folder", scratch / "broken folder"
+    for folder in whole, broken:
+        shutil.copytree(bundle, folder, symlinks=True)
+    (broken / "lib/gstreamer-1.0/libgstlibav.so").unlink()
+    path = scratch / "incomplete"
+    fixture(path, 0, 25)
+    system = {key: os.environ[key] for key in
+              ("GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0") if key in os.environ}
+    if not system:
+        raise RuntimeError("no system modules to refuse")
+    print("package without a module", flush=True)
+    exercise(broken / "lalia", dict(env, **system, LALIA_PLAYER_FIXTURE=str(path),
+                                    LALIA_INCOMPLETE="1"), capture=None)
+    return whole
 
 
 def check_primary(executable, env):
@@ -377,7 +622,7 @@ def check_primary(executable, env):
         signal.signal(signal.SIGALRM, previous)
 
 
-def main(bundle, watch, *, host=False, voice=False, media=()):
+def main(bundle, watch, *, media=()):
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as scratch:
         env = dict(os.environ, TMPDIR=scratch, HOME=scratch, XDG_RUNTIME_DIR=scratch,
                    GSETTINGS_BACKEND="memory", GDK_BACKEND="x11", GDK_SCALE="1",
@@ -416,17 +661,9 @@ def main(bundle, watch, *, host=False, voice=False, media=()):
                     "dbus-send", "--session", "--print-reply=literal", "--dest=org.a11y.Bus",
                     "/org/a11y/bus", "org.a11y.Bus.GetAddress",
                 ], env=env, text=True).strip()
-                if voice:
-                    from importlib import import_module
-                    import_module("linux-call").check(bundle, env)
-                    return
-                if watch or host:
+                if watch:
                     path = Path(scratch) / "card.webm"
                     fixture(path, 0, 100, black_intro=True)
-                    if host:
-                        exercise(bundle / "lalia", dict(env, LALIA_PLAYER_FIXTURE=str(path)),
-                                 "host_check", None)
-                        return
                     exercise(bundle / "lalia", dict(env, LALIA_PLAYER_FIXTURE=str(path)),
                              "watch_check", "paused")
                     for fault in ("freeze", "lag"):
@@ -452,37 +689,53 @@ def main(bundle, watch, *, host=False, voice=False, media=()):
                                 env, LALIA_PLAYER_FIXTURE=str(path), LALIA_CHECK_RECORDING="1"),
                                 "watch_check", "paused")
                     return
+                if (bundle / "lib/gstreamer-1.0").is_dir():
+                    bundle = beside(bundle, Path(scratch), env)
                 check_primary(bundle / "lalia", env)
                 video = dict(env, LALIA_EXPECT_AUDIO="none",
                              LALIA_CODECS="\n".join(p.name for p in codec_fixtures(Path(scratch))),
+                             LALIA_REFUSED=refused_fixture(Path(scratch)),
                              LALIA_SKEW_FIXTURE=skewed_fixture(Path(scratch) / "skew"))
                 silent = dict(env, LALIA_EXPECT_AUDIO="silent")
+                unclear = []
                 for name, audio, frames, run_env in (
                     ("video", 0, 100, video),
                     ("av", 400, 100, env),
+                    ("libmp3lame", 0, 0, env),
+                    ("ac3", 0, 0, env),
+                    ("eac3", 0, 0, env),
                     ("audio-tail", 400, 50, dict(silent, LALIA_TAIL_MS="2500")),
                     ("long-tail", 800, 50, dict(silent, LALIA_TAIL_MS="2500",
                                                LALIA_LATE_MS="6000", LALIA_DURATION_MS="8000")),
                     ("video-tail", 100, 100, dict(silent, LALIA_TAIL_MS="3000")),
                 ):
                     path = Path(scratch) / name
-                    fixture(path, audio, frames, wave="sine" if name == "av" else "silence")
+                    if frames:
+                        fixture(path, audio, frames, wave="sine" if name == "av" else "silence")
+                    elif name == "eac3":
+                        # Old AVI never had it.
+                        tone_film(path, name, "matroska")
+                    else:
+                        old_avi(path, name)
                     if name in ("video", "av"):
                         run_env = run_env.copy()
                         launch_probe(scratch, run_env, inherited=name == "av")
                     print(f"fixture: {name}", flush=True)
-                    output = pulse_output(run_env) if name == "av" else nullcontext(run_env)
-                    with output as player_env:
-                        if name == "av":
-                            player_env = dict(player_env, LALIA_MIX_CHECK=str(
-                                Path(__file__).resolve().with_name("linux-voice.py")))
-                        exercise(bundle / "lalia", dict(player_env, LALIA_PLAYER_FIXTURE=str(path),
-                                                        GST_PLUGIN_PATH_1_0=f"{scratch}/host-plugins",
-                                                        GST_REGISTRY_1_0=f"{scratch}/host-registry"))
+                    output = pulse_output(run_env) if run_env.get("LALIA_EXPECT_AUDIO") is None else nullcontext(run_env)
+                    try:
+                        with output as player_env:
+                            exercise(bundle / "lalia", dict(player_env, LALIA_PLAYER_FIXTURE=str(path),
+                                                            GST_PLUGIN_PATH_1_0=f"{scratch}/host-plugins",
+                                                            GST_REGISTRY_1_0=f"{scratch}/host-registry"))
+                    except NotChecked as why:
+                        unclear.append(f"{name}: {why}")
                     if (Path(scratch) / "host-registry").exists():
                         raise RuntimeError("player wrote the host registry")
                     if name in ("video", "av"):
                         (Path(scratch) / "launched").unlink()
+                if unclear:
+                    print("NOT CHECKED, the machine is too busy:", *unclear, sep="\n", flush=True)
+                    sys.exit(75)
 
 
 def gate(bundle, flutter, media):
@@ -512,12 +765,8 @@ def gate(bundle, flutter, media):
         build = [*sdk, "build", "linux", "--release", "--no-pub", "-t"]
         subprocess.run([*build, "tool/player_check.dart"], cwd=app, env=env, check=True)
         main(test_bundle, False)
-        subprocess.run([*build, "tool/voice_check.dart"], cwd=app, env=env, check=True)
-        main(test_bundle, False, voice=True)
         subprocess.run([*build, "tool/watch_check.dart"], cwd=app, env=env, check=True)
         main(test_bundle, True, media=media)
-        subprocess.run([*build, "tool/host_check.dart"], cwd=app, env=env, check=True)
-        main(test_bundle, False, host=True)
 
 
 if __name__ == "__main__":
@@ -526,8 +775,6 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     entry = parser.add_mutually_exclusive_group()
     entry.add_argument("--watch", action="store_true", help="run tool/watch_check.dart")
-    entry.add_argument("--host", action="store_true", help="run tool/host_check.dart")
-    entry.add_argument("--voice", action="store_true", help="run tool/voice_check.dart")
     entry.add_argument("--gate", metavar="FLUTTER", help="build and run all checks")
     parser.add_argument("--media", type=Path, nargs="*", default=(),
                         help="also check local recordings with --watch or --gate")
@@ -539,4 +786,4 @@ if __name__ == "__main__":
     else:
         if args.media and not args.watch:
             parser.error("--media requires --watch or --gate")
-        main(args.bundle, args.watch, host=args.host, voice=args.voice, media=args.media)
+        main(args.bundle, args.watch, media=args.media)

@@ -33,16 +33,24 @@ case ${CARGO_TARGET_DIR:-target} in
     /*) ;;
     *) export CARGO_TARGET_DIR="$PWD/${CARGO_TARGET_DIR:-target}" ;;
 esac
+# Clang finds its own headers of C++. Those of the other compiler do not suit it.
+export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
 cargo build --frozen -p lalia-api --profile "$profile"
+# A program of its own, so that the app starts without PipeWire. The invented
+# screen is for the check at the end.
+LIBCLANG_PATH="$GUIX_ENVIRONMENT/lib" cargo build --frozen -p lalia-screen \
+    --bin lalia-share --features capture,drawn --profile "$profile"
 # Flutter finds the native-assets linker beside the resolved clang++.
 # The Guix tools live in separate store directories.
 export PATH="$PWD/app/tool/toolchain:$PATH"
-CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
 LDFLAGS=$(pkg-config --libs gtk+-3.0 epoxy fontconfig)
-export CPLUS_INCLUDE_PATH LDFLAGS
+export LDFLAGS
 (
     cd app
     sdk pub get --offline --enforce-lockfile
     sdk build linux "--$mode" --no-pub --no-tree-shake-icons
 )
-echo "Run app/build/linux/$arch/$mode/bundle/lalia"
+bundle=app/build/linux/$arch/$mode/bundle
+cp "$CARGO_TARGET_DIR/$mode/lalia-share" "$bundle/"
+python3 -B tool/share-check.py "$bundle"
+echo "Run $bundle/lalia"

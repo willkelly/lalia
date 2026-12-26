@@ -327,7 +327,7 @@ impl Receiver {
         let f = Facts {
             keeper: &self.keeper,
             trust: &self.trust,
-            ready: true,
+            ready: Ok(true),
             cut: 0,
             observed: 0,
         };
@@ -873,9 +873,28 @@ fn commit(
     } else {
         assert_eq!(result, trust::Change::Unchanged);
     }
+    // Only a commit that wrote something shows that the store works.
+    let local = |&(why, _): &(Reason, Handle)| why == Reason::Local;
+    let stopped = m.holders.values().any(|h| h.failed.values().any(local));
+    if changed {
+        assert_eq!(r.lists.retry_local(), stopped);
+    }
     let peers: Vec<_> = m.holders.keys().copied().collect();
     for peer in peers {
         let h = m.holders.get_mut(&peer).unwrap();
+        if changed {
+            let failed = std::mem::take(&mut h.failed);
+            for (other, why) in failed {
+                if !local(&why) {
+                    h.failed.insert(other, why);
+                } else if other != a {
+                    assert_eq!(r.lists.suppressed(peer, other), None);
+                    if !m.witnesses.contains_key(&other) {
+                        trace.observed("R", "request", "localSuppressed", "unrelatedCommit", "due");
+                    }
+                }
+            }
+        }
         r.lists.refresh(&r.keeper, &r.trust, peer).unwrap();
         if !established
             && let Some(x) = &mut h.live
@@ -886,18 +905,6 @@ fn commit(
         }
         if h.active() && !established {
             r.walk(m, (peer, a), Event::Trigger);
-        }
-        for (&other, &(why, _)) in &m.holders[&peer].failed {
-            if other != a && why == Reason::Local && changed {
-                assert_eq!(r.lists.suppressed(peer, other), Some(Reason::Local));
-                trace.observed(
-                    "R",
-                    "request",
-                    "localSuppressed",
-                    "unrelatedCommit",
-                    "localSuppressed",
-                );
-            }
         }
     }
 }
@@ -1062,6 +1069,8 @@ fn exchange(
                         "localSuppressed",
                     );
                 } else {
+                    let failed = m.holders[&peer].failed.clone();
+                    let known = m.witnesses.get(&a).is_some_and(|s| s.contains(&1));
                     commit(trace, r, m, a, 1, *input);
                     assert!(r.trust.witness(a).is_some());
                     if let Some(state) = x.established_at {
@@ -1071,16 +1080,18 @@ fn exchange(
                         trace.observed("R", "request", "staged", "loseOnlyCarrier", "staged");
                     }
                     trace.observed("R", "request", "staged", "validWitness", "accepted");
-                    for (&other, &(reason, _)) in &m.holders[&peer].failed {
-                        if other != a && reason == Reason::Local {
-                            assert_eq!(r.lists.suppressed(peer, other), Some(reason));
-                            trace.observed(
-                                "R",
-                                "request",
-                                "localSuppressed",
-                                "otherOfferSucceeds",
-                                "localSuppressed",
-                            );
+                    for (other, (reason, _)) in failed {
+                        if other != a && reason == Reason::Local && !known {
+                            assert_eq!(r.lists.suppressed(peer, other), None);
+                            if !m.witnesses.contains_key(&other) {
+                                trace.observed(
+                                    "R",
+                                    "request",
+                                    "localSuppressed",
+                                    "otherOfferSucceeds",
+                                    "due",
+                                );
+                            }
                         }
                     }
                 }
@@ -1314,7 +1325,7 @@ fn interrupted_inventory_survives_until_covered_or_withdrawn() {
                         trust: &trust,
                         cut: 1,
                         observed: 0,
-                        ready: true,
+                        ready: Ok(true),
                     };
                     let binding = Binding {
                         handle: other,

@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/protocol.dart'
-    show LinkPreview, Row, generalChannel, wellFormed;
+import 'package:lalia/core/protocol.dart' show Row, generalChannel, wellFormed;
 import 'package:lalia/main.dart' show waitingScreen;
 import 'package:lalia/ui/calendar_time.dart' show dayAbove, utcOffset;
 import 'package:lalia/ui/ident.dart';
@@ -13,12 +14,19 @@ import 'package:lalia/ui/sidebar.dart' show markerLabel;
 import 'package:lalia/ui/store.dart';
 
 import 'app.dart';
+import 'app_service.dart';
+import 'film_player.dart' show GoodPlayer;
 import 'profiles.dart';
 import 'screen_model.dart';
 import 'screen_nodes.dart';
 import 'screen_world.dart';
 
+const menuWithKeyboard = 'a menu with the keyboard';
+
 const deviceNames = ['window', 'other device'];
+
+/// The words of a page that is in front of everything.
+const coverWords = 'a page of its own';
 
 /// A person at one device: how to press, type and read there. What can be
 /// pressed for a feature is said by its [ScreenFeature].
@@ -29,21 +37,26 @@ sealed class Device {
   final Held held;
   late SeenCore core;
 
+  /// How it reaches the service of the network.
+  late final service = FaultyService(world.online);
+
   /// The window is the one in use.
   var active = true;
   Store? _store;
   Store get store => _store!;
   set store(Store store) => _store = store;
+
+  /// Of this start of the app. An app that died let go of its films.
+  late GoodPlayer player;
+  GoodPlayer newPlayer() => player = GoodPlayer(() => world.screenNow);
   bool get savesDrafts => _store?.savingDrafts ?? false;
+  bool get runs => _store != null;
   bool get showsChat => _store?.state.activeChat != null;
 
   String get name;
   String get chat => held.chat;
 
-  /// The line of this screen that stands where [first] must stand.
-  Row row(Deed first) => store.state.rowsOf(
-    chat,
-  )[held.lines(chat).indexWhere((l) => l.first == first)];
+  Row row(Deed line) => world.rowOf(this, line);
 
   Future<void> show();
 
@@ -62,15 +75,30 @@ sealed class Device {
 
   Future<void> select(String chat, {required bool beside});
 
+  /// Something that is not part of the state of the app stands in front.
+  Future<void> cover() async {}
+
+  /// A click on the notification of a chat.
+  Future<void> called(String chat);
+
   /// Into the message box.
   Future<void> type(String text);
 
   /// Enter, in the message box or in the dialog.
   Future<void> send({bool control = false});
 
-  /// The text in the open dialog, or what it asks.
+  /// Away from the dialog, without an answer to it.
+  Future<void> leave();
+
+  /// What the open dialog asks.
   String? dialog();
-  bool get asks => dialog() != null;
+  bool get asks => dialog() != null || title() != null;
+
+  /// Whether a menu is open, and who has the keyboard then.
+  String? menu() => null;
+
+  /// The text in the field that stands in place of a title.
+  String? title() => null;
 
   /// Whether [words] stand somewhere on the screen.
   bool says(String words);
@@ -91,6 +119,7 @@ sealed class Device {
           // Two features that take the same line are a fault of the test.
           ...world.features.map((f) => f.words(this, r)).nonNulls.single,
           if (!r.confirmed) ?deliveryLabel(r),
+          for (final f in world.features) ...f.below(this, r),
         ].join(' ').replaceAll(unseen, ''),
     ],
   ];
@@ -100,28 +129,31 @@ sealed class Device {
   String label(String chat);
   String box();
 
+  /// What [page] must be.
+  List<String> readable(String chat) => [
+    for (final line in held.page(
+      chat,
+      now: world.now,
+      painted: this is Windowed,
+    ))
+      painted(line),
+  ];
+
   /// [line] as it can be read on the screen.
   String painted(String line) => line;
 
-  /// The pages that the app asked for by itself. Sending a link must not tell
-  /// its site who talks about it.
-  final fetched = <String>[];
-  Future<LinkPreview?> fetch(String url) async {
-    fetched.add(url);
-    return null;
-  }
-
   Store newStore(SeenCore core) => Store(
     core,
-    preview: fetch,
+    player: newPlayer(),
+    clock: () => world.screenNow,
     clientId: '$name-${world.now}',
     wallClock: () => world.now,
     calendarOffset: utcOffset,
   );
 
   /// An entry can arrive, and be confirmed, before the key that opens it. The
-  /// app is not told of it yet: a4d3d8c2933c99f75 builds the line that says
-  /// so. Once that is there, this waits for the line and not for the store.
+  /// app is not told of it yet. Once it shows a line that says so, this waits
+  /// for the line and not for the store.
   String? get sealed => switch (storeSql(
     dir,
     'SELECT count(*) FROM sync_records WHERE status=3',
@@ -130,16 +162,35 @@ sealed class Device {
     final n => '$n keys',
   };
 
-  /// The entries that the node holds for [chat].
-  int saved(String chat) {
-    final id = chat == generalChannel.id
-        ? core.inner.opened.defaultChatIdHex
-        : chat;
-    return storeSql(
-      dir,
-      "SELECT count(*) FROM entries WHERE mark=0 AND hex(chat)=upper('$id')",
+  /// The messages of which this disk has spoilt the record, until the other
+  /// device has given a whole one back.
+  final spoiltIds = <String>{};
+
+  String? get spoilt {
+    spoiltIds.removeWhere(
+      (id) =>
+          storeSql(
+            dir,
+            'SELECT count(*) FROM entries JOIN names ON short=device '
+            'JOIN sync_records ON record_no=record '
+            "WHERE mark=0 AND raw IS NOT X'ff' "
+            "AND hex(names.id)||hex(entries.event)=upper('$id')",
+          ) >
+          0,
     );
+    return spoiltIds.isEmpty ? null : 'a whole copy of $spoiltIds';
   }
+
+  /// The entries that the node holds for [chat].
+  int saved(String chat) => storeSql(
+    dir,
+    'SELECT count(*) FROM entries WHERE mark=0 AND chat='
+    "(SELECT short FROM names WHERE hex(id)=upper('${world.idOf(chat)}'))",
+  );
+
+  /// In the order in which they were made. The ID of a new channel is another
+  /// in every run, and what is picked from here must be the same in each.
+  List<String> get chats => {...world.chats, ...held.channels}.toList();
 
   /// The list of chats cannot be read or pressed behind a dialog.
   bool get covered => false;
@@ -149,7 +200,11 @@ sealed class Device {
     return {
       if (!covered)
         for (final c in chats)
-          'chat ${c.id}': label(c.id).split(', ').skip(1).toList(),
+          'chat ${c.id}': [
+            // The name of a private chat stays as it is.
+            for (final (i, part) in label(c.id).split(', ').indexed)
+              if (i > 0 || !world.isPrivate(c.id)) part.replaceAll(unseen, ''),
+          ],
       'chats': [for (final c in chats) c.id],
       'in use': store.state.activeChat,
       for (final c in chats)
@@ -158,8 +213,13 @@ sealed class Device {
           'page ${c.id}': page(c.id),
         },
       'box': box(),
+      for (final c in world.chats)
+        'other drafts $c': [
+          for (final d in store.state.conv(c).otherDrafts) wellFormed(d.text),
+        ],
       'dialog': dialog(),
-      'saved': {for (final c in world.chats) c: saved(c)},
+      'asked twice': core.askedTwice,
+      'saved': {for (final c in chats) c.id: saved(c.id)},
       'link': core.linked ? 'Online' : 'Offline',
       for (final f in world.features) ...f.shown(this),
     };
@@ -167,27 +227,30 @@ sealed class Device {
 
   Map<String, Object?> expected() => {
     if (!covered)
-      for (final c in world.chats)
+      for (final c in chats)
         'chat $c': [
+          if (!world.isPrivate(c)) held.name(c),
+          if (this is Windowed && held.archived(c)) 'archived',
           // The row of a private chat says whether the other person is there.
           // Only two people here can meet in it.
-          if (this is Windowed && c != generalChannel.id)
+          if (this is Windowed && world.isPrivate(c))
             world.linked && world.two ? 'online' : 'not connected',
-          if (c != chat && held.drafts.containsKey(c)) 'draft',
+          ?held.mark(c),
           if (held.level(c) == 'nothing') 'notifications off',
           if (held.unread(c).length case final n when n > 0) '$n unread',
         ],
-    'chats': world.chats,
+    // The core lists the chats by their ID.
+    'chats': [...chats]..sort((a, b) => world.idOf(a).compareTo(world.idOf(b))),
     'in use': chat,
-    for (final c in held.panes) ...{
+    for (final c in held.onScreen.where((pane) => pane != filmPane)) ...{
       'texts $c': held.page(c, now: world.now),
-      'page $c': [
-        for (final line in held.page(c, now: world.now)) painted(line),
-      ],
+      'page $c': readable(c),
     },
-    'box': held.drafts[chat] ?? '',
+    'box': held.box,
+    for (final c in world.chats) 'other drafts $c': held.others(c),
     'dialog': world.features.map((f) => f.asked(held)).nonNulls.firstOrNull,
-    'saved': {for (final c in world.chats) c: held.saved(c)},
+    'asked twice': const <Object?>[],
+    'saved': {for (final c in chats) c: held.saved(c)},
     'link': world.linked ? 'Online' : 'Offline',
     for (final f in world.features) ...f.expected(this),
   };
@@ -222,7 +285,7 @@ class Headless extends Device {
   void looks() {
     final state = _store?.state;
     final last = state?.core.rows.reversed
-        .where((r) => r.chat == state.activeChat && r.gap == null)
+        .where((r) => r.chat == state.activeChat)
         .firstOrNull;
     if (last != null) store.dispatch(Displayed(last));
   }
@@ -235,24 +298,40 @@ class Headless extends Device {
   Future<void> select(String chat, {required bool beside}) async =>
       store.dispatch(SelectChat(chat, beside: beside));
   @override
+  Future<void> called(String chat) async => store.dispatch(
+    OpenMessage(chat, store.state.rowsOf(chat).lastOrNull?.id),
+  );
+  @override
   Future<void> type(String text) async {
     // Some keyboards hand over half an emoji. It counts as unreadable text.
     final half = text.replaceAll('\ufffd', '\ud83d');
-    store.dispatch(DraftChanged(chat, half, half.length, half.length));
+    store.dispatch(
+      DraftChanged(
+        chat,
+        half,
+        half.length,
+        half.length,
+        edit: store.state.conv(chat).editing?.msg,
+      ),
+    );
   }
 
   @override
   Future<void> send({bool control = false}) async => store.dispatch(
     store.state.dialog == null
         ? Submit(chat, nowMs: world.now)
-        : const SavePost(),
+        : const ConfirmDelete(),
   );
+  @override
+  Future<void> leave() async => store.dispatch(const Escape());
   @override
   String? dialog() => switch (store.state.dialog) {
     null => null,
     final open =>
       world.features.map((f) => f.dialog(this)).nonNulls.firstOrNull ?? '$open',
   };
+  @override
+  String? title() => store.state.title?.text;
   @override
   bool says(String words) =>
       (store.state.lastError?.contains(words) ?? false) ||
@@ -264,14 +343,14 @@ class Headless extends Device {
   String label(String chat) =>
       '${store.state.labelName(chat)}${markerLabel(store.state, chat)}';
   @override
-  String box() => wellFormed(store.state.conv(chat).draft);
+  String box() => wellFormed(store.state.conv(chat).box.text);
 }
 
 /// The app in a window, used by hand and read by eye.
 class Windowed extends Device {
   Windowed(super.world, super.dir, super.person);
   @override
-  bool get covered => held.dialog != null;
+  bool get covered => held.asks || held.menu != null;
   WidgetTester get tester => world.tester;
 
   @override
@@ -287,12 +366,13 @@ class Windowed extends Device {
     store = await pumpApp(
       tester,
       // Everything that a history writes stands on one page.
-      size: const Size(1280, 2400),
+      size: size,
       key: world.now,
       // Every start of the app has an ID of its own.
       clientId: 'window-${world.now}',
       core: core,
-      preview: fetch,
+      player: newPlayer(),
+      clock: () => world.screenNow,
       disposeAtEnd: false,
       wallClock: () => world.now,
       calendarOffset: utcOffset,
@@ -312,6 +392,60 @@ class Windowed extends Device {
     expect(await tester.binding.handleRequestAppExit(), AppExitResponse.exit);
   }
 
+  Size get size => world.size;
+
+  /// Some menus are a page of their own above the app, others belong to their
+  /// button.
+  @override
+  String? menu() {
+    Route<Object?>? top;
+    tester.state<NavigatorState>(find.byType(Navigator).first).popUntil((page) {
+      top = page;
+      return true;
+    });
+    final focus = FocusManager.instance.primaryFocus?.context;
+    if (focus != null && (MenuController.maybeOf(focus)?.isOpen ?? false)) {
+      return menuWithKeyboard;
+    }
+    if (top is! PopupRoute) return null;
+    return focus != null && ModalRoute.of(focus) == top
+        ? menuWithKeyboard
+        : 'a menu, and the keyboard is elsewhere';
+  }
+
+  /// The menu of a line or of a chat.
+  Future<void> openMenu(Object of) async {
+    if (of is! Deed) {
+      await tester.tap(
+        byId(ident('chat', of as String)),
+        buttons: kSecondaryButton,
+      );
+      await tester.pumpAndSettle();
+      return;
+    }
+    await tap(byId(ident('actions', chat, row(of).id)));
+    expect(
+      find.text('Edit message').evaluate().isNotEmpty,
+      of.by == held.person && !held.archived(chat),
+      reason: 'only the author can edit, and not in an archived channel',
+    );
+  }
+
+  /// A click beside the dialog or the menu.
+  @override
+  Future<void> leave() async {
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+  }
+
+  /// Archived channels stand in a part of the list that is closed at first.
+  Future<void> expand() async {
+    // A dialog can still wait for an answer to what is done already.
+    if (covered || byId('dialog').evaluate().isNotEmpty) return;
+    if (store.state.more.isEmpty) return;
+    if (!store.state.moreExpanded) await tap(byId('more'));
+  }
+
   Future<void> tap(Finder what) async {
     await tester.tap(what);
     await tester.pumpAndSettle();
@@ -326,6 +460,30 @@ class Windowed extends Device {
   }
 
   @override
+  Future<void> cover() async {
+    final routes = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(
+      routes.push(
+        MaterialPageRoute<void>(builder: (_) => const Text(coverWords)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(coverWords), findsOneWidget);
+  }
+
+  /// The desktop tells the window which chat it was.
+  @override
+  Future<void> called(String chat) async {
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'lalia/notify',
+      const StandardMethodCodec().encodeMethodCall(MethodCall('opened', chat)),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(coverWords), findsNothing);
+  }
+
+  @override
   Future<void> type(String text) => tester.enterText(composer(chat), text);
   @override
   Future<void> send({bool control = false}) =>
@@ -336,6 +494,14 @@ class Windowed extends Device {
       : world.features.map((f) => f.dialog(this)).nonNulls.firstOrNull ??
             'a dialog';
   @override
+  String? title() => titleField.evaluate().isEmpty
+      ? null
+      : tester.widget<TextField>(titleField).controller!.text;
+  Finder get titleField => find.descendant(
+    of: byId('rename-channel'),
+    matching: find.byType(TextField),
+  );
+  @override
   bool says(String words) => find.textContaining(words).evaluate().isNotEmpty;
 
   static final _time = RegExp(r'^\d\d?:\d\d( [AP]M)?$');
@@ -345,7 +511,7 @@ class Windowed extends Device {
   List<String> page(String chat) {
     final log = find.descendant(
       of: pane(chat),
-      matching: find.byType(ListView),
+      matching: find.bySubtype<CustomScrollView>(),
     );
     // An empty chat has no list.
     if (log.evaluate().isEmpty) return const [];
@@ -363,11 +529,32 @@ class Windowed extends Device {
 
       if (widget is Semantics) {
         final id = widget.properties.identifier ?? '';
+        // Read by whoever posts files.
+        if (id.startsWith('message-file:')) return;
         if (id.startsWith('msg:') || id.startsWith('gap:')) line = begin();
       } else if (widget is RichText) {
-        final text = widget.text.toPlainText().replaceAll(unseen, '').trim();
+        // Each widget in a text is read at its place. Only a link and the end
+        // of a spoiler, which is nothing to see, touch the words beside them.
+        final inner = <String>[];
+        e.visitChildren((child) {
+          final words = <String>[];
+          read(child, words);
+          inner.add(words.join(' '));
+        });
+        var n = 0;
+        final text = widget.text
+            .toPlainText()
+            .replaceAllMapped('\ufffc', (_) {
+              final words = inner[n++];
+              return words.isEmpty || words.startsWith('http')
+                  ? words
+                  : ' $words ';
+            })
+            .replaceAll(unseen, '')
+            .trim();
         if (line == null && _dayLine.hasMatch(text)) line = begin();
         if (text.isNotEmpty && !_time.hasMatch(text)) line?.add(text);
+        return;
       }
       e.visitChildren((child) => read(child, line));
     }
@@ -402,4 +589,11 @@ class Windowed extends Device {
         ? 'no box for $chat'
         : tester.widget<TextField>(box).controller!.text;
   }
+}
+
+/// One of the lines in the menu of [of], which may be open already.
+Future<void> menuChoice(Windowed d, Object of, Finder line) async {
+  if (d.held.menu == null) await d.openMenu(of);
+  d.held.menu = null;
+  await d.tap(line);
 }

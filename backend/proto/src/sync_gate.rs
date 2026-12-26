@@ -48,7 +48,12 @@ feature_labels! {
     // Retired combined preference records (4) remain opaque.
     Bridge = 5,
     Personal = 6,
+    // Many messages in one entry (`page.rs`).
+    Page = 7,
 }
+
+/// Labels that no version uses any more. They are never used again.
+pub const RETIRED_FEATURES: [u32; 1] = [4];
 
 /// Only `FeatureLabel::from_tag` can classify a wire tag as unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +109,8 @@ pub struct EncryptedEntryBody {
     /// Required by Trust::entry. Legacy publishers omit this map key.
     #[n(10)]
     pub hour: Option<i64>,
+    // Key 11 is reserved for the records that a page replaces
+    // (`doc/design/pages.md`). Never give it to anything else.
 }
 
 pub fn sign_encrypted_entry(

@@ -9,6 +9,9 @@ publish.workspace = true
 default = []
 # Compile SQLite in, for systems without a suitable one.
 bundled-sqlite = ["rusqlite/bundled"]
+# Convert a store of the form before (`convert`), and open all of one
+# (`check`). Never in an app.
+convert = []
 test-support = ["dep:tempfile", "rusqlite/trace"]
 
 [dependencies]
@@ -21,6 +24,7 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["modern_
 tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 ed25519-dalek = { version = "3", features = ["zeroize"] }

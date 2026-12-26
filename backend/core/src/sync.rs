@@ -8,10 +8,13 @@ mod records;
 mod recovery;
 mod share;
 
+pub(crate) use records::{find, winner};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::db::{Connection, Transaction};
+use crate::names::number;
 use crate::{CommitError, CoreStore, TxPlan, changes::Changes};
 use anyhow::{Context, Result, ensure};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, NetworkId};
@@ -33,7 +36,7 @@ fn invalid(e: trust::TrustError) -> anyhow::Error {
 
 pub use directory::Chunk;
 pub use jobs::Work;
-pub use records::Record;
+pub use records::{Marked, Record};
 pub use recovery::{RecoveryCursor, RecoveryPage};
 pub use share::{Confirmation, Need, SharePage};
 
@@ -246,18 +249,15 @@ pub enum Action {
     Trust {
         staged: Staged,
         origin: Option<Session>,
-        received_ms: i64,
     },
     Leave {
         staged: Staged,
         request: Leave,
-        received_ms: i64,
     },
     Record {
         audience: AudienceId,
         records: Vec<Incoming>,
         origin: Option<Session>,
-        received_ms: i64,
     },
     Damage(Damaged),
     Confirm {
@@ -267,12 +267,11 @@ pub enum Action {
     Share {
         page: SharePage,
         wraps: Vec<SignedEnvelope>,
-        received_ms: i64,
     },
     Page {
         position: Position,
         opened: Vec<Opened>,
-        seal: Option<(SignedEnvelope, i64)>,
+        seal: Option<SignedEnvelope>,
     },
     Credit {
         session: Session,
@@ -294,8 +293,8 @@ pub enum Action {
 
 #[derive(Debug, Default)]
 pub struct Effects {
-    /// A successful transaction for one audience can resume its local
-    /// failures. Replays and skipped actions must not cause another attempt.
+    /// The audience of a successful transaction. None for a roster, for the
+    /// note that room has returned, and for replays and skipped actions.
     pub committed: Option<AudienceId>,
     /// One per committed input in order, including any cap refusals.
     pub outcomes: Vec<Outcome>,
@@ -337,7 +336,7 @@ pub(crate) struct State {
     policy: Arc<share::Policy>,
 }
 
-fn mode(config: Config) -> Vec<u8> {
+pub(crate) fn mode(config: Config) -> Vec<u8> {
     [
         b"sync".as_slice(),
         config.network.as_bytes(),
@@ -350,21 +349,26 @@ fn mode(config: Config) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncompatibleStore {
     ModeOrIdentity,
-    MissingRecipient,
+    /// The form of the store, which this version cannot open.
+    Form(i64),
 }
 
 impl std::fmt::Display for IncompatibleStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::ModeOrIdentity => "incompatible store mode or identity",
-            Self::MissingRecipient => "incompatible sync store: missing sync_records.recipient",
-        })
+        match self {
+            Self::ModeOrIdentity => f.write_str("incompatible store mode or identity"),
+            Self::Form(form) => write!(
+                f,
+                "the store has the form {form} and not {}: its conversion did not finish",
+                crate::STORE_FORM
+            ),
+        }
     }
 }
 
 impl std::error::Error for IncompatibleStore {}
 
-/// Require a matching identity and winner view before changing journal mode
+/// Require a matching identity and today's tables before changing journal mode
 /// or running any DDL. Only an empty schema can lack the marker.
 pub(crate) fn check_mode(db: &Connection, config: Config) -> Result<()> {
     if !db
@@ -374,19 +378,16 @@ pub(crate) fn check_mode(db: &Connection, config: Config) -> Result<()> {
         return Ok(());
     }
     let saved = crate::meta::read::<Vec<u8>>(db, "store_mode")?;
-    let kind: String = db.query_row(
-        "SELECT type FROM sqlite_schema WHERE name='accepted_entries'",
-        [],
-        |r| r.get(0),
-    )?;
     ensure!(
-        saved == Some(mode(config)) && kind == "view",
+        saved == Some(mode(config)),
         IncompatibleStore::ModeOrIdentity
     );
+    let form = db
+        .raw()
+        .pragma_query_value(Some("main"), "user_version", |r| r.get(0))?;
     ensure!(
-        db.prepare("SELECT 1 FROM pragma_table_info('sync_records') WHERE name='recipient'")?
-            .exists([])?,
-        IncompatibleStore::MissingRecipient
+        (i64::from(crate::FIRST_FORM)..=i64::from(crate::STORE_FORM)).contains(&form),
+        IncompatibleStore::Form(form)
     );
     Ok(())
 }
@@ -402,21 +403,25 @@ impl crate::Writer {
             self.path(),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?);
-        let tx = db.transaction()?;
-        crate::sqlite::SqliteSettings::expected(true).check_format(tx.raw())?;
-        check_mode(&tx, config)?;
-        // A crash during initial creation can leave an empty database.
-        if !tx
-            .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
-            .exists([])?
-        {
-            return Ok(false);
-        }
-        let present = tx
-            .prepare("SELECT 1 FROM meta WHERE k='latest_roster_env'")?
-            .exists([])?;
-        Ok(present)
+        has_roster(&mut db, config).map_err(crate::Unreadable::at_first_look)
     }
+}
+
+fn has_roster(db: &mut Connection, config: Config) -> Result<bool> {
+    let tx = db.transaction()?;
+    crate::sqlite::SqliteSettings::expected(true).check_format(tx.raw())?;
+    check_mode(&tx, config)?;
+    // A crash during initial creation can leave an empty database.
+    if !tx
+        .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+        .exists([])?
+    {
+        return Ok(false);
+    }
+    let present = tx
+        .prepare("SELECT 1 FROM meta WHERE k='latest_roster_env'")?
+        .exists([])?;
+    Ok(present)
 }
 
 impl CoreStore {
@@ -461,6 +466,8 @@ pub(crate) struct Projection {
     pub input: lalia_contract::AcceptedInput,
     pub feature: FeatureLabel,
     pub sequence: u64,
+    /// Its number in a page, as `entries.number` keeps it.
+    pub number: Option<u64>,
     pub id: EntryHash,
     pub hour: Hour,
     pub unavailable: bool,
@@ -474,7 +481,10 @@ pub(crate) struct Pending {
     pub skip: bool,
     share: BTreeSet<AudienceId>,
     lost: BTreeSet<AudienceId>,
+    seals: Vec<(AudienceId, DeviceId)>,
     retire: BTreeSet<AudienceId>,
+    /// Chats with a new wrap of an own key that a wrong reader may have.
+    given: BTreeSet<AudienceId>,
     waiting: Option<(AudienceId, BTreeSet<DeviceId>)>,
     channels_changed: bool,
 }
@@ -589,21 +599,12 @@ impl Batch<'_, '_> {
                 "mixed record sources"
             );
             match action {
-                Action::Trust {
-                    staged,
-                    origin,
-                    received_ms,
-                } => self.authority(staged, *origin, *received_ms, None)?,
-                Action::Leave {
-                    staged,
-                    request,
-                    received_ms,
-                } => self.authority(staged, None, *received_ms, Some(request))?,
+                Action::Trust { staged, origin } => self.authority(staged, *origin, None)?,
+                Action::Leave { staged, request } => self.authority(staged, None, Some(request))?,
                 Action::Record {
                     audience,
                     records,
                     origin,
-                    received_ms,
                 } => {
                     ensure!(
                         plan.key_book.is_none(),
@@ -615,7 +616,6 @@ impl Batch<'_, '_> {
                             &input.envelope,
                             input.plaintext.as_ref(),
                             *origin,
-                            *received_ms,
                         )?;
                         self.effects.outcomes.push(outcome);
                     }
@@ -625,13 +625,9 @@ impl Batch<'_, '_> {
                     ensure!(plan.key_book.is_none(), "unexpected confirmation book");
                     self.confirm(*audience, *reader)?;
                 }
-                Action::Share {
-                    page,
-                    wraps,
-                    received_ms,
-                } => {
+                Action::Share { page, wraps } => {
                     ensure!(plan.key_book.is_none(), "unexpected share book");
-                    self.commit_share(page, wraps, *received_ms)?;
+                    self.commit_share(page, wraps)?;
                 }
                 Action::Page {
                     position,
@@ -670,11 +666,11 @@ impl Batch<'_, '_> {
                 | trust::Event::DmControl { audience, .. }
                 | trust::Event::Damage { audience, .. } => Some(audience),
             },
-            Some(
-                Action::Record { audience, .. }
-                | Action::Confirm { audience, .. }
-                | Action::Restarted { audience, .. },
-            ) => Some(*audience),
+            Some(Action::Record { audience, .. } | Action::Confirm { audience, .. }) => {
+                Some(*audience)
+            }
+            // It commits inside a start, which must start no other pair.
+            Some(Action::Restarted { .. }) => None,
             Some(Action::Credit { session, .. } | Action::Complete { session, .. }) => {
                 Some(session.audience)
             }
@@ -685,8 +681,9 @@ impl Batch<'_, '_> {
         };
         if !plan.accepted.is_empty() || !plan.shared_records.is_empty() {
             ensure!(
-                plan.sent_command.is_some() && plan.accepted.len() == 1,
-                "only local commands stage accepted entries"
+                plan.accepted.len() == 1
+                    && (plan.sent_command.is_some() || plan.accepted[0].0 == FeatureLabel::Page),
+                "only local commands and pages stage accepted entries"
             );
             let (_, input, write) = &plan.accepted[0];
             ensure!(
@@ -694,20 +691,14 @@ impl Batch<'_, '_> {
                     && write.envelope.signer == input.device,
                 "command permission"
             );
-            self.command_wraps(input.chat, &write.envelope, plan, input.received_ms)?;
+            self.command_wraps(input.chat, &write.envelope, plan)?;
         }
         if let Some(book) = &plan.key_book {
             self.install(book)?;
         }
         if let Some((feature, input, write)) = plan.accepted.first() {
             let plain = Plaintext::Opened(input.payload.clone());
-            self.record(
-                input.chat,
-                &write.envelope,
-                Some(&plain),
-                None,
-                input.received_ms,
-            )?;
+            self.record(input.chat, &write.envelope, Some(&plain), None)?;
             let p = self
                 .pending
                 .entries

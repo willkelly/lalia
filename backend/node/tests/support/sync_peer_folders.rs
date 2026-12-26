@@ -1,0 +1,1320 @@
+//! Shared folders between the devices of a history (`doc/design/folders.md` 5
+//! and 11.4 to 11.6). One device shares what lies on its disk, others look at
+//! the list, get files and follow it, and one device passes on what another
+//! one has shared.
+//!
+//! The model knows what was drawn: what lies in each folder, and what each
+//! person has clicked on. From the design it says which files must then lie
+//! on whose disk, and that no others do. The rows of the product are only
+//! compared with that.
+use super::live::{Done, Live};
+use super::*;
+use lalia_core::{Bytes, FileRow, FolderUse, PathState, Save};
+use lalia_node::FolderList;
+use lalia_node::sync::folders::{
+    FirstLook, KnownShare, ListState, Look, Pick as Click, PickState, ShareKey,
+};
+use lalia_proto::ids::BlobHash;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::{Duration, UNIX_EPOCH};
+
+/// Nothing that a device does here may take so long, also on a full machine.
+const WAIT: Duration = Duration::from_secs(300);
+/// What can lie in a folder. The last one is hidden.
+const PATHS: [&str; 6] = ["a.txt", "b/c.txt", "b/d/e.txt", "b/é.txt", "f", "b/.hidden"];
+/// The larger ones come in several parts.
+const SIZES: [usize; 4] = [0, 3, 700, 40_000];
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Act {
+    Share,
+    /// Files change, and their owner looks again.
+    Change,
+    /// The disk is unplugged or plugged in again, and its owner looks again.
+    Plug,
+    Get,
+    Cancel,
+    /// The person deletes a copy.
+    Remove,
+    Follow,
+    StopFollow,
+    /// The folder with the copies is gone for a while.
+    Gone,
+    /// The disk of this device refuses the next file.
+    Refuse,
+    Stop,
+    Restart,
+}
+
+/// What must have happened in a whole run, and not only been tried.
+const CELLS: [&str; 25] = [
+    "shared",
+    "nothing new",
+    "a file of the chat lies there too",
+    "away",
+    "back",
+    "not ready",
+    "a click on what is not ready",
+    "got",
+    "a newer version beside the old one",
+    "cancelled",
+    "cancelled while followed",
+    "removed, and it stays away",
+    "all of it followed",
+    "only what comes later followed",
+    "a folder inside followed",
+    "came by itself",
+    "left alone by a follow",
+    "no longer followed",
+    "the folder for copies was gone",
+    "refused by a disk",
+    "waits for its owner",
+    "given on by another device",
+    "stopped with copies",
+    "removed device with copies",
+    "restarted",
+];
+
+pub(super) fn cells() -> impl Iterator<Item = String> {
+    CELLS.into_iter().map(cell)
+}
+
+fn cell(name: &str) -> String {
+    format!("folders {name}")
+}
+
+/// Now and then, and always beginning with a folder that is shared. Most of
+/// the drawn numbers are small or zero, so each is mixed with its place.
+pub(super) fn draw(tc: &hegel::TestCase) -> Vec<(usize, Act, Pick, bool)> {
+    let place = std::cell::Cell::new(0_u32);
+    let mixed = || {
+        let n: u32 = tc.draw(gs::integers());
+        place.set(place.get() + 1);
+        let n = n ^ place.get().wrapping_mul(0x5bd1_e995);
+        let n = (n ^ (n >> 15)).wrapping_mul(0x9e37_79b9);
+        Pick(n.rotate_left(16))
+    };
+    if tc.draw(gs::integers::<usize>().max_value(2)) != 0 {
+        return Vec::new();
+    }
+    let step = |act| (mixed().next(6), act, mixed(), mixed().next(3) == 0);
+    let mut steps = vec![step(Act::Share)];
+    for _ in 0..8 + mixed().next(9) {
+        steps.push(step(match mixed().next(20) {
+            0 => Act::Share,
+            1..=4 => Act::Change,
+            5 => Act::Plug,
+            6..=8 => Act::Get,
+            9 => Act::Cancel,
+            10 | 11 => Act::Remove,
+            12..=14 => Act::Follow,
+            15 => Act::StopFollow,
+            16 => Act::Gone,
+            17 => Act::Refuse,
+            18 => Act::Stop,
+            _ => Act::Restart,
+        }));
+    }
+    steps
+}
+
+type Hash = [u8; 32];
+/// The size of each file, and its content once it was read.
+type Files = BTreeMap<String, (u64, Option<Hash>)>;
+
+struct Share {
+    key: ShareKey,
+    /// Its number among the chats of this phase.
+    chat: usize,
+    by: u8,
+    root: PathBuf,
+    /// What its owner has put there and may be shared.
+    files: Files,
+    /// When each of them was written. The list says it too.
+    dates: BTreeMap<String, u64>,
+    /// The dates in the newest list.
+    told: BTreeMap<String, u64>,
+    away: bool,
+    /// Every state of the folder that the others were told, and may have seen.
+    lists: Vec<Files>,
+    ended: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Use {
+    size: u64,
+    hash: Hash,
+    saved: bool,
+    followed: bool,
+}
+
+/// What one device has out of one share.
+#[derive(Default)]
+struct Taken {
+    uses: BTreeMap<String, Use>,
+    /// For each followed folder what it leaves alone.
+    follows: BTreeMap<String, BTreeSet<String>>,
+    /// Everything that Lalia has saved and nobody has deleted.
+    copies: BTreeMap<PathBuf, Hash>,
+    /// What was wanted for a while and may have been saved before that ended.
+    maybe: BTreeSet<Hash>,
+    /// Where the copies go now, and where they went before.
+    folders: BTreeSet<PathBuf>,
+    /// The first list that this device may have seen since the last check.
+    from: usize,
+}
+
+impl Taken {
+    /// Whether a new file at this path comes by itself.
+    fn follows(&self, path: &str) -> bool {
+        let mut follows = self.follows.iter();
+        follows.any(|(folder, skip)| is_inside(path, folder) && !skip.contains(path))
+    }
+
+    /// It is no longer wanted, but it can just have been saved.
+    fn drop_use(&mut self, path: &str) {
+        if let Some(gone) = self.uses.remove(path) {
+            self.maybe.insert(gone.hash);
+        }
+    }
+}
+
+fn is_inside(path: &str, folder: &str) -> bool {
+    folder.is_empty() || path.starts_with(&format!("{folder}/"))
+}
+
+pub(super) struct Folders {
+    /// Apart from the profiles, in which nothing can be shared.
+    base: tempfile::TempDir,
+    shares: Vec<Share>,
+    taken: BTreeMap<(u8, usize), Taken>,
+    /// So many files were written. Each gets another time.
+    written: u64,
+    actions: u64,
+    pub(super) seen: Seen,
+}
+
+impl Folders {
+    pub(super) fn new() -> Self {
+        // A name with a dot would hide everything in it.
+        let base = tempfile::Builder::new().prefix("lalia").tempdir().unwrap();
+        Self {
+            base,
+            shares: Vec::new(),
+            taken: BTreeMap::new(),
+            written: 0,
+            actions: 0,
+            seen: Seen::default(),
+        }
+    }
+
+    fn base(&self) -> PathBuf {
+        fs::canonicalize(self.base.path()).unwrap()
+    }
+
+    fn downloads(&self, seed: u8) -> PathBuf {
+        self.base().join(format!("downloads {seed}/Lalia"))
+    }
+
+    fn count(&self, name: &str) {
+        assert!(CELLS.contains(&name), "{name}");
+        self.seen.count(cell(name));
+    }
+
+    fn taken(&mut self, seed: u8, s: usize) -> &mut Taken {
+        self.taken.entry((seed, s)).or_default()
+    }
+
+    fn action(&mut self) -> String {
+        self.actions += 1;
+        format!("folder action {}", self.actions)
+    }
+
+    /// Up to three files are new, different or gone. One of them may be
+    /// closed to Lalia, so that it cannot be read. Some are files that the
+    /// same device has sent in the chat.
+    fn change(&mut self, s: usize, sent: &[String], pick: &mut Pick) {
+        for _ in 0..1 + pick.next(3) {
+            let path = PATHS[pick.next(PATHS.len())];
+            let act = pick.next(5);
+            let share = &mut self.shares[s];
+            let place = share.root.join(path);
+            if act == 0 && share.files.len() > 1 {
+                if place.exists() {
+                    fs::remove_file(&place).unwrap();
+                }
+                share.files.remove(path);
+                share.dates.remove(path);
+                continue;
+            }
+            self.written += 1;
+            let is_sent = pick.next(3) == 0;
+            let bytes = if let Some(name) = pick.of(sent).filter(|_| is_sent) {
+                self.count("a file of the chat lies there too");
+                features::content(&name)
+            } else {
+                // Few contents, so that two paths often have the same.
+                let content = u8::try_from(pick.next(3)).unwrap();
+                vec![content; SIZES[pick.next(SIZES.len())]]
+            };
+            let share = &mut self.shares[s];
+            let size = bytes.len();
+            let hash = write(&place, &bytes, self.written);
+            let is_closed = act == 1 && size > 0;
+            close(&place, is_closed);
+            if !path.contains("/.") {
+                let file = (size as u64, (!is_closed).then_some(hash));
+                share.files.insert(path.to_owned(), file);
+                share.dates.insert(path.to_owned(), self.written);
+            }
+        }
+    }
+}
+
+fn write(place: &Path, bytes: &[u8], nr: u64) -> Hash {
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    // One that is closed cannot be written.
+    if place.exists() {
+        fs::remove_file(place).unwrap();
+    }
+    fs::write(place, bytes).unwrap();
+    let opened = fs::File::options().write(true).open(place).unwrap();
+    let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + nr);
+    opened.set_modified(time).unwrap();
+    *blake3::hash(bytes).as_bytes()
+}
+
+#[cfg(unix)]
+fn close(place: &Path, is_closed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if is_closed { 0 } else { 0o600 };
+    fs::set_permissions(place, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// All files below a folder, without the marks of Lalia.
+fn below(folder: &Path, found: &mut BTreeMap<PathBuf, Hash>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            below(&path, found);
+        } else if path.file_name().unwrap() != ".lalia-loaded" {
+            let hash = *blake3::hash(&fs::read(&path).unwrap()).as_bytes();
+            found.insert(path, hash);
+        }
+    }
+}
+
+fn files_of(known: &KnownShare) -> Files {
+    let files = known.files.iter().map(|listed| {
+        assert!(!listed.newer);
+        let hash = listed.file.hash.map(|hash| *hash.as_bytes());
+        (listed.file.path.clone(), (listed.file.size, hash))
+    });
+    files.collect()
+}
+
+/// A changed file is asked again a little later, so time goes on until no
+/// look and no list waits for it. No time passes while the test writes
+/// files, so after this no look begins before it has written all of them.
+async fn looks_settle(p: &Peer) {
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        assert!(rounds < 200, "{} looks again without end", p.seed);
+        let looks = p.node.looks_end();
+        ends(p, "the looks at its folders", looks).await.unwrap();
+        let Some(due) = p.node.folders_due() else {
+            return;
+        };
+        p.route.reach(due);
+    }
+}
+
+/// A history that never ends says nothing. This one says what it waits for.
+async fn ends<T>(p: &Peer, what: &str, work: impl Future<Output = T>) -> T {
+    let ended = tokio::time::timeout(WAIT, work).await;
+    ended.unwrap_or_else(|_| {
+        let (moves, node) = (p.node.files_move(), &p.node);
+        let due = (node.files_due(), node.folders_due());
+        panic!(
+            "device {} waits without end: {what}, {moves:?}, {due:?}",
+            p.seed
+        )
+    })
+}
+
+/// The same for steps of the whole history, which are many waits in one.
+async fn in_time<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let ended = tokio::time::timeout(2 * WAIT, work).await;
+    ended.unwrap_or_else(|_| panic!("waits without end until {what}"))
+}
+
+/// The device has read every list and every row that is saved.
+async fn all_read(p: &Peer) {
+    ends(p, "its lists", p.node.lists_read()).await.unwrap();
+    ends(p, "its rows", p.node.files_loaded()).await.unwrap();
+}
+
+fn list_of(p: &Peer, key: &ShareKey) -> Option<FolderList> {
+    let known = p.node.known_shares()?;
+    known.into_iter().find(|(k, ..)| k == key)?.1.state.list
+}
+
+fn known(p: &Peer, key: &ShareKey) -> Option<KnownShare> {
+    let known = p.node.known_shares()?;
+    let share = known.into_iter().find(|(k, ..)| k == key);
+    share.map(|(_, share, _)| share)
+}
+
+/// The files out of a share that a device wants or has, by path.
+fn rows(p: &Peer, key: &ShareKey) -> BTreeMap<String, (FileRow, bool)> {
+    let all = p.node.file_table().unwrap().into_iter();
+    let of = all.filter_map(|row| {
+        let of = FolderUse::of(&row.key)?;
+        ((row.key.chat, &of.share) == (key.0, &key.1)).then_some((of.path, (row, of.followed)))
+    });
+    of.collect()
+}
+
+fn is_saved(row: &FileRow) -> bool {
+    matches!(row.save, Save::Done { .. })
+}
+
+fn content(row: &FileRow) -> (u64, Hash) {
+    (row.file.size, *row.file.hash.as_bytes())
+}
+
+/// Until something changes at one of these devices.
+struct Changes(Vec<tokio::sync::watch::Receiver<u64>>);
+
+impl Changes {
+    fn new(peers: &[Peer]) -> Self {
+        let of = |p: &Peer| [p.node.watch_files(), p.node.watch_state()];
+        Self(peers.iter().flat_map(of).collect())
+    }
+
+    fn seen(&mut self) {
+        for watch in &mut self.0 {
+            watch.borrow_and_update();
+        }
+    }
+
+    async fn next(&mut self) {
+        let mut waits: Vec<Pin<Box<_>>> =
+            self.0.iter_mut().map(|w| Box::pin(w.changed())).collect();
+        std::future::poll_fn(|cx| {
+            let ready = waits.iter_mut().any(|w| w.as_mut().poll(cx).is_ready());
+            if ready {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+impl Live<'_> {
+    fn seed(&self, i: usize) -> u8 {
+        self.h.peers[i].seed
+    }
+
+    fn at(&self, seed: u8) -> Option<usize> {
+        self.h.peers.iter().position(|p| p.seed == seed)
+    }
+
+    /// The device saves files from now on, and looks through its own folders.
+    pub(super) async fn start_folders(&mut self, i: usize) {
+        let Some(folders) = &self.folders else { return };
+        let p = &self.h.peers[i];
+        let downloads = folders.downloads(p.seed);
+        let downloads = downloads.to_str().unwrap().to_owned();
+        let starts = p.node.start_folders(downloads);
+        ends(p, "its start", starts).await.unwrap();
+        self.looked(i).await;
+    }
+
+    /// Every look has ended. What the device has told the others is what lies
+    /// there, and it said nothing if that is what they know.
+    async fn looked(&mut self, i: usize) {
+        let p = &self.h.peers[i];
+        looks_settle(p).await;
+        // A chat that is read again takes the list once it is ready, without
+        // another look.
+        let own = self.folders.iter().flat_map(|f| &f.shares);
+        let own = own.filter(|s| s.by == p.seed && !s.ended);
+        let chats: BTreeSet<_> = own.map(|s| s.key.0).collect();
+        let is_open = |p: &Peer| chats.iter().all(|&a| features::Kit::is_open(p, a));
+        while !is_open(&self.h.peers[i]) {
+            let works = in_time("a chat is read", self.work(i)).await;
+            assert!(works, "nobody reads the chat to its end");
+        }
+        let p = &self.h.peers[i];
+        looks_settle(p).await;
+        ends(p, "its own lists", p.node.lists_read()).await.unwrap();
+        let new = self.h.features.learn_folders(p);
+        let Some(folders) = &mut self.folders else {
+            return;
+        };
+        let own = p.node.own_folders().unwrap();
+        for share in folders.shares.iter_mut().filter(|s| s.by == p.seed) {
+            let row = own.iter().find(|own| own.share.share == share.key.1);
+            assert_eq!(row.is_some(), !share.ended);
+            let Some(row) = row else { continue };
+            let look = if share.away { Look::Away } else { Look::Quiet };
+            assert_eq!(row.look, look, "{row:?}");
+            assert_eq!(row.problem.is_some(), share.away, "{row:?}");
+            let sent = new.iter().filter(|(of, _)| *of == share.key.1);
+            let sent: Vec<_> = sent.map(|(_, list)| list).collect();
+            let is_told = share.lists.last() == Some(&share.files) && share.told == share.dates;
+            let is_new = !share.away && !is_told;
+            let trust = p.node.trust().unwrap();
+            let writes = trust.rights(id(p.seed), share.key.0).writes;
+            assert_eq!(
+                !sent.is_empty(),
+                is_new,
+                "{sent:?} of {:?}, writes {writes}, {row:?}",
+                share.files
+            );
+            if !is_new {
+                continue;
+            }
+            // First the names, if something had to be read, and then the rest.
+            assert!(
+                sent.len() <= 2,
+                "{sent:?}, {:?}, then {:?}, by {row:?}",
+                share.lists.last(),
+                share.files
+            );
+            let closed = share.files.values().filter(|f| f.1.is_none()).count();
+            assert_eq!(row.unread, closed, "{row:?}");
+            // Until a different file is read, its size is the one that the
+            // others know its content by.
+            let old_size = |path: &String| {
+                let is_same = share.told.get(path) == share.dates.get(path);
+                let (size, hash) = share.lists.last()?.get(path)?;
+                (!is_same && hash.is_some()).then_some(*size)
+            };
+            let names = share.files.iter();
+            let names = names.map(|(path, file)| old_size(path).unwrap_or(file.0));
+            let names = names.sum::<u64>();
+            let bytes = share.files.values().map(|f| f.0).sum::<u64>();
+            for (nr, list) in sent.iter().enumerate() {
+                let all = if nr + 1 < sent.len() { names } else { bytes };
+                let told = (list.files, list.bytes);
+                let last = share.lists.last();
+                assert_eq!(
+                    told,
+                    (share.files.len() as u64, all),
+                    "{last:?}, then {:?}, {sent:?} by {row:?}",
+                    share.files
+                );
+            }
+            share.lists.push(share.files.clone());
+            share.told.clone_from(&share.dates);
+        }
+    }
+
+    /// Whose device has these bytes and may give them to this one now.
+    fn givers(&self, i: usize, s: usize, hash: Hash) -> Vec<usize> {
+        let folders = self.folders.as_ref().unwrap();
+        let chat = folders.shares[s].chat;
+        let a = self.chats[chat].a;
+        let linked = if i == 0 { 1..self.h.peers.len() } else { 0..1 };
+        let has = |&j: &usize| {
+            let p = &self.h.peers[j];
+            let mut own = (folders.shares.iter())
+                .filter(|o| (o.by, o.chat) == (p.seed, chat) && !o.ended && !o.away);
+            own.any(|o| o.files.values().any(|f| f.1 == Some(hash)))
+                || p.node.file_table().unwrap().iter().any(|row| {
+                    let here = row.bytes == Bytes::Here && row.key.chat == a;
+                    // What it gives from an own folder is judged above.
+                    let lies = row.stored || row.lies == Some(PathState::There);
+                    here && lies && content(row).1 == hash
+                })
+        };
+        linked
+            .filter(|&j| self.reads(j, chat))
+            .filter(has)
+            .collect()
+    }
+
+    /// The files that this device has sent or got in the chat of a share.
+    fn sent_files(&self, i: usize, a: AudienceId) -> Vec<String> {
+        let all = self.h.peers[i].node.file_table().unwrap().into_iter();
+        let sent = all.filter(|row| {
+            row.bytes == Bytes::Here && row.key.chat == a && FolderUse::of(&row.key).is_none()
+        });
+        let names: BTreeSet<_> = sent.map(|row| row.file.name).collect();
+        names.into_iter().collect()
+    }
+
+    fn is_shared(&self, s: usize) -> bool {
+        let share = &self.folders.as_ref().unwrap().shares[s];
+        !share.ended && self.h.head.active(share.by)
+    }
+
+    /// What this device must still do with a share, if anything.
+    fn lacks(&self, i: usize, s: usize) -> Option<String> {
+        let (p, share) = (&self.h.peers[i], &self.folders.as_ref().unwrap().shares[s]);
+        if !self.reads(i, share.chat) {
+            return None;
+        }
+        let rows = rows(p, &share.key);
+        if !self.is_shared(s) {
+            return (!rows.is_empty()).then(|| format!("{i} keeps {rows:?}"));
+        }
+        let Some(known) = known(p, &share.key) else {
+            return Some(format!("{i} does not know folder {s}"));
+        };
+        if known.list != ListState::Here || files_of(&known) != *share.lists.last().unwrap() {
+            return Some(format!("{i} shows {:?} {:?}", known.list, files_of(&known)));
+        }
+        let mut open = rows.iter().filter(|(_, (row, _))| !is_saved(row));
+        let open = open.find(|(_, (row, _))| {
+            row.bytes != Bytes::Wanted || !self.givers(i, s, content(row).1).is_empty()
+        });
+        if let Some((path, (row, _))) = open {
+            let hash = content(row).1;
+            let from = self.givers(i, s, hash).into_iter().map(|j| {
+                let node = &self.h.peers[j].node;
+                let all = node.file_table().unwrap().into_iter();
+                let all = all.filter(|other| content(other).1 == hash);
+                (j, all.collect::<Vec<_>>())
+            });
+            let state = p.node.files(&[share.key.0]).into_iter();
+            let state = state.filter(|(other, _)| other.key == row.key);
+            let state: Vec<_> = state.map(|(_, state)| state).collect();
+            return Some(format!(
+                "{i} has not saved {path}: {row:?}, {state:?}, which these have: {:?}",
+                from.collect::<Vec<_>>()
+            ));
+        }
+        // What a newer list brings comes in a commit after it.
+        let taken = self.folders.as_ref().unwrap().taken.get(&(p.seed, s))?;
+        let mut files = share.lists.last().unwrap().iter();
+        let late = files.find(|(path, (_, hash))| {
+            hash.is_some() && taken.follows(path) && !rows.contains_key(*path)
+        });
+        if let Some(late) = late {
+            return Some(format!("{i} follows and does not want {late:?}"));
+        }
+        let mut old = rows.iter().filter(|(_, (row, _))| !is_saved(row));
+        let old = old.find(
+            |(path, (row, _))| match share.lists.last().unwrap().get(*path) {
+                Some((size, Some(hash))) => content(row) != (*size, *hash),
+                Some((_, None)) => false,
+                None => true,
+            },
+        );
+        old.map(|old| format!("{i} still wants {old:?}"))
+    }
+
+    /// Until every device has what it can get, and then compare them all.
+    pub(super) async fn settle_folders(&mut self) {
+        let Some(count) = self.folders.as_ref().map(|f| f.shares.len()) else {
+            return;
+        };
+        let mut changes = Changes::new(&self.h.peers);
+        let (mut tries, mut rounds) = (0, 0);
+        loop {
+            in_time("all is quiet", self.settle()).await;
+            rounds += 1;
+            changes.seen();
+            for p in &self.h.peers {
+                all_read(p).await;
+            }
+            let all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
+            let Some(lacks) = all.filter_map(|(i, s)| self.lacks(i, s)).next() else {
+                break;
+            };
+            for p in &self.h.peers {
+                if let Some(due) = p.node.files_due() {
+                    p.route.reach(due);
+                    tries += 1;
+                }
+            }
+            eprintln!("peer-folders-wait {rounds}: {lacks}");
+            assert!(tries < 100, "tried without end: {lacks}");
+            assert!(rounds < 200, "changes without end: {lacks}");
+            let next = tokio::time::timeout(WAIT, changes.next()).await;
+            assert!(next.is_ok(), "nothing changes any more: {lacks}");
+        }
+        // What a chat or another folder still gives stays proven.
+        for p in &self.h.peers {
+            let clears = p.node.clear_check_values();
+            ends(p, "clearing check values", clears).await.unwrap();
+        }
+        for (i, s) in (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s))) {
+            self.check_folder(i, s);
+        }
+    }
+
+    fn check_folder(&mut self, i: usize, s: usize) {
+        let p = &self.h.peers[i];
+        let is_shared = self.is_shared(s);
+        // All devices have a Link with the first one only.
+        let owner = self.folders.as_ref().unwrap().shares[s].by;
+        let is_linked = i == 0 || self.seed(0) == owner;
+        let reads = self.reads(i, self.folders.as_ref().unwrap().shares[s].chat);
+        let rows = rows(p, &self.folders.as_ref().unwrap().shares[s].key);
+        let waits = rows.values().any(|(row, _)| row.bytes == Bytes::Wanted);
+        let follows = p.node.follows().unwrap();
+        let p = p.seed;
+        let is_own = self.folders.as_ref().unwrap().shares[s].by == p;
+        let folders = self.folders.as_mut().unwrap();
+        let share = &folders.shares[s];
+        let mut seen = Vec::new();
+        let taken = folders.taken.entry((p, s)).or_default();
+        let lists = &share.lists[taken.from.min(share.lists.len() - 1)..];
+        let newest = share.lists.last().unwrap();
+        let offered = |path: &str, file: (u64, Hash)| {
+            let file = Some(&(file.0, Some(file.1)));
+            lists.iter().any(|list| list.get(path) == file)
+        };
+        assert!(!is_own || rows.is_empty(), "loads its own files: {rows:?}");
+        if !is_shared {
+            seen.extend((!taken.copies.is_empty()).then_some(if share.ended {
+                "stopped with copies"
+            } else {
+                "removed device with copies"
+            }));
+            // It can have come just before the end.
+            let come = lists
+                .iter()
+                .flatten()
+                .filter(|(path, _)| taken.follows(path));
+            let come: Vec<_> = come.filter_map(|(_, file)| file.1).collect();
+            taken.maybe.extend(come);
+            taken.maybe.extend(taken.uses.values().map(|of| of.hash));
+            taken.uses.clear();
+            taken.follows.clear();
+        }
+        let of_share = follows.iter().map(|(follow, ..)| follow);
+        let of_share = of_share.filter(|follow| follow.share == share.key.1);
+        let followed: BTreeSet<_> = of_share.map(|follow| &follow.path).collect();
+        assert_eq!(followed, taken.follows.keys().collect(), "{p} follows");
+        for (path, (row, by_itself)) in &rows {
+            let now = content(row);
+            let in_newest = newest.get(path) == Some(&(now.0, Some(now.1)));
+            match taken.uses.get(path) {
+                Some(of) if of.saved => {
+                    assert_eq!((of.size, of.hash), now, "{path} was replaced");
+                    assert!(is_saved(row), "{path} is loaded again: {row:?}");
+                    continue;
+                }
+                Some(of) => {
+                    let same = (of.size, of.hash) == now;
+                    assert!(same || offered(path, now), "nobody offers {row:?}");
+                }
+                None => {
+                    assert!(taken.follows(path), "{p} never asked for {row:?}");
+                    assert!(offered(path, now), "nobody offers {row:?}");
+                    assert!(by_itself);
+                }
+            }
+            if !is_saved(row) && reads {
+                let unread = newest.get(path).is_some_and(|file| file.1.is_none());
+                assert!(in_newest || unread, "wants what is gone: {row:?}");
+                seen.push("waits for its owner");
+            }
+            if let Save::Done { folder, name } = &row.save {
+                let copy = Path::new(folder).join(name);
+                let old = taken.copies.insert(copy.clone(), now.1);
+                assert_eq!(old, None, "saved over {copy:?}");
+                seen.push(if *by_itself { "came by itself" } else { "got" });
+                seen.extend((!is_linked).then_some("given on by another device"));
+            }
+            let of = Use {
+                size: now.0,
+                hash: now.1,
+                saved: is_saved(row),
+                followed: *by_itself,
+            };
+            taken.uses.insert(path.clone(), of);
+        }
+        let gone: Vec<_> = taken
+            .uses
+            .keys()
+            .filter(|path| !rows.contains_key(*path))
+            .cloned()
+            .collect();
+        for path in gone {
+            let of = &taken.uses[&path];
+            assert!(!of.saved, "{p} forgot that it has {path}");
+            // It ends with its path, also if that comes back later.
+            let was_gone = lists.iter().any(|list| !list.contains_key(&path));
+            assert!(!reads || was_gone, "{p} forgot {path}");
+            taken.drop_use(&path);
+        }
+        for (path, (_, hash)) in newest.iter().filter(|_| reads && is_shared && !is_own) {
+            if hash.is_none() {
+                seen.push("not ready");
+            } else if taken.follows(path) {
+                assert!(taken.uses.contains_key(path), "{p} lacks {path}");
+            } else if !taken.follows.is_empty() && !taken.uses.contains_key(path) {
+                seen.push("left alone by a follow");
+            }
+        }
+        let mut found = BTreeMap::new();
+        for folder in &taken.folders {
+            below(folder, &mut found);
+        }
+        for (copy, hash) in &found {
+            if !taken.copies.contains_key(copy) {
+                assert!(taken.maybe.contains(hash), "nobody asked for {copy:?}");
+                taken.copies.insert(copy.clone(), *hash);
+            }
+        }
+        assert_eq!(found, taken.copies, "the disk of {p}, {waits}");
+        taken.maybe.clear();
+        if reads {
+            taken.from = share.lists.len() - 1;
+        }
+        eprintln!("peer-folder {s} at {p}: {seen:?}");
+        for name in seen {
+            folders.count(name);
+        }
+    }
+
+    /// A device was removed for good, and its Link with it. What it has
+    /// shared goes everywhere, and it may see nothing any more itself.
+    pub(super) async fn folders_without_a_device(&mut self) {
+        let Some(count) = self.folders.as_ref().map(|f| f.shares.len()) else {
+            return;
+        };
+        let (mut changes, mut rounds) = (Changes::new(&self.h.peers), 0);
+        loop {
+            rounds += 1;
+            changes.seen();
+            for p in &self.h.peers {
+                all_read(p).await;
+            }
+            let all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
+            let mut gone = all.filter(|&(_, s)| !self.is_shared(s));
+            let Some(lacks) = gone.find_map(|(i, s)| self.lacks(i, s)) else {
+                break;
+            };
+            assert!(rounds < 200, "changes without end: {lacks}");
+            let next = tokio::time::timeout(WAIT, changes.next()).await;
+            assert!(next.is_ok(), "nothing changes any more: {lacks}");
+        }
+        for (i, s) in (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s))) {
+            if !self.is_shared(s) && self.reads(i, self.folders.as_ref().unwrap().shares[s].chat) {
+                self.check_folder(i, s);
+            }
+        }
+    }
+
+    pub(super) async fn act_folder(&mut self, by: usize, act: Act, mut pick: Pick) -> Done {
+        if self.folders.is_none() {
+            self.folders = Some(Folders::new());
+            for i in 0..self.h.peers.len() {
+                self.start_folders(i).await;
+            }
+        }
+        let i = by % self.h.peers.len();
+        let shares = &self.folders.as_ref().unwrap().shares;
+        let live: Vec<_> = (0..shares.len()).filter(|&s| self.is_shared(s)).collect();
+        match act {
+            Act::Share => self.share_folder(i, pick).await,
+            Act::Change | Act::Plug | Act::Stop => {
+                let s = pick.of(&live).ok_or("no folder")?;
+                let i = self.at(shares[s].by).unwrap();
+                if !self.may_write(i, shares[s].chat) {
+                    return Err("cannot write there");
+                }
+                self.act_owner(i, s, act, pick).await;
+                Ok(())
+            }
+            Act::Restart => {
+                in_time("a device opens again", self.reopen_simply(i)).await;
+                self.folders.as_ref().unwrap().count("restarted");
+                Ok(())
+            }
+            Act::Refuse => {
+                let node = &self.h.peers[i].node;
+                node.fail_next_file_write("a full disk".into());
+                self.folders.as_ref().unwrap().count("refused by a disk");
+                Ok(())
+            }
+            Act::Get | Act::Cancel | Act::Remove | Act::Follow | Act::StopFollow | Act::Gone => {
+                // This device or, if there is nothing for it to do, another.
+                let devices = (0..self.h.peers.len()).map(|n| (i + n) % self.h.peers.len());
+                let fits = devices.map(|i| {
+                    let fits = live.iter().filter(|&&s| self.fits(i, s, act));
+                    (i, fits.copied().collect::<Vec<_>>())
+                });
+                let (i, fits) = fits
+                    .into_iter()
+                    .find(|(_, fits)| !fits.is_empty())
+                    .ok_or("no folder for this")?;
+                let s = pick.of(&fits).unwrap();
+                match act {
+                    Act::Get => self.get_files(i, s, pick).await,
+                    Act::Cancel => self.cancel_use(i, s, pick).await,
+                    Act::Remove => self.remove_copy(i, s, pick),
+                    Act::Follow => self.follow(i, s, pick).await,
+                    Act::StopFollow => self.stop_follow(i, s, pick).await,
+                    Act::Gone => self.lose_folder(i, s, pick).await,
+                    Act::Share
+                    | Act::Change
+                    | Act::Plug
+                    | Act::Refuse
+                    | Act::Stop
+                    | Act::Restart => unreachable!("not one of these"),
+                }
+            }
+        }
+    }
+
+    /// Whether this can be done there, with the folder of another device.
+    fn fits(&self, i: usize, s: usize, act: Act) -> bool {
+        let folders = self.folders.as_ref().unwrap();
+        let (p, share) = (&self.h.peers[i], &folders.shares[s]);
+        let taken = folders.taken.get(&(p.seed, s));
+        share.by != p.seed
+            && self.reads(i, share.chat)
+            && match act {
+                Act::Cancel => (rows(p, &share.key).values()).any(|(row, _)| !is_saved(row)),
+                Act::Remove => taken.is_some_and(|taken| !taken.copies.is_empty()),
+                Act::StopFollow => taken.is_some_and(|taken| !taken.follows.is_empty()),
+                Act::Gone => taken.is_some_and(|taken| !taken.folders.is_empty()),
+                Act::Get | Act::Follow => true,
+                Act::Share | Act::Change | Act::Plug | Act::Refuse | Act::Stop | Act::Restart => {
+                    false
+                }
+            }
+    }
+
+    fn may_write(&self, i: usize, c: usize) -> bool {
+        let p = &self.h.peers[i];
+        self.chats[c]
+            .room
+            .is_some_and(|r| p.model.writes(r, p.seed))
+    }
+
+    async fn share_folder(&mut self, i: usize, mut pick: Pick) -> Done {
+        // A bridge has no app and belongs to nobody, so it shares nothing.
+        if self.seed(i) == profile::BRIDGE {
+            return Err("a bridge shares no folder");
+        }
+        let chats: Vec<_> = (0..self.chats.len())
+            .filter(|&c| self.chats[c].room.is_some_and(|r| CHANNELS.contains(&r)))
+            .filter(|&c| self.may_write(i, c))
+            .collect();
+        let chat = pick.of(&chats).ok_or("no chat for a folder")?;
+        let a = self.chats[chat].a;
+        let seed = self.seed(i);
+        let sent = self.sent_files(i, a);
+        let folders = self.folders.as_mut().unwrap();
+        let s = folders.shares.len();
+        // Two of them have the same name.
+        let root = folders.base().join(format!("disk {seed} {s}/Films"));
+        folders.shares.push(Share {
+            key: (a, Vec::new()),
+            chat,
+            by: seed,
+            root: root.clone(),
+            files: Files::from([("a.txt".to_owned(), (0, None))]),
+            dates: BTreeMap::from([("a.txt".to_owned(), folders.written + 1)]),
+            told: BTreeMap::new(),
+            away: false,
+            lists: Vec::new(),
+            ended: false,
+        });
+        folders.written += 1;
+        let hash = write(&root.join("a.txt"), &[7; 9], folders.written);
+        folders.shares[s]
+            .files
+            .insert("a.txt".into(), (9, Some(hash)));
+        folders.change(s, &sent, &mut pick);
+        let action = folders.action();
+        let node = self.h.peers[i].node.clone();
+        let mut changed = node.watch_files();
+        assert!(node.choose_folder(a, root));
+        while matches!(node.first_look(), Some(FirstLook::Looking { .. })) {
+            let looks = changed.changed();
+            ends(&self.h.peers[i], "the first look", looks)
+                .await
+                .unwrap();
+        }
+        let first = node.first_look();
+        assert!(matches!(first, Some(FirstLook::Reviewed(_))), "{first:?}");
+        let shares = node.share_folder(action);
+        let shares = ends(&self.h.peers[i], "sharing", shares).await;
+        let answer = shares.unwrap();
+        let CommandOutcome::Done {
+            device, event_id, ..
+        } = answer
+        else {
+            panic!("{answer:?}")
+        };
+        let folders = self.folders.as_mut().unwrap();
+        let key = lalia_node::chat_item_key(MessageRef { device, event_id });
+        folders.shares[s].key.1 = key;
+        folders.count("shared");
+        self.looked(i).await;
+        Ok(())
+    }
+
+    async fn act_owner(&mut self, i: usize, s: usize, act: Act, mut pick: Pick) {
+        looks_settle(&self.h.peers[i]).await;
+        let node = self.h.peers[i].node.clone();
+        let chat = self.folders.as_ref().unwrap().shares[s].key.0;
+        let sent = self.sent_files(i, chat);
+        let folders = self.folders.as_mut().unwrap();
+        let action = folders.action();
+        let away = folders.base().join(format!("unplugged {s}"));
+        let (key, was_away) = (folders.shares[s].key.clone(), folders.shares[s].away);
+        let root = folders.shares[s].root.clone();
+        if matches!(act, Act::Stop) {
+            let share = &mut folders.shares[s];
+            share.ended = true;
+            let stops = node.stop_folder(key.0, key.1, action);
+            let answer = ends(&self.h.peers[i], "a stop", stops).await.unwrap();
+            assert!(matches!(answer, CommandOutcome::Done { .. }), "{answer:?}");
+            return self.looked(i).await;
+        }
+        if matches!(act, Act::Plug) && !was_away {
+            fs::rename(&root, &away).unwrap();
+            folders.shares[s].away = true;
+            folders.count("away");
+        } else {
+            if was_away {
+                fs::rename(&away, &root).unwrap();
+                folders.shares[s].away = false;
+                folders.count("back");
+            }
+            if matches!(act, Act::Change) {
+                folders.change(s, &sent, &mut pick);
+            }
+            let share = &folders.shares[s];
+            if share.lists.last() == Some(&share.files) {
+                folders.count("nothing new");
+            }
+        }
+        node.look_again(key);
+        self.looked(i).await;
+    }
+
+    /// The list that this person sees, which is one that was sent. Whoever
+    /// sees none yet waits for it.
+    async fn shown(&mut self, i: usize, s: usize) -> Option<Files> {
+        all_read(&self.h.peers[i]).await;
+        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
+        if known(&self.h.peers[i], &key).is_none_or(|known| known.shown.is_none()) {
+            self.settle_folders().await;
+        }
+        let share = &self.folders.as_ref().unwrap().shares[s];
+        let known = known(&self.h.peers[i], &share.key)?;
+        known.shown?;
+        let shown = files_of(&known);
+        // Between the names and the contents of one look some have none yet,
+        // and those that were known keep their size until then.
+        let lists = &share.lists;
+        let sent = lists.iter().enumerate().any(|(nr, list)| {
+            let is_told = |(path, &(size, hash)): (&String, &(u64, Option<Hash>))| {
+                let now = list.get(path);
+                let old = lists[..nr].iter().filter_map(|list| list.get(path));
+                now == Some(&(size, hash))
+                    || (now.is_some() && hash.is_none())
+                        && now.into_iter().chain(old).any(|file| file.0 == size)
+            };
+            shown.len() == list.len() && shown.iter().all(is_told)
+        });
+        assert!(sent, "never sent: {shown:?}");
+        Some(shown)
+    }
+
+    /// Two files are ticked, whatever they are. One is newer than what the
+    /// device has, if there is any.
+    async fn get_files(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        let shown = self.shown(i, s).await.ok_or("no list yet")?;
+        let p = &self.h.peers[i];
+        ends(p, "its rows", p.node.files_loaded()).await.unwrap();
+        let all: Vec<_> = shown.into_iter().collect();
+        let mut ticked = BTreeMap::new();
+        let taken = self.folders.as_ref().unwrap().taken.get(&(p.seed, s));
+        let newer = all.iter().filter(|(path, (_, hash))| {
+            let of = taken.and_then(|taken| taken.uses.get(path));
+            of.is_some_and(|of| of.saved && hash.is_some_and(|hash| hash != of.hash))
+        });
+        let newer: Vec<_> = newer.cloned().collect();
+        let first = pick.of(&newer).or_else(|| pick.of(&all)).unwrap();
+        ticked.extend([first, pick.of(&all).unwrap()]);
+        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
+        let clicks = ticked.iter().map(|(path, &(size, hash))| Click {
+            key: key.clone(),
+            path: path.clone(),
+            size,
+            hash: hash.map(BlobHash::from_bytes),
+        });
+        let gets = p.node.get_folder_files(clicks.collect());
+        let answers = ends(p, "a click on files", gets).await;
+        let answers = answers.unwrap_or_else(|error| {
+            panic!("a click on what the device shows is refused: {error:#}, {ticked:?}")
+        });
+        let seed = p.seed;
+        let folder = self.loaded(i, s).await;
+        let folders = self.folders.as_mut().unwrap();
+        for ((path, (size, hash)), answer) in ticked.into_iter().zip(answers) {
+            let taken = folders.taken(seed, s);
+            taken.folders.extend(folder.clone());
+            let old = taken.uses.get(&path).cloned();
+            match answer {
+                // A newer list came just now. The person sees that.
+                PickState::Changed | PickState::Gone => continue,
+                PickState::NotReady => {
+                    folders.count("a click on what is not ready");
+                    continue;
+                }
+                PickState::Taken => {
+                    let same = old.is_some_and(|old| Some(old.hash) == hash);
+                    assert!(same || taken.follows(&path), "{path} was never taken");
+                    continue;
+                }
+                PickState::Good => {}
+            }
+            let Some(hash) = hash else {
+                panic!("a click got {path}, which is not ready")
+            };
+            if old.is_some_and(|old| old.saved) {
+                folders.count("a newer version beside the old one");
+            }
+            let taken = folders.taken(seed, s);
+            taken.drop_use(&path);
+            // It can have come by itself in between, and be saved already.
+            let come = folders.shares[s]
+                .lists
+                .iter()
+                .filter_map(|list| list.get(&path)?.1);
+            let come: Vec<_> = come.collect();
+            let taken = folders.taken(seed, s);
+            if taken.follows(&path) {
+                taken.maybe.extend(come);
+            }
+            let of = Use {
+                size,
+                hash,
+                saved: false,
+                followed: false,
+            };
+            taken.uses.insert(path, of);
+        }
+        Ok(())
+    }
+
+    /// The folder for the copies, as the app shows it.
+    async fn loaded(&self, i: usize, s: usize) -> Option<PathBuf> {
+        let folders = self.folders.as_ref().unwrap();
+        let downloads = folders.downloads(self.seed(i));
+        let hex = hex::encode(&folders.shares[s].key.1);
+        // Lalia wrote into it whose it is.
+        let all = fs::read_dir(downloads).ok()?;
+        let mut all = all.map(|entry| entry.unwrap().path());
+        all.find(|folder| {
+            let mark = fs::read_to_string(folder.join(".lalia-loaded"));
+            mark.is_ok_and(|mark| mark.contains(&hex))
+        })
+    }
+
+    async fn cancel_use(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        let p = &self.h.peers[i];
+        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
+        let open = rows(p, &key).into_iter();
+        let open: Vec<_> = open.filter(|(_, (row, _))| !is_saved(row)).collect();
+        let (path, (row, _)) = pick.of(&open).ok_or("nothing to cancel")?;
+        let cancels = p.node.cancel_file(row.key.clone());
+        ends(p, "cancelling a file", cancels).await.unwrap();
+        let now = rows(p, &key).remove(&path);
+        if now.is_some_and(|(now, _)| is_saved(&now)) {
+            return Err("it was saved before the click");
+        }
+        let seed = p.seed;
+        let folders = self.folders.as_mut().unwrap();
+        let taken = folders.taken(seed, s);
+        taken.drop_use(&path);
+        taken.maybe.insert(content(&row).1);
+        let mut followed = false;
+        for (folder, skip) in &mut taken.follows {
+            if is_inside(&path, folder) {
+                skip.insert(path.clone());
+                followed = true;
+            }
+        }
+        folders.count("cancelled");
+        if followed {
+            folders.count("cancelled while followed");
+        }
+        Ok(())
+    }
+
+    /// Its use stays, so the file does not come back.
+    fn remove_copy(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        let seed = self.seed(i);
+        let folders = self.folders.as_mut().unwrap();
+        let taken = folders.taken(seed, s);
+        let copies: Vec<_> = taken.copies.keys().cloned().collect();
+        let copy = pick.of(&copies).ok_or("no copy")?;
+        fs::remove_file(&copy).unwrap();
+        taken.copies.remove(&copy);
+        folders.count("removed, and it stays away");
+        Ok(())
+    }
+
+    async fn follow(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        let only_later = pick.next(2) == 0;
+        let path = ["", "", "b", "b/d"][pick.next(4)];
+        let shown = self.shown(i, s).await.ok_or("no list yet")?;
+        let p = &self.h.peers[i];
+        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
+        let followed = p.node.follow_folder(key, path.into(), only_later);
+        ends(p, "following", followed).await.unwrap();
+        let seed = p.seed;
+        let folder = self.loaded(i, s).await;
+        let folders = self.folders.as_mut().unwrap();
+        let taken = folders.taken(seed, s);
+        taken.folders.extend(folder);
+        if taken.follows.contains_key(path) {
+            return Err("it is followed already");
+        }
+        let there = shown
+            .into_keys()
+            .filter(|file| only_later && is_inside(file, path));
+        taken.follows.insert(path.to_owned(), there.collect());
+        folders.count(match (only_later, path) {
+            (_, "b" | "b/d") => "a folder inside followed",
+            (true, _) => "only what comes later followed",
+            (false, _) => "all of it followed",
+        });
+        Ok(())
+    }
+
+    async fn stop_follow(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        let seed = self.seed(i);
+        let folders = self.folders.as_mut().unwrap();
+        let key = folders.shares[s].key.clone();
+        let lists = folders.shares[s].lists.clone();
+        let taken = folders.taken(seed, s);
+        let all: Vec<_> = taken.follows.keys().cloned().collect();
+        let path = pick.of(&all).ok_or("nothing is followed")?;
+        // Whatever it wanted can just have been saved.
+        for (file, (_, hash)) in lists.iter().flatten() {
+            if taken.follows(file) {
+                taken.maybe.extend(hash);
+            }
+        }
+        taken.follows.remove(&path);
+        let open = taken
+            .uses
+            .iter()
+            .filter(|(file, of)| of.followed && !of.saved && is_inside(file, &path));
+        let open: Vec<_> = open.map(|(file, _)| file.clone()).collect();
+        for file in open {
+            let mut others = taken.follows.keys();
+            if !others.any(|folder| is_inside(&file, folder)) {
+                taken.drop_use(&file);
+            }
+        }
+        folders.count("no longer followed");
+        let p = &self.h.peers[i];
+        let stops = p.node.stop_follow(key.clone(), path);
+        ends(p, "an end of following", stops).await.unwrap();
+        // A file that was saved before the click stays, with its use.
+        for (path, (row, by_itself)) in rows(p, &key) {
+            let folders = self.folders.as_mut().unwrap();
+            let taken = folders.taken(seed, s);
+            if taken.uses.contains_key(&path) || taken.follows(&path) {
+                continue;
+            }
+            assert!(is_saved(&row) && by_itself, "nobody wants {row:?}");
+            let Save::Done { folder, name } = &row.save else {
+                unreachable!()
+            };
+            let (size, hash) = content(&row);
+            assert!(taken.maybe.contains(&hash), "nobody asked for {row:?}");
+            let copy = Path::new(folder).join(name);
+            assert_eq!(taken.copies.insert(copy, hash), None);
+            let of = Use {
+                size,
+                hash,
+                saved: true,
+                followed: true,
+            };
+            taken.uses.insert(path, of);
+        }
+        Ok(())
+    }
+
+    /// The folder for the copies is gone while its owner adds a file. Nothing
+    /// is made in its place, and it goes on when the folder is back.
+    async fn lose_folder(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
+        self.settle_folders().await;
+        let folder = self.loaded(i, s).await.ok_or("no folder for copies")?;
+        let folders = self.folders.as_mut().unwrap();
+        let (chat, by, key) = {
+            let share = &folders.shares[s];
+            (share.chat, share.by, share.key.clone())
+        };
+        let seed = self.seed(i);
+        let folders = self.folders.as_mut().unwrap();
+        let is_open =
+            folders.shares[s].away || (folders.taken(seed, s).uses.values()).any(|of| !of.saved);
+        let owner = self.at(by).unwrap();
+        if is_open || !self.may_write(owner, chat) {
+            return Err("something else waits");
+        }
+        looks_settle(&self.h.peers[owner]).await;
+        let sent = self.sent_files(owner, key.0);
+        let folders = self.folders.as_mut().unwrap();
+        let aside = folders.base().join(format!("aside {seed} {s}"));
+        fs::rename(&folder, &aside).unwrap();
+        folders.change(s, &sent, &mut pick);
+        let node = self.h.peers[owner].node.clone();
+        node.look_again(key.clone());
+        self.looked(owner).await;
+        // The list comes, and nothing is wanted or made.
+        let before = rows(&self.h.peers[i], &key);
+        let newest = list_of(&self.h.peers[owner], &key);
+        let (mut changes, mut rounds) = (Changes::new(&self.h.peers), 0);
+        loop {
+            rounds += 1;
+            in_time("all is quiet", self.settle()).await;
+            changes.seen();
+            let p = &self.h.peers[i];
+            all_read(p).await;
+            let known = known(p, &key).unwrap();
+            let is_newest = known.list == ListState::Here && known.state.list == newest;
+            let follows = p.node.follows().unwrap();
+            let mut of = follows.iter().filter(|(f, ..)| f.share == key.1);
+            let is_new = known.shown.is_some() && is_newest;
+            if is_new && of.all(|(.., problem)| problem.is_some() || before.is_empty()) {
+                break;
+            }
+            assert!(rounds < 200, "changes without end: {follows:?}");
+            let next = tokio::time::timeout(WAIT, changes.next()).await;
+            assert!(
+                next.is_ok(),
+                "nothing says that {folder:?} is gone: {follows:?}"
+            );
+        }
+        let now = rows(&self.h.peers[i], &key);
+        assert_eq!(now, before, "wanted without a folder");
+        assert!(!folder.exists(), "{folder:?} was made again");
+        fs::rename(&aside, &folder).unwrap();
+        self.folders
+            .as_ref()
+            .unwrap()
+            .count("the folder for copies was gone");
+        // A start asks for the folder again.
+        in_time("a device opens again", self.reopen_simply(i)).await;
+        Ok(())
+    }
+}

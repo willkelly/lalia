@@ -6,13 +6,13 @@ fn capacity_includes_a_started_frame_and_all_routes_can_join_after_reunion() {
     let mut out = Outbox::to_runner();
     let g = id(1);
     for n in 0..64u8 {
-        out.bind(g, [n; 32]).unwrap();
+        out.bind(g, [n; 32], Kind::Voice).unwrap();
         one(&mut out, Lane::ToRunner);
     }
-    assert!(out.bind(g, [64; 32]).is_err());
+    assert!(out.bind(g, [64; 32], Kind::Voice).is_err());
     out.flush(g, id(1)).unwrap();
     one(&mut out, Lane::ToRunner);
-    let stream = out.bind(g, [64; 32]).unwrap();
+    let stream = out.bind(g, [64; 32], Kind::Voice).unwrap();
     assert!(stream > id(64));
     one(&mut out, Lane::ToRunner);
     assert!(out.received(g, stream, 0, packet(0), true));
@@ -43,7 +43,7 @@ fn capacity_includes_a_started_frame_and_all_routes_can_join_after_reunion() {
     assert!(one(&mut out, Lane::ToRunner).message == Message::Close);
     assert_eq!(out.pending(), None);
     for n in 0..64u8 {
-        assert!(out.bind(id(2), [n; 32]).unwrap() > stream);
+        assert!(out.bind(id(2), [n; 32], Kind::Voice).unwrap() > stream);
         one(&mut out, Lane::ToRunner);
     }
     assert!(!out.received(g, stream, 0, packet(22), true));
@@ -203,9 +203,13 @@ fn fragmented_writes_follow_live_seats_and_permissions_under_churn(tc: TestCase)
         match (action, chosen) {
             (0, _) if model.seats.len() < 5 => {
                 let account = [step; 32];
-                let stream = out.bind(g, account).unwrap();
+                let stream = out.bind(g, account, Kind::Voice).unwrap();
                 model.seats.push(stream);
-                model.controls.push_back(Message::Bind { stream, account });
+                model.controls.push_back(Message::Bind {
+                    stream,
+                    account,
+                    kind: Kind::Voice,
+                });
             }
             (1, Some(stream)) => {
                 out.flush(g, stream).unwrap();
@@ -227,7 +231,8 @@ fn fragmented_writes_follow_live_seats_and_permissions_under_churn(tc: TestCase)
                 }
             }
             (7, _) => {
-                let message = Message::Prepare(id(u64::from(step) + 1));
+                let (request, way) = (id(u64::from(step) + 1), Way::Hold);
+                let message = Message::Prepare { request, way };
                 out.control(Frame {
                     generation: g,
                     message,

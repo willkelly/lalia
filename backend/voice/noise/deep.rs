@@ -35,7 +35,8 @@ pub struct Files<'a> {
     pub filter: &'a [u8],
 }
 
-/// The model, ready to run. A thread can read it for another one.
+/// The model, ready to run. A copy shares all of it.
+#[derive(Clone)]
 pub struct Model {
     encoder: Plan,
     bands: Plan,

@@ -905,6 +905,22 @@ void main() {
     });
   });
 
+  test('help lists /poll only where the core knows polls', () {
+    for (final polls in [false, true]) {
+      final s = _open(
+        Snapshot.fromJson({..._network.toJson(), 'polls': polls}),
+      );
+      expect(s.core.polls, polls);
+      final all = _help(_submit(s, '/help').state);
+      expect(all, polls ? contains('/poll') : isNot(contains('/poll')));
+      expect(all, contains('/reply TEXT'));
+      expect(
+        _help(_submit(s, '/help poll').state),
+        contains(polls ? 'Ask a question' : 'Not in this version yet.'),
+      );
+    }
+  });
+
   test('help is local; failures retain the entire draft for correction', () {
     final s = _open(_pair);
     final help = _local(s, '/help');

@@ -31,7 +31,6 @@ dependencies:
   flutter:
     sdk: flutter
 
-  characters: ^1.4.0
   crypto: ^3.0.8
   ffi: ^2.2.0
   # The file chooser of Windows and macOS. Linux has its own in the runner,
@@ -40,9 +39,7 @@ dependencies:
   file_selector_platform_interface: ^2.7.0
   file_selector_windows: 0.9.3+6
   flutter_rust_bridge: 2.13.0
-  html: ^0.15.6
   http: ^1.7.0
-  pool: ^1.5.2
   url_launcher: ^6.3.2
 
 dev_dependencies:
@@ -86,7 +83,6 @@ flutter:
 
   # Every font the theme names (lib/ui/theme.dart), so no build asks
   # anyone else for one; fonts/README.md says where each came from.
-  # The web engine downloads Roboto unless a family of that name is here.
   fonts:
     - family: Roboto
       fonts:

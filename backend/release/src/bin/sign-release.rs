@@ -18,7 +18,6 @@ use lalia_release::{Built, File, Manifest, open};
 use sha2::{Digest, Sha256};
 
 const SYSTEM: &str = "linux-x64";
-const LIBRARY: &str = "lalia/lib/liblalia_api.so";
 const PRIVATE: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----";
 
 fn main() {
@@ -35,9 +34,21 @@ fn main() {
 
 fn sign(key: &OsString, last: &OsString, archive: &OsString, out: &OsString) -> Result<(), String> {
     let app = read(archive)?;
-    let library = piped(Command::new("tar").args(["-xzO", LIBRARY]), &app)?;
+    let names = piped(Command::new("tar").arg("-tz"), &app)?;
+    let names = String::from_utf8(names).map_err(|why| why.to_string())?;
+    let mut libraries = names
+        .lines()
+        .filter(|name| name.ends_with("/liblalia_api.so"));
+    let (Some(place), None) = (libraries.next(), libraries.next()) else {
+        return Err("the archive does not hold exactly one version of the app".into());
+    };
+    let library = piped(Command::new("tar").args(["-xzO", place]), &app)?;
     let built = Built::find(&library)
         .ok_or("the app does not say which release it is; it is a build without updates")?;
+    // The starter goes by the name of the folder.
+    if place != format!("lalia/versions/{}/lib/liblalia_api.so", built.number) {
+        return Err(format!("release {} lies at {place}", built.number));
+    }
     let sha256: [u8; 32] = Sha256::digest(&app).into();
     // Against a mistake with the file, not against somebody on this computer.
     let checked = Path::new(archive).with_file_name("checked.txt");

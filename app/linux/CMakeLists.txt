@@ -40,7 +40,7 @@ endif()
 # default. In most cases, you should add new options to specific targets instead
 # of modifying this function.
 function(APPLY_STANDARD_SETTINGS TARGET)
-  target_compile_features(${TARGET} PUBLIC cxx_std_14)
+  target_compile_features(${TARGET} PUBLIC cxx_std_17)
   target_compile_options(${TARGET} PRIVATE -Wall -Werror)
   target_compile_options(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:-O3>")
   target_compile_definitions(${TARGET} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")
@@ -55,12 +55,20 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
 # The player and voice need GStreamer, PulseAudio, Opus and WebRTC's audio
-# processing, and only the older core drives them. Without them the app
-# needs nothing but GTK 3, and does not offer what the core cannot do.
+# processing. Without them the app needs nothing but GTK 3, and has no calls
+# and no shared screens.
 if(DEFINED ENV{LALIA_MEDIA})
   set(LALIA_MEDIA "$ENV{LALIA_MEDIA}")
 else()
   set(LALIA_MEDIA ON)
+endif()
+
+# The folder with enc.onnx, erb_dec.onnx and df_dec.onnx, the model of the
+# noise suppression. The Guix shell brings its own.
+if(DEFINED ENV{LALIA_NOISE_MODEL})
+  set(LALIA_NOISE_MODEL "$ENV{LALIA_NOISE_MODEL}")
+else()
+  set(LALIA_NOISE_MODEL "$ENV{GUIX_ENVIRONMENT}/share/lalia/noise")
 endif()
 
 # Application build; see runner/CMakeLists.txt.
@@ -69,12 +77,11 @@ add_subdirectory("runner")
 # Only the paired smoke entry point can observe decoded frame evidence.
 get_directory_property(flutter_env DIRECTORY "${FLUTTER_MANAGED_DIR}"
                        DEFINITION FLUTTER_TOOL_ENVIRONMENT)
-if("FLUTTER_TARGET=tool/player_check.dart" IN_LIST flutter_env)
+if("FLUTTER_TARGET=tool/player_check.dart" IN_LIST flutter_env OR
+   "FLUTTER_TARGET=tool/film_check.dart" IN_LIST flutter_env)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_PLAYER_CHECK)
 elseif("FLUTTER_TARGET=tool/watch_check.dart" IN_LIST flutter_env)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WATCH_CHECK)
-elseif("FLUTTER_TARGET=tool/host_check.dart" IN_LIST flutter_env)
-  target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_HOST_CHECK)
 endif()
 
 # Run the Flutter tool portions of the build. This must not be removed.
@@ -139,6 +146,14 @@ endif()
 install(FILES
   "${LALIA_CARGO_TARGET}/${LALIA_CARGO_PROFILE}/liblalia_api.so"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+
+# It has 36 MB, and only voice reads it.
+if(LALIA_MEDIA)
+  foreach(part enc erb_dec df_dec)
+    install(FILES "${LALIA_NOISE_MODEL}/${part}.onnx"
+      DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/noise" COMPONENT Runtime)
+  endforeach()
+endif()
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)

@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../core/links.dart';
-import 'klipy_web.dart' if (dart.library.io) 'klipy_io.dart';
+import 'klipy_io.dart';
 
 /// Keep the exact delivery URLs, including their query parameters. Neither
 /// the search term nor the app key belongs in a message or a draft.

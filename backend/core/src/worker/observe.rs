@@ -20,8 +20,8 @@ pub struct ChatWorkerInfo {
     pub done: u64,
     pub total: u64,
     pub held: u64,
-    pub due_ms: Option<i64>,
-    pub delay_ms: Option<i64>,
+    pub due_ms: Option<u64>,
+    pub delay_ms: Option<u64>,
 }
 
 /// Observable snapshot of the single rebuild worker (`C3`/`C10`/`C12`).
@@ -30,7 +30,7 @@ pub struct WorkerObservation {
     pub idle: bool,
     pub active_job: Option<(AudienceId, u32, u64)>,
     pub queue: Vec<(AudienceId, u32, u64)>,
-    pub next_due_ms: Option<i64>,
+    pub next_due_ms: Option<u64>,
     pub queue_high_water: usize,
     pub last_chunk_rows_scanned: usize,
     /// Entries consumed from the current arrival page.
@@ -54,6 +54,8 @@ impl WorkerObservation {
     /// Whether the last turn kept the write lock only for its own rows: its
     /// work must not grow with the chat. Code of ours that is slow without
     /// `SQLite` calls does not show here, only in the measured times.
+    /// The dearest row is one that moves to an ordinary message: it takes
+    /// 1,268 steps alone, because the message then gets a number and a row.
     /// Answers how much of its limit the turn used, in percent.
     pub fn check_turn_cost(&self) -> u64 {
         let handled = self.last_chunk_entry_visits
@@ -61,7 +63,7 @@ impl WorkerObservation {
             + self.last_chunk_obsolete_ranks
             + self.last_chunk_discarded_candidates
             + self.last_chunk_stale_items;
-        let steps = 400 + 550 * handled as u64;
+        let steps = 400 + 900 * handled as u64;
         assert!(
             self.last_chunk_vm_steps <= steps,
             "a turn over {handled} rows took {} steps, more than {steps}",
@@ -91,6 +93,7 @@ impl Work {
 #[derive(Default)]
 pub(super) struct Counters {
     queue_high_water: usize,
+    turns: u64,
     last: Work,
     cleanup: Cleanup,
     vm_steps: u64,
@@ -107,12 +110,18 @@ impl RebuildWorker {
 
     pub(super) fn record_step(&mut self, vm_steps: u64, cleanup: Cleanup, work: Work) {
         let seen = &mut self.observed;
+        seen.turns += 1;
         seen.last = work;
         seen.cleanup = cleanup;
         seen.vm_steps = vm_steps;
         seen.total_visits += work.visits;
         seen.total_vm_steps = seen.total_vm_steps.saturating_add(vm_steps);
         seen.max_write_lock_us = seen.max_write_lock_us.max(work.write_lock_us);
+    }
+
+    /// How many turns of work were saved.
+    pub fn turns(&self) -> u64 {
+        self.observed.turns
     }
 
     pub fn has_pending(&self) -> bool {

@@ -4,7 +4,8 @@
 use crate::BLOCK;
 
 const CAPACITY: usize = 12 * BLOCK;
-const START: usize = 3 * BLOCK;
+/// How much waits here, so that the reader never finds it empty.
+const WAIT: usize = 3 * BLOCK;
 const UNIT: usize = 100_000;
 
 pub(crate) struct Capture {
@@ -31,6 +32,13 @@ pub(crate) fn create() -> Box<Capture> {
 
 pub(crate) unsafe fn push(capture: Option<&mut Capture>, samples: *const f32, len: usize) -> bool {
     let Some(capture) = capture else { return false };
+    if !capture.started {
+        // A speaker that is still waking up asks for nothing. Until it does,
+        // only the newest sound is worth keeping, and none was sent before it.
+        let old = capture.len.saturating_sub(WAIT);
+        capture.head = (capture.head + old) % CAPACITY;
+        capture.len -= old;
+    }
     if capture.failed || samples.is_null() || len > CAPACITY - capture.len {
         capture.failed = true;
         return false;
@@ -57,7 +65,7 @@ pub(crate) fn read(capture: Option<&mut Capture>, block: Option<&mut [f32; BLOCK
     if c.failed {
         return -1;
     }
-    if !c.started && c.len < START {
+    if !c.started && c.len < WAIT {
         return 0;
     }
     if c.len < BLOCK + 4 {
@@ -68,7 +76,7 @@ pub(crate) fn read(capture: Option<&mut Capture>, block: Option<&mut [f32; BLOCK
     let depth = i32::try_from(c.len).unwrap();
     // Smooth fragment boundaries over 64 blocks. One sample of sustained
     // error adds 10 ppm; bound pitch change to 0.5% in either direction.
-    let error = depth - i32::try_from(START).unwrap();
+    let error = depth - i32::try_from(WAIT).unwrap();
     c.average += error - c.average / 64;
     let step =
         UNIT.saturating_add_signed(isize::try_from((c.average / 64).clamp(-500, 500)).unwrap());
@@ -88,6 +96,7 @@ pub(crate) fn read(capture: Option<&mut Capture>, block: Option<&mut [f32; BLOCK
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use hegel::{TestCase, generators as gs};
 
     fn feed(input: &mut Capture, samples: &[f32]) -> bool {
@@ -155,10 +164,27 @@ mod tests {
     }
 
     #[test]
+    fn a_speaker_that_starts_late_gets_the_newest_sound() {
+        let mut input = create();
+        for n in 0..500_u16 {
+            assert!(feed(&mut input, &[f32::from(n) / 1000.; BLOCK]));
+        }
+        let mut out = [0.; BLOCK];
+        let depth = usize::try_from(read(Some(&mut input), Some(&mut out))).unwrap();
+        assert!((WAIT..=WAIT + BLOCK).contains(&depth));
+        let oldest = u16::try_from(500 - depth / BLOCK).unwrap();
+        assert!(
+            out[..BLOCK - 4]
+                .iter()
+                .all(|v| *v == f32::from(oldest) / 1000.)
+        );
+    }
+
+    #[test]
     fn overflow_holes_and_starvation_retire_the_whole_queue() {
         for fault in 0..3 {
             let mut input = create();
-            let samples = [0.5; START];
+            let samples = [0.5; WAIT];
             let mut out = [0.; BLOCK];
             assert!(feed(&mut input, &samples));
             assert!(read(Some(&mut input), Some(&mut out)) > 0);

@@ -270,3 +270,16 @@ fn mismatch(
     }
     .into()
 }
+
+/// Nothing was written because the disk has no room. SQLite calls it an I/O
+/// error if it finds none for the memory that its programs share.
+pub fn is_disk_full(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |&cause| cause.source()).any(|cause| {
+        if let Some(rusqlite::Error::SqliteFailure(why, _)) = cause.downcast_ref() {
+            return why.code == rusqlite::ErrorCode::DiskFull
+                || why.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_SHMSIZE;
+        }
+        let why = cause.downcast_ref::<std::io::Error>();
+        why.is_some_and(|why| why.kind() == std::io::ErrorKind::StorageFull)
+    })
+}

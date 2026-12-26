@@ -21,6 +21,17 @@ pub enum Note {
     Answer(FileId, bool),
     /// My question is closed.
     Enough(FileId),
+    /// To somebody who is getting it: everything that my disk gave is on its
+    /// way, and the disk has not answered yet. False: it has.
+    Disk(FileId, bool),
+}
+
+/// What a note is about. Only the last one of each counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Asks,
+    Answers,
+    Disk,
 }
 
 #[derive(Encode, Decode)]
@@ -42,6 +53,7 @@ impl Note {
             Self::Want(file) => (0, file, None),
             Self::Answer(file, yes) => (1, file, Some(yes)),
             Self::Enough(file) => (2, file, None),
+            Self::Disk(file, waits) => (3, file, Some(waits)),
         };
         Wire {
             kind,
@@ -54,7 +66,7 @@ impl Note {
     /// None for a kind of a later version.
     pub fn decode(body: &[u8]) -> Result<Option<Self>, FrameError> {
         let wire: Wire = minicbor::decode(body)?;
-        if wire.kind > 2 {
+        if wire.kind > 3 {
             return Ok(None);
         }
         let file = FileId {
@@ -64,26 +76,28 @@ impl Note {
         Ok(Some(match wire.kind {
             0 => Self::Want(file),
             1 => Self::Answer(file, wire.yes.ok_or(FrameError::Malformed)?),
-            _ => Self::Enough(file),
+            2 => Self::Enough(file),
+            _ => Self::Disk(file, wire.yes.ok_or(FrameError::Malformed)?),
         }))
     }
 }
 
 /// What the other side of one Link still has to hear: for each file the last
-/// thing said by each of the two roles, in the order of the files' first
+/// thing said by each role, in the order of the files' first
 /// note. So it never holds more than the open questions of both sides.
 #[derive(Clone, Debug, Default)]
 pub struct Outbox {
     next: u64,
     order: BTreeMap<u64, Note>,
-    places: BTreeMap<(FileId, bool), u64>,
+    places: BTreeMap<(FileId, Role), u64>,
 }
 
 impl Outbox {
-    fn place(note: Note) -> (FileId, bool) {
+    fn place(note: Note) -> (FileId, Role) {
         match note {
-            Note::Want(file) | Note::Enough(file) => (file, true),
-            Note::Answer(file, _) => (file, false),
+            Note::Want(file) | Note::Enough(file) => (file, Role::Asks),
+            Note::Answer(file, _) => (file, Role::Answers),
+            Note::Disk(file, _) => (file, Role::Disk),
         }
     }
 
@@ -97,10 +111,12 @@ impl Outbox {
         old
     }
 
-    /// Take back an unsent answer.
+    /// Take back what is unsent of an answer.
     pub fn drop_answer(&mut self, file: FileId) {
-        if let Some(place) = self.places.remove(&(file, false)) {
-            self.order.remove(&place);
+        for role in [Role::Answers, Role::Disk] {
+            if let Some(place) = self.places.remove(&(file, role)) {
+                self.order.remove(&place);
+            }
         }
     }
 

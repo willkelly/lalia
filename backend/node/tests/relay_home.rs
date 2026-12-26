@@ -3,6 +3,8 @@
 //! needs a relay. The generated histories for both relay tables are in
 //! src/sync/relays_tests.rs. Here iroh decides when a Link is lost, so a test
 //! takes up to a minute, and its cases run at once.
+#[path = "../../test_common/network_notice.rs"]
+mod network_notice;
 #[path = "support/relay_peers.rs"]
 #[allow(dead_code)]
 mod peers;
@@ -12,11 +14,14 @@ mod relay_server;
 use iroh::endpoint::{Builder, ConnectOptions, Connection, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr, Watcher};
 use lalia_node as lalia;
-use lalia_node::link_io::{ALPN, IoFuture, Socket, Transport};
+use lalia_node::link_io::{ALPN, IoFuture, Opener, Socket, Transport};
+use lalia_node::service_client::{News, SAYS_REMOVED, ServiceClient};
 use lalia_node::sync::profile::{Relays, endpoint_builder};
 use lalia_node::sync::{Node, Observation};
 use lalia_node::{CoreConfig, LinkClock, builtin_features};
 use lalia_proto::link::{Handle, State};
+use lalia_proto::roster::{RosterBody, sign_roster};
+use lalia_proto::service::general;
 use n0_future::StreamExt;
 use peers::{Dial, Time, device};
 use relay_server::{Mode, Relay};
@@ -27,6 +32,7 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -78,6 +84,7 @@ fn memory() -> CoreConfig {
 }
 
 fn block_on(test: impl Future<Output = ()>) {
+    network_notice::notice_network_changes();
     tokio::runtime::Runtime::new().unwrap().block_on(test);
 }
 
@@ -132,7 +139,7 @@ async fn home(second: Mode, public: Mode) {
         }
     }
     // The fallback cancels a dial that has no Link yet.
-    let mut progress = node.watch_progress();
+    let mut progress = node.watch_progress().unwrap();
     while node.contact(device(2)) != State::Linked {
         progress.changed().await.unwrap();
     }
@@ -310,7 +317,7 @@ impl Device {
     }
 
     async fn until(&self, done: impl Fn(&Self) -> bool) {
-        let mut progress = self.node.watch_progress();
+        let mut progress = self.node.watch_progress().unwrap();
         while !done(self) {
             progress.changed().await.unwrap();
         }
@@ -560,6 +567,11 @@ impl Transport for Checks {
     }
 }
 
+fn refusals(node: &Node) -> u32 {
+    let view = node.channels(&[], |_| Default::default());
+    view.unwrap().relay_refusals
+}
+
 /// The first operator fails as our home and then meets every check there is.
 /// The second is down, and a public relay works.
 #[test]
@@ -587,15 +599,20 @@ fn checks_bring_an_operator_back() {
         checks.wait_for(|all| *all == [Some(false)]).await.unwrap();
         let mut now = 0;
         let mut results = vec![Some(false)];
+        // Each check that a relay answers with no counts, and no other one.
+        let mut refused = 0;
         for (wait, mode) in [
             (1, Mode::Fails),
             (2, Mode::Refuses),
             (4, Mode::Down),
-            (8, Mode::Silent),
+            (8, Mode::Refuses),
+            (15, Mode::Silent),
             (15, Mode::Works),
         ] {
             now += wait * MINUTE;
             due.wait_for(|&at| at == now).await.unwrap();
+            assert_eq!(refusals(&node), refused, "before {mode:?}");
+            refused += u32::from(mode == Mode::Refuses);
             site.0[0].set(mode);
             assert_eq!(*checks.borrow(), results, "no check before its time");
             if mode == Mode::Works {
@@ -616,10 +633,16 @@ fn checks_bring_an_operator_back() {
         // It passed the check and then refused us as our home. The answer of
         // the public relay does not hurry it now, but a registration does.
         due.wait_for(|&at| at == now + 15 * MINUTE).await.unwrap();
+        assert_ne!(refusals(&node), 0, "refused as our home");
         let out = Urls::from([site.url(1), site.url(2)]);
         maps.wait_for(|all| all.last() == Some(&out)).await.unwrap();
         site.0[0].set(Mode::Works);
+        let mut state = node.watch_state();
         node.device_registered();
+        // One of ours admits us again.
+        while refusals(&node) != 0 {
+            state.changed().await.unwrap();
+        }
         let back = Urls::from([site.url(0), site.url(1)]);
         maps.wait_for(|all| all.last() == Some(&back))
             .await
@@ -635,6 +658,101 @@ fn checks_bring_an_operator_back() {
         assert_eq!(*checks.borrow(), results);
         peers::shutdown(&node, &time).await;
     });
+}
+
+/// A service that has one word for everything, or none, and counts the questions.
+async fn says(word: Option<&'static str>) -> (ServiceClient, watch::Receiver<u32>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, asked) = watch::channel(0);
+    tokio::spawn(async move {
+        let mut silent = Vec::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tx.send_modify(|asked| *asked += 1);
+            let Some(word) = word else {
+                silent.push(stream);
+                continue;
+            };
+            let body = format!("{{\"refused\":\"{word}\"}}");
+            let length = body.len();
+            let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}");
+            // The question is the bytes until its JSON ends.
+            let mut question = Vec::new();
+            while !question.ends_with(b"}") {
+                assert_ne!(stream.read_buf(&mut question).await.unwrap(), 0);
+            }
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    // The silent one uses it up. The others answer from this computer.
+    let patience = Duration::from_millis(if word.is_some() { 60_000 } else { 200 });
+    (ServiceClient::new(&address, patience).unwrap(), asked)
+}
+
+/// The first refusal of a relay is a question to the service, and more of them
+/// are none. Only its word for a removed device ends the watch. A silent one does
+/// not hold it when the node closes.
+#[test]
+fn a_bridge_asks_once_when_a_relay_refuses_it() {
+    for (word, ends) in [
+        (Some("device_unknown"), false),
+        (Some("device_removed"), true),
+        (None, false),
+    ] {
+        block_on(async {
+            let site = Site::new([Mode::Refuses, Mode::Refuses, Mode::Works]).await;
+            let (service, asked) = says(word).await;
+            let relays = site.relays();
+            let endpoint = relay_only(&relays, 1).bind().await.unwrap();
+            let transport = Arc::new(Checks {
+                endpoint: endpoint.clone(),
+                found: watch::channel(Vec::new()).0,
+                fickle: Mutex::default(),
+            });
+            let time = Arc::new(Time::default());
+            let mut due = time.due.subscribe();
+            let setup = peers::setup(1, endpoint, transport, memory(), time.clone());
+            let node = Node::open_with_relays(setup, relays).await.unwrap();
+            // Only a network that the service made has somebody to ask.
+            let roster = |version| {
+                let any = peers::roster(version, &[(1, true)], &[1]);
+                let mut body: RosterBody = lalia::decode_cbor(&any.payload).unwrap();
+                body.audiences[0].audience_id = general(body.network_id);
+                sign_roster(&peers::key(peers::SERVICE), &body).unwrap()
+            };
+            node.apply_roster(roster(1)).await.unwrap();
+            let (tell, mut news) = mpsc::unbounded_channel();
+            let watch = node.clone().watch_service(Some(service), move |new| {
+                tell.send(new).unwrap();
+            });
+            let watch = tokio::spawn(watch.unwrap());
+            let mut state = node.watch_state();
+            // The later ones come with the checks, so the clock goes to each.
+            while refusals(&node) < 3 {
+                tokio::select! {
+                    changed = state.changed() => changed.unwrap(),
+                    at = due.wait_for(|&at| at > *time.now.borrow()) => {
+                        let at = *at.unwrap();
+                        time.now.send_replace(at);
+                    }
+                }
+            }
+            if ends {
+                let end = News::End(SAYS_REMOVED.into());
+                assert_eq!(news.recv().await, Some(end));
+            } else {
+                // It takes this after the answer, and has seen all refusals.
+                asked.clone().wait_for(|&asked| asked > 0).await.unwrap();
+                node.apply_roster(roster(2)).await.unwrap();
+                assert_eq!(news.recv().await, Some(News::Roster));
+            }
+            peers::shutdown(&node, &time).await;
+            drop(node);
+            watch.await.unwrap();
+            assert_eq!(*asked.borrow(), 1);
+        });
+    }
 }
 
 #[test]
@@ -873,5 +991,61 @@ fn a_killed_device_is_noticed() {
             child.wait().unwrap();
         })
         .await
+    });
+}
+
+/// An endpoint that closes, and the one that is opened after it.
+struct Closing(Endpoint, Arc<Next>);
+struct Next(Mutex<Option<Builder>>, mpsc::UnboundedSender<Endpoint>);
+
+impl Transport for Closing {
+    fn dial(&self, _: Handle, _: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
+        unreachable!("no peer in this test")
+    }
+
+    fn closed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.0.closed())
+    }
+
+    fn opener(&self) -> Arc<dyn Opener> {
+        self.1.clone()
+    }
+}
+
+impl Opener for Next {
+    fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)> {
+        Box::pin(async move {
+            let builder = self.0.lock().unwrap().take().unwrap();
+            let endpoint = builder.bind().await?;
+            self.1.send(endpoint.clone())?;
+            let transport: Arc<dyn Transport> = Arc::new(Closing(endpoint.clone(), self));
+            Ok((endpoint, transport))
+        })
+    }
+}
+
+#[test]
+fn a_new_endpoint_falls_back_to_public_too() {
+    block_on(async {
+        let site = Site::new([Mode::Works; 3]).await;
+        let relays = site.relays();
+        let first = relay_only(&relays, 1).bind().await.unwrap();
+        let (tx, mut opened) = mpsc::unbounded_channel();
+        let next = Arc::new(Next(Some(relay_only(&relays, 1)).into(), tx));
+        let transport = Arc::new(Closing(first.clone(), next));
+        let time = Arc::new(Real(Instant::now()));
+        let setup = peers::setup(1, first.clone(), transport, memory(), time.clone());
+        let node = Node::open_with_relays(setup, relays).await.unwrap();
+        let mut maps = maps(&node);
+        first.online().await;
+        first.close().await;
+        opened.recv().await.unwrap().online().await;
+        for relay in &site.0[..2] {
+            relay.set(Mode::Down);
+        }
+        maps.wait_for(|all| all.iter().any(|urls| site.public(urls)))
+            .await
+            .unwrap();
+        peers::shutdown(&node, &time).await;
     });
 }

@@ -66,7 +66,7 @@ impl Room {
             Personal => p == 1,
             Home(owner) => p == owner,
             Group => p <= 3,
-            _ => p <= 2,
+            Direct | Channel | Bridged => p <= 2,
         }
     }
     pub fn body(self) -> DmBody {
@@ -79,7 +79,7 @@ impl Room {
                 [42; 32],
             )
             .unwrap(),
-            _ => unreachable!(),
+            Personal | Channel | Bridged | Home(_) => unreachable!(),
         }
     }
     pub fn a(self) -> AudienceId {
@@ -127,7 +127,7 @@ impl Device {
         match self {
             Member(p) | Approved(p, _) => Some(p),
             ApprovedLater => Some(1),
-            _ => None,
+            Missing | Reader(_) | Blind | Bridge => None,
         }
     }
     pub fn owner(self) -> Option<u8> {
@@ -197,7 +197,7 @@ impl Head {
         let by = match self.claim(d) {
             Approved(_, by) | Reader(by) => by,
             ApprovedLater => W,
-            _ => return None,
+            Missing | Member(_) | Blind | Bridge => return None,
         };
         (by != d && self.claim(by).member() == self.claim(d).owner()).then_some(by)
     }
@@ -221,8 +221,8 @@ impl Head {
         }
         None
     }
-    /// A removed device that no first one stands behind any more, as after
-    /// the person was let in again. Nothing is wrong with it.
+    /// A removed device that no first one stands behind any more, as in a
+    /// roster of a service that emptied the list. Nothing is wrong with it.
     pub fn over(&self, d: u8) -> bool {
         self.inactive.contains(&d) && self.vouched(d).is_some() && self.approver(d).is_none()
     }
@@ -231,7 +231,7 @@ impl Head {
             Reader(_) if self.approver(d).is_none() && !self.over(d) => Missing,
             Approved(p, _) if self.approver(d).is_none() => Member(p),
             ApprovedLater => Approved(1, W),
-            other => other,
+            other @ (Missing | Member(_) | Approved(..) | Reader(_) | Blind | Bridge) => other,
         }
     }
     pub fn listed(&self, d: u8) -> bool {
@@ -382,6 +382,8 @@ pub struct Saved {
     pub by: u8,
     pub wrap: Option<Wrap>,
     pub received: i64,
+    /// The order in which the records came.
+    n: usize,
     pub origin: Option<Session>,
     pub seq: Option<i64>,
     pub damage: Option<[u8; 32]>,
@@ -420,7 +422,8 @@ impl Input {
                 audience: Group.a(),
                 envelope: signed_left(*by, Group.a(), 2, None),
             },
-            _ => return None,
+            Click(..) | Install(_) | Receive(..) | Damage(..) | LoseBody(_) | Share(_)
+            | Metadata(_) | Reopen => return None,
         })
     }
 }
@@ -502,7 +505,7 @@ impl Model {
         match self.head.kind(d) {
             Bridge => r == Bridged,
             Reader(_) => r.dm(),
-            kind => kind
+            kind @ (Missing | Member(_) | Approved(..) | ApprovedLater | Blind) => kind
                 .member()
                 .is_some_and(|p| self.head.participant(r, p) && !self.departed(r, d)),
         }
@@ -584,7 +587,8 @@ impl Model {
         self.wraps(r).filter(move |&(_, w)| self.covers(r, w))
     }
     /// No new charged record of a signer is saved before its charges are
-    /// counted again.
+    /// counted again. The posts of that signer count too. These histories
+    /// receive only wraps, so the scene of two nodes covers the posts.
     pub fn refuses(&self, r: Room, w: Wrap) -> bool {
         self.recounts.contains(&(r, w.by))
             && self.distrusted(r, w.by)
@@ -718,12 +722,12 @@ impl Model {
         now: i64,
     ) {
         let i = entry_envelope_hash(&env);
-        let mut received = now;
+        let (mut received, mut n) = (now, self.saved.len());
         if let Some(old) = self.saved.get(&(r, i)) {
             if old.damage.is_none() {
                 return;
             }
-            received = old.received;
+            (received, n) = (old.received, old.n);
         }
         let charged = wrap.is_some() && self.distrusted(r, by);
         let high = self.high.get_mut(&r).unwrap();
@@ -735,12 +739,35 @@ impl Model {
                 by,
                 wrap,
                 received,
+                n,
                 origin,
                 seq: Some(*high),
                 damage: None,
                 charged,
             },
         );
+    }
+    /// This wrap is for somebody who may not read what comes next. Whom a
+    /// friend has confirmed in a private chat is not for this device to say.
+    pub fn barred(&self, r: Room, by: u8, to: u8) -> bool {
+        let kept = |d| self.seeds.contains(&(r, d)) || self.clicks.contains(&(r, d));
+        let waits = r.private() && self.spent.contains(&to) && !kept(to);
+        // Nobody waits for a click of their own.
+        !self.reads(r, to) || (by == self.local && to != by && waits)
+    }
+    /// A key does not send once a saved wrap gives it to such a device.
+    fn give_up(&mut self, r: Room) {
+        let mut barred = BTreeSet::new();
+        for w in self.saved.iter().filter(|((a, _), _)| *a == r) {
+            let w = w.1.wrap;
+            barred.extend(w.filter(|w| self.barred(r, w.by, w.to)).map(|w| w.key));
+        }
+        for (&(a, k), out) in &mut self.keys {
+            if *out && a == r && barred.contains(&k) {
+                *out = false;
+                self.written = true;
+            }
+        }
     }
     pub fn apply(&mut self, input: &Input, event: Option<&Event>, outputs: &[Wrap], now: i64) {
         let before = self.clone();
@@ -754,6 +781,13 @@ impl Model {
                     || (h.version == self.head.version && self.hash <= Some(hash))
                 {
                     return;
+                }
+                // Of a version that was missed nothing is known.
+                if self.hash.is_some() && h.version - self.head.version > 1 {
+                    self.written = true;
+                    for ((_, k), out) in &mut self.keys {
+                        *out &= k.0 != self.local;
+                    }
                 }
                 self.hash = Some(hash);
                 for d in DEVICES {
@@ -826,6 +860,7 @@ impl Model {
                     }
                     self.save(r, w.by, Some(w), w.signed(r), Some(r.session(peer)), now);
                 }
+                self.give_up(r);
             }
             Share(r) => {
                 for &w in outputs {
@@ -849,7 +884,9 @@ impl Model {
                     self.recounts
                         .retain(|&(r, by)| (Some(r.a()), Some(id(by))) != (p.audience, p.signer));
                 }
-                for (&(r, _), s) in &mut self.saved {
+                let mut rows: Vec<_> = self.saved.iter_mut().collect();
+                rows.sort_by_key(|(_, s)| s.n);
+                for (&(r, _), s) in rows {
                     if Some(r.a()) != p.audience || Some(id(s.by)) != p.signer {
                         continue;
                     }
@@ -867,7 +904,12 @@ impl Model {
                                 s.seq = Some(*high);
                             }
                         }
-                        _ => unreachable!(),
+                        JobKind::Enumerate
+                        | JobKind::Recheck
+                        | JobKind::Wraps
+                        | JobKind::Seals
+                        | JobKind::Proof
+                        | JobKind::Share => unreachable!(),
                     }
                 }
             }

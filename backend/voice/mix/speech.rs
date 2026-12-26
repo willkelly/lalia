@@ -1,6 +1,6 @@
 //! Speech evidence is local to one audible source. The EQ envelope is
 //! shared by the whole media bus, independent of the number of speakers.
-use super::{BLOCK, Layout, Stereo};
+use super::{BLOCK, Stereo};
 use std::f32::consts::TAU;
 
 const N: usize = 80;
@@ -116,17 +116,7 @@ impl Default for Duck {
 }
 
 impl Duck {
-    pub(super) fn release(&mut self) {
-        self.hold = 0;
-    }
-
-    pub(super) fn apply(
-        &mut self,
-        media: &Stereo,
-        layout: Layout,
-        speech: bool,
-        output: &mut Stereo,
-    ) {
+    pub(super) fn apply(&mut self, media: &Stereo, speech: bool, output: &mut Stereo) {
         // 33,600 is a common multiple of the attack (960 samples) and
         // release (16,800), so interrupted ramps never overshoot unity.
         for (&input, frame) in media.iter().zip(output) {
@@ -142,8 +132,6 @@ impl Duck {
             let pair = if !input.iter().all(|v| v.abs() <= 65536.) {
                 self.state = [[0.; 2]; 2];
                 [0.; 2]
-            } else if layout == Layout::Mono {
-                [(input[0] + input[1]) * 0.5; 2]
             } else {
                 input
             };

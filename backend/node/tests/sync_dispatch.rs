@@ -17,7 +17,7 @@ mod restage;
 mod worker;
 
 use evidence::Trace;
-use harness::{NOW, commits, contact, launch};
+use harness::{commits, contact, launch};
 use hegel::generators as gs;
 use lalia_core::sync::{
     Action, Config, Inclusion, Incoming, Job, JobKind, Kind, Plaintext, Status,
@@ -63,7 +63,6 @@ fn authority(db: &mut CoreStore, event: Event, chats: &[AudienceId]) {
             sync: Some(Action::Trust {
                 staged,
                 origin: None,
-                received_ms: NOW,
             }),
             ..Default::default()
         })
@@ -79,7 +78,6 @@ fn save(db: &mut CoreStore, audience: AudienceId, records: Vec<Incoming>) {
                 audience,
                 records,
                 origin: None,
-                received_ms: NOW,
             }),
             ..Default::default()
         })
@@ -124,11 +122,7 @@ fn finish_setup(db: &mut CoreStore, keep: Option<AudienceId>) {
                             .unwrap()
                     })
                     .collect();
-                Action::Share {
-                    page,
-                    wraps,
-                    received_ms: NOW,
-                }
+                Action::Share { page, wraps }
             } else {
                 assert!(read.work(&p).unwrap().wraps.is_empty());
                 Action::Page {
@@ -219,7 +213,11 @@ async fn fail(node: &Node, target: WorkItem, trace: &mut Trace) {
             assert!(expected.attest.contains(&a));
             Class::Attest
         }
-        WorkItem::SeekAfter(_) | WorkItem::Access(_) | WorkItem::Rebuild(_) => unreachable!(),
+        WorkItem::SeekAfter(_)
+        | WorkItem::Access(_)
+        | WorkItem::Rebuild(_)
+        | WorkItem::Files
+        | WorkItem::Unreadable(_) => unreachable!(),
     };
     assert!(!expected.stalled.contains_key(&target));
     let before = saved(node);
@@ -285,7 +283,6 @@ fn rechecks(core: &CoreConfig, keys: &[(AudienceId, DeviceId)], size: u64) -> Ve
                 event_id: seed_event(seq),
                 author: profile::fixture_author(device),
                 signed_time_ms: Some(stamp),
-                received_ms: NOW,
                 payload: encode(&ChatPayload::Post {
                     posted_time_ms: stamp,
                     text: format!("queued {stamp}"),
@@ -293,9 +290,10 @@ fn rechecks(core: &CoreConfig, keys: &[(AudienceId, DeviceId)], size: u64) -> Ve
                     attachments: None,
                     link_preview: None,
                     mentioned_member_ids: None,
-                    bridge_author: None,
+                    origin: None,
                     sent_ms: None,
                     count: None,
+                    poll: None,
                 })
                 .unwrap(),
             };
@@ -351,7 +349,6 @@ fn projections(node: &Node, posts: &[Post], admitted: &BTreeSet<EntryHash>) {
             (r.signer, r.event, r.author_seq),
             (p.device, Some(p.event_id), Some(post.seq))
         );
-        assert_eq!(r.received_ms, p.received_ms);
         let version = SnapshotVersion::Entry {
             author_seq: Some(post.seq),
             entry_hash: post.id,

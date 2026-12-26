@@ -10,13 +10,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
-import 'package:lalia/core/links.dart' show noteLink;
-import 'package:lalia/core/protocol.dart' show Command, LinkPreview, Snapshot;
+import 'package:lalia/core/protocol.dart'
+    show Command, LinkPreview, Snapshot, generalChannel;
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/drafts.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/notes_sync.dart' show Typed;
 import 'package:lalia/ui/pane.dart';
 import 'package:lalia/ui/sidebar.dart' show Pressable;
 import 'package:lalia/ui/store.dart';
@@ -24,11 +23,27 @@ import 'package:lalia/ui/theme.dart';
 import 'package:lalia/ui/watch.dart';
 
 import 'support/app.dart';
+import 'support/commands.dart';
+import 'support/crowded.dart';
 import 'support/shared_peer.dart';
 import 'support/shared_screens.dart';
 import 'support/hegel.dart';
 import 'support/room.dart';
 import 'support/wire.dart';
+
+/// The person can review text of an earlier device.
+final _recovered = Snapshot.fromJson({
+  'rev': 1,
+  'online': false,
+  'network_id': 'ab' * 32,
+  'local_endpoint': 'cd' * 32,
+  'routes': <String, Object?>{},
+  'rows': <Object?>[],
+  'chats': [generalChannel.toJson()],
+  'recovered_work': [
+    {'chat': '#general', 'text': 'private', 'note': null},
+  ],
+});
 
 class _FullDisk implements DraftFile {
   @override
@@ -193,6 +208,7 @@ void checkFit(WidgetTester tester, String why) {
   expect(cutText(tester), isEmpty, reason: why);
   expect(spilled(tester), isEmpty, reason: why);
   expect(wrongIcons(tester), isEmpty, reason: why);
+  expect(crowded(tester), isEmpty, reason: why);
 }
 
 void checkTitle(WidgetTester tester, String chat) {
@@ -217,20 +233,20 @@ void checkTitle(WidgetTester tester, String chat) {
 
 void main() {
   const failure =
-      'No room for note drafts. Free disk space. Copy new typing before closing.';
-  Store failedSave() {
-    final wire = Wire(ReferenceMachine());
-    final store = Store(wire, clientId: 'a', drafts: NoteDrafts(_FullDisk()));
+      'No room for chat drafts. Free disk space. '
+      'You can still send chat messages. Pending and unsent posts may be held '
+      'only in memory and lost when you close this window. Copy them first.';
+  Future<Store> failedSave() async {
+    final store = Store(
+      Wire(ReferenceMachine())..hold = true,
+      clientId: 'a',
+      drafts: SessionDrafts(NetworkDraftStorage(_FullDisk())),
+    )..dispatch(CoreSnapshot(_recovered));
     addTearDown(store.dispose);
-    final key = noteLink('#dev', 'notes');
-    store.dispatch(const OpenNote('#dev', 'notes'));
-    store.dispatch(NoteInput(key, const Typed('private', 7, 7)));
-    final gone = wire.machine.handle({'op': 'snapshot'}).toJson()
-      ..remove('docs');
-    store.dispatch(CoreSnapshot(Snapshot.fromJson(gone)));
     store.dispatch(const SelectChat('#general'));
+    store.dispatch(const DraftChanged('#general', 'typed', 5, 5));
+    await store.flushDrafts();
     expect(store.draftError, failure);
-    expect(store.unavailableDrafts.single.text, 'private');
     return store;
   }
 
@@ -242,7 +258,7 @@ void main() {
       addTearDown(tester.view.reset);
       tester.platformDispatcher.textScaleFactorTestValue = 3;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final store = failedSave();
+      final store = await failedSave();
       Future<void> resize(double width) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -309,7 +325,7 @@ void main() {
         addTearDown(tester.view.reset);
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        final store = failedSave();
+        final store = await failedSave();
         await tester.pumpWidget(LaliaApp(store: store));
         await tester.pumpAndSettle();
         await tester.enterText(composer('#general'), 'unsent');
@@ -371,7 +387,7 @@ void main() {
         expect(typingIn(tester), ['#general']);
         await click(tester, byId('review-drafts'));
         await tester.pumpAndSettle();
-        checkFit(tester, 'pending note');
+        checkFit(tester, 'recovered draft');
         final draft = find.descendant(
           of: byId('dialog'),
           matching: find.text('private'),
@@ -385,7 +401,6 @@ void main() {
         tester.testTextInput.enterText('unsent and kept');
         await tester.pump();
         expect(store.state.conv('#general').draft, 'unsent and kept');
-        expect(store.unavailableDrafts.single.text, 'private');
       },
       variant: TargetPlatformVariant({
         TargetPlatform.android,
@@ -666,7 +681,7 @@ void main() {
           say(store, chat, 'm3', 'see $long here');
           say(store, chat, 'm4', long, reply: 'm3');
           store.dispatch(
-            Inject(Command.preview(chat, 'm4', LinkPreview(long, long, long))),
+            Inject(previewOf(chat, 'm4', LinkPreview(long, long, long))),
           );
           store.dispatch(DraftChanged(chat, long, 0, 0));
         }
@@ -753,6 +768,26 @@ void main() {
     await tester.pump();
     expect(store.state.conv('#general').draft, 'still here');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('in a short window with large text the watch room scrolls to '
+      'all of its controls', (tester) async {
+    final store = await scaled(tester, 3.0, const Size(320, 480));
+    store.watching(const PanelOpened('#general'));
+    await tester.pump();
+    await tester.pump();
+    checkFit(tester, 'choosing');
+    checkReach(tester, 'watch', 'choosing');
+    final title = byId('watch-title:collection%3A19');
+    await tester.ensureVisible(title);
+    await tester.pump();
+    expect(title.hitTestable(), findsOneWidget);
+    store.watching(TitleChosen(mediaCollection.first.id));
+    store.watching(const ActionPressed('host', nowMs: 0));
+    await tester.pump();
+    await tester.pump();
+    checkFit(tester, 'hosting');
+    checkReach(tester, 'watch', 'hosting');
   });
 
   testWidgets('resizing icons keeps the keyboard on the button, then '

@@ -76,6 +76,7 @@ fn main() {
                 format!("edit-{n}"),
                 post,
                 text,
+                None,
             ));
         }
         if n % 100_000 == 0 {

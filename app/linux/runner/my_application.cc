@@ -1,8 +1,12 @@
 #include "my_application.h"
+#include "full_screen.h"
 #include "notify.h"
 #include "path_chooser.h"
 #ifdef LALIA_MEDIA
+#include "app_sound_channel.h"
+#include "picture_channel.h"
 #include "player.h"
+#include "screen_awake.h"
 #include "voice_channel.h"
 #endif
 
@@ -28,6 +32,31 @@ struct _MyApplication {
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+#ifdef LALIA_MEDIA
+// What a film needs of the window, for as long as that is one.
+struct FilmWindow {
+  explicit FilmWindow(GtkWindow* window) : awake(window), full(window) {}
+  ScreenAwake awake;
+  FullScreen full;
+};
+
+static FilmWindow* film_window(GtkWidget* window) {
+  static const char key[] = "lalia-film-window";
+  auto* found =
+      static_cast<FilmWindow*>(g_object_get_data(G_OBJECT(window), key));
+  if (found) return found;
+  found = new FilmWindow(GTK_WINDOW(window));
+  g_object_set_data_full(
+      G_OBJECT(window), key, found,
+      [](gpointer data) { delete static_cast<FilmWindow*>(data); });
+  g_signal_connect(window, "destroy", G_CALLBACK(+[](GtkWidget* window) {
+                     g_object_set_data(G_OBJECT(window), key, nullptr);
+                   }),
+                   nullptr);
+  return found;
+}
+#endif
 
 static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto* method = fl_method_call_get_name(call);
@@ -56,7 +85,12 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;
   }
-  if (!g_str_equal(method, "fullscreen")) {
+#ifndef LALIA_MEDIA
+  // Without the player there is no film that needs the window.
+  fl_method_call_respond_not_implemented(call, nullptr);
+#else
+  const bool awake = g_str_equal(method, "awake");
+  if (!awake && !g_str_equal(method, "fullscreen")) {
     fl_method_call_respond_not_implemented(call, nullptr);
     return;
   }
@@ -65,11 +99,28 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     fl_method_call_respond_error(call, "invalid", nullptr, nullptr, nullptr);
     return;
   }
-  if (fl_value_get_bool(args))
-    gtk_window_fullscreen(GTK_WINDOW(window));
-  else
-    gtk_window_unfullscreen(GTK_WINDOW(window));
-  fl_method_call_respond_success(call, nullptr, nullptr);
+  auto* film = film_window(window);
+  if (awake) {
+    film->awake.hold(fl_value_get_bool(args));
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  g_autoptr(FlValue) full =
+      fl_value_new_bool(film->full.set(fl_value_get_bool(args)));
+  fl_method_call_respond_success(call, full, nullptr);
+#endif
+}
+
+// The system can end the full screen too, with a shortcut of its own.
+static gboolean window_state(GtkWidget*, GdkEventWindowState* event,
+                             gpointer channel) {
+  if (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN) {
+    g_autoptr(FlValue) full = fl_value_new_bool(
+        event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN);
+    fl_method_channel_invoke_method(FL_METHOD_CHANNEL(channel), "fullscreen",
+                                    full, nullptr, nullptr, nullptr);
+  }
+  return GDK_EVENT_PROPAGATE;
 }
 
 // Restore the caller's settings only in the external program's
@@ -569,6 +620,8 @@ static void my_application_activate(GApplication* application) {
   register_notifications(view, application);
 #ifdef LALIA_MEDIA
   register_voice(view, register_player(view));
+  register_pictures(view);
+  register_app_sound(view);
 #endif
   // Flutter detaches the window before quitting GtkApplication. Stop its
   // engine while the implicit view still has a GL context, before Mesa's
@@ -579,6 +632,9 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect_object(application, "shutdown",
                           G_CALLBACK(+[](GApplication*, FlView* view) {
 #ifdef LALIA_MEDIA
+                            // The view outlives this, so nothing else waits.
+                            finish_voice(view);
+                            finish_app_sound(view);
                             close_players(view);
 #endif
                             close_notifications(view);
@@ -595,6 +651,12 @@ static void my_application_activate(GApplication* application) {
       "lalia/window", FL_METHOD_CODEC(launch_codec));
   fl_method_channel_set_method_call_handler(display, window_action, view,
                                            nullptr);
+  g_signal_connect_data(window, "window-state-event", G_CALLBACK(window_state),
+                        g_object_ref(display),
+                        [](gpointer channel, GClosure*) {
+                          g_object_unref(channel);
+                        },
+                        static_cast<GConnectFlags>(0));
 
   auto* keys = new KeyQueue();
   g_autoptr(FlStringCodec) codec = fl_string_codec_new();

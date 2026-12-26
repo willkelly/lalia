@@ -313,10 +313,10 @@ void main() {
     await refused('case.zip', 'A full path starts with /');
     await refused('./case.zip', 'A full path starts with /');
     await refused('~/case.zip', '~ is not replaced');
-    await refused('/home/will/', 'names a folder');
+    await refused('/home/anna/', 'names a folder');
 
     // A space at the end is part of the name: it is shown, and sent.
-    const path = '/home/will/My Files/día ';
+    const path = '/home/anna/My Files/día ';
     await tester.enterText(field, path);
     await tester.pump();
     expect(byId('file-export-problem'), findsNothing);
@@ -324,7 +324,7 @@ void main() {
     await tap(tester, 'file-export-save');
     expect(asked(sent), ['download', 'export']);
     expect(sent.last.args['action'], containsPair('path', path));
-    expect(launched, [Uri.parse('file:///home/will/My%20Files/d%C3%ADa%20')]);
+    expect(launched, [Uri.parse('file:///home/anna/My%20Files/d%C3%ADa%20')]);
     expect(launched.single.toFilePath(windows: false), path);
     handle.dispose();
   });
@@ -378,12 +378,12 @@ void main() {
         of: byId('file-export-path'),
         matching: find.byType(TextField),
       ),
-      '/home/will/case.zip',
+      '/home/anna/case.zip',
     );
     await tester.pump();
     await tap(tester, 'file-export-save');
     expect(asked(sent), ['download', 'export']);
-    expect(launched, [Uri.file('/home/will/case.zip')]);
+    expect(launched, [Uri.file('/home/anna/case.zip')]);
     neverTheCache();
 
     // A copy that could not be saved is not opened.
@@ -395,7 +395,7 @@ void main() {
         of: byId('file-export-path'),
         matching: find.byType(TextField),
       ),
-      '/home/will/case.zip',
+      '/home/anna/case.zip',
     );
     await tester.pump();
     await tap(tester, 'file-export-save');
@@ -424,7 +424,7 @@ void main() {
           )
           .controller!
           .text,
-      '/home/will/case.zip',
+      '/home/anna/case.zip',
     );
     // Another place, typed there, is saved to and opened.
     await tester.enterText(
@@ -432,12 +432,12 @@ void main() {
         of: byId('file-export-path'),
         matching: find.byType(TextField),
       ),
-      '/home/will/case 2.zip',
+      '/home/anna/case 2.zip',
     );
     await tester.pump();
     await tap(tester, 'file-export-save');
     expect(store.state.dialog, isNull);
-    expect(launched, [Uri.parse('file:///home/will/case%202.zip')]);
+    expect(launched, [Uri.parse('file:///home/anna/case%202.zip')]);
     launched.clear();
 
     // Saving a copy alone opens nothing.
@@ -447,7 +447,7 @@ void main() {
         of: byId('file-export-path'),
         matching: find.byType(TextField),
       ),
-      '/home/will/other.zip',
+      '/home/anna/other.zip',
     );
     await tester.pump();
     await tap(tester, 'file-export-save');
@@ -471,7 +471,6 @@ void main() {
       Recording(ReferenceCore(), sent),
       clientId: 't',
       launch: (uri) async => fail('Unexpected launch: $uri'),
-      preview: (url) async => fail('Unexpected preview: $url'),
     );
     addTearDown(store.dispose);
     await tester.pumpWidget(LaliaApp(store: store));
@@ -965,7 +964,7 @@ void main() {
       expect(sim.s.dialog, isA<FileExportDialog>());
       sim.fire(const ConfirmExport());
       expect(sim.effects, isEmpty, reason: 'no path, no command');
-      sim.fire(const ExportPath('/home/will/case.zip'));
+      sim.fire(const ExportPath('/home/anna/case.zip'));
       sim.fire(const ConfirmExport());
       final send = sim.effects.whereType<SendCommand>().single;
       expect(send.command.args['action'], {
@@ -973,12 +972,12 @@ void main() {
         'chat': '#dev',
         'id': 'case',
         'sender': 'mira',
-        'path': '/home/will/case.zip',
+        'path': '/home/anna/case.zip',
       });
       // The dialog waits for the answer; the go-ahead was one, and the
       // path is not changed under it.
       final waiting = isA<FileExportDialog>()
-          .having((d) => d.path, 'path', '/home/will/case.zip')
+          .having((d) => d.path, 'path', '/home/anna/case.zip')
           .having((d) => d.sent, 'sent', send.seq);
       expect(sim.s.dialog, waiting);
       sim.fire(const ConfirmExport());
@@ -1111,7 +1110,7 @@ void main() {
         sim.s.dialog,
         isA<FileExportDialog>().having((d) => d.open, 'open', isTrue),
       );
-      sim.fire(const ExportPath('/home/will/case.zip'));
+      sim.fire(const ExportPath('/home/anna/case.zip'));
       expect(
         sim.s.dialog,
         isA<FileExportDialog>().having((d) => d.open, 'open', isTrue),
@@ -1128,14 +1127,14 @@ void main() {
       sim.fire(CoreSnapshot(Snapshot.fromJson(answer)));
       expect(
         sim.effects.whereType<OpenFile>().single.path,
-        '/home/will/case.zip',
+        '/home/anna/case.zip',
       );
       expect(sim.s.dialog, isNull);
 
       // Closed before the copy is saved, the dialog takes the path with
       // it: the copy is saved, and there is nothing to open it from.
       sim.fire(const FileAct(sample, 'open'));
-      sim.fire(const ExportPath('/home/will/other.zip'));
+      sim.fire(const ExportPath('/home/anna/other.zip'));
       sim.fire(const ConfirmExport());
       sim.fire(const Escape());
       expect(jsonEncode(sim.s.toJson()), isNot(contains('other.zip')));
@@ -1160,11 +1159,11 @@ void main() {
         '../case.zip',
         '~/case.zip',
         '~',
-        ' /home/will/case.zip',
-        'C:\\Users\\will\\case.zip',
+        ' /home/anna/case.zip',
+        'C:\\Users\\anna\\case.zip',
         '\\\\host\\share\\case.zip',
-        'file:///home/will/case.zip',
-        '/home/will/',
+        'file:///home/anna/case.zip',
+        '/home/anna/',
         '/',
         // A `file:` address is made without `.` and `..` parts, and the
         // core takes them as they are: through a link, the copy saved
@@ -1197,11 +1196,11 @@ void main() {
         );
       }
       for (final good in const [
-        '/home/will/case.zip',
-        '/home/will/My Files/case study.zip',
-        '/home/will/día/ファイル.zip',
-        '/home/will/ends in a space ',
-        '/home/will/a  b\t#c?d%20e',
+        '/home/anna/case.zip',
+        '/home/anna/My Files/case study.zip',
+        '/home/anna/día/ファイル.zip',
+        '/home/anna/ends in a space ',
+        '/home/anna/a  b\t#c?d%20e',
         '/~',
         // Dots in a name are not parts of their own, and what looks
         // like an escape is the name's own characters.
@@ -1272,7 +1271,7 @@ void main() {
         expect(sim.s.filing, isEmpty);
       }
       for (final good in const [
-        '/home/will/My Files/día ',
+        '/home/anna/My Files/día ',
         '/x  y/ z',
         '/a#b?c%20d',
       ]) {

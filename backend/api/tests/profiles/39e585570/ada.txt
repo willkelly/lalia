@@ -1,0 +1,13 @@
+device 2hxb-8vaj-j8t6 confirmed=true active=true founder=false
+device rc67-cetc-y14a confirmed=true active=true founder=true
+draft "draft of Nor this answer" of "829d4255fb8561f89c37eea101b257b02bebc74e1ecceb66fc128cc79036165afc8c3bb65632b760508f4213f9f8cfc1": "Nor this answer"
+draft "draft of Not sent yet" of "": "Not sent yet"
+app settings Some([1, 2, 3])
+channel "General" archived=false unread=Some(0) muted=true dimmed=false unconfirmed=0
+  0b9c582db3275190e3cec7b3f9ff52fe405810e3aaa1a313e2ed111ab4a8c56c6110785d9ae528ea527f1f00549e7fe5 Shown by "ada" mine=true delivered=Some(true) at 1798183722097 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  829d4255fb8561f89c37eea101b257b02bebc74e1ecceb66fc128cc79036165afc8c3bb65632b760508f4213f9f8cfc1 Shown by "bo" mine=false delivered=None at 1798183722142 "Hi Ada" edited=false answers Some("0b9c582db3275190e3cec7b3f9ff52fe405810e3aaa1a313e2ed111ab4a8c56c6110785d9ae528ea527f1f00549e7fe5") 👍 by ["ada"]
+  829d4255fb8561f89c37eea101b257b02bebc74e1ecceb66fc128cc79036165aaff0541204541ef4171099ebba6d2e94 Deleted by "bo" mine=false delivered=None at 1798183722147 "" edited=false answers None
+  0b9c582db3275190e3cec7b3f9ff52fe405810e3aaa1a313e2ed111ab4a8c56c4716a6fc53d96d9328e4f37cd63c7fd1 Shown by "ada" mine=true delivered=Some(true) at 1798183722159 "How are you?" edited=true answers None
+dm "bo" archived=false unread=Some(1) muted=false dimmed=true unconfirmed=0
+  0b9c582db3275190e3cec7b3f9ff52fe405810e3aaa1a313e2ed111ab4a8c56c2d0c38764948c16fafee6d39182cb582 Shown by "ada" mine=true delivered=Some(true) at 1798183722187 "Only for you" edited=false answers None
+  829d4255fb8561f89c37eea101b257b02bebc74e1ecceb66fc128cc79036165a81d6a8ed0f01b9ae79bac8745fefcd8e Shown by "bo" mine=false delivered=None at 1798183722220 "Thank you" edited=false answers None

@@ -17,8 +17,29 @@ pub(super) struct Process {
     pub(super) tail: Option<wire_push::Tail>,
     /// The last rows of a store that an older copy replaced later.
     pub(super) replaced: Option<Arc<Pages>>,
+    pub(super) disk: disk::Disk,
+    pub(super) released: disk::Released,
+    live: Arc<Mutex<Live>>,
+    places: Arc<Mutex<Places>>,
 }
 
+/// The version of each member list that a device saved, with the last place of
+/// each chat then. Its writer notes it in the same step.
+pub(super) type Places = Vec<(u64, BTreeMap<Room, i64>)>;
+
+/// What a test reads while the node still runs.
+#[derive(Default)]
+struct Live {
+    starts: usize,
+    started: Starts,
+    // Ended by a fault of this device.
+    broke: BTreeSet<Session>,
+    done: BTreeSet<Session>,
+    // At some time a fault of a peer stopped a pair here.
+    peer_failed: bool,
+}
+
+pub(super) type Starts = BTreeMap<(DeviceId, AudienceId), usize>;
 pub(super) type Pages = BTreeMap<AudienceId, (i64, bool, Vec<Inclusion>)>;
 
 #[derive(Default)]
@@ -35,9 +56,15 @@ impl Process {
         let local = node.device_id();
         let log = Arc::new(Mutex::new(Log::default()));
         let capture = log.clone();
+        let live = Arc::new(Mutex::new(Live::default()));
+        let count = live.clone();
         let asks = Asks::default();
         let last = asks.clone();
+        let first = node.trust().unwrap().roster().version();
+        let places = Arc::new(Mutex::new(vec![(first, BTreeMap::new())]));
+        let noted = places.clone();
         node.set_sync_observer(Some(Arc::new(move |fact| {
+            count.lock().unwrap().record(&fact);
             // Only the serialized writer can access this buffer until
             // detachment. Never acquire a node or transport lock here.
             last.record(&fact);
@@ -46,6 +73,12 @@ impl Process {
             log.push.record(local, &fact);
             log.lists.record(local, &fact);
             log.live.record(&fact);
+            if let O::Authority(store) = fact {
+                let read = store.sync().unwrap();
+                let highs = ROOMS.map(|r| (r, read.high_water(r.a()).unwrap()));
+                let version = read.trust().roster().version();
+                noted.lock().unwrap().push((version, highs.into()));
+            }
             if let Some(sample) = Fact::capture(fact) {
                 log.pairs.push(sample);
             }
@@ -56,11 +89,103 @@ impl Process {
             asks,
             tail: None,
             replaced: None,
+            disk: disk::Disk::new(node),
+            released: Default::default(),
+            live,
+            places,
         }
+    }
+
+    pub(super) fn places(&self) -> Places {
+        self.places.lock().unwrap().clone()
+    }
+
+    /// The table that this start opened has these places from before. Its last
+    /// list must be the one that the device found now. After a loss there are
+    /// none, and the device begins with the one that it found.
+    pub(super) fn go_on(&self, before: Places) {
+        let mut places = self.places.lock().unwrap();
+        let Some(&(last, _)) = before.last() else {
+            return;
+        };
+        assert_eq!(last, places[0].0, "a member list that nobody noted");
+        let now = std::mem::replace(&mut *places, before);
+        places.extend(now.into_iter().skip(1));
+    }
+
+    /// The member list that the device had when it saved what stands here.
+    pub(super) fn list_at(&self, r: Room, sequence: i64) -> u64 {
+        let places = self.places.lock().unwrap();
+        let high = |highs: &BTreeMap<Room, i64>| highs.get(&r).copied().unwrap_or(0);
+        let mut before = places.iter().rev();
+        before.find(|(_, highs)| high(highs) < sequence).unwrap().0
+    }
+
+    pub(super) fn starts(&self) -> usize {
+        self.live.lock().unwrap().starts
+    }
+
+    pub(super) fn broke(&self, session: Session) -> bool {
+        self.disk.failures() > 0 && self.live.lock().unwrap().broke.contains(&session)
+    }
+
+    /// Only such a device waits for a peer's disk. It forgets that wait when
+    /// it restarts, as this does.
+    pub(super) fn peer_failed(&self) -> bool {
+        self.live.lock().unwrap().peer_failed
+    }
+
+    pub(super) fn started(&self) -> Starts {
+        self.live.lock().unwrap().started.clone()
+    }
+
+    /// The last things that happened to this pair, for the message of a test.
+    pub(super) fn last(&self, key: Key) -> String {
+        let log = self.log.lock().unwrap();
+        let said = log.pairs.iter().rev().filter_map(|fact| match fact {
+            Fact::Before(b) if b.key == key => Some(format!("{:?}, {:?}", b.state, b.event)),
+            Fact::After(k, state, _, effects) if *k == key => {
+                Some(format!("    then {state:?} {effects:?}"))
+            }
+            _ => None,
+        });
+        let mut said: Vec<_> = said.take(24).collect();
+        said.reverse();
+        said.join("\n")
+    }
+
+    /// The sessions that a fault of this device ended, and those that it
+    /// completed.
+    pub(super) fn sessions(&self) -> [BTreeSet<Session>; 2] {
+        let live = self.live.lock().unwrap();
+        [live.broke.clone(), live.done.clone()]
     }
 
     pub(super) fn live<T>(&self, look: impl FnOnce(&live::Log) -> T) -> T {
         look(&self.log.lock().unwrap().live)
+    }
+}
+
+impl Live {
+    fn record(&mut self, fact: &O<'_>) {
+        if let O::PairInput(_, pair, _, Input::Ended(b, Some(Reason::Local))) = fact
+            && pair.current(*b)
+        {
+            self.broke.insert(b.id);
+        } else if let O::PairInput(_, pair, _, Input::Done(b, ..)) = fact
+            && pair.current(*b)
+        {
+            self.done.insert(b.id);
+        } else if let O::PairResult(key, pair, effects) = fact {
+            self.peer_failed |= pair.state() == State::Idle(Reason::PeerFailed);
+            let start = |e: &&Effect| matches!(e, Effect::Open(..) | Effect::Accept(_));
+            let starts = effects.iter().filter(start).count();
+            self.starts += starts;
+            *self.started.entry(*key).or_default() += starts;
+        } else if let O::Retry(key, pair, why) = fact {
+            let state = pair.state();
+            assert_eq!(state, State::Idle(*why), "{key:?} started before its turn");
+        }
     }
 }
 
@@ -108,7 +233,7 @@ impl Fact {
                     .flat_map(|s| s.links.keys().copied())
                     .filter(|&h| facts.keeper.agreed(h))
                     .collect(),
-                ready: facts.ready,
+                ready: facts.ready == Ok(true),
                 cut: facts.cut,
                 observed: facts.observed,
             }),
@@ -164,9 +289,15 @@ pub(super) fn check(history: &History, t: &mut Trace) {
             t.observed("N", "queue", "draining", "skippedTail", "draining");
         }
         let replaced = p.replaced.as_deref();
-        log.walk.check(p.local, replaced, history, t);
-        log.push.check(p.local, replaced, history, t);
-        log.lists.check(p.local, history, t);
+        log.walk.check(p, replaced, history, t);
+        log.push.check(p, replaced, history, t);
+        // The discovery history checks the frames of an introduction. A
+        // device that began again asks everybody for one.
+        let introduces =
+            history.discovering() && p.local != id(2) || history.restored.any_begun_again();
+        if !introduces {
+            log.lists.check(p.local, history, t);
+        }
     }
 }
 
@@ -294,6 +425,11 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
         if let Some((last, _)) = &prior {
             assert_eq!(*last, b.state);
         }
+        if b.event == Input::Committed {
+            assert_eq!(b.state, State::Idle(Reason::Local));
+        }
+        // Which event is allowed when: no kind may be missed here.
+        #[warn(clippy::wildcard_enum_match_arm)]
         match b.event {
             Input::Trigger if prior.is_none() && !b.agreed.is_empty() => {
                 assert!(fresh[&peer].is_some_and(|h| b.agreed.contains(&h)));
@@ -350,7 +486,12 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 failed = None;
                 t.wiring("Pair", "Event", "Ended");
             }
-            _ => {}
+            Input::Trigger
+            | Input::Available
+            | Input::Committed
+            | Input::Room(_)
+            | Input::Ended(..)
+            | Input::Refused(_) => {}
         }
         for effect in effects {
             match effect {
@@ -379,11 +520,7 @@ fn check_pairs(local: DeviceId, facts: Vec<Fact>, opens: &Opens, history: &Histo
                 }
                 Effect::Cancel(binding, reason) => {
                     assert!(matches!(b.state,State::Open(s,_) if s.binding==binding));
-                    let traffic = if peer == id(3) || local == id(3) {
-                        &history.secondary_traffic
-                    } else {
-                        &history.traffic
-                    };
+                    let traffic = history.traffic_between(peer, local);
                     let stream = Session {
                         peer: local,
                         ..binding.id

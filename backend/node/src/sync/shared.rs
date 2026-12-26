@@ -1,7 +1,9 @@
 //! The state of a node. A panic while it is held leaves it half changed, so
 //! nobody may use it again: the program must be started again
 //! (`core-tables.md`, PINNED 2026-12-23). The poisoned lock is that fact.
+//! The same end comes when the store turns out to be damaged (`sync-3h.md`).
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
@@ -10,11 +12,19 @@ use super::State;
 use crate::tasks::{NodeLock, NodeTasks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ended;
+pub enum Ended {
+    /// The program has a fault.
+    Fault,
+    /// The store cannot be trusted. The person decides what happens to it.
+    Unreadable,
+}
 
 impl std::fmt::Display for Ended {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Lalia has to be started again")
+        match self {
+            Self::Fault => f.write_str("Lalia has to be started again"),
+            Self::Unreadable => lalia_core::Unreadable.fmt(f),
+        }
     }
 }
 
@@ -23,6 +33,7 @@ impl std::error::Error for Ended {}
 pub(crate) struct Shared {
     state: NodeLock<State>,
     tasks: Arc<NodeTasks>,
+    unreadable: AtomicBool,
     ended: watch::Sender<()>,
 }
 
@@ -31,12 +42,18 @@ impl Shared {
         Self {
             state: NodeLock::new(state),
             tasks,
+            unreadable: AtomicBool::new(false),
             ended: watch::Sender::new(()),
         }
     }
 
     pub(crate) fn lock(&self) -> Result<Held<'_>, Ended> {
-        let state = self.state.lock().map_err(|_| Ended)?;
+        let state = self.state.lock();
+        // Set while the lock was held, so nobody comes in behind it.
+        if let Some(ended) = self.ended() {
+            return Err(ended);
+        }
+        let state = state.map_err(|_| Ended::Fault)?;
         Ok(Held {
             shared: self,
             unwinding: std::thread::panicking(),
@@ -44,8 +61,13 @@ impl Shared {
         })
     }
 
-    pub(super) fn has_ended(&self) -> bool {
-        self.state.is_poisoned()
+    pub(super) fn ended(&self) -> Option<Ended> {
+        // Damage can also be what a fault came from.
+        if self.unreadable.load(Ordering::Acquire) {
+            Some(Ended::Unreadable)
+        } else {
+            (self.state.is_poisoned()).then_some(Ended::Fault)
+        }
     }
 
     pub(super) fn watch_ended(&self) -> watch::Receiver<()> {
@@ -84,9 +106,15 @@ impl DerefMut for Held<'_> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
+        // Whoever found the damage may not have passed it on: a rebuild reads
+        // on, and a session only closes.
+        let unreadable = (self.state.as_ref()).is_some_and(|s| s.store.is_unreadable());
+        if unreadable {
+            self.shared.unreadable.store(true, Ordering::Release);
+        }
         // First the lock, so that whoever wakes finds it poisoned.
         self.state = None;
-        if std::thread::panicking() && !self.unwinding {
+        if unreadable || std::thread::panicking() && !self.unwinding {
             self.shared.tasks.end();
             self.shared.ended.send_replace(());
         }

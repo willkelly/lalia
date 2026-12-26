@@ -1,6 +1,7 @@
 //! Discovery on one real writer. A restart can reuse both handle serials
 //! and list generations, so never match observations across logs.
-use super::{History, PRIVATE, Trace, id};
+use super::bridge::private;
+use super::{History, Trace, id};
 use lalia_node::sync::Observation;
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::link::{Frame, Handle};
@@ -88,8 +89,6 @@ impl Log {
         let mut sent = BTreeMap::new();
         let mut writing = BTreeMap::new();
         let mut after_want = BTreeSet::new();
-        let mut audiences = PRIVATE.map(|r| r.a());
-        audiences.sort();
 
         for (i, fact) in self.0.iter().enumerate() {
             let before = &self.0[..i];
@@ -116,7 +115,7 @@ impl Log {
                     assert_eq!(page.is_none(), sent.contains_key(&generation));
                     if let Some(page) = page {
                         assert_eq!(page.generation, generation.0);
-                        assert_eq!(page.audiences, audiences);
+                        assert_eq!(page.audiences, private(local, h.peer));
                         assert!(page.previous.is_none() && page.last && !page.partial);
                         let Some(Fact::Write(writer, Network::List(frame), ..)) = next else {
                             panic!("no write for selected page on {h:?}");
@@ -191,7 +190,7 @@ impl Log {
                     }
                     if *incoming == Some((page.generation, *h)) {
                         assert!(page.previous.is_none());
-                        assert_eq!(page.audiences, audiences);
+                        assert_eq!(page.audiences, private(local, h.peer));
                         let ids = page.audiences.iter().copied().collect();
                         assert_eq!(offers.as_ref(), Some(&(ids, page.last, page.partial)));
                         t.wiring("Lists", "Input", "receive_page");

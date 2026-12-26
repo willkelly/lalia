@@ -16,7 +16,7 @@ if [ -z "${LALIA_RUNNER_CHECK:-}" ]; then
 fi
 cd "$root/app/linux"
 # The flags below stand for these lines.
-for line in 'PUBLIC cxx_std_14)' 'PRIVATE -Wall -Werror)' '"$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")'; do
+for line in 'PUBLIC cxx_std_17)' 'PRIVATE -Wall -Werror)' '"$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")'; do
   grep -qF -- "$line" CMakeLists.txt || { echo "CMakeLists.txt no longer says: $line" >&2; exit 1; }
 done
 files=$(sed -n '/^add_executable(\${BINARY_NAME}/,/^)/s/^ *"\([^"$]*\.cc\)"$/\1/p' runner/CMakeLists.txt)
@@ -26,7 +26,7 @@ clang++ --version | head -1
 passed=0 failed=0
 for file in $files; do
   # $gtk is a list of flags.
-  if clang++ -std=gnu++14 -Wall -Werror -fsyntax-only -I. -I/engine -DNDEBUG "-DAPPLICATION_ID=\"$id\"" \
+  if clang++ -std=gnu++17 -Wall -Werror -fsyntax-only -I. -I/engine -DNDEBUG "-DAPPLICATION_ID=\"$id\"" \
     "-DLALIA_LAUNCH_KEYS=\"$(paste -sd: runner/launch-keys.txt)\"" $gtk "runner/$file"; then
     passed=$((passed + 1)); echo "ok $file"
   else

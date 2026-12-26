@@ -7,6 +7,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart' show localMember;
+import 'package:lalia/core/shared_folders.dart' show noFolders;
 import 'package:lalia/ui/model.dart';
 
 import 'support/hegel.dart';
@@ -37,6 +38,7 @@ class Post {
     id: id,
     status: withdrawn ? RowStatusDto.deleted : RowStatusDto.shown,
     place: clock,
+    at: id,
     changed: 0,
     unread: 0,
     author: 'synthetic',
@@ -46,10 +48,12 @@ class Post {
     clientId: alias,
     body: BodyDto(
       chat: ChatBodyDto(
+        channels: const [],
         text: withdrawn ? '' : text,
         postedMs: signedClock ?? clock,
         edited: edited,
         newer: false,
+        textNewer: false,
         files: const [],
         reactions: [
           if (reacted && !withdrawn)
@@ -86,7 +90,9 @@ Answer query(View view, Iterable<Post> posts, {int revision = 0}) {
       feature: FeatureDto.chat,
       status: _ready,
       rows: rows,
-      hasMore: more,
+      older: rows.length,
+      hasOlder: more,
+      hasNewer: false,
       arrival: 7,
     ),
   );
@@ -108,10 +114,13 @@ class Screen {
     SessionFrameReceived(
       SessionFrameDto(
         number: BigInt.from(++_frames),
+        folders: noFolders,
+        folderViews: const [],
         showNumber: BigInt.from(answer.view.number),
         stateRev: BigInt.from(answer.revision),
         channels: ChannelsViewDto(
           online: true,
+          relayRefusals: 0,
           localEndpoint: 'local',
           networkIdHex: '07' * 32,
           defaultChatIdHex: general,
@@ -129,10 +138,12 @@ class Screen {
                 status: _ready,
                 unconfirmed: BigInt.zero,
                 dimmed: false,
+                needsNewer: false,
               ),
           ],
           pendingReaders: const [],
           waiting: const [],
+          damagedChats: 0,
           networkNames: const [],
           routes: const [],
         ),
@@ -194,11 +205,10 @@ class Screen {
       ui.core.toJson()['timeline_bounds'],
       containsPair(uiChat, {
         'arrival': page.arrival,
-        'has_more': page.hasMore,
         'limit': expected.view.size,
-        'loaded': rows.length,
-        'show_number': expected.view.number,
-        'state_rev': expected.revision,
+        'older': page.older,
+        'has_older': page.hasOlder,
+        'has_newer': false,
       }),
     );
   }

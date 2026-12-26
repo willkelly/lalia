@@ -3,9 +3,9 @@
 //! are caller-owned borrows except the opaque Box returned by create.
 use crate::{
     BLOCK,
-    codec::Encoder,
+    codec::{Encoder, Error},
     jitter::Playout,
-    mix::{Layout, Limiter, Mixer, Seats, Stereo, Talker},
+    mix::{Limiter, Mixer, Source, Stereo, Talker},
     rate::Rate,
 };
 use std::collections::BTreeMap;
@@ -17,25 +17,60 @@ type Id = [u8; 32];
 
 struct Stream {
     account: Id,
-    // First peer arrival (µs since bind) and corresponding render sample.
-    anchor: Option<(u64, u64)>,
     playout: Playout,
     talker: Talker,
+    /// When their last sound was played.
+    voiced: Option<u64>,
+}
+
+type Pair = [f32; 2];
+
+/// The sound of an app that somebody shares. It goes the way of a film.
+struct App {
+    playout: Playout<Pair>,
+    gain: f32,
+    wanted: f32,
+}
+
+impl App {
+    fn new() -> Result<Self, Error> {
+        Ok(Self {
+            playout: Playout::stereo()?,
+            gain: 1.,
+            wanted: 1.,
+        })
+    }
+
+    fn add(&mut self, at: u64, media: &mut Stereo) -> Result<(), Error> {
+        let mut block = [[0.; 2]; BLOCK];
+        self.playout.render(at, &mut block)?;
+        let step = (self.wanted - self.gain) / BLOCK as f32;
+        for (out, pair) in media.iter_mut().zip(block) {
+            self.gain += step;
+            out[0] += pair[0] * self.gain;
+            out[1] += pair[1] * self.gain;
+        }
+        self.gain = self.wanted;
+        Ok(())
+    }
 }
 
 struct Voice {
     generation: u64,
-    layout: Layout,
-    seats: Seats,
     mixer: Mixer,
     streams: BTreeMap<u64, Stream>,
+    /// I watch one at most.
+    app: Option<(u64, App)>,
     last_stream: u64,
     request: u64,
     mic: Mic,
     next: Option<u64>,
     earliest: u64,
     failed: bool,
-    deafened: bool,
+    /// The microphone hears the speaker, and echo control works on it.
+    echoes: bool,
+    /// What the microphone hears now is me.
+    speaks: bool,
 }
 
 enum Mic {
@@ -92,84 +127,48 @@ struct Packet {
     data: [u8; 80],
 }
 
-fn layout(headphones: bool) -> Layout {
-    // Until stereo AEC is verified, all other routes are mono.
-    if headphones {
-        Layout::Headphones
-    } else {
-        Layout::Mono
-    }
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn lalia_voice_latency() -> usize {
     Limiter::LATENCY
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn lalia_voice_create(
-    generation: u64,
-    genesis: Option<&Id>,
-    call: Option<&Id>,
-    headphones: bool,
-) -> Option<Box<Voice>> {
-    let layout = layout(headphones);
-    Some(Box::new(Voice {
+extern "C" fn lalia_voice_create(generation: u64) -> Box<Voice> {
+    Box::new(Voice {
         generation,
-        layout,
-        seats: Seats::new(*genesis?, *call?),
-        mixer: Mixer::new(layout),
+        mixer: Mixer::default(),
         streams: BTreeMap::new(),
+        app: None,
         last_stream: 0,
         request: 0,
         mic: Mic::Idle,
         next: None,
         earliest: 0,
         failed: false,
-        deafened: false,
-    }))
+        echoes: false,
+        speaks: true,
+    })
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn lalia_voice_destroy(_voice: Option<Box<Voice>>) {}
 
 #[unsafe(no_mangle)]
-extern "C" fn lalia_voice_route(
-    voice: Option<&mut Voice>,
-    generation: u64,
-    headphones: bool,
-) -> bool {
+extern "C" fn lalia_voice_route(voice: Option<&mut Voice>, generation: u64) -> bool {
     let Some(voice) = voice else { return false };
     if generation != voice.generation {
         return false;
     }
     voice.streams.clear();
+    voice.app = None;
     voice.mic = Mic::Idle;
-    voice.layout = layout(headphones);
-    voice.mixer = Mixer::new(voice.layout);
+    let positional = voice.mixer.positional;
+    voice.mixer = Mixer::default();
+    voice.mixer.positional = positional;
     if let Some(next) = voice.next.take() {
         voice.earliest = next;
     }
     voice.failed = false;
-    true
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn lalia_voice_deafen(
-    voice: Option<&mut Voice>,
-    generation: u64,
-    deafened: bool,
-) -> bool {
-    let Some(voice) = voice else { return false };
-    if generation != voice.generation {
-        return false;
-    }
-    if deafened {
-        voice.mic = Mic::Idle;
-        voice.streams.clear();
-        voice.mixer.flush();
-    }
-    voice.deafened = deafened;
     true
 }
 
@@ -185,7 +184,6 @@ extern "C" fn lalia_voice_bind(
     };
     if generation != voice.generation
         || voice.failed
-        || voice.deafened
         || id <= voice.last_stream
         || voice.streams.len() >= crate::wire::MAX_STREAMS
         || voice.streams.values().any(|s| s.account == *account)
@@ -195,23 +193,36 @@ extern "C" fn lalia_voice_bind(
     let Ok(playout) = Playout::new() else {
         return false;
     };
-    let talker = Talker::new(voice.seats.reserve(*account), voice.layout);
     voice.streams.insert(
         id,
         Stream {
             account: *account,
-            anchor: None,
             playout,
-            talker,
+            talker: Talker::default(),
+            voiced: None,
         },
     );
     voice.last_stream = id;
     true
 }
 
+/// Instead of the one before.
+fn bind_app(voice: &mut Voice, id: u64) -> bool {
+    let app = App::new().ok().filter(|_| id > voice.last_stream);
+    let bound = app.is_some();
+    if let Some(app) = app {
+        voice.app = Some((id, app));
+        voice.last_stream = id;
+    }
+    bound
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn lalia_voice_flush(voice: Option<&mut Voice>, generation: u64, id: u64) -> bool {
     let Some(voice) = voice else { return false };
+    if generation == voice.generation && voice.app.take_if(|(of, _)| *of == id).is_some() {
+        return true;
+    }
     if generation != voice.generation || voice.streams.remove(&id).is_none() {
         return false;
     }
@@ -259,7 +270,6 @@ extern "C" fn lalia_voice_prepare(
     let Some(voice) = voice else { return false };
     if generation != voice.generation
         || voice.failed
-        || voice.deafened
         || request <= voice.request
         || matches!(voice.mic, Mic::Open(_))
     {
@@ -374,15 +384,25 @@ extern "C" fn lalia_voice_tick(
         return Tick::Failed;
     };
     voice.next = Some(next);
+    let mut media = *media;
+    if let Some((_, app)) = &mut voice.app
+        && app.add(at, &mut media).is_err()
+    {
+        return Tick::Failed;
+    }
     let mut block = [0.; BLOCK];
     for stream in voice.streams.values_mut() {
         let Ok(source) = stream.playout.render(at, &mut block) else {
             return Tick::Failed;
         };
+        if source == Source::Real {
+            stream.voiced = Some(next);
+        }
         voice.mixer.remote(&mut stream.talker, source, &block);
     }
     let status = if voice.capture(at, request, capture, packet) {
-        voice.mixer.render(media, capture, output);
+        let mine = capture.filter(|_| voice.speaks);
+        voice.mixer.render(&media, mine, voice.echoes, output);
         Tick::Rendered
     } else {
         voice.mic = match std::mem::replace(&mut voice.mic, Mic::Idle) {
@@ -390,7 +410,7 @@ extern "C" fn lalia_voice_tick(
             closed @ Mic::Closed { .. } => closed,
             Mic::Idle | Mic::Prepared => Mic::Idle,
         };
-        voice.mixer.render(media, None, output);
+        voice.mixer.render(&media, None, voice.echoes, output);
         Tick::CaptureClosed
     };
     voice.failed = false;

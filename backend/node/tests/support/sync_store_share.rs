@@ -69,15 +69,10 @@ impl Model {
         }
         if self.body && !before.introduced {
             self.introduced = true;
-            // No approvals in this fixture. The rosters name the device with
-            // the number of the person as the first one. It counts also when
+            // No approvals in this fixture. A first device counts also when
             // it is removed by now, but not when it is back since.
             for d in DEVICES.map(id) {
-                let owner = self.owner(d);
-                let first = DEVICES
-                    .iter()
-                    .any(|&e| d == id(e) && owner == Some(seed_member(e)));
-                if first && (!spent.contains(&d) || !self.active(d)) {
+                if self.first(d) && (!spent.contains(&d) || !self.active(d)) {
                     confirmed.insert((dm(), d));
                 }
             }
@@ -85,11 +80,20 @@ impl Model {
         self.book.revoked_approvals = Some(spent.into_iter().collect());
         self.book.refused_approvals = Some(Vec::new());
         self.book.confirmed_private_devices = Some(confirmed.into_iter().collect());
+        // Of a version that was missed nothing is known.
+        let missed = self.head > before.head + 1;
+        for a in scopes() {
+            let mut signers = before.wraps(a).map(|(c, _)| c.env.signer);
+            if signers.any(|e| before.signs(a, e).1 && !self.signs(a, e).1) {
+                self.uncovered.insert(a);
+            }
+        }
         for a in audiences() {
-            if DEVICES
-                .map(id)
-                .into_iter()
-                .any(|d| before.writes(a, d) && !self.writes(a, d))
+            if missed
+                || DEVICES
+                    .map(id)
+                    .into_iter()
+                    .any(|d| before.writes(a, d) && !self.writes(a, d))
             {
                 for k in &mut self.book.keys {
                     if k.audience_id == a && k.sender_device == id(1) {
@@ -113,6 +117,12 @@ impl Model {
         } else {
             self.writes(a, signer) || self.listed(signer) && !self.active(signer)
         }
+    }
+
+    // Does a wrap by this signer reach its reader, and does it cover?
+    fn signs(&self, a: AudienceId, e: DeviceId) -> (bool, bool) {
+        let reaches = self.role(a, e, id(1), id(1));
+        (reaches, reaches && !self.distrusted(a, e))
     }
 
     fn wraps(&self, a: AudienceId) -> impl Iterator<Item = (&Control, Need)> {
@@ -216,12 +226,7 @@ impl Model {
         }
         let local = id(1);
         let sender = |s| self.role(a, local, s, local) != next.role(a, local, s, local);
-        // Does a wrap by this signer reach its reader, and does it cover?
-        let signs = |m: &Self, e| {
-            let reaches = m.role(a, e, local, local);
-            (reaches, reaches && !m.distrusted(a, e))
-        };
-        let wrapper = |e| signs(self, e) != signs(next, e);
+        let wrapper = |e| self.signs(a, e) != next.signs(a, e);
         DEVICES.map(id).into_iter().any(|d| {
             self.writes(a, d) != next.writes(a, d)
                 || next.writes(a, d) && self.owner(d) != next.owner(d)
@@ -407,11 +412,7 @@ fn commit(
     let lost = job.partial.records == 1;
     let mut senders = BTreeMap::<DeviceId, BTreeSet<EntryHash>>::new();
     let result = store
-        .commit_tx_plan(&action(Action::Share {
-            page,
-            wraps,
-            received_ms,
-        }))
+        .commit_tx_plan(&action(Action::Share { page, wraps }))
         .unwrap();
     assert_eq!(result.sync.work, !outputs.is_empty());
     assert_eq!(
@@ -455,10 +456,7 @@ fn commit(
             (row.recipient, row.sender, row.key_id),
             (Some(*d), Some(k.sender_device), Some(k.key_id))
         );
-        assert_eq!(
-            (row.received_ms, row.charge, row.damage),
-            (received_ms, 0, None)
-        );
+        assert_eq!((row.charge, row.damage), (0, None));
     }
     assert_eq!(db.high_water(a).unwrap(), sequence);
     for (s, i) in prior {

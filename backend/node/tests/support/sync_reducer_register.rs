@@ -487,7 +487,7 @@ fn reader_keys_by_dm() {
         let facts = Facts {
             keeper: &k,
             trust: &t,
-            ready: true,
+            ready: Ok(true),
             cut: 1,
             observed: 0,
         };

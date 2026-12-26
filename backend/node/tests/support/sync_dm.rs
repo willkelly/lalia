@@ -449,9 +449,8 @@ impl Focus {
                     }
                     6 => {
                         roles.sealer = match roles.sealer {
-                            Sealer::Active if tc.draw(gs::booleans()) => Sealer::Inactive,
-                            Sealer::Active => Sealer::Unlisted,
-                            Sealer::Inactive | Sealer::Unlisted => Sealer::Active,
+                            Sealer::Active => lost_sealer(tc),
+                            Sealer::Login | Sealer::Inactive | Sealer::Unlisted => Sealer::Active,
                         };
                         Some(roster(roles))
                     }
@@ -701,7 +700,7 @@ impl History {
                     stale: !m.body,
                 }
             }
-            18 if local => return Step::Withdraw(a),
+            18 if local => return Step::Rotate(a),
             19 | 20 if local && !pending.is_empty() => {
                 if m.proofs.contains_key(&a) {
                     Operation::Leave(local_left(turn))
@@ -847,15 +846,10 @@ impl History {
                     plan.sync = Some(Action::Leave {
                         staged,
                         request: request(false),
-                        received_ms: c.received,
                     });
                     plan
                 } else {
-                    action(Action::Trust {
-                        staged,
-                        origin,
-                        received_ms: c.received,
-                    })
+                    action(Action::Trust { staged, origin })
                 }
             }
             Operation::Replay { .. } | Operation::WrongBody | Operation::StaleLeave => {
@@ -920,7 +914,6 @@ impl History {
             current = action(Action::Leave {
                 staged,
                 request: request(changed),
-                received_ms: 0,
             });
             &mut current
         };
@@ -983,7 +976,6 @@ pub(super) fn pending_leave(store: &CoreStore, m: &Model) -> TxPlan {
     plan.sync = Some(Action::Leave {
         staged,
         request: request(false),
-        received_ms: 0,
     });
     plan
 }
@@ -1134,7 +1126,6 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
                 plaintext: Some(p.open_with(book)),
             }],
             origin: Some(sibling(a)),
-            received_ms: 1,
         })
     };
     // How many versions of this event wait for a seal in a store.
@@ -1169,7 +1160,6 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
                 action(Action::Trust {
                     staged,
                     origin: c.fact.person().map(|_| sibling(a)),
-                    received_ms: c.received,
                 })
             }
             Input::Control(c) => action(Action::Record {
@@ -1179,7 +1169,6 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
                     plaintext: None,
                 }],
                 origin: Some(sibling(a)),
-                received_ms: c.received,
             }),
             Input::Post(p) => offer(p, &book),
         };
@@ -1222,13 +1211,27 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
             other.commit_tx_plan(&plan).unwrap();
         }
     }
+    // Shown here since before the removal of its author, and nobody has sealed
+    // it. Only a login leaves it like that: it cannot seal it for others, so
+    // elsewhere it waits for a confirmed device.
+    let unsealed = |r: &model::Saved| {
+        let bare = r.status == Status::Admitted
+            && m.distrusted(a, r.slot().1)
+            && m.sources(&r.post).is_empty();
+        assert!(!bare || !m.sealer(a, seed_dev(1)), "it could have sealed");
+        bare
+    };
     // All seals are here now, so only a post that waits here too is refused.
     let mut waiting = BTreeSet::new();
     for p in refused {
         let plan = offer(p, &book);
         let result = other.commit_tx_plan(&plan).unwrap();
         if result.sync.outcomes == [Outcome::RefusedCap] {
-            assert_eq!(m.saved[&p.id()].status, Status::HeldSeal, "a lost message");
+            let r = &m.saved[&p.id()];
+            assert!(
+                r.status == Status::HeldSeal || unsealed(r),
+                "a lost message"
+            );
             assert_eq!(held(&other, p), limit);
             waiting.insert(p.id());
         } else {
@@ -1238,12 +1241,13 @@ pub(super) fn other_arrival_order(h: &History, tc: &TestCase, store: &CoreStore,
     }
     let (here, there) = (store.sync().unwrap(), other.sync().unwrap());
     for r in posts().filter(|r| !waiting.contains(&r.post.id())) {
-        // A key can be withdrawn again after it opened a message here.
-        if r.status == Status::Admitted && !m.installed(&r.post) {
-            continue;
-        }
         let status =
             |db: &lalia_core::sync::Read<'_>| db.record(a, r.post.id()).unwrap().unwrap().status;
+        if unsealed(r) {
+            assert_eq!(status(&there), Status::HeldSeal);
+            t.same("arrival", "held", "shownByLogin");
+            continue;
+        }
         assert_eq!(
             status(&there),
             status(&here),
@@ -1354,7 +1358,6 @@ pub(super) fn change_owner(h: &mut History, mut store: CoreStore, trace: &mut Tr
             assert!(old.sequence.is_some() && !old.damaged);
             let row = db.record(a, id).unwrap().unwrap();
             assert_eq!(row.raw, c.env.as_bytes());
-            assert_eq!(row.received_ms, c.received);
             assert_eq!((row.signer, row.kind, row.damage), (signer, old.kind, None));
             assert_eq!((row.sequence, row.origin), (old.sequence, old.origin));
             trace.same("membership", "intact", "ownerChange");

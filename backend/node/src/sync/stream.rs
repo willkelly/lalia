@@ -21,6 +21,15 @@ pub(super) fn local(error: impl std::fmt::Display) -> Reason {
     Reason::Local
 }
 
+/// A peer that names a local fault speaks of its own store, not of ours.
+fn reported(why: Option<Reason>) -> Option<Reason> {
+    if why == Some(Reason::Local) {
+        Some(Reason::PeerFailed)
+    } else {
+        why
+    }
+}
+
 pub(super) fn reset(mut io: AudienceStream, why: Reason) {
     io.send.reset(why);
     io.recv.stop(why);
@@ -37,7 +46,7 @@ impl Buffer {
         if self.bytes.is_empty() {
             self.bytes.resize(4, 0);
         }
-        let n = ready!(io.recv.poll_read(cx, &mut self.bytes[self.offset..]))?;
+        let n = ready!(io.recv.poll_read(cx, &mut self.bytes[self.offset..])).map_err(reported)?;
         if n == 0 {
             return Poll::Ready(Err(None));
         }
@@ -159,7 +168,7 @@ async fn run(weak: Weak<Node>, start: Start, opening: Option<Opening>) {
         let Ok(mut state) = node.state.lock() else {
             return Poll::Ready(());
         };
-        match driver.turn(&mut state, start, node.now_ms(), cx) {
+        match driver.turn(&mut state, start, cx) {
             Ok(()) => Poll::Pending,
             Err(why) => {
                 driver.walking = None;
@@ -180,13 +189,7 @@ fn checked<T>(state: &mut State, result: anyhow::Result<T>) -> Result<T> {
 }
 
 impl Driver {
-    fn turn(
-        &mut self,
-        state: &mut State,
-        start: Start,
-        now: i64,
-        cx: &mut Context<'_>,
-    ) -> Result<()> {
+    fn turn(&mut self, state: &mut State, start: Start, cx: &mut Context<'_>) -> Result<()> {
         let live = state.live(start)?;
         live.wake = Some(cx.waker().clone());
         if let Some((next, open)) = &mut self.opening {
@@ -206,9 +209,9 @@ impl Driver {
             let (walk, first) = result?;
             self.walk = Some(walk);
             self.walking = Some(state.catch_up.begin());
-            self.walk_effect(state, start, first, now)?;
+            self.walk_effect(state, start, first)?;
         } else if let Some((range, before)) = self.page.take() {
-            self.walk_effect(state, start, Effect::Keys(range, before), now)?;
+            self.walk_effect(state, start, Effect::Keys(range, before))?;
             cx.waker().wake_by_ref();
         }
 
@@ -216,9 +219,9 @@ impl Driver {
         if let Poll::Ready(frame) = self.input.read(live.io.as_mut().ok_or(Reason::Local)?, cx) {
             let frame = frame?;
             if self.push.is_some() {
-                self.receive_push(state, start, frame, now)?;
+                self.receive_push(state, start, frame)?;
             } else {
-                self.step(state, start, Event::Frame(frame), now)?;
+                self.step(state, start, Event::Frame(frame))?;
             }
             cx.waker().wake_by_ref();
         }
@@ -253,7 +256,7 @@ impl Driver {
             .observer
             .record(|| O::Write(&start, bytes, *offset, result));
         if let Poll::Ready(n) = result {
-            let n = n?;
+            let n = n.map_err(reported)?;
             if n == 0 {
                 return Err(None);
             }
@@ -267,7 +270,7 @@ impl Driver {
                 } else {
                     self.output = Buffer::default();
                     if self.walk.is_some() {
-                        self.step(state, start, Event::Sent, now)?;
+                        self.step(state, start, Event::Sent)?;
                     }
                 }
             }
@@ -276,22 +279,16 @@ impl Driver {
         Ok(())
     }
 
-    fn step(&mut self, state: &mut State, start: Start, event: Event, now: i64) -> Result<()> {
+    fn step(&mut self, state: &mut State, start: Start, event: Event) -> Result<()> {
         let read = state.store.sync().map_err(local)?;
         let walk = self.walk.as_mut().ok_or(Reason::Protocol)?;
         state.observer.record(|| O::WalkInput(&start, walk, &event));
         let next = walk.step(read.trust(), event);
         state.observer.record(|| O::WalkResult(&start, walk, &next));
-        self.walk_effect(state, start, next?, now)
+        self.walk_effect(state, start, next?)
     }
 
-    fn walk_effect(
-        &mut self,
-        state: &mut State,
-        start: Start,
-        mut effect: Effect,
-        now: i64,
-    ) -> Result<()> {
+    fn walk_effect(&mut self, state: &mut State, start: Start, mut effect: Effect) -> Result<()> {
         let b = start.binding;
         let session = b.id;
         let a = session.audience;
@@ -325,7 +322,7 @@ impl Driver {
                 }
                 Effect::Commit(input) => {
                     let before = state.store.arrival().map_err(local)?;
-                    let outcomes = state.receive(session, input, now).map_err(local)?;
+                    let outcomes = state.receive(session, input).map_err(local)?;
                     let after = state.store.arrival().map_err(local)?;
                     state.catch_up.brought(before, after);
                     state.live(start)?;
@@ -365,13 +362,7 @@ impl Driver {
         }
     }
 
-    fn receive_push(
-        &mut self,
-        state: &mut State,
-        start: Start,
-        frame: Message,
-        now: i64,
-    ) -> Result<()> {
+    fn receive_push(&mut self, state: &mut State, start: Start, frame: Message) -> Result<()> {
         let b = start.binding;
         let session = b.id;
         let read = state.store.sync().map_err(local)?;
@@ -380,7 +371,7 @@ impl Driver {
         let refused = if let Message::Records(batch) = frame {
             let input = push.receive(read.trust(), batch);
             state.observer.record(|| O::Receive(&start, push, &input));
-            let outcomes = state.receive(session, input?, now).map_err(local)?;
+            let outcomes = state.receive(session, input?).map_err(local)?;
             state.live(start)?;
             let ack = push.committed(&outcomes);
             state

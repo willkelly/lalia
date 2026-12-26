@@ -75,11 +75,17 @@ impl FeatureRegistry {
         let _ = self.ops.insert(ops.label.to_tag(), ops);
     }
 
-    /// Tag and view version of every registered feature, in tag order.
+    pub(crate) fn labels(&self) -> impl Iterator<Item = FeatureLabel> + '_ {
+        self.ops.values().map(|ops| ops.label)
+    }
+
+    /// Tag and view version of every registered feature, in tag order, and the
+    /// rules of pages.
     pub(crate) fn view_versions(&self) -> String {
         self.ops
             .iter()
             .map(|(tag, ops)| format!("{tag}:{} ", ops.view_version))
+            .chain([format!("page:{}", crate::page::RULES)])
             .collect()
     }
 
@@ -107,13 +113,7 @@ impl FeatureRegistry {
     ) -> (AimOutcome, i64, Option<Rank>) {
         match self.ops(label) {
             Some(ops) => aim(ops, device, event_id, payload),
-            None => (
-                AimOutcome::ForwardUnknown {
-                    signed_time_ms: None,
-                },
-                0,
-                None,
-            ),
+            None => (AimOutcome::Nothing, 0, None),
         }
     }
 
@@ -145,12 +145,20 @@ impl FeatureRegistry {
             }
         }
         let (mut aim, stamp, rank) = self.extract(label, device, event_id, payload);
-        if let (
-            AimOutcome::Damaged { signed_time_ms } | AimOutcome::Failed { signed_time_ms },
-            Some((hour, _)),
-        ) = (&mut aim, transfer)
-        {
-            signed_time_ms.get_or_insert(hour.placement());
+        // A place is always in the public hour. What seems to be the time of
+        // an unknown kind can be anything else, so it proves no damage.
+        match (&mut aim, transfer) {
+            (
+                AimOutcome::Damaged { signed_time_ms } | AimOutcome::Failed { signed_time_ms },
+                Some((hour, _)),
+            ) => {
+                signed_time_ms.get_or_insert(hour.placement());
+            }
+            (AimOutcome::Newer { signed_time_ms }, Some((hour, _))) => {
+                let here = lalia_proto::sync::Hour::from_stamp(stamp) == Some(hour);
+                signed_time_ms.get_or_insert(if here { stamp } else { hour.placement() });
+            }
+            _ => {}
         }
         let Some(mut rank) = rank else {
             return Ok((aim, stamp, None));
@@ -205,6 +213,54 @@ impl FeatureRegistry {
         match self.ops.get(&label.to_tag()) {
             Some(ops) => (ops.view_fingerprint)(view),
             None => default_view_fingerprint(view),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lalia_proto::sync::Hour;
+
+    /// Key 0 of a later kind may be anything, such as the day of an event. The
+    /// public hour alone says when the entry was made.
+    #[test]
+    fn what_seems_to_be_the_time_of_an_unknown_kind_is_no_damage() {
+        let registry = FeatureRegistry::from_features(lalia_features::builtin_features());
+        let hour = Hour::new(500_000).unwrap();
+        let start = hour.placement();
+        let next = Hour::new(500_001).unwrap().placement();
+        for (seems, place) in [
+            (Some(start), start),
+            (Some(start + 7), start + 7),
+            (Some(next - 1), next - 1),
+            (Some(start - 1), start),
+            (Some(next), start),
+            (Some(0), start),
+            (Some(i64::MAX), start),
+            (None, start),
+        ] {
+            let body: std::collections::BTreeMap<u32, i64> =
+                seems.map(|at| (0, at)).into_iter().collect();
+            let payload = lalia_proto::wire::encode(&(99u32, body)).unwrap();
+            let (aim, _, rank) = registry
+                .ranked_entry(
+                    FeatureLabel::Chat,
+                    DeviceId::from_bytes([2; 32]),
+                    EventId::from_bytes([3; 16]),
+                    &payload,
+                    AuthorId::Device(DeviceId::from_bytes([2; 32])),
+                    Some((hour, false)),
+                )
+                .unwrap();
+            let AimOutcome::Newer { signed_time_ms } = aim else {
+                panic!("{seems:?} gives {aim:?}");
+            };
+            assert_eq!(
+                (signed_time_ms, rank.is_none()),
+                (Some(place), true),
+                "{seems:?}"
+            );
         }
     }
 }

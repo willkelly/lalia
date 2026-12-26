@@ -2,7 +2,7 @@
 //! entries. The worker always rebuilds from those entries, never from ranks.
 use std::collections::{BTreeMap, btree_map::Entry};
 
-use crate::db::Connection;
+use crate::db::{Connection, Statement};
 use anyhow::{Result, ensure};
 use lalia_contract::{
     AimOutcome, FeatureOps, ItemRowView, ItemStatus, Primary, Projection, RawEntryRow, Reduction,
@@ -12,10 +12,15 @@ use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
-use rusqlite::{CachedStatement, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 
-use crate::classify::{OwnedEntryRow, map_entry_row};
+use crate::classify::{OwnedEntryRow, entry_rows, map_entry_row, readable};
+use crate::names;
+use crate::ordinary;
 use crate::registry::{Failed, FeatureRegistry};
+
+/// The role in `ranks` of an entry whose record has no good copy.
+pub(crate) const UNREADABLE: i64 = -1;
 
 pub(crate) struct History {
     pub rows: Vec<OwnedEntryRow>,
@@ -38,6 +43,9 @@ impl History {
         item: &[u8],
         local_author: Option<AuthorId>,
     ) -> Result<Option<Projection>, Failed> {
+        if !readable(&self.rows) {
+            return Err(Failed);
+        }
         let mut projection = registry.fold_item(label, item, &self.raw(), local_author)?;
         if let (Some(p), Some(changed)) = (&mut projection, self.changed) {
             p.view.changed = changed;
@@ -46,69 +54,79 @@ impl History {
     }
 }
 
-/// The row of an item whose feature panicked. It is made without the feature,
-/// from the saved entries alone, so every path gives the same row.
+/// The row of an item whose feature panicked, or that has an entry which
+/// cannot be read. It is made without the feature, from the saved entries
+/// alone, so every path gives the same row. Nobody can say that a damaged
+/// message was read: it keeps the count that it has.
 pub(crate) fn failed_item(
     db: &Connection,
     registry: &FeatureRegistry,
     chat: AudienceId,
     label: FeatureLabel,
     item: &[u8],
+    damaged: bool,
 ) -> Result<Option<Projection>> {
     let (chat, tag) = (chat.as_bytes(), label.to_tag());
+    let number = names::find_item(db, item)?;
     let row = |r: &rusqlite::Row<'_>| {
         let id = (
             DeviceId::from_bytes(r.get(0)?),
             EventId::from_bytes(r.get(1)?),
         );
-        Ok((id, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        Ok((id, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get(4)?))
     };
     let created = match decode_default_item_key(item) {
         Some((device, event)) => db
             .prepare(
-                "SELECT device,event,nr,stamp FROM entries
-                 WHERE chat=?1 AND device=?2 AND event=?3
-                 AND feature=?4 AND item=?5 AND mark=0 AND nr>=1",
+                "SELECT (SELECT id FROM names WHERE short=device),event,nr,stamp,count FROM entries INDEXED BY idx_entries_event
+                 WHERE chat=(SELECT short FROM names WHERE id=?1) AND device=(SELECT short FROM names WHERE id=?2) AND substr(event,4,5)=substr(?3,4,5) AND event=?3
+                 AND feature=?4 AND (item IS NULL OR item=?5) AND mark=0 AND nr>=1",
             )?
             .query_row(
-                params![chat, device.as_bytes(), event.as_bytes(), tag, item],
+                params![chat, device.as_bytes(), event.as_bytes(), tag, number],
                 row,
             )
             .optional()?,
         None => None,
     };
-    let create_nr = created.map(|(_, nr, _)| nr);
+    let create_nr = created.map(|(_, nr, ..)| nr);
     let needs_create = registry
         .ops(label)
         .is_some_and(|ops| ops.roles().contains(&Reduction::Identity));
     let shown = match created {
         None if !needs_create => db
             .prepare(
-                "SELECT device,event,nr,stamp FROM entries INDEXED BY idx_entries_item
-                 WHERE chat=?1 AND feature=?2 AND item=?3 AND mark=0 AND nr>=1
+                "SELECT (SELECT id FROM names WHERE short=device),event,nr,stamp,count FROM entries INDEXED BY idx_entries_item
+                 WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature=?2 AND item=?3 AND mark=0 AND nr>=1
                  ORDER BY nr DESC LIMIT 1",
             )?
-            .query_row(params![chat, tag, item], row)
+            .query_row(params![chat, tag, number], row)
             .optional()?,
         created => created,
     };
-    let Some(((device, event), _, stamp)) = shown else {
+    let Some(((device, event), last, stamp, count)) = shown else {
         return Ok(None);
+    };
+    let (unread, count) = match create_nr {
+        Some(nr) if damaged => ordinary::unread(nr, count, stamp),
+        _ => (0, None),
     };
     let changed = db
         .prepare(
             "SELECT nr FROM entries INDEXED BY idx_entries_item
-             WHERE chat=?1 AND feature=?2 AND item=?3 ORDER BY nr DESC LIMIT 1",
+             WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature=?2 AND item=?3 ORDER BY nr DESC LIMIT 1",
         )?
-        .query_row(params![chat, tag, item], |r| r.get(0))?;
+        .query_row(params![chat, tag, number], |r| r.get(0))
+        .optional()?
+        .unwrap_or(last);
     Ok(Some(Projection {
         view: ItemRowView {
             status: ItemStatus::Failed,
             stamp,
             time: stamp,
             after: None,
-            unread: 0,
-            count: None,
+            unread,
+            count,
             changed,
             data: Vec::new(),
             text: None,
@@ -124,11 +142,30 @@ pub(crate) fn failed_item(
     }))
 }
 
+/// Whether an item on the screen has this entry as the one that it stands for.
+pub(crate) fn stands_for_item(
+    db: &Connection,
+    chat: AudienceId,
+    device: DeviceId,
+    event: EventId,
+) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM entries e INDEXED BY idx_entries_event
+             WHERE e.chat=(SELECT short FROM names WHERE id=?1) AND e.device=(SELECT short FROM names WHERE id=?2)
+               AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0
+               AND (e.item IS NULL OR EXISTS(SELECT 1 FROM items i
+                    WHERE i.chat=e.chat AND i.feature=e.feature AND i.is_damage=0 AND i.item=e.item
+                      AND i.primary_device=e.device AND i.primary_event=e.event))",
+        )?
+        .exists(params![chat.as_bytes(), device.as_bytes(), event.as_bytes()])?)
+}
+
 /// Prepare each query on first use and reuse it across a batch. In
 /// particular, fresh Creates need neither rank writes nor role queries.
 pub(crate) struct Statements<'db> {
     db: &'db Connection,
-    statements: BTreeMap<&'static str, CachedStatement<'db>>,
+    statements: BTreeMap<&'static str, Statement<'db>>,
 }
 
 impl<'db> Statements<'db> {
@@ -139,20 +176,22 @@ impl<'db> Statements<'db> {
         }
     }
 
+    pub fn record(&self, n: i64) -> Result<Option<crate::sync::Record>> {
+        crate::sync::Record::read(self.db, n)
+    }
+
     pub fn failed_item(
         &self,
         registry: &FeatureRegistry,
         chat: AudienceId,
         label: FeatureLabel,
         item: &[u8],
+        damaged: bool,
     ) -> Result<Option<Projection>> {
-        failed_item(self.db, registry, chat, label, item)
+        failed_item(self.db, registry, chat, label, item, damaged)
     }
 
-    pub(crate) fn prepare(
-        &mut self,
-        sql: &'static str,
-    ) -> rusqlite::Result<&mut CachedStatement<'db>> {
+    pub(crate) fn prepare(&mut self, sql: &'static str) -> rusqlite::Result<&mut Statement<'db>> {
         Ok(match self.statements.entry(sql) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(self.db.prepare(sql)?),
@@ -174,22 +213,30 @@ impl<'db> Statements<'db> {
         }
         // Full T4 for unranked features, older bases and keys the worker has
         // not crossed yet. The worker itself always reads budgeted history.
-        let rows = self
-            .prepare(
-                "SELECT device,event,author,stamp,nr,mark,payload FROM entries
-                 WHERE chat=?1 AND feature=?2 AND item=?3 AND nr BETWEEN 1 AND ?4",
-            )?
+        let db = self.db;
+        let number = names::find_item(db, item)?;
+        let mut rows: Vec<_> = self
+            .prepare(entry_rows!(
+                "INDEXED BY idx_entries_item",
+                "e.chat=?1 AND e.feature=?2 AND e.item=?3 AND e.nr BETWEEN 1 AND ?4"
+            ))?
             .query_map(
                 params![
-                    chat.as_bytes(),
+                    names::find(db, chat.as_bytes())?,
                     label.to_tag(),
-                    item,
+                    number,
                     base.unwrap_or(i64::MAX)
                 ],
-                map_entry_row,
+                |r| map_entry_row(db, r),
             )?
             .filter_map(|row| row.transpose())
             .collect::<rusqlite::Result<_>>()?;
+        if rows.is_empty() {
+            rows.extend(
+                ordinary::entry(db, chat, label, item)?
+                    .filter(|e| base.is_none_or(|base| e.nr <= base)),
+            );
+        }
         Ok(History {
             rows,
             changed: None,
@@ -210,6 +257,9 @@ impl<'db> Statements<'db> {
         }
         let chat = chat.as_bytes();
         let tag = ops.label.to_tag();
+        let db = self.db;
+        let entry_chat = names::find(db, chat)?;
+        let entry_item = names::find_item(db, item)?;
         let (generation, next, cap) = self
             .prepare("SELECT generation,next,cap FROM chats WHERE chat=?1")?
             .query_row([chat], |r| {
@@ -227,20 +277,20 @@ impl<'db> Statements<'db> {
             && next <= cap
             && self
                 .prepare(
-                    "SELECT 1 FROM entries WHERE chat=?1 AND feature=?2 AND item=?3
+                    "SELECT 1 FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3
                      AND nr BETWEEN ?4 AND ?5 LIMIT 1",
                 )?
-                .exists(params![chat, tag, item, next, cap])?
+                .exists(params![entry_chat, tag, entry_item, next, cap])?
         {
             return Ok(None);
         }
         if let Some(base) = base
             && self
                 .prepare(
-                    "SELECT 1 FROM entries WHERE chat=?1 AND feature=?2 AND item=?3
+                    "SELECT 1 FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3
                      AND nr>?4 LIMIT 1",
                 )?
-                .exists(params![chat, tag, item, base])?
+                .exists(params![entry_chat, tag, entry_item, base])?
         {
             return Ok(None);
         }
@@ -253,32 +303,71 @@ impl<'db> Statements<'db> {
             .optional()?;
         let mut changed = rank_tail.unwrap_or(0);
         let mut rows = Vec::new();
+        if rank_tail.is_some()
+            && let Some(nr) = self
+                .prepare(
+                    "SELECT nr FROM ranks INDEXED BY idx_rank_order
+                     WHERE chat=?1 AND generation=?2 AND feature=?3 AND item=?4 AND role=?5 LIMIT 1",
+                )?
+                .query_row(params![chat, generation, tag, item, UNREADABLE], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+        {
+            let unreadable = self
+                .prepare(entry_rows!("", "e.chat=?1 AND e.nr=?2"))?
+                .query_row(params![entry_chat, nr], |r| map_entry_row(db, r))?;
+            return Ok(Some(History {
+                rows: unreadable.into_iter().collect(),
+                changed: Some(changed),
+                chain: None,
+            }));
+        }
         let mut chain = None;
         let mut creator = None;
         if ops.roles().contains(&Reduction::Identity) {
             if let Some((device, event)) = decode_default_item_key(item)
                 && let Some(row) = self
-                    .prepare(
-                        "SELECT device,event,author,stamp,nr,mark,payload FROM entries
-                         WHERE chat=?1 AND device=?2 AND event=?3
-                         AND feature=?4 AND item=?5 AND mark=0 AND nr>=1",
-                    )?
+                    .prepare(entry_rows!(
+                        "INDEXED BY idx_entries_event",
+                        "e.chat=?1 AND e.device=?2 AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3
+                         AND e.feature=?4 AND (e.item IS NULL OR e.item=?5) AND e.mark=0 AND e.nr>=1"
+                    ))?
                     .query_row(
-                        params![chat, device.as_bytes(), event.as_bytes(), tag, item],
-                        map_entry_row,
+                        params![
+                            entry_chat,
+                            names::find(db, device.as_bytes())?,
+                            event.as_bytes(),
+                            tag,
+                            entry_item
+                        ],
+                        |r| map_entry_row(db, r),
                     )
                     .optional()?
                     .flatten()
-                && let (AimOutcome::Item(key), stamp, Some(rank)) =
-                    crate::registry::aim(ops, device, event, &row.payload)
-                && key == item
-                && ops.roles()[rank.role] == Reduction::Identity
             {
-                ensure!(limit > 0, "effective row limit exceeded");
-                creator = row.author;
-                chain = Some(stamp);
-                changed = changed.max(row.nr);
-                rows.push(row);
+                // The list above does not have an ordinary message.
+                if base.is_some_and(|base| row.nr > base) {
+                    return Ok(None);
+                }
+                let Some(payload) = &row.payload else {
+                    return Ok(Some(History {
+                        changed: Some(changed.max(row.nr)),
+                        rows: vec![row],
+                        chain: None,
+                    }));
+                };
+                if let (AimOutcome::Item(key), stamp, Some(rank)) =
+                    crate::registry::aim(ops, device, event, payload)
+                    && key == item
+                    && ops.roles()[rank.role] == Reduction::Identity
+                {
+                    ensure!(limit > 0, "effective row limit exceeded");
+                    creator = row.author;
+                    chain = Some(stamp);
+                    changed = changed.max(row.nr);
+                    rows.push(row);
+                }
             }
             // Without the identity no dependent role has a command target.
             // With no other ranks the identity is the whole history.
@@ -397,23 +486,23 @@ impl<'db> Statements<'db> {
         }
         hits.sort_unstable_by_key(Hit::order);
         if !hits.is_empty() {
-            let source = self.prepare(
-                "SELECT device,event,author,stamp,nr,mark,payload FROM entries
-                 WHERE chat=?1 AND nr=?2 AND feature=?3 AND item=?4
-                 AND device=?5 AND event=?6 AND mark=0",
-            )?;
+            let source = self.prepare(entry_rows!(
+                "",
+                "e.chat=?1 AND e.nr=?2 AND e.feature=?3 AND e.item=?4
+                 AND e.device=?5 AND e.event=?6 AND e.mark=0"
+            ))?;
             for hit in hits {
                 let row = source
                     .query_row(
                         params![
-                            chat,
+                            entry_chat,
                             hit.nr,
                             tag,
-                            item,
-                            hit.device.as_bytes(),
+                            entry_item,
+                            names::find(db, hit.device.as_bytes())?,
                             hit.event.as_bytes()
                         ],
-                        map_entry_row,
+                        |r| map_entry_row(db, r),
                     )?
                     .ok_or_else(|| anyhow::anyhow!("invalid effective membership"))?;
                 rows.push(row);

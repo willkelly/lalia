@@ -171,10 +171,10 @@ impl Directory<'_> {
                     "SELECT lo,n,state FROM sync_dir WHERE a=? AND s=? AND lo>? AND lo<? ORDER BY lo LIMIT ?"
                 }
                 (false, false) => {
-                    "SELECT k FROM sync_keys WHERE a=? AND s=? AND k>=? AND k<? ORDER BY k LIMIT ?"
+                    "SELECT k FROM sync_keys WHERE a=(SELECT short FROM names WHERE id=?) AND s=? AND k>=? AND k<? ORDER BY k LIMIT ?"
                 }
                 (false, true) => {
-                    "SELECT k FROM sync_keys WHERE a=? AND s=? AND k>? AND k<? ORDER BY k LIMIT ?"
+                    "SELECT k FROM sync_keys WHERE a=(SELECT short FROM names WHERE id=?) AND s=? AND k>? AND k<? ORDER BY k LIMIT ?"
                 }
             };
             let mut stmt = self.db.prepare(sql)?;
@@ -221,9 +221,9 @@ impl Directory<'_> {
         } else {
             "DELETE FROM sync_keys WHERE a=? AND s=? AND k=?"
         };
-        let changed = self
-            .db
-            .execute(sql, params![self.a.as_bytes(), self.set as u8, k])?;
+        // IGNORE would also swallow a chat without a number.
+        let a = crate::names::find(self.db, self.a.as_bytes())?.context("chat without a number")?;
+        let changed = self.db.execute(sql, params![a, self.set as u8, k])?;
         if insert && changed == 0 {
             // The record had lost its sequence, or itself. Its key stayed
             // and still counts here.
@@ -307,6 +307,14 @@ impl Directory<'_> {
     }
 }
 
+pub(super) fn holds(db: &Connection, a: AudienceId, set: Set, key: Key) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM sync_keys WHERE a=(SELECT short FROM names WHERE id=?) AND s=? AND k=?",
+        )?
+        .exists(params![a.as_bytes(), set as u8, key.bytes()])?)
+}
+
 pub(super) fn change(
     tx: &Transaction<'_>,
     a: AudienceId,
@@ -349,8 +357,9 @@ impl Read<'_> {
             .or(range.upper())
             .map_or_else(|| END.to_vec(), Key::bytes);
         let mut stmt = self.db.prepare(
-            "SELECT k,(SELECT seq FROM sync_records r WHERE r.a=c.a AND r.id=substr(c.k,-32))
-             FROM sync_keys c WHERE a=? AND s=? AND k>=? AND k<? ORDER BY k DESC LIMIT ?",
+            "SELECT k,(SELECT seq FROM sync_records r INDEXED BY sync_ids
+                       WHERE r.a=c.a AND substr(r.id,1,6)=substr(c.k,-32,6) AND r.id=substr(c.k,-32))
+             FROM sync_keys c WHERE a=(SELECT short FROM names WHERE id=?) AND s=? AND k>=? AND k<? ORDER BY k DESC LIMIT ?",
         )?;
         let mut rows = stmt.query(params![
             a.as_bytes(),

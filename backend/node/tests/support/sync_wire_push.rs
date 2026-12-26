@@ -1,6 +1,6 @@
 //! Follow both directions of each live push, including writes held across
 //! turns. A new Node gets a fresh Log even if it reuses a Link serial.
-use crate::wire::Pages;
+use crate::wire::{Pages, Process};
 use crate::{History, Peer, ROOMS, Room, Trace, id};
 use lalia_core::sync::Inclusion;
 use lalia_node::sync::Observation as O;
@@ -109,11 +109,12 @@ impl Log {
 
     pub(super) fn check(
         self,
-        local: DeviceId,
+        process: &Process,
         replaced: Option<&Pages>,
         history: &History,
         t: &mut Trace,
     ) {
+        let local = process.local;
         let peer = history.peers.iter().find(|p| id(p.seed) == local).unwrap();
         let live = peer.node.live_streams();
         for ((handle, session), facts) in self.streams {
@@ -131,6 +132,7 @@ impl Log {
                 history,
                 peer,
                 replaced,
+                broke: process.broke(session),
                 room,
                 session,
                 scope,
@@ -151,6 +153,8 @@ struct Stream<'a> {
     history: &'a History,
     peer: &'a Peer,
     replaced: Option<&'a Pages>,
+    // A failed commit ended this session.
+    broke: bool,
     room: Room,
     session: Session,
     scope: SyncScope,
@@ -228,6 +232,9 @@ impl Stream<'_> {
                         assert!(!matches!(facts.peek(), Some(Fact::Credited(_))));
                         t.wiring("Push", "Result", "acknowledge.ids.empty");
                     } else {
+                        if facts.peek().is_none() && self.broke {
+                            return; // The credit could not be saved.
+                        }
                         let Some(Fact::Credited(committed)) = facts.next() else {
                             panic!("missing successful credit for {ids:?}");
                         };
@@ -376,11 +383,9 @@ impl Stream<'_> {
         let records = batch.records();
         assert!((1..=T).contains(&records.len()));
         assert!(!membership || records.len() == 1);
-        let traffic = if self.peer.seed == 3 || self.session.peer == id(3) {
-            &self.history.secondary_traffic
-        } else {
-            &self.history.traffic
-        };
+        let traffic = self
+            .history
+            .traffic_between(id(self.peer.seed), self.session.peer);
         let mut stored = true;
         let mut ids = Vec::new();
         let mut missing = Vec::new();

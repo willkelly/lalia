@@ -41,15 +41,17 @@ fn messages() -> Vec<(u64, u8, Vec<u8>)> {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         sent_ms: None,
         count: count.map(|now| Count { now, prev: now - 1 }),
+        poll: None,
     };
     let edit = |posted_time_ms, target| ChatPayload::Edit {
         posted_time_ms,
         target,
         text: "edited".into(),
         link_preview: None,
+        origin: None,
     };
     let react = |posted_time_ms, target, desired| ChatPayload::Reaction {
         posted_time_ms,
@@ -94,9 +96,11 @@ fn messages() -> Vec<(u64, u8, Vec<u8>)> {
 /// feature's own version.
 fn rows(db: &rusqlite::Connection) -> String {
     let mut out = String::new();
-    for table in ["chats", "items", "last_counts", "ranks"] {
+    // Of an entry only what the code of the view decides.
+    let entries = "(SELECT nr,item,count FROM entries)";
+    for table in ["chats", "items", "last_counts", "ranks", entries] {
         let mut rows = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let names: Vec<_> = rows.column_names().into_iter().map(String::from).collect();
+        let names: Vec<_> = rows.column_names().map(String::from).collect();
         let mut lines: Vec<String> = rows
             .query_map([], |row| {
                 let mut line = table.to_owned();
@@ -142,7 +146,6 @@ fn the_version_is_the_digest_of_the_saved_view() {
             device,
             event_id,
             author: AuthorId::Member(seed_member(author)),
-            received_ms: 10_000 + i64::try_from(seq).unwrap(),
             signed_time_ms: None,
             payload,
         };
@@ -154,6 +157,8 @@ fn the_version_is_the_digest_of_the_saved_view() {
     drop(store);
 
     let rows = rows(&rusqlite::Connection::open(&path).unwrap());
+    // Without it a fixture could miss how the core saves an effect.
+    assert!(rows.contains("effect_chat=Blob"), "{rows}");
     let digest = blake3::hash(rows.as_bytes());
     let digest = u32::from_be_bytes(*digest.as_bytes().first_chunk().unwrap());
     assert!(

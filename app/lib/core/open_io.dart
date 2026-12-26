@@ -1,14 +1,21 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
+
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'app_log.dart';
 import 'core.dart';
 import 'drain.dart';
-import 'frb/api.dart' show StartStateDto, isProfileInUse, waitForProfile;
+import 'frb/api.dart'
+    show StartStateDto, isNewerProfile, isProfileInUse, waitForProfile;
 import 'frb_core.dart';
+import 'locked.dart';
 import 'protocol.dart';
 import 'service.dart';
 import 'sign_in.dart';
+import 'version_mark.dart';
+import 'version_notice.dart';
 
 /// Where the profiles are on [system], one of the names of
 /// [Platform.operatingSystem]: one folder for each sign-in. On Linux the folder
@@ -170,10 +177,12 @@ Future<void> chooseProfile(
 }
 
 /// Opens the profile in `LALIA_V2_PROFILE`, or the last one. Null means that
-/// it has not joined a network yet, a [LostCore] that it has to join again.
+/// it has not joined a network yet, a [LostCore] that it has to join again, a
+/// [LockedCore] that the person has to decide first. With [goOn] they did.
 Future<Core?> openCore({
   Map<String, String>? environment,
   void Function()? onDraining,
+  bool goOn = false,
 }) async {
   final env = environment ?? Platform.environment;
   AppLog? log;
@@ -187,27 +196,59 @@ Future<Core?> openCore({
       () => FrbCore.start(
         dataDir: profile,
         localOnly: env['LALIA_V2_LOCAL_ONLY'] == '1',
+        goOn: goOn,
       ),
       waiting: (other) {
         if (other) onDraining?.call();
       },
     );
-    final opened = state == StartStateDto.databaseLost
-        ? LostCore(profile)
-        : core;
+    final opened = switch (state) {
+      StartStateDto.open || StartStateDto.notJoined => core,
+      StartStateDto.databaseLost => LostCore(profile),
+      StartStateDto.databaseUnreadable => LockedCore(profile),
+      StartStateDto.founderUnreadable => LockedCore(
+        profile,
+        damage: Damage.founder,
+      ),
+      StartStateDto.identityUnreadable => LockedCore(
+        profile,
+        damage: Damage.keys,
+      ),
+    };
     log.line(switch (opened) {
       null => 'not joined',
       LostCore() => 'database lost',
+      LockedCore(:final damage) => '${damage.name} damaged',
       _ => 'open',
     });
-    if (core != null) _logRoutes(core, log);
+    if (core == null) {
+      unawaited(_worksHere(log));
+    } else {
+      _logRoutes(core, log);
+    }
     return opened;
   } on CoreFailure catch (e) {
     log?.line('not opened: CoreFailure');
     return FailedCore(e.reason);
   } on Object catch (e) {
+    // It says all, and nothing went wrong. Only the backend throws a String.
+    if (e is String && isNewerProfile(message: e)) {
+      log?.line('not opened: newer profile');
+      return FailedCore(e, newerProfile: true);
+    }
     log?.line('not opened: ${e.runtimeType}');
     return FailedCore('Could not start Lalia: $e');
+  }
+}
+
+/// The person chose to go on without a damaged database.
+Future<Core?> goOnWithoutIt() => openCore(goOn: true);
+
+/// The profile has opened, or a person can sign in, and it can be seen.
+Future<void> _worksHere(AppLog log) async {
+  if (_versions case final versions?) {
+    await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+    versions.opened(log.line);
   }
 }
 
@@ -219,6 +260,7 @@ void _logRoutes(Core core, AppLog log) {
       final paths = snapshot.routes.values.map((route) => route.path);
       final direct = paths.where((path) => path == 'direct').length;
       final now = 'connected ${paths.length} direct $direct';
+      if (last == null) unawaited(_worksHere(log));
       if (now != last) log.line(now);
       last = now;
     },
@@ -244,11 +286,45 @@ Future<void> closeWindow(Core core, Future<void> Function() hide) async {
   await core.close();
 }
 
+/// A line above the chats about the version, if there is something to say.
+VersionNotice? noticeOfVersion(Core core) =>
+    _versions?.notice(failed: endOf(core));
+
+/// A newer version that did not start here, for the settings.
+VersionNotice? versionPutAside() => _versions?.putAsideNotice();
+
+/// One for the whole run, because it judges once.
+final _versions = VersionMarks.of(
+  Platform.resolvedExecutable,
+  Platform.environment,
+);
+
+/// What the app ends with if the profile of [core] never opened. The window has
+/// said why, and for the starter that is no end in order: it opens the version
+/// before, if there is one. That one could not open the profile of a newer
+/// Lalia either, so such an end is in order.
+int? endOf(Core core) => switch (core) {
+  FailedCore(newerProfile: true) => 0,
+  FailedCore(:final reason) => codeOf(reason),
+  _ => null,
+};
+
+/// The window closes for good. `exit` would end Flutter's threads first.
+void leaveApp(Core core) {
+  if (endOf(core) case final code? when Platform.isLinux) _exit(code);
+}
+
+@Native<Void Function(Int)>(symbol: '_exit')
+external void _exit(int code);
+
 /// A core that never ran.  Its one event is the reason.
 class FailedCore implements Core {
-  FailedCore(this.reason);
+  FailedCore(this.reason, {this.newerProfile = false});
 
   final String reason;
+
+  /// Whether a newer Lalia has used the profile.
+  final bool newerProfile;
 
   @override
   Stream<Snapshot> get snapshots => Stream.error(reason);

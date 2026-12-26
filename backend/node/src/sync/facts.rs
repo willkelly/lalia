@@ -1,6 +1,7 @@
 //! Borrow inputs before the reducer consumes them, and results before dispatch.
 use std::task::Poll;
 
+use lalia_core::CoreStore;
 use lalia_core::sync::Inclusion;
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash};
 use lalia_proto::link::Handle;
@@ -20,6 +21,8 @@ type NetworkResult = Poll<std::io::Result<usize>>;
 pub enum Observation<'a> {
     PairInput(Key, &'a Pair, &'a pair::Facts<'a>, pair::Event),
     PairResult(Key, &'a Pair, &'a [pair::Effect]),
+    /// The next of the pairs that this fault stopped starts again.
+    Retry(Key, &'a Pair, Reason),
     Begin(&'a Start, &'a Step<(walk::Walk, walk::Effect)>),
     WalkInput(&'a Start, &'a walk::Walk, &'a walk::Event),
     WalkResult(&'a Start, &'a walk::Walk, &'a Step<walk::Effect>),
@@ -54,4 +57,6 @@ pub enum Observation<'a> {
     SentAnswer(Handle, &'a Network),
     Recovery(Recovery),
     RelayMap(std::collections::BTreeSet<iroh::RelayUrl>),
+    /// The store right after a commit that changed who may do what.
+    Authority(&'a CoreStore),
 }

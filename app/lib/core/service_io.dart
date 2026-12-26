@@ -8,6 +8,23 @@ import 'package:flutter/foundation.dart';
 import 'service.dart';
 import 'trust_roots_io.dart';
 
+/// The time in the `Date` lines of an answer, if there is exactly one and it
+/// has the one form that a server may write today.
+@visibleForTesting
+DateTime? timeOf(List<String>? lines) {
+  if (lines case [final line]) {
+    try {
+      final time = HttpDate.parse(line);
+      if (HttpDate.format(time) == line && time.millisecondsSinceEpoch > 0) {
+        return time;
+      }
+    } on Exception {
+      // As if there were none.
+    }
+  }
+  return null;
+}
+
 /// Asks the service over HTTPS.
 class ServiceIo implements ServicePort {
   ServiceIo({this.service = signInService});
@@ -32,7 +49,11 @@ class ServiceIo implements ServicePort {
   Future<Map<String, Object?>> post(
     String what,
     Map<String, String> body,
-  ) async {
+  ) async => (await timedPost(what, body)).reply;
+
+  /// The same with what the clock of the service said in this answer. Null if
+  /// it said nothing that can be read, never what this computer thinks.
+  Future<TimedReply> timedPost(String what, Map<String, String> body) async {
     final address = Uri.parse('$service/network/$what');
     final host = address.host;
     final stop = stopped();
@@ -40,6 +61,7 @@ class ServiceIo implements ServicePort {
     unawaited(stop.then((_) => client.close(force: true)));
     final int status;
     final Object? reply;
+    final DateTime? time;
     var connected = false;
     try {
       final request = await client.postUrl(address);
@@ -57,6 +79,7 @@ class ServiceIo implements ServicePort {
         bytes.add(chunk);
       }
       status = response.statusCode;
+      time = timeOf(response.headers['date']);
       reply = jsonDecode(utf8.decode(bytes.takeBytes()));
     } on FormatException {
       throw Unanswered('$host gave an unexpected answer.');
@@ -67,7 +90,7 @@ class ServiceIo implements ServicePort {
       client.close(force: true);
     }
     return switch ((status, reply)) {
-      (200, final Map<String, Object?> reply) => reply,
+      (200, final Map<String, Object?> reply) => (reply: reply, time: time),
       (429, _) => throw Unanswered('$host is busy. Wait a moment.'),
       (503, _) => throw Unanswered('$host cannot answer now.'),
       _ => throw Unanswered('$host gave an unexpected answer ($status).'),

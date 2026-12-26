@@ -4,9 +4,12 @@
 mod test_common;
 
 use hegel::{TestCase, generators as gs};
-use lalia_proto::chat::derive_personal_replica_id;
+use lalia_contract::{CommandActor, CommandContext, DecideResult, EventKey, FeatureDef};
+use lalia_features::{ChatCommand, ChatFeature};
+use lalia_proto::chat::{author_of, derive_personal_replica_id};
 use lalia_proto::dm::{derive_direct_dm_id, derive_fido2_reader_device_id, derive_group_dm_id};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, KeyId, NetworkId, Nonce};
+use lalia_proto::origin::{Changing, Fixed, Origin};
 use lalia_proto::roster::{
     AudienceKind, DeviceKind, DeviceRecord, Role, RosterEffect, sign_principal_approval,
 };
@@ -81,6 +84,8 @@ struct Directory {
     moving: Kind,
     revoked: bool,
     bridged: bool,
+    /// No device of the second person is confirmed: all are logins.
+    logins: bool,
 }
 
 impl Directory {
@@ -91,6 +96,8 @@ impl Directory {
             5 => Kind::Holder,
             6 => Kind::Bridge,
             7 => Kind::Future,
+            // It needs the approval of a confirmed device.
+            FIDO if self.logins => Kind::Missing,
             FIDO => Kind::Reader(2),
             9 => Kind::Member(2),
             _ => unreachable!(),
@@ -156,6 +163,9 @@ impl Directory {
             )
             .group_dm(nonce, &[1, 2], &[1]);
         b.audiences[0].bridged = Some(self.bridged);
+        if self.logins {
+            b.members[1].first.clear();
+        }
         b.sign()
     }
 }
@@ -354,14 +364,18 @@ impl Model {
         if by == target || !self.directory.active(by) {
             return false;
         }
+        // Of each person the device with the same number is the confirmed one,
+        // all others are logins. A login can only stand in for its own person.
+        let sure = |d| d != 2 || !self.directory.logins;
+        let vouches = |q| by == p && sure(by) || p == q && !sure(q);
         match (room, self.directory.kind(target)) {
-            (Room::Channel, Kind::Bridge | Kind::Member(_)) if p == 1 => true,
+            (Room::Channel, Kind::Bridge | Kind::Member(_)) if by == 1 => true,
             (Room::Channel | Room::Personal, Kind::Member(q)) => {
-                p == q && self.rights(room, by).reads
+                p == q && self.rights(room, by).reads && vouches(q)
             }
             // The seal of a departed person still counts.
-            (Room::Direct | Room::Group, Kind::Member(1 | 2)) => {
-                self.known(room) && !self.distrusted(room, by)
+            (Room::Direct | Room::Group, Kind::Member(q @ (1 | 2))) => {
+                self.known(room) && !self.distrusted(room, by) && vouches(q)
             }
             _ => false,
         }
@@ -661,15 +675,52 @@ impl History {
                     m.rights(room, d),
                     "{room:?} {d}"
                 );
+                assert_eq!(
+                    state.rights(device(d), a).writes && mirrors(state, device(d)),
+                    m.rights(room, d).writes && m.directory.kind(d) == Kind::Bridge,
+                    "{room:?} {d}"
+                );
                 assert_eq!(state.session(device(d), a), m.session(room, local, d));
                 assert_eq!(state.discovery(device(d), a), m.discovery(room, local, d));
-                assert_eq!(
-                    state.can_seal(device(local), a, device(d)),
-                    m.seal(room, local, d)
-                );
+                for by in DEVICES {
+                    assert_eq!(
+                        state.can_seal(device(by), a, device(d)),
+                        m.seal(room, by, d),
+                        "{room:?} {by} for {d}"
+                    );
+                }
             }
         }
     }
+}
+
+/// Whether a command may write for somebody outside. The right to write is
+/// checked before, and only both together leave the bridge alone.
+fn mirrors(state: &Trust, device: DeviceId) -> bool {
+    let actor = CommandActor {
+        author: author_of(state.roster(), device),
+        device,
+        event_key: EventKey::of(&[1; 32]),
+        action_id: String::new(),
+    };
+    let context = CommandContext {
+        actor: &actor,
+        stamp_ms: 1,
+        sent_ms: 1,
+        count: None,
+    };
+    let command = ChatCommand::Mirror {
+        text: String::new(),
+        origin: Box::new(Origin {
+            fixed: Fixed::default(),
+            now: Changing::default(),
+        }),
+        reply_to: None,
+        requested_ms: 1,
+        quiet: false,
+    };
+    let done = ChatFeature::decide(None, None, &context, &command);
+    matches!(done, DecideResult::Write(_))
 }
 
 #[derive(minicbor::Encode)]
@@ -1093,7 +1144,7 @@ impl History {
                 self.model.known(room)
                     && member(by)
                     && member(sender)
-                    && (member(recipient) || recipient == FIDO)
+                    && (member(recipient) || directory.kind(recipient) == Kind::Reader(2))
             }
             Room::Channel => match directory.kind(by) {
                 Kind::Bridge | Kind::Member(1 | 2) => true,
@@ -1227,6 +1278,7 @@ fn trust_matches_saved_controls(tc: TestCase) {
         moving: Kind::Member(2),
         revoked: false,
         bridged: tc.draw(gs::booleans()),
+        logins: false,
     };
     let mut h = History::start(local, nonce, first);
     let remote = Some(Source::Peer(device(2)));
@@ -1437,6 +1489,7 @@ fn draw_steps(tc: &TestCase, h: &mut History, start: u64, damage: bool) -> u64 {
                         moving,
                         revoked: tc.draw(gs::booleans()),
                         bridged: tc.draw(gs::booleans()),
+                        logins: tc.draw(gs::booleans()),
                     },
                     step,
                 );

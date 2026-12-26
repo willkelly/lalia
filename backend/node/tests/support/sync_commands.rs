@@ -68,9 +68,10 @@ impl Request {
                     attachments: None,
                     link_preview: None,
                     mentioned_member_ids: None,
-                    bridge_author: None,
+                    origin: None,
                     sent_ms: Some(self.stamp),
                     count,
+                    poll: None,
                 };
                 assert_eq!(payload, encode(&expected).unwrap());
                 let post = Post::signed(
@@ -80,7 +81,6 @@ impl Request {
                         device: actor.device,
                         author: actor.author,
                         event_id,
-                        received_ms: self.stamp,
                         signed_time_ms: Some(self.stamp),
                         payload: payload.to_vec(),
                     },

@@ -28,11 +28,15 @@ impl Read<'_> {
             .unwrap_or_default())
     }
 
-    /// An entry is here that cannot be read yet.
+    /// An entry is here that cannot be read yet, or not any more until a good
+    /// copy comes.
     pub fn holds_unread(&self, a: AudienceId) -> Result<bool> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT 1 FROM sync_records WHERE a=? AND status IN (?,?) LIMIT 1")?;
+        let mut stmt = self.db.prepare(
+            "WITH chat(a) AS (SELECT short FROM names WHERE id=?)
+             SELECT 1 FROM chat WHERE
+                 EXISTS(SELECT 1 FROM sync_records r WHERE r.a=chat.a AND r.status>1 AND r.status IN (?,?))
+                 OR EXISTS(SELECT 1 FROM sync_records r WHERE r.a=chat.a AND r.damage IS NOT NULL)",
+        )?;
         let (seal, key) = (Status::HeldSeal as u8, Status::Key as u8);
         Ok(stmt.exists(params![a.as_bytes(), seal, key])?)
     }
@@ -93,8 +97,8 @@ impl Batch<'_, '_> {
         if room {
             let held = if let Some(event) = event {
                 self.tx.query_row(
-                    "SELECT count(*) FROM (SELECT 1 FROM sync_records
-                    WHERE a=? AND signer=? AND event=? AND status=2 LIMIT ?)",
+                    "SELECT count(*) FROM (SELECT 1 FROM sync_records INDEXED BY sync_held
+                    WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND event=? AND status=2 LIMIT ?)",
                     params![
                         a.as_bytes(),
                         signer.as_bytes(),
@@ -211,7 +215,7 @@ impl Batch<'_, '_> {
         &mut self,
         a: AudienceId,
         signer: DeviceId,
-        id: EntryHash,
+        n: i64,
         old: i64,
         new: i64,
     ) -> Result<()> {
@@ -220,7 +224,7 @@ impl Batch<'_, '_> {
         }
         let recount = self.read().job(JobKind::Recount, Some(a), Some(signer))?;
         let partial = if let Some(job) = recount {
-            if id.as_bytes().as_slice() > job.position.cursor.as_slice() {
+            if n > job.position.after()? {
                 return Ok(());
             }
             Some(job.partial)

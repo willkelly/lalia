@@ -119,7 +119,6 @@ fn signed_keys_in_sqlite_order() {
                 &action(Action::Trust {
                     staged,
                     origin: (signer == 2).then(|| session(dm)),
-                    received_ms: 1,
                 }),
             );
             if signer == 1 {
@@ -169,7 +168,6 @@ fn signed_keys_in_sqlite_order() {
                             plaintext: None,
                         }],
                         origin: Some(session(a)),
-                        received_ms: 1,
                     }),
                 );
                 shares.check(&store);

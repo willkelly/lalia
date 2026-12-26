@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show AppExitResponse, AppExitType;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Row, Dialog, Badge;
 import 'package:flutter/material.dart' as m show Row;
@@ -12,19 +11,17 @@ import 'package:flutter/services.dart';
 
 import '../core/core.dart' show CoreFailure, DiskIoFailure;
 import '../core/line_core.dart' show HistoryRecovery, RecoveryStatus;
-import '../core/links.dart' show noteAt;
 import '../core/network_pairing.dart' show FriendProfile;
-import '../core/open_web.dart'
-    if (dart.library.io) '../core/open_io.dart'
-    show closeWindow;
+import '../core/open_io.dart' show closeWindow, leaveApp;
+import '../core/voice.dart' show VoiceCore;
 import '../core/protocol.dart'
     show
+        generalChannel,
         PaneLayout,
         PeerRoute,
+        safeChannel,
         SavedPane,
-        VoiceLink,
-        generalChannel,
-        safeChannel;
+        Snapshot;
 import 'calendar_time.dart' show restOfDay;
 import 'desktop_alerts.dart';
 import 'desktop_files.dart';
@@ -37,11 +34,11 @@ import 'key_fence.dart';
 import 'keys.dart';
 import 'members.dart';
 import 'model.dart';
-import 'notes_sync.dart' show Typed;
 import 'pane.dart';
 import 'replacement.dart';
 import 'room.dart';
 import 'scenario.dart';
+import 'share.dart';
 import 'sidebar.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -70,15 +67,33 @@ const double stackEdge = 96;
 int fitFor(double width) =>
     width <= narrowWidth ? 1 : max(2, width ~/ columnWidth);
 
+/// Leaves the chats of [store] for another screen, the way the window closes:
+/// everything is saved before [then], and if something cannot be, they stay
+/// until [button] is pressed again. The shell is there as long as [LaliaApp]
+/// is, also under a dialog. If the end fails, [restart] says what helps.
+Future<void> leaveChats(
+  Store store,
+  String button,
+  VoidCallback then, {
+  required String restart,
+}) => _shellOf(
+  store,
+).currentState!._closeForSetup(button, then, restart: restart);
+
+String _reopenButton(Snapshot core) =>
+    core.recoveryReady ? 'Resume chat' : 'Check again';
+
+GlobalObjectKey<ShellState> _shellOf(Store store) => GlobalObjectKey(store);
+
 class LaliaApp extends StatelessWidget {
   const LaliaApp({
     super.key,
     required this.store,
-    this.passOn = kIsWeb,
+    this.passOn = false,
     this.demo = false,
     this.onOpenSetup,
     this.onRecoveryFolder,
-    this.onReconnectVoice,
+    this.onReopenChat,
     this.networks,
     this.around,
   });
@@ -90,7 +105,7 @@ class LaliaApp extends StatelessWidget {
   final bool demo;
   final void Function({required bool showAlerts})? onOpenSetup;
   final Future<void> Function(String)? onRecoveryFolder;
-  final VoidCallback? onReconnectVoice;
+  final VoidCallback? onReopenChat;
   final FriendNetworks? networks;
 
   /// Whether what is typed into a composer the keyboard is leaving is
@@ -106,13 +121,13 @@ class LaliaApp extends StatelessWidget {
     theme: Lalia.theme(),
     builder: around,
     home: Shell(
-      key: ObjectKey(store),
+      key: _shellOf(store),
       store: store,
       passOn: passOn,
       demo: demo,
       onOpenSetup: onOpenSetup,
       onRecoveryFolder: onRecoveryFolder,
-      onReopenChat: onReconnectVoice,
+      onReopenChat: onReopenChat,
       networks: networks,
     ),
   );
@@ -146,9 +161,11 @@ class Shell extends StatefulWidget {
 }
 
 class ShellState extends State<Shell> {
-  final Map<String, DraftController> _controllers = {};
+  /// The text box of a chat has one for its draft and one for the message
+  /// being edited, so that no late change of one reaches the other.
+  final Map<(String chat, String? edit), DraftController> _controllers = {};
   final Map<String, FocusNode> _focus = {};
-  final _searchFocus = FocusNode(debugLabel: 'message search');
+  final _headerFocus = FocusNode(debugLabel: 'header');
   // Friends is a workspace, not a modal. Tab must reach the call bar.
   final _friendsFocus = FocusScopeNode(
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
@@ -158,6 +175,7 @@ class ShellState extends State<Shell> {
   Store get store => widget.store;
   UiState get state => store.state;
   bool _closing = false;
+  final _soundMenu = MenuController();
   String? _closeError;
   bool _switching = false;
 
@@ -178,7 +196,7 @@ class ShellState extends State<Shell> {
     _switching = true;
     _stopInput();
     try {
-      final closed = await store.requestExit(forSetup: true);
+      final closed = await _exitForSetup('Switch network');
       if (!mounted) return;
       if (!closed) {
         _switching = false;
@@ -197,17 +215,12 @@ class ShellState extends State<Shell> {
     }
   }
 
-  Future<void> _openSetup({bool reconnectVoice = false}) async {
+  Future<void> _openSetup() async {
     final dialog = state.dialog;
     if (_closing || dialog is! NetworkSetupDialog) return;
-    if (reconnectVoice &&
-        (dialog.alerts || state.voiceLink != VoiceLink.unavailable)) {
-      return;
-    }
     await _closeForSetup(
-      reconnectVoice
-          ? widget.onReopenChat!
-          : () => widget.onOpenSetup!(showAlerts: dialog.alerts),
+      setupButton(alerts: dialog.alerts),
+      () => widget.onOpenSetup!(showAlerts: dialog.alerts),
     );
   }
 
@@ -226,11 +239,21 @@ class ShellState extends State<Shell> {
     _onState();
   }
 
-  Future<void> _closeForSetup(VoidCallback afterClose) async {
+  /// The window stays, for what comes next.
+  Future<bool> _exitForSetup(String button) => store.requestExit(
+    button: button,
+    closeWindow: () => closeWindow(store.core, () async {}),
+  );
+
+  Future<void> _closeForSetup(
+    String button,
+    VoidCallback afterClose, {
+    String restart = _restartSetup,
+  }) async {
     if (_closing) return;
     _stopInput();
     try {
-      final closed = await store.requestExit(forSetup: true);
+      final closed = await _exitForSetup(button);
       if (!mounted) return;
       if (closed) {
         afterClose();
@@ -238,7 +261,7 @@ class ShellState extends State<Shell> {
         _resumeInput();
       }
     } on Object catch (error, stack) {
-      _failedClose(error, stack);
+      _failedClose(error, stack, restart);
     }
   }
 
@@ -250,7 +273,13 @@ class ShellState extends State<Shell> {
         FlutterErrorDetails(exception: error, stack: stack, silent: true),
       );
 
-  void _failedClose(Object error, StackTrace stack) {
+  static const _restartSetup = 'Restart Lalia in Network setup.';
+
+  void _failedClose(
+    Object error,
+    StackTrace stack, [
+    String restart = _restartSetup,
+  ]) {
     _trace(error, stack);
     if (!mounted) return;
     setState(() {
@@ -259,7 +288,7 @@ class ShellState extends State<Shell> {
         CoreFailure(:final reason) => reason,
         _ when state.core.recoveryHold =>
           'Lalia couldn’t confirm the recovery. Keep this folder and reopen it to check recovery.',
-        _ => 'Could not close chat cleanly. Restart Lalia in Network setup.',
+        _ => 'Could not close chat cleanly. $restart',
       };
     });
     _announce();
@@ -271,6 +300,7 @@ class ShellState extends State<Shell> {
     if (!wasClosing) _stopInput();
     try {
       if (await store.requestExit(closeWindow: _closeWindow)) {
+        leaveApp(store.core);
         return AppExitResponse.exit;
       }
       if (mounted && !wasClosing) _resumeInput();
@@ -286,7 +316,7 @@ class ShellState extends State<Shell> {
     super.initState();
     desktopPaths.setMethodCallHandler(_desktopEvent);
     if (usesGtk) {
-      _notify.setMethodCallHandler(_alertClicked);
+      _listenToAlerts();
     }
     store.addListener(_onState);
     // An early handler, so that a key it takes never also reaches the
@@ -320,6 +350,7 @@ class ShellState extends State<Shell> {
       sound: state.channelPrefs.messageSound,
       showText: state.channelPrefs.messageText,
       title: state.alertTitle,
+      channel: state.channelLabel,
     );
     for (final call in calls) {
       unawaited(switch (call) {
@@ -344,10 +375,29 @@ class ShellState extends State<Shell> {
     }
   }
 
-  Future<void> _alertClicked(MethodCall call) async {
+  void _listenToAlerts() {
+    _notify.setMethodCallHandler(_alertCall);
+    unawaited(_askSound());
+  }
+
+  /// Whatever the runner told before this shell listened.
+  Future<void> _askSound() async {
+    final silent = await _notify.invokeMethod<bool>('silent');
+    if (mounted && silent != null) {
+      store.dispatch(SoundReported(silent: silent));
+    }
+  }
+
+  Future<void> _alertCall(MethodCall call) async {
+    if (call case MethodCall(method: 'silent', arguments: final bool silent)) {
+      store.dispatch(SoundReported(silent: silent));
+      return;
+    }
     if (_closing) return;
     if (call.method != 'opened') throw MissingPluginException();
     if (call.arguments case final String chat) {
+      // Menus and pages of their own, also a film that fills the screen.
+      Navigator.of(context).popUntil((route) => route.isFirst);
       final about = state.core.alerts?.chats.where((a) => a.chat == chat);
       store.dispatch(OpenMessage(chat, about?.firstOrNull?.item));
     }
@@ -393,7 +443,7 @@ class ShellState extends State<Shell> {
     if (usesGtk) {
       _gone = false;
       _announce();
-      _notify.setMethodCallHandler(_alertClicked);
+      _listenToAlerts();
     }
   }
 
@@ -402,7 +452,7 @@ class ShellState extends State<Shell> {
     _midnight?.cancel();
     _lifecycle.dispose();
     _friendsFocus.dispose();
-    _searchFocus.dispose();
+    _headerFocus.dispose();
     FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
     FocusManager.instance.removeListener(_onFocus);
     store.removeListener(_onState);
@@ -443,14 +493,24 @@ class ShellState extends State<Shell> {
     }
   }
 
-  DraftController controller(String chat) => _controllers.putIfAbsent(chat, () {
-    // With the draft it already has: one passed on to an item that
-    // has not been on screen yet, say.
-    final c = DraftController();
-    _show(chat, c);
-    c.addListener(() => _onTyped(chat, c));
-    return c;
-  });
+  DraftController controller(String chat) {
+    final edit = state.conv(chat).editing?.msg;
+    return _controllers.putIfAbsent((chat, edit), () {
+      // With the draft it already has: one passed on to an item that
+      // has not been on screen yet, say.
+      final c = DraftController();
+      _show(chat, edit, c);
+      c.addListener(() => _onTyped(chat, edit, c));
+      return c;
+    });
+  }
+
+  /// What the controller of [edit], or of the draft, shows.
+  Draft? _text(String chat, String? edit) {
+    final conv = state.conv(chat);
+    if (edit == null) return conv.composer.draft;
+    return conv.editing?.msg == edit ? conv.editing!.draft : null;
+  }
 
   FocusNode focusNode(String chat) =>
       _focus.putIfAbsent(chat, () {
@@ -474,8 +534,9 @@ class ShellState extends State<Shell> {
         // Tab moves within the active pane; a click activates another.
         ..skipTraversal = chat != state.activeChat;
 
-  void _onTyped(String chat, DraftController c) {
-    final conv = state.conv(chat);
+  void _onTyped(String chat, String? edit, DraftController c) {
+    final now = _text(chat, edit);
+    if (now == null) return;
     final sel = c.selection;
     if (chat == _leaving) {
       // The undo stack belongs to the old field, never the new chat.
@@ -487,18 +548,23 @@ class ShellState extends State<Shell> {
       return;
     }
     if (c.beforePreedit != null && !widget.passOn) {
-      if (conv.awaitingName) store.dispatch(DraftPreedit(chat));
+      if (edit == null && state.conv(chat).awaitingName) {
+        store.dispatch(DraftPreedit(chat));
+      }
       return;
     }
-    final base = sel.isValid ? sel.baseOffset : conv.selBase;
-    final extent = sel.isValid ? sel.extentOffset : conv.selExtent;
-    if (c.text == conv.draft &&
-        base == conv.selBase &&
-        extent == conv.selExtent) {
-      return;
-    }
+    final base = sel.isValid ? sel.baseOffset : now.base;
+    final extent = sel.isValid ? sel.extentOffset : now.extent;
+    if (c.text == now.text && base == now.base && extent == now.extent) return;
     store.dispatch(
-      DraftChanged(chat, c.text, base, extent, replaying: c.replaying),
+      DraftChanged(
+        chat,
+        c.text,
+        base,
+        extent,
+        edit: edit,
+        replaying: c.replaying,
+      ),
     );
   }
 
@@ -552,13 +618,9 @@ class ShellState extends State<Shell> {
     final put = b.substring(head, b.length - tail);
     var back = a.substring(head, start).characters.length;
     var forth = a.substring(end, a.length - tail).characters.length;
-    final note = state.notes[to];
-    final there = state.conv(to);
-    final draft = note?.text ?? there.draft;
-    final base = note?.selBase ?? there.selBase;
-    final extent = note?.selExtent ?? there.selExtent;
-    final from = min(base, extent);
-    final until = max(base, extent);
+    final there = state.conv(to).box;
+    final from = min(there.base, there.extent);
+    final until = max(there.base, there.extent);
     // A key that only deletes deletes the selection here and no more;
     // a selection deleted there is, with none here, a character deleted.
     if (put.isEmpty && from != until) {
@@ -566,18 +628,16 @@ class ShellState extends State<Shell> {
     } else if (put.isEmpty && back == 0 && forth == 0) {
       back = 1;
     }
-    final before = draft
+    final before = there.text
         .substring(0, from)
         .characters
         .skipLast(back)
         .toString();
-    final after = draft.substring(until).characters.skip(forth);
+    final after = there.text.substring(until).characters.skip(forth);
     final caret = before.length + put.length;
     final text = '$before$put$after';
     store.dispatch(
-      note == null
-          ? DraftChanged(to, text, caret, caret)
-          : NoteInput(to, Typed(text, caret, caret)),
+      DraftChanged(to, text, caret, caret, edit: state.conv(to).editing?.msg),
     );
   }
 
@@ -600,7 +660,7 @@ class ShellState extends State<Shell> {
             left == _focusTarget ||
             _focus[left]?.hasPrimaryFocus != true)) {
       _leaving = null;
-      if (noteAt(left) == null) _show(left, controller(left));
+      _show(left, state.conv(left).editing?.msg, controller(left));
     }
     if (moving) {
       node.requestFocus();
@@ -610,28 +670,29 @@ class ShellState extends State<Shell> {
   }
 
   /// Makes [c] show what the model has for [chat].
-  void _show(String chat, DraftController c) {
-    final conv = state.conv(chat);
+  void _show(String chat, String? edit, DraftController c) {
+    final now = _text(chat, edit);
+    if (now == null) return;
     // Keep composing through unrelated updates. During a switch let
     // GTK finish the replacement before sending the draft back to it.
     final before = c.beforePreedit;
     if (before != null &&
         (c.resettingPreedit || (!_covered && state.activeChat == chat)) &&
-        before.text == conv.draft &&
-        before.selection.baseOffset == conv.selBase &&
-        before.selection.extentOffset == conv.selExtent) {
+        before.text == now.text &&
+        before.selection.baseOffset == now.base &&
+        before.selection.extentOffset == now.extent) {
       return;
     }
     // Typing the selected text changes only the selection.
     if (before != null ||
-        c.text != conv.draft ||
-        c.selection.baseOffset != conv.selBase ||
-        c.selection.extentOffset != conv.selExtent) {
+        c.text != now.text ||
+        c.selection.baseOffset != now.base ||
+        c.selection.extentOffset != now.extent) {
       c.value = TextEditingValue(
-        text: conv.draft,
+        text: now.text,
         selection: TextSelection(
-          baseOffset: conv.selBase,
-          extentOffset: conv.selExtent,
+          baseOffset: now.base,
+          extentOffset: now.extent,
         ),
       );
     }
@@ -661,20 +722,27 @@ class ShellState extends State<Shell> {
     if (state.space != _space) _scrolled = 0;
     _space = state.space;
     final chat = state.activeChat;
-    final target = _covered || state.finding != null ? null : chat;
+    final target = _covered || state.typesInHeader ? null : chat;
     final moved = target != _focusTarget;
     _focusTarget = target;
     // They lie over a dialog too, and would cover its buttons.
     if (moved && _covered) ScaffoldMessenger.of(context).clearSnackBars();
     _inputTarget = target != null
         ? focusNode(target)
-        : state.finding != null
-        ? _searchFocus
+        : state.typesInHeader
+        ? _headerFocus
         : null;
     // Capture the IM's cursor before _show replaces the preview.
     if (moved) movingKeyboard();
-    for (final e in _controllers.entries) {
-      if (e.key != _leaving) _show(e.key, e.value);
+    for (final MapEntry(key: (chat, edit), value: c)
+        in _controllers.entries.toList()) {
+      if (_text(chat, edit) == null) {
+        _controllers.remove((chat, edit));
+        // The box has it until the next frame.
+        SchedulerBinding.instance.addPostFrameCallback((_) => c.dispose());
+      } else if (chat != _leaving) {
+        _show(chat, edit, c);
+      }
     }
     if (moved) _arrived = target != null && focusNode(target).hasFocus;
     if (target != null && _onTop && !_closing) {
@@ -694,11 +762,7 @@ class ShellState extends State<Shell> {
           for (final e in _focus.entries) {
             if (e.value.hasPrimaryFocus && e.key != target) {
               _leaving = e.key;
-              // A note owns its controller. Use what is actually on
-              // screen, which can lag a remote change by one frame.
-              final input = e.value.context
-                  ?.findAncestorWidgetOfExactType<EditableText>();
-              _heard = input?.controller.value ?? controller(e.key).value;
+              _heard = controller(e.key).value;
             }
           }
         }
@@ -826,6 +890,17 @@ class ShellState extends State<Shell> {
   }
 
   KeyEventResult _onKey(KeyEvent event) {
+    // Before all else: a menu, a dialog or a text box must not hold the
+    // microphone open.
+    if (event.logicalKey == talkKey &&
+        (state.talking == talkKey || state.voice?.mine != null)) {
+      if (event is KeyDownEvent && !event.synthesized) {
+        store.dispatch(const HoldTalk(talkKey));
+      } else if (event is KeyUpEvent) {
+        store.dispatch(const LetGo(talkKey));
+      }
+      return KeyEventResult.handled;
+    }
     if (_closing) return KeyEventResult.handled;
     if (store.historyRecovery case final notice?
         when notice.status != RecoveryStatus.restored) {
@@ -835,12 +910,17 @@ class ShellState extends State<Shell> {
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       final focus = FocusManager.instance.primaryFocus?.context;
-      if (state.micHold == null && focus != null) {
+      if (state.talking == null && focus != null) {
         final menu = MenuController.maybeOf(focus);
         if (menu != null && menu.isOpen) {
           menu.close();
           return KeyEventResult.handled;
         }
+      }
+      // Last: it opens by itself, and the key belongs to what the person does.
+      if (state.talking == null && !state.takesEscape && _soundMenu.isOpen) {
+        _soundMenu.close();
+        return KeyEventResult.handled;
       }
       resetPreedit();
     }
@@ -854,23 +934,11 @@ class ShellState extends State<Shell> {
       meta: keys.isMetaPressed,
       shift: keys.isShiftPressed,
     );
-    // Enter on its way from a note to a chat follows the same rules
-    // as Enter between two chat composers, including IME composition.
-    // Closing a clean unavailable note can already have pruned it from
-    // the model while the browser still has its field.
-    final left = _leaving;
-    if (e == null && !_covered && left != null && noteAt(left) != null) {
-      final input = _focus[left]?.context
-          ?.findAncestorWidgetOfExactType<EditableText>();
-      if (input != null) {
-        return Composer.onKey(store, input.controller, event, passOn: true);
-      }
-    }
     if (e == null) return KeyEventResult.ignored;
     // A held key acts once, and its repeats go no further either.
     if (event is KeyDownEvent) {
       if (e is FindInChat && state.finding != null) {
-        _searchFocus.requestFocus();
+        _headerFocus.requestFocus();
       } else {
         store.dispatch(e);
       }
@@ -894,7 +962,11 @@ class ShellState extends State<Shell> {
             color: Theme.of(context).scaffoldBackgroundColor,
             child: Center(
               child: switch (_closeError) {
-                final message? => Text(message),
+                // It can hold words that are nowhere else.
+                final message? => SingleChildScrollView(
+                  padding: const EdgeInsets.all(Lalia.pad),
+                  child: SelectableText(message),
+                ),
                 // A disk can take long. There is no time after which a text
                 // may be lost, so the window says what it waits for.
                 null => const Column(
@@ -1001,9 +1073,6 @@ class ShellState extends State<Shell> {
               DialogLayer(
                 store: store,
                 onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
-                onReconnectVoice: widget.onReopenChat == null
-                    ? null
-                    : () => _openSetup(reconnectVoice: true),
               ),
           ],
         );
@@ -1018,9 +1087,11 @@ class ShellState extends State<Shell> {
               folderError: _folderError,
               reopen: widget.onReopenChat == null || _choosingFolder
                   ? null
-                  : () => _closeForSetup(widget.onReopenChat!),
+                  : () => _closeForSetup(
+                      _reopenButton(state.core),
+                      widget.onReopenChat!,
+                    ),
               demo: widget.demo,
-              reconnectVoice: widget.onReopenChat != null,
               fit: fit,
               height: box.maxHeight,
             ),
@@ -1036,7 +1107,17 @@ class ShellState extends State<Shell> {
                 state.folderBatch != null ||
                 state.completedDownload != null)
               DownloadProgress(store: store),
-            if (state.voice != null || state.voiceError != null)
+            if (store.core case final VoiceCore core)
+              if (state.voice?.mine != null)
+                ScreenTiles(
+                  store: store,
+                  pictures: core.pictures,
+                  height: box.maxHeight * .3,
+                  soundMenu: _soundMenu,
+                ),
+            if (state.voice?.mine != null ||
+                state.voiceNotice != null ||
+                state.filmHidden)
               ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: box.maxHeight * .33),
                 child: VoiceBar(store: store),
@@ -1071,13 +1152,14 @@ class ShellState extends State<Shell> {
     ),
   );
 
-  /// The strip, and the watch room while its panel is open: as one more
+  /// The strip, and the old watch room while its panel is open: as one more
   /// column beside the chat where two fit, and above the chat where one
   /// does.  The strip is the same child either way, so no pane is built
   /// anew when the room comes or goes.
   Widget _withRoom(int fit, bool drawer) {
     final open = store.watch.open;
     final beside = fit > 1;
+    Widget panel() => RoomPanel(store: store);
     return LayoutBuilder(
       builder: (context, box) => Flex(
         direction: beside ? Axis.horizontal : Axis.vertical,
@@ -1086,13 +1168,17 @@ class ShellState extends State<Shell> {
           if (open && !beside) ...[
             SizedBox(
               key: const ValueKey('room'),
-              height:
-                  max(0, box.maxHeight - Lalia.gap) *
-                  (lineScale(context) > 1.4 ? .5 : .58),
-              child: ClipRRect(
-                borderRadius: Lalia.tileCorners,
-                child: RoomPanel(store: store),
+              // By the window: when somebody comes and the bar of voice grows,
+              // the chat gives way, and the film's buttons stay.
+              // In a short window, or with large text, its buttons need more.
+              height: min(
+                max(
+                  MediaQuery.sizeOf(context).height * .46,
+                  320 * lineScale(context),
+                ),
+                max(0, box.maxHeight - Lalia.gap) * .66,
               ),
+              child: ClipRRect(borderRadius: Lalia.tileCorners, child: panel()),
             ),
             const SizedBox(height: Lalia.gap),
           ],
@@ -1113,10 +1199,7 @@ class ShellState extends State<Shell> {
                   box.maxWidth - Lalia.gap - 360 * (fit - 1),
                 ),
               ),
-              child: ClipRRect(
-                borderRadius: Lalia.tileCorners,
-                child: RoomPanel(store: store),
-              ),
+              child: ClipRRect(borderRadius: Lalia.tileCorners, child: panel()),
             ),
           ],
         ],
@@ -1386,11 +1469,13 @@ class ShellState extends State<Shell> {
     if (state.coreStopped != null) return const SizedBox.shrink();
     if (state.chats.isEmpty) {
       return Center(
-        child: Text(
-          state.core.networkId == null
-              ? 'Starting…'
-              : 'No conversations available.',
-          style: const TextStyle(color: Lalia.soft),
+        child: SingleChildScrollView(
+          child: Text(
+            state.core.networkId == null
+                ? 'Starting…'
+                : 'No conversations available.',
+            style: const TextStyle(color: Lalia.soft),
+          ),
         ),
       );
     }
@@ -1422,7 +1507,7 @@ class ShellState extends State<Shell> {
       // In lines of the log at the person's text size.
       final scale = lineScale(context);
       final chat = state.activeChat;
-      final composing = chat != null && !state.notes.containsKey(chat);
+      final composing = chat != null && state.composes(chat);
       final input = composing ? ComposerBar.minimum(context, state) : 0.0;
       final reason = composing ? ComposerBar.reasonHeight(state, scale) : 0.0;
       // A strip that is a whole number of lines but for the rounding
@@ -1628,7 +1713,7 @@ class ShellState extends State<Shell> {
     );
   }
 
-  // All panes stay siblings so moving one keeps its log and note editor.
+  // All panes stay siblings so moving one keeps its log.
   Widget _panes(
     List<Col> columns,
     BoxConstraints box,
@@ -1744,13 +1829,8 @@ class ShellState extends State<Shell> {
             chat: item.chat,
             canOpenSetup: widget.onOpenSetup != null,
             passOn: widget.passOn,
-            passNoteTyping: (value) {
-              if (_leaving != item.chat) return false;
-              _passOn(value);
-              return true;
-            },
             focusNode: focusNode(item.chat),
-            searchFocus: _searchFocus,
+            headerFocus: _headerFocus,
             showMenu: drawer,
             arrange: arrange,
             folded: heights == null && column.items.length > 1,

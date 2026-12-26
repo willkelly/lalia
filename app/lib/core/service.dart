@@ -18,6 +18,9 @@ class Unreached extends Unanswered {
   const Unreached(super.reason);
 }
 
+/// An answer, and the time that stood in it.
+typedef TimedReply = ({Map<String, Object?> reply, DateTime? time});
+
 abstract interface class ServicePort {
   /// Asks the service. Throws [Unanswered].
   Future<Map<String, Object?>> post(String what, Map<String, String> body);

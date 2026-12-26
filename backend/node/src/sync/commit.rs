@@ -1,11 +1,30 @@
 //! Stage against the writer's current snapshot. No task or callback can
 //! observe an intermediate authority, including during damage withdrawal.
+use super::pairs::Key;
 use super::*;
 use lalia_core::sync::{Incoming, Leave, Plaintext, Receipt};
+use lalia_proto::page::most;
 use lalia_proto::sync::{Outcome, Receive, Session};
-use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
-use lalia_proto::trust::{DmBody, Event, Source};
+use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody, FeatureLabel};
+use lalia_proto::trust::{DmBody, Event, Source, SyncScope};
 use lalia_proto::wire::decode;
+
+/// The pair that saves this on its way. Its end speaks for itself.
+fn session(action: &Action) -> Option<Key> {
+    match action {
+        Action::Trust { origin, .. } | Action::Record { origin, .. } => {
+            origin.map(|s| (s.peer, s.audience))
+        }
+        Action::Credit { session, .. } => Some((session.peer, session.audience)),
+        Action::Restarted { audience, peer, .. } => Some((*peer, *audience)),
+        Action::Leave { .. }
+        | Action::Damage(_)
+        | Action::Confirm { .. }
+        | Action::Share { .. }
+        | Action::Page { .. }
+        | Action::Complete { .. } => None,
+    }
+}
 
 fn signing(error: trust::TrustError) -> anyhow::Error {
     anyhow::anyhow!("could not sign membership: {error:?}")
@@ -15,7 +34,31 @@ impl Node {
     pub async fn apply_roster(&self, envelope: SignedEnvelope) -> Result<Change> {
         self.input(move |s| {
             let event = Event::Roster(envelope);
-            s.authority(event, None, s.clock.now_ms())
+            s.authority(event, None)
+        })
+        .await
+    }
+
+    /// The first roster of a store. See `TxPlan` for `own_after`.
+    pub async fn apply_offer(
+        &self,
+        envelope: SignedEnvelope,
+        own_after: Option<u64>,
+    ) -> Result<()> {
+        self.input(move |s| {
+            s.restage(|s| {
+                let event = Event::Roster(envelope.clone());
+                let staged = s.store.sync()?.stage(event)?;
+                s.commit(TxPlan {
+                    sync: Some(Action::Trust {
+                        staged,
+                        origin: None,
+                    }),
+                    own_after,
+                    ..Default::default()
+                })?;
+                Ok(())
+            })
         })
         .await
     }
@@ -51,7 +94,7 @@ impl Node {
                 attestation,
                 source: Source::Local,
             };
-            s.authority(event, None, s.clock.now_ms())
+            s.authority(event, None)
         })
         .await
     }
@@ -87,7 +130,6 @@ impl Node {
                 let action = Action::Leave {
                     staged,
                     request: request.clone(),
-                    received_ms: s.clock.now_ms(),
                 };
                 Ok(s.apply(action)?
                     .sync
@@ -99,49 +141,65 @@ impl Node {
     }
 }
 
+/// How many of these records are saved in one commit. The limit counts messages,
+/// so that no page holds up what a person does. A page alone is never too much.
+fn commit_of(records: &[SignedEnvelope]) -> usize {
+    let mut messages = 0;
+    let fits = records.iter().take_while(|record| {
+        messages += most(feature_of(record));
+        messages <= lalia_proto::sync::T
+    });
+    fits.count().max(1)
+}
+
+fn feature_of(record: &SignedEnvelope) -> FeatureLabel {
+    (record.domain == DOMAIN_ENTRY)
+        .then(|| decode::<EncryptedEntryBody>(&record.payload).ok()?.feature)
+        .flatten()
+        .unwrap_or(FeatureLabel::Chat)
+}
+
 impl State {
     pub(super) fn attest(&mut self, audience: AudienceId) -> Result<()> {
         if self.store.sync()?.trust().needs_attestation(audience) {
             let envelope = trust::sign_attestation(&self.signing, audience).map_err(signing)?;
-            self.authority(
-                Event::DmControl { audience, envelope },
-                None,
-                self.clock.now_ms(),
-            )?;
+            self.authority(Event::DmControl { audience, envelope }, None)?;
         }
         Ok(())
     }
 
-    pub(super) fn authority(
-        &mut self,
-        event: Event,
-        origin: Option<Session>,
-        received_ms: i64,
-    ) -> Result<Change> {
+    pub(super) fn authority(&mut self, event: Event, origin: Option<Session>) -> Result<Change> {
         self.restage(|s| {
             let staged = s.store.sync()?.stage(event.clone())?;
             // Even an ignored roster can contain warnings worth showing.
             let change = staged.change().clone();
-            s.apply(Action::Trust {
-                staged,
-                origin,
-                received_ms,
-            })?;
+            s.apply(Action::Trust { staged, origin })?;
             Ok(change)
         })
     }
 
-    pub(super) fn receive(
+    pub(super) fn receive(&mut self, session: Session, input: Receive) -> Result<Vec<Outcome>> {
+        let mut outcomes = Vec::new();
+        let mut rest = input.batch.records();
+        while !rest.is_empty() {
+            let (now, later) = rest.split_at(commit_of(rest));
+            outcomes.extend(self.receive_some(session, input.membership, now)?);
+            rest = later;
+        }
+        Ok(outcomes)
+    }
+
+    fn receive_some(
         &mut self,
         session: Session,
-        input: Receive,
-        received_ms: i64,
+        membership: bool,
+        batch: &[SignedEnvelope],
     ) -> Result<Vec<Outcome>> {
         let audience = session.audience;
         let origin = Some(session);
-        let batch = input.batch.records();
+        self.elsewhere = self.elsewhere || self.is_written_elsewhere(audience, batch)?;
         self.restage(|s| {
-            let action = if input.membership {
+            let action = if membership {
                 let [envelope] = batch else {
                     bail!("expected one membership record")
                 };
@@ -151,7 +209,6 @@ impl State {
                         envelope: envelope.clone(),
                     })?,
                     origin,
-                    received_ms,
                 }
             } else {
                 let keys = s.keys()?;
@@ -169,7 +226,6 @@ impl State {
                     audience,
                     records,
                     origin,
-                    received_ms,
                 }
             };
             Ok(s.apply(action)?.sync.outcomes)
@@ -200,6 +256,36 @@ impl State {
         }
     }
 
+    /// A version that made wrong originals marked good records as damaged.
+    /// Save those as if a peer had sent them again.
+    pub(super) fn mend_records(&mut self) -> Result<()> {
+        let mut at = Default::default();
+        while let Some((audience, envelope)) = self.store.sync()?.whole_again(&mut at)? {
+            if self
+                .store
+                .sync()?
+                .trust()
+                .rights(self.local, audience)
+                .syncs
+                != SyncScope::Full
+            {
+                continue;
+            }
+            let plaintext = (envelope.domain == DOMAIN_ENTRY)
+                .then(|| Self::decrypt(self.keys()?.as_deref(), &envelope))
+                .transpose()?;
+            self.apply(Action::Record {
+                audience,
+                records: vec![Incoming {
+                    envelope,
+                    plaintext,
+                }],
+                origin: None,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_winner(
         &self,
         a: AudienceId,
@@ -211,44 +297,6 @@ impl State {
             Some(id) => read.verified(a, id),
             None => Ok(None),
         }
-    }
-
-    /// Save the payload of an intact original again if the saved one is
-    /// another. True if it was.
-    pub(super) fn repair_payload(
-        &mut self,
-        audience: AudienceId,
-        event: EventId,
-        envelope: SignedEnvelope,
-    ) -> Result<bool> {
-        let plaintext = Self::decrypt(self.keys()?.as_deref(), &envelope)?;
-        let Plaintext::Opened(right) = plaintext.clone() else {
-            return Ok(false);
-        };
-        let (signer, id) = (
-            envelope.signer,
-            lalia_proto::seal::entry_envelope_hash(&envelope),
-        );
-        let saved = (self.store.sync()?).projected(audience, signer, event, id)?;
-        let wrong = saved.is_some_and(|(_, saved)| saved != right);
-        if wrong {
-            self.apply(Action::Record {
-                audience,
-                records: vec![Incoming {
-                    envelope,
-                    plaintext: Some(plaintext),
-                }],
-                origin: None,
-                received_ms: self.clock.now_ms(),
-            })?;
-            // The caller reads again after each repair.
-            let saved = (self.store.sync()?).projected(audience, signer, event, id)?;
-            ensure!(
-                saved.is_some_and(|(_, saved)| saved == right),
-                "payload not repaired"
-            );
-        }
-        Ok(wrong)
     }
 
     /// Each pass must remove one more damaged original. An obsolete
@@ -315,11 +363,16 @@ impl State {
                 .filter(|&a| trust.rights(self.local, a).reads);
         }
         let result = self.store.commit_tx_plan(&plan)?;
-        self.after_commit(&result, None);
+        self.after_commit(&result, None, plan.sync.as_ref().and_then(session));
         Ok(result)
     }
 
-    pub(super) fn after_commit(&mut self, result: &CommitPlanResult, keys: Option<SenderKeyState>) {
+    pub(super) fn after_commit(
+        &mut self,
+        result: &CommitPlanResult,
+        keys: Option<SenderKeyState>,
+        by: Option<Key>,
+    ) {
         if !result.applied {
             return;
         }
@@ -330,11 +383,13 @@ impl State {
             self.reload_keys();
         }
         if effects.authority_changed {
+            self.observer
+                .record(|| facts::Observation::Authority(&self.store));
             self.authority_changed(matches!(effects.authority, Some(Change::Roster { .. })));
             self.refresh_all(effects.authority.as_ref());
         }
-        self.work_ready();
         self.pair_effects(effects);
+        self.saved(result.wrote, by);
         if effects.authority_changed {
             for &a in &result.visible_changed_chats {
                 self.reconcile(WorkItem::Access(a));
@@ -360,10 +415,10 @@ impl State {
             .dm_ids()
             .filter(|&a| trust.needs_attestation(a))
             .collect();
-        let author = roster
-            .device_owner(self.local)
-            .map(crate::ChatAuthorId::Member);
-        self.store.set_local_author(author);
+        // A bridge belongs to nobody, and its posts are still its own.
+        let author = lalia_proto::chat::author_of(roster, self.local);
+        self.trust.send_replace(read.shared_trust());
+        self.store.set_local_author(Some(author));
         self.files
             .set_access(self.store.sync().expect("sync store").shared_trust());
         self.work.notify.notify_one();

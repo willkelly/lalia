@@ -1,6 +1,8 @@
 ;; Both manifests must use the same grafts, including the transitive
 ;; GTK dependencies of IBus and the player.
 (use-modules (gnu packages audio)
+             ((gnu packages base) #:select (tar))
+             ((gnu packages compression) #:select (gzip))
              (gnu packages cpp)
              (gnu packages freedesktop)
              (gnu packages gl)
@@ -12,6 +14,7 @@
              (gnu packages xiph)
              (gnu packages xml)
              (gnu packages xorg)
+             (guix download)
              (guix modules)
              (guix packages)
              (guix utils))
@@ -101,7 +104,16 @@
                         (string-append (or (getenv "CXXFLAGS") "")
                                        " -ffile-prefix-map="
                                        (dirname (dirname (canonicalize-path (which "g++"))))
-                                       "=gcc"))))))))))
+                                       "=gcc"))))
+            (add-after 'unpack 'add-echo-factory
+              (lambda _
+                (invoke "sh" #$(local-file "echo-factory.sh") "."
+                        #$(local-file "../backend/voice" "voice-echo-factory"
+                                      #:recursive? #t
+                                      #:select?
+                                      (lambda (file stat)
+                                        (or (string-suffix? "/echo_factory.cc" file)
+                                            (string-suffix? "/echo_factory.h" file)))))))))))))
 
 ;; GStreamer's pulsesink uses PA_CONTEXT_NOAUTOSPAWN. The desktop runs
 ;; the server; the private null sink in the playback gate is test-only.
@@ -131,6 +143,25 @@
             (add-after 'install 'remove-client-tools
               (lambda _
                 (delete-file-recursively (string-append #$output "/bin"))))))))))
+
+;; Films keep their pitch at another speed. The player needs only the
+;; library, with its own Fourier transform and resampler, which are also
+;; its defaults: so it brings no other library. The command and the plugins
+;; for other programs would bring libsndfile with all its formats. A debug
+;; build would measure its own time while it plays.
+(define tempo-base (effective-package rubberband))
+(define tempo-library
+  (package
+    (inherit tempo-base)
+    (inputs '())
+    (propagated-inputs '())
+    (arguments
+     (substitute-keyword-arguments (package-arguments tempo-base)
+       ((#:build-type _ #f) "release")
+       ((#:configure-flags _ #~'())
+        #~(list "-Dfft=builtin" "-Dresampler=builtin" "-Ddefault_library=shared"
+                "-Dcmdline=disabled" "-Dladspa=disabled" "-Dlv2=disabled"
+                "-Dvamp=disabled" "-Djni=disabled" "-Dtests=disabled"))))))
 
 ;; Lalia loads neither the audio CD reader nor the visualizer. Remove
 ;; their inputs from the same base libraries used by good and libav.
@@ -285,7 +316,45 @@
 
 (define desktop-gtk (client-only gtk+))
 (define voice-opus (client-only opus))
+;; The release brings its trained model along as source. It chooses the
+;; fastest code for the processor when it starts.
+(define voice-rnnoise
+  (package
+    (inherit rnnoise)
+    (version "0.2")
+    (source (origin
+              (method url-fetch)
+              (uri (string-append "https://github.com/xiph/rnnoise/releases/download/v"
+                                  version "/rnnoise-" version ".tar.gz"))
+              (sha256
+               (base32 "0dqd3jqs5c18dmkkamawv21y7fj3zlpvhcgyvc44rwlz1fqf9z4h"))))
+    (native-inputs '())
+    (arguments
+     (list #:configure-flags
+           #~(list "--enable-x86-rtcd" "--disable-examples" "--disable-doc"
+                   "--disable-static")))))
+;; The model of the noise suppression that a person hears. MIT or Apache-2.0:
+;; "all code and model weights", as the README of this commit says.
+(define noise-model
+  (computed-file "lalia-noise-model"
+    (with-imported-modules '((guix build utils))
+      #~(begin
+          (use-modules (guix build utils))
+          (let ((to (string-append #$output "/share/lalia/noise")))
+            (setenv "PATH" (string-append #$tar "/bin:" #$gzip "/bin"))
+            (mkdir-p to)
+            (invoke "tar" "-xzf"
+                    #$(origin
+                        (method url-fetch)
+                        (uri (string-append
+                              "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/"
+                              "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b"
+                              "/models/DeepFilterNet3_ll_onnx.tar.gz"))
+                        (sha256 (base32 "0fnga4r1wd1g4ahx90pj3rbml1ps9aw9gvw6d6vrpq50if7fb62r")))
+                    "-C" to "--no-same-owner" "--transform=s|.*/||"
+                    "--wildcards" "*.onnx"))))))
 (define voice-pulse (client-only pulseaudio))
+(define player-tempo (client-only tempo-library))
 (define desktop-gst (map client-only (list gstreamer gst-plugins-base gst-libav)))
 
 ;; Keep only the gst-plugins-good modules used by app/linux/runner.
@@ -295,7 +364,8 @@
 (define good-version (package-version (effective-package good)))
 (define good-modules
   '("libgstautodetect.so" "libgstpulseaudio.so" "libgstmatroska.so"
-    "libgstisomp4.so" "libgstvpx.so" "libgstavi.so"))
+    "libgstisomp4.so" "libgstvpx.so" "libgstavi.so"
+    "libgstaudioparsers.so"))
 (define player-plugins
   (computed-file (string-append "gst-plugins-good-" good-version)
     (with-imported-modules (source-module-closure '((guix build graft)))

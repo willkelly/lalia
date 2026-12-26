@@ -187,9 +187,6 @@ void main() {
       {'reply_event': 'e' * 64},
       {'reply_unavailable': true},
       {
-        'quoted': {'author': localMember, 'text': 'old'},
-      },
-      {
         'preview': const LinkPreview(
           'https://example.org',
           'Link',

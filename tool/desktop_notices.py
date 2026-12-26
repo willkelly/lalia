@@ -6,6 +6,7 @@ into the app for its engine and every Dart package. SOURCES.txt says where the
 source of each part is. check() looks for all of it in the finished archive.
 """
 import gzip
+import itertools
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,13 @@ LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine",
 # whose text and source the archive must hold for it.
 PARTS = {
     r"(?:lib)?lalia_api\.(?:so|dll|dylib)": ("Lalia, with the Rust libraries below.", [LALIA, RUST]),
-    r"lalia-app|lalia\.exe|Lalia|(?:lib)?app\.so|App": (
+    r"lalia-app": ("Lalia, with Dart packages and the libraries for voice below. "
+                   "The licenses of the packages are in the app too.", [LALIA]),
+    r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
+                     [LALIA, RUST]),
+    # check() asks for each library that the build has made, also for those in here.
+    r"libgst\w+(?:-1\.0)?\.so[.0-9]*": ("GStreamer. Its plug-ins hold FFmpeg and the codecs below.", []),
+    r"lalia\.exe|Lalia|(?:lib)?app\.so|App": (
         "Lalia, with Dart packages. Their licenses are in the app too.", [LALIA]),
     r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": (f"The Flutter engine. {FLUTTER}", [ENGINE]),
     r"(?:lib)?((?:url_launcher|file_selector)_\w+?)(?:_plugin\.(?:so|dll))?": (
@@ -74,14 +81,17 @@ def parts(app):
 
 
 def crates(system):
-    """Every Rust crate inside the library of this system."""
+    """Every Rust crate inside the app for this system."""
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
+    # Voice is in the app itself, and sharing a screen has a program of its own.
+    linux = [("voice", "opus,strong"), ("screen", "capture,drawn")]
+    roots = [("api", "bundled-sqlite"), *(linux if system == "linux" else [])]
     found = {}
-    for target in targets:
+    for target, (folder, features) in itertools.product(targets, roots):
         about = json.loads(output("cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target,
-                                  "--manifest-path", ROOT / "backend/api/Cargo.toml",
-                                  "--no-default-features", "--features", "bundled-sqlite"))
+                                  "--manifest-path", ROOT / f"backend/{folder}/Cargo.toml",
+                                  "--no-default-features", "--features", features))
         packages = {p["id"]: p for p in about["packages"]}
         nodes = {n["id"]: n for n in about["resolve"]["nodes"]}
         # A crate can need more on one target than on the other, so each is walked in full.
@@ -94,7 +104,8 @@ def crates(system):
             found[package["name"], package["version"]] = package
             # Tools for the build and the tests are not inside the library.
             todo += [d["pkg"] for d in nodes[node]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    return [package for _, package in sorted(found.items()) if package["source"]]
+    # Our own crates have no source. A repaired copy in backend/vendor has none either, but is not ours.
+    return [package for (name, _), package in sorted(found.items()) if package["source"] or not name.startswith("lalia-")]
 
 
 def texts_of(package):
@@ -111,6 +122,21 @@ def apache(package):
 
 def crate(package):
     return f"Rust crate {package['name']} {package['version']}"
+
+
+def libraries():
+    """Every library that voice-libs.sh, noise-model.sh and player-libs.sh have
+    left for the app: the folder with its license texts, and its source."""
+    for sources in sorted((ROOT / "target/libs").glob("*/licenses/SOURCES.txt")):
+        places = dict(line.split(": ", 1) for line in sources.read_text("utf-8").splitlines())
+        folders = {folder.name: folder for folder in sorted(sources.parent.iterdir()) if folder.is_dir()}
+        if places.keys() != folders.keys():
+            refuse(f"{sources} does not name the same libraries as the folders beside it")
+        yield from ((folder, places[name]) for name, folder in folders.items())
+
+
+def library(folder):
+    return f"Library {folder.name}"
 
 
 def dart_packages():
@@ -134,6 +160,8 @@ def sources(system):
     if system == "linux":
         version = output("dpkg-query", "--show", "--showformat=${source:Version}", "libc6-dev")
         yield GLIBC, f"https://launchpad.net/ubuntu/+source/glibc/{version}"
+        for folder, address in libraries():
+            yield library(folder), address
     for name, version, sha256 in dart_packages():
         yield f"Dart package {name}", f"https://pub.dev/api/archives/{name}-{version}.tar.gz SHA-256 {sha256}"
     # Without tomllib, which the Python of our oldest build system does not have.
@@ -160,7 +188,7 @@ def texts_in(folder):
              RUST: one(folder, "RUST-LIBRARY.html").read_text("utf-8")}
     _, *sections = one(folder, "THIRD-PARTY.txt").read_text("utf-8").split(f"\n{'=' * 70}\n")
     for title, _, text in (part.partition("\n") for part in sections):
-        part = title if title == GLIBC else f"Rust crate {title}"
+        part = title if title == GLIBC or title.startswith("Library ") else f"Rust crate {title}"
         found[part] = re.sub(r"(?m)^(License: |Source: |--- ).*", "", text)
     if not found.get("Rust crate Apache License", "").strip():
         found = {part: text for part, text in found.items() if APACHE not in text}
@@ -187,6 +215,11 @@ def unnamed(folder, parts):
 
 def check(system, folder):
     parts = [*map(crate, crates(system)), *(f"Dart package {name}" for name, _, _ in dart_packages())]
+    if system == "linux":
+        # Voice and the player go with every app for Linux.
+        if not (built := [library(folder) for folder, _ in libraries()]):
+            refuse("the libraries for voice and the player are not in target/libs")
+        parts += built
     if missing := unnamed(folder, parts):
         refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
     print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
@@ -230,6 +263,9 @@ def third_party(system, app):
             general = True
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
     if system == "linux":
+        for folder, _ in libraries():
+            yield section(library(folder))
+            yield from map(text_of, sorted(p for p in folder.rglob("*") if p.is_file()))
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")
         yield text_of(Path("/usr/share/doc/libc6-dev/copyright"))
         yield text_of(Path("/usr/share/common-licenses/LGPL-2.1"))

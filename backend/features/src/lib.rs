@@ -18,9 +18,17 @@ use lalia_contract::FeatureOps;
 use lalia_proto::sync_gate::FeatureLabel;
 
 pub mod chat;
+pub mod folders;
+pub mod notes;
 pub mod personal;
+pub mod poll;
 
+pub use notes::{NoteAct, NoteCommand, NoteItemData, NotePiece, NoteRefuse, NotesFeature, Stretch};
 pub use personal::{PersonalCommand, PersonalFeature, PersonalRefuse};
+
+pub use folders::{FoldersCommand, FoldersFeature, FoldersRefuse};
+pub use lalia_proto::folders::{FolderList, FolderState};
+pub use poll::{PollPart, PollView};
 
 pub use chat::{
     ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, MENTION_LIMIT,
@@ -32,11 +40,12 @@ pub use chat::{
 pub fn feature(label: FeatureLabel) -> Option<FeatureOps> {
     match label {
         FeatureLabel::Chat => Some(FeatureOps::of::<ChatFeature>()),
+        FeatureLabel::Folders => Some(FeatureOps::of::<FoldersFeature>()),
         FeatureLabel::Personal => Some(FeatureOps::of::<PersonalFeature>()),
+        FeatureLabel::Notes => Some(FeatureOps::of::<NotesFeature>()),
         FeatureLabel::Calendar
-        | FeatureLabel::Folders
-        | FeatureLabel::Notes
         | FeatureLabel::Bridge
+        | FeatureLabel::Page
         | FeatureLabel::Unknown(_) => None,
     }
 }

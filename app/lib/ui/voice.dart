@@ -1,238 +1,394 @@
+import 'package:flutter/gestures.dart'
+    show EagerGestureRecognizer, kPrimaryButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 
-import '../core/protocol.dart'
-    show VoicePhase, VoiceRoom, VoiceRoute, generalChannel;
+import '../core/voice.dart';
+import 'film_view.dart';
+import 'ident.dart';
 import 'key_fence.dart' show usesGtk;
+import 'keys.dart' show talkKey;
+import 'media_controls.dart' show Hint, SteadyText;
 import 'model.dart';
-import 'pane.dart' show Glyph;
-import 'person_row.dart';
+import 'pane.dart' show Glyph, iconScale;
+import 'share.dart' show VolumeSlider;
 import 'store.dart';
 import 'theme.dart';
 import 'voice_audio.dart';
+import 'voice_menu.dart';
+import 'voice_settings.dart';
 
-String _name(UiState s, String? target) => target == null
-    ? 'Voice call'
-    : target == generalChannel.id
-    ? 'General'
-    : s.networkAccountName(target.substring(1));
+/// Somebody in voice. The icons stand in places of their own, so a name never
+/// moves when one comes or goes.
+class VoiceRow extends StatelessWidget {
+  const VoiceRow(this.words, this.signs, {super.key});
+  final String words;
+  final Set<VoiceSign> signs;
 
-class RoomTile extends StatelessWidget {
-  const RoomTile({super.key, required this.store, required this.room});
-  final Store store;
-  final VoiceRoom room;
+  static IconData _icon(VoiceSign sign) => switch (sign) {
+    VoiceSign.relayed => Icons.cell_tower,
+    VoiceSign.talking => Icons.graphic_eq,
+    VoiceSign.muted => Icons.mic_off_outlined,
+    VoiceSign.streaming => Icons.screen_share_outlined,
+  };
 
   @override
   Widget build(BuildContext context) {
-    final s = store.state;
-    final call = s.voice!;
-    final move = s.control(VoiceOp.moveHere, room: room);
-    final join = s.control(VoiceOp.join, room: room);
-    final action = move ?? join;
-    return Container(
-      margin: const EdgeInsets.only(bottom: Lalia.gap),
-      padding: const EdgeInsets.all(Lalia.gap),
-      decoration: const BoxDecoration(
-        color: Lalia.background,
-        borderRadius: Lalia.tileCorners,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            room.general
-                ? 'General · ${room.members.length}/${room.limit}'
-                : _name(s, room.target),
-            style: const TextStyle(fontWeight: FontWeight.w600),
+    final talking = signs.contains(VoiceSign.talking);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            words,
+            style: TextStyle(
+              fontSize: 14,
+              color: talking ? Lalia.accent : Lalia.textDim,
+            ),
           ),
-          if (room.general)
-            Text(
-              room.full ? 'Network · Room full' : 'Everyone in this network',
-              style: const TextStyle(color: Lalia.textDim, fontSize: 13),
-            ),
-          for (final member in room.members)
-            PersonRow(
-              [
-                member.endpoint == s.core.localEndpoint
-                    ? 'You'
-                    : s.memberName(member.endpoint),
-                if (member.account == s.memberScope.localAccount &&
-                    member.endpoint != s.core.localEndpoint)
-                  'Other device'
-                else if (s.core.dmBlocked(member.account))
-                  'Blocked',
-              ].join(' · '),
-              maxLines: null,
-              style: const TextStyle(fontSize: 14, color: Lalia.textDim),
-            ),
-          if (action != null)
-            Semantics(
-              identifier: 'voice:${action.op.name}:${room.root}',
-              container: true,
-              key: ValueKey(action),
-              child: TextButton(
-                onPressed: () => store.dispatch(VoiceEvent(action)),
-                child: Text(
-                  move != null
-                      ? 'Move here muted'
-                      : call.rejoin == room.root
-                      ? 'Rejoin muted'
-                      : 'Join muted',
-                ),
-              ),
-            ),
-        ],
-      ),
+        ),
+        for (final sign in VoiceSign.values)
+          SizedBox(
+            width: 20 * iconScale(context),
+            child: signs.contains(sign)
+                ? Tooltip(
+                    message: sign.words,
+                    excludeFromSemantics: true,
+                    child: Glyph(
+                      _icon(sign),
+                      size: 16,
+                      color: sign == VoiceSign.talking
+                          ? Lalia.accent
+                          : Lalia.textDim,
+                      semanticLabel: sign.words,
+                    ),
+                  )
+                : null,
+          ),
+      ],
     );
   }
 }
 
-/// A hold is separate from persistent Unmute. Release the same press on
-/// pointer cancellation, key up or keyboard focus loss, even during setup.
-class _PushToTalk extends StatelessWidget {
-  const _PushToTalk(this.store, {super.key});
+VoiceRow _others(UiState s, VoicePersonDto person) => VoiceRow(
+  [person.name, ?filmSignWords(person)].join(' · '),
+  s.signsOf(person),
+);
+
+/// Only what the core and the sound worker say: a button never says that it
+/// worked.
+String _mic(UiState s) => switch (s.mic) {
+  MicShown.off =>
+    _closed(s) ??
+        (s.holdsToTalk ? 'Hold ${talkKey.keyLabel} to talk' : 'You are muted'),
+  MicShown.starting => 'Mic starting, not sending',
+  MicShown.listening => 'Listening, not sending',
+  MicShown.sending => 'Sending',
+};
+
+IconData _micSign(MicShown mic) => switch (mic) {
+  MicShown.off => Icons.mic_off_outlined,
+  MicShown.starting => Icons.pending_outlined,
+  MicShown.listening => Icons.hearing,
+  MicShown.sending => Icons.mic,
+};
+
+/// Nobody muted this microphone, so "You are muted" would be wrong.
+String? _closed(UiState s) => switch (s.unheard) {
+  VoiceUnheardDto.noMicrophone => 'No microphone',
+  VoiceUnheardDto.refused => 'Microphone not allowed',
+  VoiceUnheardDto.failed => 'Microphone not working',
+  null => null,
+};
+
+String _unheard(VoiceUnheardDto why, String? missing) => switch (why) {
+  VoiceUnheardDto.noMicrophone when missing != null =>
+    'The microphone $missing is not connected. You hear the others, but they '
+        'cannot hear you. You can choose another one under Audio.',
+  VoiceUnheardDto.noMicrophone =>
+    'No microphone found. You hear the others, but they cannot hear you.',
+  VoiceUnheardDto.refused =>
+    'Your system does not let Lalia use the microphone. You hear the others, '
+        'but they cannot hear you.',
+  VoiceUnheardDto.failed =>
+    'Your microphone does not work right now. You hear the others, but they '
+        'cannot hear you.',
+};
+
+/// Who is in voice in [chat], or in the room of [film] in it.
+class VoiceTile extends StatelessWidget {
+  const VoiceTile(this.store, this.chat, {this.film, super.key});
   final Store store;
+  final String chat;
+  final PostedFilm? film;
 
   @override
   Widget build(BuildContext context) {
-    final action = store.state.control(VoiceOp.unmute);
-    final held = store.state.micHold != null;
-    void start(int? pointer) {
-      if (action != null) store.dispatch(HoldMic(action, pointer: pointer));
-    }
-
-    void stop(int? pointer) {
-      if (store.state.micHold case final hold? when hold.pointer == pointer) {
-        store.dispatch(ReleaseMic(hold));
-      }
-    }
-
+    final s = store.state;
+    final voice = s.voice!, film = this.film;
+    final here = film == null ? voice.place == chat : voice.film == film;
+    final people = film == null ? voice.places[chat] : voice.films[film];
     return Semantics(
-      identifier: 'voice:ptt',
+      identifier: film == null
+          ? ident('voice-place', chat)
+          : ident('film-place', chat, film.$2, '${film.$3}'),
       container: true,
-      button: true,
-      toggled: held,
-      child: Focus(
-        onFocusChange: (focused) {
-          if (!focused) stop(null);
-        },
-        onKeyEvent: (_, event) {
-          if (event.logicalKey != LogicalKeyboardKey.space) {
-            return KeyEventResult.ignored;
-          }
-          if (event is KeyDownEvent && !event.synthesized) start(null);
-          if (event is KeyUpEvent) stop(null);
-          return KeyEventResult.handled;
-        },
-        child: Builder(
-          builder: (context) => MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (e) {
-                if (e.buttons == kPrimaryButton) start(e.pointer);
-              },
-              onPointerCancel: (e) => stop(e.pointer),
-              onPointerUp: (e) => stop(e.pointer),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
+      explicitChildNodes: true,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: Lalia.gap),
+        padding: const EdgeInsets.all(Lalia.gap),
+        decoration: const BoxDecoration(
+          color: Lalia.background,
+          borderRadius: Lalia.tileCorners,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              film == null ? s.labelName(chat) : s.filmName(film),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (voice.mine != null && here)
+              VoiceRow(['You', ?_closed(s)].join(' · '), s.mySigns),
+            for (final person in people ?? const <VoicePersonDto>[])
+              _others(s, person),
+            if (film != null) ...[
+              if (store.canPlayFilms &&
+                  s.canJoinFilm(film) &&
+                  voice.filmNames.containsKey(film)) ...[
+                TextButton(
+                  onPressed: () => store.watchPosted(film),
+                  child: const Text('Join'),
                 ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(Lalia.radius),
-                  color: held ? Lalia.accent : Lalia.panel,
-                  border: Border.all(
-                    color: Focus.of(context).hasFocus
-                        ? Lalia.accent
-                        : Lalia.line,
-                  ),
+                Text(
+                  s.joinFilmWords,
+                  style: const TextStyle(fontSize: 13, color: Lalia.textDim),
                 ),
-                child: Text(
-                  held ? 'Release to mute' : 'Hold to talk',
-                  style: TextStyle(
-                    color: held ? Lalia.background : Lalia.text,
-                    fontSize: 13,
-                  ),
+              ],
+            ] else if (s.canJoinVoice(chat))
+              // The line above the list may be scrolled away or not there.
+              Tooltip(
+                message: joinWords(voice),
+                child: TextButton(
+                  onPressed: () => store.dispatch(DoVoice(JoinVoice(chat))),
+                  child: const Text('Join'),
                 ),
               ),
-            ),
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-Widget _roster(BuildContext context, Store store, VoiceRoom room) {
-  final s = store.state;
-  final generation = s.voice?.generation;
-  final scope = s.memberScope;
-  return MenuAnchor(
-    key: ValueKey((scope, generation, room.root)),
-    alignmentOffset: Offset(
-      0,
-      MediaQuery.sizeOf(context).width < 720 ? 36 : 12,
-    ),
-    builder: (_, controller, _) => Semantics(
-      identifier: 'voice:participants',
-      label: 'Participants',
+/// Holding this is like holding the talk key. A lost pointer or keyboard
+/// focus lets go too.
+class _PushToTalk extends StatelessWidget {
+  static const _release = 'Release to mute';
+  static final _hold = 'Hold to talk (${talkKey.keyLabel})';
+
+  const _PushToTalk(this.store);
+  final Store store;
+  static const _space = LogicalKeyboardKey.space;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = store.state;
+    // Still down after the microphone has failed is not talking.
+    final talking = s.talking != null && s.voice?.mine?.mic != VoiceMicDto.off;
+    void start(Object by) => store.dispatch(HoldTalk(by));
+    void stop(Object by) => store.dispatch(LetGo(by));
+
+    return Semantics(
+      identifier: 'voice:ptt',
       container: true,
-      expanded: controller.isOpen,
+      button: true,
+      toggled: talking,
+      child: Focus(
+        onFocusChange: (focused) {
+          if (!focused) stop(_space);
+        },
+        onKeyEvent: (_, event) {
+          if (event.logicalKey != _space) {
+            return KeyEventResult.ignored;
+          }
+          if (event is KeyDownEvent && !event.synthesized) start(_space);
+          if (event is KeyUpEvent) stop(_space);
+          return KeyEventResult.handled;
+        },
+        child: Builder(
+          builder: (context) {
+            // Thicker too, not only another colour.
+            final edge = Focus.of(context).hasFocus ? 3.0 : 1.0;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (e) {
+                  if (e.buttons == kPrimaryButton) start(e.pointer);
+                },
+                onPointerCancel: (e) => stop(e.pointer),
+                onPointerUp: (e) => stop(e.pointer),
+                // The press is ours alone. A bar that scrolls would take it for
+                // a drag: it would move, and no other finger could press
+                // Leave.
+                child: RawGestureDetector(
+                  gestures: {
+                    EagerGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                          EagerGestureRecognizer
+                        >(EagerGestureRecognizer.new, (_) {}),
+                  },
+                  child: Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 11 - edge,
+                      vertical: 9 - edge,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(Lalia.radius),
+                      color: talking ? Lalia.accent : Lalia.panel,
+                      border: Border.all(
+                        width: edge,
+                        color: edge > 1 ? Lalia.text : Lalia.line,
+                      ),
+                    ),
+                    child: SteadyText(
+                      talking ? _release : _hold,
+                      all: [_release, _hold],
+                      style: TextStyle(
+                        color: talking ? Lalia.background : Lalia.text,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens and closes my microphone, and says whether sound leaves.
+class MicButtons extends StatelessWidget {
+  const MicButtons(this.store, {super.key});
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = store.state, mic = s.mic;
+    final mine = s.voice?.mine;
+    if (mine == null) return const SizedBox();
+    final on = mic == MicShown.sending;
+    // One below the other where large text leaves no room.
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        // Only a sign and no button: nothing but holding may open the
+        // microphone there, or it would stay open with nobody holding it.
+        if (s.holdsToTalk) ...[
+          ExcludeSemantics(
+            key: const ValueKey('voice-sign'),
+            child: Glyph(
+              _micSign(mic),
+              size: 20,
+              color: on ? Lalia.accent : Lalia.textDim,
+            ),
+          ),
+          const SizedBox(width: Lalia.gap),
+          _PushToTalk(store),
+        ] else if (mic == MicShown.off)
+          _button(
+            store,
+            'Unmute',
+            _micSign(mic),
+            MuteMic(mine.join, on: false),
+            hint: _closed(s),
+          )
+        else
+          _button(
+            store,
+            'Mute',
+            _micSign(mic),
+            MuteMic(mine.join, on: true),
+            color: on ? Lalia.accent : Lalia.text,
+          ),
+      ],
+    );
+  }
+}
+
+Widget _button(
+  Store store,
+  String label,
+  IconData icon,
+  VoiceDeed deed, {
+  String? hint,
+  Color color = Lalia.text,
+}) => Semantics(
+  identifier: 'voice:${label.toLowerCase()}',
+  container: true,
+  child: Hint(
+    hint ?? label,
+    child: IconButton(
+      onPressed: () => store.dispatch(DoVoice(deed)),
+      color: color,
+      icon: Glyph(icon, size: 20),
+    ),
+  ),
+);
+
+class _Volume extends StatelessWidget {
+  const _Volume(this.store, this.person);
+  final Store store;
+  final VoicePersonDto person;
+
+  @override
+  Widget build(BuildContext context) {
+    return VolumeSlider(
+      percent: person.volume,
+      onChanged: (v) =>
+          store.dispatch(DoVoice(SetVolume(person.memberIdHex, v))),
+    );
+  }
+}
+
+Widget _people(Store store, List<VoicePersonDto> people) {
+  return VoiceMenu(
+    button: (toggle, isOpen) => Semantics(
+      identifier: 'voice:people',
+      label: 'People in voice',
+      container: true,
+      expanded: isOpen,
       child: TextButton.icon(
-        onPressed: controller.isOpen ? controller.close : controller.open,
+        onPressed: toggle,
         icon: const Glyph(Icons.people_outline, size: 18),
-        label: Text('${room.members.length}'),
+        label: Text('${people.length + 1}'),
       ),
     ),
-    menuChildren: [
-      for (final member in room.members)
-        MenuItemButton(
-          key: ValueKey(member),
-          onPressed:
-              s.canMessage(member.account) && (s.dialog == null || s.inFriends)
-              ? () {
-                  final current = store.state;
-                  if (current.memberScope != scope ||
-                      current.voice?.generation != generation ||
-                      current.voice?.root != room.root ||
-                      current.voice?.room?.members.contains(member) != true ||
-                      !current.canMessage(member.account)) {
-                    return;
-                  }
-                  if (current.inFriends) {
-                    store.dispatch(MessageMember(scope, member.account));
-                  } else if (current.dialog == null) {
-                    store.dispatch(SelectChat('@${member.account}'));
-                  }
-                }
-              : null,
-          trailingIcon:
-              s.canMessage(member.account) && (s.dialog == null || s.inFriends)
-              ? const Glyph(
-                  Icons.chat_bubble_outline,
-                  size: 16,
-                  semanticLabel: 'Message',
-                )
-              : null,
-          child: Text(
-            [
-              member.endpoint == s.core.localEndpoint
-                  ? 'You'
-                  : s.memberName(member.endpoint),
-              if (s.core.dmBlocked(member.account))
-                'Blocked'
-              else if (member.endpoint != s.core.localEndpoint && !member.ready)
-                'Not connected to voice',
-            ].join(' · '),
+    children: [
+      if (people.isEmpty) const Text('Nobody else is here.'),
+      for (final person in people)
+        Semantics(
+          key: ValueKey(person.deviceHex),
+          identifier: ident('voice-person', person.deviceHex),
+          container: true,
+          explicitChildNodes: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _others(store.state, person),
+              // A volume is kept for a person, not for a device.
+              if (person.memberIdHex.isNotEmpty) _Volume(store, person),
+            ],
           ),
         ),
     ],
   );
 }
 
-/// Outside both Chat and Friends. Incoming calls never take keyboard focus.
+/// My own voice, in every chat and over every dialog.
 class VoiceBar extends StatelessWidget {
   const VoiceBar({super.key, required this.store});
   final Store store;
@@ -240,221 +396,205 @@ class VoiceBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = store.state;
-    final call = s.voice;
-    final room = call?.room;
-    final review = s.voiceReview?.action;
-    final pending = s.voicePending;
-    final name = _name(s, room?.target);
-    final idle = call == null || call.phase == VoicePhase.idle;
-    final buttons = <Widget>[];
-    void button(String label, VoiceAction action, {bool danger = false}) {
-      final event = action.op == VoiceOp.dial
-          ? VoiceEvent.confirm(s.voiceReview!)
-          : VoiceEvent(action);
-      final icon = switch (action.op) {
-        VoiceOp.mute => Icons.mic,
-        VoiceOp.unmute => Icons.mic_off_outlined,
-        VoiceOp.deafen => Icons.headphones,
-        VoiceOp.undeafen => Icons.headset_off,
-        VoiceOp.leave => Icons.call_end,
-        _ => null,
-      };
-      final color = danger ? Lalia.danger : Lalia.accent;
-      void press() => store.dispatch(event);
-      buttons.add(
-        Semantics(
-          identifier: 'voice:${action.op.name}',
-          container: true,
-          key: ValueKey(event.review ?? action),
-          child: icon == null
-              ? TextButton(
-                  style: TextButton.styleFrom(foregroundColor: color),
-                  onPressed: press,
-                  child: Text(label),
-                )
-              : IconButton(
-                  tooltip: label,
-                  onPressed: press,
-                  color: danger || (s.micOn && action.op == VoiceOp.mute)
-                      ? color
-                      : Lalia.text,
-                  icon: Glyph(icon, size: 20),
-                ),
+    final voice = s.voice;
+    final mine = voice?.mine;
+    final people = voice?.together ?? const [];
+    final on = s.mic == MicShown.sending;
+    final noSpeaker =
+        s.waitsForSpeaker && mine?.sound == VoiceSoundDto.starting;
+    final width = MediaQuery.sizeOf(context).width;
+    final narrow = width < 800;
+    Widget words(String id, String text, {Color? color}) => Semantics(
+      identifier: id,
+      container: true,
+      liveRegion: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color ?? Lalia.text,
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
         ),
-      );
-    }
-
-    void offer(VoiceOp op, String label, {bool danger = false}) {
-      if (s.control(op) case final action?) {
-        button(label, action, danger: danger);
-      }
-    }
-
-    String status;
-    if (call == null) {
-      if (s.voiceError == null) return const SizedBox.shrink();
-      status = s.voiceError!;
-    } else if (review != null) {
-      final general = review.target == generalChannel.id;
-      status = general
-          ? 'General · Anyone in this network can join. You start muted.'
-          : 'Call ${_name(s, review.target)}? Only your two accounts can join. You start muted.';
-      button(general ? 'Start room' : 'Call', review);
-    } else if (idle) {
-      if (s.voiceError != null) {
-        status = s.voiceError!;
-      } else if (pending != null) {
-        if (s.cancellableStart case final seq?) {
-          status = 'Connecting · Muted';
-          buttons.add(
-            Semantics(
-              identifier: 'voice:cancel',
-              container: true,
-              key: ValueKey(seq),
-              child: TextButton(
-                onPressed: () => store.dispatch(CancelVoiceStart(seq)),
-                child: const Text('Cancel'),
-              ),
-            ),
-          );
-        } else {
-          status = 'Cancelling call…';
-        }
-      } else if (call.movedTo != null) {
-        status = 'Call moved to your other device';
-        if (call.rooms[call.rejoin] case final back?) {
-          status += ' · ${_name(s, back.target)}';
-          if (s.control(VoiceOp.join, room: back) case final join?) {
-            button('Rejoin muted', join);
-          }
-        }
-      } else {
-        return const SizedBox.shrink();
-      }
-    } else if (call.phase == VoicePhase.ringing && pending == null) {
-      status = 'Incoming call · $name';
-      offer(VoiceOp.accept, 'Answer muted');
-      offer(VoiceOp.decline, 'Decline', danger: true);
-    } else {
-      final route = call.output && call.phase != VoicePhase.suspended
-          ? call.route
-          : null;
-      final phase = switch (call.phase) {
-        _ when pending == VoiceOp.leave || pending == VoiceOp.decline =>
-          'Ending call…',
-        _ when pending == VoiceOp.mute => 'Muting…',
-        _ when pending == VoiceOp.deafen => 'Deafening…',
-        _ when pending == VoiceOp.unmute => 'Starting microphone…',
-        _ when call.dialing && call.phase == VoicePhase.listening =>
-          'Calling · Muted',
-        VoicePhase.listening when route == VoiceRoute.listenOnly =>
-          'Listen only · Muted',
-        VoicePhase.listening =>
-          call.output ? 'Muted' : 'Starting audio · Muted',
-        VoicePhase.preparing => 'Starting microphone…',
-        VoicePhase.talking => s.micOn ? 'Mic on' : 'Checking microphone…',
-        VoicePhase.suspended => 'Audio interrupted · Muted',
-        VoicePhase.deafened => 'Deafened',
-        _ => 'Connecting · Muted',
-      };
-      status = [
-        name,
-        phase,
-        if (route == VoiceRoute.unknown) 'Audio route unknown',
-        if (room?.general == true && room!.full) 'Room full',
-        ?s.voiceError,
-      ].join(' · ');
-      if (room != null) buttons.add(_roster(context, store, room));
-      if (s.micHold != null || s.control(VoiceOp.unmute) != null) {
-        buttons.add(
-          _PushToTalk(
-            store,
-            key: ValueKey((s.memberScope, call.root, call.generation)),
-          ),
-        );
-      }
-      offer(VoiceOp.mute, 'Mute');
-      offer(VoiceOp.unmute, 'Unmute');
-      offer(VoiceOp.deafen, 'Deafen');
-      offer(VoiceOp.undeafen, 'Undeafen');
-      offer(VoiceOp.leave, 'Leave', danger: true);
-    }
-    if (review != null || idle && s.voiceError != null) {
-      buttons.add(
-        Semantics(
-          identifier: review == null ? 'voice:dismiss' : 'voice:cancel',
-          container: true,
-          key: ValueKey(s.voiceReview ?? s.voiceError),
-          child: TextButton(
-            onPressed: () => store.dispatch(const VoiceEvent.dismiss()),
-            child: Text(review == null ? 'Dismiss' : 'Cancel'),
-          ),
-        ),
-      );
-    }
-    Widget controls(Widget? audio, String? notice) => SingleChildScrollView(
-      // Start at Mute and Leave even if a long route notice fills the bar.
-      reverse: true,
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        spacing: Lalia.gap,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      ),
+    );
+    Widget notice(String text) => SingleChildScrollView(
+      child: Row(
+        // The button stands at the first of many lines.
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Semantics(
-            identifier: 'voice-status',
-            container: true,
-            liveRegion: true,
-            child: Text(
-              notice == null ? status : '$status · $notice',
-              style: TextStyle(
-                color: s.micOn ? Lalia.accent : Lalia.text,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
+          Expanded(child: words('voice-notice', text, color: Lalia.warning)),
+          if (s.voiceFailed)
+            TextButton(
+              onPressed: () => store.dispatch(const RetryVoice()),
+              child: const Text('Try again'),
+            )
+          else
+            TextButton(
+              onPressed: () => store.dispatch(const DismissVoiceNotice()),
+              child: const Text('Dismiss'),
             ),
-          ),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [...buttons, ?audio],
-          ),
         ],
       ),
     );
-    final selectable =
-        call != null &&
-        call.output &&
-        room != null &&
-        !idle &&
-        call.phase != VoicePhase.ringing &&
-        call.phase != VoicePhase.suspended &&
-        pending != VoiceOp.leave &&
-        (call.route == VoiceRoute.mono || call.route == VoiceRoute.headphones);
-    // Closing the call increments the peer generation. A device-list
-    // failure belongs only to the generation that actually opened audio.
-    final failed =
-        idle && call?.ended == 'RunnerClosed' && s.voiceError != null;
-    return Material(
-      color: Lalia.panelRaised,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Lalia.gap, vertical: 2),
-        child:
-            usesGtk &&
-                call != null &&
-                review == null &&
-                (failed || !idle && call.phase != VoicePhase.ringing)
-            ? VoiceAudio(
-                key: ValueKey((
-                  s.memberScope,
-                  call.generation,
-                  call.root,
-                  selectable,
-                )),
-                generation: call.generation - (failed ? 1 : 0),
-                route: call.route,
-                selectable: selectable,
-                controls: controls,
-              )
-            : controls(null, null),
+    Widget lasting(
+      List<Widget> audio,
+      String? problem,
+    ) => SingleChildScrollView(
+      // Start at the microphone and Leave even if the words fill the bar.
+      reverse: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (noSpeaker)
+            words(
+              'voice-speaker',
+              'No speaker right now. You can choose one under Audio.',
+              color: Lalia.warning,
+            ),
+          if (store.film case final film? when s.filmHidden)
+            FilmView(
+              store,
+              film,
+              key: const ValueKey('small-film'),
+              place: FilmPlace.small,
+            ),
+          // That nobody hears me stands next to the buttons, where it is seen
+          // first. A notice needs the room, and the state below says it in short.
+          if (s.unheard case final why? when s.voiceNotice == null)
+            words(
+              'voice-unheard',
+              _unheard(why, s.missingMicrophone),
+              color: Lalia.warning,
+            )
+          else if (s.microphoneCame)
+            words(
+              'voice-unheard',
+              'There is a microphone now.'
+                  '${s.holdsToTalk ? '' : ' Unmute to be heard.'}',
+              color: Lalia.warning,
+            ),
+          if (mine != null)
+            Wrap(
+              // A notice that comes above must not close what is open here.
+              key: const ValueKey('controls'),
+              alignment: WrapAlignment.spaceBetween,
+              spacing: Lalia.gap,
+              // Many lines of large words beside the buttons: these stand at
+              // the last one, where the bar starts, and not in the middle.
+              crossAxisAlignment: narrow
+                  ? WrapCrossAlignment.center
+                  : WrapCrossAlignment.end,
+              children: [
+                // Long words take a second line before they push the
+                // buttons, and what these open, to the other side.
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    // A single line is as high as they are.
+                    minHeight: narrow ? 0 : kMinInteractiveDimension,
+                    maxWidth: narrow ? double.infinity : width / 2,
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: words(
+                      'voice-status',
+                      [
+                        if (voice!.film case final film?)
+                          // The row above names it.
+                          if (s.filmHidden) ...[] else s.filmName(film)
+                        else
+                          s.labelName(voice.place!),
+                        _mic(s),
+                        ?switch (mine.sound) {
+                          VoiceSoundDto.starting =>
+                            noSpeaker ? null : 'Starting sound…',
+                          VoiceSoundDto.running => null,
+                          VoiceSoundDto.listenOnly =>
+                            s.unheard == null ? 'Listen only' : null,
+                        },
+                        if (people.isEmpty) 'Waiting for others',
+                        ?problem,
+                      ].join(' · '),
+                      color: on ? Lalia.accent : null,
+                    ),
+                  ),
+                ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _people(store, people),
+                    MicButtons(store),
+                    // A film is what this room looks at.
+                    if (mine.share == null && voice.film == null)
+                      _button(
+                        store,
+                        'Share a screen or window',
+                        Icons.screen_share_outlined,
+                        const ShareScreen(),
+                      )
+                    else if (mine.share != null)
+                      _button(
+                        store,
+                        'Stop sharing',
+                        Icons.stop_screen_share_outlined,
+                        const StopShare(),
+                        color: Lalia.accent,
+                      ),
+                    _button(
+                      store,
+                      'Leave',
+                      Icons.call_end,
+                      const LeaveVoice(),
+                      color: Lalia.danger,
+                    ),
+                    ...audio,
+                  ],
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+    // What is new never scrolls away, and leaves a low bar to the buttons.
+    Widget controls(List<Widget> audio, String? problem) => LayoutBuilder(
+      builder: (context, room) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (s.voiceNotice case final text?)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: room.maxHeight / (mine == null ? 1 : 3),
+              ),
+              child: notice(text),
+            ),
+          Flexible(child: lasting(audio, problem)),
+        ],
+      ),
+    );
+    return VoiceMenuBar(
+      child: Material(
+        color: Lalia.panelRaised,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Lalia.gap,
+            vertical: 2,
+          ),
+          child: usesGtk && mine != null
+              ? VoiceAudio(
+                  key: ValueKey(mine.join),
+                  effectsOff: s.channelPrefs.effectsOff,
+                  mark: s.channelPrefs.speechMark,
+                  applyMutes: s.holdsToTalk,
+                  onEvent: store.dispatch,
+                  settings: (devices, runner, level) =>
+                      VoiceSettings(store, devices, runner, level),
+                  controls: controls,
+                )
+              : controls(const [], null),
+        ),
       ),
     );
   }

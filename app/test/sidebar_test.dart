@@ -14,6 +14,7 @@ import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
 
 import 'support/app.dart';
+import 'support/crowded.dart';
 import 'support/hegel.dart';
 
 /// Window sizes: the drawer on a phone and at its widest, then windows
@@ -48,11 +49,11 @@ String shown(int n) => n < 10 ? '0$n' : '$n';
 String label(
   String name, {
   bool flagged = false,
-  bool draft = false,
+  bool waiting = false,
   int unread = 0,
 }) =>
     '$name${flagged ? ', send needs attention' : ''}'
-    '${draft ? ', draft' : ''}${unread > 0 ? ', $unread unread' : ''}';
+    '${waiting ? ', unsent text' : ''}${unread > 0 ? ', $unread unread' : ''}';
 
 /// Opens the drawer where the window keeps the sidebar in one.
 Future<void> showSidebar(WidgetTester tester, Store store, Size size) async {
@@ -150,6 +151,7 @@ void main() {
             '$size, ${[for (final c in chats) c.name]}, '
             'unread $unread, drafts $drafts, flagged $flagged';
         expect(tester.takeException(), isNull, reason: why);
+        expect(crowded(tester), isEmpty, reason: why);
 
         final sidebar = rectOf(tester, byId('sidebar'));
         expect(sidebar.width, inInclusiveRange(216, 276), reason: why);
@@ -202,7 +204,10 @@ void main() {
               reason: 'one shortcut per conversation: $because',
             );
           } else {
-            final countBox = rectOf(tester, textIn(id, '$count').last);
+            final countBox = rectOf(
+              tester,
+              textIn(id, c.isDm ? '@$count' : '$count').last,
+            );
             expect(
               countBox.left,
               greaterThanOrEqualTo(nameBox.right),
@@ -220,11 +225,13 @@ void main() {
             );
             edge = countBox.left;
           }
-          final draft = markIn(id, 'draft');
+          // A message that was not sent matters more than waiting words.
+          final waiting = drafts.contains(c.id) && !flagged.contains(c.id);
+          final pencil = markIn(id, 'unsent text');
           final failed = markIn(id, 'send needs attention');
           expect(
-            draft,
-            drafts.contains(c.id) ? findsOneWidget : findsNothing,
+            pencil,
+            waiting ? findsOneWidget : findsNothing,
             reason: because,
           );
           expect(
@@ -234,7 +241,7 @@ void main() {
           );
           // Marks sit between the name and the count, in a fixed order.
           for (final mark in [
-            draft,
+            pencil,
             failed,
           ].where((f) => f.evaluate().isNotEmpty)) {
             final box = rectOf(tester, mark);
@@ -252,7 +259,7 @@ void main() {
             label(
               c.name,
               flagged: flagged.contains(c.id),
-              draft: drafts.contains(c.id),
+              waiting: waiting,
               unread: count ?? 0,
             ),
             reason: because,
@@ -373,6 +380,36 @@ void main() {
     expect(byId('more'), findsNothing);
     expect(byId('chat:#dev'), findsOneWidget);
   });
+
+  for (final n in [0, 1, 2]) {
+    testWidgets('$n damaged private chats are counted, without a name', (
+      tester,
+    ) async {
+      final store = await pumpApp(
+        tester,
+        chats: const [Chat(id: '#dev', name: '#dev', kind: 'channel')],
+      );
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: store.state.core.rev + 1,
+            online: true,
+            chats: const [Chat(id: '#dev', name: '#dev', kind: 'channel')],
+            rows: const [],
+            extensions: {if (n > 0) 'damaged_chats': n},
+          ),
+        ),
+      );
+      await tester.pump();
+      final said = switch (n) {
+        1 => '1 private chat is damaged',
+        _ => '$n private chats are damaged',
+      };
+      final once = n == 0 ? findsNothing : findsOneWidget;
+      expect(find.textContaining(said), once);
+      expect(find.text('DIRECT MESSAGES'), once);
+    });
+  }
 
   testWidgets('exactly the active conversation is marked selected', (
     tester,
@@ -550,11 +587,11 @@ void main() {
     store.dispatch(Inject(Command.online(true)));
     say(store, '@mira', 'one', 'hi');
     await tester.pumpAndSettle();
-    expect(textIn('chat:@mira', '@'), findsOneWidget);
+    expect(textIn('chat:@mira', '@1'), findsOneWidget);
     expect(tester.getSemantics(byId('chat:@mira')).label, '@mira, 1 unread');
     store.dispatch(const SelectChat('@mira'));
     await tester.pumpAndSettle();
-    expect(textIn('chat:@mira', '@'), findsNothing);
+    expect(textIn('chat:@mira', '@1'), findsNothing);
     expect(textIn('pane:@mira', '· online'), findsNothing);
     expect(find.text('CONNECTED'), findsNothing);
   });
@@ -579,7 +616,9 @@ void main() {
       expect(sidebar.width, drawerAt(size) ? 216 : inInclusiveRange(216, 276));
       for (final chat in ['#music', '@mira']) {
         final row = tester.getRect(byId('chat:$chat'));
-        final count = tester.getRect(textIn('chat:$chat', '120'));
+        final count = tester.getRect(
+          textIn('chat:$chat', chat == '@mira' ? '@120' : '120'),
+        );
         expect(row.right, lessThanOrEqualTo(sidebar.right), reason: chat);
         expect(row.right - count.right, inInclusiveRange(0, 16), reason: chat);
       }
@@ -587,6 +626,13 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(textIn('more', '120'), findsOneWidget);
+      // The same chats with the same marks, wherever they are listed.
+      for (final open in const [OpenPicker(), OpenOverview()]) {
+        store.dispatch(open);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(crowded(tester), isEmpty, reason: '$open');
+      }
     });
   }
 }

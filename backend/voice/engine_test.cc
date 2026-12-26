@@ -30,20 +30,19 @@ static bool silent(const Stereo& block) {
 // Listen at the admission limit, then reunite with one more speaker.
 static void reunion() {
   constexpr int peers = 16;
-  uint8_t genesis[32]{1}, call[32]{2};
   const auto speaker = [&] {
-    auto* voice = lalia_voice_create(1, genesis, call, true);
+    auto* voice = lalia_voice_create(1);
     check(
         lalia_voice_prepare(voice, 1, 1) && lalia_voice_gate(voice, 1, 1, true),
         "mesh microphone");
     return voice;
   };
   auto* local = speaker();
-  auto* apm = lalia_apm_create(false, false, false);
+  auto* apm = lalia_apm_create(false, false, false, 0, nullptr);
   LaliaVoice* remote[peers]{};
+  uint64_t stream[peers]{}, streams = 0;
   Mono tone[peers]{}, mic{}, echo{}, processed{};
   std::complex<double> bins[peers][480];
-  double pan[peers]{};
   Stereo silence{}, played{}, discarded{};
   for (int i = 0; i < 480; ++i) {
     mic[i] = 0.1 * std::sin(2 * std::acos(-1.) * 2 * i / 480);
@@ -52,12 +51,21 @@ static void reunion() {
   enum Phase { Full, Reunited, Dropped };
   for (auto phase : {Full, Reunited, Dropped}) {
     const int count = phase == Full ? peers - 1 : peers;
-    for (int j = 0; j < count; ++j) {
+    if (phase == Reunited) {
+      // Two leave, and return in the other order again.
+      for (int j : {4, 1}) {
+        check(lalia_voice_flush(local, 1, stream[j]), "mesh leave");
+        lalia_voice_destroy(remote[j]);
+        remote[j] = nullptr;
+      }
+    }
+    for (int j = count; j-- > 0;) {
       if (remote[j]) continue;
       remote[j] = speaker();
       uint8_t account[32]{};
       account[0] = j + 1;
-      check(lalia_voice_bind(local, 1, j + 1, account), "mesh binding");
+      stream[j] = ++streams;
+      check(lalia_voice_bind(local, 1, stream[j], account), "mesh binding");
       for (int i = 0; i < 480; ++i) {
         bins[j][i] = std::polar(1., 2 * std::acos(-1.) * (j + 3) * i / 480);
         tone[j][i] = 0.04 * bins[j][i].imag();
@@ -77,7 +85,7 @@ static void reunion() {
         for (int j = 0; j < count; ++j) {
           // Negative control: keep the binding and all the other tones.
           if (phase == Dropped && j == peers - 1) continue;
-          check(lalia_voice_receive(local, 1, j + 1, at, &packets[j]),
+          check(lalia_voice_receive(local, 1, stream[j], at, &packets[j]),
                 "mesh receive");
         }
       }
@@ -111,25 +119,17 @@ static void reunion() {
         continue;
       }
       check(audible, "mesh speaker missing");
-      const double balance = right / (left + right);
-      if (count == peers && j < peers - 1) {
-        check(std::abs(balance - pan[j]) < 0.01, "mesh speaker moved");
-      }
-      pan[j] = balance;
     }
     if (phase == Dropped) continue;
-    const auto bounds = std::minmax_element(pan, pan + count);
-    check(*bounds.first < 0.4 && *bounds.second > 0.6,
-          "mesh collapsed to mono");
     std::sort(cpu, cpu + 100);
     std::printf(
-        "Synthetic %d-way headset APM/Opus/mix CPU per 10 ms block: "
+        "Synthetic %d-way APM/Opus/mix CPU per 10 ms block: "
         "median %.2f ms, p99 %.2f ms\n",
         count + 1, cpu[49] * 1000. / CLOCKS_PER_SEC,
         cpu[98] * 1000. / CLOCKS_PER_SEC);
   }
   for (int j = 0; j < peers; ++j) {
-    check(lalia_voice_flush(local, 1, j + 1), "mesh departure");
+    check(lalia_voice_flush(local, 1, stream[j]), "mesh departure");
   }
   LaliaPacket last{};
   check(lalia_voice_tick(local, 1, at, silence, 1, processed, played, &last) ==
@@ -143,14 +143,12 @@ static void reunion() {
 
 int main() {
   reunion();
-  uint8_t genesis[32]{1}, call[32]{2}, account[32]{3};
-  auto* sender = lalia_voice_create(4, genesis, call, false);
-  auto* listener = lalia_voice_create(7, genesis, call, false);
-  auto* apm = lalia_apm_create(false, false, false);
+  uint8_t account[32]{3};
+  auto* sender = lalia_voice_create(4);
+  auto* listener = lalia_voice_create(7);
+  auto* apm = lalia_apm_create(false, false, false, 0, nullptr);
   lalia_voice_destroy(nullptr);
-  check(!lalia_voice_create(0, nullptr, call, false) &&
-            !lalia_voice_create(0, genesis, nullptr, false) &&
-            !lalia_voice_bind(nullptr, 7, 1, account) &&
+  check(!lalia_voice_bind(nullptr, 7, 1, account) &&
             !lalia_voice_bind(listener, 7, 1, nullptr) &&
             !lalia_voice_receive(listener, 7, 1, 0, nullptr),
         "missing ABI input accepted");
@@ -241,8 +239,7 @@ int main() {
                              &packet) == LALIA_RENDERED &&
             !packet.size,
         "mute leaked a half packet");
-  check(lalia_voice_prepare(sender, 4, 3) &&
-            lalia_voice_route(sender, 4, true) &&
+  check(lalia_voice_prepare(sender, 4, 3) && lalia_voice_route(sender, 4) &&
             !lalia_voice_gate(sender, 4, 3, true) &&
             lalia_voice_prepare(sender, 4, 4) &&
             lalia_voice_gate(sender, 4, 4, true),
@@ -260,21 +257,20 @@ int main() {
             !lalia_voice_tick(sender, 4, at + 1920, media, 4, processed,
                               reference, &packet),
         "discontinuous capture stayed open");
-  check(lalia_voice_route(sender, 4, false) &&
+  check(lalia_voice_route(sender, 4) &&
             !lalia_voice_tick(sender, 4, 0, media, 0, nullptr, reference,
                               &packet),
         "backwards route clock");
   check(lalia_voice_prepare(listener, 7, 2) &&
-            lalia_voice_deafen(listener, 7, true) &&
-            !lalia_voice_prepare(listener, 7, 3) &&
-            !lalia_voice_bind(listener, 7, 3, account) &&
+            lalia_voice_gate(listener, 7, 2, false) &&
+            lalia_voice_flush(listener, 7, 2) &&
             lalia_voice_tick(listener, 7, at + 480, media, 0, nullptr, played,
                              &unused) == LALIA_RENDERED &&
-            silent(played) && lalia_voice_deafen(listener, 7, false) &&
+            silent(played) &&
             !lalia_voice_gate(listener, 7, 2, true) &&
             !lalia_voice_bind(listener, 7, 2, account) &&
             lalia_voice_bind(listener, 7, 3, account),
-        "deafen retained permission or streams");
+        "a closed microphone or a gone stream came back");
   check(lalia_voice_prepare(listener, 7, 3) &&
             lalia_voice_gate(listener, 7, 3, true) &&
             !lalia_voice_rate(listener, 7, 3, 33, 0) &&

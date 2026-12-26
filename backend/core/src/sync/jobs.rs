@@ -1,11 +1,13 @@
 //! Single durable page protocol. The caller can only supply the expected
 //! position and external crypto results. The saved row owns every accumulator.
 use super::*;
+use crate::original::Kept;
 use crate::schema::read_u64;
 use lalia_proto::ids::KeyId;
 use lalia_proto::sender_keys::{PersistedKeyBook, SymmetricKey};
 use lalia_proto::trust::{Control, Eligibility, EntryFacts, Hold, SyncScope, VerifiedEntry};
 use lalia_proto::wire::decode;
+use rusqlite::types::Value;
 
 pub(super) const K: usize = 1000;
 // Bound the memory of an opening batch even when every envelope is B bytes.
@@ -68,15 +70,23 @@ impl Position {
     fn signer(&self) -> Result<DeviceId> {
         self.signer.context("missing job signer")
     }
+    /// The last row or sequence that a job by number has done.
+    pub(super) fn after(&self) -> Result<i64> {
+        Ok(match self.cursor.as_slice() {
+            [] => 0,
+            n => i64::from_be_bytes(n.try_into()?),
+        })
+    }
 }
 
 struct Candidate {
     entry: VerifiedEntry,
     envelope: SignedEnvelope,
+    n: i64,
+    delivered: bool,
     old: Status,
     status: Status,
     charge: i64,
-    received: i64,
 }
 
 #[derive(Default)]
@@ -142,16 +152,55 @@ impl Read<'_> {
             let Some((s, cursor)) = row else {
                 return Ok(true);
             };
+            // The enumeration goes in the order of ids, not of numbers.
             if cursor.as_slice() < a.as_bytes().as_slice()
                 && self
                     .db
-                    .prepare("SELECT 1 FROM sync_records WHERE signer=? AND a=? LIMIT 1")?
+                    .prepare(
+                        "SELECT 1 FROM sync_records WHERE signer=(SELECT short FROM names WHERE id=?)
+                         AND a=(SELECT short FROM names WHERE id=?) LIMIT 1",
+                    )?
                     .exists(params![s, a.as_bytes()])?
             {
                 return Ok(false);
             }
             signer = s;
         }
+    }
+
+    /// The next chat, in the order of ids, in which this device has records.
+    /// It looks once into each chat.
+    pub(super) fn next_chat(&self, signer: DeviceId, after: &[u8]) -> Result<Option<AudienceId>> {
+        Ok(self
+            .db
+            .query_row(
+                "WITH RECURSIVE c(a) AS (
+                     SELECT MIN(a) FROM sync_records
+                     UNION ALL SELECT (SELECT MIN(a) FROM sync_records WHERE a>c.a) FROM c WHERE a IS NOT NULL
+                 )
+                 SELECT id FROM c JOIN names ON short=c.a WHERE id>?1 AND EXISTS(
+                     SELECT 1 FROM sync_records r WHERE r.a=c.a AND r.signer=(SELECT short FROM names WHERE id=?2)
+                 ) ORDER BY id LIMIT 1",
+                params![after, signer.as_bytes()],
+                |r| Ok(AudienceId::from_bytes(r.get(0)?)),
+            )
+            .optional()?)
+    }
+
+    /// Everybody who has records in a chat, in the order of ids.
+    fn signers(&self, a: AudienceId) -> Result<Vec<DeviceId>> {
+        Ok(self
+            .db
+            .prepare(
+                "WITH RECURSIVE c(a,s) AS (
+                     SELECT names.short,(SELECT MIN(signer) FROM sync_records WHERE a=names.short) FROM names WHERE id=?
+                     UNION ALL SELECT a,(SELECT MIN(signer) FROM sync_records r WHERE r.a=c.a AND signer>c.s)
+                         FROM c WHERE s IS NOT NULL
+                 )
+                 SELECT id FROM c JOIN names ON short=c.s ORDER BY id",
+            )?
+            .query_map([a.as_bytes()], |r| Ok(DeviceId::from_bytes(r.get(0)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn work(&self, position: &Position) -> Result<Work> {
@@ -169,15 +218,15 @@ impl Read<'_> {
         let (sql, limit) = match p.kind {
             JobKind::Share => anyhow::bail!("stage share work with Read::share"),
             JobKind::Seals => (
-                "SELECT id FROM sync_records WHERE a=? AND signer=? AND status=1 AND id>? ORDER BY id LIMIT ?",
+                "SELECT record_no,id FROM sync_records INDEXED BY sync_signer WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status=1 AND record_no>? ORDER BY record_no LIMIT ?",
                 K,
             ),
             JobKind::Recheck => (
-                "SELECT id FROM sync_records WHERE a=? AND signer=? AND status>1 AND id>? ORDER BY id LIMIT ?",
+                "SELECT record_no,id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status>1 AND id>? ORDER BY id LIMIT ?",
                 OPEN,
             ),
             JobKind::Wraps => (
-                "SELECT id FROM sync_records WHERE a=? AND sender=? AND kind=1 AND id>? ORDER BY id LIMIT ?",
+                "SELECT record_no,id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND kind=1 AND id>? ORDER BY id LIMIT ?",
                 OPEN,
             ),
             JobKind::Enumerate | JobKind::Inclusion | JobKind::Proof | JobKind::Recount => {
@@ -197,6 +246,11 @@ impl Read<'_> {
         if p.kind == JobKind::Wraps && !self.trust().rights(local, a).reads {
             return Ok(page);
         }
+        let after = if p.kind == JobKind::Seals {
+            Value::Integer(p.after()?)
+        } else {
+            Value::Blob(p.cursor.clone())
+        };
         let ids = self
             .db
             .prepare(sql)?
@@ -204,17 +258,27 @@ impl Read<'_> {
                 params![
                     a.as_bytes(),
                     signer.as_bytes(),
-                    p.cursor,
+                    after,
                     i64::try_from(limit)?
                 ],
-                |r| Ok(EntryHash::from_bytes(r.get(0)?)),
+                |r| Ok((r.get(0)?, EntryHash::from_bytes(r.get(1)?))),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if ids.len() == limit {
-            page.cursor = ids.last().map(|id| id.as_bytes().to_vec());
+            page.cursor = ids.last().map(|(n, id): &(i64, _)| {
+                if p.kind == JobKind::Seals {
+                    n.to_be_bytes().to_vec()
+                } else {
+                    id.as_bytes().to_vec()
+                }
+            });
         }
-        for id in ids {
-            let row = self.record(a, id)?.context("missing work record")?;
+        let mut messages = 0;
+        for (n, id) in ids {
+            if messages >= lalia_proto::sync::T {
+                break;
+            }
+            let row = Record::read(self.db, n)?.context("missing work record")?;
             if row.damage.is_some() {
                 continue;
             }
@@ -249,15 +313,21 @@ impl Read<'_> {
             let (status, _) = self.classify(&entry, Some(row.status))?;
             if status == Status::Admitted {
                 page.work.open.push((id, envelope.clone()));
+                messages += lalia_proto::page::most(entry.feature());
+                // The next turn begins after this one.
+                if messages >= lalia_proto::sync::T {
+                    page.cursor = Some(id.as_bytes().to_vec());
+                }
             }
             if status != row.status {
                 page.candidates.push(Candidate {
                     entry,
                     envelope,
+                    n,
+                    delivered: row.delivered,
                     old: row.status,
                     status,
                     charge: row.charge,
-                    received: row.received_ms,
                 });
             }
         }
@@ -295,17 +365,10 @@ impl Batch<'_, '_> {
         if new.reads != old.reads {
             self.pending.access.push((a, new.reads));
         }
-        let mut cursor = Vec::new();
-        loop {
-            let signer=self.tx.query_row("SELECT signer FROM sync_records WHERE a=? AND signer>? ORDER BY signer LIMIT 1",
-                params![a.as_bytes(),cursor],|r|Ok(DeviceId::from_bytes(r.get(0)?))).optional()?;
-            let Some(s) = signer else {
-                break;
-            };
-            cursor = s.as_bytes().to_vec();
+        for s in self.read().signers(a)? {
             let changed = before.needs_seal(a, s) != after.needs_seal(a, s);
             // On damaged startup the prior rights cannot be reconstructed.
-            if (changed || cause == Cause::StartupDamage) && self.tx.prepare("SELECT 1 FROM sync_records WHERE a=? AND kind IN (1,2) AND signer=? LIMIT 1")?
+            if (changed || cause == Cause::StartupDamage) && self.tx.prepare("SELECT 1 FROM sync_records INDEXED BY sync_control WHERE a=(SELECT short FROM names WHERE id=?) AND kind IN (1,2) AND signer=(SELECT short FROM names WHERE id=?) LIMIT 1")?
                 .exists(params![a.as_bytes(),s.as_bytes()])? {
                 self.queue(JobKind::Recount,Some(a),Some(s))?;
             }
@@ -313,7 +376,7 @@ impl Batch<'_, '_> {
                 if self
                     .tx
                     .prepare(
-                        "SELECT 1 FROM sync_records INDEXED BY sync_recheck WHERE a=? AND signer=? AND status>1 LIMIT 1",
+                        "SELECT 1 FROM sync_records INDEXED BY sync_recheck WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status>1 LIMIT 1",
                     )?
                     .exists(params![a.as_bytes(), s.as_bytes()])?
                 {
@@ -322,18 +385,18 @@ impl Batch<'_, '_> {
                 if self
                     .tx
                     .prepare(
-                        "SELECT 1 FROM sync_records WHERE a=? AND signer=? AND status=1 LIMIT 1",
+                        "SELECT 1 FROM sync_records INDEXED BY sync_signer WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status=1 LIMIT 1",
                     )?
                     .exists(params![a.as_bytes(), s.as_bytes()])?
                 {
-                    self.queue(JobKind::Seals, Some(a), Some(s))?;
+                    self.pending.seals.push((a, s));
                 }
             }
         }
         if roster || old != new {
             let mut sender = Vec::new();
             loop {
-                let next=self.tx.query_row("SELECT sender FROM sync_records WHERE a=? AND kind=1 AND sender>? ORDER BY sender LIMIT 1",
+                let next=self.tx.query_row("SELECT (SELECT id FROM names WHERE short=sender) FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND kind=1 AND sender>ifnull((SELECT short FROM names WHERE id=?),0) ORDER BY sender LIMIT 1",
                     params![a.as_bytes(),sender],|r|Ok(DeviceId::from_bytes(r.get(0)?))).optional()?;
                 let Some(s) = next else {
                     break;
@@ -387,6 +450,7 @@ impl Batch<'_, '_> {
             .collect::<std::collections::BTreeMap<_, _>>();
         let mut changed = BTreeSet::new();
         let mut outbound = BTreeSet::new();
+        self.tx.keys.add(book);
         for key in &book.keys {
             let (a, s, k) = (key.audience_id, key.sender_device, key.key_id);
             ensure!(
@@ -416,17 +480,8 @@ impl Batch<'_, '_> {
                 changed.insert((a, s));
             }
         }
-        for (a, s, k) in old.into_keys() {
-            self.pending.share.insert(a);
-            self.tx.execute(
-                "DELETE FROM sync_installed WHERE a=? AND sender=? AND key_id=?",
-                params![a.as_bytes(), s.as_bytes(), k.as_bytes()],
-            )?;
-            // The wraps were read while this key was still here.
-            if self.awaits(a, s, k)? {
-                self.queue(JobKind::Wraps, Some(a), Some(s))?;
-            }
-        }
+        // A saved record is opened and made again with its key.
+        ensure!(old.is_empty(), "key book lost a key");
         for (a, s) in changed {
             self.queue(JobKind::Recheck, Some(a), Some(s))?;
         }
@@ -437,7 +492,7 @@ impl Batch<'_, '_> {
         Ok(self
             .tx
             .prepare(
-                "SELECT 1 FROM sync_records WHERE a=? AND sender=? AND key_id=? AND status=3 LIMIT 1",
+                "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND key_id=(SELECT short FROM names WHERE id=?) AND status=3 LIMIT 1",
             )?
             .exists(params![a.as_bytes(), sender.as_bytes(), key.as_bytes()])?)
     }
@@ -446,7 +501,7 @@ impl Batch<'_, '_> {
         &mut self,
         p: &Position,
         opened: &[Opened],
-        seal: Option<&(SignedEnvelope, i64)>,
+        seal: Option<&SignedEnvelope>,
         plan: &TxPlan,
         changes: &mut Changes,
     ) -> Result<()> {
@@ -474,14 +529,7 @@ impl Batch<'_, '_> {
             JobKind::Share => anyhow::bail!("commit share work with Action::Share"),
             JobKind::Enumerate => {
                 let signer = p.signer()?;
-                let next = self
-                    .tx
-                    .query_row(
-                        "SELECT a FROM sync_records WHERE signer=? AND a>? ORDER BY a LIMIT 1",
-                        params![signer.as_bytes(), p.cursor],
-                        |r| Ok(AudienceId::from_bytes(r.get(0)?)),
-                    )
-                    .optional()?;
+                let next = self.read().next_chat(signer, &p.cursor)?;
                 if let Some(a) = next {
                     self.queue(JobKind::Inclusion, Some(a), Some(signer))?;
                 }
@@ -491,13 +539,8 @@ impl Batch<'_, '_> {
             JobKind::Proof => {
                 let a = p.audience()?;
                 let cut = job.proof.context("missing proof")?.cut;
-                let after = if p.cursor.is_empty() {
-                    0
-                } else {
-                    i64::from_be_bytes(p.cursor.as_slice().try_into()?)
-                };
-                let rows=self.tx.prepare("SELECT seq,id FROM sync_records WHERE a=? AND own=1 AND delivered=0 AND seq>? AND seq<=? ORDER BY seq LIMIT 1000")?
-                    .query_map(params![a.as_bytes(),after,cut],|r|Ok((r.get::<_,i64>(0)?,EntryHash::from_bytes(r.get(1)?))))?
+                let rows=self.tx.prepare("SELECT seq,id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND own=1 AND delivered=0 AND seq>? AND seq<=? ORDER BY seq LIMIT 1000")?
+                    .query_map(params![a.as_bytes(),p.after()?,cut],|r|Ok((r.get::<_,i64>(0)?,EntryHash::from_bytes(r.get(1)?))))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 for &(_, id) in &rows {
                     self.credit(a, id, changes)?;
@@ -509,7 +552,7 @@ impl Batch<'_, '_> {
                 let a = p.audience()?;
                 let s = p.signer()?;
                 if !page.work.seal.is_empty() || seal.is_some() {
-                    let (env, received) = seal.ok_or(CommitError::Stale)?;
+                    let env = seal.ok_or(CommitError::Stale)?;
                     let c = self.state.trust.control(a, env).map_err(invalid)?;
                     if !matches!(c.body(),Control::Seal(body) if c.signer()==self.state.config.local &&
                         body.revoked_device==s && body.sealed_entries==page.work.seal)
@@ -517,7 +560,7 @@ impl Batch<'_, '_> {
                         return Err(CommitError::Stale.into());
                     }
                     ensure!(
-                        self.record(a, env, None, None, *received)? == Outcome::Stored,
+                        self.record(a, env, None, None)? == Outcome::Stored,
                         "local seal refused"
                     );
                 }
@@ -526,12 +569,14 @@ impl Batch<'_, '_> {
                     let Candidate {
                         entry,
                         envelope,
+                        n,
+                        delivered,
                         old,
                         status,
                         charge,
-                        received,
                     } = candidate;
                     let id = entry.id();
+                    let mut payload = None;
                     let unavailable = if status == Status::Admitted {
                         let result = results.next().ok_or(CommitError::Stale)?;
                         if result.id != id
@@ -540,8 +585,13 @@ impl Batch<'_, '_> {
                             return Err(CommitError::Stale.into());
                         }
                         records::validate_plain(&result.plaintext, true)?;
-                        self.project(entry, &result.plaintext, received, None)?;
-                        matches!(result.plaintext, Plaintext::Unavailable)
+                        self.project(entry, &result.plaintext)?;
+                        if let Plaintext::Opened(bytes) = &result.plaintext {
+                            // The same rule as for a record that arrives.
+                            let whole = s == self.state.config.local && !delivered;
+                            payload = (!whole).then_some(bytes.as_slice());
+                        }
+                        payload.is_none() && result.plaintext == Plaintext::Unavailable
                     } else {
                         false
                     };
@@ -550,9 +600,14 @@ impl Batch<'_, '_> {
                     } else {
                         0
                     };
-                    self.adjust(a, s, id, charge, new)?;
-                    self.tx.execute("UPDATE sync_records SET status=?,unavailable=?,charge=? WHERE a=? AND id=?",
-                        params![status as u8,unavailable,new,a.as_bytes(),id.as_bytes()])?;
+                    self.adjust(a, s, n, charge, new)?;
+                    self.tx.execute(
+                        "UPDATE sync_records SET status=?,unavailable=?,charge=? WHERE record_no=?",
+                        params![status as u8, unavailable, new, n],
+                    )?;
+                    if let Some(payload) = payload {
+                        self.keep(n, &Kept::parts(self.tx, &envelope, payload)?)?;
+                    }
                     if status == Status::Key && old != Status::Key {
                         self.check_wraps(a, s, entry.key_id())?;
                     }
@@ -617,10 +672,11 @@ impl Batch<'_, '_> {
         let rows = self
             .tx
             .prepare(
-                "SELECT id,kind,hour,damage IS NOT NULL,seq IS NOT NULL,charge,size
-            FROM sync_records WHERE signer=? AND a=? AND id>? ORDER BY id LIMIT 1000",
+                "SELECT id,kind,hour,damage IS NOT NULL,seq IS NOT NULL,charge,size,record_no
+            FROM sync_records INDEXED BY sync_signer WHERE signer=(SELECT short FROM names WHERE id=?)
+            AND a=(SELECT short FROM names WHERE id=?) AND record_no>? ORDER BY record_no LIMIT 1000",
             )?
-            .query_map(params![s.as_bytes(), a.as_bytes(), p.cursor], |r| {
+            .query_map(params![s.as_bytes(), a.as_bytes(), p.after()?], |r| {
                 Ok((
                     EntryHash::from_bytes(r.get(0)?),
                     r.get::<_, Kind>(1)?,
@@ -629,15 +685,16 @@ impl Batch<'_, '_> {
                     r.get::<_, bool>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for &(id, kind, hour, damaged, included, old, size) in &rows {
+        for &(id, kind, hour, damaged, included, old, size, n) in &rows {
             if p.kind == JobKind::Inclusion {
                 let include = listed && !damaged;
                 if include != included {
                     let (set, key) = kind.key(id, records::saved_hour(hour)?)?;
-                    self.inclusion(a, set, key, include, None)?;
+                    self.inclusion(a, n, set, key, include, None)?;
                 }
             } else {
                 let charge = match kind {
@@ -653,8 +710,8 @@ impl Batch<'_, '_> {
                 };
                 if charge != old {
                     self.tx.execute(
-                        "UPDATE sync_records SET charge=? WHERE a=? AND id=?",
-                        params![charge, a.as_bytes(), id.as_bytes()],
+                        "UPDATE sync_records SET charge=? WHERE record_no=?",
+                        [charge, n],
                     )?;
                 }
                 if charge > 0 {
@@ -666,6 +723,6 @@ impl Batch<'_, '_> {
                 }
             }
         }
-        Ok(rows.get(K - 1).map(|row| row.0.as_bytes().to_vec()))
+        Ok(rows.get(K - 1).map(|row| row.7.to_be_bytes().to_vec()))
     }
 }

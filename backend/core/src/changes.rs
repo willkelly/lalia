@@ -8,12 +8,12 @@ use lalia_contract::{ChatStatus, StoreDamageRow};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use tokio::sync::watch;
 
-use crate::Summary;
 use crate::checkpoint::MaintenanceProblem;
 use crate::rebuild::chat_run_state_conn;
 use crate::store::CoreStore;
 use crate::summary::UNREAD_LIMIT;
 use crate::worker::StalledRun;
+use crate::{FeatureRegistry, Summary};
 
 /// An observation at the start of a serialized node mutation.
 pub struct StateObservation<T> {
@@ -22,6 +22,12 @@ pub struct StateObservation<T> {
 }
 
 impl CoreStore {
+    /// Grows with every row that a transaction changes, also one that is
+    /// rolled back. So compare it only around a commit that succeeded.
+    pub fn changes(&self) -> u64 {
+        self.conn.raw().total_changes()
+    }
+
     pub fn state_rev(&self) -> u64 {
         *self.wakes.global.state.borrow()
     }
@@ -82,7 +88,6 @@ pub(crate) fn chat_status(
                 next_nr,
                 done,
                 total,
-                due_ms: st.due_ms,
                 error: st.error.clone(),
             },
             None => ChatStatus::Preparing {
@@ -99,10 +104,16 @@ pub(crate) fn chat_status(
     }
 }
 
-fn summary(db: &Connection, chat: AudienceId) -> Result<Summary> {
+fn summary(db: &Connection, registry: &FeatureRegistry, chat: AudienceId) -> Result<Summary> {
     // Preparing and Stalled both have an unknown count. Their progress
     // and the view version are independent of settings.
-    Summary::read(db, chat, &chat_status(db, chat, 0, None)?, UNREAD_LIMIT)
+    Summary::read(
+        db,
+        registry,
+        chat,
+        &chat_status(db, chat, 0, None)?,
+        UNREAD_LIMIT,
+    )
 }
 
 // next_nr is an internal seek cursor. A pending page may have advanced it
@@ -137,6 +148,7 @@ pub(crate) struct Changes {
     pub(crate) listed: Option<BTreeSet<AudienceId>>,
     pub(crate) personal: Option<AudienceId>,
     version: u32,
+    registry: FeatureRegistry,
     global: bool,
     rows: BTreeSet<AudienceId>,
     notices: BTreeSet<(AudienceId, i64)>,
@@ -148,11 +160,16 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    pub(crate) fn new(version: u32) -> Self {
+    pub(crate) fn new(version: u32, registry: &FeatureRegistry) -> Self {
         Self {
             version,
+            registry: registry.clone(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn version(&self) -> u32 {
+        self.version
     }
 
     pub(crate) fn capture(&mut self, db: &Connection, chat: AudienceId) -> Result<()> {
@@ -169,20 +186,18 @@ impl Changes {
 
     pub(crate) fn capture_summary(&mut self, db: &Connection, chat: AudienceId) -> Result<()> {
         if let std::collections::btree_map::Entry::Vacant(e) = self.summaries.entry(chat)
-            // The choice for all channels stands at the Personal chat.
-            && (chat.is_personal_id()
-                || db
-                    .prepare("SELECT 1 FROM listed_chats WHERE chat=?1")?
-                    .exists([chat.as_bytes()])?)
+            && db
+                .prepare("SELECT 1 FROM listed_chats WHERE chat=?1")?
+                .exists([chat.as_bytes()])?
         {
-            e.insert(summary(db, chat)?);
+            e.insert(summary(db, &self.registry, chat)?);
         }
         Ok(())
     }
 
     pub(crate) fn capture_effects(&mut self, db: &Connection, source: AudienceId) -> Result<()> {
         let mut stmt = db.prepare(
-            "SELECT DISTINCT effect_chat FROM items WHERE chat=?1 AND effect_chat IS NOT NULL",
+            "SELECT DISTINCT effect_chat FROM items WHERE chat=(SELECT short FROM names WHERE id=?1) AND effect_chat IS NOT NULL",
         )?;
         for target in stmt.query_map([source.as_bytes()], |r| {
             r.get(0).map(AudienceId::from_bytes)
@@ -253,7 +268,7 @@ impl Changes {
     ) -> Result<BTreeSet<AudienceId>> {
         let mut changed = self.lifecycle;
         for (chat, before) in self.summaries {
-            self.global |= before != summary(&tx, chat)?;
+            self.global |= before != summary(&tx, &self.registry, chat)?;
         }
         if let Some(before) = self.marks
             && before != crate::summary::marks_ready(&tx)?
@@ -269,7 +284,7 @@ impl Changes {
         for (chat, before) in self.before {
             let after = chat_status(&tx, chat, self.version, None)?;
             if !same_status(&before, &after)
-                || (matches!(after, ChatStatus::Ready { .. }) && self.rows.contains(&chat))
+                || (!matches!(after, ChatStatus::Denied) && self.rows.contains(&chat))
             {
                 changed.insert(chat);
             }

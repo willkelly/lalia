@@ -54,6 +54,21 @@ String? dayAbove(List<Row> rows, int i, CalendarOffset offset, {int? now}) {
   );
 }
 
+const _months = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 String _dayLabel(DateTime day, DateTime? today, {bool compact = false}) {
   const weekdays = [
     'Monday',
@@ -64,21 +79,7 @@ String _dayLabel(DateTime day, DateTime? today, {bool compact = false}) {
     'Saturday',
     'Sunday',
   ];
-  const months = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
-  final month = months[day.month - 1];
+  final month = _months[day.month - 1];
   final weekday = weekdays[day.weekday - 1];
   if (today != null) {
     final days = DateTime.utc(
@@ -98,6 +99,19 @@ String _dayLabel(DateTime day, DateTime? today, {bool compact = false}) {
   if (!compact) return '$weekday, ${day.day} $month ${day.year}';
   final year = day.year == today?.year ? '' : ' ${day.year}';
   return '${weekday.substring(0, 3)}, ${day.day} ${month.substring(0, 3)}$year';
+}
+
+/// The day of [ms] in few characters.
+String shortDay(int ms, CalendarOffset offset, {required int now}) => _dayLabel(
+  calendarWall(ms, offset),
+  calendarWall(now, offset),
+  compact: true,
+);
+
+/// As in "March 2021".
+String monthOf(int ms, CalendarOffset offset) {
+  final day = calendarWall(ms, offset);
+  return '${_months[day.month - 1]} ${day.year}';
 }
 
 /// How long the local day still lasts. Where midnight is skipped or comes

@@ -8,13 +8,13 @@ import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
-    show Generator, booleans, integers, sampled;
+    show Generator, TestCase, booleans, integers, sampled;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/message_picture.dart';
-import 'package:lalia/ui/pane.dart' show Log;
+import 'package:lalia/ui/pane.dart' show Log, endSlack;
 
 import 'support/app.dart';
 import 'support/hegel.dart';
@@ -90,6 +90,7 @@ class _World {
                 Has.storeFault ||
                 Has.cannotSave ||
                 Has.noRoom => words(p.state),
+                Has.notThere => '/mnt/disk/films',
                 _ => null,
               },
               savedPath: p.state == Has.saved ? '/home/ada/p.png' : null,
@@ -149,7 +150,7 @@ class _World {
       expect(p.asked, isFalse, reason: '$after: asked twice');
       expect(p.row, isFalse, reason: after);
       expect(p.size, lessThanOrEqualTo(limit), reason: after);
-      expect(p.state, Has.nothing, reason: after);
+      expect(free, contains(p.state), reason: after);
       p
         ..asked = true
         ..open = true;
@@ -171,19 +172,19 @@ class _World {
     for (final p in pics.values) {
       final shown = inLog(p.id);
       if (shown.evaluate().isEmpty) continue;
-      final reason = '$after: picture ${p.id} ${p.state.name}';
+      final reason = '$after: picture ${p.id} ${p.seen.name}';
       expect(
         shown.evaluate().single.widget,
         p.row ? isA<MessageFile>() : isA<MessagePicture>(),
         reason: reason,
       );
-      final said = p.state == Has.fetching
+      final said = p.seen == Has.fetching
           ? '${byteProgress(p.size ~/ 2, p.size)} from kai'
-          : words(p.state);
+          : words(p.seen);
       String text(String said) => [byteSize(p.size), said].join(' · ');
       if (p.row) {
         expect(
-          within(p.id, find.byTooltip(rowButton(p.state), skipOffstage: false)),
+          within(p.id, find.byTooltip(rowButton(p.seen), skipOffstage: false)),
           findsOneWidget,
           reason: reason,
         );
@@ -195,7 +196,7 @@ class _World {
         }
         continue;
       }
-      if (!p.asked && p.state == Has.nothing && p.size <= limit) {
+      if (!p.asked && free.contains(p.seen) && p.size <= limit) {
         fail('$reason: was not asked for');
       }
       // The box: its size never changes.
@@ -213,7 +214,7 @@ class _World {
       final (width, height) = inline(p.shape!, all.width);
       expect(box.width, greaterThanOrEqualTo(width - 0.01), reason: reason);
       expect(box.height, greaterThanOrEqualTo(height - 0.01), reason: reason);
-      final here = has.contains(p.state);
+      final here = has.contains(p.seen);
       final pixels = within(
         p.id,
         find.byType(PicturePixels, skipOffstage: false),
@@ -237,7 +238,8 @@ class _World {
         }
       }
       // The words and the button.
-      final speaks = !here || p.state == Has.cannotSave;
+      final speaks =
+          !here || p.seen == Has.cannotSave || p.seen == Has.notThere;
       expect(
         within(
           p.id,
@@ -273,26 +275,53 @@ class _World {
 void main() {
   testWidgets('pictures in the chat', (tester) async {
     var elsewhere = 0;
-    // The topmost picture turned into a row that would lie above the edge, and
-    // into one that is higher than what was left of the picture.
-    var above = 0, higher = 0;
+    // A picture that lay partly above the edge turned into a row while the
+    // reader saw the beginning of a message below it, and one that filled the
+    // window turned into a row that would lie above the edge.
+    var passed = 0, above = 0;
     // A picture that cannot be read now stays one: the next state asks again.
     var unreadable = 0;
+    // Put away while there was nothing that the core could cancel, and shown
+    // again when it was there. The state came in this run, or was there from
+    // an earlier one: then this run never asked for the picture.
+    final put = {
+      for (final state in const [Has.noAccess, Has.unreadable])
+        for (final earlier in const [false, true])
+          (state: state, earlier: earlier): 0,
+    };
+    var back = 0;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await checkProperty((tc) async {
+
+    /// [opening] is put away and shown again before anything else happens.
+    /// With [fills] a reader begins at the second picture, which turns out to
+    /// be none: it fills the whole window, or a message begins below it.
+    Future<void> history(
+      TestCase tc, {
+      ({Has state, bool earlier})? opening,
+      bool? fills,
+    }) async {
       T draw<T>(Generator<T> g) => tc.draw(g);
+      final earlier = opening?.earlier ?? false;
+      final openingDeeds = opening == null
+          ? const <String>[]
+          : [
+              if (!earlier) ...['answer', 'state'],
+              ...['press', 'state', 'press'],
+            ];
       // Half of the histories have few kinds of steps: somebody reads and
       // scrolls while pictures turn out to be none.
-      final reads = draw(booleans());
+      final reads = fills != null || opening == null && draw(booleans());
       // Some readers begin with little of the second picture left at the top,
       // and it turns out to be none. Drawn freely this hardly ever happens.
-      final edge = reads && draw(booleans());
+      final edge = fills != null || reads && draw(booleans());
       // Only there a picture is higher than the row that takes its place.
       final (text, size) = edge
-          ? (1.0, const Size(1280, 800))
+          ? (1.0, Size(1280, fills == true ? 360 : 800))
           : (
               draw(sampled(const [1.0, 3.0])),
-              draw(sampled(const [Size(1280, 800), Size(320, 480)])),
+              opening != null
+                  ? const Size(1280, 800)
+                  : draw(sampled(const [Size(1280, 800), Size(320, 480)])),
             );
       tester.platformDispatcher.textScaleFactorTestValue = text;
       final core = PictureCore();
@@ -306,7 +335,7 @@ void main() {
         final pics = <int, Pic>{};
         // Of the others, half are about the buttons of one picture that this
         // device does not have yet.
-        final clicks = !reads && draw(booleans());
+        final clicks = opening != null || !reads && draw(booleans());
         const lineCount = 12, second = lineCount + 1;
         final lines = reads
             ? lineCount
@@ -341,7 +370,8 @@ void main() {
               : draw(sampled(Pixels.values)),
         )..state = Has.here;
         Pic missing(int id) =>
-            Pic(id, size: 2048, shape: const (4000, 3000), really: Pixels.good);
+            Pic(id, size: 2048, shape: const (4000, 3000), really: Pixels.good)
+              ..state = earlier ? opening!.state : Has.nothing;
         var next = 0;
         void grow(int count) {
           for (var i = 0; i < count; i++) {
@@ -396,11 +426,15 @@ void main() {
               ? position.extentAfter
               : 0.0;
           var unmasked = false;
+          String? turned;
           var stays = true;
           final leads = edge && step < 2;
           final p = pics[leads ? second : draw(sampled(pics.keys.toList()))]!;
-          // These begin with "Other folder" in the large view.
-          final deed = clicks && step < 2
+          // These begin with "Choose another folder" in the large view.
+          final putting = step < openingDeeds.length;
+          final deed = putting
+              ? openingDeeds[step]
+              : clicks && step < 2
               ? const ['state', 'large'][step]
               : leads
               ? const ['scroll', 'pixels'][step]
@@ -433,9 +467,16 @@ void main() {
           var what = '$deed ${p.id}';
           switch (deed) {
             case 'state':
-              final to = clicks && step == 0
+              final to = putting && !earlier && step == 1
+                  ? opening!.state
+                  : putting || clicks && step == 0
                   ? Has.here
-                  : draw(sampled([Has.here, Has.here, ...Has.values]));
+                  : draw(
+                      sampled([
+                        Has.here, Has.here, //
+                        ...Has.values,
+                      ]),
+                    );
               what = '$what to ${to.name}';
               p.state = to;
               stays = !p.row; // A file row grows with its words.
@@ -447,9 +488,52 @@ void main() {
                 p.id,
                 find.text(label, skipOffstage: false),
               );
+              if (putting) {
+                await world.layOut(p.id);
+                await tester.ensureVisible(at);
+                await world.settle();
+                stays = false;
+              }
               if (!world.reachable(at)) break;
               await tester.tap(at);
-              if (label == 'Show') p.open = p.asked = true;
+              if (label == 'Open') {
+                final missing = p.state == Has.notThere;
+                final does = missing ? 'Try again' : 'Cancel';
+                await tester.pumpAndSettle();
+                final again = find.descendant(
+                  of: find.byType(PictureView),
+                  matching: find.byTooltip(does),
+                );
+                expect(
+                  find.descendant(
+                    of: find.byType(PictureView),
+                    matching: find.byTooltip('Choose another folder'),
+                  ),
+                  findsOneWidget,
+                  reason: what,
+                );
+                await tester.ensureVisible(again);
+                await tester.pumpAndSettle();
+                await tester.tap(again);
+                world.expected.add((
+                  missing ? 'show_file' : 'cancel_file',
+                  p.id,
+                ));
+                await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+                await tester.pumpAndSettle();
+                expect(find.byType(PictureView), findsNothing, reason: what);
+                break;
+              }
+              final kind = (state: p.state, earlier: earlier);
+              if (label == 'Cancel' && put.containsKey(kind)) {
+                p.away = p.asked = true;
+                put.update(kind, (n) => n + 1);
+              }
+              if (label == 'Show') {
+                p.open = p.asked = true;
+                if (p.away && has.contains(p.state)) back++;
+                p.away = false;
+              }
               world.expected.add((
                 label == 'Show' ? 'show_file' : 'cancel_file',
                 p.id,
@@ -463,7 +547,7 @@ void main() {
               // What the core took on shows in the uses.
               if (of != null && error == null) {
                 switch (asked.op) {
-                  case 'show_file' when of.state == Has.nothing:
+                  case 'show_file' when free.contains(of.state):
                     of.state = Has.fetching;
                   case 'cancel_file' when rowButton(of.state) == 'Cancel':
                     of.state = Has.nothing;
@@ -487,10 +571,11 @@ void main() {
                   answer.complete(plainPicture(side < 8 ? 1 : 4, 3));
                 case Pixels.none:
                   answer.complete(null);
-                  if (!of!.row && has.contains(of.state)) {
+                  if (!of!.row && has.contains(of.seen)) {
                     // Known as soon as a question that still counts is
                     // answered; the row says which.
                     stays = false;
+                    turned = 'm${of.id}';
                     await world.settle();
                     unmasked = of.unmasked = store.state.notPictures.contains(
                       file.hash,
@@ -504,14 +589,21 @@ void main() {
                     }
                   }
                 case Pixels.unreadable:
-                  if (has.contains(of!.state)) unreadable++;
+                  if (has.contains(of!.seen)) unreadable++;
                   answer.completeError(Exception('cannot be read'));
               }
               what = '$what of ${of?.id} ${of?.really.name}';
             case 'scroll' when leads:
               final id = 'm$second';
               await world.layOut(second);
-              final left = draw(booleans())
+              final left = fills == true
+                  ? draw(
+                      integers(
+                        min: log.height.ceil(),
+                        max: world.places()[id]!.height.floor() - 10,
+                      ),
+                    )
+                  : draw(booleans())
                   ? draw(integers(min: 5, max: 60))
                   : draw(integers(min: 80, max: 230));
               what = '$what until $left of it are left';
@@ -567,10 +659,11 @@ void main() {
                 await world.settle();
                 stays = false;
               }
-              if (p.row || !has.contains(p.state) || !world.reachable(at)) {
+              if (p.row || !has.contains(p.seen) || !world.reachable(at)) {
                 break;
               }
-              if (p.state == Has.cannotSave) break; // The words are over it.
+              // The words are over it.
+              if (p.state == Has.cannotSave || p.state == Has.notThere) break;
               await tester.tap(at);
               await world.settle();
               final view = find.byType(PictureView);
@@ -624,7 +717,7 @@ void main() {
                   await tester.pumpAndSettle();
                   final other = find.descendant(
                     of: view,
-                    matching: find.byTooltip('Other folder'),
+                    matching: find.byTooltip('Choose another folder'),
                   );
                   await tester.ensureVisible(other);
                   await tester.pumpAndSettle();
@@ -651,12 +744,13 @@ void main() {
                   elsewhere++;
                 case 'save':
                   if (rowButton(p.state) == 'Download') {
-                    await tester.tap(
-                      find.descendant(
-                        of: view,
-                        matching: find.byTooltip('Download'),
-                      ),
+                    final download = find.descendant(
+                      of: view,
+                      matching: find.byTooltip('Download'),
                     );
+                    await tester.ensureVisible(download);
+                    await tester.pumpAndSettle();
+                    await tester.tap(download);
                     world.expected.add(('save_file', p.id));
                   }
                   await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -667,10 +761,15 @@ void main() {
           await world.settle();
           world.check('step $step: $what');
           if (unmasked && !store.state.conv(_chat).atEnd) {
-            // The reader keeps the first message that they see.
-            final MapEntry(:key, :value) = before.entries.lastWhere(
-              (e) => e.value.top <= log.top,
-              orElse: () => before.entries.first,
+            // The reader keeps the first message that begins on the screen, or
+            // else the one that fills it.
+            final MapEntry(:key, :value) = before.entries.firstWhere(
+              (e) =>
+                  e.value.top > log.top - endSlack && e.value.top < log.bottom,
+              orElse: () => before.entries.lastWhere(
+                (e) => e.value.top <= log.top,
+                orElse: () => before.entries.first,
+              ),
             );
             if (position.extentAfter > 0 && position.extentBefore > 0) {
               // Where it was. If it has just become a small row itself that
@@ -680,9 +779,9 @@ void main() {
               if (now == null) {
                 fail('step $step: $what: the reader lost message $key');
               }
-              if (value.top + now.height <= log.top) {
-                above++;
-                if (value.bottom - now.height < log.top - 1) higher++;
+              if (value.top + now.height <= log.top) above++;
+              if (before[turned] case final was? when key != turned) {
+                if (was.top < log.top && was.bottom > log.top) passed++;
               }
               final to = value.top + now.height > log.top
                   ? value.top
@@ -709,10 +808,21 @@ void main() {
         await tester.pumpWidget(const SizedBox());
         store.dispose();
       }
-    }, testCases: 60);
+    }
+
+    await checkProperty(history, testCases: 60);
+    // Drawn freely this hardly ever happens.
+    for (final opening in put.keys) {
+      await checkProperty((tc) => history(tc, opening: opening), testCases: 3);
+    }
+    for (final fills in const [false, true]) {
+      await checkProperty((tc) => history(tc, fills: fills), testCases: 5);
+    }
     expect(elsewhere, greaterThan(0));
-    expect(above, greaterThan(higher));
-    expect(higher, greaterThan(0));
+    expect(passed, greaterThan(0));
+    expect(above, greaterThan(0));
     expect(unreadable, greaterThan(0));
+    expect(put.values, everyElement(greaterThan(0)), reason: '$put');
+    expect(back, greaterThan(0));
   });
 }

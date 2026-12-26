@@ -11,7 +11,7 @@ use lalia_api::api::*;
 use lalia_node::roster::{Role, RosterError};
 use lalia_node::sync::profile::{ChannelRefusal, Member, Reach, Writer};
 use lalia_node::{
-    AudienceId, AudienceRecord, DeviceId, MemberId, NetworkId, RosterActor, RosterBody,
+    AudienceId, AudienceRecord, DeviceId, MemberId, NetworkId, RosterActor, RosterBody, STORE_FORM,
     SignedEnvelope, SigningKey, TypedRosterRequest, X25519Secret, blake3_hash, decode_cbor,
     encode_cbor, propose_roster_request, sign_roster,
 };
@@ -22,8 +22,8 @@ const DATABASE: &str = "lalia.sqlite3";
 const LOCK: &str = "lalia.sqlite3.writer";
 /// Names the folder with what a lost database left.
 const LOST: &str = "lost-database";
-/// What decoding says about the byte 0xff in place of a roster or key book.
-const NOT_A_MAP: &str = "cbor decode error: unexpected type break at position 0: expected map";
+/// What the service says with its roster: 2026-12-24.
+const SERVICE_TIME: u64 = 1_798_070_400_000;
 
 /// The saved keys, read only to prepare states that the API cannot leave.
 #[derive(Encode, Decode)]
@@ -43,6 +43,8 @@ struct Keys {
     signer: Option<[u8; 32]>,
     #[n(6)]
     opened: Option<bool>,
+    #[n(7)]
+    form: Option<u32>,
 }
 
 #[derive(Encode, Decode)]
@@ -68,11 +70,48 @@ enum Stop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Trouble {
     Damaged,
+    /// The identity has a key that only a later version knows.
+    Newer,
+    /// The number of its form is one that only a later version knows.
+    HigherForm,
+    /// An older version wrote it.
+    Unconverted,
+    /// The identity has today's number, and the database an older one. The
+    /// new one lies beside it.
+    HalfConverted,
+    /// The same without a new one, which no version leaves.
+    WrongForm,
     Old,
     IdentityLost,
     /// The saved roster, or the book of sender keys, does not decode.
     Roster,
     KeyBook,
+    /// The file is not even a database.
+    NoDatabase,
+    /// A database without the roster that it had.
+    NoRoster,
+    /// A database that does not say whose it is.
+    NoMode,
+}
+
+impl Trouble {
+    /// The person has to decide.
+    fn asks(self) -> bool {
+        matches!(
+            self,
+            Self::Roster
+                | Self::KeyBook
+                | Self::NoDatabase
+                | Self::NoRoster
+                | Self::WrongForm
+                | Self::NoMode
+        )
+    }
+
+    /// Any look at the database finds it, not only an opening.
+    fn at_once(self) -> bool {
+        self.asks() && !matches!(self, Self::Roster | Self::KeyBook)
+    }
 }
 
 /// One roster version and whom it lists: devices, and readers of General.
@@ -139,6 +178,8 @@ struct Profile {
     opened: bool,
     /// What a lost database left is still beside its place.
     beside: bool,
+    /// A start has found the loss, and no database has opened since.
+    seen: bool,
     /// All that lost databases left behind. Nobody may delete it.
     remains: Vec<Vec<u8>>,
     /// What the person wrote, as far as it is in the present database: the
@@ -156,6 +197,10 @@ impl Profile {
     fn lost(&self) -> bool {
         self.roster.is_none() && (self.opened || self.beside)
     }
+
+    fn asks(&self) -> bool {
+        self.trouble.as_ref().is_some_and(|(kind, _)| kind.asks())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +208,8 @@ struct Offer {
     network: usize,
     version: usize,
     form: Form,
+    /// What the clock of the service said. A command has no service.
+    time: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,6 +225,8 @@ enum Form {
 enum Input<'a> {
     Create(&'a str),
     Open,
+    /// The person goes on without the damaged database.
+    GoOn,
     Prepare(&'a str, Offer),
     Join(Offer),
     Admit(usize, usize),
@@ -189,6 +238,7 @@ impl Input<'_> {
         match self {
             Self::Create(_) => "create",
             Self::Open => "open",
+            Self::GoOn => "go on",
             Self::Prepare(..) => "prepare",
             Self::Join(_) => "join",
             Self::Admit(..) => "admit",
@@ -285,12 +335,42 @@ fn files(dir: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
     Some(found)
 }
 
+/// Every byte in the folder, also what SQLite keeps beside its database.
+fn everything(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(everything(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
+/// The saved identity as a later version writes it: `keys` more, the first
+/// unknown, then `more` as it is. The checksum is right for all of it.
+fn newer(saved: &[u8], keys: u8, more: &[u8]) -> Vec<u8> {
+    let (bytes, _): (ByteVec, [u8; 32]) = decode_cbor(saved).unwrap();
+    let mut bytes = Vec::from(bytes);
+    // The count in the head of the map, then the key 200 with a list in it.
+    bytes[0] += keys;
+    bytes.extend([0x18, 200, 0x82, 1, 2]);
+    bytes.extend(more);
+    let checksum = blake3_hash(&bytes);
+    encode_cbor(&(ByteVec::from(bytes), checksum)).unwrap()
+}
+
 /// The crash came before the identity was marked as opened.
 fn unmark(dir: &Path) {
-    let keys = Keys {
-        opened: None,
-        ..keys(dir)
-    };
+    rewrite(dir, |keys| keys.opened = None);
+}
+
+fn rewrite(dir: &Path, change: impl FnOnce(&mut Keys)) {
+    let mut keys = keys(dir);
+    change(&mut keys);
     let bytes = encode_cbor(&keys).unwrap();
     let checksum = blake3_hash(&bytes);
     let file = encode_cbor(&(ByteVec::from(bytes), checksum)).unwrap();
@@ -331,6 +411,7 @@ fn stop(dir: &Path, at: Stop) {
                     },
                     None,
                     std::sync::Arc::new(lalia_node::SystemClock),
+                    std::sync::Arc::new(lalia_screen::NoScreen),
                 ));
             assert!(opened.is_err(), "opened without a roster");
             assert!(database.exists());
@@ -361,6 +442,7 @@ impl World {
                 roster: None,
                 opened: false,
                 beside: false,
+                seen: false,
                 remains: Vec::new(),
                 posts: Vec::new(),
                 copy: None,
@@ -461,25 +543,31 @@ impl World {
         if me.session.is_some() {
             return Some(ApiError::ProfileInUse);
         }
+        let founder = matches!(me.saved, Saved::Founder(_));
+        let damaged = ApiError::Damaged { way_back: !founder };
         match me.trouble {
-            Some((Trouble::Damaged, _)) => return Some(ApiError::InvalidIdentity),
+            Some((Trouble::Damaged | Trouble::IdentityLost, _)) => {
+                return Some(ApiError::InvalidIdentity);
+            }
+            Some((Trouble::Newer | Trouble::HigherForm, _)) => return Some(ApiError::NewerProfile),
+            Some((Trouble::Unconverted, _)) => {
+                return Some(ApiError::IncompatibleStore(
+                    "this store has to be converted".into(),
+                ));
+            }
+            Some((Trouble::HalfConverted, _)) => {
+                return Some(ApiError::IncompatibleStore(format!(
+                    "the store has the form 0 and not {STORE_FORM}: its conversion did not finish"
+                )));
+            }
             Some((Trouble::Old, _)) => {
                 return Some(ApiError::IncompatibleStore("legacy join identity".into()));
             }
-            Some((Trouble::IdentityLost, _)) => {
-                return Some(ApiError::IncompatibleStore(
-                    "store without an identity".into(),
-                ));
+            Some((kind, _)) if kind.at_once() && !matches!(input, Input::GoOn) => {
+                return Some(damaged);
             }
-            Some((Trouble::Roster | Trouble::KeyBook, _)) | None => {}
+            Some(_) | None => {}
         }
-        let unreadable = match me.trouble {
-            Some((Trouble::Roster, _)) => Some(ApiError::Other(NOT_A_MAP.into())),
-            Some((Trouble::KeyBook, _)) => Some(ApiError::Other(format!(
-                "damaged sender_keys_store payload: {NOT_A_MAP}"
-            ))),
-            _ => None,
-        };
         let other = |offer: Offer| match me.saved {
             _ if offer.form == Form::Cut => {
                 let error = SignedEnvelope::from_bytes(&self.join(offer).roster_cbor);
@@ -494,7 +582,7 @@ impl World {
             Saved::Founder(_) | Saved::Joined(_) | Saved::Prepared | Saved::Nothing => None,
         };
         let closed = match (me.saved, me.roster) {
-            _ if unreadable.is_some() => unreadable,
+            _ if me.asks() => Some(damaged),
             _ if me.lost() => Some(ApiError::DatabaseLost),
             (Saved::Founder(_), _) | (Saved::Joined(_), Some(_)) => None,
             (Saved::Joined(_), None) | (Saved::Prepared | Saved::Nothing, _) => {
@@ -508,6 +596,8 @@ impl World {
                 Saved::Prepared | Saved::Joined(_) => Some(ApiError::ProfileNotFounder),
             },
             Input::Open => closed,
+            Input::GoOn if founder => closed,
+            Input::GoOn => Some(ApiError::DatabaseLost),
             Input::Prepare(_, offer) => other(offer),
             Input::Join(_) if me.saved == Saved::Nothing => Some(ApiError::ProfileNotPrepared),
             Input::Join(offer) => other(offer).or_else(|| {
@@ -518,7 +608,10 @@ impl World {
                     return Some(rejected(RosterError::WrongSigner));
                 }
                 let listed = &self.networks[offer.network].versions[offer.version].devices;
-                (me.roster.is_none() && !listed.contains(&p)).then_some(ApiError::ProfileNotJoined)
+                if me.roster.is_none() && !listed.contains(&p) {
+                    return Some(ApiError::ProfileNotJoined);
+                }
+                (me.lost() && offer.time.is_none()).then_some(ApiError::NoServiceTime)
             }),
             Input::Channel(change) => closed.or_else(|| self.change(p, change).err()),
             Input::Admit(who, network) => closed.or_else(|| match me.saved {
@@ -545,8 +638,31 @@ impl World {
             Input::Prepare(name, offer) => {
                 Output::Request(prepare_join(dir, name.into(), None, self.join(offer))?)
             }
+            Input::GoOn => {
+                let asks = StartStateDto::DatabaseUnreadable;
+                let founder = StartStateDto::FounderUnreadable;
+                let state = start_session(dir.clone(), true)?.state;
+                assert!([asks, founder].contains(&state), "{state:?}");
+                let after = go_on_without_database(dir)?;
+                assert!(after.session.is_none());
+                return Err(match after.state {
+                    StartStateDto::DatabaseLost if state == asks => ApiError::DatabaseLost,
+                    StartStateDto::FounderUnreadable if state == founder => {
+                        ApiError::Damaged { way_back: false }
+                    }
+                    StartStateDto::Open
+                    | StartStateDto::NotJoined
+                    | StartStateDto::DatabaseLost
+                    | StartStateDto::DatabaseUnreadable
+                    | StartStateDto::FounderUnreadable
+                    | StartStateDto::IdentityUnreadable => {
+                        panic!("{state:?}, then {:?}", after.state)
+                    }
+                });
+            }
             Input::Join(offer) => {
-                Output::Session(open_joined_session(dir, self.join(offer), true)?)
+                let join = self.join(offer);
+                Output::Session(open_signed_in_session(dir, join, offer.time, true)?)
             }
             Input::Admit(who, network) => {
                 let session = open_local_session(dir, true)?;
@@ -604,7 +720,16 @@ impl World {
         match input {
             Input::Create(name) => args("create", &[name]),
             // Only the app does these, and it cannot run here.
-            Input::Open | Input::Channel(_) => unreachable!("no command for this"),
+            Input::Open | Input::GoOn | Input::Channel(_) => {
+                unreachable!("no command for this")
+            }
+            Input::Join(offer) if offer.time.is_some() => {
+                // The app does this one too, so this very program stands for it.
+                command = Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "signed_in", "--ignored", "--nocapture"]);
+                command.env("SIGNED_IN", &self.profiles[p].dir);
+                command.env("SIGNED_IN_JOIN", text(&self.join(offer)));
+            }
             Input::Prepare(name, offer) => args("prepare", &[name, &text(&self.join(offer))]),
             Input::Join(offer) => args("join", &[&text(&self.join(offer))]),
             Input::Admit(who, network) => {
@@ -632,7 +757,7 @@ impl World {
         Ok(match input {
             Input::Create(_) | Input::Admit(..) => Output::Join(value(&output.stdout)),
             Input::Prepare(..) => Output::Request(value(&output.stdout)),
-            Input::Open | Input::Channel(_) | Input::Join(_) => {
+            Input::Open | Input::GoOn | Input::Channel(_) | Input::Join(_) => {
                 assert!(output.stdout.is_empty());
                 Output::Closed
             }
@@ -666,7 +791,25 @@ impl World {
         let dir = self.profiles[p].dir.clone();
         let expected = self.refusal(p, input);
         let before = files(&dir);
-        let result = if process {
+        let asked = self.profiles[p].asks();
+        if asked && expected == Some(ApiError::DatabaseLost) {
+            // All of it stays, with what only its WAL has.
+            let kept = [DATABASE.to_owned(), format!("{DATABASE}-wal")];
+            let kept = kept.iter().filter_map(|name| before.as_ref()?.get(name));
+            self.profiles[p].remains.extend(kept.cloned());
+        }
+        let newer = expected == Some(ApiError::NewerProfile);
+        let whole = newer.then(|| everything(&dir));
+        if newer {
+            // The sign-in may not go on to another folder either.
+            let hex = || hex::encode([1; 32]);
+            let folder = dir.to_str().unwrap().to_owned();
+            let signed_in = prepare_sign_in(folder, "ada".into(), hex(), hex(), hex());
+            assert_eq!(signed_in, Err(ApiError::NewerProfile));
+        }
+        // Only the app signs in, and never from the command line.
+        let signs_in = matches!(input, Input::Join(offer) if offer.time.is_some());
+        let result = if process && !signs_in {
             self.run(p, input)
         } else {
             // Typed here, so that the text below cannot hide a wrong reason.
@@ -674,6 +817,9 @@ impl World {
             assert_eq!(result.as_ref().err(), expected.as_ref());
             result.map_err(|e| e.to_string())
         };
+        if let Some(whole) = whole {
+            assert_eq!(everything(&dir), whole, "a newer profile was touched");
+        }
         let refused = expected.is_some();
         assert_eq!(
             result.as_ref().err().cloned(),
@@ -691,6 +837,11 @@ impl World {
                 assert_eq!(after.is_some(), before.is_some(), "touched before the name");
             }
             if expected == Some(ApiError::DatabaseLost) {
+                if asked {
+                    let me = &mut self.profiles[p];
+                    me.trouble = None;
+                    me.roster = None;
+                }
                 self.set_aside(p, before.unwrap(), after.unwrap());
             } else if self.profiles[p].session.is_none() {
                 assert_eq!(after.unwrap_or_default(), before.unwrap_or_default());
@@ -709,6 +860,9 @@ impl World {
             return false;
         };
         self.accepted(p, input, output);
+        if process && signs_in {
+            self.close(p);
+        }
         true
     }
 
@@ -721,20 +875,19 @@ impl World {
         mut after: BTreeMap<String, Vec<u8>>,
     ) {
         let me = &mut self.profiles[p];
-        for suffix in ["-wal", "-shm", "-journal"] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
             assert!(!after.contains_key(&format!("{DATABASE}{suffix}")));
         }
         assert_eq!(after.get("identity.cbor"), before.get("identity.cbor"));
         let mark = after.remove(LOST);
-        assert!(mark.is_some() || !me.beside);
         before.remove(LOST);
         // A later start finds the folder by what the file says.
-        let folder = mark.map(|text| match String::from_utf8(text) {
+        let folder = match String::from_utf8(mark.expect("nothing says that it is lost")) {
             Ok(text) => text.replace('\n', "/"),
             Err(_) => "backup-undated/".into(),
-        });
+        };
         for name in after.keys().filter(|name| !before.contains_key(*name)) {
-            assert!(name.starts_with(folder.as_ref().unwrap()), "{name}");
+            assert!(name.starts_with(&folder), "{name}");
         }
         let [before, after] = [before, after].map(|files| {
             let mut all: Vec<_> = files.into_values().collect();
@@ -744,15 +897,22 @@ impl World {
         assert_eq!(after, before);
         me.opened = true;
         me.beside = false;
+        me.seen = true;
+        // What only the WAL had is in the folder now, and not shown.
+        me.posts.clear();
     }
 
     fn accepted(&mut self, p: usize, input: Input, output: Output) {
         if !matches!(input, Input::Prepare(..)) {
+            let form = keys(&self.profiles[p].dir).form;
+            assert_eq!(form, Some(STORE_FORM), "an older version could open it");
             assert!(!self.profiles[p].dir.join(LOST).exists());
             self.profiles[p].opened = true;
             self.profiles[p].beside = false;
+            self.profiles[p].seen = false;
         }
         match input {
+            Input::GoOn => unreachable!("it never opens a session"),
             Input::Create(_) | Input::Open => {
                 let founded = self.profiles[p].saved == Saved::Nothing;
                 self.profiles[p].roster = self.profiles[p].roster.or(Some(0));
@@ -940,10 +1100,28 @@ impl World {
         }
     }
 
+    /// The database as it is while Lalia is closed.
+    fn stored(&mut self, p: usize) -> Store {
+        self.close(p);
+        let me = &self.profiles[p];
+        Store {
+            bytes: std::fs::read(me.dir.join(DATABASE)).unwrap(),
+            roster: me.roster.unwrap(),
+            posts: me.posts.clone(),
+        }
+    }
+
     /// Lose the store of a profile. With `first`, a crash came before it had
     /// a roster for the first time.
     fn stop(&mut self, p: usize, at: Stop, first: bool) {
         self.close(p);
+        if matches!(at, Stop::NoRoster) && !first {
+            // The file is there, and the identity knows that it had a roster.
+            let saved = std::fs::read(self.profiles[p].dir.join(DATABASE)).unwrap();
+            stop(&self.profiles[p].dir, at);
+            self.profiles[p].trouble = Some((Trouble::NoRoster, saved));
+            return;
+        }
         stop(&self.profiles[p].dir, at);
         if first {
             unmark(&self.profiles[p].dir);
@@ -953,18 +1131,21 @@ impl World {
         self.profiles[p].posts.clear();
     }
 
+    /// The database is lost, but not this file of it.
+    fn leave_beside(&mut self, p: usize, suffix: &str) {
+        let me = &mut self.profiles[p];
+        me.beside = true;
+        let left = format!("remains {}", me.remains.len()).into_bytes();
+        std::fs::write(me.dir.join(format!("{DATABASE}{suffix}")), &left).unwrap();
+        me.remains.push(left);
+    }
+
     /// The device loses power after the person wrote something, and then its
     /// database. The real WAL stays. Gives the file that is lost, without and
     /// with that WAL.
     fn crash(&mut self, p: usize, at: Stop, first: bool) -> [Store; 2] {
-        self.close(p);
-        let me = &self.profiles[p];
-        let database = me.dir.join(DATABASE);
-        let moved = Store {
-            bytes: std::fs::read(&database).unwrap(),
-            roster: me.roster.unwrap(),
-            posts: me.posts.clone(),
-        };
+        let moved = self.stored(p);
+        let database = self.profiles[p].dir.join(DATABASE);
         assert!(self.give(p, Input::Open, false));
         self.check_posts(p);
         let me = &mut self.profiles[p];
@@ -997,14 +1178,21 @@ impl World {
         [moved, whole]
     }
 
-    /// The person puts a database back. Only with its own WAL may Lalia not
-    /// have been started in between.
-    fn put_back(&mut self, p: usize, store: Store, with_wal: bool) {
-        if self.profiles[p].beside && !with_wal {
+    /// The person puts a database back, or before that starts Lalia, which
+    /// then finds the loss.
+    fn put_back(&mut self, p: usize, store: Store, with_wal: bool, started: bool) {
+        if started {
             assert!(!self.give(p, Input::Open, false));
         }
         let me = &mut self.profiles[p];
-        std::fs::write(me.dir.join(DATABASE), store.bytes).unwrap();
+        me.trouble = None;
+        std::fs::write(me.dir.join(DATABASE), &store.bytes).unwrap();
+        if me.seen && matches!(me.saved, Saved::Joined(_)) {
+            me.remains.push(store.bytes);
+            me.posts.clear();
+            self.join_again(p);
+            return;
+        }
         me.roster = Some(store.roster);
         if with_wal {
             me.remains.pop();
@@ -1022,6 +1210,32 @@ impl World {
         }
     }
 
+    /// What somebody put back after a start had found the loss does not open.
+    /// Only a join makes a database that does. This one stops before it
+    /// removes the mark, and nobody can tell its database from a copy, so the
+    /// person joins once more. The folder then holds two databases.
+    fn join_again(&mut self, p: usize) {
+        assert!(!self.give(p, Input::Open, false), "a copy was trusted");
+        let mark = self.profiles[p].dir.join(LOST);
+        let saved = std::fs::read(&mark).unwrap();
+        let join = Input::Join(self.newest(self.network(p)));
+        if self.refusal(p, join).is_some() {
+            return;
+        }
+        assert!(self.give(p, join, false));
+        self.close(p);
+        std::fs::write(mark, saved).unwrap();
+        let me = &mut self.profiles[p];
+        me.remains
+            .push(std::fs::read(me.dir.join(DATABASE)).unwrap());
+        me.roster = None;
+        assert!(!self.give(p, Input::Open, false), "an old mark was ignored");
+        assert!(self.give(p, join, false));
+        self.close(p);
+        assert!(self.give(p, Input::Open, false));
+        self.close(p);
+    }
+
     /// The chat shows what the database had, no more and no less.
     fn check_posts(&self, p: usize) {
         let me = &self.profiles[p];
@@ -1034,6 +1248,7 @@ impl World {
             chat_id_hex: chat.clone(),
             feature: FeatureDto::Chat,
             item: None,
+            at: None,
             limit: 50,
         };
         show_windows(session.session_id, 1, vec![window], vec![]).unwrap();
@@ -1059,25 +1274,49 @@ impl World {
         let identity = me.dir.join("identity.cbor");
         let old = me.dir.join("join_identity.cbor");
         let possible = match kind {
-            Trouble::Damaged => me.saved != Saved::Nothing,
+            Trouble::Damaged | Trouble::Newer | Trouble::HigherForm => me.saved != Saved::Nothing,
+            Trouble::Unconverted if me.saved == Saved::Prepared && me.trouble.is_none() => {
+                // Without a database there is nothing to convert.
+                rewrite(&me.dir, |keys| keys.form = None);
+                false
+            }
             Trouble::Old => me.dir.exists(),
             // Also if only the remains of the database are left.
             Trouble::IdentityLost => files(&me.dir)
                 .is_some_and(|f| f.keys().any(|n| n.starts_with(DATABASE) || n == LOST)),
-            Trouble::Roster | Trouble::KeyBook => me.roster.is_some(),
+            Trouble::Roster
+            | Trouble::KeyBook
+            | Trouble::NoDatabase
+            | Trouble::NoRoster
+            | Trouble::NoMode
+            | Trouble::WrongForm
+            | Trouble::Unconverted
+            | Trouble::HalfConverted => me.roster.is_some(),
         };
         if me.session.is_some() || me.trouble.is_some() || !possible {
             return false;
         }
         let database = me.dir.join(DATABASE);
         let saved = match kind {
-            Trouble::Roster | Trouble::KeyBook => std::fs::read(&database).unwrap(),
-            Trouble::Damaged | Trouble::Old | Trouble::IdentityLost => {
-                std::fs::read(&identity).unwrap_or_default()
-            }
+            Trouble::Roster
+            | Trouble::KeyBook
+            | Trouble::NoDatabase
+            | Trouble::NoRoster
+            | Trouble::NoMode
+            | Trouble::WrongForm
+            | Trouble::HalfConverted => std::fs::read(&database).unwrap(),
+            Trouble::Damaged
+            | Trouble::Newer
+            | Trouble::HigherForm
+            | Trouble::Unconverted
+            | Trouble::Old
+            | Trouble::IdentityLost => std::fs::read(&identity).unwrap_or_default(),
         };
+        // The damage stays in the WAL, so that a changed WAL shows too.
         let spoil = |sql| {
             let db = rusqlite::Connection::open(&database).unwrap();
+            let keep = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+            db.set_db_config(keep, true).unwrap();
             assert_eq!(db.execute(sql, []).unwrap(), 1);
         };
         match kind {
@@ -1086,10 +1325,34 @@ impl World {
                 bytes[saved.len() / 2] ^= 1;
                 std::fs::write(identity, bytes).unwrap();
             }
+            Trouble::Newer => {
+                // Damaged as well: it goes on after its end, or has two names.
+                for (keys, more) in [(1, &[0][..]), (2, &[3, 0x61, b'x'])] {
+                    std::fs::write(&identity, newer(&saved, keys, more)).unwrap();
+                    let before = everything(&me.dir);
+                    let dir = me.dir.to_str().unwrap().to_owned();
+                    let opened = open_local_session(dir, true).map(|s| s.session_id);
+                    assert_eq!(opened, Err(ApiError::InvalidIdentity), "{more:?}");
+                    assert_eq!(everything(&me.dir), before);
+                }
+                std::fs::write(identity, newer(&saved, 1, &[])).unwrap();
+            }
+            Trouble::HigherForm => rewrite(&me.dir, |keys| keys.form = Some(STORE_FORM + 1)),
+            Trouble::Unconverted => rewrite(&me.dir, |keys| keys.form = None),
+            Trouble::HalfConverted | Trouble::WrongForm => {
+                let db = rusqlite::Connection::open(&database).unwrap();
+                db.pragma_update(None, "user_version", 0).unwrap();
+                if kind == Trouble::HalfConverted {
+                    std::fs::write(me.dir.join("lalia.new"), b"new").unwrap();
+                }
+            }
             Trouble::Old => std::fs::write(old, b"old").unwrap(),
             Trouble::IdentityLost => std::fs::remove_file(identity).unwrap(),
             Trouble::Roster => spoil("UPDATE meta SET v=x'ff' WHERE k='latest_roster_env'"),
             Trouble::KeyBook => spoil("REPLACE INTO sender_keys_store VALUES (1, x'ff')"),
+            Trouble::NoDatabase => std::fs::write(&database, [0x5a; 8192]).unwrap(),
+            Trouble::NoRoster => spoil("DELETE FROM meta WHERE k='latest_roster_env'"),
+            Trouble::NoMode => spoil("DELETE FROM meta WHERE k='store_mode'"),
         }
         me.trouble = Some((kind, saved));
         true
@@ -1102,11 +1365,34 @@ impl World {
             Some((Trouble::Old, _)) => {
                 std::fs::remove_file(me.dir.join("join_identity.cbor")).unwrap();
             }
-            Some((Trouble::Damaged | Trouble::IdentityLost, saved)) => {
+            Some((
+                Trouble::Damaged
+                | Trouble::Newer
+                | Trouble::HigherForm
+                | Trouble::Unconverted
+                | Trouble::IdentityLost,
+                saved,
+            )) => {
                 std::fs::write(me.dir.join("identity.cbor"), saved).unwrap();
             }
-            Some((Trouble::Roster | Trouble::KeyBook, saved)) => {
+            Some((
+                Trouble::Roster
+                | Trouble::KeyBook
+                | Trouble::NoDatabase
+                | Trouble::NoRoster
+                | Trouble::NoMode
+                | Trouble::WrongForm
+                | Trouble::HalfConverted,
+                saved,
+            )) => {
+                std::fs::remove_file(me.dir.join("lalia.new")).ok();
                 std::fs::write(me.dir.join(DATABASE), saved).unwrap();
+                for suffix in ["-wal", "-shm"] {
+                    let left = me.dir.join(format!("{DATABASE}{suffix}"));
+                    if left.exists() {
+                        std::fs::remove_file(left).unwrap();
+                    }
+                }
             }
         }
     }
@@ -1190,6 +1476,7 @@ impl World {
             network,
             version: self.networks[network].versions.len() - 1,
             form: Form::Good,
+            time: Some(SERVICE_TIME),
         }
     }
 
@@ -1198,6 +1485,9 @@ impl World {
         let me = &self.profiles[p];
         if self.networks.is_empty() {
             return Some((p, Input::Create("first")));
+        }
+        if me.asks() && !matches!(me.saved, Saved::Founder(_)) {
+            return Some((p, Input::GoOn));
         }
         Some(match me.saved {
             Saved::Nothing => (
@@ -1334,6 +1624,7 @@ impl World {
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
+                at: None,
             })
             .collect();
         for id in [a, b] {
@@ -1374,15 +1665,37 @@ fn pick(tc: &TestCase, len: usize) -> usize {
 
 #[test]
 fn every_history_can_still_join() {
-    let mut unseen = 0;
-    Hegel::new(|tc| history(tc, &mut unseen))
+    Hegel::new(history)
         .settings(Settings::new().test_cases(150).show_statistics(true))
         .run();
-    eprintln!("joins cut off on a loss that no start had seen: {unseen}");
-    assert!(unseen > 0, "nothing shows that the mark comes first");
 }
 
-fn history(tc: TestCase, unseen: &mut usize) {
+/// Only what is left beside its place tells that there was a database, and a
+/// join moves that away. If it is cut off then, the mark has to tell of the
+/// loss, so it comes before the new database. The histories above draw this too,
+/// but not each time.
+#[test]
+fn a_join_that_is_cut_off_still_tells_of_the_loss_that_it_found() {
+    let mut w = World::new();
+    assert!(w.give(0, Input::Create("first"), false));
+    while w.profiles[1].roster.is_none() {
+        let (p, input) = w.next(1).unwrap();
+        w.close(p);
+        assert!(w.give(p, input, false));
+    }
+    w.stop(1, Stop::NoFile, true);
+    w.leave_beside(1, "-wal");
+    let (p, join) = w.next(1).unwrap();
+    assert!(p == 1 && matches!(join, Input::Join(_)));
+    assert_eq!(w.refusal(1, join), None);
+    let me = &w.profiles[1];
+    assert!(me.beside && !me.opened, "something else tells of the loss");
+    // The start after it is told of the loss.
+    w.cut_off(1, join);
+    w.settle();
+}
+
+fn history(tc: TestCase) {
     let mut w = World::new();
     let mut joins = None;
     for _ in 0..tc.draw(gs::integers::<usize>().max_value(40)) {
@@ -1418,6 +1731,7 @@ fn history(tc: TestCase, unseen: &mut usize) {
                     Form::Forged,
                     Form::Cut,
                 ][pick(&tc, 6)],
+                time: newest.time.filter(|_| pick(&tc, 4) > 0),
                 ..newest
             }
         });
@@ -1512,32 +1826,49 @@ fn history(tc: TestCase, unseen: &mut usize) {
             (7 | 8, Some(offer)) => Input::Join(offer),
             (9, _) => {
                 w.close(p);
-                let me = &mut w.profiles[p];
-                if let Some(roster) = me.roster
-                    && me.trouble.is_none()
-                {
+                if w.profiles[p].roster.is_some() && w.profiles[p].trouble.is_none() {
                     tc.event("copied");
-                    me.copy = Some(Store {
-                        bytes: std::fs::read(me.dir.join(DATABASE)).unwrap(),
-                        roster,
-                        posts: me.posts.clone(),
-                    });
+                    w.profiles[p].copy = Some(w.stored(p));
                 }
                 continue;
             }
             (10, _) => {
                 let kind = [
                     Trouble::Damaged,
+                    Trouble::Newer,
                     Trouble::Old,
                     Trouble::IdentityLost,
                     Trouble::Roster,
                     Trouble::KeyBook,
-                ][pick(&tc, 5)];
+                    Trouble::HigherForm,
+                    Trouble::Unconverted,
+                    Trouble::HalfConverted,
+                    Trouble::NoDatabase,
+                    Trouble::NoRoster,
+                    Trouble::NoMode,
+                    Trouble::WrongForm,
+                ][pick(&tc, 13)];
                 w.close(p);
                 if w.trouble(p, kind) {
                     tc.event(format!("{kind:?}"));
                 } else {
                     w.repair(p);
+                }
+                continue;
+            }
+            (18.., _) if at.is_none() => {
+                let kinds = [
+                    Trouble::Roster,
+                    Trouble::KeyBook,
+                    Trouble::NoDatabase,
+                    Trouble::NoRoster,
+                    Trouble::NoMode,
+                    Trouble::WrongForm,
+                ];
+                let kind = kinds[pick(&tc, 6)];
+                w.close(p);
+                if w.trouble(p, kind) {
+                    tc.event(format!("{kind:?}, {:?}", w.profiles[p].saved));
                 }
                 continue;
             }
@@ -1553,17 +1884,18 @@ fn history(tc: TestCase, unseen: &mut usize) {
                     // As a profile from before the mark: only the remains tell.
                     let first = beside && pick(&tc, 3) > 0;
                     let crash = beside && tc.draw(gs::booleans());
-                    let mut left = None;
-                    if crash {
-                        left = Some(w.crash(p, at, first));
+                    let [moved, whole] = if crash {
+                        let left = w.crash(p, at, first);
                         let marked = w.profiles[p].opened;
                         tc.event(format!("crash, {at:?}, marked {marked}"));
+                        left
                     } else {
+                        let moved = w.stored(p);
                         w.stop(p, at, first);
-                    }
+                        [moved.clone(), moved]
+                    };
                     if beside && !crash {
                         tc.event(format!("remains, {at:?}, marked {}", !first));
-                        let me = &mut w.profiles[p];
                         // Mostly the WAL. Only that one tells of a database if an
                         // empty one is still there.
                         let suffixes = ["-wal", "-wal", "-wal", "-shm", "-journal"];
@@ -1573,10 +1905,7 @@ fn history(tc: TestCase, unseen: &mut usize) {
                             5
                         };
                         let suffix = suffixes[pick(&tc, kinds)];
-                        me.beside = true;
-                        let left = format!("remains {}", me.remains.len()).into_bytes();
-                        std::fs::write(me.dir.join(format!("{DATABASE}{suffix}")), &left).unwrap();
-                        me.remains.push(left);
+                        w.leave_beside(p, suffix);
                     }
                     // Otherwise the person may put a database back.
                     if first && pick(&tc, 3) > 0 {
@@ -1584,19 +1913,21 @@ fn history(tc: TestCase, unseen: &mut usize) {
                         continue;
                     }
                     let me = &w.profiles[p];
-                    let (store, with_wal) = match (pick(&tc, 4), left) {
-                        (0 | 1, _) => (me.copy.clone(), false),
-                        (2, Some([moved, _])) => (Some(moved), false),
-                        (3, Some([_, whole])) => (Some(whole), me.beside),
+                    let (store, with_wal) = match pick(&tc, 6) {
+                        0 | 1 => (me.copy.clone().unwrap_or(moved), false),
+                        2 => (moved, false),
+                        3 | 4 if crash => (whole, me.beside),
                         _ => continue,
                     };
-                    if let Some(store) = store {
-                        let older = store.roster < w.newest(w.network(p)).version;
-                        tc.event(format!(
-                            "put back, crash {crash}, with its WAL {with_wal}, older {older}"
-                        ));
-                        w.put_back(p, store, with_wal);
-                    }
+                    // A WAL that is not its own would make the database unreadable.
+                    let started = !with_wal && (me.beside || tc.draw(gs::booleans()));
+                    let older = store.roster < w.newest(w.network(p)).version;
+                    let seen = me.seen || started;
+                    tc.event(format!(
+                        "put back, {:?}, crash {crash}, with its WAL {with_wal}, older {older}, seen {seen}",
+                        w.profiles[p].saved
+                    ));
+                    w.put_back(p, store, with_wal, started);
                 }
                 continue;
             }
@@ -1617,7 +1948,16 @@ fn history(tc: TestCase, unseen: &mut usize) {
             tc.event("damaged mark");
             std::fs::write(mark, b"\xff").unwrap();
         }
-        let process = process && !matches!(input, Input::Open | Input::Channel(_));
+        let process = process && !matches!(input, Input::Open | Input::GoOn | Input::Channel(_));
+        let mut input = input;
+        if let Input::Join(offer) = &mut input
+            && process
+            && first_sight.is_none()
+        {
+            // Whoever types the command has no answer of the service. Those
+            // that must get through are the app's.
+            offer.time = None;
+        }
         let before = w.profiles[p].saved;
         let label = input.verb();
         let refusal = w.refusal(p, input);
@@ -1635,8 +1975,6 @@ fn history(tc: TestCase, unseen: &mut usize) {
             && matches!(input, Input::Create(_) | Input::Join(_))
             && (first_sight.is_some() || pick(&tc, if w.profiles[p].lost() { 2 } else { 3 }) == 0)
         {
-            let me = &w.profiles[p];
-            *unseen += usize::from(me.beside && !me.opened);
             tc.event(format!("{label} cut off, lost {}", w.profiles[p].lost()));
             w.cut_off(p, input);
         }
@@ -1666,8 +2004,18 @@ fn kind(reason: &ApiError) -> String {
     text.split('(').next().unwrap_or_default().to_owned()
 }
 
-/// `tool/desktop-pack.py` refuses a library that holds this mark, because the
-/// hooks for tests can end the app. This program holds the hooks too.
+/// Not a test: the process that a history cuts off while the app joins.
+#[test]
+#[ignore = "started by the histories"]
+fn signed_in() {
+    let dir = std::env::var("SIGNED_IN").unwrap();
+    let join = value(std::env::var("SIGNED_IN_JOIN").unwrap().as_bytes());
+    let joined = open_signed_in_session(dir, join, Some(SERVICE_TIME), true).unwrap();
+    close_session(joined.session_id).unwrap();
+}
+
+/// `tool/hook_check.py` refuses a program that holds this mark, because the hooks
+/// for tests can end the app. This program holds the hooks too.
 #[test]
 fn a_build_with_the_hooks_for_tests_has_the_mark() {
     let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/src/fault.rs");

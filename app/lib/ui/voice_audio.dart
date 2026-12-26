@@ -1,38 +1,64 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:flutter/material.dart';
 
-import '../core/protocol.dart' show VoiceRoute;
+import '../core/voice.dart' show VoiceEffect;
+import '../core/voice_runner.dart';
+import 'model.dart';
 import 'pane.dart' show Glyph;
 import 'theme.dart';
-import 'voice_channel.dart';
+import 'voice_level.dart' show SpeechLevel;
+import 'voice_menu.dart';
 
-/// Mounted for one call, including its final audio error. The channel carries local
-/// route intent; only peer snapshots may describe the mic as muted.
+/// Mounted for one join. The runner's list says which devices there are; only
+/// the core says what the microphone does.
 class VoiceAudio extends StatefulWidget {
   const VoiceAudio({
     super.key,
-    required this.generation,
-    required this.route,
-    required this.selectable,
+    required this.effectsOff,
+    required this.mark,
+    required this.applyMutes,
+    required this.onEvent,
+    required this.settings,
     required this.controls,
   });
-  final int generation;
-  final VoiceRoute route;
-  final bool selectable;
-  final Widget Function(Widget? audio, String? notice) controls;
+  final Set<VoiceEffect> effectsOff;
+
+  /// How sure it must be that I speak. Null: automatic.
+  final int? mark;
+
+  /// Whether the microphone stays closed after a change of device.
+  final bool applyMutes;
+  final void Function(UiEvent event) onEvent;
+
+  /// The devices and the level are null before the worker has said anything.
+  final Widget Function(
+    AudioDevices? devices,
+    VoiceRunner runner,
+    ValueListenable<SpeechLevel?> level,
+  )
+  settings;
+  final Widget Function(List<Widget> audio, String? notice) controls;
 
   @override
   State<VoiceAudio> createState() => _VoiceAudioState();
 }
 
 class _VoiceAudioState extends State<VoiceAudio> {
-  static const runner = ChannelVoiceRunner();
+  final runner = VoiceRunner();
+  final _level = ValueNotifier<SpeechLevel?>(null);
   AudioDevices? _devices;
   AudioChoice? _choice;
   String? _notice;
   late VoidCallback _unsubscribe;
-  int _revision = -1;
+  int _revision = -1, _generation = -1, _told = 0;
   final _menu = MenuController();
   bool _applying = false;
+
+  /// The microphone that I know of: the last one in use, or the one I chose.
+  /// Null when the next one is no surprise.
+  String? _microphone;
 
   @override
   void initState() {
@@ -41,8 +67,51 @@ class _VoiceAudioState extends State<VoiceAudio> {
   }
 
   void _subscribe() {
-    _unsubscribe = runner.listen(_update);
-    runner.devices().then(_update);
+    _unsubscribe = runner.listen((call) {
+      switch ((call.method, call.arguments)) {
+        case ('devices', final value):
+          _told++;
+          _update(value);
+        case ('sending', [final int opening, final bool on]):
+          widget.onEvent(VoiceSends(opening, on: on));
+        case ('speaking', [final int generation, final List<Object?> ids])
+            when generation >= _generation:
+          _generation = generation;
+          widget.onEvent(VoiceHears({...ids.whereType<String>()}));
+        case ('microphone', [final String name]):
+          if (_microphone != null && _microphone != name) {
+            widget.onEvent(MicrophoneMoved(name));
+          }
+          _microphone = name;
+        case ('noise', [final int state]):
+          widget.onEvent(
+            NoiseTold(switch (state) {
+              2 => NoiseGaveUp.tooSlow,
+              3 => NoiseGaveUp.broken,
+              _ => null,
+            }),
+          );
+        case ('level', [_, final int heard, final int mark]):
+          _level.value = (heard: heard, mark: mark);
+      }
+    });
+    final told = _told;
+    // An answer from before it says less than what came by itself.
+    runner.devices().then((value) {
+      if (_told == told) _update(value);
+    });
+    unawaited(runner.signs());
+    unawaited(runner.effects(off: widget.effectsOff));
+    unawaited(runner.mark(widget.mark));
+  }
+
+  @override
+  void didUpdateWidget(VoiceAudio old) {
+    super.didUpdateWidget(old);
+    if (!setEquals(old.effectsOff, widget.effectsOff)) {
+      unawaited(runner.effects(off: widget.effectsOff));
+    }
+    if (old.mark != widget.mark) unawaited(runner.mark(widget.mark));
   }
 
   @override
@@ -57,42 +126,57 @@ class _VoiceAudioState extends State<VoiceAudio> {
     _subscribe();
   }
 
+  @override
+  void dispose() {
+    _level.dispose();
+    super.dispose();
+  }
+
   void _update(Object? value) {
     if (!mounted || value is! List<Object?> || value.isEmpty) return;
     final revision = value.first;
-    if (revision is! int || revision <= _revision) return;
-    final devices = widget.selectable ? AudioDevices.read(value) : null;
+    if (revision is! int || revision < _revision) return;
+    final same = revision == _revision;
+    final devices = AudioDevices.read(value);
     setState(() {
       _revision = revision;
-      _notice = AudioDevices.notice(
-        value,
-        widget.generation,
-        live: widget.selectable,
-      );
-      _devices = devices?.generation == widget.generation ? devices : null;
-      _choice = _devices?.current;
-      _applying = false;
+      _notice = AudioDevices.notice(value);
+      _devices = devices;
+      if (!same || _choice == null) _choice = _devices?.current;
     });
+    widget.onEvent(
+      DevicesListed(
+        microphones: devices?.hasMicrophone,
+        missing: devices?.missing,
+        speaker: devices?.channels != 0,
+      ),
+    );
   }
 
   Future<void> _apply(AudioDevices devices, AudioChoice choice) async {
     if (!mounted ||
         !_menu.isOpen ||
         _applying ||
-        devices != _devices ||
+        devices.revision != _devices?.revision ||
         choice != _choice) {
       return;
     }
     setState(() => _applying = true);
+    final before = _microphone;
+    if (choice.input != devices.current.input) {
+      _microphone = devices.microphoneOf(choice);
+    }
     final accepted = await runner.apply(devices, choice);
-    if (!mounted || devices != _devices) return;
+    if (!mounted) return;
+    // A newer list may have come before this answer.
     setState(() {
       _applying = false;
-      _choice = devices.current;
+      _choice = _devices?.current;
     });
     if (accepted) {
       if (_menu.isOpen) _menu.close();
     } else {
+      _microphone = before;
       _update(await runner.devices());
     }
   }
@@ -102,47 +186,29 @@ class _VoiceAudioState extends State<VoiceAudio> {
     final devices = _devices;
     final choice = _choice;
     if (devices == null || choice == null) {
-      return widget.controls(null, _notice);
+      return widget.controls([
+        widget.settings(devices, runner, _level),
+      ], _notice);
     }
-    final size = MediaQuery.sizeOf(context);
-    return widget.controls(
-      MenuAnchor(
+    return widget.controls([
+      widget.settings(devices, runner, _level),
+      VoiceMenu(
         controller: _menu,
-        alignmentOffset: Offset(0, size.width < 720 ? 36 : 12),
         onClose: () {
           if (mounted) setState(() => _choice = _devices?.current);
         },
-        builder: (_, controller, _) => IconButton(
+        button: (toggle, _) => IconButton(
           tooltip: 'Audio',
-          onPressed: _applying
-              ? null
-              : controller.isOpen
-              ? controller.close
-              : controller.open,
-          icon: const Glyph(Icons.tune, size: 20),
+          onPressed: _applying ? null : toggle,
+          icon: const Glyph(Icons.speaker_outlined, size: 20),
         ),
-        menuChildren: [
-          SizedBox(
-            width: (size.width - 32).clamp(0.0, 340.0),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: size.height * .55),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: _options(devices, choice),
-              ),
-            ),
-          ),
-        ],
+        children: [_options(devices, choice)],
       ),
-      _notice,
-    );
+    ], _notice);
   }
 
   Widget _options(AudioDevices devices, AudioChoice choice) {
     final current = devices.current;
-    final stereo = devices.outputs.any(
-      (d) => d.index == choice.output && d.stereo,
-    );
     Widget choices(String title, List<AudioDevice> items, bool output) =>
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -159,14 +225,13 @@ class _VoiceAudioState extends State<VoiceAudio> {
                     onSelected: _applying
                         ? null
                         : (_) {
-                            if (devices != _devices) return;
+                            if (devices.revision != _devices?.revision) {
+                              return;
+                            }
                             setState(
                               () => _choice = (
                                 output: output ? device.index : choice.output,
                                 input: output ? choice.input : device.index,
-                                headphones:
-                                    choice.headphones &&
-                                    (!output || choice.output == device.index),
                               ),
                             );
                           },
@@ -181,47 +246,17 @@ class _VoiceAudioState extends State<VoiceAudio> {
       key: ValueKey(devices.revision),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        choices(
-          widget.route == VoiceRoute.headphones
-              ? 'Output · Spatial audio'
-              : 'Output · Mono (echo control)',
-          devices.outputs,
-          true,
-        ),
+        choices('Output', devices.outputs, true),
         choices('Microphone', devices.inputs, false),
-        if (stereo)
-          ChoiceChip(
-            label: const Text('Use headphones for spatial audio'),
-            selected: choice.headphones,
-            onSelected: _applying
-                ? null
-                : (on) {
-                    if (devices != _devices) return;
-                    setState(
-                      () => _choice = (
-                        output: choice.output,
-                        input: choice.input,
-                        headphones: on,
-                      ),
-                    );
-                  },
-          ),
-        if (current.headphones &&
-            (choice.output != current.output || !choice.headphones))
-          const Text('Leaving headphones may play this call through speakers.'),
         Wrap(
           children: [
-            TextButton(
-              autofocus: true,
-              onPressed: _menu.close,
-              child: const Text('Cancel'),
-            ),
+            TextButton(onPressed: _menu.close, child: const Text('Cancel')),
             FilledButton(
               key: ValueKey(choice),
               onPressed: choice == current || _applying
                   ? null
                   : () => _apply(devices, choice),
-              child: const Text('Apply and mute'),
+              child: Text(widget.applyMutes ? 'Apply and mute' : 'Apply'),
             ),
           ],
         ),

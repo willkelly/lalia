@@ -1,6 +1,7 @@
 // One call of the rules in Rust, `backend/service`: an operation and its bytes
 // in, "holds", "sign" or "refused" and its bytes out.
-const ops = ["start", "ask", "join", "change", "read", "signed", "newest", "listed", "device", "by key", "sealed", "founder"];
+const ops = ["start", "ask", "join", "change", "read", "signed", "newest", "listed", "device", "by key", "sealed", "founder",
+  "people", "let bridge in", "bridges", "line"];
 
 export function load(module) {
   const rules = new WebAssembly.Instance(module).exports;

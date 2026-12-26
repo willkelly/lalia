@@ -6,19 +6,21 @@ import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import '../core/links.dart';
+import '../core/frb/api/folders.dart';
 import '../core/protocol.dart';
 import 'account_screen.dart';
 import 'room.dart';
 import 'ident.dart';
 import 'model.dart';
-import 'pane.dart' show Glyph, lineScale, touchTargets;
+import 'pane.dart' show Glyph, iconScale, lineScale, touchTargets;
 import 'person_row.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'voice.dart';
 
 export 'person_row.dart' show Dot;
+
+part 'files_sidebar.dart';
 
 String two(int? n) => n == null ? '  ' : n.toString().padLeft(2, '0');
 
@@ -35,20 +37,6 @@ class Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = store.state;
     final width = (MediaQuery.sizeOf(context).width * 0.2).clamp(216.0, 240.0);
-    final docs = [
-      for (final doc in s.documents)
-        if (doc.successor == null) doc,
-      if (s.core.networkId == null)
-        for (final note in s.notes.values)
-          if (note.unavailable) ?note.facts,
-    ];
-    final heading = _Section(
-      s.core.networkId == null ? 'NOTES' : 'NOTES · GENERAL',
-    );
-    final hidden = s.core.networkId == null
-        ? const <String>{}
-        : s.channelPrefs.hiddenNotes;
-    final hiddenDocs = docs.where((d) => hidden.contains(d.id));
     // A live direct link is evidence for that peer alone. Several linked
     // devices can identify the same account, including another one of ours.
     final connected = <String, ({String name, Presence link})>{};
@@ -101,11 +89,23 @@ class Sidebar extends StatelessWidget {
             for (final c in s.more)
               ChatRow(key: ValueKey(c.id), store: store, chat: c),
         ],
-      if (s.dms.isNotEmpty || s.core.messagesPeople)
+      if (s.dms.isNotEmpty || s.core.messagesPeople || s.core.damagedChats > 0)
         [
           const _Section('DIRECT MESSAGES'),
           for (final c in s.dms)
             ChatRow(key: ValueKey(c.id), store: store, chat: c),
+          if (s.core.damagedChats case final n when n > 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Text(
+                n == 1
+                    ? '1 private chat is damaged on this device and comes '
+                          'back from another device.'
+                    : '$n private chats are damaged on this device and come '
+                          'back from another device.',
+                style: _type(13, Lalia.amber),
+              ),
+            ),
           if (s.core.messagesPeople)
             Pressable(
               identifier: 'new-message',
@@ -127,80 +127,27 @@ class Sidebar extends StatelessWidget {
               ),
             ),
         ],
-      if (s.voice case final call?
-          when call.rooms.values.any((room) => room.root != call.root) ||
-              s.control(VoiceOp.dial, dial: generalChannel.id) != null)
+      if (s.voice case final voice?
+          when voice.mine != null ||
+              voice.places.isNotEmpty ||
+              voice.films.isNotEmpty)
         [
           const _Section('VOICE'),
-          for (final room in call.rooms.values)
-            if (room.root != call.root)
-              RoomTile(key: ValueKey(room.root), store: store, room: room),
-          if (s.control(VoiceOp.dial, dial: generalChannel.id)
-              case final start?)
-            TextButton.icon(
-              onPressed: () => store.dispatch(VoiceEvent(start)),
-              icon: const Glyph(Icons.headset, size: 18),
-              label: const Text('Start General voice…'),
-            ),
-        ],
-      if (s.core.notesPaused)
-        [
-          heading,
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            child: Text(s.notesPauseLabel, style: _type(13, Lalia.dim)),
-          ),
-        ],
-      if (docs.isNotEmpty)
-        [
-          m.Row(
-            children: [
-              Expanded(child: heading),
-              if (hiddenDocs.isNotEmpty)
-                PopupMenuButton<String>(
-                  tooltip: 'Show hidden notes',
-                  icon: const Glyph(Icons.visibility_off_outlined, size: 16),
-                  itemBuilder: (_) => [
-                    for (final d in hiddenDocs)
-                      PopupMenuItem(
-                        value: d.id,
-                        child: Text('Show ${s.documentLabel(d)}'),
-                      ),
-                  ],
-                  onSelected: (id) => store.dispatch(
-                    ToggleChannelOption(
-                      s.channelScope,
-                      id,
-                      NoteOption.hide,
-                      target: false,
-                    ),
-                  ),
-                ),
-              if (s.canCreateNote)
-                Pressable(
-                  identifier: 'new-note',
-                  label: 'New note in General',
-                  tooltip: true,
-                  radius: Lalia.radius,
-                  onTap: () => store.dispatch(const OpenNewNote()),
-                  child: const SizedBox.square(
-                    dimension: 40,
-                    child: Glyph(Icons.add, size: 20),
-                  ),
-                ),
-            ],
-          ),
-          if (s.core.noteBudget?.omitted == true)
+          if (voiceListWords(s) case final words?)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Text(
-                'Note limit reached. Some notes are not shown.',
-                style: _type(13, Lalia.amber),
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+              child: Semantics(
+                identifier: 'voice-list-words',
+                container: true,
+                child: Text(words, style: _type(13, Lalia.dim)),
               ),
             ),
-          for (final d in docs)
-            if (!hidden.contains(d.id)) _DocRow(store: store, doc: d),
+          for (final chat in {?voice.place, ...voice.places.keys})
+            VoiceTile(store, chat, key: ValueKey(ident('voice-place', chat))),
+          for (final film in {?voice.film, ...voice.films.keys})
+            VoiceTile(store, film.$1, film: film, key: ValueKey(film)),
         ],
+      if (s.files.told.shared.isNotEmpty) [FilesSection(store: store)],
       if (connected.isNotEmpty)
         [
           const _Section('CONNECTED'),
@@ -508,17 +455,9 @@ class Badge extends StatelessWidget {
           : Lalia.text,
       weight: filled || direct && !quiet ? FontWeight.w700 : FontWeight.w500,
     ).copyWith(height: 1);
-    final figure = Text(UiState.unreadLabel(count), style: style);
-    if (direct) {
-      return m.Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('@', style: style),
-          figure,
-        ],
-      );
-    }
-    if (!filled) return figure;
+    final label = UiState.unreadLabel(count);
+    final figure = Text(direct ? '@$label' : label, style: style);
+    if (direct || !filled) return figure;
     return Container(
       constraints: BoxConstraints(minWidth: 19 * lineScale(context)),
       height: 19 * lineScale(context),
@@ -536,11 +475,10 @@ class Badge extends StatelessWidget {
 /// What [Marker] shows for [chat], in words, for a label that replaces
 /// the row's own semantics.  Empty when there is nothing to mark.
 String markerLabel(UiState state, String chat) {
-  final conv = state.conv(chat);
   final count = state.badgeCount(chat);
   return [
     if (state.flagged(chat)) ', send needs attention',
-    if (conv.draft.isNotEmpty && state.activeChat != chat) ', draft',
+    if (state.waiting(chat)) ', unsent text',
     if (state.dimmed(chat)) ', dimmed in sidebar',
     if (state.silenced(chat)) ', notifications off',
     if (count > 0) ', ${UiState.unreadLabel(count)} unread',
@@ -557,8 +495,8 @@ const silencedMark = Padding(
   ),
 );
 
-/// What a conversation needs attention for: a failed send, a waiting
-/// draft, unread messages.
+/// What a conversation needs attention for: a failed send, waiting words,
+/// unread messages.
 class Marker extends StatelessWidget {
   const Marker({
     super.key,
@@ -577,7 +515,6 @@ class Marker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final conv = state.conv(chat);
     final count = state.badgeCount(chat);
     return m.Row(
       mainAxisSize: MainAxisSize.min,
@@ -595,14 +532,18 @@ class Marker extends StatelessWidget {
               ),
             ),
           ),
-        if (conv.draft.isNotEmpty && state.activeChat != chat)
-          const Padding(
-            padding: EdgeInsets.only(left: 6),
-            child: Glyph(
-              Icons.edit,
-              size: 13,
-              color: Lalia.textDim,
-              semanticLabel: 'draft',
+        if (state.waiting(chat))
+          const Tooltip(
+            message: 'You have unsent text here',
+            excludeFromSemantics: true,
+            child: Padding(
+              padding: EdgeInsets.only(left: 6),
+              child: Glyph(
+                Icons.edit,
+                size: 13,
+                color: Lalia.textDim,
+                semanticLabel: 'unsent text',
+              ),
             ),
           ),
         if (state.silenced(chat)) silencedMark,
@@ -809,6 +750,10 @@ const alertLevelNames = {
   AlertLevel.everything: 'Everything',
 };
 
+/// The level that every channel begins with, and the way back to it.
+const alertDefault = 'Default for channels';
+const alertUseDefault = 'Use default';
+
 /// The levels for [chat], or for all channels without a choice of their own.
 /// The one in force is marked.
 List<PopupMenuItem<void>> alertOptions(Store store, String? chat) {
@@ -832,7 +777,7 @@ List<PopupMenuItem<void>> alertOptions(Store store, String? chat) {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(alertLevelNames[level] ?? 'As for all channels'),
+                Text(alertLevelNames[level] ?? alertUseDefault),
                 if (level == AlertLevel.everything)
                   const Text(
                     'Rings for every message',
@@ -848,11 +793,9 @@ List<PopupMenuItem<void>> alertOptions(Store store, String? chat) {
   return [
     PopupMenuItem<void>(
       enabled: false,
-      child: Text(switch (current) {
-        null => 'Notifications: loading…',
-        _ when channel && !own => 'Notifications, as for all channels',
-        _ => 'Notifications',
-      }),
+      child: Text(
+        current == null ? 'Notifications: loading…' : 'Notifications',
+      ),
     ),
     if (current != null) ...[
       for (final level in AlertLevel.values) item(level),
@@ -884,17 +827,17 @@ List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
           dimmed ? 'Restore brightness in sidebar' : 'Dim in sidebar',
         ),
       ),
-    for (final (label, change) in [
-      ('Rename channel', ChannelChange.rename),
-      s.archived(chat)
-          ? ('Restore channel', ChannelChange.restore)
-          : ('Archive channel', ChannelChange.archive),
-    ])
-      if (s.mayDo(change, chat))
-        PopupMenuItem<void>(
-          onTap: () => store.dispatch(OpenChannel(chat, change)),
-          child: Text(label),
-        ),
+    if (s.canRenameChannel(chat))
+      PopupMenuItem<void>(
+        onTap: () => store.dispatch(EditTitle(chat)),
+        child: const Text('Rename channel'),
+      ),
+    if (s.canChangeChannel(chat))
+      PopupMenuItem<void>(
+        onTap: () =>
+            store.dispatch(OpenChannel(chat, archive: !s.archived(chat))),
+        child: Text(s.archived(chat) ? 'Restore channel' : 'Archive channel'),
+      ),
   ];
 }
 
@@ -1027,93 +970,6 @@ class _ChatRowState extends State<ChatRow> {
             child: Marker(state: s, chat: chat.id, direct: chat.isDm),
           ),
         ),
-      ],
-    );
-  }
-}
-
-/// A shared note, under the chat it is shared with.
-class _DocRow extends StatelessWidget {
-  const _DocRow({required this.store, required this.doc});
-
-  final Store store;
-  final Doc doc;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = store.state;
-    final key = noteLink(doc.chat, doc.id);
-    final title = s.documentLabel(doc);
-    final selected = s.activeChat == key;
-    final shared = s.chat(doc.chat)?.name ?? doc.chat;
-    // Text that waits to be shared is marked as a draft is.
-    final note = s.notes[key];
-    final status = switch (doc) {
-      _ when note?.unavailable == true => 'Unavailable',
-      Doc(recoveryOnly: true) => 'Local copy',
-      Doc(disputed: true) => 'Disputed',
-      Doc(incomplete: true) => 'May be incomplete',
-      _ => null,
-    };
-    final unsent = note != null && (note.conflict || note.unsentDraft);
-    return _RowBox(
-      identifier: ident('doc', doc.chat, doc.id),
-      onMenu: s.isOpen(key)
-          ? null
-          : ([point]) => _rowMenu(
-              context,
-              store,
-              key,
-              OpenNote(doc.chat, doc.id, beside: true),
-              point,
-            ),
-      label: [
-        doc.recoveryOnly ? title : '$title, shared note in $shared',
-        if (status != null) status.toLowerCase(),
-        if (unsent) 'not shared',
-      ].join(', '),
-      selected: selected,
-      onTap: () => store.dispatch(
-        OpenNote(
-          doc.chat,
-          doc.id,
-          beside: HardwareKeyboard.instance.isShiftPressed,
-        ),
-      ),
-      children: [
-        const Glyph(
-          Icons.description_outlined,
-          size: 14,
-          color: Lalia.textFaint,
-        ),
-        const SizedBox(width: 8),
-        // Notes of several chats may have one title.
-        Expanded(
-          child: Tooltip(
-            message: doc.recoveryOnly
-                ? '$title · Local copy'
-                : '$title · $shared',
-            child: _Line(
-              '${status == null ? '' : '$status · '}$title'
-              '${s.core.networkId == null ? ' · $shared' : ''}',
-              TextStyle(
-                fontSize: 15,
-                color: Lalia.text,
-                fontWeight: selected ? FontWeight.w600 : null,
-              ),
-            ),
-          ),
-        ),
-        if (unsent)
-          const Padding(
-            padding: EdgeInsets.only(left: 6),
-            child: Glyph(
-              Icons.edit,
-              size: 13,
-              color: Lalia.textDim,
-              semanticLabel: 'not shared',
-            ),
-          ),
       ],
     );
   }

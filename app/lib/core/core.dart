@@ -1,5 +1,6 @@
 import 'dart:typed_data' show Uint8List;
 
+import 'player_device.dart' show Film;
 import 'protocol.dart';
 
 /// A running Lalia core: commands in, snapshots out.
@@ -83,9 +84,10 @@ typedef SavedDraft = ({
 abstract interface class DraftStore implements Core {
   Future<List<SavedDraft>> loadDrafts();
 
-  /// Waits until every action sent until now has its answer. False if one was
-  /// refused; the snapshots say which.
-  Future<bool> settled();
+  /// Waits until every action has its answer, and then for [last], if none was
+  /// refused. False if one was refused since this was called, also during
+  /// [last]; the snapshots say which.
+  Future<bool> settled([Future<void> Function()? last]);
 
   /// The app's own choices on this device, as it wrote them. With [keepOld]
   /// the ones before stay in a place of their own.
@@ -108,17 +110,17 @@ abstract interface class PictureStore implements Core {
   Future<Picture?> picture(NamedFile file, {required int side});
 }
 
+/// A core that gives the player films that were posted.
+abstract interface class FilmStore implements Core {
+  /// The file [part] of [item], once all of it is here. It is fetched if need
+  /// be. Fails with `PlayerFailure.gone` if it is not in [chat], or goes first.
+  Future<Film> film(String chat, String item, int part);
+}
+
 /// A core whose files of others take only so much room on this device.
 abstract interface class FileRoom implements Core {
   /// In bytes. Without a limit it is null. What this device sent takes [own]
   /// beside it, and always stays.
   Future<({int? limit, int own})> fileRoom();
   Future<void> setFileLimit(int? bytes);
-}
-
-/// Optional desktop rendezvous. Only launch identity crosses the UI.
-abstract interface class VoiceRunner {
-  Future<String?> prepare();
-  Future<bool> identify(String name, int pid);
-  Future<void> cancel(String name);
 }

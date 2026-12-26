@@ -74,7 +74,7 @@ impl Side {
             trust: &trust,
             cut,
             observed: cut / 2,
-            ready: true,
+            ready: Ok(true),
         };
         let (event, expected) = if local < peer {
             (Event::Trigger, Effect::Open(start, o))

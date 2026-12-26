@@ -120,14 +120,7 @@ void checkInvariants(UiState s, String why) {
       expect(column.focus, inInclusiveRange(0, items.length - 1), reason: why);
       for (final item in items) {
         open.add(item.chat);
-        // Local typing in an unavailable note cannot authorize sharing.
-        if (s.notes[item.chat] case final note?) {
-          expect(note.facts, isNotNull, reason: why);
-          expect(note.unavailable, s.docAt(item.chat) == null, reason: why);
-          if (note.unavailable) expect(note.editable, isFalse, reason: why);
-        } else {
-          expect(s.chat(item.chat), isNotNull, reason: why);
-        }
+        expect(s.page(item.chat) ?? s.chat(item.chat), isNotNull, reason: why);
         expect(
           item.cursor,
           inInclusiveRange(0, item.visits.length - 1),
@@ -360,17 +353,6 @@ class Outstanding {
     expect(b.browsing, unorderedEquals(_for('library')), reason: why);
     expect(b.pending.keys, unorderedEquals(_for('submit')), reason: why);
     expect(b.reacting.keys, unorderedEquals(_for('react')), reason: why);
-    expect(b.previewing, unorderedEquals(_for('preview')), reason: why);
-    expect(
-      b.notes.values.map((n) => n.sent?.seq).nonNulls,
-      unorderedEquals(_for('edit')),
-      reason: why,
-    );
-    expect(
-      b.marks.values.map((m) => m.seq).nonNulls,
-      unorderedEquals(_for('doc_selection')),
-      reason: why,
-    );
     expect(b.filing.keys, unorderedEquals(_for('file')), reason: why);
     expect(
       b.offering,
@@ -543,15 +525,8 @@ void checkSharedSettled(UiState s, String why) {
   checkShared(s, why);
   expect(s.pending, isEmpty, reason: why);
   expect(s.reacting, isEmpty, reason: why);
-  expect(s.previewing, isEmpty, reason: why);
   expect(s.filing, isEmpty, reason: why);
   expect(s.stopping, isEmpty, reason: why);
-  for (final note in s.notes.values) {
-    expect(note.sent, isNull, reason: why);
-  }
-  for (final mark in s.marks.values) {
-    expect(mark.seq, isNull, reason: why);
-  }
   expect(s.catalogUnconfirmed, isNull, reason: why);
   expect(s.catalogWaiting, isNull, reason: why);
   if (s.dialog case CatalogDialog(:final sent)) {

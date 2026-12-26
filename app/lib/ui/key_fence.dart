@@ -29,15 +29,13 @@ class _Reset {
 }
 
 /// The three systems whose runner hands over files and pictures.
-bool get onDesktop =>
-    !kIsWeb &&
-    const {
-      TargetPlatform.linux,
-      TargetPlatform.macOS,
-      TargetPlatform.windows,
-    }.contains(defaultTargetPlatform);
+bool get onDesktop => const {
+  TargetPlatform.linux,
+  TargetPlatform.macOS,
+  TargetPlatform.windows,
+}.contains(defaultTargetPlatform);
 
-bool get usesGtk => !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+bool get usesGtk => defaultTargetPlatform == TargetPlatform.linux;
 
 /// A GTK preedit temporarily replaces the selection. Only a platform
 /// commit should replace it for good. In particular, Flutter calls
@@ -48,6 +46,7 @@ class DraftController extends TextEditingController {
   bool replaying = false;
   TextEditingValue? _before;
   _Reset? _pending;
+  Future<void>? _asked;
   _Ending? get _restore => _ending?.owner == this ? _ending : null;
   bool get resettingPreedit => _pending != null;
   TextEditingValue? get beforePreedit => _before;
@@ -119,8 +118,9 @@ class DraftController extends TextEditingController {
   // GTK simple resets the cursor to the start of the selection. IBus
   // first sends an empty preedit with the preview's old cursor offset.
   // Undo either move before releasing the next key.
-  Future<void> _resetGtk() async {
-    if (_pending != null) return;
+  Future<void> _resetGtk() => _pending == null ? _asked = _askGtk() : _asked!;
+
+  Future<void> _askGtk() async {
     final preview = value;
     final before = _before;
     // Sending the old draft to GTK now can overwrite the commit when
@@ -206,8 +206,9 @@ KeyEventResult enterSends(KeyEvent event, void Function() send) {
 
 /// GTK shares one input context between all the view's text clients.
 /// Send this even for changes not triggered by keys, such as a click.
-void resetPreedit() {
-  if (!usesGtk) return;
+/// Completes when the last word is in the draft that it belongs to.
+Future<void> resetPreedit() {
+  if (!usesGtk) return Future.value();
   // An IM can keep the same preedit open indefinitely. A new reset
   // supersedes any outstanding selection restore, even on an idle reply.
   _ending = null;
@@ -216,8 +217,14 @@ void resetPreedit() {
   final previous = _reset;
   final Future<void> reset =
       _focusedDraft?._resetGtk() ?? keyFence.send('reset');
-  _reset = previous == null ? reset : Future.wait<void>([previous, reset]);
+  return _reset = previous == null
+      ? reset
+      : Future.wait<void>([previous, reset]);
 }
+
+/// The answer that GTK still owes, if any. Unlike [resetPreedit] this can be
+/// asked while the field with the keyboard leaves the screen.
+Future<void>? get preeditReset => _reset;
 
 /// The destination may not exist until the next build. Wait for its
 /// focus request, including any made in a post-frame callback, before

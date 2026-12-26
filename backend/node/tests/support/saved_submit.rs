@@ -26,9 +26,10 @@ pub fn post(text: String, reply_to: Option<MessageRef>) -> ChatPayload {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         sent_ms: None,
         count: Some(Count { now: 1, prev: 0 }),
+        poll: None,
     }
 }
 
@@ -45,9 +46,10 @@ pub fn request(
             attachments,
             link_preview,
             mentioned_member_ids,
-            bridge_author,
+            origin: _,
             sent_ms: _,
             count: _,
+            poll,
         } => ChatCommand::Post {
             text,
             reply_to,
@@ -55,17 +57,20 @@ pub fn request(
             attachments,
             link_preview,
             mentioned_member_ids,
-            bridge_author,
+            poll,
         },
         ChatPayload::Edit {
             target,
             text,
             posted_time_ms: _,
             link_preview,
+            origin,
         } => ChatCommand::Edit {
             target,
             text,
             link_preview,
+            origin,
+            base: None,
         },
         ChatPayload::Withdraw {
             target,
@@ -81,6 +86,10 @@ pub fn request(
             emoji,
             desired,
         },
+        ChatPayload::Vote {
+            target, choices, ..
+        } => ChatCommand::Vote { target, choices },
+        ChatPayload::Close { target, closed, .. } => ChatCommand::Close { target, closed },
         ChatPayload::Unknown(_) => unreachable!(),
     };
     CommandRequest {
@@ -123,7 +132,7 @@ pub fn refused<R>(why: CommandRefusal<R>, refusal: impl FnOnce(R) -> Refusal) ->
         Staging(error) => panic!("unexpected staging failure: {error}"),
         Failed => panic!("a rule of the feature panicked"),
         Feature(r) => refusal(r),
-        StoreError(_) => Refusal::Save,
+        StoreError(_) | DiskFull => Refusal::Save,
     }
 }
 
@@ -131,8 +140,18 @@ pub fn chat_refusal(r: ChatRefuse) -> Refusal {
     match r {
         ChatRefuse::Deleted => Refusal::Deleted,
         ChatRefuse::NotCreator => Refusal::NotCreator,
+        ChatRefuse::NotABridge => Refusal::NotABridge,
         ChatRefuse::Reaction => Refusal::Reaction,
-        ChatRefuse::TargetMissing | ChatRefuse::EncodeFailed => {
+        ChatRefuse::Newer => Refusal::Feature("newer text"),
+        ChatRefuse::BadPoll => Refusal::Feature("bad poll"),
+        ChatRefuse::NotPoll => Refusal::Feature("no poll"),
+        ChatRefuse::PollClosed => Refusal::Feature("closed poll"),
+        ChatRefuse::BadVote => Refusal::Feature("bad vote"),
+        // No command of these histories carries a base.
+        ChatRefuse::Changed
+        | ChatRefuse::TargetMissing
+        | ChatRefuse::NewerPoll
+        | ChatRefuse::EncodeFailed => {
             panic!("unexpected feature refusal {r:?}")
         }
     }

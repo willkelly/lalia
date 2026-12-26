@@ -30,8 +30,7 @@ class TitleBar extends StatelessWidget {
             store.draftBackup != null ||
             store.draftsUnchecked ||
             state.core.recoveredWork.isNotEmpty ||
-            state.core.recoveryMissed ||
-            store.unavailableDrafts.isNotEmpty);
+            state.core.recoveryMissed);
     final scaler = MediaQuery.textScalerOf(context);
     final em = scaler.scale(13);
     // Reserve both actions and room for the space first. Allow one
@@ -229,7 +228,7 @@ class TitleBar extends StatelessWidget {
       );
     }
     final error = state.coreStopped != null
-        ? 'Stopped: ${state.coreStopped}'
+        ? 'Stopped'
         : store.draftError ??
               store.unsavedDrafts ??
               (state.core.storageError != null
@@ -242,9 +241,7 @@ class TitleBar extends StatelessWidget {
         error ??
         state.catalogNotice ??
         (store.savingDrafts
-            ? state.core.networkId == null
-                  ? 'Saving note drafts…'
-                  : 'Saving local drafts…'
+            ? 'Saving local drafts…'
             : state.core.simulated
             ? simulation
             : store.draftWarning);
@@ -262,7 +259,8 @@ class TitleBar extends StatelessWidget {
         message: compact ? message : 'Show status',
         excludeFromSemantics: true,
         child: InkWell(
-          onTap: () => store.dispatch(ShowStatus(message)),
+          // Why it stopped stands in the line below the bar.
+          onTap: () => store.dispatch(ShowStatus(state.coreStopped ?? message)),
           borderRadius: BorderRadius.circular(Lalia.radius),
           child: ExcludeSemantics(
             child: m.Row(

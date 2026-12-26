@@ -4,33 +4,52 @@ use crate::db::Connection;
 use anyhow::{Result, ensure};
 use lalia_contract::{
     AimOutcome, ChatStatus, CommandRequest, DamageItemData, DraftRecord, FeatureDef, ItemRowView,
-    ItemStatus, NotShown, StoreDamageRow, WindowCursor, WindowPage, WindowReadError, WindowRow,
+    ItemStatus, NotShown, StoreDamageRow, WindowCursor, WindowPage, WindowPart, WindowReadError,
+    WindowRow, default_item_key,
 };
 use lalia_proto::chat::AuthorId;
-use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId};
-use lalia_proto::sender_keys::SenderKeyState;
+use lalia_proto::ids::{AudienceId, DeviceId, EventId, MemberId, NetworkId};
+use lalia_proto::live::Way;
 use lalia_proto::sync_gate::{FeatureLabel, read_stored_envelope};
 use lalia_proto::wire::{SignedEnvelope, decode};
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 
 use crate::classify::OwnedEntryRow;
+use crate::names;
+use crate::ordinary::{self, Spot};
 use crate::registry::{Failed, FeatureRegistry, guarded};
 use crate::schema::MAX_WINDOW_PAGE_SIZE;
 
 /// Far above the longest message, and few enough to write while typing.
 const MAX_DRAFT_BYTES: usize = 4 << 20;
 
+/// What a person chose for voice on this device. It is never sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceChoices {
+    /// How loud each person is, in percent.
+    pub volumes: BTreeMap<MemberId, u8>,
+    /// From where they come, in degrees.
+    pub places: BTreeMap<MemberId, i8>,
+    pub way: Way,
+    /// How the next join starts.
+    pub muted: bool,
+}
+
+const VOICE_VOLUMES: &str = "voice_volumes";
+const VOICE_PLACES: &str = "voice_places";
+const VOICE_WAY: &str = "voice_way";
+
 /// Optional R9 per-read cryptographic & content verification context (`core-tables.md:4`, `S1`).
-pub struct WindowVerifyCtx<'a> {
+pub struct WindowVerifyCtx {
     pub network_id: NetworkId,
-    pub keys: Option<&'a SenderKeyState>,
     /// A rebuild did not help: show each failing item as damaged instead of
-    /// refusing the page. An item without its key is left out until it is back.
+    /// refusing the page.
     pub show_damaged: bool,
 }
 
 /// ONE shared generic bounded window query for ANY `FeatureDef` (`S1`/`C6`/`C11`).
-/// With `item` it reads only that item, else a page before `before`.
+/// With `item` it reads only that item, else the page that `part` names.
 ///
 /// Caps pages strictly at `MAX_WINDOW_PAGE_SIZE = 50`, returns interleaved `WindowRow::Item`
 /// and independent `WindowRow::NotShown` rows ordered ascending (`oldest -> newest`), populates
@@ -46,31 +65,32 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     chat: AudienceId,
     status: ChatStatus,
     item: Option<&[u8]>,
-    before: Option<&WindowCursor>,
+    part: WindowPart<'_>,
     limit: usize,
     local_author: Option<AuthorId>,
-    verify_ctx: Option<WindowVerifyCtx<'_>>,
+    verify_ctx: Option<WindowVerifyCtx>,
 ) -> std::result::Result<WindowPage, WindowReadError> {
     let map_db = |e: rusqlite::Error| WindowReadError::Store(e.to_string());
-    if !matches!(status, ChatStatus::Ready { .. }) {
+    // A page at a place may be older than all that is prepared.
+    let ready = matches!(status, ChatStatus::Ready { .. });
+    if matches!(status, ChatStatus::Denied) || (!ready && !matches!(part, WindowPart::Newest)) {
         return Ok(WindowPage {
+            has_more: !matches!(status, ChatStatus::Denied),
             status,
             rows: Vec::new(),
-            has_more: false,
+            places: Vec::new(),
             older_cursor: None,
+            newer_cursor: None,
             arrival: 0,
         });
     }
 
     let eff_limit = limit.clamp(1, MAX_WINDOW_PAGE_SIZE);
-    let fetch_limit = (eff_limit + 1) as i64;
     let aud_b = chat.as_bytes().as_slice();
-    let feat_tag = i64::from(F::LABEL.to_tag());
 
-    type Row = (WindowCursor, WindowRow);
-    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(WindowRow, bool)> {
         let is_dmg = r.get::<_, i64>(0)? != 0;
-        let item_b: Vec<u8> = r.get(1)?;
+        let item_b = [names::id(conn, r.get(1)?)?, r.get(15)?].concat();
         let place = r.get::<_, i64>(4)?;
         let view = ItemRowView {
             status: ItemStatus::from_i64(r.get(2)?).unwrap_or(ItemStatus::Damaged),
@@ -89,17 +109,13 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 .unwrap_or(view.changed);
             let why = match view.status {
                 ItemStatus::Failed => NotShown::Failed,
+                ItemStatus::Newer => NotShown::Newer,
                 ItemStatus::Shown | ItemStatus::Deleted | ItemStatus::Damaged => NotShown::Damaged,
             };
             let reason = decode::<DamageItemData>(&view.data)
                 .map(|d| d.reason)
                 .unwrap_or_else(|_| "damaged entry".to_owned());
             Ok((
-                WindowCursor {
-                    place,
-                    damage_nr: Some(dmg_nr),
-                    item_key: Vec::new(),
-                },
                 WindowRow::NotShown {
                     nr: dmg_nr,
                     entry: None,
@@ -108,73 +124,118 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     why,
                     reason,
                 },
+                r.get(16)?,
             ))
         } else {
             Ok((
-                WindowCursor {
-                    place,
-                    damage_nr: None,
-                    item_key: item_b.clone(),
-                },
                 WindowRow::Item {
                     item_key: item_b,
                     place,
                     view,
                     entry: r
                         .get::<_, Option<_>>(11)?
-                        .map(DeviceId::from_bytes)
+                        .map(|n| names::device(conn, n))
+                        .transpose()?
                         .zip(r.get::<_, Option<_>>(12)?.map(EventId::from_bytes)),
-                    author: r
-                        .get::<_, Option<Vec<u8>>>(13)?
-                        .and_then(|author| decode(&author).ok()),
+                    author: decode(&names::id(conn, r.get(13)?)?).ok(),
                     client_id: None,
                     delivered: false,
                 },
+                r.get(16)?,
             ))
         }
     };
 
-    // Row-value seek `(place, is_damage, item)` on `idx_items_window` avoids
-    // scanning equal-place rows on deep cursor pages. No row reaches the first one.
-    let (place, is_damage, key) = match before {
-        None => (i64::MAX, 2, Vec::new()),
-        Some(c) => match c.damage_nr {
-            Some(nr) => (c.place, 1, nr.to_be_bytes().to_vec()),
-            None => (c.place, 0, c.item_key.clone()),
-        },
+    let store = |e: anyhow::Error| WindowReadError::Store(e.to_string());
+    let (spots, next) = match item {
+        Some(item) => (
+            ordinary::find(conn, chat, F::LABEL, item).map_err(store)?,
+            None,
+        ),
+        None => {
+            let mut page =
+                ordinary::page(conn, chat, F::LABEL, part, eff_limit + 1).map_err(store)?;
+            // One more than wanted says that there are others.
+            let next = page.drain(eff_limit.min(page.len())..).next();
+            (page, next.map(|(at, _)| at))
+        }
     };
-    macro_rules! page {
-        ($rows:literal) => {
-            concat!(
-                "SELECT i.is_damage, i.item, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, e.author, i.count
-                 FROM items i LEFT JOIN item_texts t ON t.row = i.row
-                 LEFT JOIN entries e ON e.chat = i.chat AND e.device = i.primary_device AND e.event = i.primary_event AND e.mark = 0
-                 WHERE i.chat = ?1 AND i.feature = ?2 AND ",
-                $rows,
-                " ORDER BY i.place DESC, i.is_damage DESC, i.item DESC LIMIT ?7"
-            )
-        };
-    }
-    let mut raw: Vec<Row> = conn
-        .prepare(match item {
-            None => page!("(i.place, i.is_damage, i.item) < (?3, ?4, ?5)"),
-            Some(_) => page!("i.is_damage = 0 AND i.item = ?6"),
-        })
-        .and_then(|mut stmt| {
-            stmt.query_map(
-                params![aud_b, feat_tag, place, is_damage, key, item, fetch_limit],
-                map_row,
-            )?
-            .collect()
-        })
+    let mut saved_row = conn
+        .prepare(
+            "SELECT i.is_damage, k.head, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.primary_device, i.primary_event, ifnull(e.author,0), i.count, k.rest,
+               i.generation = (SELECT generation FROM chats WHERE chat = (SELECT id FROM names WHERE short=i.chat))
+             FROM items i CROSS JOIN item_keys k ON k.key_no=i.item LEFT JOIN item_texts t ON t.row = i.row
+             LEFT JOIN entries e INDEXED BY idx_entries_event ON e.chat = i.chat AND e.device = i.primary_device
+               AND substr(e.event,4,5) = substr(i.primary_event,4,5) AND e.event = i.primary_event AND e.mark = 0
+             WHERE i.row=?1",
+        )
         .map_err(map_db)?;
-
-    let has_more = raw.len() > eff_limit;
-    if has_more {
-        raw.truncate(eff_limit);
+    // The entry of a message without a row, by its number.
+    let mut entries = BTreeMap::new();
+    let mut raw: Vec<(WindowCursor, WindowRow, bool)> = Vec::with_capacity(spots.len());
+    for (at, spot) in spots {
+        match spot {
+            Spot::Row(row) => {
+                let (row, current) = saved_row.query_row([row], map_row).map_err(map_db)?;
+                raw.push((at, row, current));
+            }
+            Spot::Ordinary(nr) => {
+                let Some(entry) = ordinary::by_number(conn, chat, nr).map_err(store)? else {
+                    // The next walk writes this notice.
+                    let place = at.place;
+                    raw.push((
+                        at,
+                        WindowRow::NotShown {
+                            nr,
+                            entry: None,
+                            item_key: Vec::new(),
+                            place,
+                            why: NotShown::Damaged,
+                            reason: ordinary::BAD_HEADER.to_owned(),
+                        },
+                        false,
+                    ));
+                    continue;
+                };
+                let item_key = default_item_key(entry.device, entry.event_id);
+                let made = ordinary::view(registry, F::LABEL, &entry, local_author);
+                let now =
+                    (made.as_ref()).is_some_and(|p| ordinary::needs_no_row(&entry, &item_key, p));
+                let place = entry.stamp_ms;
+                let view = made.map_or_else(|| unread_view(&entry), |p| p.view);
+                raw.push((
+                    at,
+                    WindowRow::Item {
+                        item_key,
+                        place,
+                        view,
+                        author: entry.author,
+                        entry: Some((entry.device, entry.event_id)),
+                        client_id: None,
+                        delivered: false,
+                    },
+                    now,
+                ));
+                entries.insert(nr, (entry, now));
+            }
+        }
     }
-    raw.reverse();
-    let older_cursor = raw.first().filter(|_| has_more).map(|r| r.0.clone());
+
+    let has_more = !ready || next.is_some();
+    if !ready {
+        // A row of the older view ends what can be shown. Lines for entries
+        // that cannot be shown are left out until the walk has judged them.
+        raw.retain(|(_, row, current)| *current || !matches!(row, WindowRow::NotShown { .. }));
+        let prepared = raw.iter().take_while(|r| r.2).count();
+        raw.truncate(prepared);
+    }
+    let (older_cursor, newer_cursor) = if matches!(part, WindowPart::From(_)) {
+        (None, next)
+    } else {
+        raw.reverse();
+        let older = next.filter(|_| ready).and(raw.first());
+        (older.map(|r| r.0.clone()), None)
+    };
 
     let mut sent_stmt = conn
         .prepare(
@@ -182,14 +243,15 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
         )
         .map_err(map_db)?;
     let mut entry_stmt = conn
-        .prepare("SELECT device,event FROM entries WHERE chat=?1 AND nr=?2")
+        .prepare("SELECT (SELECT id FROM names WHERE short=device),event FROM entries WHERE chat=(SELECT short FROM names WHERE id=?1) AND nr=?2")
         .map_err(map_db)?;
     let mut reader = crate::effective::Statements::new(conn);
 
     let mut out_rows = Vec::with_capacity(raw.len());
+    let mut places = Vec::with_capacity(raw.len());
     let mut integrity_damage: Vec<StoreDamageRow> = Vec::new();
 
-    for (_, mut row) in raw {
+    for (at, mut row, _) in raw {
         match row {
             WindowRow::NotShown {
                 nr, ref mut entry, ..
@@ -203,6 +265,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     .map_err(map_db)?
                     .flatten();
                 out_rows.push(row);
+                places.push(at);
             }
             WindowRow::Item {
                 ref item_key,
@@ -223,8 +286,12 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 }
 
                 // An item that fails never shows its text (core-tables.md, T1).
-                if let Some(ref ctx) = verify_ctx {
-                    let failed = check_item(
+                let ordinary = entries.get(&view.changed);
+                let checked = match (ordinary, &verify_ctx) {
+                    (Some((entry, now)), ctx) => {
+                        Some(check_ordinary(&mut reader, ctx.as_ref(), chat, entry, *now))
+                    }
+                    (None, Some(ctx)) => Some(check_item(
                         &mut reader,
                         registry,
                         ctx,
@@ -235,15 +302,25 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         view,
                         primary_id,
                         local_author,
-                    )
-                    .map_err(|e| WindowReadError::Store(e.to_string()))?;
+                    )),
+                    (None, None) => None,
+                };
+                if let Some(failed) = checked {
+                    let failed = failed.map_err(store)?;
                     match failed {
                         Ok(flag) => {
                             if let WindowRow::Item { delivered, .. } = &mut row {
                                 *delivered = flag;
                             }
                         }
-                        Err((entry, fault)) => {
+                        // The walk has given it other entries, or will report
+                        // the damage. The page begins behind it until then.
+                        Err(_) if !ready => {
+                            out_rows.clear();
+                            places.clear();
+                            continue;
+                        }
+                        Err((entry, reason)) => {
                             let bytes = |(d, e): (DeviceId, EventId)| {
                                 (d.as_bytes().to_vec(), e.as_bytes().to_vec())
                             };
@@ -253,18 +330,15 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                                 nr: view.changed,
                                 device_raw,
                                 event_raw,
-                                reason: fault.reason().to_owned(),
+                                reason: reason.to_owned(),
                             });
-                            if matches!(fault, Fault::NoKey) {
-                                continue;
-                            }
                             row = WindowRow::NotShown {
                                 nr: view.changed,
                                 entry: primary_id,
                                 item_key: item_key.clone(),
                                 place,
                                 why: NotShown::Damaged,
-                                reason: fault.reason().to_owned(),
+                                reason: reason.to_owned(),
                             };
                         }
                     }
@@ -287,6 +361,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     };
                 }
                 out_rows.push(row);
+                places.push(at);
             }
         }
     }
@@ -298,31 +373,26 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     Ok(WindowPage {
         status,
         rows: out_rows,
+        places,
         has_more,
         older_cursor,
-        arrival: crate::meta::ENTRY
-            .read(conn)
-            .map_err(|e| WindowReadError::Store(e.to_string()))?,
+        newer_cursor,
+        // Only a whole view can say what was there to be read.
+        arrival: if ready {
+            crate::meta::ENTRY
+                .read(conn)
+                .map_err(|e| WindowReadError::Store(e.to_string()))?
+        } else {
+            0
+        },
     })
 }
 
-type Failure = (Option<(DeviceId, EventId)>, Fault);
+const DIFFERS: &str = "view differs from its entries";
+const UNREADABLE: &str = "missing or invalid signed envelope";
 
-#[derive(Clone, Copy)]
-enum Fault {
-    /// The key can still come back, so the item only waits.
-    NoKey,
-    Differs(&'static str),
-}
-
-impl Fault {
-    const fn reason(self) -> &'static str {
-        match self {
-            Self::NoKey => "missing sender key",
-            Self::Differs(reason) => reason,
-        }
-    }
-}
+/// The entry to look at, and why.
+type Failure = (Option<(DeviceId, EventId)>, &'static str);
 
 /// Compare an item with its signed entries: every entry that shaped it must be
 /// the signed one, and their fold must give exactly the saved view. Returns
@@ -331,7 +401,7 @@ impl Fault {
 fn check_item(
     reader: &mut crate::effective::Statements<'_>,
     registry: &FeatureRegistry,
-    ctx: &WindowVerifyCtx<'_>,
+    ctx: &WindowVerifyCtx,
     chat: AudienceId,
     label: FeatureLabel,
     item_key: &[u8],
@@ -340,15 +410,13 @@ fn check_item(
     primary: Option<(DeviceId, EventId)>,
     local_author: Option<AuthorId>,
 ) -> Result<std::result::Result<bool, Failure>> {
-    let differs = Ok(Err((
-        primary,
-        Fault::Differs("view differs from its entries"),
-    )));
+    let differs = Ok(Err((primary, DIFFERS)));
     let history = match reader.load(registry, chat, label, item_key, None) {
         Ok(history) => history,
         // The ranks belong to the view too. Only a failing file is an error.
         Err(e) => match e.downcast_ref() {
             Some(rusqlite::Error::SqliteFailure(..)) => return Err(e),
+            _ if crate::Unreadable::is_in(&e) => return Err(e),
             _ => return differs,
         },
     };
@@ -363,7 +431,7 @@ fn check_item(
     }
     let folded = match history.project(registry, label, item_key, local_author) {
         Ok(folded) => folded,
-        Err(Failed) => reader.failed_item(registry, chat, label, item_key)?,
+        Err(Failed) => reader.failed_item(registry, chat, label, item_key, false)?,
     };
     match folded {
         Some(p)
@@ -377,52 +445,72 @@ fn check_item(
     }
 }
 
+/// A message without a row was just made from its entry, so there is no saved
+/// view to compare. `now` says whether today's code can do without a row too.
+fn check_ordinary(
+    reader: &mut crate::effective::Statements<'_>,
+    ctx: Option<&WindowVerifyCtx>,
+    chat: AudienceId,
+    entry: &OwnedEntryRow,
+    now: bool,
+) -> Result<std::result::Result<bool, Failure>> {
+    let id = Some((entry.device, entry.event_id));
+    let read = match ctx {
+        Some(ctx) => check_entry(reader, ctx, chat, entry)?,
+        None if entry.payload.is_none() => Err(UNREADABLE),
+        None => Ok(false),
+    };
+    Ok(match read {
+        Ok(_) if !now => Err((id, DIFFERS)),
+        read => read.map_err(|reason| (id, reason)),
+    })
+}
+
+/// Stands in for a message that cannot be read. No page shows it.
+fn unread_view(entry: &OwnedEntryRow) -> ItemRowView {
+    let (unread, count) = ordinary::unread(entry.nr, entry.count, entry.stamp_ms);
+    ItemRowView {
+        status: ItemStatus::Failed,
+        stamp: entry.stamp_ms,
+        time: entry.stamp_ms,
+        after: None,
+        unread,
+        count,
+        changed: entry.nr,
+        data: Vec::new(),
+        text: None,
+    }
+}
+
 fn check_entry(
     reader: &mut crate::effective::Statements<'_>,
-    ctx: &WindowVerifyCtx<'_>,
+    ctx: &WindowVerifyCtx,
     chat: AudienceId,
     row: &OwnedEntryRow,
-) -> Result<std::result::Result<bool, Fault>> {
+) -> Result<std::result::Result<bool, &'static str>> {
     let (dev, ev) = (row.device, row.event_id);
-    let stored = reader
-        .prepare(
-            "SELECT envelope_cbor,entry_hash,delivered FROM accepted_entries
-             WHERE audience_id=?1 AND author_device=?2 AND event_id=?3",
-        )?
-        .query_row(
-            params![chat.as_bytes(), dev.as_bytes(), ev.as_bytes()],
-            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let signed = stored.and_then(|(cbor, hash, delivered)| {
-        let env = decode::<SignedEnvelope>(&cbor).ok()?;
-        if hash != lalia_proto::seal::entry_envelope_hash(&env).as_bytes() {
+    if let (Some(_), Some(record), Some(_)) = (row.number, row.record, &row.payload) {
+        // The page was compared with its id before anything of it was read.
+        let delivered = reader
+            .prepare("SELECT delivered FROM sync_records WHERE record_no=?1")?
+            .query_row([record], |r| r.get(0))?;
+        return Ok(Ok(delivered));
+    }
+    let saved = row.record.map(|n| reader.record(n)).transpose()?.flatten();
+    // What the item was folded from is what this original was made from.
+    let signed = saved.and_then(|record| {
+        let env = SignedEnvelope::from_bytes(&record.raw).ok()?;
+        if row.payload.is_none() || record.id != lalia_proto::seal::entry_envelope_hash(&env) {
             return None;
         }
         read_stored_envelope(&env, ctx.network_id, chat, dev, ev)
             .ok()
-            .map(|body| (body, delivered))
+            .map(|_| record.delivered)
     });
-    let Some((body, delivered)) = signed else {
-        return Ok(Err(Fault::Differs("missing or invalid signed envelope")));
+    let Some(delivered) = signed else {
+        return Ok(Err(UNREADABLE));
     };
-    let Some(keys) = ctx.keys.filter(|k| k.has_key(chat, dev, body.key_id)) else {
-        return Ok(Err(Fault::NoKey));
-    };
-    let opened = keys.decrypt_payload(
-        ctx.network_id,
-        chat,
-        dev,
-        body.key_id,
-        body.event_id,
-        body.nonce,
-        &body.ciphertext,
-    );
-    if opened.is_ok_and(|plain| plain == row.payload) {
-        Ok(Ok(delivered))
-    } else {
-        Ok(Err(Fault::Differs("envelope content mismatch")))
-    }
+    Ok(Ok(delivered))
 }
 
 impl crate::CoreStore {
@@ -445,12 +533,15 @@ impl crate::CoreStore {
         }
         let mut max_nr: Option<i64> = None;
         for r in &history.rows {
-            if r.mark {
-                max_nr = Some(max_nr.map_or(r.nr, |m| m.max(r.nr)));
-            } else if matches!(
-                self.registry.aim_entry(feature, r.device, r.event_id, &r.payload).0,
-                AimOutcome::Item(ref k) if k.as_slice() == item
-            ) {
+            // Nobody can say that an unreadable entry has moved.
+            let here = r.mark
+                || r.payload.as_ref().is_none_or(|payload| {
+                    matches!(
+                        self.registry.aim_entry(feature, r.device, r.event_id, payload).0,
+                        AimOutcome::Item(ref k) if k.as_slice() == item
+                    )
+                });
+            if here {
                 max_nr = Some(max_nr.map_or(r.nr, |m| m.max(r.nr)));
             }
         }
@@ -549,6 +640,42 @@ impl crate::CoreStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn save_voice_choices(&mut self, choices: &VoiceChoices) -> Result<()> {
+        let way: u8 = match choices.way {
+            Way::Speak => 0,
+            Way::Hold => 1,
+            Way::Open => 2,
+        };
+        let tx = self.conn.transaction()?;
+        crate::meta::save(&tx, VOICE_VOLUMES, &minicbor::to_vec(&choices.volumes)?)?;
+        crate::meta::save(&tx, VOICE_PLACES, &minicbor::to_vec(&choices.places)?)?;
+        crate::meta::save(&tx, VOICE_WAY, &minicbor::to_vec((way, choices.muted))?)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_voice_choices(&self) -> Result<VoiceChoices> {
+        let (way, muted) = self.voice_choice::<(u8, bool)>(VOICE_WAY)?;
+        Ok(VoiceChoices {
+            volumes: self.voice_choice(VOICE_VOLUMES)?,
+            places: self.voice_choice(VOICE_PLACES)?,
+            way: match way {
+                1 => Way::Hold,
+                2 => Way::Open,
+                _ => Way::Speak,
+            },
+            muted,
+        })
+    }
+
+    fn voice_choice<T>(&self, name: &str) -> Result<T>
+    where
+        T: Default + for<'b> minicbor::Decode<'b, ()>,
+    {
+        let saved = crate::meta::read::<Vec<u8>>(&self.conn, name)?;
+        Ok(saved.map_or_else(|| Ok(T::default()), |raw| minicbor::decode(&raw))?)
     }
 
     pub fn load_drafts(&self, feature: FeatureLabel) -> Result<Vec<DraftRecord>> {

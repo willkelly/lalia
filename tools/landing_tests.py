@@ -3,6 +3,7 @@
 
     python3 tools/landing_tests.py check                is every test run, or named with a reason?
     python3 tools/landing_tests.py run SUITE...         run suites and compare their numbers
+    python3 tools/landing_tests.py selects FILE         did every SELECT of those runs give a row once?
     python3 tools/landing_tests.py write SUITE < LOG    take the numbers of a finished run
 """
 from fnmatch import fnmatchcase
@@ -55,6 +56,20 @@ def problems(found, listed):
     """What nobody named, and names that fit nothing any more."""
     missing = [f"in no list: {item}" for item in sorted(found) if not any(fnmatchcase(item, p) for p in listed)]
     return missing + [f"fits nothing: {p}" for p in listed if not any(fnmatchcase(item, p) for item in found)]
+
+
+def silent(lines, listed):
+    """SELECTs that ran and never gave a row, though nobody said why, and names without such a SELECT."""
+    gave = {}
+    for line in lines:
+        row, text = line.rstrip("\n").split("\t", 1)
+        # A text that begins with WITH can write as well.
+        if re.match(r"SELECT\b|WITH\b(?!.*\b(INSERT|UPDATE|DELETE)\b)", text):
+            gave[text] = gave.get(text, False) or row == "1"
+    if not gave:
+        return ["no SELECT ran"]
+    never = {text for text, row in gave.items() if not row}
+    return [p.replace("fits nothing", "no longer needed") for p in problems(never, listed)]
 
 
 def counted(output):
@@ -148,6 +163,10 @@ def main(arguments):
         case ["run", *names] if names and set(names) <= set(suites):
             good = check(listed) is not False
             return 0 if all([run(name, suites[name], not_run) for name in names]) and good else 1
+        case ["selects", file]:
+            wrong = silent(Path(file).read_text().splitlines(), data["never_a_row"])
+            print("\n".join(wrong) or "every SELECT gave a row, or is named with a reason")
+            return 1 if wrong else 0
         case ["write", name] if name in suites:
             output = sys.stdin.read()
             passed, skipped, _ = counted(output)

@@ -4,7 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import closing, suppress
+from contextlib import suppress
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import http.client
@@ -20,11 +20,15 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.legacy.client import Connect
 
 if __package__:
+    from . import rights
     from .channels import (
         CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, milliseconds, webhook_echo)
+    from .saved import Alone
 else:
+    import rights
     from channels import (
         CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, milliseconds, webhook_echo)
+    from saved import Alone
 
 
 class GatewayError(Exception):
@@ -55,26 +59,10 @@ def _seconds(value, maximum):
     return delay
 
 
-def _request(token, path, connection=http.client.HTTPSConnection):
-    # http.client performs one request, with neither redirects nor proxy discovery.
-    with closing(connection("discord.com", timeout=20)) as client:
-        client.request("GET", "/api/v10" + path, headers={
-            "Authorization": "Bot " + token,
-            "User-Agent": "DiscordBot (https://discord.com/developers, Lalia-1.0)",
-        })
-        with client.getresponse() as response:
-            limit = 16 * 1024 * 1024
-            body = response.read(limit + 1)
-            if len(body) > limit:
-                raise GatewayError("Oversized Discord response")
-            return response.status, response.headers, body
-
-
-_REFUSED = {
-    401: "Discord does not accept the bot token",
-    403: "The bot may not read a channel. It needs View Channel and Read Message History",
-    404: "Discord does not know a channel, or the bot is not on its server",
-}
+_NO_CONTENT = ("Message Content Intent is off for this bot. Switch it on in Discord's "
+               "developer portal, on the page Bot, and start again")
+# All that Discord leaves empty for a bot without it, and says nothing about it.
+_CONTENT = ("content", "embeds", "attachments", "components", "poll")
 
 
 # What tell can say. None of it is about a message.
@@ -103,8 +91,12 @@ class _Wait:
         await self.sleep(delay)
 
 
+def _silent(message):
+    return isinstance(message, dict) and not any(message.get(part) for part in _CONTENT)
+
+
 class _Rest:
-    def __init__(self, token, request=_request, sleep=asyncio.sleep, tell=lambda what: None):
+    def __init__(self, token, request=rights.request, sleep=asyncio.sleep, tell=lambda what: None):
         self.token = token
         self.request = request
         self.sleep = _Wait(sleep, tell)
@@ -126,49 +118,84 @@ class _Rest:
 
     async def answer(self, path, *, message=False):
         # One conservative bucket for the whole bot, including global 429s.
-        failures = 0
         async with self.lock:
+            return await self.locked(path, message)
+
+    async def messages(self, path, *, message=False):
+        """One message or a page of them, with all that they say. An empty one
+        counts only if it was empty twice, and the bot had the right to read
+        it between the two and after them. The right can be gone for one answer."""
+        async with self.lock:
+            before = None
             while True:
-                wait = self.next_request - time.monotonic()
-                if wait > 0:
-                    await self.sleep(wait)
+                data, _ = await self.locked(path, message)
+                if not message and not isinstance(data, list):
+                    raise GatewayError("Invalid Discord history page")
+                silent = {str(one.get("id")) for one in ([data] if message else data) if _silent(one)}
+                if not silent:
+                    return data
                 try:
-                    async with asyncio.timeout(30):
-                        status, headers, body = await asyncio.to_thread(
-                            self.request, self.token, path)
-                except (OSError, TimeoutError, http.client.HTTPException):
-                    status = None
-                if status is None or status >= 500:
-                    # No connection, or a fault at Discord. Both end by themselves.
-                    failures += 1
-                    await self.sleep(_pause(failures))
-                    continue
-                delay = 1 / 50
-                if headers.get("X-RateLimit-Remaining") == "0":
-                    delay = max(delay, _seconds(headers.get("X-RateLimit-Reset-After", 1), 300))
-                if status == 429:
-                    # Discord names the time. It refuses for longer if asked before.
-                    retry = headers.get("Retry-After")
-                    if retry is None:
-                        retry = json.loads(body)["retry_after"]
-                    delay = max(delay, _seconds(retry, 86400))
-                self.next_request = time.monotonic() + delay
-                if status == 429:
-                    continue
-                self.sleep.told = False
-                if status == 404 and message:
-                    error = json.loads(body)
-                    if (isinstance(error, dict) and type(error.get("code")) is int
-                            and error["code"] == 10008):
-                        return None, headers  # Unknown Message, not e.g. Unknown Channel.
-                if status in (403, 404):
-                    raise _Closed(_REFUSED[status])
-                if status != 200:
-                    raise GatewayError(_REFUSED.get(status, "Discord GET failed"))
-                data = json.loads(body)
-                if message and not isinstance(data, dict):
-                    raise GatewayError("Invalid Discord message response")
-                return data, headers
+                    application, _ = await self.locked("/applications/@me", False)
+                except _Closed:
+                    raise GatewayError("Discord did not name the rights of the bot") from None
+                if (found := rights.bits(application)) is None:
+                    raise GatewayError("Discord did not name the rights of the bot")
+                if not any(found.values()):
+                    raise GatewayError(_NO_CONTENT)
+                if before is not None and silent <= before:
+                    return data
+                before = silent
+
+    async def locked(self, path, message):
+        failures = 0
+        while True:
+            wait = self.next_request - time.monotonic()
+            if wait > 0:
+                await self.sleep(wait)
+            try:
+                async with asyncio.timeout(30):
+                    status, headers, body = await asyncio.to_thread(
+                        self.request, self.token, path)
+            except (OSError, TimeoutError, http.client.HTTPException):
+                status = None
+            except rights.Oversized:
+                raise GatewayError("Oversized Discord response") from None
+            if status is None or status >= 500:
+                # No connection, or a fault at Discord. Both end by themselves.
+                failures += 1
+                await self.sleep(_pause(failures))
+                continue
+            delay = 1 / 50
+            if headers.get("X-RateLimit-Remaining") == "0":
+                delay = max(delay, _seconds(headers.get("X-RateLimit-Reset-After", 1), 300))
+            if status == 429:
+                # Discord names the time. It refuses for longer if asked before.
+                retry = headers.get("Retry-After")
+                if retry is None:
+                    retry = json.loads(body)["retry_after"]
+                delay = max(delay, _seconds(retry, 86400))
+            self.next_request = time.monotonic() + delay
+            if status == 429:
+                continue
+            self.sleep.told = False
+            if status == 404 and message:
+                error = json.loads(body)
+                if (isinstance(error, dict) and type(error.get("code")) is int
+                        and error["code"] == 10008):
+                    return None, headers  # Unknown Message, not e.g. Unknown Channel.
+            if status in (403, 404):
+                raise _Closed(rights.REFUSED[status])
+            if status != 200:
+                raise GatewayError(rights.REFUSED.get(status, "Discord GET failed"))
+            data = json.loads(body)
+            if message and not isinstance(data, dict):
+                raise GatewayError("Invalid Discord message response")
+            return data, headers
+
+
+# All that is ever said on the live connection: still here, who I am, go on from
+# there. Other numbers would change what people see of the bot, or join a voice chat.
+_SAID = frozenset({1, 2, 6})
 
 
 class _Socket(Connect):
@@ -203,12 +230,10 @@ _RIGHTS = {"CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_LIST_SYNC", "GUILD_ROLE_U
            "GUILD_MEMBER_UPDATE", "GUILD_CREATE"}
 _HINTS = {"CHANNEL_DELETE", "THREAD_CREATE", "THREAD_UPDATE", "THREAD_DELETE", "GUILD_DELETE"}
 _INTENTS = (1 << 9) | (1 << 15)  # GUILD_MESSAGES | MESSAGE_CONTENT
-# The close codes that a new try cannot cure. Without message content, Discord
-# would send every text empty, so nothing may be read then.
+# The close codes that a new try cannot cure.
 _CLOSED = {
-    4004: _REFUSED[401],
-    4014: "Message Content Intent is off for this bot. Switch it on in Discord's "
-          "developer portal, on the page Bot, and start again",
+    4004: rights.REFUSED[401],
+    4014: _NO_CONTENT,
     **dict.fromkeys(range(4010, 4014), "Discord rejected Gateway configuration"),
 }
 _ORIGIN = "wss://gateway.discord.gg"
@@ -218,8 +243,9 @@ _BATCH = 200  # Known IDs per reconciliation transaction, not a history limit.
 class _Gateway:
     def __init__(self, token, guild, channels, rest, connect=_connect, sleep=asyncio.sleep,
                  *, channel_titles=False, full_history=False, tell=lambda what: None,
-                 places=None):
+                 places=None, saved=None):
         self.places = places
+        self.saved = saved
         self.survey = asyncio.Event()
         self.heard = set()  # Channels that asked for a survey since the last hint.
         self.token = token
@@ -325,6 +351,8 @@ class _Gateway:
         sent = deque(maxlen=120)
 
         async def send(op, data):
+            if op not in _SAID:
+                raise GatewayError("The bridge only reads")
             if len(sent) == sent.maxlen and loop.time() - sent[0] < 60:
                 raise GatewayError("Gateway send limit reached")
             sent.append(loop.time())
@@ -414,6 +442,15 @@ class _Gateway:
             await self.sleep(max(delay, _pause(failures)))
 
 
+class _Alone(_Gateway):
+    """Without Discord: everything comes from the saved copy, and nothing is new."""
+
+    async def run(self):
+        self.application = "1"  # Nobody's.
+        await self.events.put(("READY", None))
+        await asyncio.Future()
+
+
 class _Collector:
     def __init__(self, gateway, spool, notify, owner, look=False):
         self.gateway = gateway
@@ -424,12 +461,15 @@ class _Collector:
         self.ready = gateway.survey
         self.through = None
         self.fresh = False  # Whether a session began since the last survey.
+        self.compared = {}  # What compares old messages, for each channel.
         self.turn = asyncio.Lock()
 
     async def call(self, method, *args, write=True, **kwargs):
         # SQLite and the outbox wakeup belong to the caller's event loop.
         async def invoke():
             result = method(*args, **kwargs)
+            if asyncio.iscoroutine(result):
+                result = await result
             if write and result is not False:
                 self.notify()
             return result
@@ -442,10 +482,10 @@ class _Collector:
             raise GatewayError("Unexpected Discord message")
         return _id(message["id"])
 
-    async def page(self, channel, query):
+    async def page(self, channel, query, limit=100):
         suffix = f"{query}&" if query else ""
-        page = await self.gateway.rest.get(f"/channels/{channel}/messages?{suffix}limit=100")
-        if not isinstance(page, list) or len(page) > 100:
+        page = await self.gateway.rest.messages(f"/channels/{channel}/messages?{suffix}limit={limit}")
+        if len(page) > limit:
             raise GatewayError("Invalid Discord history page")
         ids = {int(self.check(channel, item)) for item in page}
         if len(ids) != len(page):
@@ -453,7 +493,7 @@ class _Collector:
         return page, ids
 
     async def fetch(self, channel, message_id):
-        full = await self.gateway.rest.get(
+        full = await self.gateway.rest.messages(
             f"/channels/{channel}/messages/{message_id}", message=True)
         if full is not None and self.check(channel, full) != message_id:
             raise GatewayError("Unexpected Discord message ID")
@@ -575,12 +615,58 @@ class _Collector:
                 if (channel := titles.next_channel()) is not None:
                     await self.metadata(channel)
 
+    async def room(self, channel):
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+            self.gateway.places.room(channel), self.owner))
+
+    async def older(self, channel, before, limit=100):
+        """Save the next older messages. None if an event about one of them has
+        to be written first, and that one."""
+        saved, through = self.gateway.saved, self.through
+        if saved and before and saved.covers(channel, before):
+            page, through = saved.page(channel, limit, int(before)), 0  # What is known is newer.
+            ids = {int(self.check(channel, item)) for item in page}
+        else:
+            page, ids = await self.page(channel, f"before={before}" if before else "", limit)
+        if before and ids and max(ids) >= int(before):
+            raise GatewayError("Invalid Discord history range")
+        waiting = max((mid for mid in ids if (channel, str(mid)) in self.gateway.arrivals),
+                      default=None)
+        if waiting is not None:
+            page = [item for item in page if int(item["id"]) > waiting]
+        if not page and waiting is not None:
+            return None, waiting
+        await self.call(self.spool.older, channel, before, page, through)
+        return page, waiting
+
+    async def walk(self, channel):
+        """Where the walk back goes on, or begins now. "0" if there is none."""
+        places = self.gateway.places
+        # First, so that an event about an old message counts before a page of it is asked for.
+        self.gateway.channels[channel] = await self.call(places.counts_from, channel, write=False)
+        before = await self.call(places.position, channel, write=False)
+        if before is None:
+            first = []
+            if parent := await self.call(places.begun_in, channel, old=True, write=False):
+                if beginning := await self.fetch(parent, channel):
+                    await self.store_fetch(parent, beginning, self.through)
+            home, _ = await self.call(places.home, channel, write=False)
+            if home != channel:
+                page, _ = await self.page(channel, "after=0")
+                # Discord's copy of the message that began a thread stands in none.
+                first = sorted((m for m in page if m.get("type") != 21),
+                               key=lambda m: int(m["id"]))[:1]
+            await self.call(places.walk, channel, first, self.through)
+            before = await self.call(places.position, channel, write=False)
+        return before
+
     async def channel(self, channel):
-        """At most one page in each direction and one sweep step per turn."""
+        """At most one page in each direction and one sweep step per turn. The
+        walk back reads until a page for Lalia is full."""
         if channel not in self.gateway.channels:
             places = self.gateway.places
             _, moment = await self.gateway.rest.dated(f"/channels/{channel}/messages?limit=1")
-            line = await self.call(places.allowed, channel, moment, write=False)
+            line = await self.call(places.allowed, channel, moment)
             # The message that began a thread may be on its way to us as an event.
             # What answers it must not be written before it is known.
             if parent := await self.call(places.begun_in, channel, write=False):
@@ -588,8 +674,7 @@ class _Collector:
                     await self.store_fetch(parent, beginning)
             # From here on live events count, so the pages below miss nothing.
             self.gateway.channels[channel] = line
-        baseline = 0 if self.gateway.full_history else int(self.gateway.channels[channel])
-        before = "0"
+        places, before = self.gateway.places, "0"
         generation = revisit = None
         while True:
             if generation is not self.generation:
@@ -597,15 +682,22 @@ class _Collector:
                 # History messages can omit guild_id. Verify the channel
                 # itself before requesting any messages, including threads.
                 await self.look_for_history(channel, await self.metadata(channel))
+                line = int(self.gateway.channels[channel])
                 if self.gateway.full_history:
-                    before = await self.call(self.spool.before, channel, write=False)
+                    line, before = 0, await self.call(self.spool.before, channel, write=False)
+                elif self.gateway.places:
+                    line = int(await self.call(self.gateway.places.line, channel, write=False))
+                    before = await self.walk(channel)
+                baseline = 0 if self.gateway.full_history else int(self.gateway.channels[channel])
                 cursor = await self.call(self.spool.cursor, channel, write=False)
-                after = max(baseline, int(_id(cursor)) if cursor != "0" else 0) or None
+                after = max(line, int(_id(cursor)) if cursor != "0" else 0) or None
                 if before is None:
                     after = None  # The first descending page also starts the forward walk.
                 # Coalesce fresh READYs without repeatedly abandoning the
                 # oldest rows of a long-running sweep.
-                pending = self.reconcile(channel, baseline, self.through)
+                pending = self.reconcile(channel, baseline, self.through) if not places else (
+                    self.reconcile_range(channel, await self.call(places.recent, channel, write=False),
+                                         2**64 - 1, self.through))
             if after is not None:
                 page, ids = await self.page(channel, f"after={after}")
                 if ids and min(ids) <= after:
@@ -622,33 +714,55 @@ class _Collector:
                 if waiting is None and len(ids) < 100:
                     after = None
                 del page, ids
-            if before != "0":
-                page, ids = await self.page(channel, f"before={before}" if before else "")
-                if before and ids and max(ids) >= int(before):
-                    raise GatewayError("Invalid Discord history range")
-                waiting = max((mid for mid in ids if (channel, str(mid)) in self.gateway.arrivals),
-                              default=None)
-                if waiting is not None:
-                    page = [item for item in page if int(item["id"]) > waiting]
-                if page or waiting is None:
-                    await self.call(self.spool.older, channel, before, page, self.through)
-                    before = str(min(int(item["id"]) for item in page)) if page else "0"
-                del page, ids
-            if revisit is None:
-                revisit, pending = pending, None
-            if revisit is not None and not await anext(revisit, False):
-                revisit = None
             # What came live waited for this: only now is it known what a thread
             # began with.
             if after is None and self.gateway.places:
                 await self.call(self.gateway.places.reached, channel)
+                if before != "0" and not await self.room(channel):
+                    before = "0"  # If Lalia takes it later, history() starts this again.
+            if before != "0" and not self.gateway.places:
+                page, _ = await self.older(channel, before)
+                if page is not None:
+                    before = str(min(int(item["id"]) for item in page)) if page else "0"
+                del page
+            elif before != "0" and after is None:
+                try:
+                    waiting = None
+                    while (waiting is None and before != "0"
+                           and (room := await self.call(places.gather, channel, write=False))):
+                        _, waiting = await self.older(channel, before, min(room, 100))
+                        before = await self.call(places.position, channel, write=False)
+                except _Closed:
+                    await self.call(places.gathered)  # What is here already comes to Lalia.
+                    raise
+                await self.call(places.gathered)
+            if revisit is None:
+                revisit, pending = pending, None
+            if revisit is not None and not await anext(revisit, False):
+                revisit = None
             if after is None and before == "0" and revisit is None and pending is None:
                 return
             yield True
 
-    async def survey(self):
+    async def compare(self, channel):
+        """All old messages of a channel with what Discord has now, the newest first.
+        Once: the place reached is saved, and the end too."""
+        places, floor = self.gateway.places, int(self.gateway.channels[channel]) + 1
+        through = await self.call(self.spool.watermark, write=False)
+        high = await self.call(places.compared, channel, write=False)
+        async for _ in self.reconcile_range(channel, floor, high, through):
+            await self.call(places.compared, channel, True, write=False)
+            yield True
+        await self.call(places.compared, channel, True, 0, write=False)
+
+    async def listed(self, channels, threads):
+        found = await self.call(self.gateway.places.listed, channels, threads)
+        await self.call(self.gateway.places.asked_all, write=False)
+        return found
+
+    async def survey(self, fresh):
         """What Discord lists now, and the threads that may have been written in
-        and archived before we asked."""
+        and archived before we asked. A new session also reads the old ones again."""
         rest, places = self.gateway.rest, self.gateway.places
         try:
             listed, moment = await rest.dated(f"/guilds/{self.gateway.guild}/channels")
@@ -657,11 +771,31 @@ class _Collector:
         except _Closed:
             self.gateway.tell(LEFT)
             return []
-        found = await self.call(places.listed, listed, threads)
+        found = await self.listed(listed, threads)
+        if fresh:
+            found += await self.call(places.old_threads, write=False)
         for parent in await self.call(places.parents, write=False):
             with suppress(_Closed):
                 found += await self.archived(parent)
+            with suppress(_Closed):
+                found += await self.invited(parent)
+        for thread, sequence in await self.call(places.untitled, write=False):
+            with suppress(_Closed):
+                message = await self.fetch(thread, thread)
+                await self.call(places.retitle, thread, sequence, message)
         return found
+
+    async def invited(self, parent):
+        """The archived private threads that the bot was invited to, by ID. All
+        others would need the right to manage threads."""
+        found, before = [], ""
+        while True:
+            page = await self.gateway.rest.get(
+                f"/channels/{parent}/users/@me/threads/archived/private?{before}limit=100")
+            found += await self.listed([], page["threads"])
+            if not page["has_more"]:
+                return found
+            before = f"before={_id(page['threads'][-1]['id'])}&"
 
     async def archived(self, parent):
         """Discord gives them by the time of archiving, the newest first."""
@@ -670,20 +804,43 @@ class _Collector:
         while True:
             page, moment = await self.gateway.rest.dated(
                 f"/channels/{parent}/threads/archived/public?{before}limit=100")
-            line = await self.call(places.allowed, parent, moment, write=False)
-            found += await self.call(places.listed, [], page["threads"])
+            line = await self.call(places.allowed, parent, moment)
+            found += await self.listed([], page["threads"])
             if not page["has_more"]:
+                await self.call(places.archive_listed, parent, write=False)
                 return found
             last = page["threads"][-1]["thread_metadata"]["archive_timestamp"]
-            if datetime.fromisoformat(last).timestamp() * 1000 < milliseconds(line):
+            if (datetime.fromisoformat(last).timestamp() * 1000 < milliseconds(line)
+                    and await self.call(places.archive_known, parent, write=False)):
                 return found
             before = f"before={quote(last)}&"
 
-    async def history(self):
-        channels = {}
+    async def returned(self):
+        """Lalia has channels now that it did not take before."""
         while True:
+            await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                self.gateway.places.returned(), self.owner))
+            self.ready.set()
+
+    async def history(self):
+        channels, again = {}, set()
+        while True:
+            if self.gateway.places:
+                again |= await self.call(self.gateway.places.back, write=False)
+            for channel in again & (self.gateway.channels.keys() - channels.keys()):
+                again.discard(channel)
+                channels[channel] = self.channel(channel)
             if not channels:
-                await self.ready.wait()
+                if self.gateway.places and self.through is not None:
+                    await self.call(self.gateway.places.walked)
+                    if not isinstance(self.gateway, _Alone):
+                        channels = {
+                            channel: self.compare(channel) for channel in await self.call(
+                                self.gateway.places.unsure, self.compared, write=False)
+                            if channel in self.gateway.channels}
+                        self.compared = {**channels}
+                if not channels:
+                    await self.ready.wait()
             if self.ready.is_set():
                 self.ready.clear()
                 fresh, self.fresh = self.fresh, False
@@ -692,14 +849,21 @@ class _Collector:
                 if fresh:
                     self.through = self.watermark
                     self.generation = object()
+                    # What is newer goes first. The rest is compared after it.
+                    for channel, left in self.compared.items():
+                        if channels.get(channel) is left:
+                            del channels[channel]
+                            self.gateway.revisiting.pop(channel, None)
+                            await left.aclose()
                     for channel in self.gateway.channels:
                         if channel not in channels:
                             channels[channel] = self.channel(channel)
                 if self.gateway.places:
                     async with self.turn:
-                        for channel in await self.survey():
+                        for channel in await self.survey(fresh):
                             if channel not in self.gateway.channels:
                                 channels.setdefault(channel, self.channel(channel))
+                    await self.call(self.gateway.places.heard, write=False)
             for channel in list(channels):
                 async with self.turn:
                     try:
@@ -737,11 +901,15 @@ class _Collector:
                 message_id = data["id"]
                 # Updates may omit fields that didn't change, including
                 # webhook identity. Never infer origin from the username.
+                # In Lalia what is gone here is gone there, so with places an
+                # update only says that the whole message is to be asked for.
                 partial = name == "MESSAGE_UPDATE" and (
-                    not {"author", "content", "timestamp", "edited_timestamp", "attachments",
-                         "webhook_id"}.issubset(data)
+                    self.gateway.places is not None
+                    or not {"author", "content", "timestamp", "edited_timestamp", "attachments",
+                            "webhook_id"}.issubset(data)
                     or data["webhook_id"] is not None and "application_id" not in data)
-                present = not partial and await self.call(self.spool.ingest, channel, data)
+                present = (not partial and not _silent(data)
+                           and await self.call(self.spool.ingest, channel, data))
                 if not present:
                     try:
                         full = await self.fetch(channel, message_id)
@@ -758,11 +926,13 @@ class _Collector:
             for mid in ids:
                 if self.gateway.arrivals.get((channel, mid)) is data:
                     del self.gateway.arrivals[channel, mid]
+            if self.gateway.places:
+                await self.call(self.gateway.places.heard, write=False)
 
 
-async def collect(token: str, guild: str, baselines: dict[str, str], spool,
+async def collect(token: str | None, guild: str, baselines: dict[str, str], spool,
                   notify: Callable[[], None], *, channel_titles=False, full_history=False,
-                  tell: Callable[[str], None] | None = None, places=None):
+                  tell: Callable[[str], None] | None = None, places=None, saved=None):
     """Run until cancelled or failed. Baseline keys are the entire allowlist,
     unless there are places: then they say what is read, and from which line on.
 
@@ -774,14 +944,19 @@ async def collect(token: str, guild: str, baselines: dict[str, str], spool,
     Full history includes all IDs and also walks backwards from the newest page.
     tell gets NO_HISTORY if a channel that had messages shows none of them, and
     WAITING before the first wait of more than a few seconds. It runs in another thread.
+    With a saved copy, what it covers is not asked of Discord. Without a token
+    there is only the copy.
     """
+    if token is None:
+        alone = _Alone(None, _id(guild), {}, Alone(saved), places=places, saved=saved)
+        return await _run(alone, spool, notify)
     if not isinstance(token, str) or not token or any(not 33 <= ord(c) <= 126 for c in token):
         raise GatewayError("Invalid Discord bot token")
     look, tell = tell is not None, tell or (lambda what: None)
     gateway = _Gateway(token, _id(guild), {} if places else _channels(baselines),
                        _Rest(token, tell=tell), places=places,
                        channel_titles=channel_titles, full_history=full_history,
-                       tell=tell)
+                       tell=tell, saved=saved)
     await _run(gateway, spool, notify, look=look)
 
 
@@ -796,6 +971,8 @@ async def _run(gateway, spool, notify, *, look=False):
                 group.create_task(gateway.run())
                 group.create_task(collector.history())
                 group.create_task(collector.live())
+                if gateway.places:
+                    group.create_task(collector.returned())
                 if gateway.titles:
                     group.create_task(collector.refresh_titles())
                 await asyncio.wrap_future(stop)

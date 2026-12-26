@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, integers;
 import 'package:lalia/core/frb/api.dart';
+import 'package:lalia/core/frb/api/files.dart';
+import 'package:lalia/core/frb/api/folders.dart';
 import 'package:lalia/core/frb_core.dart';
 
 import 'support/hegel.dart';
@@ -23,6 +25,68 @@ typedef Commit = ({
 });
 
 int clockNow() => DateTime.now().millisecondsSinceEpoch;
+
+final _lists = <List<Object?>>[];
+
+/// `==` of the generated classes asks whether two lists are one object. So this
+/// gives the same object for equal lists.
+List<T> _one<T>(List<T> list) =>
+    _lists.whereType<List<T>>().where((l) => listEquals(l, list)).firstOrNull ??
+    (_lists..add(list)).last as List<T>;
+
+/// The folders of a frame, so that `==` compares what they say.
+/// Every field of the three classes must be copied here: one that is not would
+/// never be compared.
+FoldersDto _comparable(FoldersDto folders) => FoldersDto(
+  known: folders.known,
+  can: folders.can,
+  newFiles: folders.newFiles,
+  chosen: switch (folders.chosen) {
+    null => null,
+    final c => ChosenFolderDto(
+      state: c.state,
+      name: c.name,
+      files: c.files,
+      bytes: c.bytes,
+      leftOut: c.leftOut,
+      wide: c.wide,
+      reason: c.reason,
+      warnings: _one(c.warnings),
+    ),
+  },
+  shared: _one([
+    for (final f in folders.shared)
+      SharedFolderDto(
+        share: f.share,
+        name: f.name,
+        memberIdHex: f.memberIdHex,
+        deviceHex: f.deviceHex,
+        mine: f.mine,
+        files: f.files,
+        bytes: f.bytes,
+        changedMs: f.changedMs,
+        list: f.list,
+        listFile: f.listFile,
+        listReason: f.listReason,
+        newFiles: f.newFiles,
+        newer: f.newer,
+        own: switch (f.own) {
+          null => null,
+          final own => OwnFolderDto(
+            place: own.place,
+            lookedMs: own.lookedMs,
+            look: own.look,
+            found: own.found,
+            unread: own.unread,
+            written: _one(own.written),
+            problem: own.problem,
+            silent: own.silent,
+          ),
+        },
+        follows: _one(f.follows),
+      ),
+  ]),
+);
 
 /// The app's reading loop: it keeps what it is not sent again, and shows what
 /// no newer view has overtaken.
@@ -50,10 +114,13 @@ class Reader {
       lastNumber: last?.frame.number ?? BigInt.zero,
     );
     if (frame == null) return null;
-    // Files have no state number of their own: a new one comes with the two
-    // numbers of the last frame.
+    // Files and folders have no state number of their own: a new one comes with
+    // the two numbers of the last frame.
     final had = last?.frame;
-    if (frame.files == null || listEquals(frame.files, had?.files)) {
+    if ((frame.files == null || listEquals(frame.files, had?.files)) &&
+        (frame.folders == null ||
+            (had != null &&
+                _comparable(frame.folders!) == _comparable(had.folders!)))) {
       expect(
         (frame.showNumber, frame.stateRev),
         isNot((had?.showNumber, had?.stateRev)),
@@ -99,6 +166,8 @@ class Reader {
         channels: full.channels,
         windows: full.windows,
         files: full.files,
+        folders: full.folders,
+        folderViews: full.folderViews,
       ),
       full,
     );
@@ -106,6 +175,8 @@ class Reader {
       seen.files!.map((f) => (f.key.part_, f.file.name, f.state)),
       full.files!.map((f) => (f.key.part_, f.file.name, f.state)),
     );
+    expect(_comparable(seen.folders!), _comparable(full.folders!));
+    expect(seen.folderViews, full.folderViews);
     for (final (i, now) in full.windows.indexed) {
       final had = seen.windows[i];
       expect(
@@ -116,7 +187,10 @@ class Reader {
           limit: had.limit,
           status: had.status,
           rows: now.rows,
-          hasMore: had.hasMore,
+          at: had.at,
+          older: had.older,
+          hasOlder: had.hasOlder,
+          hasNewer: had.hasNewer,
           arrival: had.arrival,
         ),
         now,
@@ -186,6 +260,7 @@ Future<void> exercise(
     await file.writeAsString('$added');
     await doAddDraftFile(
       sessionId: sid,
+      number: await doNextDraftFile(sessionId: sid),
       chatIdHex: chats.first,
       path: file.path,
       original: false,
@@ -290,7 +365,7 @@ Future<void> exercise(
       final window = frame.windows.singleWhere((w) => w.chatIdHex == chat);
       expect(window.status.state, StateDto.ready);
       expect(window.limit, limits[i]);
-      expect(window.hasMore, isFalse);
+      expect(window.hasOlder, isFalse);
       final floor = saved.where((c) => c.rev <= frame.stateRev).length;
       final now = window.rows!;
       final actual = now.length;
@@ -391,6 +466,7 @@ void main() {
       await file.writeAsString('a');
       await doAddDraftFile(
         sessionId: sid,
+        number: await doNextDraftFile(sessionId: sid),
         chatIdHex: session.defaultChatIdHex,
         path: file.path,
         original: false,
@@ -438,6 +514,86 @@ void main() {
       await dir.delete(recursive: true);
     }
   }
+
+  test(
+    'the frames follow a shared folder from its choice to its end',
+    () async {
+      await ensureFrbInitialized();
+      final dir = await Directory.systemTemp.createTemp('f');
+      final session = await createProfile(
+        dataDir: '${dir.path}/profile',
+        memberName: 'first',
+        localOnly: true,
+      );
+      final sid = session.sessionId;
+      final general = session.defaultChatIdHex;
+      final reader = Reader(session);
+      // Something else changes too, so that some frames leave the folders out.
+      var posts = 0;
+      var leftOut = 0;
+      Future<void> until(bool Function(SessionFrameDto) done) async {
+        while (reader.frames.isEmpty || !done(reader.frames.last.frame)) {
+          await reader.next();
+        }
+        final post = await doSendPost(
+          sessionId: sid,
+          chatIdHex: general,
+          clientMsgId: 'post-${posts++}',
+          text: 'post',
+          files: const [],
+        );
+        while (reader.frames.last.frame.stateRev < post.stateRev) {
+          final last = reader.frames.last.frame;
+          final now = (await reader.next())!.frame;
+          if (identical(now.folders, last.folders)) leftOut++;
+        }
+        await reader.missesNothing();
+      }
+
+      try {
+        final films = Directory('${dir.path}/Films');
+        await Directory('${films.path}/old').create(recursive: true);
+        await File('${films.path}/old/é.txt').writeAsString('four');
+        await File('${films.path}/.hidden').writeAsString('x');
+        await doStartFolders(sessionId: sid, downloads: '${dir.path}/Lalia');
+        expect(
+          await doChooseFolder(
+            sessionId: sid,
+            chatIdHex: general,
+            path: films.path,
+          ),
+          isTrue,
+        );
+        await until((f) => f.folders!.chosen?.state == ChosenStateDto.reviewed);
+        final chosen = reader.frames.last.frame.folders!.chosen!;
+        expect((chosen.name, chosen.files.toInt()), ('Films', 1));
+        expect((chosen.bytes.toInt(), chosen.leftOut.hidden), (4, 1));
+
+        final shared = await doShareFolder(sessionId: sid, actionId: 'share');
+        final share = shared.item!;
+        await until((f) => f.folders!.shared.singleOrNull?.files != null);
+        final folder = reader.frames.last.frame.folders!.shared.single;
+        expect(folder.share, '$general$share');
+        expect((folder.name, folder.mine), ('Films', true));
+        expect((folder.files!.toInt(), folder.own!.problem), (1, null));
+
+        await File('${films.path}/a.txt').writeAsString('new');
+        await doLookAgain(sessionId: sid, share: folder.share);
+        await until((f) => f.folders!.shared.single.files == BigInt.two);
+
+        await doStopFolder(
+          sessionId: sid,
+          share: folder.share,
+          actionId: 'stop',
+        );
+        await until((f) => f.folders!.known && f.folders!.shared.isEmpty);
+        expect(leftOut, greaterThan(0));
+      } finally {
+        await closeSession(sessionId: sid);
+        await dir.delete(recursive: true);
+      }
+    },
+  );
 
   property('each visible window covers the advertised state', (
     TestCase tc,

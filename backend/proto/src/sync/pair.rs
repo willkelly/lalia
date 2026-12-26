@@ -12,7 +12,13 @@ pub enum Reason {
     Permission,
     Protocol,
     UnknownAudience,
+    /// This device's own fault, such as a failed commit. It starts the
+    /// session again when its store works.
     Local,
+    /// The peer reported such a fault. It starts the session again itself.
+    /// This device does so only by its timer: two devices that both retried
+    /// at once would never stop.
+    PeerFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,7 +65,9 @@ pub enum Demand {
 pub struct Facts<'a> {
     pub keeper: &'a Keeper,
     pub trust: &'a Trust,
-    pub ready: bool,
+    /// Local if the store could not be read. The watermarks are then 0
+    /// and no session may start.
+    pub ready: Result<bool, Reason>,
     pub cut: i64,
     pub observed: i64,
 }
@@ -70,6 +78,7 @@ pub enum Event {
     Trigger,
     /// A newly agreed second handle can carry a pending Want.
     Available,
+    /// The store works: a commit in any audience, or a new contact.
     Committed,
     Room(i64),
     Lost(Handle),
@@ -347,10 +356,11 @@ impl Pair {
                     Some(Reason::UnknownAudience)
                 } else if scope == SyncScope::None {
                     Some(Reason::Permission)
-                } else if !f.ready {
-                    Some(Reason::Restart)
                 } else {
-                    None
+                    match f.ready {
+                        Ok(ready) => (!ready).then_some(Reason::Restart),
+                        Err(why) => Some(why),
+                    }
                 };
                 if let Some(reason) = refusal {
                     self.state = State::Idle(reason);
@@ -419,9 +429,14 @@ impl Pair {
                 local_pending,
             } = &mut self.demand
             && (*local_pending || *wanted > *attempted)
-            && f.ready
+            && f.ready != Ok(false)
             && let (Some(h), Some(head)) = (handle, Head::current(f.trust))
         {
+            if let Err(why) = f.ready {
+                // The demand stays. Its remedy is the one of the fault.
+                self.cancel(why, &mut out);
+                return out;
+            }
             let Some(counter) = advance(self.newest.map_or(0, |s| s.counter)) else {
                 self.cancel(Reason::Local, &mut out);
                 out.push(Effect::Exhausted);

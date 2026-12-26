@@ -790,32 +790,6 @@ in General. Each channel records its own displayed positions.
 If the signed channel creation is readable locally but its sender grant
 is missing, posting and retries require repair first.
 
-#### Local history search
-
-On a selected SQLite peer, `{"op":"history-search","seq":7,
-"chat":"#general","literal":"plum"}` replaces the current search. Use
-General, a native channel or one exact Discord source. The peer matches
-a case-sensitive substring (1–256 UTF-8 bytes), never placeholder text.
-This local command sends no receipt and does not enter command recall.
-
-`history_search` on each snapshot is the **current page**, not an append
-event. `generation` identifies the search, `chat` its scope and `hits`
-its newest-first event IDs (Discord: full `discord:guild:channel:message`
-row IDs). `checked` and `unavailable` are cumulative. `total`, if present,
-is the number of positions at the original upper bound, including gaps
-and tombstones. Show “Searched X of Y” even for zero-hit progress. Newer
-posts do not increase Y. For `coverage:more`
-send `{"op":"history-search","seq":8,"more":"<next>"}` with the single-use
-`next` token, even on a zero-hit page. `partial` means some evidence was
-unavailable; only `complete` establishes exhaustion with full coverage.
-Cancel with `{"op":"history-search","seq":9,"cancel":"<generation>"}`.
-Both tokens are opaque 64-digit lowercase hex strings.
-
-Discard **all** results on absence, generation change or disconnection,
-including after exhaustion. A push can invalidate a buffered result
-before it is displayed. Resolve text from the current authorized rows;
-never cache a previous body. See [search transitions](storage-sqlite.md).
-
 #### Local pane restart
 
 | Transition | Local action |
@@ -932,7 +906,7 @@ commands offline for either channel. Only Safe posts cross text-only routes:
 {"op":"displayed","seq":4,"chat":"#safe-mode","event_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
 ```
 
-* `snapshot` ignores window and paging arguments. Replace the view on
+* `snapshot` ignores other arguments. Replace the view on
   each new revision. Changes to links, membership, posts, receipts and
   expiry can push snapshots.
 * `submit` signs a text post. Use a fresh nonblank colon-free `id`
@@ -1313,7 +1287,7 @@ measurement receipt and the worker's completion.
 
 When a save fails, the failing snapshot reports the reason in `error`
 and in an optional top-level string `storage_error`. Every subsequent
-snapshot in this process, including history pages and unsolicited updates,
+snapshot in this process, including unsolicited updates,
 carries the latest `storage_error` until a durable write succeeds. That
 write's snapshot omits the field. Queries, no-ops, disconnects and failed
 retries do not clear it. Show `storage_error` independently of the current
@@ -1919,58 +1893,6 @@ A rejected message is not retried. `{"result":"deferred","reason":"…"}`,
 malformed responses and interrupted streams provide no confirmation.
 Accepting the parent releases queued or unconfirmed replies.
 
-## History scaling
-
-These windows are for paired and simulated histories only.
-
-`{"op":"snapshot","limit":50}` subscribes to the latest 50 rows **per
-chat**. Every subsequent response, including unsolicited events, has
-`windows` keyed by chat ID with `start` (the zero-based index of the
-first returned row in that chat) and `total` (the chat's history length).
-`rows` keeps first-appearance order. `extra` carries rows outside the
-windows that changed since the last response or have unfinished delivery
-(queued, sending, unconfirmed, rejected, or with pending reactions or previews).
-Both arrays include a per-chat `index` on each row and `quoted` with
-`author` and `text` on replies. Merge by chat and index. On a gap in
-`rev` or process restart, discard the cache and resubscribe. A plain
-`snapshot` resumes full snapshots.
-
-In paired mode, a pending outgoing preview keeps an out-of-window row
-in `extra` on every response, even if the post is already `sent`.
-The receiving peer and the simulator have no preview to send. They
-include an out-of-window row in `extra` when its preview first appears,
-but the preview alone does not keep it there. Merge `extra` from every
-response, including an older page or an error. Reconnecting without
-restarting preserves the subscription and the sender's pending preview.
-Replaying an already received preview does not repeat the update.
-
-`{"op":"snapshot","chat":"#dev","limit":50,"after":"m80","seq":9}`
-requests one page without changing the subscription. Use a positive
-integer limit and exactly one cursor. Copy the row `id` from that chat
-verbatim, including the author prefix on a paired remote row. A file
-card's `post_id` is such an ID.
-
-* `before` returns up to `limit` rows immediately **before** the cursor.
-  Continue with the first returned ID until `start` is zero.
-* `through` ends the page **with** the cursor, counting it toward the
-  limit. Use this to reveal a particular post.
-* `after` returns up to `limit` rows immediately **after** the cursor, oldest
-  first. Continue with the last returned ID until `start` plus the
-  number of `rows` equals `total`. After the newest row the page is
-  empty with `start == total`. New arrivals do not shift old indices.
-
-Identify the page by `seq` **and** `error:null`; `windows` then covers
-only the requested chat. An ID absent from that chat, even if present
-in another chat, gives `error_kind:"unknown_cursor"`; refresh the tail
-to find a new anchor. An invalid limit, missing chat or cursor,
-non-string chat or cursor (including null), or multiple cursors gives
-`error_kind:"invalid_page"`; correct the request before retrying.
-In particular, `{"op":"snapshot","chat":"#dev"}` is invalid. Omit
-`chat` for a full snapshot or a tail subscription.
-On error the response uses the current subscription's shape. Merge
-`rows` and `extra` on pages and errors, but advance the cursor only
-from a successful page's `rows`. Paging does not evict history.
-
 ## Shared notes
 
 Numeric `^2^` and `~2~` runs are literal text in this Markdown dialect.
@@ -1981,7 +1903,7 @@ standalone `digits/digits` pair, including `12/15`, is eligible for
 fraction glyphs. For a plain slash write `12\/15` in Markdown; the
 reading view shows `12/15` with the slash unshaped.
 
-Every snapshot, including a history page, may include `docs`, a list
+Every snapshot may include `docs`, a list
 of documents keyed by `(chat,id)`. A missing `docs` means this core
 does not support shared notes. Paired and simulated chats start with
 one empty note:
@@ -2225,10 +2147,10 @@ unsolicited greeting. An unpaired response looks like:
 
 `setup.endpoint` is the local public ID. Each setup input gets one
 flushed snapshot with increasing `rev` and the caller's `seq`. `snapshot`
-allows an optional `seq` and `limit` (no history subscription until paired).
+allows an optional `seq`.
 While `setup` is present, **including the acceptance reply**, all paired
-fields are optional: `local_endpoint`, `account`, `reactions`, `windows`,
-`extra`, `watch_chats`, `watch_stream`, `watch_available`, `watch_can_retry`,
+fields are optional: `local_endpoint`, `account`, `reactions`,
+`watch_chats`, `watch_stream`, `watch_available`, `watch_can_retry`,
 `watch_retry_error`, `watch`, `file_peer`,
 `file_max_bytes`, `file_offer_chats`, `files`, `library`, `file_pending`, `file_path`, `file_stamp`,
 `file_error`, `calendar`, `calendar_error`, `catalog` and `catalog_error`.
@@ -2280,7 +2202,7 @@ exactly the fields shown. Replace illustrative values before sending.
   `error:null` **before** opening history or starting Iroh. The probe
   cannot reserve the address across startup. If startup fails, fix the
   local problem and restart the saved profile. Otherwise send `snapshot`
-  again, with the desired `limit`, on the same stream. Paired snapshots
+  again on the same stream. Paired snapshots
   omit `setup`, continue `rev` and
   may include unsolicited events as usual.
 
@@ -2347,7 +2269,7 @@ and its hash before accepting:
 {"op":"snapshot","seq":1}
 {"op":"invite_inspect","seq":2,"link":"lalia:invite/demo"}
 {"op":"invite_accept","seq":3,"link_hash":"3ae7c44037b9079a5ff128721d877fadf4f1c496af3beb48d57acdf7a956d851","expected_sender":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","trusted_origin":null,"bind":"127.0.0.1:48101"}
-{"op":"snapshot","seq":4,"limit":50}
+{"op":"snapshot","seq":4}
 {"op":"invite_create","seq":5,"policy":null}
 ```
 

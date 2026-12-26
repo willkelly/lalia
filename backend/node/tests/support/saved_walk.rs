@@ -2,8 +2,7 @@
 //! original rows, including marks, independently of the cursor and cap.
 use crate::timing;
 use lalia_core::{
-    CoreStore, EntryVisits, RebuildWork, RebuildWorker, StepWorkerOutcome, SystemClock,
-    WorkerObservation,
+    CoreStore, EntryVisits, RebuildWork, RebuildWorker, StepWorkerOutcome, WorkerObservation,
 };
 use lalia_proto::ids::AudienceId;
 use std::io::Write;
@@ -147,7 +146,7 @@ impl Work {
         k: usize,
     ) -> (Option<(i64, i64)>, Duration) {
         let start = Instant::now();
-        let (result, _) = worker.step_once(store, &SystemClock);
+        let (result, _) = worker.step_once(store, 0);
         let elapsed = start.elapsed();
         let metrics = worker.observation(store).unwrap();
         let run = store.chat_run_state(chat).unwrap().unwrap();
@@ -158,10 +157,7 @@ impl Work {
                 assert!(cursor.is_none());
                 // Multi-chat fixtures walk the next selected sibling separately.
                 if store.pending_rebuild_chats().unwrap().is_empty() {
-                    assert_eq!(
-                        worker.step_once(store, &SystemClock).0,
-                        StepWorkerOutcome::Idle
-                    );
+                    assert_eq!(worker.step_once(store, 0).0, StepWorkerOutcome::Idle);
                 }
             }
             _ => panic!("expected a rebuild turn for {chat:?}, got {result:?}"),
@@ -261,7 +257,7 @@ pub fn measure(
     begin(store);
     let mut work = Work::default();
     let mut worker = RebuildWorker::from_store(store).unwrap();
-    worker.set_priority_chat(Some(chat));
+    worker.set_priority(vec![chat]);
     let mut crossed = 0;
     let turns = plan.len();
     let pages = total / k + 1;

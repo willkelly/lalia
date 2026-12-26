@@ -159,18 +159,18 @@ void main() {
     );
     pair.fire(const ConfirmOffer());
     expect(pair.effects, isEmpty, reason: 'no path, no command');
-    pair.run(const OfferPath('/home/will/case study.zip'));
+    pair.run(const OfferPath('/home/anna/case study.zip'));
     pair.fire(const ConfirmOffer());
     final offer = pair.sent.single;
     expect(onTheWire(offer), {
       'op': 'offer',
       'chat': '#dev',
       'id': 'c-1',
-      'path': '/home/will/case study.zip',
+      'path': '/home/anna/case study.zip',
     });
     // The dialog waits for the answer, with the path as it was sent.
     Matcher waiting = isA<FileOfferDialog>()
-        .having((d) => d.path, 'path', '/home/will/case study.zip')
+        .having((d) => d.path, 'path', '/home/anna/case study.zip')
         .having((d) => d.sent, 'sent', offer.seq)
         .having((d) => d.refused, 'refused', isNull);
     expect(pair.s.dialog, waiting);
@@ -228,7 +228,7 @@ void main() {
 
   test('reading is stopped by its own seq, once, and what was not shared '
       'is said', () {
-    final pair = Pair()..ask('/home/will/case.zip');
+    final pair = Pair()..ask('/home/anna/case.zip');
     final offer = pair.sent.single;
     // Before the core has said that it is reading there is nothing to
     // name, and a seq that is not the work's stops nothing.
@@ -264,7 +264,7 @@ void main() {
     expect(
       pair.s.dialog,
       isA<FileOfferDialog>()
-          .having((d) => d.path, 'path', '/home/will/case.zip')
+          .having((d) => d.path, 'path', '/home/anna/case.zip')
           .having((d) => d.sent, 'sent', isNull)
           .having(
             (d) => d.refused,
@@ -281,7 +281,7 @@ void main() {
       'op': 'offer',
       'chat': '#dev',
       'id': 'c-2',
-      'path': '/home/will/case.zip',
+      'path': '/home/anna/case.zip',
     });
 
     // Too late: the core says so, and the offer goes on to its end.
@@ -324,7 +324,7 @@ void main() {
     final words = <String>{};
     for (final code in codes) {
       for (final open in [true, false]) {
-        final pair = Pair()..ask('/home/will/case.zip');
+        final pair = Pair()..ask('/home/anna/case.zip');
         pair.deliverAll();
         if (!open) pair.fire(const Escape());
         pair
@@ -338,7 +338,7 @@ void main() {
           expect(
             pair.s.dialog,
             isA<FileOfferDialog>()
-                .having((d) => d.path, 'path', '/home/will/case.zip')
+                .having((d) => d.path, 'path', '/home/anna/case.zip')
                 .having((d) => d.sent, 'sent', isNull)
                 .having((d) => d.refused, 'refused', said),
             reason: why,
@@ -356,13 +356,13 @@ void main() {
         if (open) {
           pair.fire(const ConfirmOffer());
         } else {
-          pair.ask('/home/will/case.zip');
+          pair.ask('/home/anna/case.zip');
         }
         expect(onTheWire(pair.sent.single), {
           'op': 'offer',
           'chat': '#dev',
           'id': 'c-2',
-          'path': '/home/will/case.zip',
+          'path': '/home/anna/case.zip',
         }, reason: why);
         // Typing another path takes the refusal of the last away.
         if (open) {
@@ -623,6 +623,87 @@ void main() {
     expect(offers.length, ids.length);
   });
 
+  // The person chose the files and confirmed. Only they, a file that is
+  // refused or a stopped core end that.
+  property('a click on a notification stops no file', (tc) {
+    final pair = Pair();
+    final files = [
+      for (var i = tc.draw(integers(min: 1, max: 4)); i > 0; i--) '/file $i',
+    ];
+    pair.run(AttachFile('#dev', paths: files));
+    final review = pair.s.dialog;
+    if (review is! FileOfferDialog) fail('$review');
+    void called() {
+      pair.fire(
+        OpenMessage(tc.draw(sampled(const ['#dev', '#general'])), null),
+      );
+      expect(pair.s.dialog, isNull);
+    }
+
+    // The form is opened in its chat.
+    void attach([List<String>? paths]) => pair
+      ..run(const SelectChat('#dev'))
+      ..run(AttachFile('#dev', paths: paths));
+
+    // Before the go-ahead they wait, and more can join them.
+    if (tc.draw(booleans())) {
+      called();
+      final more = tc.draw(booleans());
+      attach([if (more) '/more' else files.first]);
+      if (more) files.add('/more');
+    }
+    expect(
+      pair.s.dialog,
+      isA<FileOfferDialog>().having((d) => d.selection, 'files', files),
+    );
+    pair.fire(ConfirmOffer(pair.s.dialog! as FileOfferDialog));
+    final refused = tc.draw(integers(min: 0, max: files.length));
+    var hidden = false;
+    // New files do not join a row that goes on. It says so until it ends.
+    Matcher said = isNull;
+    for (var i = 0; i < files.length; i++) {
+      for (var n = tc.draw(integers(min: 0, max: 2)); n > 0; n--) {
+        if (hidden && tc.draw(booleans())) {
+          final late = tc.draw(booleans());
+          attach(late ? const ['/late'] : null);
+          if (late) said = contains('were not added');
+          hidden = false;
+        } else {
+          called();
+          hidden = true;
+        }
+      }
+      pair.deliverAll();
+      final row = pair.s.dialog ?? pair.s.aside.values.single;
+      expect((row as FileOfferDialog).refused, said, reason: 'file $i');
+      pair
+        ..script(
+          i == refused ? pair.peer.refused('too_large') : pair.peer.offered(),
+        )
+        ..deliverAll();
+      if (i == refused) break;
+    }
+    final asked = [
+      for (final (action: a, seq: _) in pair.peer.asked)
+        if (a['op'] == 'offer') a['path'],
+    ];
+    expect(asked, files.take(refused + 1));
+    if (refused < files.length) {
+      expect(pair.s.lastError, hidden ? isNotNull : isNull);
+      if (hidden) attach();
+      expect(
+        pair.s.dialog,
+        isA<FileOfferDialog>()
+            .having((d) => d.selection, 'left', files.skip(refused))
+            .having((d) => d.refused, 'refused', isNotNull),
+      );
+    } else {
+      expect(pair.s.dialog, isNull);
+      expect(pair.s.aside, isEmpty);
+      expect(pair.s.lastError, said, reason: 'the row is done');
+    }
+  });
+
   testWidgets('a file is attached from the composer by typing its path, '
       'and the keyboard is never lost', (tester) async {
     final handle = tester.ensureSemantics();
@@ -696,7 +777,7 @@ void main() {
       expect(actions(core), isEmpty);
       expect(unreachable(tester), isEmpty);
     }
-    const path = '/home/will/case study.zip ';
+    const path = '/home/anna/case study.zip ';
     await tester.enterText(pathField(), path);
     await tester.pump();
     expect(wordsOf(tester, 'file-offer-shown'), [
@@ -782,7 +863,7 @@ void main() {
 
     // Sent once more, and the dialog closed over it: the chat shows
     // what is being read, over the composer, and the way to stop it.
-    await tester.enterText(pathField(), '/home/will/case.zip');
+    await tester.enterText(pathField(), '/home/anna/case.zip');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -848,14 +929,14 @@ void main() {
     // Offered again and read to the end, it has its card in the chat.
     await clickButton(tester, 'attach:#dev');
     await tester.pumpAndSettle();
-    await tester.enterText(pathField(), '/home/will/case.zip');
+    await tester.enterText(pathField(), '/home/anna/case.zip');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(actions(core).last, {
       'op': 'offer',
       'chat': '#dev',
       'id': 't-6',
-      'path': '/home/will/case.zip',
+      'path': '/home/anna/case.zip',
     });
     core.say(core.peer.read(24 * mb, 24 * mb));
     core.say(core.peer.offered());
@@ -913,7 +994,7 @@ void main() {
     final handle = tester.ensureSemantics();
     final (store, core) = await pumpPair(tester);
     store.dispatch(const AttachFile('#dev'));
-    store.dispatch(const OfferPath('/home/will/case.zip'));
+    store.dispatch(const OfferPath('/home/anna/case.zip'));
     store.dispatch(const ConfirmOffer());
     core.say(core.peer.read(24 * mb, 24 * mb));
     core.say(core.peer.offered());
@@ -976,16 +1057,16 @@ void main() {
     store.dispatch(const AttachFile('#dev'));
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(pathField());
-    field.onChanged!('/home/will/first.zip');
+    field.onChanged!('/home/anna/first.zip');
     store.dispatch(const Escape());
     store.dispatch(const AttachFile('#dev'));
-    store.dispatch(const OfferPath('/home/will/second.zip'));
-    field.onChanged!('/home/will/first.zip');
-    field.onSubmitted!('/home/will/first.zip');
+    store.dispatch(const OfferPath('/home/anna/second.zip'));
+    field.onChanged!('/home/anna/first.zip');
+    field.onSubmitted!('/home/anna/first.zip');
     expect(actions(core), isEmpty);
     expect(
       (store.state.dialog as FileOfferDialog).path,
-      '/home/will/second.zip',
+      '/home/anna/second.zip',
     );
     await tester.pumpAndSettle();
   });
@@ -1027,7 +1108,7 @@ void main() {
       tester.widget<TextField>(pathField()).focusNode!.hasPrimaryFocus,
       isTrue,
     );
-    tester.testTextInput.enterText('/home/will/case.zip');
+    tester.testTextInput.enterText('/home/anna/case.zip');
     await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
@@ -1036,7 +1117,7 @@ void main() {
         'op': 'offer',
         'chat': '#dev',
         'id': 't-1',
-        'path': '/home/will/case.zip',
+        'path': '/home/anna/case.zip',
       },
     ]);
     // Stop is one Tab on, and pressed by Enter.
@@ -1132,7 +1213,7 @@ void main() {
       store.dispatch(const AttachFile('#dev'));
       await tester.pumpAndSettle();
       final window = Offset.zero & size;
-      for (final typed in const ['', '~/x', '/home/will/a long name.zip']) {
+      for (final typed in const ['', '~/x', '/home/anna/a long name.zip']) {
         await tester.enterText(pathField(), typed);
         await tester.pumpAndSettle();
         final dialog = tester.getRect(byId('dialog'));
@@ -1228,7 +1309,7 @@ void main() {
       pair.fire(const AttachFile('#general'));
       expect(pair.s.dialog, isNull);
       expect(pair.sent, isEmpty);
-      pair.ask('/home/will/case.zip');
+      pair.ask('/home/anna/case.zip');
       expect(onTheWire(pair.sent.single), containsPair('chat', '#dev'));
       pair
         ..deliverAll()
@@ -1246,7 +1327,7 @@ void main() {
         isA<FileOfferDialog>().having(
           (d) => d.path,
           'path',
-          '/home/will/case.zip',
+          '/home/anna/case.zip',
         ),
       );
       pair.fire(const ConfirmOffer());
@@ -1256,7 +1337,7 @@ void main() {
         isA<FileOfferDialog>().having(
           (d) => d.path,
           'path',
-          '/home/will/case.zip',
+          '/home/anna/case.zip',
         ),
       );
       // Listed again, it goes.
@@ -1311,7 +1392,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(byId('attach:#dev'));
       await tester.pumpAndSettle();
-      await tester.enterText(pathField(), '/home/will/case.zip');
+      await tester.enterText(pathField(), '/home/anna/case.zip');
       await tester.pump();
       expect(byId('file-offer-shown'), findsOneWidget);
       core.peer.offerChats = ['#general'];
@@ -1325,7 +1406,7 @@ void main() {
       expect(actions(core), isEmpty);
       expect(
         tester.widget<TextField>(pathField()).controller!.text,
-        '/home/will/case.zip',
+        '/home/anna/case.zip',
       );
       expect(unreachable(tester), isEmpty);
       handle.dispose();

@@ -88,7 +88,7 @@ void main() {
       );
       final window = core.adapterState.chatWindow(chat)!;
       expect(window.error, isNull);
-      expect(window.window.hasMore, isTrue);
+      expect(window.window.hasOlder, isTrue);
       expect(rows, hasLength(core.windowLimitFor(chat)));
       expect(rows, isNotEmpty);
       final device = core.opened.deviceIdHex.substring(0, 32);

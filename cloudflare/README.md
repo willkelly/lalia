@@ -9,12 +9,12 @@ doc/design/membership.md, section 2.
 | `worker.mjs` | the addresses, the sign-in with Discord, the relays' question |
 | `network.mjs` | the one object that keeps the roster and the open sign-ins, and signs |
 | `rules.wasm`, `notices.mjs` | the rules, built from `backend/service`, and the licences of the packages in them; not in git |
-| `rules.mjs` | calls the rules, here and in `founder.mjs` |
+| `rules.mjs` | calls the rules, here, in `founder.mjs` and in `deploy.mjs` |
 | `first.mjs` | the same service with the empty classes of the one before it |
 | `look.mjs` | reads what is live, changes nothing |
-| `keys.mjs` | makes the keys of the network and the token of the relays, once |
+| `keys.mjs` | makes the keys of the network and the token of the relays, once, and keeps the key of the Discord bridge |
 | `deploy.mjs` | puts this version live |
-| `founder.mjs` | removes a lost device of the founder |
+| `founder.mjs` | removes a lost device of the founder, lets in the Discord bridge and removes it |
 
 ## Checks
 
@@ -34,13 +34,17 @@ in this folder it would ask for the settings of a deployment. Then, in this
 folder, each only if the one before ended well:
 
 1. `node look.mjs` reads what is live. It must end with "nothing stands out".
-2. `node keys.mjs` makes the keys, kept in `pass` as `lalia/network-keys`, and
-   the token of the relays, kept as `lalia/relay-token`. What is there already
-   stays. Then `node keys.mjs --copy FOLDER` makes a second copy. It refuses a
-   folder on the same disk as `pass`, as when a network folder is not mounted,
-   and compares the copy byte for byte. The entries stay encrypted, so the
-   GPG key needs a copy too. **Whoever loses the keys has to make a new network
-   with everybody.** A lost token is only made anew, and the relays set up again.
+2. Only for a network that does not exist yet: `node keys.mjs --first-network`
+   makes the keys, kept in `pass` as `lalia/network-keys`, and the token of the
+   relays, kept as `lalia/relay-token`. What is there already stays, and it
+   makes no keys if the service has a network or gives no clear answer. For an
+   existing network, bring both entries from the machine that has them or from
+   the second copy. Then `node keys.mjs --copy FOLDER` makes a second copy. It
+   refuses a folder on the same disk as `pass`, as when a network folder is not
+   mounted, and compares the copy byte for byte. The entries stay encrypted, so
+   the GPG key needs a copy too. **Whoever loses the keys has to make a new
+   network with everybody.** A lost token is only made anew, and the relays set
+   up again.
 3. `node deploy.mjs --founder DISCORD_ID` replaces the live service, whatever it
    was, under the same name and address. The ID is that of the person who makes
    the network. All other settings come from the version that is live, the
@@ -62,6 +66,11 @@ shows the arguments that fit now:
 | `--agree-copied SHORT_NAME` | the keys with this short name have a second copy | `pass` holds other keys |
 | `--agree-deploy COMMIT` | this commit goes live | the folder is at another commit, or has changes |
 | `--agree-delete A,B,C` | exactly these things are deleted for good | anything more or less would be deleted |
+
+If a network is live, `deploy.mjs` reads its roster first and changes nothing by
+that. It says whether the new rules take it, how many people there are, and how
+many have no first device: numbers only. If the answer is UNKNOWN, or anybody
+has none, find out why before you go on.
 
 `--check` with 3 and 5 stops before anything changes at Cloudflare. Each can be repeated.
 If one stops, it says what is live now and what to do.
@@ -91,3 +100,17 @@ Sign in with Lalia on the new computer first. Then, in this folder:
 
 Both take the signing key from `pass`, keep it in memory only, and can be
 repeated. Nothing is deployed.
+
+## The Discord bridge
+
+Only the keys let it in, and only one ever
+(bridge-service.md). In this folder:
+
+1. `node founder.mjs --bridge LINE` lets in the bridge whose program printed
+   LINE, and prints the answer for it. Both hold public values only. Repeated,
+   it prints the same answer again.
+2. `node founder.mjs --remove-bridge` removes it, **for good**: it can't come
+   back, and a new one can't come in yet. Its messages stay.
+
+The live service must be from this version or a later one. If it is older, the
+command says so and changes nothing.

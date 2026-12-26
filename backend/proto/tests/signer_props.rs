@@ -5,12 +5,16 @@ use ed25519_dalek::SigningKey;
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::*;
+use lalia_proto::mirror::{MAX_MIRRORED, mirrored_channel};
 use lalia_proto::roster::*;
 use lalia_proto::sender_keys::X25519Secret;
+use lalia_proto::service::Service;
 use lalia_proto::signer::{
-    ChannelChange, Newcomer, Refusal, Wish, good_channel_name, login, propose, requests,
+    ChannelChange, Mirror, Newcomer, Refusal, Wish, good_channel_name, let_bridge_in, login,
+    mirror, propose, requests,
 };
-use lalia_proto::wire::SignedEnvelope;
+use lalia_proto::trust::{self, Trust};
+use lalia_proto::wire::{MAX_RECORD_BYTES, SignedEnvelope, decode, encode};
 use std::collections::BTreeSet;
 
 #[path = "support/confirmed.rs"]
@@ -18,11 +22,11 @@ mod confirmed;
 use confirmed::{Confirmed, honest_yes};
 #[path = "support/newer.rs"]
 mod newer;
-use newer::{PLACES, newer};
+use newer::{PLACES, newer, signed};
 
 /// Few enough that wishes meet: 0 founds the network.
 const PEOPLE: u8 = 5;
-const DEVICES: u8 = 8;
+const DEVICES: u8 = 10;
 
 fn network() -> NetworkId {
     NetworkId::from_bytes([7; 32])
@@ -160,7 +164,8 @@ impl Ask {
 
     /// The admin confirms a security key and another device, loses both and
     /// goes on with the one by login. Then the founder removes them and lets
-    /// them in again. Any part may be left out.
+    /// them in again, twice, with a second login beside the new device. Any
+    /// part may be left out.
     fn another_first(tc: &TestCase) -> Vec<(Self, u8)> {
         let ask = |kind, device| Self {
             kind,
@@ -194,6 +199,11 @@ impl Ask {
             (ask(12, 1), 0),
             (ask(0, 7), 0),
             (ask(16, 7), 7),
+            (ask(0, 8), 0),
+            (ask(16, 8), 8),
+            (ask(9, 1), 0),
+            (ask(12, 1), 0),
+            (ask(0, 9), 0),
         ];
         let kept = |_: &(Self, u8)| tc.draw(gs::integers::<u8>().max_value(7)) > 0;
         all.into_iter().filter(kept).collect()
@@ -375,8 +385,50 @@ fn allowed(body: &RosterBody, by: DeviceId, confirmed: bool, wish: &Wish) -> boo
     }
 }
 
+/// The confirmed devices of a person that are still active.
+fn sure_devices(body: &RosterBody, confirmed: &Confirmed, person: MemberId) -> usize {
+    let own = |d: &&DeviceRecord| owner(body, d.device_id) == Some((person, true));
+    let sure = |d: &&DeviceRecord| confirmed.has(d.device_id) || d.is_approved();
+    body.devices.iter().filter(own).filter(sure).count()
+}
+
+/// What this person is in the roster that follows. `before` are the devices
+/// that were confirmed until then. An admin who has none of them left, and
+/// no newly approved one, is a member, also if a login becomes the first.
+fn role_after(
+    old: &RosterBody,
+    new: &RosterBody,
+    before: &Confirmed,
+    id: MemberId,
+    wish: &Wish,
+) -> Role {
+    let was = old.members.iter().find(|m| m.member_id == id);
+    if let Wish::Request(TypedRosterRequest::SetRole { member_id, role }) = wish
+        && *member_id == id
+    {
+        return *role;
+    }
+    match was {
+        // Somebody who is let in again starts as a member.
+        Some(m) if m.active && m.role == Role::Admin => {
+            let out = new.members.iter().any(|m| m.member_id == id && !m.active);
+            if out || sure_devices(new, before, id) > 0 {
+                Role::Admin
+            } else {
+                Role::Member
+            }
+        }
+        Some(m) if !m.active && new.members.iter().any(|n| n.member_id == id && n.active) => {
+            Role::Member
+        }
+        Some(m) => m.role,
+        None => Role::Member,
+    }
+}
+
 /// Whether this reason is true. The rights have a check of their own.
-fn refused_for(body: &RosterBody, ask: Ask, by: u8, sure: bool, why: &Refusal) -> bool {
+fn refused_for(body: &RosterBody, confirmed: &Confirmed, ask: Ask, by: u8, why: &Refusal) -> bool {
+    let sure = confirmed.has(newcomer(0, by, 0).device);
     use lalia_proto::signer::ChannelRefusal::*;
     let found = body
         .audiences
@@ -414,6 +466,10 @@ fn refused_for(body: &RosterBody, ask: Ask, by: u8, sure: bool, why: &Refusal) -
         // Its keys are used up. Approved once or not, that is the reason.
         Refusal::Rejected(RosterError::RevokedDeviceReactivated(id)) => {
             ask.kind <= 4 && device(*id).is_some_and(|d| !d.active)
+        }
+        Refusal::Rejected(RosterError::NoConfirmedDevice(id)) => {
+            let person = member(ask.person);
+            ask.kind == 11 && ask.on && *id == person && sure_devices(body, confirmed, person) == 0
         }
         // Only a role needs an active member.
         Refusal::Rejected(RosterError::UnknownMember(id)) => {
@@ -533,6 +589,13 @@ fn chain(body: &RosterBody, actor: DeviceId, wish: Wish) -> Result<Option<Roster
     Ok((next != *body).then_some(next))
 }
 
+/// A roster without first devices may warn of keys that nobody approved.
+fn apply_old(state: &mut RosterState, envelope: &SignedEnvelope) {
+    let effects = step_mut(state, RosterEvent::IncomingRoster(envelope.clone()));
+    let applied = |e: &RosterEffect| matches!(e, RosterEffect::Applied { .. });
+    assert!(effects.iter().any(applied), "{effects:?}");
+}
+
 /// Without a list nobody manages the network. Whoever has one device there
 /// signs in on a second one and takes that out again: the service then names
 /// the one that is left. While there are two, it names neither.
@@ -569,21 +632,178 @@ fn reopens(tc: &TestCase, service: &SigningKey, old: &RosterBody, actor: DeviceI
     let leave = Wish::Request(TypedRosterRequest::RevokeDevice { device_id });
     let one = try_it(&two, device_id, leave).unwrap().unwrap();
     assert_eq!(record(&one).first, [actor], "the last one is named");
-    let role = record(&one).role;
-    assert_eq!(manages(&one), role != Role::Member, "{role:?}");
+    // An admin had no confirmed device, so this login does not make them one.
+    let role = record(old).role;
+    let now = if role == Role::Admin {
+        Role::Member
+    } else {
+        role
+    };
+    assert_eq!(record(&one).role, now);
+    assert_eq!(manages(&one), role == Role::Founder, "{role:?}");
     tc.event(format!("an old network opens again for {role:?}"));
+}
+
+/// The answer at the last version, from the one at an earlier version.
+fn at_last(usual: Result<Option<RosterBody>, Refusal>) -> Result<Option<RosterBody>, Refusal> {
+    match usual {
+        Ok(Some(_)) => Err(Refusal::Rejected(RosterError::VersionOverflow)),
+        other => other,
+    }
+}
+
+/// An approval signed for another person is no approval, at any version.
+#[test]
+fn the_last_version_hides_no_other_reason() {
+    let service = SigningKey::from_bytes(&[99; 32]);
+    let founded = founded();
+    let signed = sign_roster(&service, &founded).unwrap();
+    let mut body = login(&signed, &founded, newcomer(0, 4, 0))
+        .unwrap()
+        .unwrap();
+    let ask = Ask {
+        kind: 13,
+        person: 0,
+        device: 4,
+        proven: 1,
+        channel: 0,
+        names: [0, 0],
+        on: false,
+    };
+    let actor = newcomer(0, 0, 0).device;
+    for version in [body.version, u64::MAX - 1] {
+        body.version = version;
+        let signed = sign_roster(&service, &body).unwrap();
+        let answer = propose(&signed, &body, actor, ask.wish(&body, 0));
+        let why = RosterError::InvalidPrincipalApproval(ask.target());
+        assert_eq!(answer, Err(Refusal::Rejected(why)), "version {version}");
+    }
+}
+
+fn decoded(envelope: &SignedEnvelope) -> RosterBody {
+    decode(&envelope.payload).unwrap()
+}
+
+/// Large enough that its bytes are found nowhere else in a roster.
+const KIND: u32 = 0x7a_1b_2c_3d;
+
+/// What a later version may put into a roster beside all that is known here.
+#[derive(Clone, Copy, Debug)]
+enum Strange {
+    Role,
+    Device,
+    Approval,
+    Channel,
+}
+
+impl Strange {
+    const ALL: [Self; 4] = [Self::Role, Self::Device, Self::Approval, Self::Channel];
+
+    /// The roster with one more record. A device takes it, gives the new
+    /// record no rights, and sees everybody else as before.
+    fn add(
+        self,
+        service: &SigningKey,
+        saved: &SignedEnvelope,
+        body: &RosterBody,
+    ) -> SignedEnvelope {
+        let (person, chat) = (member(200), AudienceId::from_bytes([0xee; 32]));
+        let device = newcomer(0, 201, 0);
+        let record = |kind| DeviceRecord {
+            device_id: device.device,
+            kind,
+            active: true,
+        };
+        let mut next = body.clone();
+        match self {
+            Self::Role => next.members.push(MemberRecord {
+                member_id: person,
+                role: Role::Unknown(KIND),
+                active: true,
+                display_name: None,
+                first: Vec::new(),
+            }),
+            Self::Device => next.devices.push(record(DeviceKind::Unknown(KIND))),
+            Self::Approval => next.devices.push(record(DeviceKind::MemberDevice {
+                member_id: member(0),
+                enc_key: device.key,
+                provenance: DeviceProvenance::Unknown(KIND),
+                enrollment_proof: Some(device.proof.clone()),
+            })),
+            Self::Channel => next.audiences.push(AudienceRecord {
+                audience_id: chat,
+                members: body.members.iter().map(|m| m.member_id).collect(),
+                bridged: None,
+                initial_name: Some("strange".into()),
+                archived: None,
+                dm_nonce: None,
+                original_members: None,
+            }),
+        }
+        // This version writes an unknown kind without the contents that a later
+        // one would give it: a map and a text in place of the empty list.
+        let mut payload = encode(&next).unwrap();
+        let empty = [&[0x1a][..], &KIND.to_be_bytes(), &[0x80]].concat();
+        let at = payload.windows(empty.len()).position(|w| w == empty);
+        assert_eq!(at.is_some(), matches!(self, Self::Device | Self::Approval));
+        if let Some(at) = at {
+            let list = at + empty.len() - 1;
+            payload.splice(list..=list, [0x82, 0xa1, 0, 1, 0x61, b'x']);
+        }
+        let envelope = signed(service, payload);
+        assert_eq!(decoded(&envelope), next, "{self:?}");
+        let signer = DeviceId::from_bytes(service.verifying_key().to_bytes());
+        let take = |envelope: &SignedEnvelope| {
+            let mut trust = Trust::new(network(), signer, body.devices[0].device_id);
+            let taken = trust::step_mut(&mut trust, trust::Event::Roster(envelope.clone()));
+            assert!(taken.is_ok(), "{self:?}: {taken:?}");
+            trust
+        };
+        let (before, after) = (take(saved), take(&envelope));
+        let (before, after) = (before.roster(), after.roster());
+        assert_eq!(after.version(), body.version, "{self:?}");
+        let rights = |r: &RosterState, d| {
+            let chats = before.audience_ids().into_iter();
+            let chats: Vec<_> = chats
+                .map(|a| (r.can_read(d, a), r.can_author(d, a)))
+                .collect();
+            let key = r.device_enc_key(d);
+            (
+                r.is_device_active(d),
+                r.device_owner(d),
+                key,
+                r.manages(d),
+                chats,
+            )
+        };
+        for d in before.known_devices() {
+            assert_eq!(rights(after, d), rights(before, d), "{self:?}");
+            assert!(!after.can_read(d, chat) && !after.can_author(d, chat));
+        }
+        assert!(!after.is_admin(person) && !after.is_founder(person));
+        assert!(!after.manages(device.device), "{self:?}");
+        if matches!(self, Self::Device) {
+            let (_, owner, key, _, chats) = rights(after, device.device);
+            assert_eq!((owner, key), (None, None));
+            assert!(chats.iter().all(|&may| may == (false, false)));
+        }
+        envelope
+    }
 }
 
 #[test]
 fn one_check_decides_like_a_check_after_each_request() {
     let mut last_version = 0;
-    Hegel::new(|tc| one_check(tc, &mut last_version))
+    let mut again = BTreeSet::new();
+    Hegel::new(|tc| one_check(tc, &mut last_version, &mut again))
         .settings(Settings::new().test_cases(1000).show_statistics(true))
         .run();
     assert!(last_version > 0, "never reached the last version");
+    // Let in again, before anybody signs in, with this many first devices.
+    assert!(again.is_superset(&[1, 2, 3].into()), "{again:?}");
 }
 
-fn one_check(tc: TestCase, last_version: &mut u32) {
+fn one_check(tc: TestCase, last_version: &mut u32, again: &mut BTreeSet<usize>) {
     let service = SigningKey::from_bytes(&[99; 32]);
     let signer = DeviceId::from_bytes(service.verifying_key().to_bytes());
     let mut state = RosterState::new(network(), signer);
@@ -664,6 +884,18 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
         };
         let answer = propose(&unknown, &body, actor, wish());
         assert_eq!(answer, kept(once.clone()), "{ask:?}, key in {place}");
+        let kind = tc.draw(gs::sampled_from(Strange::ALL.to_vec()));
+        tc.event(format!("unknown {kind:?}"));
+        let more = kind.add(&service, &saved, &body);
+        let answer = propose(&more, &decoded(&more), actor, wish());
+        match &once {
+            // Whoever may not ask for it can hear either reason first.
+            Err(why) => assert!(
+                answer == once || answer == Err(Refusal::Rejected(RosterError::UnknownVariant)),
+                "{ask:?}, unknown {kind:?}: {answer:?}, without it {why:?}"
+            ),
+            _ => assert_eq!(answer, kept(once.clone()), "{ask:?}, unknown {kind:?}"),
+        }
         let person = || newcomer(ask.person, ask.device, ask.proven);
         let answer = login(&unknown, &body, person());
         let known = login(&saved, &body, person());
@@ -704,6 +936,26 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
         if let Ok(Some(_)) = propose(&signed, &old, actor, wish()) {
             assert!(allowed(&old, actor, false, &wish()), "{ask:?}: by nobody");
         }
+        // Every device says the same of it as the signer: nobody is confirmed,
+        // whoever approved them, so there is no button that is then refused.
+        let mut without = RosterState::new(network(), signer);
+        apply_old(&mut without, &signed);
+        for d in &old.devices {
+            assert!(!without.is_confirmed(d.device_id), "{ask:?}");
+            for m in &old.members {
+                assert!(!without.sets_role(d.device_id, m.member_id), "{ask:?}");
+            }
+            if d.active && d.is_approved() {
+                tc.event("approved, without a first device");
+            }
+        }
+        let people = |saved: &SignedEnvelope| {
+            let service = Service::new(network(), signer, Some(saved.clone()));
+            service.ok().unwrap().people()
+        };
+        let active = old.members.iter().filter(|m| m.active).count();
+        assert_eq!(people(&signed), (active, active), "{ask:?}");
+        assert_eq!(people(&saved), (active, 0), "{ask:?}");
         if place == 0 {
             // It takes more than one version.
             old.version = 1;
@@ -722,6 +974,14 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
             tc.event(format!("the last version, overflow {last}"));
             *last_version += 1;
             assert_eq!(last, matches!(each, Ok(Some(_))), "{ask:?}: {once:?}");
+            // Both answer as before, only that nothing new is signed.
+            let signed = sign_roster(&service, &low).unwrap();
+            let usual = at_last(propose(&signed, &low, actor, wish()));
+            assert_eq!(once, usual, "{ask:?}");
+            let usual = at_last(login(&signed, &low, person()));
+            let holds = usual == Ok(None);
+            tc.event(format!("the last version, login holds {holds}"));
+            assert_eq!(known, usual, "login of {ask:?}");
             if last {
                 continue;
             }
@@ -746,7 +1006,10 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
             assert!(!allowed(&body, actor, sure, &wish()) || founder, "{ask:?}");
         }
         if let Err(why) = &once {
-            assert!(refused_for(&body, ask, by, sure, why), "{ask:?}: {why:?}");
+            assert!(
+                refused_for(&body, &confirmed, ask, by, why),
+                "{ask:?}: {why:?}"
+            );
         }
         // Without the right, it can also be refused.
         let holds = holds(&body, &confirmed, ask, by);
@@ -835,6 +1098,18 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
             }
         }
         let wish = wish();
+        for m in &next.members {
+            let role = role_after(&body, &next, &confirmed, m.member_id, &wish);
+            assert_eq!(m.role, role, "{:?} after {ask:?}", m.member_id);
+            let was = body.members.iter().find(|w| w.member_id == m.member_id);
+            if let Some(was) = was
+                && was.active
+                && was.role != m.role
+            {
+                let asked = ask.kind == 11;
+                tc.event(format!("role now {:?}, asked for {asked}", m.role));
+            }
+        }
         // Every device takes it, and the same ask finds that it holds.
         saved = sign_roster(&service, &next).unwrap();
         body = next;
@@ -846,6 +1121,31 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
             let first = first.cloned().unwrap_or_default();
             assert_eq!(state.first_devices(m.member_id), first, "{ask:?}");
             assert_eq!(m.first, first, "written at once, {ask:?}");
+            let mut devices = body.devices.iter();
+            if m.active && !devices.any(|d| owner(&body, d.device_id) == Some((m.member_id, true)))
+            {
+                again.insert(first.len());
+            }
+            // One from a service that emptied the list warns of nothing.
+            let mut emptied = body.clone();
+            emptied.version += 1;
+            let devices = &body.devices;
+            let there = |id: &DeviceId| devices.iter().any(|d| d.device_id == *id && d.active);
+            let member = emptied.members.iter_mut();
+            let member = member.filter(|o| o.member_id == m.member_id);
+            member.for_each(|o| o.first.retain(there));
+            let approved = |d: &DeviceRecord| {
+                (d.is_approved() || matches!(d.kind, DeviceKind::Fido2Reader { .. }))
+                    && owner(&body, d.device_id) == Some((m.member_id, true))
+            };
+            if emptied.version < u64::MAX && !devices.iter().any(approved) {
+                let envelope = sign_roster(&service, &emptied).unwrap();
+                apply(&mut state.clone(), &envelope, "an emptied list");
+            }
+        }
+        for m in body.members.iter().filter(|m| m.active) {
+            let sure = sure_devices(&body, &confirmed, m.member_id) > 0;
+            assert!(m.role != Role::Admin || sure, "an admin by login, {ask:?}");
         }
         // What the app asks to show its buttons.
         for d in &body.devices {
@@ -867,6 +1167,13 @@ fn one_check(tc: TestCase, last_version: &mut u32) {
                 let answer = target.role != Role::Founder
                     && allowed(&body, d.device_id, sure, &Wish::Request(remove));
                 assert_eq!(state.removes(d.device_id, member_id), answer, "{ask:?}");
+                let role = Role::Member;
+                let set = TypedRosterRequest::SetRole { member_id, role };
+                let answer = target.role != Role::Founder
+                    && allowed(&body, d.device_id, sure, &Wish::Request(set))
+                    && (target.role == Role::Admin
+                        || sure_devices(&body, &confirmed, member_id) > 0);
+                assert_eq!(state.sets_role(d.device_id, member_id), answer, "{ask:?}");
             }
         }
         // Whoever signs in with a stolen login gains nothing by being removed,
@@ -969,4 +1276,266 @@ fn a_channel_may_have_almost_any_name() {
             assert_eq!(state.audience_initial_name(a.audience_id), Some(name));
         }
     }
+}
+
+/// The key of the service, founder, admin and a device by login let bridges in
+/// and remove them, in any order. Only the key lets one in, and only it and the
+/// founder remove it. The first bridge stays the only one, also after its
+/// removal, and a refusal changes nothing.
+#[test]
+fn one_network_has_one_bridge() {
+    let service = SigningKey::from_bytes(&[99; 32]);
+    let bridge = |n: u8| DeviceRecord {
+        device_id: newcomer(0, n, 0).device,
+        active: true,
+        kind: DeviceKind::BridgeDevice {
+            enc_key: encryption(n),
+        },
+    };
+    let seen = std::cell::RefCell::new(BTreeSet::new());
+    Hegel::new(|tc: TestCase| {
+        // The founder's other device came by login and is not confirmed.
+        let founded = founded();
+        let signed = sign_roster(&service, &founded).unwrap();
+        let body = login(&signed, &founded, newcomer(0, 1, 0))
+            .unwrap()
+            .unwrap();
+        let signed = sign_roster(&service, &body).unwrap();
+        let body = login(&signed, &body, newcomer(1, 2, 1)).unwrap().unwrap();
+        let admin = TypedRosterRequest::SetRole {
+            member_id: member(1),
+            role: Role::Admin,
+        };
+        let founder = RosterActor::Device(newcomer(0, 0, 0).device);
+        let mut body = propose_request(&body, founder, admin).unwrap();
+        let mut only: Option<DeviceRecord> = None;
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(12)) {
+            // The founder, the founder by login, the admin, the key.
+            let by = [0, 0, 1, 2, 2, 3, 3, 3][tc.draw(gs::integers::<usize>().max_value(7))];
+            let was = only.clone();
+            let let_in = tc.draw(gs::booleans());
+            let removed = was.clone().filter(|_| !let_in);
+            let (request, expected) = if let Some(there) = removed {
+                let id = there.device_id;
+                let expected = if by == 1 {
+                    Err(RosterError::UnconfirmedDevice)
+                } else if by == 2 {
+                    seen.borrow_mut().insert("not removed by an admin".into());
+                    Err(RosterError::UnauthorizedActor)
+                } else if there.active {
+                    Ok(DeviceRecord {
+                        active: false,
+                        ..there
+                    })
+                } else {
+                    Err(RosterError::NoOpChange)
+                };
+                (TypedRosterRequest::RevokeDevice { device_id: id }, expected)
+            } else {
+                let one = bridge(10 + tc.draw(gs::integers::<u8>().max_value(2)));
+                let request = TypedRosterRequest::AddDevice {
+                    device: one.clone(),
+                    enrollment_proof: None,
+                };
+                let expected = match &was {
+                    _ if by == 1 => Err(RosterError::UnconfirmedDevice),
+                    _ if by < 3 => Err(RosterError::UnauthorizedActor),
+                    None => Ok(one),
+                    Some(_) => Err(RosterError::BridgeBefore),
+                };
+                (request, expected)
+            };
+            let actor = if by == 3 {
+                RosterActor::FounderLoginRecovery {
+                    member_id: member(0),
+                }
+            } else {
+                RosterActor::Device(newcomer(0, by, 0).device)
+            };
+            let answer = propose_request(&body, actor, request);
+            match (&answer, &expected) {
+                (Ok(_), Ok(now)) => {
+                    let what = if now.active { "let in" } else { "removed" };
+                    seen.borrow_mut().insert(what.to_owned());
+                }
+                (Err(got), Err(wanted)) => {
+                    assert_eq!(got, wanted);
+                    if *got == RosterError::BridgeBefore {
+                        let active = only.as_ref().unwrap().active;
+                        let what = format!("refused beside one that is active: {active}");
+                        seen.borrow_mut().insert(what);
+                    }
+                }
+                _ => panic!("{answer:?}, not {expected:?}"),
+            }
+            if let (Ok(next), Ok(now)) = (answer, expected) {
+                assert_eq!(next.version, body.version + 1);
+                body = next;
+                only = Some(now);
+            }
+            let is_bridge = |d: &&DeviceRecord| matches!(d.kind, DeviceKind::BridgeDevice { .. });
+            let there: Vec<_> = body.devices.iter().filter(is_bridge).cloned().collect();
+            assert_eq!(there, Vec::from_iter(only.clone()));
+        }
+    })
+    .settings(Settings::new().test_cases(200))
+    .run();
+    assert_eq!(seen.borrow().len(), 5, "{:?}", seen.borrow());
+}
+
+/// This roster as the service saves it.
+fn in_force(body: &RosterBody) -> SignedEnvelope {
+    sign_roster(&SigningKey::from_bytes(&[99; 32]), body).unwrap()
+}
+
+/// Somebody with a long name signs in on a device, and says yes to it on the
+/// first one.
+fn come(body: &mut RosterBody, n: u8, d: u8) {
+    let person = |d: u8| Newcomer {
+        name: Some("n".repeat(MAX_NAME_BYTES)),
+        ..newcomer(n, n + 50 * d, n)
+    };
+    *body = login(&in_force(body), body, person(d)).unwrap().unwrap();
+    if d == 0 {
+        return;
+    }
+    let device_id = person(d).device;
+    let approval = sign_principal_approval(
+        &key(n),
+        network(),
+        member(n),
+        device_id,
+        encryption(n + 50 * d),
+    );
+    let DeviceProvenance::PrincipalApproved { signature, .. } = approval.unwrap() else {
+        panic!("not an approval")
+    };
+    let yes = Wish::Request(TypedRosterRequest::ApproveDevice {
+        device_id,
+        signature,
+    });
+    *body = propose(&in_force(body), body, person(0).device, yes)
+        .unwrap()
+        .unwrap();
+}
+
+/// Channels never leave a roster. So whatever a bridge asks for, a network of
+/// five can still grow to fifty people with three confirmed devices each.
+#[test]
+fn a_bridge_leaves_room_for_people() {
+    let mut body = founded();
+    (1..5).for_each(|n| come(&mut body, n, 0));
+    let bridge = newcomer(0, 200, 0);
+    body = let_bridge_in(&in_force(&body), &body, bridge.device, bridge.key)
+        .unwrap()
+        .unwrap();
+    // First short names, then the longest ones in their place.
+    let short = |n: u64| format!("channel {n}");
+    let wishes = [
+        (0..200).map(|n| (n, None, short(n))).collect::<Vec<_>>(),
+        (0..200)
+            .map(|n| (n, Some(short(n)), "c".repeat(MAX_CHANNEL_NAME_BYTES)))
+            .collect(),
+    ];
+    for wishes in wishes {
+        let wishes = wishes
+            .into_iter()
+            .map(|(discord, from, to)| Mirror { discord, from, to })
+            .collect();
+        body = mirror(&in_force(&body), &body, bridge.device, wishes)
+            .unwrap()
+            .unwrap();
+    }
+    // Only the first ones of a list count.
+    let long = "c".repeat(MAX_CHANNEL_NAME_BYTES);
+    let wish = |discord, to: &str| Mirror {
+        discord,
+        from: Some(long.clone()),
+        to: to.into(),
+    };
+    let mut wishes: Vec<_> = (0..MAX_MIRRORED as u64).map(|n| wish(n, &long)).collect();
+    wishes.push(wish(0, "late"));
+    assert_eq!(
+        mirror(&in_force(&body), &body, bridge.device, wishes).unwrap(),
+        None
+    );
+    let mirrored: Vec<_> = body.audiences.iter().filter(|a| a.is_bridged()).collect();
+    assert_eq!(mirrored.len(), MAX_MIRRORED);
+    for a in mirrored {
+        let name = a.initial_name.as_ref().unwrap();
+        assert_eq!(name.len(), MAX_CHANNEL_NAME_BYTES);
+    }
+    println!("five people: {} bytes", in_force(&body).as_bytes().len());
+    (1..3).for_each(|d| come(&mut body, 0, d));
+    for n in 1..50 {
+        (0..3)
+            .filter(|&d| n >= 5 || d > 0)
+            .for_each(|d| come(&mut body, n, d));
+    }
+    println!("fifty people: {} bytes", in_force(&body).as_bytes().len());
+    assert_eq!(body.members.len(), 50);
+    assert_eq!(body.devices.len(), 151);
+}
+
+/// With many people the size is what stops a bridge, long before the number of
+/// channels does.
+#[test]
+fn many_people_keep_half_of_the_roster() {
+    let mut body = founded();
+    (1..3).for_each(|d| come(&mut body, 0, d));
+    for n in 1..50 {
+        (0..3).for_each(|d| come(&mut body, n, d));
+    }
+    let bridge = newcomer(0, 200, 0);
+    body = let_bridge_in(&in_force(&body), &body, bridge.device, bridge.key)
+        .unwrap()
+        .unwrap();
+    let bytes = |body: &RosterBody| in_force(body).payload.len();
+    let half = MAX_RECORD_BYTES / 2;
+    let names = |body: &RosterBody| -> Vec<_> {
+        let all = body.audiences.iter().filter(|a| a.is_bridged());
+        all.map(|a| a.initial_name.clone().unwrap()).collect()
+    };
+    let wish = |body: &RosterBody, discord, to: &str| {
+        let id = mirrored_channel(network(), discord);
+        let there = body.audiences.iter().find(|a| a.audience_id == id);
+        Mirror {
+            discord,
+            from: there.and_then(|a| a.initial_name.clone()),
+            to: to.into(),
+        }
+    };
+    let ask =
+        |body: &RosterBody, wishes| mirror(&in_force(body), body, bridge.device, wishes).unwrap();
+    let all = |body: &RosterBody, to: &str| {
+        let wishes = (0..MAX_MIRRORED as u64).map(|n| wish(body, n, to));
+        ask(body, wishes.collect())
+    };
+
+    body = all(&body, "tea").unwrap();
+    let made = names(&body).len();
+    assert!(0 < made && made < MAX_MIRRORED, "{made} channels");
+    assert!(bytes(&body) <= half, "{} bytes", bytes(&body));
+    assert_eq!(all(&body, "tea"), None, "one more after the last");
+
+    let long = "c".repeat(MAX_CHANNEL_NAME_BYTES);
+    body = all(&body, &long).unwrap();
+    assert!(names(&body).contains(&"tea".into()), "all got a long name");
+    assert_eq!(names(&body).len(), made);
+    assert!(bytes(&body) <= half, "{} bytes", bytes(&body));
+
+    // People still come, also beyond that half. Then a bridge can only make
+    // it smaller.
+    let somebody = Newcomer {
+        name: Some("n".repeat(MAX_NAME_BYTES)),
+        ..newcomer(60, 160, 60)
+    };
+    body = login(&in_force(&body), &body, somebody).unwrap().unwrap();
+    assert_eq!(body.members.len(), 51);
+    assert!(bytes(&body) > half, "{} bytes", bytes(&body));
+    let last = made as u64 - 1;
+    let longer = vec![wish(&body, last, "more tea"), wish(&body, 1000, "x")];
+    assert_eq!(ask(&body, longer), None);
+    let shorter = ask(&body, vec![wish(&body, 0, "x")]).unwrap();
+    assert!(names(&shorter).contains(&"x".into()));
 }

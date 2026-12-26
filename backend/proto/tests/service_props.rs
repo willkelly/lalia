@@ -4,12 +4,13 @@
 use ed25519_dalek::{Signer, SigningKey};
 use hegel::{TestCase, generators as gs};
 use lalia_proto::ids::*;
+use lalia_proto::mirror::mirrored_channel;
 use lalia_proto::roster::*;
 use lalia_proto::sender_keys::X25519Secret;
 use lalia_proto::service::*;
-use lalia_proto::signer::{ChannelRefusal, good_channel_name};
+use lalia_proto::signer::{ChannelRefusal, Mirror, good_channel_name};
 use lalia_proto::wire::{self, SignedEnvelope};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[path = "support/confirmed.rs"]
 mod confirmed;
@@ -22,6 +23,8 @@ use newer::{PLACES, newer};
 const PEOPLE: usize = 5;
 /// Two for each person.
 const DEVICES: usize = 2 * PEOPLE;
+/// After the devices that are kept for the end.
+const BRIDGES: [usize; 2] = [DEVICES + PEOPLE, DEVICES + PEOPLE + 1];
 
 type Done = Result<bool, Refusal>;
 
@@ -225,10 +228,120 @@ impl World {
     fn owner(&self, d: usize) -> Option<(MemberId, bool)> {
         let devices = body(&self.newest()?).devices;
         let record = devices.into_iter().find(|r| r.device_id == device(d))?;
+        if BRIDGES.contains(&d) {
+            return None;
+        }
         let DeviceKind::MemberDevice { member_id, .. } = record.kind else {
             panic!("only members sign in")
         };
         Some((member_id, record.active))
+    }
+
+    /// The bridge that the roster lists, and whether it is active.
+    fn bridge(&self) -> Option<(usize, bool)> {
+        let devices = body(&self.newest()?).devices.into_iter();
+        let mut bridges = devices.filter(|r| matches!(r.kind, DeviceKind::BridgeDevice { .. }));
+        let found = bridges.next();
+        assert_eq!(bridges.next(), None, "two bridges");
+        found.map(|r| {
+            let b = BRIDGES.into_iter().find(|&b| device(b) == r.device_id);
+            (b.unwrap(), r.active)
+        })
+    }
+
+    /// Whether the service hears this bridge.
+    fn heard(&self, b: usize) -> Result<(), Refusal> {
+        self.newest().ok_or(Refusal::NotSetUp)?;
+        match self.bridge() {
+            Some((there, true)) if there == b => Ok(()),
+            Some((there, false)) if there == b => Err(Refusal::DeviceRemoved),
+            _ => Err(Refusal::DeviceUnknown),
+        }
+    }
+
+    /// The holder of the service's key lets a bridge in, or removes it.
+    fn bridge_by_key(&mut self, b: usize, let_in: bool) -> Done {
+        let there = self.bridge();
+        let expected = match (self.newest(), there) {
+            (None, _) => Err(Refusal::NotSetUp),
+            (_, None) if let_in => Ok(true),
+            (_, Some((other, true))) if let_in && other == b => Ok(false),
+            _ if let_in => Err(Refusal::BridgeBefore),
+            (_, Some((other, active))) if other == b => Ok(active),
+            _ => Err(Refusal::DeviceUnknown),
+        };
+        let Request { device, key, .. } = request(b, 0, "");
+        let change = if let_in {
+            Change::LetBridgeIn { device, key }
+        } else {
+            Change::RemoveDevice { device }
+        };
+        let base = version(self.newest().as_ref());
+        let sent = sign_change(&signer(), base, &change);
+        let before = self.newest().as_ref().map(body);
+        assert_eq!(self.give(Input::Change(sent.clone())), expected);
+        assert_ne!(self.give(Input::Change(sent)), Ok(true), "a copy");
+        if expected == Ok(true) {
+            assert_eq!(self.bridge(), Some((b, let_in)));
+            let (mut old, mut now) = (before.unwrap(), body(&self.newest().unwrap()));
+            now.version = old.version;
+            for body in [&mut old, &mut now] {
+                body.devices.retain(|r| r.device_id != device);
+            }
+            assert_eq!(now, old, "changed more than the bridge");
+        }
+        expected
+    }
+
+    /// The table "Mirror this channel": nothing else changes, whatever the
+    /// bridge asks and however old its roster is.
+    fn mirror(&mut self, b: usize, wishes: Vec<Mirror>) -> Done {
+        let heard = self.heard(b);
+        let before = self.newest().as_ref().map(body);
+        let base = version(self.rosters[b].as_ref());
+        let change = Change::Mirror {
+            channels: wishes.clone(),
+        };
+        let done = self.give(Input::Change(sign_change(&key(b), base, &change)));
+        if let Err(refusal) = heard {
+            assert_eq!(done, Err(refusal));
+            assert_eq!(self.newest().as_ref().map(body), before);
+            return done;
+        }
+        let before = before.unwrap();
+        let mut right = before.clone();
+        for Mirror { discord, from, to } in wishes {
+            let id = mirrored_channel(network(), discord);
+            let there = right.audiences.iter_mut().find(|a| a.audience_id == id);
+            match there {
+                _ if !good_channel_name(&to) => {}
+                // A channel of people.
+                Some(a) if !a.is_bridged() => {}
+                Some(a) if from.is_some() && a.initial_name == from => a.initial_name = Some(to),
+                Some(_) => {}
+                None => right.audiences.push(AudienceRecord {
+                    audience_id: id,
+                    members: right
+                        .members
+                        .iter()
+                        .filter(|m| m.active)
+                        .map(|m| m.member_id)
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect(),
+                    bridged: Some(true),
+                    initial_name: Some(to),
+                    archived: None,
+                    dm_nonce: None,
+                    original_members: None,
+                }),
+            }
+        }
+        let changed = right != before;
+        right.version += u64::from(changed);
+        assert_eq!(done, Ok(changed));
+        assert_eq!(body(&self.newest().unwrap()), right);
+        done
     }
 
     /// The person of a listed device, or why it is refused.
@@ -367,7 +480,14 @@ fn check_change(
     done: &Done,
     stale: bool,
 ) {
+    // Each wish of a bridge says itself on what it stands.
+    let stale = stale && !matches!(wish, Change::Mirror { .. });
     let founder = by.confirmed && by.member == member(0);
+    let role = |id| {
+        let mut people = old.members.iter();
+        people.find(|m| m.member_id == id).map(|m| m.role)
+    };
+    let admin = by.confirmed && role(by.member) == Some(Role::Admin);
     let listed = old
         .devices
         .iter()
@@ -393,7 +513,8 @@ fn check_change(
             assert!(stale || !fits, "{wish:?}: {done:?}");
         }
         // Nobody removes the founder.
-        let own = *wish == Change::Remove { member: member(0) };
+        let own = *wish == Change::Remove { member: member(0) }
+            || matches!(wish, Change::SetAdmin { member: m, .. } if *m == member(0));
         let refused = *done == Err(Refusal::NotAllowed);
         // Nobody says yes for another person's device, or with a signature
         // that is not made for this one.
@@ -401,13 +522,40 @@ fn check_change(
             if !honest_yes(old, &by.key, *device, signature)
                 || !old.devices.iter().any(|r| r.device_id == *device
                     && matches!(r.kind, DeviceKind::MemberDevice { member_id, .. } if member_id == by.member)));
-        assert!(!(refused && founder) || own || approves, "{wish:?}");
+        let bridges = matches!(wish, Change::LetBridgeIn { .. } | Change::Mirror { .. });
+        assert!(refused || stale || !bridges, "{wish:?}: {done:?}");
+        assert!(
+            !(refused && founder) || own || approves || bridges,
+            "{wish:?}"
+        );
         assert!(*done != Err(Refusal::Unconfirmed) || !by.confirmed);
         // The app must not take this for the removal of its own device.
         if let Change::Approve { device, .. } = wish {
             let mut devices = old.devices.iter();
             let gone = devices.any(|r| r.device_id == *device && !r.active);
             assert_eq!(*done == Err(Refusal::RemovedAlready), gone && !stale);
+        }
+        if let Change::SetAdmin { member, admin } = wish
+            && !stale
+        {
+            let mut people = old.members.iter();
+            let person = people.find(|m| m.member_id == *member);
+            let gone = person.is_some_and(|m| !m.active);
+            assert_eq!(*done == Err(Refusal::RemovedAlready), gone);
+            assert_eq!(*done == Err(Refusal::UnknownMember), person.is_none());
+            // The founder can always take the role away, but gives it only
+            // to somebody with a confirmed device.
+            let mut devices = old.devices.iter();
+            let confirmed = devices.any(|d| {
+                d.active && sure.has(d.device_id)
+                    && matches!(d.kind, DeviceKind::MemberDevice { member_id, .. } if member_id == *member)
+            });
+            let unsure = founder
+                && person.is_some_and(|m| m.active)
+                && *member != by.member
+                && *admin
+                && !confirmed;
+            assert_eq!(*done == Err(Refusal::NoConfirmedDevice), unsure);
         }
         return;
     }
@@ -423,11 +571,25 @@ fn check_change(
             Change::Approve { device, .. } => by.confirmed && own(device),
             // Any member, also on a device that came by login.
             Change::Rename { .. } => listed,
-            Change::Create { .. }
-            | Change::Archive { .. }
-            | Change::Remove { .. }
-            | Change::LetIn { .. }
-            | Change::RemoveDevice { .. } => founder,
+            Change::Create { .. } | Change::Archive { .. } | Change::LetIn { .. } => {
+                founder || admin
+            }
+            Change::SetAdmin { .. } => founder,
+            // An admin removes only plain members and their devices.
+            Change::Remove { member } => founder || admin && role(*member) == Some(Role::Member),
+            Change::RemoveDevice { device } => {
+                let mut devices = old.devices.iter();
+                let found = devices.find(|r| r.device_id == *device);
+                let owner = found.and_then(|r| {
+                    if let DeviceKind::MemberDevice { member_id, .. } = r.kind {
+                        Some(member_id)
+                    } else {
+                        None
+                    }
+                });
+                founder || admin && owner.and_then(role) == Some(Role::Member)
+            }
+            Change::LetBridgeIn { .. } | Change::Mirror { .. } => false,
         };
         assert!(may, "{wish:?} by somebody without the right");
         assert!(!stale, "{wish:?} on an old base");
@@ -440,6 +602,11 @@ fn check_change(
         Change::Rename { id, to, .. } => assert_eq!(channel(*id).initial_name.as_ref(), Some(to)),
         Change::Archive { id, archived } => assert_eq!(channel(*id).is_archived(), *archived),
         Change::Remove { member } => assert!(!active(*member)),
+        Change::SetAdmin { member, admin } => {
+            let role = if *admin { Role::Admin } else { Role::Member };
+            let mut people = now.members.iter();
+            assert!(people.any(|m| m.member_id == *member && m.active && m.role == role));
+        }
         Change::LetIn { member } => {
             assert!(active(*member));
             for channel in &now.audiences {
@@ -458,6 +625,7 @@ fn check_change(
             assert!(found.is_some_and(|r| r.is_approved() || !signed));
             assert!(sure.has(*device));
         }
+        Change::LetBridgeIn { .. } | Change::Mirror { .. } => panic!("taken from a person"),
     }
 }
 
@@ -503,7 +671,11 @@ fn draw_change(tc: &TestCase, w: &World, d: usize) -> (&'static str, Change) {
     };
     let to = ["tea", "🫖 Tea Time", "茶", ""][pick(4)].to_owned();
     let member = member(pick(PEOPLE));
-    match pick(14) {
+    match pick(17) {
+        14.. => {
+            let admin = pick(3) > 0;
+            ("role", Change::SetAdmin { member, admin })
+        }
         0 | 1 => (
             "create",
             Change::Create {
@@ -535,6 +707,139 @@ fn draw_change(tc: &TestCase, w: &World, d: usize) -> (&'static str, Change) {
     }
 }
 
+/// What a bridge, the holder of the key or a person asks about a bridge.
+fn bridge_step(tc: &TestCase, w: &mut World, d: usize) {
+    let pick = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
+    // Mostly the one that is there.
+    let b = w
+        .bridge()
+        .filter(|_| pick(5) > 0)
+        .map_or(BRIDGES[pick(2)], |(b, _)| b);
+    let names = ["general", "tea", "🫖 Tea Time", ""];
+    let draw_mirror = |w: &World| {
+        let channels = w.newest().map(|r| body(&r).audiences).unwrap_or_default();
+        let wish = |_| {
+            let discord = pick(3) as u64;
+            let id = mirrored_channel(network(), discord);
+            let there = channels.iter().find(|a| a.audience_id == id);
+            let from = match pick(5) {
+                0 => None,
+                1 => Some("another".into()),
+                _ => there.and_then(|a| a.initial_name.clone()),
+            };
+            let to = names[pick(4)].into();
+            Mirror { discord, from, to }
+        };
+        (0..pick(4)).map(wish).collect::<Vec<_>>()
+    };
+    let mirrored = |w: &World| -> Vec<_> {
+        let all = w.newest().map(|r| body(&r).audiences).unwrap_or_default();
+        all.into_iter().filter(|a| a.is_bridged()).collect()
+    };
+    match pick(15) {
+        // The app of an admin may give a new channel any ID, also the one that
+        // the bridge would give. The bridge leaves that channel alone.
+        12.. if pick(3) == 0 => {
+            let d = PEOPLE * pick(2);
+            if w.sender(d).is_ok() {
+                w.hear(d);
+            }
+            let discord = pick(3) as u64;
+            let id = mirrored_channel(network(), discord);
+            let name: String = names[pick(2)].into();
+            let to = names[1 + pick(2)].into();
+            let done = w.change(
+                d,
+                &Change::Create {
+                    id,
+                    name: name.clone(),
+                },
+            );
+            tc.event(format!("people take a mirrored ID: {}", said(&done)));
+            let from = Some(name);
+            let wish = Mirror { discord, from, to };
+            if w.mirror(b, vec![wish]) == Ok(false) && done == Ok(true) {
+                tc.event("bridge leaves a channel of people alone");
+            }
+        }
+        12.. => {
+            let there = mirrored(w);
+            if there.is_empty() {
+                return;
+            }
+            let d = PEOPLE * pick(2);
+            if w.sender(d).is_ok() {
+                w.hear(d);
+            }
+            let there = &there[pick(there.len())];
+            let (id, archived) = (there.audience_id, pick(4) > 0);
+            let done = w.change(d, &Change::Archive { id, archived });
+            tc.event(format!("archive a mirrored one: {}", said(&done)));
+            // The bridge renames it. That brings no channel back.
+            let discord = (0..3).find(|&n| mirrored_channel(network(), n) == id);
+            let wish = Mirror {
+                discord: discord.unwrap(),
+                from: there.initial_name.clone(),
+                to: names[pick(3)].into(),
+            };
+            if w.mirror(b, vec![wish]) == Ok(true) && archived && done.is_ok() {
+                tc.event("bridge renames an archived one");
+            }
+        }
+        0 | 1 => tc.event(format!(
+            "bridge let in: {}",
+            said(&w.bridge_by_key(b, true))
+        )),
+        2 if pick(2) == 0 => tc.event(format!(
+            "bridge removed by the key: {}",
+            said(&w.bridge_by_key(b, false))
+        )),
+        2..=4 => {
+            let Request { device, key, .. } = request(b, 0, "");
+            let (verb, wish) = match pick(3) {
+                0 => (
+                    "person lets a bridge in",
+                    Change::LetBridgeIn { device, key },
+                ),
+                1 => {
+                    let channels = draw_mirror(w);
+                    ("person mirrors", Change::Mirror { channels })
+                }
+                _ => ("person removes the bridge", Change::RemoveDevice { device }),
+            };
+            if pick(4) > 0 && w.sender(d).is_ok() {
+                w.hear(d);
+            }
+            let done = w.change(d, &wish);
+            tc.event(format!("{verb}: {}", said(&done)));
+        }
+        5 => {
+            let own = w.rosters[b].clone();
+            let done = w.give(Input::Read(read(b, own.as_ref())));
+            assert_eq!(done, w.heard(b).map(|()| false));
+            assert_eq!(w.service.listed(device(b)), w.heard(b));
+            tc.event(format!("bridge reads: {}", said(&done)));
+        }
+        6 => {
+            let base = version(w.newest().as_ref());
+            let (_, wish) = draw_change(tc, w, d);
+            let before = w.newest();
+            let done = w.give(Input::Change(sign_change(&key(b), base, &wish)));
+            assert!(done.is_err(), "a bridge did {wish:?}: {done:?}");
+            assert_eq!(w.newest(), before);
+            tc.event(format!("bridge asks for another change: {}", said(&done)));
+        }
+        _ => {
+            let wishes = draw_mirror(w);
+            let done = w.mirror(b, wishes);
+            tc.event(format!("bridge mirrors: {}", said(&done)));
+        }
+    }
+    if pick(6) > 0 {
+        w.hear(b);
+    }
+}
+
 #[hegel::test(test_cases = 1000, show_statistics = true)]
 fn the_service_follows_its_tables(tc: TestCase) {
     let pick = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
@@ -543,7 +848,7 @@ fn the_service_follows_its_tables(tc: TestCase) {
     let mut w = World {
         service: start(None),
         access,
-        rosters: vec![None; DEVICES + PEOPLE],
+        rosters: vec![None; DEVICES + PEOPLE + BRIDGES.len()],
         stored: Vec::new(),
         confirmed: HashMap::new(),
     };
@@ -553,10 +858,23 @@ fn the_service_follows_its_tables(tc: TestCase) {
             assert_eq!(w.join(p, p, p, "name"), Ok(true));
             w.hear(p);
         }
+        // And often one that mirrors channels already.
+        if pick(2) > 0 {
+            assert_eq!(w.bridge_by_key(BRIDGES[0], true), Ok(true));
+            w.hear(BRIDGES[0]);
+            let (from, to) = (None, "tea".into());
+            let first = Mirror {
+                discord: 0,
+                from,
+                to,
+            };
+            assert_eq!(w.mirror(BRIDGES[0], vec![first]), Ok(true));
+        }
     }
     for _ in 0..pick(50) {
         let (p, mut d) = (pick(PEOPLE), pick(DEVICES));
-        match pick(21) {
+        match pick(27) {
+            21.. => bridge_step(&tc, &mut w, d),
             0 => {
                 if p > 0 {
                     w.access[p] = [Access::NoRole, Access::Role][pick(2)];
@@ -650,4 +968,107 @@ fn settle(mut w: World) {
         assert_eq!(started, Ok(false));
         assert_eq!(w.newest(), newest);
     }
+}
+
+/// A change as an app writes it: the number of the wish, then its fields.
+fn written(number: u8, fields: &[u8]) -> Vec<u8> {
+    let start: &[u8] = &[0x82, number];
+    [start, fields].concat()
+}
+
+/// Apps that are out there send these bytes, so a new change comes after them.
+/// One that this service does not know yet is refused with a word.
+#[test]
+fn the_changes_of_older_apps_keep_their_bytes() {
+    let id = AudienceId::from_bytes([1; 32]);
+    let bytes = |n: u8| [&[0x58, 32][..], &[n; 32]].concat();
+    let text = |s: &str| [&[0x60 + s.len() as u8], s.as_bytes()].concat();
+    let array = |parts: &[Vec<u8>]| [vec![0x80 + parts.len() as u8], parts.concat()].concat();
+    let (yes, name) = (vec![0xf5], "tea".to_owned());
+    let device = DeviceId::from_bytes([2; 32]);
+    let signature = [&[0x58, 64][..], &[3; 64]].concat();
+    let old = [
+        (
+            Change::Create {
+                id,
+                name: name.clone(),
+            },
+            array(&[bytes(1), text("tea")]),
+        ),
+        (
+            Change::Rename {
+                id,
+                from: name,
+                to: "x".into(),
+            },
+            array(&[bytes(1), text("tea"), text("x")]),
+        ),
+        (
+            Change::Archive { id, archived: true },
+            array(&[bytes(1), yes.clone()]),
+        ),
+        (Change::Remove { member: member(1) }, array(&[bytes(2)])),
+        (Change::LetIn { member: member(1) }, array(&[bytes(2)])),
+        (Change::RemoveDevice { device }, array(&[bytes(2)])),
+        (
+            Change::Approve {
+                device,
+                signature: [3; 64].into(),
+            },
+            array(&[bytes(2), signature]),
+        ),
+        (
+            Change::SetAdmin {
+                member: member(1),
+                admin: true,
+            },
+            array(&[bytes(2), yes]),
+        ),
+    ];
+    for (number, (change, fields)) in old.iter().enumerate() {
+        assert_eq!(
+            wire::encode(change).unwrap(),
+            written(number as u8, fields),
+            "{change:?}"
+        );
+    }
+    let mut service = start(None);
+    let person = Login {
+        member: member(0),
+        access: Access::Founder,
+    };
+    let Ok(Answer::Sign(next)) = service.step(Input::Join(person, request(0, 0, "name"))) else {
+        panic!("not let in")
+    };
+    let signature = signer().sign(&next.message()).to_bytes();
+    service.signed(next, signature).unwrap();
+    let newest = service.newest().cloned();
+    let later = LaterRequest {
+        network: network(),
+        base: 1,
+        change: LaterChange::New,
+    };
+    for signs in [key(0), signer()] {
+        let asked = SignedEnvelope::sign(&signs, DOMAIN_CHANGE, &later).unwrap();
+        let answer = service.step(Input::Change(asked)).map(drop);
+        assert_eq!(answer, Err(Refusal::Wrong));
+    }
+    assert_eq!(service.newest().cloned(), newest);
+}
+
+/// `ChangeRequest` of a version that has one more change.
+#[derive(minicbor::Encode)]
+struct LaterRequest {
+    #[n(0)]
+    network: NetworkId,
+    #[n(1)]
+    base: u64,
+    #[n(2)]
+    change: LaterChange,
+}
+
+#[derive(minicbor::Encode)]
+enum LaterChange {
+    #[n(10)]
+    New,
 }

@@ -1,84 +1,297 @@
 @TestOn('linux')
 library;
 
+import 'dart:async' show Zone, ZoneSpecification;
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart'
-    show HegelStopTest, booleans, integers;
+    show HegelStopTest, TestCase, booleans, integers;
 
+import 'support/channel_gestures.dart';
 import 'support/chat_gestures.dart';
+import 'support/film_gestures.dart';
 import 'support/fonts.dart';
 import 'support/hegel.dart';
+import 'support/long_chat.dart';
+import 'support/menu_gestures.dart';
+import 'support/note_gestures.dart';
+import 'support/poll_gestures.dart';
 import 'support/screen_world.dart';
+import 'support/search_gestures.dart';
 import 'support/seen.dart';
+import 'support/spoiler_gestures.dart';
+import 'support/voice_gestures.dart';
+import 'support/voice_worker.dart';
 
 int get _cases => int.parse(Platform.environment['SCREEN_CASES'] ?? '40');
 
+/// Says every shorter history as it is found: a run that is ended while it
+/// looks for the shortest has still said the best so far.
+void Function(Object, World) _shortest([int? seed]) {
+  int? steps;
+  return (e, world) {
+    if (steps case final n? when world.history.length >= n) return;
+    if (steps == null && seed != null) debugPrint('SCREEN_SEED=$seed');
+    steps = world.history.length;
+    debugPrint('RED $e\nafter ${world.history.join('; ')}');
+  };
+}
+
+/// It must reach every row, so whether a run is red does not hang on chance.
+const _fixed = 77;
+
 void main() {
   testWidgets(
-    'every screen shows what people did',
+    'every line of a long chat can be reached and none jumps',
+    (tester) async {
+      await tester.runAsync(loadFontsForPictures);
+      final red = _shortest();
+      await checkProperty((tc) async {
+        final world = LongChat(tc, tester, const [ChatGestures()], Seen(), {});
+        try {
+          await world.start(ownDevice: false);
+          world.compare();
+          for (var n = tc.draw(integers(min: 1, max: 12)); n > 0; n--) {
+            await world.step();
+            world.compare();
+          }
+          await world.walk();
+          // From the newest line most of the hits are not loaded.
+          await world.openHit();
+          world.compare();
+        } on HegelStopTest {
+          rethrow;
+        } on Object catch (e) {
+          red(e, world);
+          rethrow;
+        } finally {
+          await world.end();
+        }
+      }, testCases: (_cases + 3) ~/ 4);
+    },
+    timeout: const Timeout(Duration(minutes: 30)),
+  );
+
+  final given = int.tryParse(Platform.environment['SCREEN_SEED'] ?? '');
+  // Both runs are in one process, so what differs only between two machines is
+  // not seen here. For that compare what SCREEN_TRACE prints on each.
+  testWidgets(
+    'one seed plays the same histories in every run',
+    (tester) async {
+      await tester.runAsync(loadFontsForPictures);
+      final seed = given ?? Random().nextInt(1 << 31);
+      Future<List<List<String>>> traces() async {
+        final (features, close) = _features(tester);
+        // Also after a red history.
+        addTearDown(close);
+        final wanted = {...requiredOf(features).keys};
+        final red = _shortest(seed), all = <List<String>>[];
+        await checkProperty(
+          (tc) => _saysWhatNobodyAwaits(() async {
+            final world = _world(tc, tester, features, Seen(), wanted);
+            await _play(
+              world,
+              most: 12,
+              red: red,
+              // Their IDs are random. So a list in the order of IDs is the
+              // same in all ten histories once in a thousand runs.
+              first: () async {
+                await makeChannel(world, 'milk');
+                await makeChannel(world, 'beer');
+                world.pick(world.window.chats);
+              },
+              before: () => all.add(world.trace),
+            );
+          }),
+          testCases: 10,
+          seed: seed,
+        );
+        await close();
+        return all;
+      }
+
+      final once = await traces(), again = await traces();
+      for (final (n, first) in once.indexed) {
+        for (final (at, line) in first.indexed) {
+          if (again[n].elementAtOrNull(at) == line) continue;
+          fail(
+            'SCREEN_SEED=$seed, history $n was another one the second time.\n'
+            'Both: ${first.take(at).join('; ')}\n'
+            'First: $line\n'
+            'Then: ${again[n].elementAtOrNull(at)}',
+          );
+        }
+      }
+      expect(again, once, reason: 'SCREEN_SEED=$seed');
+    },
+    variant: _desktop,
+    timeout: const Timeout(Duration(minutes: 30)),
+  );
+  _shows('every screen shows what people did', given ?? _fixed, all: true);
+  if (given == null) {
+    final seed = Random().nextInt(1 << 31);
+    _shows('every screen shows it for a new seed too', seed, all: false);
+  }
+}
+
+// Without it a test shows the layout for touch, which has fewer buttons and
+// hears of no click on a notification.
+final _desktop = TargetPlatformVariant.only(TargetPlatform.linux);
+
+/// What people do, and what ends it.
+(List<ScreenFeature>, Future<void> Function()) _features(WidgetTester tester) {
+  final workers = VoiceWorkers(tester.binding.defaultBinaryMessenger);
+  final voice = VoiceGestures(workers);
+  return (
+    [
+      const ChatGestures(),
+      const PollGestures(),
+      const NoteGestures(),
+      // A dialog that is of none above is taken for one of a channel.
+      const ChannelGestures(),
+      const MenuGestures(),
+      const SpoilerGestures(),
+      const SearchGestures(),
+      voice,
+      FilmGestures(voice),
+    ],
+    () async => workers.close(),
+  );
+}
+
+/// Half of the histories want only a few of the rows: one that wants them all
+/// goes to and fro between the ways there.
+World _world(
+  TestCase tc,
+  WidgetTester tester,
+  List<ScreenFeature> features,
+  Seen seen,
+  Set<String> wanted,
+) {
+  final all = [...wanted];
+  final aims = all.isNotEmpty && tc.draw(booleans())
+      ? {
+          for (var n = 0; n < 3; n++)
+            all[tc.draw(integers(min: 0, max: all.length - 1))],
+        }
+      : wanted;
+  return World(tc, tester, features, seen, aims);
+}
+
+/// One history of at most [most] deeds. It says how many it had.
+Future<int> _play(
+  World world, {
+  required int most,
+  required void Function(Object, World) red,
+  Future<void> Function()? first,
+  void Function()? before,
+}) async {
+  final World(:tc, :features) = world;
+  final ownDevice =
+      tc.draw(booleans()) ||
+      wantsSamePerson(features, world.wanted) && tc.draw(booleans());
+  var steps = 0;
+  try {
+    await world.start(ownDevice: ownDevice);
+    await first?.call();
+    world.compare();
+    for (var n = tc.draw(integers(min: 1, max: most)); n > 0; n--) {
+      await world.step();
+      steps++;
+      world.compare();
+    }
+    return steps;
+  } on HegelStopTest {
+    rethrow;
+  } on Object catch (e) {
+    red(e, world);
+    rethrow;
+  } finally {
+    before?.call();
+    await world.end();
+  }
+}
+
+/// The history of [seed]. It has to reach every row only with [all].
+void _shows(String name, int seed, {required bool all}) {
+  testWidgets(
+    name,
     (tester) async {
       await tester.runAsync(loadFontsForPictures);
       final took = Stopwatch()..start();
-      const features = [ChatGestures()];
+      final (features, close) = _features(tester);
+      addTearDown(close);
       final required = requiredOf(features), seen = Seen();
-      final seed =
-          int.tryParse(Platform.environment['SCREEN_SEED'] ?? '') ??
-          Random().nextInt(1 << 31);
-      var runs = 0, steps = 0, shortest = 1 << 30;
+      final red = _shortest(seed);
+      var runs = 0, steps = 0;
       Future<void> histories(int count, Set<String> wanted) => checkProperty(
-        (tc) async {
-          final world = World(tc, tester, features, seen, wanted);
+        (tc) => _saysWhatNobodyAwaits(() async {
+          final world = _world(tc, tester, features, seen, wanted);
           runs++;
-          final ownDevice = tc.draw(booleans());
-          final trace = Platform.environment.containsKey('SCREEN_TRACE');
-          try {
-            await world.start(ownDevice: ownDevice);
-            world.compare();
-            // The last ones to be reached are those that need others first.
-            final most = wanted.length < 12 ? 24 : 12;
-            for (var n = tc.draw(integers(min: 1, max: most)); n > 0; n--) {
-              await world.step();
-              steps++;
-              world.compare();
-            }
-          } on HegelStopTest {
-            rethrow;
-          } on Object catch (e) {
-            // Every shorter one as it is found: a run that is ended while it
-            // looks for the shortest has still said the best so far.
-            if (world.history.length < shortest) {
-              if (shortest == 1 << 30) debugPrint('SCREEN_SEED=$seed');
-              shortest = world.history.length;
-              debugPrint('RED $e\nafter ${world.history.join('; ')}');
-            }
-            rethrow;
-          } finally {
-            if (trace) {
-              debugPrint('${took.elapsed} ${world.history.join('; ')}');
-            }
-            await world.end();
-          }
-        },
+          steps += await _play(
+            world,
+            // What is still wanted often needs other deeds first.
+            most: wanted.isEmpty ? 12 : 24,
+            red: red,
+            before: () {
+              if (Platform.environment.containsKey('SCREEN_TRACE')) {
+                debugPrint('${took.elapsed} ${world.trace.join('; ')}');
+              }
+            },
+          );
+        }),
         testCases: count,
         seed: seed + runs,
       );
 
       // Within a run Hegel mostly changes one history a little, so there are
       // many short runs. Each prefers what the ones before did not draw.
+      // The fixed seed always plays the same ones, however many it takes.
+      final most = _cases + (all ? 300 : 60);
       while (runs < _cases ||
-          runs < _cases + 60 && seen.missing(required).isNotEmpty) {
-        await histories(10, seen.missing(required));
+          runs < most && seen.missing(required).isNotEmpty) {
+        final wanted = seen.missing(required);
+        // The rows that come last are the ones to steer better.
+        if (runs >= _cases) debugPrint('after $runs still missing: $wanted');
+        await histories(10, wanted);
       }
       debugPrint(
         '$runs histories with $steps deeds in ${took.elapsed.inSeconds} s, '
         'SCREEN_SEED=$seed',
       );
-      seen.check(required);
+      debugPrint('A film could lie ${FilmGestures.mostUs} us off its teller.');
+      seen.check(required, all: all);
     },
+    variant: _desktop,
     timeout: const Timeout(Duration(minutes: 30)),
   );
+}
+
+/// An error that nobody awaits ends the history for Hegel while it still goes
+/// on, and the next one is red for that. So it is told here, where it happens.
+Future<void> _saysWhatNobodyAwaits(Future<void> Function() history) async {
+  // An error does not leave the zone in which it is looked for.
+  final failed = await Zone.current
+      .fork(
+        specification: ZoneSpecification(
+          handleUncaughtError: (_, parent, zone, error, stack) {
+            debugPrint('RED, and nobody awaits it: $error\n$stack');
+            parent.handleUncaughtError(zone, error, stack);
+          },
+        ),
+      )
+      .run(() async {
+        try {
+          await history();
+          return null;
+        } on Object catch (error, stack) {
+          return (error, stack);
+        }
+      });
+  if (failed case (final error, final stack)?) {
+    Error.throwWithStackTrace(error, stack);
+  }
 }

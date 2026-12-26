@@ -1,0 +1,15 @@
+device 2kgn-r874-nb9r confirmed=true active=true founder=false
+device c0d8-m47p-fedm confirmed=true active=true founder=true
+draft "draft of Nor this answer" of "580cf8b1252acfe8aba6984330751da70314939ace8323755ad9244b6ab86074c0c4572b667f6e70c479a2176f4394b0": "Nor this answer"
+draft "draft of Not sent yet" of "": "Not sent yet"
+app settings Some([1, 2, 3])
+channel "General" archived=false unread=Some(0) muted=true dimmed=false unconfirmed=0
+  3b3462d68f76930c97c24a5ea52ae90da26fb6a3324db380bd6ea3aea1a1ec688823ce0dad26a2a07b1750856981a717 Shown by "ada" mine=true delivered=Some(true) at 1798210484026 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  580cf8b1252acfe8aba6984330751da70314939ace8323755ad9244b6ab86074c0c4572b667f6e70c479a2176f4394b0 Shown by "bo" mine=false delivered=None at 1798210484056 "Hi Ada" edited=false answers Some("3b3462d68f76930c97c24a5ea52ae90da26fb6a3324db380bd6ea3aea1a1ec688823ce0dad26a2a07b1750856981a717") 👍 by ["ada"]
+  580cf8b1252acfe8aba6984330751da70314939ace8323755ad9244b6ab86074ba585403f0f789f15d9dd5e548978196 Deleted by "bo" mine=false delivered=None at 1798210484059 "" edited=false answers None
+  3b3462d68f76930c97c24a5ea52ae90da26fb6a3324db380bd6ea3aea1a1ec6824cd1f7915fb250ff3b285cf65960cfe Shown by "ada" mine=true delivered=Some(true) at 1798210484090 "The file of ada" edited=false answers None
+  580cf8b1252acfe8aba6984330751da70314939ace8323755ad9244b6ab860747382022dd2bc076b682966f33fcd2daa Shown by "bo" mine=false delivered=None at 1798210484108 "The file of bo" edited=false answers None
+  3b3462d68f76930c97c24a5ea52ae90da26fb6a3324db380bd6ea3aea1a1ec68f2762b959cf8b546c211025571deee02 Shown by "ada" mine=true delivered=Some(true) at 1798210484161 "How are you?" edited=true answers None
+dm "bo" archived=false unread=Some(1) muted=false dimmed=true unconfirmed=0
+  3b3462d68f76930c97c24a5ea52ae90da26fb6a3324db380bd6ea3aea1a1ec68dec517cc3f7509950363b40b9d354376 Shown by "ada" mine=true delivered=Some(true) at 1798210484185 "Only for you" edited=false answers None
+  580cf8b1252acfe8aba6984330751da70314939ace8323755ad9244b6ab8607484f27bc88f7ccd9098b76186db7c99cd Shown by "bo" mine=false delivered=None at 1798210484228 "Thank you" edited=false answers None

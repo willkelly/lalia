@@ -4,7 +4,7 @@
 use super::*;
 
 /// Rows that the store history has to reach.
-pub(super) const OWNED: [[&str; 5]; 4] = [
+pub(super) const OWNED: [[&str; 5]; 7] = [
     [
         "S",
         "credit",
@@ -21,6 +21,9 @@ pub(super) const OWNED: [[&str; 5]; 4] = [
     ],
     ["S", "credit", "unconfirmed", "listedAgain", "unconfirmed"],
     ["N", "arrival", "refusedAtCap", "offeredAgain", "stored"],
+    ["S", "view", "preparing", "olderThanDiffers", "preparing"],
+    ["S", "view", "preparing", "newerThanDiffers", "preparing"],
+    ["S", "arrival", "held", "shownByLogin", "held"],
 ];
 
 fn peer(a: AudienceId, turn: i64) -> Session {
@@ -115,10 +118,14 @@ pub(super) fn many_versions(tc: &TestCase, trace: &mut Trace) {
         .collect();
     posts.sort_by_key(|p| std::cmp::Reverse(p.rank));
     let pairs: Vec<_> = posts.iter().map(|p| (p.input.event_id, p.id())).collect();
-    let revoked = Roles {
+    let mut revoked = Roles {
         revoked: true,
         ..h.model.roles
     };
+    if tc.draw(gs::booleans()) {
+        // This device is only a login by then, and cannot seal them itself.
+        revoked.founder = First::Other;
+    }
     let removal = Step::Authority {
         roster: true,
         keys: false,

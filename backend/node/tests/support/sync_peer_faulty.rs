@@ -282,6 +282,7 @@ impl Kit {
         let before = count(&read());
         let place = Place {
             key: None,
+            peer: p,
             node: &p.node,
             a,
             rooms,
@@ -317,7 +318,7 @@ impl Kit {
         let item = self.facts[&id].item.as_ref();
         device.saved.items.iter().any(|i| {
             let status = i.status == ItemStatus::Failed;
-            let row = i.damage().is_some_and(|(at, _)| at == nr);
+            let row = i.own_row().is_some_and(|(_, at, _)| at == nr);
             status && (row || item == Some(&Key(i.chat, i.feature, i.key.clone())))
         })
     }

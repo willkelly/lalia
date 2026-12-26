@@ -8,10 +8,9 @@ import 'package:flutter/widgets.dart' show Size, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers;
-import 'package:lalia/core/core.dart' show CoreFailure, DiskFull, DiskIoFailure;
+import 'package:lalia/core/core.dart' show CoreFailure, DiskIoFailure;
 import 'package:lalia/core/line_core.dart';
 import 'package:lalia/core/network_pairing.dart';
-import 'package:lalia/core/process_core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/desktop_files.dart';
@@ -756,7 +755,10 @@ void main() {
       );
       peer.push(2, held: true, ready: true);
       await until(store, (s) => s.core.recoveryReady);
-      expect(await store.requestExit(forSetup: true, keepHeld: true), isTrue);
+      expect(
+        await store.requestExit(button: 'Open account setup', keepHeld: true),
+        isTrue,
+      );
       expect(peer.others.last, '{"op":"keep_held"}');
       expect(peer.lines.isClosed, isTrue);
     },
@@ -770,7 +772,7 @@ void main() {
       final store = Store(
         peer,
         clientId: 'synthetic',
-        drafts: NetworkDrafts(
+        drafts: SessionDrafts(
           PeerDraftStorage(
             (batch) async => {
               'generation': (++generation).toRadixString(16).padLeft(64, '0'),
@@ -817,7 +819,7 @@ void main() {
     final store = Store(
       peer,
       clientId: 'synthetic',
-      drafts: NetworkDrafts(
+      drafts: SessionDrafts(
         PeerDraftStorage((_) async => {'generation': '2' * 64, 'entries': []}),
       ),
     );
@@ -858,7 +860,7 @@ void main() {
       final store = Store(
         peer,
         clientId: 'synthetic',
-        drafts: NetworkDrafts(
+        drafts: SessionDrafts(
           PeerDraftStorage(
             (_) async => {'generation': '2' * 64, 'entries': []},
           ),
@@ -924,146 +926,6 @@ void main() {
     expect(peer.others.join(), isNot(contains('submit')));
   });
 
-  test(
-    'A transferred note preserves both edits without a retry token',
-    () async {
-      await start();
-      final pending = _body({
-        'chat': _chat,
-        'id': 'notes',
-        'kept': [],
-        'seen': 0,
-        'revision': 0,
-        'last_edit': null,
-        'committed': '',
-        'base': '',
-        'draft': 'ab',
-        'ours': [-1, -1],
-        'anchor': 2,
-        'head': 2,
-        'sent': 'a',
-        'from': [-1],
-        'since': [0, -1],
-        'seq': 3,
-        'known': true,
-        'token': 'previous',
-        'extra': 17,
-      });
-      peer.lines.add(
-        jsonEncode({
-          'draft_reply': 1,
-          'generation': '1' * 64,
-          'entries': [
-            [
-              _chat,
-              'notes',
-              _body({
-                'required': ['linkedNote'],
-                'copy': pending,
-              }),
-            ],
-          ],
-        }),
-      );
-      await until(store, (s) => s.baseline);
-      final saved = store.unavailableDrafts.single;
-      expect(saved.sent, isNull);
-      expect(saved.text, 'ab');
-      expect(saved.kept, ['a']);
-      final batch = (await next())['batch'];
-      expect(batch, {
-        'save': {
-          'generation': '1' * 64,
-          'changes': [
-            [
-              _chat,
-              'notes',
-              _body({
-                'extra': 17,
-                'chat': _chat,
-                'id': 'notes',
-                'kept': ['a', 'ab'],
-              }),
-            ],
-          ],
-        },
-      });
-      peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
-      expect(await store.flushDrafts(), isTrue);
-      expect(peer.others.join(), isNot(contains('"edit"')));
-    },
-  );
-
-  test(
-    'A preview does not hide a disk refusal before writer handoff',
-    () async {
-      final dir = await Directory.systemTemp.createTemp('lalia-preview');
-      addTearDown(() => dir.delete(recursive: true));
-      final script = File('${dir.path}/peer.sh');
-      final page = jsonEncode({
-        'rev': 1,
-        'network_id': _network,
-        'local_endpoint': _local,
-        'draft_database': _database,
-        'online': false,
-        'routes': <String, Object?>{},
-        'opening_pane': _chat,
-        'pane_layout': {
-          'focus': _chat,
-          'panes': [
-            {'chat': _chat, 'column': 0, 'weight': 1, 'selected': true},
-          ],
-        },
-        'chats': [generalChannel.toJson()],
-        'rows': [],
-      });
-      for (final (code, message) in [
-        (6, DiskFull.message),
-        (7, DiskIoFailure.message),
-      ]) {
-        await script.writeAsString("read -r line\necho '$page'\nexit $code\n");
-        final peer = await ProcessCore.start('/bin/sh', stateFile: script.path);
-        final pages = <Snapshot>[];
-        peer.opening.listen(pages.add);
-        final store = Store(peer, clientId: 'synthetic');
-        await until(store, (s) => s.coreStopped != null);
-        expect(pages, hasLength(1));
-        expect(store.state.coreStopped, message);
-        expect(store.openingLayout, isNull);
-        store.dispose();
-        expect(await peer.close(), code);
-      }
-    },
-    skip: !Platform.isLinux,
-  );
-
-  test('Recovery waits for the exit status after EOF', () async {
-    final dir = await Directory.systemTemp.createTemp('lalia-exit');
-    addTearDown(() => dir.delete(recursive: true));
-    final script = File('${dir.path}/peer.sh');
-    for (final (code, outcome) in [
-      (0, completes),
-      (
-        1,
-        throwsA(
-          isA<CoreFailure>().having(
-            (e) => e.reason,
-            'reason',
-            contains('reopen'),
-          ),
-        ),
-      ),
-      (6, throwsA(isA<DiskFull>())),
-      (7, throwsA(isA<DiskIoFailure>())),
-    ]) {
-      await script.writeAsString(
-        'while read -r line; do :; done\nexit $code\n',
-      );
-      final peer = await ProcessCore.start('/bin/sh', stateFile: script.path);
-      await expectLater(peer.finishRecovery(), outcome);
-    }
-  }, skip: !Platform.isLinux);
-
   testWidgets('Failed recovery publication keeps the error on screen', (
     tester,
   ) async {
@@ -1071,13 +933,13 @@ void main() {
     final store = Store(
       peer,
       clientId: 'synthetic',
-      drafts: NetworkDrafts(
+      drafts: SessionDrafts(
         PeerDraftStorage((_) async => {'generation': '2' * 64, 'entries': []}),
       ),
     );
     var reopened = false;
     await tester.pumpWidget(
-      LaliaApp(store: store, onReconnectVoice: () => reopened = true),
+      LaliaApp(store: store, onReopenChat: () => reopened = true),
     );
     peer.push(1, held: true, ready: true);
     await tester.pumpAndSettle();
@@ -1097,7 +959,7 @@ void main() {
       final store = Store(
         peer,
         clientId: 'synthetic',
-        drafts: NetworkDrafts(
+        drafts: SessionDrafts(
           PeerDraftStorage(
             (_) async => {'generation': '2' * 64, 'entries': []},
           ),
@@ -1133,7 +995,7 @@ void main() {
     final store = Store(
       peer,
       clientId: 'synthetic',
-      drafts: NetworkDrafts(
+      drafts: SessionDrafts(
         PeerDraftStorage((_) async => {'generation': '2' * 64, 'entries': []}),
       ),
     );
@@ -1150,7 +1012,7 @@ void main() {
           folders.add(path);
           if (folders.length == 2) throw StateError('"/fresh" is broken');
         },
-        onReconnectVoice: () => reopened = true,
+        onReopenChat: () => reopened = true,
       ),
     );
     peer.push(1, held: true);
@@ -1233,7 +1095,7 @@ void main() {
         },
       });
       store.dispatch(const DraftChanged(_chat, 'two', 0, 0));
-      final switching = store.requestExit(forSetup: true);
+      final switching = store.requestExit(button: 'Open account setup');
       peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
       expect((await next())['batch'], {
         'save': {
@@ -1267,7 +1129,12 @@ void main() {
       }
       expect(await store.flushDrafts(), isFalse);
       expect(store.draftError, isNotNull);
-      expect(await store.requestExit(forSetup: true), isFalse);
+      store.dispatch(const SelectChat(_chat));
+      store.dispatch(const DraftChanged(_chat, 'new', 0, 0));
+      expect(await store.requestExit(button: 'Open account setup'), isFalse);
+      // The old checkpoint stays, so without new typing nothing is lost.
+      store.dispatch(const DraftChanged(_chat, '', 0, 0));
+      expect(await store.requestExit(button: 'Open account setup'), isTrue);
     });
   }
 
@@ -1309,10 +1176,7 @@ void main() {
       ));
       final entry = _entry(_chat, 'replacement');
       await writer.replace(
-        DraftCheckpoint(
-          chats: [entry, _entry('#future', 'overwrite')],
-          notes: const [note],
-        ),
+        DraftCheckpoint(chats: [entry, _entry('#future', 'overwrite')]),
       );
       expect(saved.single, {
         'save': {
@@ -1333,18 +1197,27 @@ void main() {
     await until(store, (s) => s.baseline);
     store.dispatch(const SelectChat(_chat));
     store.dispatch(const DraftChanged(_chat, 'again', 5, 5));
-    await next();
+    var save = await next();
     store.dispatch(const Submit(_chat));
-    peer.lines.add(
-      jsonEncode({
-        'draft_reply': 2,
-        'failed': true,
-        'full': true,
-        'generation': '2' * 64,
-      }),
-    );
+    // The disk stays full: each change is tried again, and refused.
+    Future<void> refuse() async {
+      do {
+        peer.lines.add(
+          jsonEncode({
+            'draft_reply': save['request'],
+            'failed': true,
+            'full': true,
+            'generation': '2' * 64,
+          }),
+        );
+        if (!await requests.moveNext()) return;
+        save = requests.current;
+      } while (true);
+    }
+
+    unawaited(refuse());
     expect(await store.flushDrafts(), isFalse);
-    expect(store.canRetryDrafts, isTrue);
+    expect(store.draftError, isNotNull);
     List<_Fields> posts() => peer.others
         .map(jsonDecode)
         .whereType<_Fields>()
@@ -1405,12 +1278,11 @@ void main() {
       writer.replace(
         DraftCheckpoint(
           chats: [_entry(_chat, 'changed'), _entry(other, 'new')],
-          notes: const [],
         ),
       ),
       throwsA(DraftFailure.full),
     );
-    final current = DraftCheckpoint(chats: [original], notes: const []);
+    final current = DraftCheckpoint(chats: [original]);
     await writer.replace(current);
     await writer.replace(current);
     expect(saved, hasLength(2));
@@ -1460,7 +1332,7 @@ void main() {
       },
     });
     peer.lines.add(jsonEncode({'draft_reply': 2, 'generation': '2' * 64}));
-    expect(await store.requestExit(forSetup: true), isFalse);
+    expect(await store.requestExit(button: 'Open account setup'), isFalse);
     expect(peer.lines.isClosed, isFalse);
     expect(store.draftError, isNull);
     store.dispatch(const Escape());

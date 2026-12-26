@@ -13,7 +13,7 @@ use lalia_proto::trust::{Change, SyncScope, Trust};
 use super::{Node, State, facts::Observation as O, stream};
 use crate::link_io::AudienceStream;
 
-type Key = (DeviceId, AudienceId);
+pub(super) type Key = (DeviceId, AudienceId);
 
 #[derive(Default)]
 pub(super) struct Pairs {
@@ -57,23 +57,22 @@ pub(super) fn audiences(trust: &Trust) -> impl Iterator<Item = AudienceId> + '_ 
     roster.into_iter().chain(trust.dm_ids())
 }
 
-fn facts<'a>(keeper: &'a Keeper, read: &'a Read<'_>, a: AudienceId) -> (Facts<'a>, Option<Reason>) {
+fn facts<'a>(keeper: &'a Keeper, read: &'a Read<'_>, a: AudienceId) -> Facts<'a> {
     // Process cancellations and fences on store failure, but never start
     // a session without both watermarks.
     let sample =
         || -> anyhow::Result<_> { Ok((read.ready(a)?, read.high_water(a)?, read.generation()?)) };
-    let result = sample().map_err(stream::local);
-    let (ready, cut, observed) = result.unwrap_or_default();
-    (
-        Facts {
-            keeper,
-            trust: read.trust(),
-            ready,
-            cut,
-            observed,
-        },
-        result.err(),
-    )
+    let (ready, cut, observed) = match sample() {
+        Ok((ready, cut, observed)) => (Ok(ready), cut, observed),
+        Err(error) => (Err(stream::local(error)), 0, 0),
+    };
+    Facts {
+        keeper,
+        trust: read.trust(),
+        ready,
+        cut,
+        observed,
+    }
 }
 
 impl State {
@@ -127,7 +126,7 @@ impl State {
         let key = (peer, a);
         let keeper = &self.devices.keeper;
         let read = self.store.sync().map_err(stream::local)?;
-        let (facts, failure) = facts(keeper, &read, a);
+        let facts = facts(keeper, &read, a);
         let scope = facts.trust.session(peer, a);
         let pair = self
             .pairs
@@ -138,6 +137,16 @@ impl State {
             .record(|| O::PairInput(key, pair, &facts, event));
         let effects = pair.step(&facts, event);
         self.observer.record(|| O::PairResult(key, pair, &effects));
+        // Without a contact nothing can start. The next one always tries.
+        // A peer that failed starts again itself, but an older version does
+        // so only when it saves something in this chat.
+        if self.pairs.agreed.contains_key(&peer) {
+            if pair.state() == pair::State::Idle(Reason::Local) {
+                self.retry.fault();
+            } else if pair.state() == pair::State::Idle(Reason::PeerFailed) {
+                self.retry.peer_fault();
+            }
+        }
         self.progress.send_replace(());
         for effect in effects {
             match effect {
@@ -153,23 +162,21 @@ impl State {
                 }
                 Effect::WakeNetwork => self.wake_network(),
                 Effect::Exhausted => return Err(Reason::Local),
-                Effect::Refuse(_, _, why) => return Err(failure.unwrap_or(why)),
+                Effect::Refuse(_, _, why) => return Err(why),
                 Effect::ConsumeRoom(n) => {
                     self.pairs.clearing.insert(key, n);
                 }
                 Effect::Open(start, _) | Effect::Accept(start) => {
-                    // Restarted re-enters pair_effects. This pair is already
-                    // Open, so Committed skips it and Room only latches while
-                    // Walking. A failed clear stays due at the next start.
+                    // This only clears a note. No other pair may start from
+                    // here (sync-3c §3, "A start in the middle of a list").
+                    // A failed clear stays due at the next start.
                     if let Some(&through) = self.pairs.clearing.get(&key) {
-                        let clear = |s: &mut State| {
-                            s.apply(Action::Restarted {
-                                audience: a,
-                                peer,
-                                through,
-                            })
+                        let clear = Action::Restarted {
+                            audience: a,
+                            peer,
+                            through,
                         };
-                        if let Err(why) = self.restage(clear).map_err(stream::local) {
+                        if let Err(why) = self.apply(clear).map_err(stream::local) {
                             self.ended(start.binding, Some(why));
                             return Err(why);
                         }
@@ -212,7 +219,7 @@ impl State {
             {
                 continue;
             }
-            if let Some(want) = pair.want(h, &facts(keeper, &read, a).0) {
+            if let Some(want) = pair.want(h, &facts(keeper, &read, a)) {
                 if Some(a) > after {
                     return Some(want);
                 }
@@ -270,14 +277,39 @@ impl State {
         }
     }
 
-    fn pair_broadcast(&mut self, a: AudienceId, event: Event) {
-        let local = Some(pair::State::Idle(Reason::Local));
-        let peers = self.pairs.agreed.keys().copied().filter(|&peer| {
-            event != Event::Committed || self.pairs.map.get(&(peer, a)).map(Pair::state) == local
+    /// Has this pair started and not yet compared everything?
+    pub(super) fn walks(&self, key: &Key) -> bool {
+        let state = self.pairs.map.get(key).map(Pair::state);
+        matches!(state, Some(pair::State::Open(_, pair::Stage::Walking)))
+    }
+
+    /// Pairs that a fault stopped although there is a contact.
+    pub(super) fn stopped_pairs(&self, why: Reason) -> Vec<(DeviceId, AudienceId)> {
+        let agreed = &self.pairs.agreed;
+        let pairs = self.pairs.map.iter().filter(|((peer, _), pair)| {
+            pair.state() == pair::State::Idle(why) && agreed.contains_key(peer)
         });
-        for peer in peers.collect::<Vec<_>>() {
+        pairs.map(|(&key, _)| key).collect()
+    }
+
+    /// A start can commit, but as a session that walks. So it resumes nothing
+    /// and the list stays right. Two devices that both started again after
+    /// each commit would never stop, so only the timer calls this for a
+    /// peer's fault. True if any pair starts again.
+    pub(super) fn retry_pairs(&mut self, why: Reason) -> bool {
+        let event = if why == Reason::Local {
+            Event::Committed
+        } else {
+            Event::Trigger
+        };
+        let stopped = self.stopped_pairs(why);
+        for &(peer, a) in &stopped {
+            let key = (peer, a);
+            self.observer
+                .record(|| O::Retry(key, &self.pairs.map[&key], why));
             self.pair_notice(peer, a, event);
         }
+        !stopped.is_empty()
     }
 
     pub(super) fn pair_effects(&mut self, effects: &Effects) {
@@ -314,15 +346,14 @@ impl State {
             triggers.insert(a);
         }
         for a in triggers {
-            self.pair_broadcast(a, Event::Trigger);
+            for peer in self.pairs.agreed.keys().copied().collect::<Vec<_>>() {
+                self.pair_notice(peer, a, Event::Trigger);
+            }
         }
         for &a in &effects.restart {
             if let Err(error) = self.rooms(a) {
                 tracing::error!(?a, %error, "cannot read restart demand");
             }
-        }
-        if let Some(a) = effects.committed {
-            self.pair_broadcast(a, Event::Committed);
         }
         if effects.included.is_empty() {
             return;

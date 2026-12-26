@@ -1,15 +1,17 @@
 //! Real nodes and real QUIC on loopback. The test decides when a dial goes
 //! out, how many bytes the dialer gets across, and when a deadline passes.
 use super::test_common::{seed_dev, seed_enc, seed_sk};
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{Connection, RelayMode, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
-use lalia_node::link_io::{AudienceStream, IoFuture, Route, Socket, Streams, Transport};
+use lalia_node::link_io::{AudienceStream, IoFuture, OneWay, Route, Socket, Streams, Transport};
 use lalia_node::sync::{Node, Setup};
 use lalia_node::{
-    AudienceId, ChatCommand, ChatFeature, CommandOutcome, CommandRequest, CoreConfig, DeviceId,
-    LinkClock, ManualClock, NetworkId, SignedEnvelope, WindowRow, builtin_features,
+    AudienceId, ChatCommand, ChatFeature, Clock, CommandOutcome, CommandRequest, CoreConfig,
+    DeviceId, LinkClock, ManualClock, NetworkId, SignedEnvelope, WindowRow, builtin_features,
 };
 use lalia_proto::link::{Handle, State};
+use lalia_proto::note::Kind;
 use n0_future::Stream;
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use tokio::io::AsyncWrite;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub const NOW: i64 = 1_700_000_000_000;
@@ -107,6 +109,11 @@ impl Transport for Gate {
             Ok(socket)
         })
     }
+
+    /// Needs [`Device::knows`].
+    fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
+        self.endpoint.files(peer)
+    }
 }
 
 struct Lossy {
@@ -146,6 +153,14 @@ impl Socket for Lossy {
 
     fn audience_stream(&self, outgoing: bool) -> IoFuture<'_, AudienceStream> {
         self.conn.audience_stream(outgoing)
+    }
+
+    fn open_one_way(&self, kind: Kind) -> IoFuture<'_, Box<dyn OneWay>> {
+        self.conn.open_one_way(kind)
+    }
+
+    fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
+        self.conn.accept_one_way()
     }
 
     fn close(&self) {
@@ -217,6 +232,7 @@ pub struct Device {
     seed: u8,
     dir: PathBuf,
     time: Arc<Time>,
+    wall: Arc<ManualClock>,
     dials: mpsc::UnboundedReceiver<Dial>,
     held: VecDeque<Dial>,
     // Kept from the start, so that no change between a look and a wait is missed.
@@ -229,6 +245,7 @@ impl Device {
     pub async fn open(seed: u8, dir: &Path) -> Self {
         let endpoint = endpoint(seed).await;
         let time = Arc::new(Time::default());
+        let wall = Arc::new(ManualClock::new(NOW));
         let (tx, dials) = mpsc::unbounded_channel();
         let node = Node::open(Setup {
             store: CoreConfig::persistent(dir.join(format!("{seed}.sqlite")), builtin_features()),
@@ -243,19 +260,22 @@ impl Device {
             }),
             endpoint,
             deadlines: time.clone(),
-            clock: Arc::new(ManualClock::new(NOW)),
+            clock: wall.clone(),
+            screen: Arc::new(lalia_screen::NoScreen),
+            entropy: lalia_node::Entropy::system(),
         })
         .await
         .unwrap();
         Self {
             id: seed_dev(seed),
-            progress: node.watch_progress(),
+            progress: node.watch_progress().unwrap(),
             state: node.watch_state(),
             tick: time.tick.subscribe(),
             node,
             seed,
             dir: dir.to_owned(),
             time,
+            wall,
             dials,
             held: VecDeque::new(),
         }
@@ -263,7 +283,9 @@ impl Device {
 
     pub async fn restart(&mut self) {
         self.node.shutdown().await.unwrap();
+        let now = self.wall.now_ms();
         *self = Self::open(self.seed, &self.dir).await;
+        self.wall.set_ms(now);
     }
 
     pub async fn apply(&self, roster: &SignedEnvelope) {
@@ -283,6 +305,13 @@ impl Device {
         EndpointAddr::new(endpoint.id()).with_ip_addr(endpoint.bound_sockets()[0])
     }
 
+    /// Where the other one is for files, which the test lets through.
+    pub fn knows(&self, other: &Self) {
+        let lookup = MemoryLookup::from_endpoint_info([other.addr()]);
+        let endpoint = self.node.endpoint();
+        endpoint.address_lookup().unwrap().add(lookup);
+    }
+
     pub async fn post(&self, chat: AudienceId, text: &str) {
         let request = CommandRequest {
             chat,
@@ -297,7 +326,7 @@ impl Device {
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,
-                bridge_author: None,
+                poll: None,
             },
         };
         let done = self.node.command::<ChatFeature>(request).await.unwrap();
@@ -352,6 +381,19 @@ impl Device {
 
     pub fn next_due(&self) -> Option<u64> {
         self.node.inspect_sync(|keeper, _, _, _| keeper.next_due())
+    }
+
+    pub fn now(&self) -> u64 {
+        self.time.now()
+    }
+
+    pub fn wall_now(&self) -> i64 {
+        self.wall.now_ms()
+    }
+
+    /// Only the clock that entries are stamped with.
+    pub fn wall_goes_on(&self, ms: i64) {
+        self.wall.set_ms(self.wall.now_ms() + ms);
     }
 
     pub fn advance(&self, to: u64) {

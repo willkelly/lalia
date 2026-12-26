@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/alerts.dart';
+import '../core/links.dart';
+import '../core/spoilers.dart';
 
 sealed class DesktopCall {
   const DesktopCall(this.chat);
@@ -30,18 +32,23 @@ final _breaks = RegExp(
   r'[\s\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]+',
   unicode: true,
 );
-// One that is not closed hides the rest.
-final _spoiler = RegExp(r'\|\|.+?(?:\|\||$)', dotAll: true);
 
 /// One line without anything that could disguise the rest of it.
 String alertLine(String text) => text.replaceAll(_breaks, ' ').trim();
 
-/// The words of a message as a notification may show them.
-String alertText(String text) {
-  final line = alertLine(text.replaceAll(_spoiler, '(spoiler)'));
+/// The words of a message as a notification may show them. Channels get their
+/// names after the spoilers are gone: a name can hold the marks of one.
+String alertText(
+  String text, [
+  Map<String, String> channels = const {},
+  String Function(String chat) label = _same,
+]) {
+  final line = alertLine(withChannels(withoutSpoilers(text), channels, label));
   final all = line.characters;
   return all.length <= 200 ? line : '${all.take(199)}…';
 }
+
+String _same(String chat) => chat;
 
 /// Turns what the core announces into calls to the desktop. It remembers
 /// only what it asked for last, never what the desktop shows.
@@ -58,6 +65,7 @@ class DesktopAlerts {
     required bool sound,
     required bool showText,
     required String Function(Alert) title,
+    required String Function(String chat) channel,
   }) {
     final closing = _open && !open;
     _open = open;
@@ -84,7 +92,7 @@ class DesktopAlerts {
       final next = (
         number: alert.number,
         title: alertLine(title(alert)),
-        body: _body(alert, showText),
+        body: _body(alert, showText, channel),
       );
       if (next == before) continue;
       _shown[alert.chat] = next;
@@ -101,10 +109,14 @@ class DesktopAlerts {
     return calls;
   }
 
-  static String _body(Alert alert, bool showText) => [
+  static String _body(
+    Alert alert,
+    bool showText,
+    String Function(String chat) channel,
+  ) => [
     if (alert.count > 1) '${alert.count} new messages',
     if (showText && alert.text.isNotEmpty)
-      alertText(alert.text)
+      alertText(alert.text, alert.channels, channel)
     else if (alert.count <= 1)
       'New message',
   ].join('\n');

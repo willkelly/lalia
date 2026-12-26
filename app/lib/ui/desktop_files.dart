@@ -80,14 +80,16 @@ List<String>? desktopSelection(String data) {
 /// The desktop hands over the paths of files, or a list for each thing that is
 /// no file: its name, which may be empty, and its bytes, or `size` or `read`
 /// for what kept them away.
+/// With [afterwards] the desktop took its time: the person may be elsewhere by
+/// now, and is not moved.
 void addSelection(
   Store store,
   String chat,
   List<Object?> selection, {
-  bool pasted = false,
+  bool afterwards = false,
 }) {
   final s = store.state;
-  if (!pasted && !s.canCompose(chat) || s.notes.containsKey(chat)) return;
+  if (!afterwards && !s.canCompose(chat)) return;
   final loose = selection.firstOrNull is List<Object?>;
   final paths = loose ? const <String>[] : selection.cast<String>();
   final refused =
@@ -102,14 +104,14 @@ void addSelection(
           ? 'Files cannot be shared in this conversation.'
           // That core has files reviewed in a dialog first.
           : s.core.fileUses == null && !s.canCompose(chat)
-          ? 'Nothing was pasted, because something else was opened. Paste again.'
+          ? 'Nothing was taken, because something else was opened. Try again.'
           : null);
   if (refused != null) {
-    return store.dispatch(FilesRefused(chat, refused, pasted: pasted));
+    return store.dispatch(FilesRefused(chat, refused, afterwards: afterwards));
   }
   store.dispatch(
     !loose
-        ? AttachFile(chat, paths: paths, pasted: pasted)
+        ? AttachFile(chat, paths: paths, afterwards: afterwards)
         : AttachLoose(
             chat,
             [
@@ -132,7 +134,7 @@ void addSelection(
                 },
             ],
             nowMs: store.wallClock(),
-            pasted: pasted,
+            afterwards: afterwards,
           ),
   );
 }
@@ -169,6 +171,48 @@ void dropped(BuildContext context, Store store, String? chat, Object? data) {
   }
 }
 
+const _cannotTake =
+    'Nothing was taken: that conversation cannot take it any more.';
+
+/// Notes for which message of [chat] the desktop is asked, or with [any] only
+/// for which chat. The answer tells whether that one can still take something.
+/// If not, it tells the person too.
+bool Function() _asking(
+  BuildContext context,
+  Store store,
+  String chat, {
+  bool any = false,
+}) {
+  final messenger = ScaffoldMessenger.of(context);
+  final identity = store.state.core.identity;
+  // An edit in the field is a message too, and once it is being saved nothing
+  // can be added to it.
+  (int, String?, int?) inField() {
+    final conv = store.state.conv(chat);
+    return (conv.message, conv.editing?.msg, conv.editing?.sent);
+  }
+
+  final message = inField();
+  return () {
+    final s = store.state;
+    if (s.core.identity != identity ||
+        s.chat(chat) == null ||
+        s.coreStopped != null) {
+      _say(messenger, _cannotTake);
+      return false;
+    }
+    if (any || inField() == message) return true;
+    store.dispatch(
+      FilesRefused(
+        chat,
+        'Nothing was taken, because the message changed meanwhile. Try again.',
+        afterwards: true,
+      ),
+    );
+    return false;
+  };
+}
+
 const stillChoosing = 'Choose in the window that is already open, or close it.';
 
 /// Whether a dialog of the system is open already. Then this says so.
@@ -194,7 +238,12 @@ Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
   if (!store.state.canCompose(chat) || !store.state.canAttachIn(chat)) return;
   if (_choosing(context, store.state)) return;
   store.dispatch(FocusItem(chat));
-  final identity = store.state.core.identity;
+  if (store.state.conv(chat).editing != null || store.state.offerWaits(chat)) {
+    // Refused before the person has looked for a file, or shown with the
+    // files that are left.
+    return store.dispatch(AttachFile(chat));
+  }
+  final takes = _asking(context, store, chat);
   List<String>? paths;
   try {
     if (usesGtk) {
@@ -213,17 +262,11 @@ Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
     }
   } on MissingPluginException {
     // Without a chooser the path is typed.
-    paths = null;
+    return store.dispatch(AttachFile(chat));
   } on PlatformException {
     paths = [];
   }
-  // Only the active chat has the button: whoever left it left the choice.
-  if (!context.mounted || store.state.core.identity != identity) return;
-  if (paths == null) {
-    store.dispatch(AttachFile(chat));
-  } else {
-    addSelection(store, chat, paths);
-  }
+  if (takes()) addSelection(store, chat, paths, afterwards: true);
 }
 
 enum PathChoice {
@@ -268,7 +311,8 @@ Future<void> chooseSharedFolder(
   Store store,
   String chat,
 ) async {
-  final identity = store.state.core.identity;
+  final takes = _asking(context, store, chat, any: true);
+  final messenger = ScaffoldMessenger.of(context);
   String? path;
   try {
     path = await choosePath(
@@ -284,20 +328,14 @@ Future<void> chooseSharedFolder(
     path = null;
   }
   final s = store.state;
-  if (!context.mounted ||
-      s.core.identity != identity ||
-      s.activeChat != chat ||
-      !s.canCompose(chat) ||
-      !s.hasFolders(chat)) {
-    return;
-  }
-  if (s.dialog != null) {
-    _say(
-      ScaffoldMessenger.of(context),
+  if (!takes()) return;
+  if (s.activeChat != chat || !s.canCompose(chat)) {
+    return _say(
+      messenger,
       'No folder was taken, because something else was opened.',
     );
-    return;
   }
+  if (!s.hasFolders(chat)) return _say(messenger, _cannotTake);
   store.dispatch(ShowFolders.header(chat, choose: true));
   if (path == null) return;
   if (store.state.dialog case FolderDialog(panel: FolderPanel.choose)) {
@@ -328,9 +366,7 @@ Future<void> pasteInComposer(
   final before = editor.textEditingValue;
   var range = before.selection;
   if (!range.isValid) return;
-  final identity = store.state.core.identity;
-  final message = store.state.conv(chat).message;
-  final messenger = ScaffoldMessenger.of(editor.context);
+  final takes = _asking(editor.context, store, chat);
   if (cause == SelectionChangedCause.toolbar) editor.hideToolbar();
   if (primaryAt != null) {
     if (!usesGtk || before.isComposingRangeValid) return;
@@ -343,26 +379,16 @@ Future<void> pasteInComposer(
       : await _clipboard('getPrimary');
   // With nothing marked a middle click does nothing, as everywhere.
   if (found == null && primaryAt != null) return;
-  final s = store.state;
-  if (s.core.identity != identity ||
-      s.chat(chat) == null ||
-      s.coreStopped != null) {
-    return _say(
-      messenger,
-      'Nothing was pasted: that conversation cannot take it any more.',
-    );
-  }
-  final problem = s.conv(chat).message != message
-      ? 'The message changed before this could be pasted. Paste again.'
-      : switch (found) {
-          null => 'There is nothing to paste.',
-          _unreadable => 'The clipboard cannot be read.',
-          _ => null,
-        };
+  if (!takes()) return;
+  final problem = switch (found) {
+    null => 'There is nothing to paste.',
+    _unreadable => 'The clipboard cannot be read.',
+    _ => null,
+  };
   if (problem != null) {
-    store.dispatch(FilesRefused(chat, problem, pasted: true));
+    store.dispatch(FilesRefused(chat, problem, afterwards: true));
   } else if (found is List<Object?>) {
-    addSelection(store, chat, found, pasted: true);
+    addSelection(store, chat, found, afterwards: true);
   } else if (found is String) {
     if (field() case final editor?) {
       editor.userUpdateTextEditingValue(
@@ -370,17 +396,25 @@ Future<void> pasteInComposer(
         cause,
       );
     } else {
-      final conv = s.conv(chat);
+      final conv = store.state.conv(chat);
       final now = TextEditingValue(
-        text: conv.draft,
+        text: conv.box.text,
         selection: TextSelection(
-          baseOffset: conv.selBase,
-          extentOffset: conv.selExtent,
+          baseOffset: conv.box.base,
+          extentOffset: conv.box.extent,
         ),
       );
       final next = _pasted(now, before.text, range, found);
       final TextSelection(:baseOffset, :extentOffset) = next.selection;
-      store.dispatch(DraftChanged(chat, next.text, baseOffset, extentOffset));
+      store.dispatch(
+        DraftChanged(
+          chat,
+          next.text,
+          baseOffset,
+          extentOffset,
+          edit: conv.editing?.msg,
+        ),
+      );
     }
   }
 }

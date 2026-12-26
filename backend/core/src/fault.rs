@@ -4,9 +4,11 @@
 //! `commit_hook`), exercising real rollback with zero raw SQLite connection exposure.
 
 #[cfg(any(test, feature = "test-support"))]
+use rusqlite::hooks::Action;
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::Connection;
@@ -37,12 +39,17 @@ pub enum StoreFault {
         fail_at: Option<usize>,
         counter: Arc<AtomicUsize>,
     },
+    /// A disk with a little room: abort every commit that adds a sync record,
+    /// count it in `refused`, and let the smaller ones pass.
+    NoRoomForRecords { refused: Arc<AtomicUsize> },
+    /// The database may not grow, so SQLite itself finds the disk full.
+    DiskFull,
 }
 
 /// Stands in every library that holds the hooks for our tests, so that
-/// `tool/desktop-pack.py` refuses to pack it.
+/// `tool/hook_check.py` finds it and nobody packs one.
 #[cfg(any(test, feature = "test-support"))]
-const TEST_SUPPORT: &str = "lalia built with the hooks for tests";
+pub const TEST_SUPPORT: &str = "lalia built with the hooks for tests";
 
 #[derive(Default)]
 pub(crate) struct FaultState {
@@ -55,6 +62,20 @@ pub(crate) struct FaultState {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+fn clear_record_hooks(conn: &mut Connection) {
+    let conn = conn.raw_mut();
+    drop(conn.update_hook(None::<fn(Action, &str, &str, i64)>));
+    drop(conn.rollback_hook(None::<fn()>));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn may_have_pages(conn: &Connection, most: u32) {
+    let limit = format!("PRAGMA max_page_count={most}");
+    let limited = conn.raw().execute_batch(&limit);
+    assert!(limited.is_ok(), "{limited:?}");
+}
+
+#[cfg(any(test, feature = "test-support"))]
 impl FaultState {
     pub(crate) fn install(&mut self, conn: &mut Connection, fault: StoreFault) {
         let notes = matches!(fault, StoreFault::FailNextFileNotes(_));
@@ -62,7 +83,11 @@ impl FaultState {
             StoreFault::None => {
                 *self = Self::default();
                 drop(conn.raw_mut().commit_hook(None::<fn() -> bool>));
+                clear_record_hooks(conn);
+                may_have_pages(conn, u32::MAX - 1);
             }
+            // SQLite takes the number of pages that are there.
+            StoreFault::DiskFull => may_have_pages(conn, 1),
             StoreFault::FailNextRebuildChunk(msg) => {
                 self.chunk.failure = Some(msg);
             }
@@ -74,7 +99,25 @@ impl FaultState {
                 self.reached.failure = Some(msg.clone());
                 self.file.failure = Some(msg);
             }
+            StoreFault::NoRoomForRecords { refused } => {
+                let added = Arc::new(AtomicBool::new(false));
+                let (row, end) = (added.clone(), added.clone());
+                let seen = move |action, _: &str, table: &str, _| {
+                    if action == Action::SQLITE_INSERT && table == "sync_records" {
+                        row.store(true, Ordering::SeqCst);
+                    }
+                };
+                drop(conn.raw_mut().update_hook(Some(seen)));
+                let ended = move || end.store(false, Ordering::SeqCst);
+                drop(conn.raw_mut().rollback_hook(Some(ended)));
+                drop(conn.raw_mut().commit_hook(Some(move || {
+                    let full = added.swap(false, Ordering::SeqCst);
+                    refused.fetch_add(usize::from(full), Ordering::SeqCst);
+                    full
+                })));
+            }
             StoreFault::CommitHook { fail_at, counter } => {
+                clear_record_hooks(conn);
                 drop(conn.raw_mut().commit_hook(Some(move || {
                     let idx = counter.fetch_add(1, Ordering::SeqCst);
                     fail_at.is_some_and(|limit| idx >= limit)

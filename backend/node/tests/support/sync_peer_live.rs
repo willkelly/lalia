@@ -6,11 +6,11 @@
 //! the wiring are not checked here: they need the originals and the fixed
 //! chat list of the history before. The pairs are, once all have ended.
 use super::*;
-use lalia_contract::{FeatureOps, UnreadCount};
+use lalia_contract::{DraftRecord, FeatureOps, UnreadCount};
 use lalia_core::CoreStore;
 use lalia_core::sync::Leave;
 use lalia_node::sync::{Class, Observation};
-use lalia_node::{ChatCommand, WindowReadError};
+use lalia_node::{ChatCommand, FeatureDef, LinkClock, WindowReadError};
 use lalia_proto::link::{Keeper, State as LinkState};
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
 use lalia_proto::sync::{Network, Open};
@@ -26,6 +26,30 @@ use tokio::sync::watch;
 /// counts as endless. Both report progress each time, so no quiet minute
 /// would ever end them.
 const ROUNDS: usize = 1000;
+
+impl Peer {
+    async fn save_draft(&self, chat: AudienceId, text: String) -> anyhow::Result<()> {
+        let request = CommandRequest {
+            chat,
+            action_id: text.clone(),
+            base_nr: None,
+            base_fingerprint: None,
+            explicit_event_id: None,
+            command: chat_command::native(text.clone(), None),
+        };
+        let draft = DraftRecord {
+            feature: ChatFeature::LABEL,
+            chat,
+            item: Vec::new(),
+            action_id: text.clone(),
+            text,
+            base_nr: 0,
+            base_fp: Vec::new(),
+        };
+        let drafts = vec![(draft, request)];
+        self.node.save_drafts::<ChatFeature>(chat, drafts).await
+    }
+}
 
 // --- how the devices open their files ---
 
@@ -192,13 +216,14 @@ impl Log {
                         _ => {}
                     }
                 }
+                #[warn(clippy::wildcard_enum_match_arm)]
                 let due = match pair.demand() {
                     Demand::High {
                         pending: true,
                         sent,
                         ..
                     } if self.allowed => Some(sent.clone()),
-                    _ => None,
+                    Demand::Low { .. } | Demand::High { .. } => None,
                 };
                 self.facts.push(Fact::Demand(*key, due));
             }
@@ -206,9 +231,9 @@ impl Log {
         }
     }
 
-    fn wants(&self) -> Vec<AudienceId> {
+    fn wants(&self, links: &BTreeSet<Handle>) -> Vec<AudienceId> {
         let wants = self.facts.iter().filter_map(|f| match f {
-            Fact::Want(_, a) => Some(*a),
+            Fact::Want(link, a) if links.contains(link) => Some(*a),
             _ => None,
         });
         wants.collect()
@@ -308,8 +333,8 @@ fn session(peer: DeviceId, o: &Open) -> Session {
 }
 
 impl History {
-    fn traffic_between(&self, a: DeviceId, b: DeviceId) -> &Mutex<link::Traffic> {
-        if a == id(3) || b == id(3) {
+    pub(super) fn traffic_between(&self, a: DeviceId, b: DeviceId) -> &Mutex<link::Traffic> {
+        if bridge::third(a) || bridge::third(b) {
             &self.secondary_traffic
         } else {
             &self.traffic
@@ -354,11 +379,14 @@ enum Step {
         chat: usize,
     },
     // One stream ends, with or without a reason. Then someone posts.
+    // `alone`: a device that failed does nothing more, like an older
+    // version without the timer. The other one must start the chat again.
     Lose {
         leaf: usize,
         chat: usize,
         silent: bool,
         by: usize,
+        alone: bool,
     },
     // One more Link to the same device. Then one of the two goes away.
     Second {
@@ -397,10 +425,16 @@ enum Step {
         by: usize,
         stop: Stop,
     },
+    /// Something with a shared folder.
+    Folder {
+        by: usize,
+        act: folders::Act,
+        pick: Pick,
+    },
 }
 
 /// What a step sets out to do. A step that finds nothing to do says why.
-pub(super) const KINDS: [&str; 22] = [
+pub(super) const KINDS: [&str; 24] = [
     "make",
     "make at both ends",
     "post",
@@ -409,6 +443,7 @@ pub(super) const KINDS: [&str; 22] = [
     "leave",
     "lose a stream",
     "lose a stream silently",
+    "start again for a failed device",
     "second Link",
     "second Link lost silently",
     "choke",
@@ -423,6 +458,7 @@ pub(super) const KINDS: [&str; 22] = [
     "remove",
     "save while it stops",
     "refuse behind the stop",
+    "folder",
 ];
 
 /// A step of this kind did all of its work.
@@ -439,8 +475,9 @@ impl Step {
             Step::Post { .. } => "post again",
             Step::Burst { .. } => "burst",
             Step::Leave { .. } => "leave",
-            Step::Lose { silent: false, .. } => "lose a stream",
-            Step::Lose { .. } => "lose a stream silently",
+            Step::Lose { silent: true, .. } => "lose a stream silently",
+            Step::Lose { alone: true, .. } => "start again for a failed device",
+            Step::Lose { .. } => "lose a stream",
             Step::Second { silent: false, .. } => "second Link",
             Step::Second { .. } => "second Link lost silently",
             Step::Choke { .. } => "choke",
@@ -455,6 +492,7 @@ impl Step {
                 ..
             } => "reopen after half a stop",
             Step::Reopen { .. } => "reopen",
+            Step::Folder { .. } => "folder",
         }
     }
 }
@@ -465,7 +503,7 @@ fn count(totals: &mut Seen, kind: &str, done: bool) {
     totals.count(cell(kind) + rest);
 }
 
-type Done = Result<(), &'static str>;
+pub(super) type Done = Result<(), &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 struct Removal {
@@ -492,7 +530,7 @@ pub(super) fn draw(tc: &hegel::TestCase) -> Plan {
         3 => Stop::Racing(upto(2), 1 + upto(5)),
         _ => Stop::Crossing,
     };
-    let steps = (0..2 + upto(4))
+    let steps: Vec<_> = (0..2 + upto(4))
         .map(|_| {
             let (by, chat) = (any(), any());
             let step = match upto(13) {
@@ -512,12 +550,16 @@ pub(super) fn draw(tc: &hegel::TestCase) -> Plan {
                     count: 17 + upto(3),
                 },
                 4 => Step::Leave { by, chat },
-                5 => Step::Lose {
-                    leaf: any(),
-                    chat,
-                    silent: coin(),
-                    by,
-                },
+                5 => {
+                    let (leaf, silent) = (any(), coin());
+                    Step::Lose {
+                        leaf,
+                        chat,
+                        silent,
+                        by,
+                        alone: !silent && coin(),
+                    }
+                }
                 6 => Step::Second {
                     newest: coin(),
                     silent: coin(),
@@ -547,13 +589,18 @@ pub(super) fn draw(tc: &hegel::TestCase) -> Plan {
             (step, upto(2) != 0)
         })
         .collect();
+    let removal = coin().then(|| Removal {
+        by: any(),
+        leaf: any(),
+    });
+    let stops = [stop(), stop(), stop()];
+    // Drawn last, so that a seed keeps the rest of its history.
+    let folders = folders::draw(tc).into_iter();
+    let folders = folders.map(|(by, act, pick, settle)| (Step::Folder { by, act, pick }, settle));
     Plan {
-        steps,
-        removal: coin().then(|| Removal {
-            by: any(),
-            leaf: any(),
-        }),
-        stops: [stop(), stop(), stop()],
+        steps: steps.into_iter().chain(folders).collect(),
+        removal,
+        stops,
     }
 }
 
@@ -566,10 +613,10 @@ struct Post {
     text: String,
 }
 
-struct Chat {
-    a: AudienceId,
+pub(super) struct Chat {
+    pub(super) a: AudienceId,
     // None for a chat that was made in this phase.
-    room: Option<Room>,
+    pub(super) room: Option<Room>,
     people: BTreeSet<u8>,
     left: BTreeSet<u8>,
     // Only those of this phase. The kit of the features knows all of them.
@@ -596,10 +643,12 @@ struct Seat {
     classes: BTreeMap<Class, BTreeSet<Class>>,
 }
 
-struct Live<'a> {
-    h: &'a mut History,
+pub(super) struct Live<'a> {
+    pub(super) h: &'a mut History,
     first: usize,
-    chats: Vec<Chat>,
+    pub(super) chats: Vec<Chat>,
+    /// From the first folder that is shared on.
+    pub(super) folders: Option<folders::Folders>,
     seats: Vec<Seat>,
     events: u64,
     /// The last count that a device used in a chat, since its first post here.
@@ -646,6 +695,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
         h,
         first,
         chats,
+        folders: None,
         seats,
         events: 0,
         counts: BTreeMap::new(),
@@ -664,14 +714,20 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
         live.look_all();
         if settle {
             live.settle().await;
+            live.settle_folders().await;
             live.check();
         }
     }
     live.settle().await;
+    live.settle_folders().await;
     live.check();
     if let Some(removal) = plan.removal {
         live.remove(removal).await;
+        live.folders_without_a_device().await;
         count(totals, "remove", true);
+    }
+    if let Some(folders) = &live.folders {
+        totals.add(&folders.seen);
     }
     for i in (0..live.h.peers.len()).rev() {
         let quiet = plan.removal.is_none() && i + 1 == live.h.peers.len();
@@ -691,10 +747,14 @@ impl Live<'_> {
         id(self.h.peers[i].seed)
     }
     fn person(&self, d: DeviceId) -> u8 {
-        // Both approved devices belong to person 1, like device 1 itself.
-        if d == id(2) { 2 } else { 1 }
+        // The third device belongs to person 1, like the first, or to nobody.
+        match d {
+            _ if d == id(2) => 2,
+            _ if d == id(profile::BRIDGE) => 0,
+            _ => 1,
+        }
     }
-    fn reads(&self, i: usize, c: usize) -> bool {
+    pub(super) fn reads(&self, i: usize, c: usize) -> bool {
         let (p, chat) = (&self.h.peers[i], &self.chats[c]);
         let person = self.person(id(p.seed));
         self.h.head.active(p.seed)
@@ -726,6 +786,7 @@ impl Live<'_> {
     async fn step(&mut self, step: Step) -> Done {
         let n = self.h.peers.len();
         let leaves = n - 1;
+        // Only a person has private chats, so `member` stands in for a bridge.
         match step {
             Step::Make {
                 by,
@@ -734,22 +795,24 @@ impl Live<'_> {
                 both,
             } => {
                 for _ in 0..count {
-                    self.make(by % n, three, both).await;
+                    self.make(self.h.member(by % n), three, both).await;
                 }
             }
             Step::Post { by, chat, again } => {
                 let post = self.post(by % n, chat % self.chats.len(), again).await;
                 post.ok_or("cannot write there")?;
             }
-            Step::Burst { by, count } => self.burst(by % n, count).await,
-            Step::Leave { by, chat } => self.leave(by % n, chat).await,
+            Step::Burst { by, count } => self.burst(self.h.member(by % n), count).await,
+            Step::Leave { by, chat } => self.leave(self.h.member(by % n), chat).await,
             Step::Lose {
                 leaf,
                 chat,
                 silent,
                 by,
+                alone,
             } => {
-                self.lose(1 + leaf % leaves, chat, silent, by).await?;
+                self.lose(1 + leaf % leaves, chat, silent, by, alone)
+                    .await?;
             }
             Step::Second {
                 newest,
@@ -766,15 +829,21 @@ impl Live<'_> {
                 steps,
                 barred,
             } => {
-                self.rebuild(by % n, chats, steps, barred).await;
+                let by = if barred {
+                    self.h.member(by % n)
+                } else {
+                    by % n
+                };
+                self.rebuild(by, chats, steps, barred).await;
             }
             Step::Replay { by, post, damaged } => self.replay(by % n, post, damaged).await?,
             Step::Body { by, chat } => self.lose_body(by % n, chat).await?,
-            Step::Witness { by, three } => self.lose_witness(by % n, three).await,
+            Step::Witness { by, three } => self.lose_witness(self.h.member(by % n), three).await,
             Step::Reopen { by, stop } => {
                 self.reopen(by % n, stop, None).await;
                 self.join().await;
             }
+            Step::Folder { by, act, pick } => self.act_folder(by, act, pick).await?,
         }
         Ok(())
     }
@@ -797,7 +866,7 @@ impl Live<'_> {
             posts: Vec::new(),
         });
         if both {
-            let other = (i + 1) % self.h.peers.len();
+            let other = self.h.member((i + 1) % self.h.peers.len());
             let node = self.node(other);
             // The first one can come over a Link before this one is made.
             // Then its id is taken, but it is the same chat.
@@ -935,22 +1004,21 @@ impl Live<'_> {
         shared.get(pick % shared.len().max(1)).copied()
     }
 
-    async fn end_stream(&self, leaf: usize, a: AudienceId, why: Option<Reason>) {
-        let traffic = self.h.wire_of(leaf);
-        let mut progress = Moves::new([0, leaf].map(|i| self.node(i)));
-        let ends = [(0, leaf), (leaf, 0)];
-        let current = |(i, j): (usize, usize)| {
+    /// The stream of this chat as the hub and the leaf have it.
+    fn streams(&self, leaf: usize, a: AudienceId) -> [Option<Binding>; 2] {
+        [(0, leaf), (leaf, 0)].map(|(i, j)| {
             let streams = self.node(i).live_streams();
             streams
                 .get(&(self.device(j), a))
                 .map(|&(binding, _)| binding)
-        };
-        let old = ends.map(current);
-        assert!(old.iter().all(Option::is_some));
-        traffic.lock().unwrap().lose(old[0].unwrap().id, why);
+        })
+    }
+
+    async fn replaced(&self, leaf: usize, a: AudienceId, old: [Option<Binding>; 2]) {
+        let mut progress = Moves::new([0, leaf].map(|i| self.node(i)));
         // Another Link can carry the next one before this task looks.
-        while ends
-            .map(current)
+        while self
+            .streams(leaf, a)
             .iter()
             .zip(&old)
             .any(|(now, old)| now == old)
@@ -959,17 +1027,67 @@ impl Live<'_> {
         }
     }
 
-    async fn lose(&mut self, leaf: usize, pick: usize, silent: bool, by: usize) -> Done {
+    /// A stream that ends without a reason, as with a lost Link.
+    async fn drop_stream(&self, leaf: usize, a: AudienceId) {
+        let old = self.streams(leaf, a);
+        assert!(old.iter().all(Option::is_some));
+        let traffic = self.h.wire_of(leaf);
+        traffic.lock().unwrap().lose(old[0].unwrap().id);
+        self.replaced(leaf, a, old).await;
+    }
+
+    /// This device cannot save what the other one writes. It names its own
+    /// fault, so only this device may start the chat again.
+    async fn fail_stream(&mut self, leaf: usize, failing: usize, c: usize) {
+        let a = self.chats[c].a;
+        let old = self.streams(leaf, a);
+        assert!(old.iter().all(Option::is_some));
+        self.h.peers[failing].fail(0, disk::BROKEN);
+        self.post(leaf - failing, c, false).await.unwrap();
+        self.replaced(leaf, a, old).await;
+        self.h.peers[failing].mend();
+    }
+
+    async fn lose(
+        &mut self,
+        leaf: usize,
+        pick: usize,
+        silent: bool,
+        by: usize,
+        alone: bool,
+    ) -> Done {
         self.settle().await;
         let c = self.shared(leaf, pick).unwrap();
-        let why = (!silent).then_some(Reason::Local);
-        self.end_stream(leaf, self.chats[c].a, why).await;
+        let by = [0, leaf][by % 2];
+        if silent {
+            self.drop_stream(leaf, self.chats[c].a).await;
+        } else {
+            self.fail_stream(leaf, by, c).await;
+        }
+        if alone {
+            // The clock of the failed device stands still.
+            self.h.quiet().await;
+            let failed = self.h.peers[by].route.due();
+            let waiting = &self.h.peers[leaf - by];
+            let route = &waiting.route;
+            let due = route.due().expect("nobody would start again");
+            // What this device saves says nothing about the other disk.
+            route.advance(route.now().midpoint(due));
+            let a = self.chats[c].a;
+            // The time makes each text new, so there is something to write.
+            let saved = waiting.save_draft(a, format!("unsent at {due}"));
+            saved.await.unwrap();
+            assert_eq!(route.due(), Some(due), "an own commit moved the wait");
+            route.advance(due);
+            self.streaming(leaf, c).await;
+            assert!(failed.is_some_and(|due| due > self.h.peers[by].route.now()));
+        }
         // A stream that ends without a reason takes its Link with it.
         assert_eq!(self.cut(leaf).unwrap().is_cancelled(), silent);
         if silent {
             self.join().await;
         }
-        let post = self.post([0, leaf][by % 2], c, false).await;
+        let post = self.post(by, c, false).await;
         post.map(drop).ok_or("cannot write there")
     }
 
@@ -995,7 +1113,7 @@ impl Live<'_> {
         let old = self.h.connected.take().unwrap();
         if silent {
             self.settle_on(&[&old, &cut]).await;
-            self.end_stream(1, self.chats[c].a, None).await;
+            self.drop_stream(1, self.chats[c].a).await;
             assert_ne!(old.is_cancelled(), cut.is_cancelled());
         } else if newest {
             cut.cancel();
@@ -1040,14 +1158,14 @@ impl Live<'_> {
             self.ask(leaf, high, c).await;
         }
         for make in turns {
-            let written = self.wants(high).len();
+            let written = self.wants(high, low).len();
             if make {
-                self.make(high, false, false).await;
+                self.make(self.h.member(high), false, false).await;
             }
             valves.pass(device).await;
             self.node(high).barrier().await.unwrap();
             // Whichever chat had its turn asks again at once.
-            let last = self.wants(high).split_off(written).pop();
+            let last = self.wants(high, low).split_off(written).pop();
             let last = last.and_then(|a| self.chats.iter().position(|c| c.a == a));
             if let Some(c) = last.filter(|&c| self.reads(low, c) && self.knows(low, c)) {
                 self.streaming(leaf, c).await;
@@ -1057,13 +1175,18 @@ impl Live<'_> {
         valves.open(device);
     }
 
-    fn wants(&self, i: usize) -> Vec<AudienceId> {
-        self.h.peers[i].wiring.live(Log::wants)
+    /// What this device has asked the other for on the Links they have now.
+    fn wants(&self, i: usize, other: usize) -> Vec<AudienceId> {
+        let to = self.device(other);
+        let links = self.node(i).inspect_sync(|keeper, _, _, _| {
+            let links = keeper.snapshot(to, 0).unwrap().links;
+            links.keys().copied().collect()
+        });
+        self.h.peers[i].wiring.live(|log| log.wants(&links))
     }
 
     async fn ask(&mut self, leaf: usize, high: usize, c: usize) {
-        self.end_stream(leaf, self.chats[c].a, Some(Reason::Local))
-            .await;
+        self.fail_stream(leaf, high, c).await;
         self.post(high, c, false).await.unwrap();
     }
 
@@ -1093,7 +1216,7 @@ impl Live<'_> {
         chosen.push(Personal.a());
         for a in chosen {
             let readable = node.trust().unwrap().rights(node.device_id(), a).reads;
-            let progress = node.watch_progress();
+            let progress = node.watch_progress().unwrap();
             assert_eq!(node.rebuild(a).await.is_ok(), readable);
             if readable {
                 assert!(progress.has_changed().unwrap());
@@ -1361,20 +1484,20 @@ impl Live<'_> {
 
     async fn reopen(&mut self, i: usize, stop: Stop, fault: Option<DiskCorruption>) {
         let core = self.h.peers[i].core.clone();
-        let (seed, now, limits, model, clocks) = {
+        let (seed, now, limits, model) = {
             let p = &self.h.peers[i];
-            (p.seed, p.now, p.limits, p.model.clone(), p.clocks.clone())
+            (p.seed, p.now, p.limits, p.model.clone())
         };
         self.stop(i, stop, false).await;
         if let Some(fault) = fault {
             let path = core.path.as_deref().unwrap();
             assert_eq!(apply_disk_corruption(path, fault).unwrap(), 1);
         }
-        let mut p = Peer::open_with(seed, core, now, limits).await;
+        let mut p = Peer::open_with(seed, core, now, limits, false).await;
         p.model = model;
-        p.clocks = clocks;
         self.seats.insert(i, Seat::default());
         self.h.peers.insert(i, p);
+        self.start_folders(i).await;
     }
 
     // Until its transport tasks end, a stopped device can keep the attempts
@@ -1395,6 +1518,8 @@ impl Live<'_> {
         let node = self.node(i).clone();
         let local = node.device_id();
         let streams = node.live_streams();
+        let films = &self.h.features.films;
+        let playing = films.playing(&self.h.peers[i]).await;
         eprintln!("peer-live-stop {i} {how:?} begins");
         let interrupted = match how {
             Stop::Once => {
@@ -1488,6 +1613,8 @@ impl Live<'_> {
         node.set_sync_observer(None);
         let trust = node.trust().unwrap();
         let p = self.h.peers.remove(i);
+        let kit = &mut self.h.features;
+        kit.films.end(&p, &playing, &kit.seen).await;
         self.h.retired.push(p.wiring);
         let weak = Arc::downgrade(&node);
         drop((node, p.node));
@@ -1676,9 +1803,9 @@ impl Live<'_> {
         (attest, jobs.collect())
     }
 
-    async fn work(&mut self, i: usize) -> bool {
+    pub(super) async fn work(&mut self, i: usize) -> bool {
         let node = self.node(i).clone();
-        let progress = node.watch_progress();
+        let progress = node.watch_progress().unwrap();
         let (attest, jobs) = self.due(i);
         let running = self.running(i);
         let Some(class) = node.turn().await.unwrap() else {
@@ -1743,7 +1870,12 @@ impl Live<'_> {
         true
     }
 
-    async fn settle(&mut self) {
+    pub(super) async fn reopen_simply(&mut self, i: usize) {
+        self.reopen(i, Stop::Once, None).await;
+        self.join().await;
+    }
+
+    pub(super) async fn settle(&mut self) {
         let cuts: Vec<_> = (1..self.h.peers.len())
             .map(|leaf| self.cut(leaf).unwrap().clone())
             .collect();
@@ -1944,7 +2076,7 @@ impl Live<'_> {
             let settled = settled.filter(|&(c, _)| self.reads(i, c));
             let settled: Vec<_> = settled.map(|(_, chat)| chat.a).collect();
             let kit = &self.h.features;
-            kit.check(&self.h.peers[i], Personal.a(), &settled);
+            kit.check(&self.h.peers[i], Personal.a(), &settled, &BTreeSet::new());
         }
     }
 

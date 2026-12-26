@@ -1,10 +1,15 @@
 # Local video on Linux
 
-The Flutter runner decodes verified media with GStreamer. For
-[General streams](watch.md#on-demand-playback), pass the single-use
-socket name and matching size stamp from the local driver. The runner
-probes the header asynchronously and uses seekable `appsrc` byte requests.
+The Flutter runner decodes verified media with GStreamer. A film of the
+core comes as the number of a `session` and a `film`, and its `size`. The
+runner takes the socket behind them from the core itself, once
+(`backend/api/src/film.rs`), so no descriptor passes through Dart. It
+asks for `offset, length` and gets exactly those bytes, probes the header
+asynchronously and uses seekable `appsrc` byte requests.
 Closing interrupts the socket, including while a seek is in flight.
+When the computer goes to sleep every player closes, with the error
+`asleep`. Without logind nobody announces the sleep, and a film alone
+goes on after waking. A call ends in any case, by the core's clocks.
 For a local copy, pass the **absolute `file_path` from a successful file
 open**. Never pass a chat link, offer label or room media ID as a path.
 The runner opens a regular file read-only and holds the descriptor through
@@ -29,7 +34,29 @@ Tested combinations are WebM VP8 with and without Vorbis, WebM VP9/Opus
 and Ogg Theora/Vorbis. The [Linux build](first-network.md#linux-desktop)
 requires the AVI demuxer and FFmpeg via `libgstlibav.so`. The player
 selects H.264, HEVC and MPEG-4 Part 2 video, and AAC, AC-3, E-AC-3,
-FLAC and MP3 audio from this module. CMake checks every module path.
+FLAC and MP3 audio from this module. A system whose libav lacks H.264
+(Fedora's own) plays it with `openh264dec` behind `h264parse`: Baseline,
+Main and High with B-frames, but not interlaced, 10-bit, 4:2:2 or 4:4:4
+films. If no decoder is there, or OpenH264 cannot open the film, the
+player fails with `decoder`, and the app names the packages to install.
+
+A package never does that: it brings every module in
+[gst-plugins.txt](../app/linux/runner/gst-plugins.txt), loads those and no
+others, and fails with `package` if one is missing. A build with
+`LALIA_PLUGINS_BESIDE=1` loads them from `lib/gstreamer-1.0` beside the program, wherever that lies. They need
+libavcodec, libavformat, libavfilter and libavutil with the decoders `h264`,
+`hevc`, `mpeg4`, `aac`, `ac3`, `eac3`, `flac` and `mp3`, all without GPL parts.
+Such a bundle's check runs from another folder, and a copy without a module
+must refuse to play.
+
+H.264, and H.265 with 8 and 10 bit, are required on every system (section 6
+of watch together).
+CMake checks every module path.
+The pitch of other speeds is kept by
+[Rubber Band 4.0.0](https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2),
+GPL-2.0-or-later, used under GPLv3 beside Lalia's AGPLv3 (§13). It is built with
+its own Fourier transform and resampler, so neither FFTW nor libsamplerate
+comes along, and its own `COPYING` is the only notice.
 The runtime FFmpeg build uses GPLv3 or later. Its H.264, HEVC, WebP and
 MPEG-4 Part 2 decoders are built in. Only the separate test fixture generator
 needs x264 and x265. The runtime omits those encoders, Xvid, vidstab,
@@ -48,7 +75,8 @@ GStreamer's `pulsesink` connects with `PA_CONTEXT_NOAUTOSPAWN`. Ship the
 PulseAudio client libraries for the desktop's existing PulseAudio or
 PipeWire Pulse server. The desktop handles Bluetooth devices. The separate
 server and `parec` in the build shell are for the null-sink test only.
-The runner also loads the ALSA sink.
+There is no ALSA sink: a system without its library would play no film at all,
+because one plug-in that does not load stops the player.
 
 ### Sharing the render clock with a call
 
@@ -102,6 +130,46 @@ Video dimensions must be present and within bounds on the
 encoded track, the decoded output and the RGBA texture. These checks
 do not cap internal codec allocations: coded dimensions may differ from
 container metadata.
+
+### Speed without a change of pitch
+
+`tempo` is an element of ours in each player's audio track, after the
+decoder and the conversion of the samples and before the volume. So both
+routes, the system's sound output and the call's mix, get sound that already
+has its speed, and the echo canceller hears what is really played. It
+stretches with Rubber Band. The sinks get segments with rate 1 that name the
+speed as `applied_rate`: they resample nothing, and positions stay film time.
+
+The speed is the rate of the seek. At normal speed a film never goes through
+the stretcher. The later gentle return to the group's line, a few percent, is
+plain resampling behind it (`design/watch-together.md`, 3.1): it smears no
+voice. For the chosen speeds the owner preferred Rubber Band's finer engine
+by ear (2026-12-23). Left and right are stretched together: apart, a stereo
+film loses its middle. Below 0.6x the library is rough on pure tones.
+
+`tempo_check` guards the element: time, order, channels, and nothing left
+over. It cannot tell how good a voice sounds. That is judged by ear, with
+samples: at 0.75x its numbers are fine, and the owner still hears some
+damage in a voice there.
+
+The delay of the stretcher is no delay of the sound. The first samples that
+it gives out belong before the first one put in and are dropped, and each
+buffer carries the running time of the film sample it was made from. Only
+the preroll takes a little longer.
+
+| State | Event | Action |
+| --- | --- | --- |
+| Empty | Segment | Refuse a speed under 0.25 or over 4. At speed 1 Pass, else Stretch. Make the stretcher for this speed, sample rate and channel count. |
+| Empty | Buffer that begins before the segment | Cut it at the start of the segment. After an accurate seek, decoders begin earlier. |
+| Pass | Buffer | Send it on as it is, bit for bit. |
+| Stretch | Buffer that follows the last one | Put it in, and send on what has come out. |
+| Pass or Stretch | Flush, by a seek, a change of the group's speed or a change of route | Empty. Discard the stretcher with all that it holds. The next segment decides anew. |
+| Stretch | Hole or overlap in the track of 40 ms and more | Send on what the stretcher still holds, start anew at the time of the buffer. Smaller ones are rounding of the container. |
+| Pass or Stretch | New segment without a flush, or another sound format | Send on what is left, then as from Empty. |
+| Stretch | End of the track | Send on what is left, cut at the length that the film has at this speed, then the end. |
+| Stretch | Memory runs out | Playback error. No exception leaves the element. |
+| Stretch | Its work takes longer than the sound that it makes, and it is a second behind | Say `slow` once, until the next flush. |
+| Any | The stretcher cannot be made | Playback error, as with a missing decoder. Never play at another pitch without a word. |
 
 ### Decoder process boundary
 
@@ -165,10 +233,13 @@ are ignored and unknown methods return not implemented.
   closes all players. An open without a listener fails with `closed`.
 
 Method errors use `PlatformException.code`: `invalid`, `busy`, `closed`,
-`unreadable`, `unsupported` or `playback`. Events carry `player`,
+`unreadable`, `unsupported`, `decoder`, `package` or `playback`. If the format of a
+track is the reason, `details` names it. Events carry `player`,
 `revision` and `event`. A terminal `error` carries `kind: playback`.
-`aligned`, `position`, `stalled`, `resumed` and `ended` carry `position_ms`,
-`at_us`, `rate_milli` and `playing`. `at_us` is Linux monotonic time in
+`aligned`, `position`, `stalled`, `resumed`, `slow` and `ended` carry
+`position_ms`, `at_us`, `rate_milli` and `playing`. `slow` says that this
+computer cannot keep up with the sound at this speed; the player goes on,
+with holes, and the app is expected to go back to 1000. `at_us` is Linux monotonic time in
 microseconds (`Timeline.now` in Dart, not relative `Stopwatch.elapsed`).
 Buffering notifications depend on the pipeline; a quiet stream alone
 does not prove a stall.
@@ -190,3 +261,20 @@ with that core. `python3 tool/linux-player-test.py -v` still runs in the build
 shell. `Transcript` checks simulated runner output. `NativeCardDelay` feeds
 timestamped GStreamer samples to the watch fixture queue, including skipped
 frames, clear and overflow. Neither plays media.
+
+The switch between playback alone and playback in a call is checked
+without a device by `worker_check --handoff`; a call beside a real player
+is not checked here since the runner lost its rendezvous.
+
+`tool/linux-film.py BUNDLE` checks a real player beside a real call. Build
+the bundle with `-t tool/film_check.dart` around a `liblalia_api.so` with
+the feature `test-support`. Two apps in one network run on a private
+display and sound server; the film, the friend and I have tones of their
+own. It checks that the film has one output before and after the handover to the
+call, with less than a second of silence between, that its clock never goes
+back there, that with echo removal switched on (it is off at first) the
+friend does not hear it from my microphone, and that the signal for sleep
+ends the film. The call goes on then, as it looks at the clocks instead,
+and the computer of the check does not sleep. It does not show how well a
+real loudspeaker is cancelled, or that the system's delay before sleep is
+long enough. It is not part of the gate yet.

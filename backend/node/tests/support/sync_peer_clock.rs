@@ -32,7 +32,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
         }
     };
     for change in std::mem::take(changes) {
-        let (Change::Post(i, _) | Change::Private(i, _)) = change else {
+        let (Change::Post(i, _) | Change::Private(i, _) | Change::Text(i, _)) = change else {
             changes.push(change);
             continue;
         };
@@ -51,7 +51,7 @@ impl History {
     pub(super) async fn rebuild(&mut self, first: usize) {
         for p in &self.peers {
             for r in p.rooms() {
-                p.node.rebuild(r.a()).await.unwrap();
+                p.act("commit", || p.node.rebuild(r.a())).await;
             }
         }
         self.drain(first).await;
@@ -83,7 +83,7 @@ impl History {
         self.restart(i, t).await;
         let mut early = Vec::new();
         for &(r, label, top, id) in &waiting {
-            self.peers[i].set_clock((top - 1).clamp(0, START));
+            self.peers[i].set_clock(top.saturating_sub(1).clamp(0, START));
             let written = self.copy(i, r, id, totals).await;
             if written.early {
                 assert!(written.stamp <= top);
@@ -98,7 +98,7 @@ impl History {
             let (places, _) = &self.features.places(&self.peers[i], r.a())[&label];
             let near = places.iter().filter(|&&p| p < START + DAY);
             let top = *near.max().unwrap();
-            self.peers[i].set_clock((top - 1).clamp(0, START));
+            self.peers[i].set_clock(top.saturating_sub(1).clamp(0, START));
             let written = self.copy(i, r, id, totals).await;
             assert!(
                 !written.early && written.stamp > top,
@@ -141,6 +141,5 @@ impl Peer {
     pub(super) fn set_clock(&mut self, now: i64) {
         self.clock.set_ms(now);
         self.now = now;
-        self.clocks.insert(now);
     }
 }

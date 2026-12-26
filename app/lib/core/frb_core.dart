@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -7,10 +8,26 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'core.dart';
 import 'devices.dart';
 import 'frb/api.dart';
+import 'frb/api/files.dart';
+import 'frb/api/search.dart';
+import 'frb/api/voice.dart';
+import 'frb/api/folders.dart';
 import 'frb/frb_generated.dart';
+import 'locked.dart';
+import 'note_desk.dart';
+import 'note_model.dart';
+import 'player_device.dart';
+import 'outside.dart';
 import 'protocol.dart';
+import 'search.dart';
+import 'picture_channel.dart';
+import 'app_sound.dart';
+import 'share.dart';
 import 'service.dart';
 import 'service_io.dart';
+import 'voice.dart';
+import 'voice_runner.dart';
+import 'shared_folders.dart';
 
 /// Ops currently implemented on the Doc 2 `FrbCore` seam. Every other op MUST
 /// fail loudly via `CommandFailed` (never silent `CommandAnswered`!).
@@ -19,6 +36,9 @@ const Set<String> supportedFrbOps = {
   'submit',
   'edit_post',
   'withdraw_post',
+  'new_poll',
+  'vote',
+  'close_poll',
   'react',
   'displayed',
   'set_dim',
@@ -30,6 +50,8 @@ const Set<String> supportedFrbOps = {
   'reshare_dm',
   'add_file',
   'add_picture',
+  'leave_out',
+  'take_back',
   'remove_file',
   'use_original',
   'save_file',
@@ -58,20 +80,44 @@ WindowAddress _messagesOf(String chatIdHex) =>
 
 /// Whole-window view state for one visible chat (`V1`: replaced whole on every frame).
 class ChatWindowState {
-  ChatWindowState(WindowDto window, String uiChat)
-    : this._(window, [
+  /// [uiChat] gives a chat's id in the screens.
+  ChatWindowState(WindowDto window, String Function(String hex) uiChat)
+    : this._(window, window, [
         for (final r in window.rows!) itemOf(window.feature, r),
       ], uiChat);
 
-  ChatWindowState._(this.window, this.items, String uiChat)
-    : rows = List.unmodifiable([for (final i in items) ?_rowOf(i, uiChat)]);
+  ChatWindowState._(
+    this.window,
+    this.loaded,
+    this.items,
+    String Function(String hex) uiChat,
+  ) : rows = List.unmodifiable([
+        for (final i in items) ?_rowOf(i, uiChat(window.chatIdHex), uiChat),
+      ]);
+
+  /// The window could not be read, or not yet. What was there before stays,
+  /// also when this window begins at another place.
+  ChatWindowState.kept(this.window, ChatWindowState before)
+    : loaded = before.loaded,
+      items = before.items,
+      rows = before.rows;
 
   final WindowDto window;
+
+  /// The answer that brought the rows.
+  final WindowDto loaded;
   final List<Item> items;
   final List<Row> rows;
 
-  String? get error => _problem(window.status);
+  /// The newest rows of a chat can be there long before all others.
+  String? get error => rows.isNotEmpty && _prepares(window.status)
+      ? null
+      : _problem(window.status);
 }
+
+/// The core still brings the chat into the form of this version, or tries to.
+bool _prepares(StatusDto status) =>
+    status.state == StateDto.preparing || status.state == StateDto.stalled;
 
 /// Why a chat or window cannot be shown now, for people.
 String? _problem(StatusDto status) {
@@ -82,6 +128,7 @@ String? _problem(StatusDto status) {
     StateDto.stalled => '$progress: ${status.text}',
     StateDto.noAccess => 'no access',
     StateDto.failed => status.text,
+    StateDto.badPosition => 'unknown position',
   };
 }
 
@@ -92,7 +139,9 @@ const _features = {
   'chat_flags': true,
   'private_chats': true,
   'changes_posts': true,
+  'polls': true,
   'answers_actions': true,
+  'finds_messages': true,
   'account_setup': false,
 };
 
@@ -182,6 +231,11 @@ sealed class FrbAdapterEvent {
   const FrbAdapterEvent();
 }
 
+/// The answer to a command. It goes out with the state.
+sealed class CommandEvent extends FrbAdapterEvent {
+  const CommandEvent();
+}
+
 /// Announces that Dart sent `show(showNumber, …)` so any stale frame
 /// carrying a lower `showNumber` is dropped immediately (`V1`).
 final class ShowRequested extends FrbAdapterEvent {
@@ -207,6 +261,18 @@ SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
       channels: now.channels,
       alerts: now.alerts,
       files: now.files ?? before!.files,
+      folders: now.folders ?? before!.folders,
+      folderViews: [
+        for (final view in now.folderViews)
+          FolderViewDto(
+            key: view.key,
+            answer:
+                view.answer ??
+                before!.folderViews
+                    .singleWhere((old) => old.key == view.key)
+                    .answer,
+          ),
+      ],
       windows: [
         for (final w in now.windows)
           WindowDto(
@@ -215,7 +281,10 @@ SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
             item: w.item,
             limit: w.limit,
             status: w.status,
-            hasMore: w.hasMore,
+            at: w.at,
+            older: w.older,
+            hasOlder: w.hasOlder,
+            hasNewer: w.hasNewer,
             arrival: w.arrival,
             rows:
                 w.rows ??
@@ -226,7 +295,7 @@ SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
       ],
     );
 
-final class CommandAnswered extends FrbAdapterEvent {
+final class CommandAnswered extends CommandEvent {
   const CommandAnswered(
     this.seq, {
     this.dmRecovery,
@@ -249,16 +318,45 @@ final class CommandAnswered extends FrbAdapterEvent {
   final (String, DmLeftDto)? leave;
 }
 
-final class CommandFailed extends FrbAdapterEvent {
-  const CommandFailed(this.seq, this.error, {this.alreadySent});
+/// A message that waits for its turn, or for the disk with its files.
+class _Sending {
+  final _takenBack = Completer<void>(), _goes = Completer<void>();
+
+  Future<void> get takenBack => _takenBack.future;
+  bool get isTakenBack => _takenBack.isCompleted;
+  void takeBack() => _end(_takenBack);
+
+  /// Without waiting for the disk any longer.
+  Future<void> get goes => _goes.future;
+  void goNow() => _end(_goes);
+
+  static void _end(Completer<void> wait) {
+    if (!wait.isCompleted) wait.complete();
+  }
+}
+
+final class CommandFailed extends CommandEvent {
+  const CommandFailed(
+    this.seq,
+    this.error, {
+    this.refused = false,
+    this.alreadySent,
+    this.kind,
+  });
   final int seq;
   final String error;
 
+  /// See [Snapshot.refused].
+  final bool refused;
+
   /// See [Snapshot.alreadySent].
   final String? alreadySent;
+
+  /// See [Snapshot.errorKind].
+  final String? kind;
 }
 
-final class UnsupportedCommand extends FrbAdapterEvent {
+final class UnsupportedCommand extends CommandEvent {
   const UnsupportedCommand(this.seq, this.op);
   final int seq;
   final String op;
@@ -279,21 +377,29 @@ Iterable<ChatWindowState> _messageWindows(
 Map<String, Object?> _withTimelineBounds(
   Map<String, Object?> baseExtensions,
   Map<WindowAddress, ChatWindowState> windows,
-  BigInt showNumber,
-  BigInt stateRev,
   String Function(String) toUiChatId,
 ) {
   if (windows.isEmpty) return baseExtensions;
   final bounds = <String, Map<String, Object?>>{
     for (final shown in _messageWindows(windows))
       toUiChatId(shown.window.chatIdHex): {
-        'has_more': shown.window.hasMore,
-        'arrival': shown.window.arrival,
-        'error': ?shown.error,
+        'at': ?shown.window.at,
         'limit': shown.window.limit,
-        'show_number': showNumber.toInt(),
-        'state_rev': stateRev.toInt(),
-        'loaded': shown.rows.length,
+        'arrival': shown.loaded.arrival,
+        'older': shown.loaded.older,
+        'has_older': shown.loaded.hasOlder,
+        'has_newer': shown.loaded.hasNewer,
+        ...switch (shown.window.status) {
+          StatusDto(state: StateDto.badPosition) => {'bad_place': true},
+          StatusDto(state: StateDto.failed, :final text) => {'failure': text},
+          final status when _prepares(status) => {
+            'prepared': status.total == BigInt.zero
+                ? 0.0
+                : status.done / status.total,
+            'stopped': ?status.text,
+          },
+          _ => const {},
+        },
       },
   };
   return Map<String, Object?>.unmodifiable({
@@ -313,21 +419,29 @@ final class ChatItem extends Item {
   final ChatBodyDto body;
 }
 
+final class NoteItem extends Item {
+  const NoteItem(super.head, this.body);
+  final NoteBodyDto body;
+}
+
 final class SettingItem extends Item {
   const SettingItem(super.head, this.body);
   final SettingBodyDto body;
 }
 
-final class DamagedItem extends Item {
-  const DamagedItem(super.head);
+/// A damaged entry, or one that only a later version knows.
+final class NotShownItem extends Item {
+  const NotShownItem(super.head);
 }
 
-/// Rust fills the field of the window's feature unless the row is damaged.
+/// Rust fills the field of the window's feature if the row can be shown.
 Item itemOf(FeatureDto feature, ItemRowDto row) => switch (row.status) {
-  RowStatusDto.damaged => DamagedItem(row),
+  RowStatusDto.damaged || RowStatusDto.unsupported => NotShownItem(row),
   RowStatusDto.shown || RowStatusDto.deleted => switch (feature) {
     FeatureDto.chat => ChatItem(row, row.body.chat!),
+    FeatureDto.notes => NoteItem(row, row.body.note!),
     FeatureDto.personal => SettingItem(row, row.body.setting!),
+    FeatureDto.folders => throw StateError('folders have no rows'),
   },
 };
 
@@ -349,43 +463,53 @@ FileRefDto _reference(NamedFile file) => FileRefDto(
 
 List<FileUse> _filesOf(List<FileDto> files, String Function(String) chat) =>
     List.unmodifiable([
-      for (final f in files)
-        FileUse(
-          chat: chat(f.key.chatIdHex),
-          item: f.key.item,
-          part: f.key.part_,
-          file: _named(f.file),
-          state: switch (f.state) {
-            FileStateDto.draft => FileUseState.draft,
-            FileStateDto.fetching => FileUseState.fetching,
-            FileStateDto.waiting => FileUseState.waiting,
-            FileStateDto.nobodyHasIt => FileUseState.nobodyHasIt,
-            FileStateDto.nobodyOnline => FileUseState.nobodyOnline,
-            FileStateDto.mismatch => FileUseState.mismatch,
-            FileStateDto.storeFault => FileUseState.storeFault,
-            FileStateDto.here => FileUseState.here,
-            FileStateDto.saving => FileUseState.saving,
-            FileStateDto.cannotSave => FileUseState.cannotSave,
-            FileStateDto.saved => FileUseState.saved,
-            FileStateDto.noAccess => FileUseState.noAccess,
-            FileStateDto.unreadable => FileUseState.unreadable,
-            FileStateDto.nobodyLeft => FileUseState.nobodyLeft,
-            FileStateDto.makingRoom => FileUseState.makingRoom,
-            FileStateDto.noRoom => FileUseState.noRoom,
-          },
-          done: f.done.toInt(),
-          from: f.from,
-          reason: f.reason,
-          savedPath: f.savedPath,
-          originalKnown: f.originalKnown,
-          placeData: switch (f.placeData) {
-            null => null,
-            PlaceDataDto.removed => PlaceData.removed,
-            PlaceDataDto.kept => PlaceData.kept,
-            PlaceDataDto.unknown => PlaceData.unknown,
-          },
-        ),
+      for (final f in files) fileUse(f, chat(f.key.chatIdHex)),
     ]);
+
+String _itemOf(FeatureDto feature, String item) =>
+    feature == FeatureDto.folders ? '$inFolder$item' : item;
+
+/// How it stands with a file, as the screens show it.
+FileUse fileUse(FileDto f, String chat) => FileUse(
+  chat: chat,
+  item: _itemOf(f.key.feature, f.key.item),
+  part: f.key.part_,
+  file: _named(f.file),
+  state: switch (f.state) {
+    FileStateDto.draft => FileUseState.draft,
+    FileStateDto.fetching => FileUseState.fetching,
+    FileStateDto.waiting => FileUseState.waiting,
+    FileStateDto.nobodyHasIt => FileUseState.nobodyHasIt,
+    FileStateDto.nobodyOnline => FileUseState.nobodyOnline,
+    FileStateDto.mismatch => FileUseState.mismatch,
+    FileStateDto.storeFault => FileUseState.storeFault,
+    FileStateDto.here => FileUseState.here,
+    FileStateDto.saving => FileUseState.saving,
+    FileStateDto.cannotSave => FileUseState.cannotSave,
+    FileStateDto.notThere => FileUseState.notThere,
+    FileStateDto.saved => FileUseState.saved,
+    FileStateDto.noAccess => FileUseState.noAccess,
+    FileStateDto.unreadable => FileUseState.unreadable,
+    FileStateDto.nobodyLeft => FileUseState.nobodyLeft,
+    FileStateDto.makingRoom => FileUseState.makingRoom,
+    FileStateDto.noRoom => FileUseState.noRoom,
+    FileStateDto.waitingForDisk => FileUseState.waitingForDisk,
+    FileStateDto.onlyHere => FileUseState.onlyHere,
+    FileStateDto.moved => FileUseState.moved,
+    FileStateDto.diskAway => FileUseState.diskAway,
+  },
+  done: f.done.toInt(),
+  from: f.from,
+  reason: f.reason,
+  savedPath: f.savedPath,
+  originalKnown: f.originalKnown,
+  placeData: switch (f.placeData) {
+    null => null,
+    PlaceDataDto.removed => PlaceData.removed,
+    PlaceDataDto.kept => PlaceData.kept,
+    PlaceDataDto.unknown => PlaceData.unknown,
+  },
+);
 
 /// Where files go that the person asks for.
 String _downloads() {
@@ -397,49 +521,84 @@ String _downloads() {
   return [home, 'Downloads', 'Lalia'].join(Platform.pathSeparator);
 }
 
-/// The screens have no rows for settings.
-Row? _rowOf(Item item, String uiChat) => switch (item) {
-  SettingItem() => null,
-  DamagedItem(:final head) => Row(
-    chat: uiChat,
-    id: head.id,
-    author: '',
-    text: '',
-    ts: head.place.toInt(),
-    status: 'received',
-    gap: 'damaged',
-  ),
-  ChatItem(:final head, :final body) => Row(
-    chat: uiChat,
-    id: (head.clientId ?? '').isEmpty ? head.id : head.clientId!,
-    eventId: head.id,
-    author: head.mine ? localMember : head.authorDeviceHex,
-    text: body.text,
-    replyEvent: body.replyTo,
-    // The author's own clock. The order comes from `place` alone.
-    ts: body.postedMs.toInt(),
-    edited: body.edited,
-    newer: body.newer,
-    files: [for (final f in body.files) _named(f)],
-    gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
-    status: switch (head.delivered) {
-      true => 'sent',
-      false => 'sending',
-      null => head.mine ? 'checking' : 'received',
-    },
-    peer: head.delivered == true,
-    reactions: {
-      for (final rx in body.reactions)
-        rx.emoji: Reaction(
-          members: [
-            for (final ep in rx.memberEndpoints)
-              ep == 'local' ? localMember : ep,
-          ],
-          pending: false,
-        ),
-    },
-  ),
-};
+/// The chat screens have no rows for notes, settings and folders.
+Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
+    switch (item) {
+      NoteItem() || SettingItem() => null,
+      NotShownItem(:final head) => Row(
+        chat: chat,
+        id: head.id,
+        author: '',
+        text: '',
+        ts: head.place.toInt(),
+        place: head.at,
+        status: 'received',
+        gap: head.status.name,
+      ),
+      ChatItem(:final head, :final body) => Row(
+        chat: chat,
+        id: (head.clientId ?? '').isEmpty ? head.id : head.clientId!,
+        eventId: head.id,
+        author: head.mine ? localMember : head.authorDeviceHex,
+        text: body.text,
+        channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
+        replyEvent: body.replyTo,
+        // The author's own clock. The order comes from `place` alone.
+        ts: body.postedMs.toInt(),
+        place: head.at,
+        edited: body.edited,
+        newer: body.newer,
+        textNewer: body.textNewer,
+        outside: switch (body.outside) {
+          final o? => Outside(
+            writerId: o.writerId,
+            name: o.name,
+            program: o.program,
+            event: o.event,
+            words: o.words,
+            stickers: o.stickers,
+            files: o.files,
+            title: o.title,
+          ),
+          null => null,
+        },
+        files: [for (final f in body.files) _named(f)],
+        gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
+        status: switch (head.delivered) {
+          true => 'sent',
+          false => 'sending',
+          null => head.mine ? 'checking' : 'received',
+        },
+        peer: head.delivered == true,
+        reactions: {
+          for (final rx in body.reactions)
+            rx.emoji: Reaction(
+              members: [
+                for (final ep in rx.memberEndpoints)
+                  ep == 'local' ? localMember : ep,
+              ],
+              pending: false,
+            ),
+        },
+        poll: switch (body.poll) {
+          final poll? => Poll(
+            choices: poll.choices,
+            most: poll.most,
+            votes: {
+              for (final vote in poll.votes)
+                vote.memberEndpoint == 'local'
+                        ? localMember
+                        : vote.memberEndpoint:
+                    vote.choices,
+            },
+            closed: poll.closed,
+            seen: poll.seen,
+            newer: poll.newer,
+          ),
+          null => null,
+        },
+      ),
+    };
 
 /// Pure exhaustive reducer over `FrbAdapterPhase × FrbAdapterEvent` (zero wildcards).
 (FrbAdapterState, Snapshot?) stepFrbAdapter(
@@ -513,6 +672,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
           ownAlert: alertLevelFrom(c.ownAlert?.name),
           alert: alertLevelFrom(c.alert?.name),
           dimmed: c.dimmed,
+          needsNewer: c.needsNewer,
           archived: c.archived,
           unread: c.unreadCount,
         ),
@@ -545,7 +705,13 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     });
     final windows = Map<WindowAddress, ChatWindowState>.unmodifiable({
       for (final w in frame.windows)
-        _addressOf(w): ChatWindowState(w, mapChat(w.chatIdHex)),
+        _addressOf(w): switch (state.windows[_addressOf(w)]) {
+          final before?
+              when w.status.state == StateDto.failed ||
+                  _prepares(w.status) && w.at != null =>
+            ChatWindowState.kept(w, before),
+          _ => ChatWindowState(w, mapChat),
+        },
     });
     final preparingChats = Map<String, String>.unmodifiable({
       for (final c in dto.channels) mapChat(c.idHex): ?_problem(c.status),
@@ -562,13 +728,30 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
               'count': a.count,
               'item': a.item,
               'author': a.authorDeviceHex,
+              'outside': ?a.outsideName,
               'text': a.text,
+              'channels': {
+                for (final c in a.channels) c.sign: mapChat(c.chatIdHex),
+              },
             },
         ],
       },
       'channel_alert': dto.channelAlert?.name,
+      'edited_messages': {
+        for (final MapEntry(key: address, value: window) in windows.entries)
+          if (address.feature == FeatureDto.chat && address.item != null)
+            for (final row in window.rows)
+              if (row.gap != 'damaged')
+                row.chat: {
+                  'msg': address.item,
+                  'text': row.text,
+                  'deleted': row.gap == 'deleted',
+                },
+      },
       'manages_channels': dto.canManageChannels,
       'renames_channels': dto.canRenameChannels,
+      if (dto.relayRefusals > 0) 'relay_refusals': dto.relayRefusals,
+      if (dto.damagedChats > 0) 'damaged_chats': dto.damagedChats,
       'messages_waiting': [
         for (final w in dto.waiting)
           {
@@ -590,8 +773,6 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     final snapExtensions = _withTimelineBounds(
       baseExtensions,
       windows,
-      frame.showNumber,
-      frame.stateRev,
       mapChat,
     );
     final snap = Snapshot(
@@ -621,6 +802,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
             manages: n.manages,
             admin: n.admin,
             removable: n.canRemove,
+            adminSettable: n.canSetAdmin,
           ),
       ],
       networkReadOnly: networkMembers.containsKey(dto.localEndpoint)
@@ -667,8 +849,6 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
       final baseExt = _withTimelineBounds(
         state.extensions,
         state.windows,
-        state.lastDeliveredShowNumber,
-        state.lastStateRev,
         state.toUiChatId,
       );
       final snap = Snapshot(
@@ -739,9 +919,22 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
 
   (
     FrbAdapterPhase.live,
-    CommandFailed(:final seq, :final error, :final alreadySent),
+    CommandFailed(
+      :final seq,
+      :final error,
+      :final refused,
+      :final alreadySent,
+      :final kind,
+    ),
   ) =>
-    _failSnapshot(state, seq, error, alreadySent: alreadySent),
+    _failSnapshot(
+      state,
+      seq,
+      error,
+      refused: refused,
+      alreadySent: alreadySent,
+      kind: kind,
+    ),
 
   (FrbAdapterPhase.live, UnsupportedCommand(:final seq, :final op)) =>
     _failSnapshot(state, seq, 'not available yet: $op'),
@@ -751,7 +944,9 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
   FrbAdapterState state,
   int seq,
   String error, {
+  bool refused = false,
   String? alreadySent,
+  String? kind,
 }) {
   final nextRev = state.rev + 1;
   final base = state.lastSnapshot;
@@ -759,6 +954,7 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     rev: nextRev,
     seq: seq,
     error: error,
+    errorKind: kind,
     storageError: base.storageError,
     online: base.online,
     reactions: base.reactions,
@@ -774,13 +970,8 @@ Row? _rowOf(Item item, String uiChat) => switch (item) {
     routes: base.routes,
     fileUses: base.fileUses,
     extensions: {
-      ..._withTimelineBounds(
-        state.extensions,
-        state.windows,
-        state.lastDeliveredShowNumber,
-        state.lastStateRev,
-        state.toUiChatId,
-      ),
+      ..._withTimelineBounds(state.extensions, state.windows, state.toUiChatId),
+      if (refused) 'refused': true,
       'already_sent': ?alreadySent,
     },
   );
@@ -822,9 +1013,11 @@ String _byService(String word) => switch (word) {
 CommandFailed refusedCommand(int seq, AnswerDto answer) => CommandFailed(
   seq,
   answer.reason,
+  refused: true,
   alreadySent: answer.refusal == RefusalKindDto.conflict
       ? answer.item ?? ''
       : null,
+  kind: answer.refusal == RefusalKindDto.changed ? editedMeanwhile : null,
 );
 
 Future<void>? _rustInitFuture;
@@ -868,6 +1061,11 @@ Future<void> ensureFrbInitialized({ExternalLibrary? externalLibrary}) async {
   }());
 }
 
+typedef _Wish = ({int limit, String? at});
+
+final _closeFile = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Int32), int Function(int)>('close');
+
 class _FrameWaiter {
   _FrameWaiter(this.predicate);
   final bool Function(FrbAdapterState) predicate;
@@ -877,7 +1075,17 @@ class _FrameWaiter {
 /// Non-visual Doc 2 `Core` adapter speaking in-process `flutter_rust_bridge` to
 /// `lalia-api` / `lalia-node` by reading one frame after the other
 /// without touching any widget in `app/lib/ui/`.
-class FrbCore implements DraftStore, PictureStore, FileRoom {
+class FrbCore
+    implements
+        DraftStore,
+        PictureStore,
+        FilmStore,
+        FileRoom,
+        NotesCore,
+        NoteIo,
+        VoiceCore,
+        SearchingCore,
+        FolderStore {
   FrbCore._(this.dataDir, this.opened, {int limit = 200, this.downloads})
     : _defaultLimit = limit,
       _state = FrbAdapterState.initial(
@@ -886,17 +1094,32 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
         networkIdHex: opened.networkIdHex,
       ) {
     if (opened.defaultChatIdHex.isNotEmpty) {
-      _limits[_messagesOf(opened.defaultChatIdHex)] = _defaultLimit;
+      _wishes[_messagesOf(opened.defaultChatIdHex)] = _newest;
     }
-    _reading = _read().catchError(_failed);
+    _reading = (frames: _read().catchError(_failed), voice: _readVoice());
     _show();
+    final ready = _foldersReady().then<void>((_) {}, onError: _logged);
+    _showing = Future.wait([_showing, ready]);
   }
 
   /// Any fault here is a bug, and nothing can go on after it. Its own words
   /// are not for the person.
   void _failed(Object error, StackTrace trace) {
     stderr.writeln('Lalia: $error\n$trace');
-    _out.addError('Lalia has to be started again.', trace);
+    final said = switch (error) {
+      SessionEndDto.databaseUnreadable ||
+      SessionEndDto.founderUnreadable => LockedCore(
+        dataDir,
+        damage: error == SessionEndDto.founderUnreadable
+            ? Damage.founder
+            : Damage.database,
+        wasOpen: true,
+      ),
+      _ => 'Lalia has to be started again.',
+    };
+    _fault ??= (said, trace);
+    _out.addError(said, trace);
+    _letGo();
   }
 
   /// Asks for one frame after the other until the session closes. Taking a
@@ -910,7 +1133,13 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
         sessionId: opened.sessionId,
         lastNumber: last,
       );
-      if (frame == null) return;
+      if (frame == null) {
+        // Nobody here closed it, and nothing would ever be heard of it.
+        if (_state.rev == 0 && _state.phase == FrbAdapterPhase.live) {
+          throw StateError('The session ended before its first frame.');
+        }
+        return;
+      }
       last = frame.number;
       final event = SessionFrameReceived(frame, before);
       before = event;
@@ -918,12 +1147,259 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
         final chat = _state.defaultChatIdHex;
         _personalChatHex = frame.channels.personalChatIdHex;
         _apply(event);
+        unawaited(_nameFilms());
         _followDefaultChat(chat);
+        _showNotesOf(frame);
+        _folders.value = event.frame.folders!;
+        // An answer that this frame left out is still the same object.
+        final answers = {
+          for (final view in event.frame.folderViews) view.key: view.answer!,
+        };
+        if (!mapEquals(_folderAnswers.value, answers)) {
+          _folderAnswers.value = answers;
+        }
       } on Object catch (error, trace) {
         _failed(error, trace);
       }
     }
   }
+
+  // It keeps what comes before the screens listen.
+  late final _voice = StreamController<VoiceView>(
+    onListen: () => unawaited(_findPictures()),
+  );
+  VoiceFrameDto? _voiceFrame;
+  Completer<void>? _voiceAgain;
+  final _runner = VoiceRunner();
+  final _appSound = AppSound();
+  bool _hasWorker = true;
+
+  @override
+  Stream<VoiceView> get voice => _voice.stream;
+
+  /// As [_read], but for voice, which must not wait for a chat.
+  Future<void> _readVoice() async {
+    while (_state.phase != FrbAdapterPhase.closed) {
+      try {
+        await _followVoice();
+        break;
+      } on Object catch (error, trace) {
+        // The end of the session waits for this loop, and nobody is left who
+        // could ask for another try.
+        if (_state.phase == FrbAdapterPhase.closed) break;
+        _voiceFrame = null;
+        _voice.addError(error, trace);
+        final again = _voiceAgain = Completer<void>();
+        try {
+          // The microphone must not stay open unseen.
+          doVoice(const LeaveVoice());
+        } on Object {
+          // The session has gone, and voice with it.
+        }
+        await again.future;
+      }
+    }
+    unawaited(_voice.close());
+  }
+
+  /// Beside voice, which goes on whatever the runner answers.
+  Future<void> _findPictures() async {
+    try {
+      pictures = await ChannelPictures.find(
+        (device, stream) => streamFeed(
+          sessionId: opened.sessionId,
+          deviceHex: device,
+          stream: stream,
+        ),
+      );
+      // Without them the screens are right already.
+      if (pictures != null) _showVoice();
+    } on Object catch (error, trace) {
+      // The log hears of it from here.
+      FlutterError.reportError(
+        FlutterErrorDetails(exception: error, stack: trace),
+      );
+    }
+  }
+
+  Future<void> _followVoice() async {
+    var last = BigInt.zero;
+    while (true) {
+      final frame = await nextVoice(
+        sessionId: opened.sessionId,
+        lastNumber: last,
+      );
+      if (frame == null) return;
+      last = frame.number;
+      _voiceFrame = frame;
+      _showVoice();
+      unawaited(_nameFilms());
+      _runner.follow(
+        frame.mine?.join,
+        take: (join) => voiceSockets(sessionId: opened.sessionId, join: join),
+        close: (sockets) {
+          _closeFile(sockets.control);
+          _closeFile(sockets.packets);
+        },
+        // Before the core can say that the sound has ended.
+        found: ({required hasWorker}) {
+          if (hasWorker == _hasWorker) return;
+          _hasWorker = hasWorker;
+          _showVoice();
+        },
+      );
+      _appSound.follow(
+        frame.mine?.share?.sound,
+        take: (number) =>
+            soundSocket(sessionId: opened.sessionId, number: number),
+        close: _closeFile,
+      );
+    }
+  }
+
+  void _readVoiceAgain() {
+    _voiceAgain?.complete();
+    _voiceAgain = null;
+  }
+
+  final _filmNames = <PostedFilm, String>{};
+
+  PostedFilm _posted(String chatIdHex, FilmIdDto film) => (
+    _state.toUiChatId(chatIdHex),
+    _itemOf(film.feature, film.item),
+    film.part_,
+  );
+
+  /// A room can be known before the message with its film, or the list of its
+  /// folder.
+  Future<void> _nameFilms() async {
+    final frame = _voiceFrame;
+    if (frame == null) return;
+    final rooms = {
+      if (frame.mine case MyVoiceDto(:final chatIdHex, film: final film?))
+        _posted(chatIdHex, film.id),
+      for (final VoicePlaceDto(:chatIdHex, :film) in frame.places)
+        if (film != null) _posted(chatIdHex, film),
+    };
+    _filmNames.removeWhere((film, _) => !rooms.contains(film));
+    for (final film in rooms) {
+      if (_filmNames.containsKey(film)) continue;
+      try {
+        final name = await doFileName(
+          sessionId: opened.sessionId,
+          key: _fileKey(film),
+        );
+        if (name == null || !identical(frame, _voiceFrame)) continue;
+        _filmNames[film] = name;
+        _showVoice();
+      } on Object catch (error) {
+        // The next frame asks again.
+        stderr.writeln('film name: $error');
+      }
+    }
+  }
+
+  void _showVoice() {
+    final frame = _voiceFrame;
+    if (frame == null || _voice.isClosed) return;
+    final mine = frame.mine;
+    _voice.add((
+      mine: mine,
+      place: mine == null || mine.film != null
+          ? null
+          : _state.toUiChatId(mine.chatIdHex),
+      film: mine?.film == null ? null : _posted(mine!.chatIdHex, mine.film!.id),
+      places: {
+        for (final place in frame.places)
+          if (place.film == null)
+            _state.toUiChatId(place.chatIdHex): place.people,
+      },
+      films: {
+        for (final place in frame.places)
+          if (place.film case final film?)
+            _posted(place.chatIdHex, film): place.people,
+      },
+      filmNames: Map.of(_filmNames),
+      notice: frame.notice,
+      way: frame.way,
+      muted: frame.muted,
+      hasWorker: _hasWorker,
+    ));
+  }
+
+  @override
+  PictureDevice? pictures;
+
+  @override
+  Future<List<ListedApp>?> soundApps({int? window}) =>
+      AppSound.apps(window: window);
+
+  @override
+  void doVoice(VoiceDeed deed) {
+    if (_state.phase == FrbAdapterPhase.closed) return;
+    final id = opened.sessionId;
+    switch (deed) {
+      case JoinVoice(:final chat):
+        doJoinVoice(sessionId: id, chatIdHex: _state.toBackendChatId(chat));
+      case JoinFilm(:final film):
+        final FileKeyDto(:chatIdHex, :feature, :item, :part_) = _fileKey(film);
+        doJoinFilm(
+          sessionId: id,
+          chatIdHex: chatIdHex,
+          film: FilmIdDto(feature: feature, item: item, part_: part_),
+        );
+      case PressFilm(
+        :final join,
+        :final playing,
+        :final positionMs,
+        :final atUs,
+        :final speed,
+      ):
+        doPressFilm(
+          sessionId: id,
+          join: join,
+          playing: playing,
+          positionMs: positionMs,
+          atUs: atUs,
+          speedMilli: speed,
+        );
+      case SignFilm(:final join, :final sign, :final loaded):
+        doSignFilm(sessionId: id, join: join, sign: sign, loaded: loaded);
+      case LeaveVoice():
+        doLeaveVoice(sessionId: id);
+      case Talk(:final join):
+        doTalk(sessionId: id, join: join);
+      case Hush():
+        doHush(sessionId: id);
+      case MuteMic(:final join, :final on):
+        doMuteMic(sessionId: id, join: join, muted: on);
+      case ChooseWay(:final way):
+        doChooseWay(sessionId: id, way: way);
+      case SetVolume(:final member, :final percent):
+        doSetVoiceVolume(sessionId: id, memberIdHex: member, percent: percent);
+      case PlacePerson(:final member, :final degrees):
+        doPlacePerson(sessionId: id, memberIdHex: member, degrees: degrees);
+      case ResetPlaces():
+        doResetPlaces(sessionId: id);
+      case ShareScreen():
+        doShareScreen(sessionId: id);
+      case StopShare():
+        doStopShare(sessionId: id);
+      case ShareSound(:final app):
+        doShareSound(sessionId: id, app: app);
+      case SetAppVolume(:final device, :final percent):
+        doSetAppVolume(sessionId: id, deviceHex: device, percent: percent);
+      case WatchStream(:final device, :final stream):
+        doWatch(sessionId: id, deviceHex: device, stream: stream);
+      case StopWatching():
+        doStopWatching(sessionId: id);
+      case ReadVoiceAgain():
+        _readVoiceAgain();
+    }
+  }
+
+  @override
+  int filmClock() => filmClockUs(sessionId: opened.sessionId);
 
   /// Opens a profile that has joined a network. Never creates one.
   static Future<FrbCore> openLocal({
@@ -941,29 +1417,38 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
     return FrbCore._(dataDir, opened, limit: limit, downloads: downloads);
   }
 
-  /// As [openLocal], but without a core if the profile has not joined a
-  /// network or has lost its database.
+  /// As [openLocal], but without a core if the state says why not. With
+  /// [goOn] the person chose to go on without the damaged database.
   static Future<(StartStateDto, FrbCore?)> start({
     required String dataDir,
     required bool localOnly,
+    bool goOn = false,
   }) async {
     await ensureFrbInitialized();
-    final found = await startSession(dataDir: dataDir, localOnly: localOnly);
+    final found = goOn
+        ? await goOnWithoutDatabase(dataDir: dataDir)
+        : await startSession(dataDir: dataDir, localOnly: localOnly);
     final session = found.session;
     return (found.state, session == null ? null : FrbCore._(dataDir, session));
   }
 
   /// Joins the network of [join] with the keys that are in [dataDir].
+  /// [serviceTime] is what the sign-in service said with the roster.
   static Future<FrbCore> join({
     required String dataDir,
     required Join join,
+    DateTime? serviceTime,
     bool localOnly = false,
     int limit = 200,
   }) async {
     await ensureFrbInitialized();
-    final opened = await openJoinedSession(
+    final opened = await openSignedInSession(
       dataDir: dataDir,
       join: join,
+      serviceTimeMs: switch (serviceTime?.millisecondsSinceEpoch) {
+        final ms? => BigInt.from(ms),
+        null => null,
+      },
       localOnly: localOnly,
     );
     return FrbCore._(dataDir, opened, limit: limit);
@@ -983,48 +1468,75 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
     return _personalChatHex;
   }
 
-  final Map<WindowAddress, int> _limits = {};
+  /// The windows that are open: how many rows, and around which place.
+  final Map<WindowAddress, _Wish> _wishes = {};
+  _Wish get _newest => (limit: _defaultLimit, at: null);
   List<String> _lookingAt = const [];
+
+  /// The windows of the messages that are being edited on the screen.
+  List<WindowAddress> _editing = const [];
   FrbAdapterState _state;
 
-  /// Frames come from the moment that the profile is open. Whoever starts to
-  /// listen later begins with the newest one.
-  late final StreamController<Snapshot> _out = StreamController.broadcast(
-    onListen: () {
-      if (_state.rev > 0) _out.add(_state.lastSnapshot);
-    },
-  );
-  late final Future<void> _reading;
+  final _out = StreamController<Snapshot>.broadcast();
+
+  /// The first that [_failed] has said. Nothing goes on after it.
+  (Object, StackTrace)? _fault;
+
+  /// Commands wait for the first frame, in their order: an answer goes out with
+  /// the state, and before it there is none. A fault and the end let them go
+  /// too, so that Rust saves or refuses them.
+  final _begun = Completer<void>();
+
+  /// Their answers, if no frame has come yet. After a fault and at the end none
+  /// comes, and those are the answer.
+  final _early = <CommandEvent>[];
+  void _letGo() {
+    if (!_begun.isCompleted) _begun.complete();
+  }
+
+  late final ({Future<void> frames, Future<void> voice}) _reading;
   final List<_FrameWaiter> _waiters = [];
 
+  /// Frames come from the moment that the profile is open, and the log listens
+  /// before the screens do. So everybody begins with the newest one, and with
+  /// the fault until then. Before the first frame there is nothing to hear.
   @override
-  Stream<Snapshot> get snapshots => _out.stream;
+  late final Stream<Snapshot> snapshots = Stream.multi((listener) {
+    // Nobody hears a second time that a command was answered.
+    if (_state.rev > 0) listener.add(_state.lastSnapshot.unprompted);
+    if (_fault case (final said, final trace)) listener.addError(said, trace);
+    final told = _out.stream.listen(
+      listener.addSync,
+      onError: listener.addErrorSync,
+      onDone: listener.closeSync,
+    );
+    listener.onCancel = () => unawaited(told.cancel());
+  }, isBroadcast: true);
 
   FrbAdapterState get adapterState => _state;
 
   /// Current active window limit for [chatIdOrUiChat].
   int windowLimitFor(String chatIdOrUiChat) =>
-      _limits[_messagesOf(_state.toBackendChatId(chatIdOrUiChat))] ??
+      _wishes[_messagesOf(_state.toBackendChatId(chatIdOrUiChat))]?.limit ??
       _defaultLimit;
 
   /// Number of open windows.
-  int get visibleChatCount => _limits.length;
+  int get visibleChatCount => _wishes.length;
 
   /// General can become readable, or another channel, while the app is open.
   /// Its window keeps its size, and stays closed if it was closed.
   void _followDefaultChat(String before) {
     final now = _state.defaultChatIdHex;
     if (now == before) return;
-    final limit = before.isEmpty
-        ? _defaultLimit
-        : _limits.remove(_messagesOf(before));
-    if (limit == null) return;
-    _limits.putIfAbsent(_messagesOf(now), () => limit);
+    _showVoice();
+    final wish = before.isEmpty ? _newest : _wishes.remove(_messagesOf(before));
+    if (wish == null) return;
+    _wishes.putIfAbsent(_messagesOf(now), () => wish);
     _show();
   }
 
-  /// Shows that no command waits for. Closing waits, or they would come to
-  /// a session that is gone.
+  /// Shows that no command waits for, and the start of the folders. Closing
+  /// waits, or they would come to a session that is gone.
   Future<void> _showing = Future.value();
 
   void _show() {
@@ -1042,12 +1554,20 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
       sessionId: opened.sessionId,
       showNumber: num,
       windows: [
-        for (final MapEntry(key: address, value: limit) in _limits.entries)
+        for (final MapEntry(key: address, value: wish) in _wishes.entries)
           WindowRequestDto(
             chatIdHex: address.chatIdHex,
             feature: address.feature,
             item: address.item,
-            limit: limit,
+            limit: wish.limit,
+            at: wish.at,
+          ),
+        for (final (:chatIdHex, :feature, :item) in _editing)
+          WindowRequestDto(
+            chatIdHex: chatIdHex,
+            feature: feature,
+            item: item,
+            limit: 1,
           ),
       ],
       lookingAt: [for (final c in _lookingAt) _state.toBackendChatId(c)],
@@ -1073,6 +1593,10 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
     bool createsChannel = false,
   }) async {
     if (answer.refusal != null) {
+      if (answer.refusal == RefusalKindDto.changed) {
+        // The person is shown what the message says now.
+        await _waitForFrame((s) => s.lastStateRev >= answer.stateRev);
+      }
       _apply(refusedCommand(seq, answer));
       return;
     }
@@ -1106,28 +1630,87 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
   }
 
   void _apply(FrbAdapterEvent event) {
+    if (_state.rev == 0 && event is CommandEvent) {
+      _early.add(event);
+      return;
+    }
     final (next, snap) = stepFrbAdapter(_state, event);
     _state = next;
     _wakeWaiters();
     if (snap != null && !_out.isClosed) {
       _out.add(snap);
+      final early = [..._early];
+      _early.clear();
+      early.forEach(_apply);
+      _letGo();
     }
+  }
+
+  /// The calls can arrive in another order than they were made.
+  int _searches = 0;
+
+  @override
+  Future<FoundPage?> findMessages(
+    SearchQuestion question, {
+    required bool more,
+  }) async {
+    final page = await searchMessages(
+      sessionId: opened.sessionId,
+      search: SearchDto(
+        number: BigInt.from(++_searches),
+        words: question.words,
+        chats: [
+          if (question.chat case final chat?) _state.toBackendChatId(chat),
+        ],
+        more: more,
+      ),
+    );
+    if (page == null) return null;
+    return FoundPage(
+      hits: [
+        for (final hit in page.hits)
+          if (_rowOf(
+                itemOf(FeatureDto.chat, hit.row),
+                _state.toUiChatId(hit.chatIdHex),
+                _state.toUiChatId,
+              )
+              case final row?)
+            (
+              row: row,
+              marks: [for (final m in hit.marks) (start: m.start, end: m.end)],
+            ),
+      ],
+      more: page.state == SearchStateDto.more,
+      failure: page.state == SearchStateDto.failed ? page.text ?? '' : null,
+      reachedMs: page.reachedMs?.toInt(),
+      unreadable: page.unreadable,
+      preparing: page.preparing,
+    );
   }
 
   @override
   void send(Command command, int seq) {
     if (_state.phase == FrbAdapterPhase.closed) return;
-    final done = switch (command.op) {
-      'add_file' ||
-      'add_picture' => _adding = _adding.then((_) => _dispatch(command, seq)),
-      _ => _dispatch(command, seq),
-    };
-    unawaited(done);
+    if (command.op == 'add_file' || command.op == 'add_picture') {
+      final number = _numbered.then(
+        (_) => doNextDraftFile(sessionId: opened.sessionId),
+      );
+      _numbers[seq] = number;
+      // [_dispatch] says why one has no number.
+      _numbered = number.then((_) {}, onError: (_) {});
+    }
+    unawaited(_dispatch(command, seq));
   }
 
-  /// Files wait in the message field in the order in which they were chosen.
-  /// Calls that run at the same time can overtake each other.
-  Future<void> _adding = Future.value();
+  /// Files wait in the message field in the order in which they were chosen,
+  /// so they take their numbers one after the other. Then each is read for
+  /// itself: a disk that does not answer holds up no other file.
+  Future<void> _numbered = Future.value();
+
+  /// By the `seq` of the request. They stay for this run, one small number for
+  /// each chosen file: the click on "Leave out" can be on its way here while
+  /// the file is answered.
+  final Map<int, Future<int>> _numbers = {};
 
   @override
   Future<Picture?> picture(NamedFile file, {required int side}) async {
@@ -1140,64 +1723,61 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
     return (width: found.width, height: found.height, rgba: found.rgba);
   }
 
-  FileKeyDto _fileKey(Command command) => FileKeyDto(
-    chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
-    feature: FeatureDto.chat,
-    item: command.args['item']! as String,
-    part_: command.args['part']! as int,
-  );
+  @override
+  Future<Film> film(String chat, String item, int part) async {
+    final key = _fileKey((chat, item, part));
+    final found = await doFilm(sessionId: opened.sessionId, key: key);
+    if (found == null) throw const PlayerFailure(PlayerFailure.gone);
+    return (
+      session: opened.sessionId.toInt(),
+      id: found.id,
+      size: found.size.toInt(),
+      drop: () =>
+          unawaited(dropFilm(sessionId: opened.sessionId, id: found.id)),
+      gone: _filmGone(found.id),
+    );
+  }
+
+  Future<void> _filmGone(int id) async {
+    final gone = await doFilmGone(sessionId: opened.sessionId, id: id);
+    // The player or the session closed, which says nothing of the message.
+    if (!gone) await Completer<void>().future;
+  }
+
+  FileKeyDto _keyOf(Command command) => _fileKey((
+    command.args['chat']! as String,
+    command.args['item']! as String,
+    command.args['part']! as int,
+  ));
+
+  FileKeyDto _fileKey(PostedFilm file) {
+    final (chat, item, part) = file;
+    final isInFolder = item.startsWith(inFolder);
+    return FileKeyDto(
+      chatIdHex: _state.toBackendChatId(chat),
+      feature: isInFolder ? FeatureDto.folders : FeatureDto.chat,
+      item: isInFolder ? item.substring(inFolder.length) : item,
+      part_: part,
+    );
+  }
 
   Future<void> _dispatch(Command command, int seq) async {
     try {
+      if (!_begun.isCompleted) await _begun.future;
       switch (command.op) {
         case 'snapshot':
-          final reqLimit = command.args['limit'] as int?;
-          final chatArg = command.args['chat'] as String?;
-          final before = command.args['before'] as String?;
-          final hasThroughOrAfter =
-              command.args['through'] != null || command.args['after'] != null;
-          if (before != null) {
-            // V1/V2: "Older messages" grows the chat's single window in `show(...)`!
-            if (chatArg == null || chatArg.isEmpty) {
-              _apply(CommandFailed(seq, 'page request requires chat'));
-              return;
-            }
-            final chatHex = _state.toBackendChatId(chatArg);
-            final extra = (reqLimit != null && reqLimit > 0)
-                ? reqLimit
-                : _defaultLimit;
-            _limits[_messagesOf(chatHex)] = windowLimitFor(chatHex) + extra;
+          if (command.args['chat'] case final String shown) {
+            // Each wish is answered, also in a chat where nothing happens.
+            final chat = _state.toBackendChatId(shown);
+            _wishes[_messagesOf(chat)] = (
+              limit: command.args['limit'] as int? ?? windowLimitFor(chat),
+              at: command.args['at'] as String?,
+            );
             final showNum = await _pushShow();
-            final err = await _waitForShow(showNum, chatHex);
+            final err = await _waitForShow(showNum, chat);
             if (err != null) {
               _apply(CommandFailed(seq, err));
               return;
-            }
-          } else if (!hasThroughOrAfter) {
-            // V2 addition: `snapshot` with a limit updates the window size even on an
-            // already-open chat and waits for THAT `show_number` (even in a quiet chat)!
-            String? targetChat;
-            if (chatArg != null && chatArg.isNotEmpty) {
-              targetChat = _state.toBackendChatId(chatArg);
-              if (reqLimit != null && reqLimit > 0) {
-                _limits[_messagesOf(targetChat)] = reqLimit;
-              } else {
-                _limits.putIfAbsent(
-                  _messagesOf(targetChat),
-                  () => _defaultLimit,
-                );
-              }
-            } else if (reqLimit != null && reqLimit > 0) {
-              targetChat = _state.defaultChatIdHex;
-              _limits[_messagesOf(targetChat)] = reqLimit;
-            }
-            if (targetChat != null) {
-              final showNum = await _pushShow();
-              final err = await _waitForShow(showNum, targetChat);
-              if (err != null) {
-                _apply(CommandFailed(seq, err));
-                return;
-              }
             }
           }
           _apply(CommandAnswered(seq));
@@ -1213,13 +1793,18 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
           ];
           if (files.isNotEmpty) _sentFiles[clientId] = files;
           final answer = await _saving(
-            doSendPost(
-              sessionId: opened.sessionId,
-              chatIdHex: chat,
-              clientMsgId: clientId,
-              text: text,
-              replyToUiIdHex: replyId,
-              files: files,
+            _inTurn(
+              chat,
+              clientId,
+              files,
+              (looked) => doSendPost(
+                sessionId: opened.sessionId,
+                chatIdHex: chat,
+                clientMsgId: clientId,
+                text: text,
+                replyToUiIdHex: replyId,
+                files: looked,
+              ),
             ),
             text: text,
           );
@@ -1228,6 +1813,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
           final chat = _state.toBackendChatId(command.args['chat']! as String);
           final msgId = command.args['msg']! as String;
           final text = command.args['text']! as String;
+          final base = command.args['base'] as String?;
           final opId = command.args['opid']! as String;
           final answer = await _saving(
             doEditPost(
@@ -1236,6 +1822,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
               opId: opId,
               targetUiIdHex: msgId,
               text: text,
+              baseFpHex: base,
             ),
             text: text,
           );
@@ -1270,21 +1857,71 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
             ),
           );
           await _finishSaved(seq, answer);
+        case 'take_back':
+          // Too late if it went meanwhile. Then its own answer says so.
+          _sending[command.args['id']! as String]?.takeBack();
+          _apply(CommandAnswered(seq));
+        case 'new_poll':
+          final chat = _state.toBackendChatId(command.args['chat']! as String);
+          final id = command.args['msg']! as String;
+          final answer = await _saving(
+            _inTurn(
+              chat,
+              id,
+              const [],
+              (_) => doSendPoll(
+                sessionId: opened.sessionId,
+                chatIdHex: chat,
+                clientMsgId: id,
+                question: command.args['question']! as String,
+                choices: command.args['choices']! as List<String>,
+                several: command.args['several']! as bool,
+              ),
+            ),
+            text: command.args['question']! as String,
+          );
+          await _finishSaved(seq, answer);
+        case 'vote':
+          final answer = await _saving(
+            doVote(
+              sessionId: opened.sessionId,
+              chatIdHex: _state.toBackendChatId(
+                command.args['chat']! as String,
+              ),
+              opId: command.args['opid']! as String,
+              targetUiIdHex: command.args['msg']! as String,
+              choices: command.args['choices']! as List<int>,
+            ),
+          );
+          await _finishSaved(seq, answer);
+        case 'close_poll':
+          final answer = await _saving(
+            doClosePoll(
+              sessionId: opened.sessionId,
+              chatIdHex: _state.toBackendChatId(
+                command.args['chat']! as String,
+              ),
+              opId: command.args['opid']! as String,
+              targetUiIdHex: command.args['msg']! as String,
+              closed: command.args['closed']! as bool,
+            ),
+          );
+          await _finishSaved(seq, answer);
         case 'displayed':
           final chat = _state.toBackendChatId(command.args['chat']! as String);
-          final evId = command.args['event_id']! as String;
           final answer = await doMarkRead(
             sessionId: opened.sessionId,
             personalChatIdHex: await _personalChat,
             chatIdHex: chat,
             opId: newActionId(),
-            targetUiIdHex: evId,
+            at: command.args['at']! as String,
             arrival: command.args['arrival']! as int,
           );
           await _finishSaved(seq, answer);
         case 'add_file':
           final added = await doAddDraftFile(
             sessionId: opened.sessionId,
+            number: await _numbers[seq]!,
             chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
             path: command.args['path']! as String,
             original: command.args['original']! as bool,
@@ -1299,11 +1936,18 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
         case 'add_picture':
           final added = await doAddDraftPicture(
             sessionId: opened.sessionId,
+            number: await _numbers[seq]!,
             chatIdHex: _state.toBackendChatId(command.args['chat']! as String),
             name: command.args['name']! as String,
             bytes: command.args['bytes']! as Uint8List,
           );
           _apply(CommandAnswered(seq, waitingFile: added.number));
+        case 'leave_out':
+          await doRemoveDraftFile(
+            sessionId: opened.sessionId,
+            number: await _numbers[command.args['asked']! as int]!,
+          );
+          _apply(CommandAnswered(seq));
         case 'remove_file':
           await doRemoveDraftFile(
             sessionId: opened.sessionId,
@@ -1320,7 +1964,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
         case 'save_file' || 'show_file':
           final found = await doWantFile(
             sessionId: opened.sessionId,
-            key: _fileKey(command),
+            key: _keyOf(command),
             to: command.op == 'show_file'
                 ? null
                 : switch (command.args['folder'] as String?) {
@@ -1334,15 +1978,26 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
           _apply(
             found
                 ? CommandAnswered(seq)
-                : CommandFailed(seq, 'This file is no longer in the chat.'),
+                : CommandFailed(
+                    seq,
+                    (command.args['item']! as String).startsWith(inFolder)
+                        ? folderGone
+                        : 'This file is no longer in the chat.',
+                  ),
           );
         case 'cancel_file':
-          await doCancelFile(
-            sessionId: opened.sessionId,
-            key: _fileKey(command),
-          );
+          await doCancelFile(sessionId: opened.sessionId, key: _keyOf(command));
         case 'looking':
           _lookingAt = (command.args['chats']! as List<Object?>).cast();
+          _editing = [
+            for (final MapEntry(key: chat, value: msg)
+                in ((command.args['editing'] ?? const {}) as Map).entries)
+              (
+                chatIdHex: _state.toBackendChatId(chat as String),
+                feature: FeatureDto.chat,
+                item: msg as String,
+              ),
+          ];
           await _pushShow();
           _apply(CommandAnswered(seq));
         case 'set_alert':
@@ -1412,7 +2067,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
             sessionId: opened.sessionId,
             memberIdsHex: members,
           );
-          _limits[_messagesOf(created.dmIdHex)] = _defaultLimit;
+          _wishes[_messagesOf(created.dmIdHex)] = _newest;
           final showNum = await _pushShow();
           // A saved chat may still be waiting for a witness.
           await _waitForShow(showNum, null);
@@ -1424,7 +2079,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
             dmIdHex: dmId,
           );
           // V1(b): Drop left chat from visible map so Rust drops its window & R9 sig cache!
-          if (_limits.remove(_messagesOf(dmId)) != null) {
+          if (_wishes.remove(_messagesOf(dmId)) != null) {
             final showNum = await _pushShow();
             await _waitForShow(showNum, null);
           }
@@ -1464,6 +2119,156 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
       _apply(CommandFailed(seq, e.toString()));
     }
   }
+
+  /// The folders of this device are looked through when Lalia starts, and none
+  /// can be shared before Lalia knows what it saves itself. Which folders
+  /// there are is known without it. A start that failed is tried again when the
+  /// person does something with a folder.
+  Future<void> _foldersReady() => _foldersStarted ??= () async {
+    try {
+      await doStartFolders(
+        sessionId: opened.sessionId,
+        downloads: downloads ?? _downloads(),
+      );
+    } on CoreFailure {
+      _foldersStarted = null;
+      rethrow;
+    } on Object catch (error, trace) {
+      _foldersStarted = null;
+      _logged(error, trace);
+      throw const CoreFailure(
+        'Lalia cannot open its shared folders right now. Try again.',
+      );
+    }
+  }();
+  Future<void>? _foldersStarted;
+
+  void _logged(Object error, StackTrace trace) =>
+      stderr.writeln('Lalia: $error');
+
+  final _folders = ValueNotifier(noFolders);
+  final _folderAnswers = ValueNotifier<Map<String, FolderAnswerDto>>(const {});
+
+  @override
+  ValueListenable<FoldersDto> get folders => _folders;
+  @override
+  ValueListenable<Map<String, FolderAnswerDto>> get folderAnswers =>
+      _folderAnswers;
+
+  @override
+  void showFolderViews(List<FolderViewAskDto> views) => unawaited(
+    doShowFolderViews(sessionId: opened.sessionId, views: views).onError((
+      error,
+      trace,
+    ) {
+      // The views are the app's own, so nothing the person does helps.
+      if (_closing == null) _failed(error ?? 'no reason', trace);
+    }),
+  );
+
+  @override
+  FileUse? useOf(FolderFileDto row) => switch (row.file) {
+    null => null,
+    final file => fileUse(file, _state.toUiChatId(file.key.chatIdHex)),
+  };
+
+  @override
+  PostedFilm? filmOf(FolderFileDto row) {
+    final hash = row.hashHex;
+    if (hash == null) return null;
+    final key = folderFilmKey(share: row.share, hashHex: hash);
+    return (
+      _state.toUiChatId(key.chatIdHex),
+      _itemOf(key.feature, key.item),
+      key.part_,
+    );
+  }
+
+  @override
+  Future<List<FolderPickDto>> pickFiles(FolderQuestionDto question) =>
+      doPickFolderFiles(sessionId: opened.sessionId, question: question);
+
+  @override
+  Future<List<FolderPickStateDto>> checkPicks(List<FolderPickDto> picks) =>
+      doCheckFolderPicks(sessionId: opened.sessionId, picks: picks);
+
+  @override
+  Future<List<FolderPickStateDto>> getFiles(List<FolderPickDto> picks) async {
+    await _foldersReady();
+    return doGetFolderFiles(sessionId: opened.sessionId, picks: picks);
+  }
+
+  @override
+  Future<void> followFolder(
+    String share,
+    String path, {
+    required bool onlyLater,
+  }) async {
+    await _foldersReady();
+    await doFollowFolder(
+      sessionId: opened.sessionId,
+      share: share,
+      path: path,
+      onlyLater: onlyLater,
+    );
+  }
+
+  @override
+  Future<void> stopFollow(String share, String path) =>
+      doStopFollow(sessionId: opened.sessionId, share: share, path: path);
+
+  @override
+  Future<void> markSeen(List<ListSeenDto> lists) =>
+      doMarkFoldersSeen(sessionId: opened.sessionId, lists: lists);
+
+  @override
+  Future<int?> folderRoom() async =>
+      (await doFolderRoom(sessionId: opened.sessionId))?.toInt();
+
+  @override
+  Future<void> chooseFolder(String path) async {
+    await _foldersReady();
+    final begun = await doChooseFolder(
+      sessionId: opened.sessionId,
+      chatIdHex: _state.defaultChatIdHex,
+      path: path,
+    );
+    if (!begun) {
+      throw const CoreFailure('Finish or cancel the other folder first.');
+    }
+  }
+
+  @override
+  Future<void> cancelChoice() => doCancelChoice(sessionId: opened.sessionId);
+
+  Future<void> _folderSaved(Future<AnswerDto> answer) async {
+    final got = await _saving(answer, text: 'Your last change of a folder');
+    if (got.refusal != null) throw CoreFailure(got.reason);
+  }
+
+  @override
+  Future<void> shareFolder() => _folderSaved(
+    doShareFolder(sessionId: opened.sessionId, actionId: newActionId()),
+  );
+
+  @override
+  Future<void> stopFolder(String share) => _folderSaved(
+    doStopFolder(
+      sessionId: opened.sessionId,
+      share: share,
+      actionId: newActionId(),
+    ),
+  );
+
+  @override
+  Future<void> lookAgain(String share) async {
+    await _foldersReady();
+    await doLookAgain(sessionId: opened.sessionId, share: share);
+  }
+
+  @override
+  Future<bool> isShared(String path) =>
+      isInSharedFolder(sessionId: opened.sessionId, folder: path);
 
   @override
   Future<({int? limit, int own})> fileRoom() async {
@@ -1525,8 +2330,132 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
   /// drafts can be written after the message, and is compared with it.
   final Map<String, List<FileRefDto>> _sentFiles = {};
 
+  @override
+  late final NoteDesk notes = NoteDesk(this);
+
+  @override
+  String noteChat(String chat) => _state.toBackendChatId(chat);
+
+  @override
+  Iterable<UnsavedNote> get unsavedNotes => [
+    for (final (:chat, :words) in notes.unsavedWords)
+      (chat: _state.toUiChatId(chat), words: words),
+  ];
+
+  void _showNotesOf(SessionFrameDto frame) {
+    final open = {
+      for (final c in frame.channels.channels)
+        // As for messages, only the app keeps people from writing there.
+        if (_open(c.status) && !c.archived) c.idHex,
+    };
+    notes.frame(frame.stateRev, (chat, note) {
+      final address = (chatIdHex: chat, feature: FeatureDto.notes, item: note);
+      final shown = _state.windows[address];
+      if (shown == null) return null;
+      final ChatWindowState(:window, :items, :error) = shown;
+      return (
+        rows: [for (final item in items) item.head],
+        more: window.hasOlder,
+        problem: error,
+        closed: !_open(window.status) || !open.contains(chat),
+      );
+    }, closed: (chat) => !open.contains(chat));
+  }
+
+  /// A window that could not be read says nothing about the chat, and neither
+  /// does a position that nobody can read.
+  static bool _open(StatusDto status) => switch (status.state) {
+    StateDto.ready || StateDto.failed || StateDto.badPosition => true,
+    StateDto.preparing || StateDto.stalled || StateDto.noAccess => false,
+  };
+
+  @override
+  void showNotes(String chat, String? note, int limit) {
+    final address = (chatIdHex: chat, feature: FeatureDto.notes, item: note);
+    if (limit == 0) {
+      _wishes.remove(address);
+    } else {
+      _wishes[address] = (limit: limit, at: null);
+    }
+    _show();
+  }
+
+  @override
+  Future<AnswerDto> sendPart(
+    String chat,
+    ({NotePart part, String? note, int? base, List<String> entries}) next,
+  ) {
+    final (:part, :note, :base, :entries) = next;
+    return note == null
+        ? doNewNote(
+            sessionId: opened.sessionId,
+            chatIdHex: chat,
+            opId: part.id,
+            text: part.text,
+          )
+        : doEditNote(
+            sessionId: opened.sessionId,
+            chatIdHex: chat,
+            opId: part.id,
+            noteHex: note,
+            base: base!,
+            entries: entries,
+            at: part.at,
+            out: part.out,
+            text: part.text,
+          );
+  }
+
+  @override
+  Future<AnswerDto> setDeleted(
+    String chat,
+    String note,
+    String action, {
+    required bool deleted,
+  }) => _saving(
+    doSetNoteDeleted(
+      sessionId: opened.sessionId,
+      chatIdHex: chat,
+      opId: action,
+      noteHex: note,
+      deleted: deleted,
+    ),
+  );
+
+  @override
+  Future<List<NoteDraft>> loadNoteDrafts() async => [
+    for (final d in await doLoadNoteDrafts(sessionId: opened.sessionId))
+      (
+        chat: d.chatIdHex,
+        note: d.itemHex.isEmpty ? null : d.itemHex,
+        id: d.actionId,
+        text: d.text,
+      ),
+  ];
+
+  @override
+  Future<void> saveNoteDrafts(String chat, List<NoteDraft> drafts) =>
+      doSaveNoteDrafts(
+        sessionId: opened.sessionId,
+        chatIdHex: chat,
+        drafts: [
+          for (final d in drafts)
+            DraftDto(
+              chatIdHex: chat,
+              itemHex: d.note ?? '',
+              actionId: d.id,
+              text: d.text,
+              baseFpHex: '',
+              files: const [],
+            ),
+        ],
+      );
+
   /// Actions of the person that have no answer yet.
-  final Set<Future<bool>> _saves = {};
+  final Set<Future<void>> _saves = {};
+
+  /// How many actions were not saved until now.
+  int _refused = 0;
   String? _unsaved;
 
   /// The changes of channels that the service is asked about, by command.
@@ -1600,7 +2529,7 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
   /// Remember that [answer] is awaited, and [text] if nobody else learns
   /// that it was not saved.
   Future<AnswerDto> _saving(Future<AnswerDto> answer, {String? text}) async {
-    final done = Completer<bool>();
+    final done = Completer<void>();
     _saves.add(done.future);
     var saved = false;
     try {
@@ -1609,29 +2538,121 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
       return got;
     } finally {
       _saves.remove(done.future);
+      if (!saved) _refused++;
       // The screens are gone, so closing has to tell it.
       if (!saved && !_out.hasListener) _unsaved = text ?? 'Your last change';
-      done.complete(saved);
+      done.complete();
     }
   }
 
   @override
-  Future<bool> settled() async {
-    _stopAsking();
-    return !(await Future.wait([..._saves])).contains(false);
+  Future<bool> settled([Future<void> Function()? last]) async {
+    // More can be sent, and be refused, while this waits.
+    final before = _refused;
+    await _last('notes', notes.settled());
+    await _answered();
+    if (last != null && _refused == before) {
+      await _last('drafts', last());
+      await _answered();
+    }
+    return _refused == before;
+  }
+
+  /// The messages that are not on their way to our store yet, by their IDs.
+  final Map<String, _Sending> _sending = {};
+
+  /// When the last message of each chat has had its turn.
+  final Map<String, Future<void>> _turns = {};
+
+  /// How many wait for all that was sent, to close Lalia.
+  int _ending = 0;
+
+  /// The messages of one chat go in the order in which they were sent, also
+  /// when the disk with the [files] of one is slow. Other chats go on.
+  Future<AnswerDto> _inTurn(
+    String chat,
+    String id,
+    List<FileRefDto> files,
+    Future<AnswerDto> Function(List<LookedFileDto> files) post,
+  ) async {
+    final before = _turns[chat];
+    final over = Completer<void>();
+    final turn = _turns[chat] = over.future;
+    final sending = _sending[id] = _Sending();
+    try {
+      if (before != null) await Future.any([before, sending.takenBack]);
+      final looked = files.isEmpty
+          ? const <LookedFileDto>[]
+          : await _look(files, sending);
+      if (sending.isTakenBack) throw const CoreFailure(takenBack);
+      // From here on it cannot be taken back.
+      _sending.remove(id);
+      return await post(looked);
+    } finally {
+      _sending.remove(id);
+      // Whoever is taken back does not let the next one pass those before.
+      void end([void _]) {
+        over.complete();
+        if (identical(_turns[chat], turn)) _turns.remove(chat);
+      }
+
+      before == null ? end() : unawaited(before.then(end));
+    }
+  }
+
+  /// Fails if one of [files] is not as it was chosen. Its disk may never
+  /// answer. Whoever closes Lalia then wants the message saved, so it goes
+  /// with its files, unchecked, and its row says later what is wrong with one.
+  Future<List<LookedFileDto>> _look(
+    List<FileRefDto> files,
+    _Sending sending,
+  ) async {
+    final unchecked = [for (final file in files) LookedFileDto(file: file)];
+    if (sending.isTakenBack || _ending > 0) return unchecked;
+    return Future.any([
+      doLookBeforeSend(sessionId: opened.sessionId, files: files),
+      sending.goes.then((_) => unchecked),
+      sending.takenBack.then((_) => unchecked),
+    ]);
+  }
+
+  /// The service or a disk may never answer, so what they are asked ends here.
+  Future<void> _answered() async {
+    _ending++;
+    try {
+      _letGo();
+      // What waited has begun to save when this goes on.
+      await _begun.future;
+      while (_saves.isNotEmpty) {
+        _stopAsking();
+        for (final sending in _sending.values) {
+          sending.goNow();
+        }
+        await _last('answers', Future.wait([..._saves]));
+      }
+    } finally {
+      _ending--;
+    }
   }
 
   /// Everything the person did is saved when this returns, and nothing
   /// more is taken: the process may end at any moment. Needs no network.
   Future<void> save() async {
-    _stopAsking();
-    await Future.wait([..._saves]);
-    if (_unsaved case final text?) {
+    final lost = await _last('notes', notes.settled());
+    await _answered();
+    final words = lost.map((note) => note.words).where((w) => w != '');
+    final note = lost.isEmpty
+        ? null
+        : words.isEmpty
+        ? 'Your last change to a note'
+        : words.join('\n\n');
+    if ([?_unsaved, ?note] case final texts when texts.isNotEmpty) {
+      final text = texts.join('\n\n');
       throw CoreFailure('This could not be saved:\n\n$text');
     }
     _apply(const AdapterClosed());
     try {
-      await stopSession(sessionId: opened.sessionId);
+      await _last('node to save', stopSession(sessionId: opened.sessionId));
     } on Object catch (error) {
       throw CoreFailure('Lalia could not finish saving: $error');
     }
@@ -1642,12 +2663,23 @@ class FrbCore implements DraftStore, PictureStore, FileRoom {
   @override
   Future<void> close() => _closing ??= _close();
 
+  /// What the end waits for just now, to say why a window does not close.
+  final ending = <String>{};
+
+  Future<T> _last<T>(String what, Future<T> work) {
+    ending.add(what);
+    return work.whenComplete(() => ending.remove(what));
+  }
+
   Future<void> _close() async {
+    _letGo();
     _stopAsking();
     _apply(const AdapterClosed());
-    await _showing;
-    await closeSession(sessionId: opened.sessionId);
-    await _reading;
+    _readVoiceAgain();
+    await _last('windows', _showing);
+    await _last('node and its film', closeSession(sessionId: opened.sessionId));
+    await _last('frames', _reading.frames);
+    await _last('voice', _reading.voice);
     await _out.close();
   }
 }

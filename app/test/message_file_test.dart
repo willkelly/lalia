@@ -1,12 +1,19 @@
-import 'package:flutter/material.dart' show DropdownButton, TextField;
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart' hide Row;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show integers, sampled;
 import 'package:lalia/core/core.dart' show CoreFailure, FileRoom;
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/message_file.dart' show FileName;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/path.dart';
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
+import 'support/hegel.dart';
 import 'support/player.dart' show Staged;
 
 final _chat = generalChannel.id;
@@ -70,7 +77,11 @@ void main() {
       localEndpoint: '1' * 64,
       networkId: '2' * 64,
       fileUses: uses,
-      extensions: const {'changes_posts': true, 'answers_actions': true},
+      extensions: const {
+        'changes_posts': true,
+        'answers_actions': true,
+        'replies': true,
+      },
     ),
   );
 
@@ -119,7 +130,22 @@ void main() {
       (_use(FileUseState.makingRoom), 'Making room', cancel),
       (_use(FileUseState.noRoom, reason: '80 MB'), '80 MB', cancel),
       (_use(FileUseState.saving), 'Saving', cancel),
+      (
+        _use(FileUseState.waitingForDisk, from: 'kai'),
+        "Waiting for kai's disk",
+        cancel,
+      ),
+      (_use(FileUseState.onlyHere), 'Only on this device', download),
+      (_use(FileUseState.moved), 'changed or moved', download),
+      (_use(FileUseState.diskAway), 'cannot be reached now', download),
       (_use(FileUseState.cannotSave, reason: 'No.'), 'No.', cancel),
+      (
+        _use(FileUseState.notThere, reason: '/mnt/disk/films'),
+        'The folder \u2068films\u2069 is not there. Is its disk connected?',
+        ('Try again', 'show_file'),
+      ),
+      (_use(FileUseState.notThere, reason: '/mnt/'), 'not there', cancel),
+      (_use(FileUseState.notThere), 'Its folder is not there', cancel),
     ];
     for (final (use, said, (label, op)) in cases) {
       show([?use], rows: [row]);
@@ -167,10 +193,62 @@ void main() {
     }
   });
 
+  testWidgets('a name stays on one line and keeps its ending', (tester) async {
+    var whole = 0, cut = 0;
+    await checkProperty((tc) async {
+      String draw(int most) => [
+        for (var n = tc.draw(integers(min: 1, max: most)); n > 0; n--)
+          tc.draw(sampled(const ['a', 'M', ' ', '.', 'é', '猫', '👩‍🚀'])),
+      ].join();
+      final ending = tc.draw(
+        sampled(const ['', '.mkv', '.exe', '.webm', '.settingcontent-ms']),
+      );
+      final name = 'x${draw(40)}y$ending';
+      // Room for the longest ending.
+      final width = tc.draw(integers(min: 300, max: 600)).toDouble();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Center(
+              child: SizedBox(width: width, child: FileName(name)),
+            ),
+          ),
+        ),
+      );
+      final text = find.byType(RichText);
+      final shown = tester.widget<Text>(find.byType(Text)).data!;
+      expect(find.bySemanticsLabel(name), findsOneWidget);
+      expect(
+        tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+        false,
+      );
+      if (shown == name) {
+        whole++;
+        return;
+      }
+      cut++;
+      final [head, tail] = shown.split('…');
+      expect(name, allOf(startsWith(head), endsWith(tail)));
+      expect(tail, endsWith(ending));
+      // One more character would not fit.
+      final next = name.characters.take(head.characters.length + 1);
+      final longer = TextPainter(
+        text: TextSpan(
+          text: '$next…$tail',
+          style: tester.widget<RichText>(text).text.style,
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      expect(longer.width, greaterThan(width));
+      longer.dispose();
+    });
+    expect((whole > 0, cut > 0), (true, true));
+  });
+
   testWidgets('a file that cannot be saved goes to another folder', (
     tester,
   ) async {
-    await open(tester);
+    final store = await open(tester);
     final row = Row(
       chat: _chat,
       id: 'm',
@@ -182,11 +260,15 @@ void main() {
     );
     show([_use(FileUseState.saving)], rows: [row]);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Other folder'), findsNothing);
+    expect(find.byTooltip('Choose another folder'), findsNothing);
+    show([_use(FileUseState.notThere, reason: '/mnt/films')], rows: [row]);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Choose another folder'), findsOneWidget);
+    expect(find.byTooltip('/mnt/films'), findsOneWidget);
     show([_use(FileUseState.cannotSave, reason: 'No.')], rows: [row]);
     await tester.pumpAndSettle();
     core.sent.clear();
-    await tester.tap(find.byTooltip('Other folder'));
+    await tester.tap(find.byTooltip('Choose another folder'));
     await tester.pumpAndSettle();
     final path = find.bySemanticsIdentifier('save-elsewhere-path');
     final field = find.descendant(of: path, matching: find.byType(TextField));
@@ -196,6 +278,12 @@ void main() {
     await tester.tap(find.text('Save here'), warnIfMissed: false);
     expect(core.sent, isEmpty);
     await tester.enterText(field, '/mnt/big');
+    await tester.pumpAndSettle();
+    // A click on an alert takes the form away, but not what was typed.
+    store.dispatch(OpenMessage(_chat, null));
+    await tester.pumpAndSettle();
+    expect(find.text('Save here'), findsNothing);
+    await tester.tap(find.byTooltip('Choose another folder'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save here'));
     await tester.pumpAndSettle();
@@ -261,13 +349,13 @@ void main() {
     final (add, seq) = core.sent.single;
     expect((add.op, add.args['path']), ('add_file', '/tmp/a.txt'));
     await tester.pumpAndSettle();
-    expect(find.text('Preparing a.txt…'), findsOneWidget);
+    expect(find.text('Preparing \u2068a.txt\u2069…'), findsOneWidget);
     // The message would leave without the file.
     store.dispatch(DraftChanged(_chat, 'words', 5, 5));
     expect(store.state.canSubmit(_chat), isFalse);
     show([_use(FileUseState.draft, item: '', part: 7)], seq: seq);
     await tester.pumpAndSettle();
-    expect(find.text('Preparing a.txt…'), findsNothing);
+    expect(find.text('Preparing \u2068a.txt\u2069…'), findsNothing);
     expect(find.text(_file.name), findsOneWidget);
     store.dispatch(DraftChanged(_chat, '', 0, 0));
     expect(store.state.canSubmit(_chat), isTrue);
@@ -290,6 +378,102 @@ void main() {
     final (submit, _) = core.sent.single;
     expect(submit.args['text'], '');
     expect(submit.args['files'], [_file]);
+  });
+
+  testWidgets('an edit keeps the files of its message and takes no others', (
+    tester,
+  ) async {
+    final store = await open(tester);
+    final (mine, other) = ('ab' * 32, 'cd' * 32);
+    Row post(String id, List<NamedFile> files) => Row(
+      chat: _chat,
+      id: id,
+      eventId: id,
+      author: localMember,
+      text: 'words',
+      status: 'confirmed',
+      files: files,
+    );
+    final waits = _use(FileUseState.draft, item: '', part: 7);
+    show(
+      [waits],
+      rows: [
+        post(mine, const [_file]),
+        post(other, const []),
+      ],
+    );
+    await tester.pumpAndSettle();
+    // One below its message and one above the text box.
+    expect(find.text(_file.name), findsNWidgets(2));
+    store.dispatch(EditPost(_chat, mine));
+    await tester.pumpAndSettle();
+    expect(store.state.conv(_chat).editing?.msg, mine);
+    expect(find.text(_file.name), findsOneWidget);
+
+    core.sent.clear();
+    for (final adds in [
+      AttachFile(_chat, paths: const ['/tmp/a.txt']),
+      AttachLoose(_chat, [
+        (name: 'a.txt', bytes: Uint8List(1), problem: null),
+      ], nowMs: 1),
+    ]) {
+      store.dispatch(adds);
+      expect(core.sent, isEmpty);
+      expect(store.state.conv(_chat).editing?.error, contains('edit first'));
+    }
+    // The desktop can also bring a file late, when an edit stands in the field.
+    final late = AttachFile(
+      _chat,
+      paths: const ['/tmp/a.txt'],
+      afterwards: true,
+    );
+    store.dispatch(DraftChanged(_chat, 'other words', 5, 5, edit: mine));
+    expect(store.state.conv(_chat).editing?.error, isNull);
+    store.dispatch(late);
+    expect(core.sent, isEmpty);
+    expect(store.state.conv(_chat).editing?.msg, mine);
+    expect(store.state.conv(_chat).editing?.draft.text, 'other words');
+    expect(store.state.conv(_chat).editing?.error, contains('edit first'));
+    // The draft beneath still takes files.
+    store
+      ..dispatch(CancelEdit(_chat))
+      ..dispatch(late);
+    expect(core.sent.single.$1.op, 'add_file');
+    store.dispatch(EditPost(_chat, mine));
+    expect(store.state.canSubmit(_chat), isTrue);
+
+    core.sent.clear();
+    store.dispatch(DraftChanged(_chat, '', 0, 0, edit: mine));
+    expect(store.state.canSubmit(_chat), isTrue);
+    store.dispatch(Submit(_chat, nowMs: 1));
+    expect(store.state.conv(_chat).editing?.error, isNull);
+    final (edit, _) = core.sent.single;
+    expect((edit.op, edit.args['text']), ('edit_post', ''));
+  });
+
+  testWidgets('a message of files alone takes a reply', (tester) async {
+    final store = await open(tester);
+    final id = 'ab' * 32;
+    show(
+      const [],
+      rows: [
+        Row(
+          chat: _chat,
+          id: id,
+          eventId: id,
+          author: 'mira',
+          text: '',
+          status: 'received',
+          files: const [_file],
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+    expect(store.state.canReply(store.state.core.rows.single), isTrue);
+    store.dispatch(Reply(_chat, id));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Replying to'), findsOneWidget);
+    expect(find.textContaining(_file.name), findsNWidgets(2));
   });
 
   testWidgets('a refused file says why and does not stop the message', (

@@ -3,6 +3,7 @@
 use super::*;
 use commands::Request;
 use hegel::{TestCase, generators as gs};
+use lalia_core::observe::old::{rebuild, there_and_back};
 use lalia_core::sync::{Charge, Leave, Opened, Position, Proof, Receipt};
 use lalia_proto::ids::{DeviceId, EventId, MemberId};
 use lalia_proto::roster::{AudienceKind, DeviceKind, Role};
@@ -41,7 +42,7 @@ mod scenes;
 pub(super) use sharing::{FixedShares, home, scopes};
 #[path = "sync_sources.rs"]
 mod sources;
-use model::{Control, ControlFact, Due, Model, Roles, Sealer};
+use model::{Control, ControlFact, Due, First, Model, Roles, Sealer};
 use observation::{Observed, observe};
 
 fn rooms() -> [AudienceId; 2] {
@@ -167,7 +168,7 @@ fn roster_builder(version: u64, roles: Roles, owner: u8) -> TestRosterBuilder {
         .device(2, owner, !roles.revoked)
         .device(3, 1, true)
         .member(4, Role::Admin, true)
-        .device(4, 4, roles.sealer == Sealer::Active)
+        .device(4, 4, roles.sealer != Sealer::Inactive)
         // The model does not know it: it must not stop or get any key.
         .broken_device(8, 4)
         .audience(
@@ -180,6 +181,19 @@ fn roster_builder(version: u64, roles: Roles, owner: u8) -> TestRosterBuilder {
             AudienceKind::Channel,
             if roles.granted { &[1, 2, 4] } else { &[1, 4] },
         );
+    for person in &mut builder.members {
+        if person.member_id == seed_member(1) {
+            person.first = match roles.founder {
+                First::Local => vec![seed_dev(1)],
+                First::Both => vec![seed_dev(1), seed_dev(3)],
+                First::Other => vec![seed_dev(3)],
+                First::Neither => Vec::new(),
+            };
+        }
+        if person.member_id == seed_member(4) && roles.sealer == Sealer::Login {
+            person.first.clear();
+        }
+    }
     if roles.sealer == Sealer::Unlisted {
         builder.devices.retain(|d| d.device_id != seed_dev(4));
     }
@@ -195,6 +209,18 @@ fn roster_builder(version: u64, roles: Roles, owner: u8) -> TestRosterBuilder {
             .kind = DeviceKind::BlindPeer;
     }
     builder
+}
+
+fn other_first(tc: &TestCase, now: First) -> First {
+    let mut others = vec![First::Local, First::Both, First::Other, First::Neither];
+    others.retain(|&f| f != now);
+    others[pick(tc, &others)]
+}
+
+/// Take the third person's device out of those that may seal.
+fn lost_sealer(tc: &TestCase) -> Sealer {
+    let lost = [Sealer::Login, Sealer::Inactive, Sealer::Unlisted];
+    lost[pick(tc, &lost)]
 }
 
 fn seal(a: AudienceId, signer: u8, pairs: Vec<(EventId, EntryHash)>, received: i64) -> Control {
@@ -232,7 +258,8 @@ enum Step {
     Batch(Session, Vec<Post>, i64),
     Controls(Session, Vec<Control>),
     Denied(Session, Post),
-    Withdraw(AudienceId),
+    /// Device 2 goes on with a new key here, which comes with a later book.
+    Rotate(AudienceId),
     Damage(EntryHash),
     StaleDamage(EntryHash),
     /// Records that lost their sequence, or with the flag also themselves.
@@ -326,7 +353,7 @@ impl History {
                 let counter = u64::try_from(turn).unwrap();
                 let p = self.fresh(a, 2, 1000 + counter, m.next(a, d), turn, false);
                 if m.installed(&p) {
-                    return Some(Step::Withdraw(a));
+                    return Some(Step::Rotate(a));
                 }
                 if m.saved
                     .values()
@@ -587,12 +614,13 @@ impl History {
                 let roster = tc.draw(gs::booleans());
                 let mut roles = m.roles;
                 if roster {
-                    match tc.draw(gs::integers::<u8>().max_value(7)) {
+                    match tc.draw(gs::integers::<u8>().max_value(8)) {
                         0 => roles.closed = !roles.closed,
                         1 | 2 => roles.granted = !roles.granted,
                         3 => roles.blind = !roles.blind,
                         4 | 5 => roles.unlisted = !roles.unlisted,
                         6 => roles.revoked = !roles.revoked,
+                        7 => roles.founder = other_first(tc, roles.founder),
                         _ => {
                             roles = Roles {
                                 closed: tc.draw(gs::booleans()),
@@ -626,7 +654,13 @@ impl History {
                 if pairs.is_empty() {
                     return self.batch(tc, s, turn);
                 }
-                Step::Controls(s, vec![seal(a, 3, vec![pairs[pick(tc, &pairs)]], turn)])
+                let signer = if m.listed(seed_dev(4)) && tc.draw(gs::booleans()) {
+                    4
+                } else {
+                    3
+                };
+                let pair = pairs[pick(tc, &pairs)];
+                Step::Controls(s, vec![seal(a, signer, vec![pair], turn)])
             }
             21 if !controls.is_empty() => {
                 let id = controls[pick(tc, &controls)];
@@ -643,7 +677,7 @@ impl History {
                     )
                 }
             }
-            22 => Step::Withdraw(a),
+            22 => Step::Rotate(a),
             23 if !ids.is_empty() => Step::StaleDamage(ids[pick(tc, &ids)]),
             24 if !self.retired.is_empty() => {
                 let choices: Vec<_> = self.retired.iter().collect();
@@ -707,6 +741,7 @@ impl History {
                     }
                 }
                 next.controls.remove(&id).unwrap();
+                next.rows.remove(&id);
                 next.uncovered.insert(a);
             } else {
                 corrupt(
@@ -801,9 +836,6 @@ impl History {
                 roles,
             };
         }
-        if d == seed_dev(2) && m.installed(&r.post) && tc.draw(gs::booleans()) {
-            return Step::Withdraw(a);
-        }
         s.audience = a;
         s.peer = seed_dev(3);
         Step::Batch(s, vec![r.post.clone()], 10_000 + turn)
@@ -834,7 +866,6 @@ impl History {
                     audience: s.audience,
                     records,
                     origin: Some(*s),
-                    received_ms: *received,
                 })
             }
             Step::Controls(s, controls) => {
@@ -854,14 +885,7 @@ impl History {
                     audience: s.audience,
                     records,
                     origin: Some(*s),
-                    received_ms: controls[0].received,
                 })
-            }
-            Step::Withdraw(a) => {
-                next.book
-                    .keys
-                    .retain(|k| k.audience_id != *a || k.sender_device != seed_dev(2));
-                key_plan(store, next.book.clone())
             }
             Step::StaleDamage(id) => {
                 let p = &next.saved[id].post;
@@ -980,7 +1004,7 @@ impl History {
                         let c = seal(a, 1, pairs, 789);
                         self.attempted.insert(record_id(&c.env), a);
                         assert_eq!(next.control(c.clone(), None), Outcome::Stored);
-                        Some((c.env, c.received))
+                        Some(c.env)
                     }
                 } else {
                     assert!(work.seal.is_empty());
@@ -1015,13 +1039,13 @@ impl History {
                 roles,
             } => {
                 let mut book = self.with_group_keys(next);
-                // Add a remote key on first grant, then change the sibling's
-                // key membership. Never withdraw a key needed by a primary.
-                if next
+                // The keys of the sibling come with a later book than those
+                // of the other person.
+                if !next
                     .book
                     .keys
                     .iter()
-                    .any(|k| k.sender_device == seed_dev(3))
+                    .any(|k| k.sender_device == seed_dev(2))
                 {
                     book.keys.retain(|k| k.sender_device != seed_dev(3));
                 }
@@ -1062,10 +1086,43 @@ impl History {
             | Step::Reopen
             | Step::Lose(..)
             | Step::Rebuild(_)
+            | Step::Rotate(_)
             | Step::Denied(..)
             | Step::Stale
             | Step::StalePage(..) => unreachable!(),
         }
+    }
+
+    fn rotate(&mut self, store: &mut CoreStore, a: AudienceId) {
+        let d = seed_dev(2);
+        let mut fewer = self.model.book.clone();
+        fewer
+            .keys
+            .retain(|k| k.audience_id != a || k.sender_device != d);
+        if fewer != self.model.book {
+            let refused = store.commit_tx_plan(&key_plan(store, fewer)).unwrap_err();
+            assert!(
+                refused.to_string().contains("key book lost a key"),
+                "{refused:?}"
+            );
+        }
+        // A group gets its keys from its wraps alone.
+        if a.is_group_dm_id() {
+            return;
+        }
+        let bytes =
+            *blake3::hash(&u64::try_from(self.all.keys.len()).unwrap().to_be_bytes()).as_bytes();
+        let mut key = PersistedSenderKey {
+            audience_id: a,
+            sender_device: d,
+            key_id: SymmetricKey::from_bytes(bytes).key_id(),
+            key_bytes: bytes.into(),
+            is_outbound: true,
+        };
+        let writer = self.writers.get_mut(&d).unwrap();
+        writer.keys.restore_persisted_keys(vec![key.clone()]);
+        key.is_outbound = false;
+        self.all.keys.push(key);
     }
 
     fn with_group_keys(&self, m: &Model) -> PersistedKeyBook {
@@ -1141,7 +1198,7 @@ impl History {
         let mut unchanged = finish != Finish::Commit;
         let tokens = audiences().map(|a| store.chat_token(a));
         match &step {
-            Step::Rebuild(a) => self.rebuild(&mut store, *a),
+            Step::Rebuild(a) => self.rebuild(&mut store, *a, trace),
             Step::Dm(Operation::WrongBody) => {
                 group::wrong_body(&store);
                 unchanged = true;
@@ -1200,6 +1257,10 @@ impl History {
                         && e.leave_receipt.is_none()
                 );
                 self.retired.remove(key);
+                unchanged = true;
+            }
+            Step::Rotate(a) => {
+                self.rotate(&mut store, *a);
                 unchanged = true;
             }
             Step::Denied(s, post) => {
@@ -1507,7 +1568,7 @@ impl History {
             }
         }
         let committed = if unchanged { &self.model } else { &next };
-        let after = observe(&store, committed, &self.attempted, &self.all);
+        let mut after = observe(&store, committed, &self.attempted, &self.all);
         let share_work = sharing::transition(
             &self.model,
             committed,
@@ -1539,6 +1600,10 @@ impl History {
                 })
                 .collect();
             assert_eq!(restart, restarted);
+        }
+        if matches!(step, Step::Reopen) {
+            // What a rebuild reports is kept in memory.
+            self.seen.snapshot.store_damage.clear();
         }
         if unchanged || matches!(step, Step::StaleDamage(_)) {
             assert_eq!(self.seen, after);
@@ -1582,6 +1647,7 @@ impl History {
             self.before_leave = None;
             self.staged = None;
             self.retired.clear();
+            after.snapshot.store_damage.clear();
             assert_eq!(
                 after,
                 observe(&store, &self.model, &self.attempted, &self.all)
@@ -1622,6 +1688,87 @@ impl History {
 }
 
 impl History {
+    fn with_access(&self) -> BTreeSet<AudienceId> {
+        rusqlite::Connection::open(self.core.path.as_ref().unwrap())
+            .unwrap()
+            .prepare("SELECT chat FROM chat_access")
+            .unwrap()
+            .query_map([], |r| r.get(0).map(AudienceId::from_bytes))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The older form does not say from when a message counts, and nobody can
+    /// read it in a damaged one. A chat that the device may not read gets its
+    /// view only when it may again, and the model expects it at once.
+    fn converts(&self) -> bool {
+        let unread = |r: &model::Saved| r.damaged && r.post.notice().is_none();
+        let mut chats = self.with_access();
+        chats.extend(self.model.winners.keys().map(|slot| slot.0));
+        !self.model.saved.values().any(unread) && chats.is_subset(&self.seen.allowed)
+    }
+
+    /// The store comes back out of its older form, and everything goes on.
+    fn convert(&mut self, mut store: CoreStore) -> CoreStore {
+        let path = self.core.path.clone().unwrap();
+        // An empty chat that the device may no longer read loses its view.
+        let access = self.with_access();
+        for &a in &access {
+            if store.chat_run_state(a).unwrap().is_some() {
+                store.rebuild_view(a, store.view_version()).unwrap();
+            }
+        }
+        rebuild(&mut store).unwrap();
+        drop(store);
+        store = open_at(&self.core, self.model.limits);
+        let mut before = observe(&store, &self.model, &self.attempted, &self.all);
+        for job in before.jobs.values_mut() {
+            use lalia_core::sync::JobKind::{Inclusion, Recount, Seals};
+            // An id says nothing to the jobs that now go on after a number.
+            if matches!(job.position.kind, Inclusion | Recount | Seals) {
+                job.position.cursor.clear();
+                job.partial = Charge::default();
+            }
+        }
+        there_and_back(store, &path, config()).unwrap();
+        let lost = |chat: &[u8]| !access.iter().any(|a| a.as_bytes() == chat);
+        before.snapshot.chats.retain(|c| !lost(&c.chat));
+        self.model.viewed = access;
+        self.model.converted();
+        store = open_at(&self.core, self.model.limits);
+        rebuild(&mut store).unwrap();
+        drop(store);
+        // What a rebuild reports is kept in memory.
+        store = open_at(&self.core, self.model.limits);
+        let mut after = observe(&store, &self.model, &self.attempted, &self.all);
+        // The snapshot goes by the short numbers of the names, and those are new.
+        for seen in [&mut after, &mut before] {
+            let s = &mut seen.snapshot;
+            s.entries.sort_by_key(|e| (e.chat.clone(), e.nr));
+            s.items
+                .sort_by_key(|i| (i.chat.clone(), i.feature, i.item.clone()));
+            // An ordinary message has none, and the others count from one.
+            s.items.iter_mut().for_each(|i| i.row = i.row.min(0));
+        }
+        // The views of chats without a message are new.
+        let had: BTreeSet<_> = self.model.winners.keys().map(|slot| slot.0).collect();
+        let chats = after.snapshot.chats.iter();
+        let new = chats.filter(|c| !had.iter().any(|a| c.chat == a.as_bytes()));
+        let new: Vec<_> = new
+            .filter(|c| !before.snapshot.chats.contains(c))
+            .cloned()
+            .collect();
+        before.snapshot.chats.extend(new);
+        before.snapshot.chats.sort_by(|a, b| a.chat.cmp(&b.chat));
+        assert_eq!(after, before, "converted");
+        self.seen = observe(&store, &self.model, &self.attempted, &self.all);
+        self.before_leave = None;
+        self.staged = None;
+        self.retired.clear();
+        store
+    }
+
     // Each page must remove an obligation, promote a pending proof or
     // advance a cursor. Bound the drain by input size, not elapsed time.
     fn drain(
@@ -1647,7 +1794,11 @@ impl History {
 
 fn schedule(tc: TestCase, trace: &mut Trace) {
     let dir = tempfile::tempdir().unwrap();
-    let core = CoreConfig::persistent(dir.path().join("history.sqlite"), builtin_features());
+    let mut core = CoreConfig::persistent(dir.path().join("history.sqlite"), builtin_features());
+    // Some take many turns to prepare a chat, and show a part of it meanwhile.
+    if tc.draw(gs::integers::<u8>().max_value(7)) == 0 {
+        core.chunk_size = 2;
+    }
     let limits = Limits {
         records: tc.draw(gs::integers::<u64>().min_value(1).max_value(5)),
         bytes: 64 * 1024 * 1024,
@@ -1678,6 +1829,10 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
             };
             store = h.turn(store, extra, finish, trace);
         }
+        if tc.draw(gs::integers::<u8>().max_value(39)) == 0 && h.converts() {
+            tc.event("converted");
+            store = h.convert(store);
+        }
         if index % 2 == 1 && tc.draw(gs::booleans()) {
             let extra = contest.input(&h, &tc, turn - 1);
             store = h.turn(store, extra, Finish::Commit, trace);
@@ -1695,6 +1850,7 @@ fn schedule(tc: TestCase, trace: &mut Trace) {
             Step::Reopen
             | Step::Lose(..)
             | Step::Rebuild(_)
+            | Step::Rotate(_)
             | Step::Denied(..)
             | Step::Dm(
                 Operation::Replay { .. }

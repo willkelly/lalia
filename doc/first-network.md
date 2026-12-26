@@ -394,7 +394,7 @@ for every channel creation and post. Update to see the separate channels.
 
 Use `/join #channel` to open a listed channel, `/reply text` after
 selecting a reply, and `/help` to see the commands. Start a message with
-`//` for a literal slash.
+`//` for a literal slash. `/poll Lunch?` asks a question with choices.
 Use `/nick Sam Lee` on the device holding your account root to change
 your public name across the network. Older names remain in the signed
 directory. A member's private label for you takes precedence.
@@ -481,12 +481,11 @@ on the release bundle. The `--header-bar` checks need `python-xlib`.
 
 The app for others is built and checked as [Desktop apps](desktop-apps.md) says.
 
-## External previews and GIFs
+## GIFs
 
-**Settings → Load external previews & GIFs** is on by default. Switch
-it off to keep GIFs as ordinary links and stop new preview requests.
-Only the sending window looks up ordinary links, after the chat accepts
-the message and only where preview metadata is supported.
+**Settings → Load GIFs** is on by default. Switch it off to
+keep GIFs as ordinary links. Other links are never looked up: the app has
+no previews of links yet.
 
 Release builders supply the public KLIPY client key as a Flutter
 `KLIPY_API_KEY` define via `--dart-define-from-file` outside the checkout.
@@ -802,93 +801,9 @@ Messages have a 64 KiB limit on the encoded envelope. A peer receipt
 doesn't imply long-term retention, a read receipt or delivery to a
 specific DM device.
 
-## Browser properties
+## Release properties
 
-On Linux with Flutter 3.41.4 on `PATH`, enter the pinned shell from the
-repository root. Populate the caches once with network access, and again
-when the SDK or lockfiles change:
-
-```sh
-guix time-machine -C channels.scm -- shell --pure --preserve='^TMPDIR$' \
-  -E FLUTTER="$(command -v flutter)" -m browser.scm
-"$FLUTTER" precache --web
-(cd app && "$FLUTTER" pub get --enforce-lockfile)
-(cd ux && npm ci --ignore-scripts --no-audit --no-fund)
-```
-
-In that shell, run the build and test offline:
-
-```sh
-sh ux/offline
-```
-
-This requires unprivileged user namespaces. Only loopback is available
-while the runner installs the locked npm and pub dependencies from cache,
-builds the semantics-enabled web client as anyone would, checks that the
-build carries every font the app bundles, and runs the local Bombadil
-0.8.1 headlessly for up to three minutes. Bombadil prints the path of its
-trace in temporary storage. Pass `--output-path /path/to/trace.bin` to
-choose the location. To replay the recorded actions against a fresh
-local build, run `sh ux/offline --reproduce /path/to/trace.bin`. Replay
-is best effort: timing or UI changes can make the actions diverge. It
-stops at the recorded actions and isn't a fresh coverage check.
-
-The page must ask nothing of any host but the one that served it: no CDN
-for the renderer and no font server, at startup or for an emoji or a
-script the bundled fonts lack. The server that serves the build is also
-the browser's proxy for every other host, and the run fails, naming the
-hosts, if a request arrives that way. The simulated “Receive link” message
-points to the bundled `example.html` on the web, so even clicking it
-exercises the link launcher without leaving the local server.
-
-The time limits cap exploration. The properties count observations of the
-page instead of elapsed time. A step or a pending send may go unchanged
-for 24 observations, including waits and repeated clicks; startup allows
-512 while Bombadil instruments the bundle. The checks also bound the
-number of observations between completed walks. Bombadil can finish a
-finite trace with an `eventually` property undecided, so the runner reads
-the trace and fails if the required walks didn't finish. It reports the
-last step and any pending send; a partial extra walk doesn't count.
-
-The web client uses the Dart reference machine. Bombadil opens the
-Conversations drawer in a narrow window and dismisses it by clicking
-over the composer. It then types “Hello Lalia” and presses Enter.
-The composer must clear and the text must appear
-in its own pane. Reconnecting, timing out, retrying and confirming must
-preserve that single message. The browser adds a reaction to another
-member's chip, receives two more messages, replies to the first, checks
-the quote on the new row, then joins and leaves a watch invitation.
-It downloads a sample in another channel, checks partial progress and
-verifies that the demo explains why no copy was saved, then checks
-commands and literal slashes in a channel and a direct conversation.
-Random exploration gives reactions, reply menus, file transfers and
-watch actions extra weight alongside typing, keyboard actions and
-resizes. Properties check pane limits, message, reaction and file
-ownership, quote placement and mutually exclusive playback controls.
-Between stretches of exploration, the test returns to a composer,
-types a marker, switches conversations and checks that the draft and
-keyboard focus return together. The initial walk and at least two such
-draft round trips must finish.
-
-Run `sh ux/offline --network` for the second browser check, also required
-by the Linux release build. It runs for up to one minute with a scripted
-network directory and the regular Flutter UI. It searches Friends, expands
-two devices under one member, blocks and unblocks that account, corrects
-an invalid command in place and opens a DM from New message. It checks
-that `/msg` keeps the recipient's draft, Up and Down restore it after
-command recall and Enter keeps an incoming-only Discord draft local.
-It creates a Lalia channel and posts there. The draft must stay with
-its original Discord history even after a rename. Between stretches of
-random clicks, typing, Enter and resizes, the test returns to that draft,
-switches to General or the new channel and types into the existing
-keyboard focus.
-Both the new post and a separate simulated incoming message must appear
-once in that pane. Random posts carry the original typing destination,
-which the fixture checks independently of the displayed result. The
-trace must show completed exchanges in both General and the new channel.
-Put `--network` before replay options for a trace of this check.
-
-The release checks also ask Hegel for 500 window-model histories of up to
+The release checks ask Hegel for 500 window-model histories of up to
 12 layout changes and 60 events, including reordered answers, and 150
 real-widget walks of up to 10 layout changes and 25 interactions.
 For screens that require a network profile or desktop services, Hegel
@@ -903,7 +818,3 @@ After `flutter pub get`, run them with:
 guix shell -m manifest.scm -m desktop.scm iproute2 libcap \
   -- app/tool/linux-test --properties "$(command -v flutter)"
 ```
-
-The checked build requires both
-`ui-properties` and `bombadil` in its stamp. The browser, npm tooling
-and generated web build are test inputs only.

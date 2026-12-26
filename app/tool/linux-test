@@ -63,19 +63,18 @@ if [ "${1:-}" = --properties ]; then
         test/pointer_test.dart test/display_test.dart test/ident_test.dart \
         test/network_ui_test.dart test/direct_messages_test.dart test/transcript_test.dart test/discord_test.dart \
         test/density_test.dart test/message_line_test.dart test/discord_channels_test.dart \
-        test/members_test.dart test/friend_networks_test.dart test/voice_test.dart \
+        test/members_test.dart test/voice_test.dart test/voice_reading_test.dart \
         test/commands_test.dart test/command_model_test.dart \
         test/native_protocol_test.dart test/native_channels_test.dart \
-        test/network_connection_test.dart test/network_drafts_test.dart test/network_files_test.dart \
-        test/network_folders_test.dart test/network_watch_test.dart \
+        test/network_drafts_test.dart \
+        test/network_folders_test.dart \
         test/file_view_test.dart test/file_offer_test.dart test/file_card_test.dart \
-        test/calendar_test.dart test/notes_app_test.dart test/account_screen_test.dart \
-        test/safe_mode_test.dart test/player_test.dart \
-        test/player_property_test.dart test/media_controls_test.dart \
+        test/calendar_test.dart test/player_test.dart \
+        test/player_property_test.dart test/media_controls_test.dart test/film_test.dart test/decoders_test.dart \
         test/sidebar_test.dart test/channel_preferences_test.dart test/private_fonts_test.dart \
         test/licenses_test.dart test/gap_property_test.dart \
-        test/links_test.dart test/markdown_view_test.dart test/notes_writer_test.dart \
-        test/frb_handshake_test.dart test/frb_core_test.dart test/start_test.dart
+        test/links_test.dart test/note_field_test.dart test/note_model_test.dart \
+        test/frb_handshake_test.dart test/frb_core_test.dart test/frb_voice_test.dart test/start_test.dart
     # Exercise text scaling in its own Flutter process.
     ui_tests test/scale_test.dart
     exit

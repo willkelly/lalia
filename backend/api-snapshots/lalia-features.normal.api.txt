@@ -1,13 +1,23 @@
   pub field lalia_features::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemData.edited: bool
+  pub field lalia_features::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
   pub field lalia_features::ChatItemData.mentions_me: bool
+  pub field lalia_features::ChatItemData.newer: bool
+  pub field lalia_features::ChatItemData.origin: Option<Box<lalia_proto::origin::Origin>>
+  pub field lalia_features::ChatItemData.poll: Option<crate::poll::PollView>
   pub field lalia_features::ChatItemData.post_nr: u64
   pub field lalia_features::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::ChatItemData.text_newer: bool
+  pub field lalia_features::ChatItemState.attachments: Vec<lalia_proto::chat::AttachmentRef>
   pub field lalia_features::ChatItemState.count: Option<i64>
   pub field lalia_features::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemState.deleted: bool
   pub field lalia_features::ChatItemState.edited: bool
   pub field lalia_features::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
+  pub field lalia_features::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
+  pub field lalia_features::ChatItemState.poll: Option<crate::poll::PollView>
+  pub field lalia_features::ChatItemState.poll_newer: std::collections::BTreeSet<crate::poll::PollPart>
+  pub field lalia_features::ChatItemState.post_newer: bool
   pub field lalia_features::ChatItemState.post_nr: i64
   pub field lalia_features::ChatItemState.post_stamp: i64
   pub field lalia_features::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
@@ -15,16 +25,49 @@
   pub field lalia_features::ChatItemState.sent_ms: i64
   pub field lalia_features::ChatItemState.target: lalia_proto::chat::MessageRef
   pub field lalia_features::ChatItemState.text: String
+  pub field lalia_features::ChatItemState.text_newer: bool
+  pub field lalia_features::NoteAct.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::NoteAct.sent_ms: i64
+  pub field lalia_features::NoteItemData.begun: Option<NoteAct>
+  pub field lalia_features::NoteItemData.changed: Option<NoteAct>
+  pub field lalia_features::NoteItemData.deleted: Option<NoteAct>
+  pub field lalia_features::NoteItemData.len: u64
+  pub field lalia_features::NoteItemData.newer: bool
+  pub field lalia_features::NoteItemData.origins: Vec<Stretch>
+  pub field lalia_features::NoteItemData.pieces: Vec<NotePiece>
+  pub field lalia_features::NoteItemData.title: String
+  pub field lalia_features::NotePiece.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::NotePiece.entry: lalia_proto::chat::MessageRef
+  pub field lalia_features::NotePiece.len: u64
+  pub field lalia_features::PollView.choices: Vec<String>
+  pub field lalia_features::PollView.closed: bool
+  pub field lalia_features::PollView.most: u32
+  pub field lalia_features::PollView.newer: bool
+  pub field lalia_features::PollView.seen: Option<Vec<u32>>
+  pub field lalia_features::PollView.votes: std::collections::BTreeMap<lalia_proto::chat::AuthorId, u32>
+  pub field lalia_features::Stretch.entry: lalia_proto::chat::MessageRef
+  pub field lalia_features::Stretch.first: u32
+  pub field lalia_features::Stretch.len: u32
   pub field lalia_features::chat::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemData.edited: bool
+  pub field lalia_features::chat::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
   pub field lalia_features::chat::ChatItemData.mentions_me: bool
+  pub field lalia_features::chat::ChatItemData.newer: bool
+  pub field lalia_features::chat::ChatItemData.origin: Option<Box<lalia_proto::origin::Origin>>
+  pub field lalia_features::chat::ChatItemData.poll: Option<crate::poll::PollView>
   pub field lalia_features::chat::ChatItemData.post_nr: u64
   pub field lalia_features::chat::ChatItemData.reactions: std::collections::BTreeMap<String, Vec<lalia_proto::chat::AuthorId>>
+  pub field lalia_features::chat::ChatItemData.text_newer: bool
+  pub field lalia_features::chat::ChatItemState.attachments: Vec<lalia_proto::chat::AttachmentRef>
   pub field lalia_features::chat::ChatItemState.count: Option<i64>
   pub field lalia_features::chat::ChatItemState.creator: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemState.deleted: bool
   pub field lalia_features::chat::ChatItemState.edited: bool
   pub field lalia_features::chat::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
+  pub field lalia_features::chat::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
+  pub field lalia_features::chat::ChatItemState.poll: Option<crate::poll::PollView>
+  pub field lalia_features::chat::ChatItemState.poll_newer: std::collections::BTreeSet<crate::poll::PollPart>
+  pub field lalia_features::chat::ChatItemState.post_newer: bool
   pub field lalia_features::chat::ChatItemState.post_nr: i64
   pub field lalia_features::chat::ChatItemState.post_stamp: i64
   pub field lalia_features::chat::ChatItemState.reactions: std::collections::BTreeMap<String, std::collections::BTreeSet<lalia_proto::chat::AuthorId>>
@@ -32,117 +75,363 @@
   pub field lalia_features::chat::ChatItemState.sent_ms: i64
   pub field lalia_features::chat::ChatItemState.target: lalia_proto::chat::MessageRef
   pub field lalia_features::chat::ChatItemState.text: String
+  pub field lalia_features::chat::ChatItemState.text_newer: bool
+  pub field lalia_features::notes::NoteAct.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::notes::NoteAct.sent_ms: i64
+  pub field lalia_features::notes::NoteItemData.begun: Option<NoteAct>
+  pub field lalia_features::notes::NoteItemData.changed: Option<NoteAct>
+  pub field lalia_features::notes::NoteItemData.deleted: Option<NoteAct>
+  pub field lalia_features::notes::NoteItemData.len: u64
+  pub field lalia_features::notes::NoteItemData.newer: bool
+  pub field lalia_features::notes::NoteItemData.origins: Vec<Stretch>
+  pub field lalia_features::notes::NoteItemData.pieces: Vec<NotePiece>
+  pub field lalia_features::notes::NoteItemData.title: String
+  pub field lalia_features::notes::NotePiece.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::notes::NotePiece.entry: lalia_proto::chat::MessageRef
+  pub field lalia_features::notes::NotePiece.len: u64
+  pub field lalia_features::notes::Stretch.entry: lalia_proto::chat::MessageRef
+  pub field lalia_features::notes::Stretch.first: u32
+  pub field lalia_features::notes::Stretch.len: u32
+  pub field lalia_features::notes::tree::Stretch.entry: lalia_proto::chat::MessageRef
+  pub field lalia_features::notes::tree::Stretch.first: u32
+  pub field lalia_features::notes::tree::Stretch.len: u32
+  pub field lalia_features::poll::PollView.choices: Vec<String>
+  pub field lalia_features::poll::PollView.closed: bool
+  pub field lalia_features::poll::PollView.most: u32
+  pub field lalia_features::poll::PollView.newer: bool
+  pub field lalia_features::poll::PollView.seen: Option<Vec<u32>>
+  pub field lalia_features::poll::PollView.votes: std::collections::BTreeMap<lalia_proto::chat::AuthorId, u32>
+  variant lalia_features::ChatCommand::Close { target: lalia_proto::chat::MessageRef, closed: bool }
   variant lalia_features::ChatCommand::Delete { target: lalia_proto::chat::MessageRef }
-  variant lalia_features::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview> }
-  variant lalia_features::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_features::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview>, origin: Option<Box<lalia_proto::origin::Changing>>, base: Option<[u8; 32]> }
+  variant lalia_features::ChatCommand::Mirror { text: String, origin: Box<lalia_proto::origin::Origin>, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: i64, quiet: bool }
+  variant lalia_features::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
   variant lalia_features::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
+  variant lalia_features::ChatCommand::Vote { target: lalia_proto::chat::MessageRef, choices: u32 }
+  variant lalia_features::ChatRefuse::BadPoll
+  variant lalia_features::ChatRefuse::BadVote
+  variant lalia_features::ChatRefuse::Changed
   variant lalia_features::ChatRefuse::Deleted
   variant lalia_features::ChatRefuse::EncodeFailed
+  variant lalia_features::ChatRefuse::Newer
+  variant lalia_features::ChatRefuse::NewerPoll
+  variant lalia_features::ChatRefuse::NotABridge
   variant lalia_features::ChatRefuse::NotCreator
+  variant lalia_features::ChatRefuse::NotPoll
+  variant lalia_features::ChatRefuse::PollClosed
   variant lalia_features::ChatRefuse::Reaction
   variant lalia_features::ChatRefuse::TargetMissing
+  variant lalia_features::FoldersCommand::List { share: lalia_proto::chat::MessageRef, hash: lalia_proto::ids::BlobHash, size: u64, files: u64, bytes: u64 }
+  variant lalia_features::FoldersCommand::Share { name: String }
+  variant lalia_features::FoldersCommand::Stop { share: lalia_proto::chat::MessageRef }
+  variant lalia_features::FoldersRefuse::Encoding
+  variant lalia_features::FoldersRefuse::Missing
+  variant lalia_features::FoldersRefuse::NotYours
+  variant lalia_features::FoldersRefuse::Stopped
+  variant lalia_features::NoteCommand::Delete { note: lalia_proto::chat::MessageRef }
+  variant lalia_features::NoteCommand::Edit { note: lalia_proto::chat::MessageRef, entries: Vec<lalia_proto::chat::MessageRef>, at: u32, out: u32, text: String }
+  variant lalia_features::NoteCommand::New { text: String }
+  variant lalia_features::NoteCommand::Restore { note: lalia_proto::chat::MessageRef }
+  variant lalia_features::NoteRefuse::BaseGone
+  variant lalia_features::NoteRefuse::EncodeFailed
+  variant lalia_features::NoteRefuse::NoBeginning
+  variant lalia_features::NoteRefuse::Outside
   variant lalia_features::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
   variant lalia_features::PersonalCommand::SetAlert(lalia_proto::ids::AudienceId, Option<lalia_proto::personal::AlertLevel>)
   variant lalia_features::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::PersonalRefuse::Encoding
+  variant lalia_features::PollPart::Close
+  variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
+  variant lalia_features::chat::ChatCommand::Close { target: lalia_proto::chat::MessageRef, closed: bool }
   variant lalia_features::chat::ChatCommand::Delete { target: lalia_proto::chat::MessageRef }
-  variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview> }
-  variant lalia_features::chat::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, bridge_author: Option<String> }
+  variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview>, origin: Option<Box<lalia_proto::origin::Changing>>, base: Option<[u8; 32]> }
+  variant lalia_features::chat::ChatCommand::Mirror { text: String, origin: Box<lalia_proto::origin::Origin>, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: i64, quiet: bool }
+  variant lalia_features::chat::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
   variant lalia_features::chat::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
+  variant lalia_features::chat::ChatCommand::Vote { target: lalia_proto::chat::MessageRef, choices: u32 }
+  variant lalia_features::chat::ChatRefuse::BadPoll
+  variant lalia_features::chat::ChatRefuse::BadVote
+  variant lalia_features::chat::ChatRefuse::Changed
   variant lalia_features::chat::ChatRefuse::Deleted
   variant lalia_features::chat::ChatRefuse::EncodeFailed
+  variant lalia_features::chat::ChatRefuse::Newer
+  variant lalia_features::chat::ChatRefuse::NewerPoll
+  variant lalia_features::chat::ChatRefuse::NotABridge
   variant lalia_features::chat::ChatRefuse::NotCreator
+  variant lalia_features::chat::ChatRefuse::NotPoll
+  variant lalia_features::chat::ChatRefuse::PollClosed
   variant lalia_features::chat::ChatRefuse::Reaction
   variant lalia_features::chat::ChatRefuse::TargetMissing
+  variant lalia_features::folders::FoldersCommand::List { share: lalia_proto::chat::MessageRef, hash: lalia_proto::ids::BlobHash, size: u64, files: u64, bytes: u64 }
+  variant lalia_features::folders::FoldersCommand::Share { name: String }
+  variant lalia_features::folders::FoldersCommand::Stop { share: lalia_proto::chat::MessageRef }
+  variant lalia_features::folders::FoldersRefuse::Encoding
+  variant lalia_features::folders::FoldersRefuse::Missing
+  variant lalia_features::folders::FoldersRefuse::NotYours
+  variant lalia_features::folders::FoldersRefuse::Stopped
+  variant lalia_features::notes::NoteCommand::Delete { note: lalia_proto::chat::MessageRef }
+  variant lalia_features::notes::NoteCommand::Edit { note: lalia_proto::chat::MessageRef, entries: Vec<lalia_proto::chat::MessageRef>, at: u32, out: u32, text: String }
+  variant lalia_features::notes::NoteCommand::New { text: String }
+  variant lalia_features::notes::NoteCommand::Restore { note: lalia_proto::chat::MessageRef }
+  variant lalia_features::notes::NoteRefuse::BaseGone
+  variant lalia_features::notes::NoteRefuse::EncodeFailed
+  variant lalia_features::notes::NoteRefuse::NoBeginning
+  variant lalia_features::notes::NoteRefuse::Outside
   variant lalia_features::personal::PersonalCommand::MarkRead(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, i64)
   variant lalia_features::personal::PersonalCommand::SetAlert(lalia_proto::ids::AudienceId, Option<lalia_proto::personal::AlertLevel>)
   variant lalia_features::personal::PersonalCommand::SetDim(lalia_proto::ids::AudienceId, bool)
   variant lalia_features::personal::PersonalRefuse::Encoding
+  variant lalia_features::poll::PollPart::Close
+  variant lalia_features::poll::PollPart::Vote(lalia_proto::chat::AuthorId)
 impl Clone for lalia_features::ChatCommand
 impl Clone for lalia_features::ChatItemData
 impl Clone for lalia_features::ChatItemState
 impl Clone for lalia_features::ChatRefuse
+impl Clone for lalia_features::FoldersCommand
+impl Clone for lalia_features::FoldersRefuse
+impl Clone for lalia_features::NoteAct
+impl Clone for lalia_features::NoteCommand
+impl Clone for lalia_features::NoteItemData
+impl Clone for lalia_features::NotePiece
+impl Clone for lalia_features::NoteRefuse
 impl Clone for lalia_features::PersonalCommand
 impl Clone for lalia_features::PersonalRefuse
+impl Clone for lalia_features::PollPart
+impl Clone for lalia_features::PollView
+impl Clone for lalia_features::Stretch
 impl Clone for lalia_features::chat::ChatCommand
 impl Clone for lalia_features::chat::ChatItemData
 impl Clone for lalia_features::chat::ChatItemState
 impl Clone for lalia_features::chat::ChatRefuse
+impl Clone for lalia_features::folders::FoldersCommand
+impl Clone for lalia_features::folders::FoldersRefuse
+impl Clone for lalia_features::notes::NoteAct
+impl Clone for lalia_features::notes::NoteCommand
+impl Clone for lalia_features::notes::NoteItemData
+impl Clone for lalia_features::notes::NotePiece
+impl Clone for lalia_features::notes::NoteRefuse
+impl Clone for lalia_features::notes::NoteState
+impl Clone for lalia_features::notes::Stretch
+impl Clone for lalia_features::notes::tree::Entry
+impl Clone for lalia_features::notes::tree::Stretch
 impl Clone for lalia_features::personal::PersonalCommand
 impl Clone for lalia_features::personal::PersonalRefuse
 impl Clone for lalia_features::personal::PersonalState
+impl Clone for lalia_features::poll::PollPart
+impl Clone for lalia_features::poll::PollView
+impl Copy for lalia_features::NoteAct
+impl Copy for lalia_features::PollPart
+impl Copy for lalia_features::Stretch
+impl Copy for lalia_features::notes::NoteAct
+impl Copy for lalia_features::notes::Stretch
+impl Copy for lalia_features::notes::tree::Entry
+impl Copy for lalia_features::notes::tree::Stretch
+impl Copy for lalia_features::poll::PollPart
 impl Debug for lalia_features::ChatCommand
 impl Debug for lalia_features::ChatItemData
 impl Debug for lalia_features::ChatItemState
 impl Debug for lalia_features::ChatRefuse
+impl Debug for lalia_features::FoldersCommand
+impl Debug for lalia_features::FoldersRefuse
+impl Debug for lalia_features::NoteAct
+impl Debug for lalia_features::NoteCommand
+impl Debug for lalia_features::NoteItemData
+impl Debug for lalia_features::NotePiece
+impl Debug for lalia_features::NoteRefuse
 impl Debug for lalia_features::PersonalCommand
 impl Debug for lalia_features::PersonalRefuse
+impl Debug for lalia_features::PollPart
+impl Debug for lalia_features::PollView
+impl Debug for lalia_features::Stretch
 impl Debug for lalia_features::chat::ChatCommand
 impl Debug for lalia_features::chat::ChatItemData
 impl Debug for lalia_features::chat::ChatItemState
 impl Debug for lalia_features::chat::ChatRefuse
+impl Debug for lalia_features::folders::FoldersCommand
+impl Debug for lalia_features::folders::FoldersRefuse
+impl Debug for lalia_features::notes::NoteAct
+impl Debug for lalia_features::notes::NoteCommand
+impl Debug for lalia_features::notes::NoteItemData
+impl Debug for lalia_features::notes::NotePiece
+impl Debug for lalia_features::notes::NoteRefuse
+impl Debug for lalia_features::notes::NoteState
+impl Debug for lalia_features::notes::Stretch
+impl Debug for lalia_features::notes::tree::Stretch
 impl Debug for lalia_features::personal::PersonalCommand
 impl Debug for lalia_features::personal::PersonalRefuse
+impl Debug for lalia_features::poll::PollPart
+impl Debug for lalia_features::poll::PollView
 impl Decode<'bytes, Ctx> for lalia_features::ChatItemData
+impl Decode<'bytes, Ctx> for lalia_features::NoteAct
+impl Decode<'bytes, Ctx> for lalia_features::NoteItemData
+impl Decode<'bytes, Ctx> for lalia_features::NotePiece
+impl Decode<'bytes, Ctx> for lalia_features::PollView
+impl Decode<'bytes, Ctx> for lalia_features::Stretch
 impl Decode<'bytes, Ctx> for lalia_features::chat::ChatItemData
+impl Decode<'bytes, Ctx> for lalia_features::notes::NoteAct
+impl Decode<'bytes, Ctx> for lalia_features::notes::NoteItemData
+impl Decode<'bytes, Ctx> for lalia_features::notes::NotePiece
+impl Decode<'bytes, Ctx> for lalia_features::notes::Stretch
+impl Decode<'bytes, Ctx> for lalia_features::notes::tree::Stretch
+impl Decode<'bytes, Ctx> for lalia_features::poll::PollView
+impl Default for lalia_features::notes::NoteState
 impl Default for lalia_features::personal::PersonalState
 impl Display for lalia_features::ChatRefuse
+impl Display for lalia_features::FoldersRefuse
+impl Display for lalia_features::NoteRefuse
 impl Display for lalia_features::PersonalRefuse
 impl Display for lalia_features::chat::ChatRefuse
+impl Display for lalia_features::folders::FoldersRefuse
+impl Display for lalia_features::notes::NoteRefuse
 impl Display for lalia_features::personal::PersonalRefuse
 impl Encode<Ctx> for lalia_features::ChatItemData
+impl Encode<Ctx> for lalia_features::NoteAct
+impl Encode<Ctx> for lalia_features::NoteItemData
+impl Encode<Ctx> for lalia_features::NotePiece
+impl Encode<Ctx> for lalia_features::PollView
+impl Encode<Ctx> for lalia_features::Stretch
 impl Encode<Ctx> for lalia_features::chat::ChatItemData
+impl Encode<Ctx> for lalia_features::notes::NoteAct
+impl Encode<Ctx> for lalia_features::notes::NoteItemData
+impl Encode<Ctx> for lalia_features::notes::NotePiece
+impl Encode<Ctx> for lalia_features::notes::Stretch
+impl Encode<Ctx> for lalia_features::notes::tree::Stretch
+impl Encode<Ctx> for lalia_features::poll::PollView
 impl Eq for lalia_features::ChatCommand
 impl Eq for lalia_features::ChatItemData
 impl Eq for lalia_features::ChatItemState
 impl Eq for lalia_features::ChatRefuse
+impl Eq for lalia_features::FoldersCommand
+impl Eq for lalia_features::FoldersRefuse
+impl Eq for lalia_features::NoteAct
+impl Eq for lalia_features::NoteCommand
+impl Eq for lalia_features::NoteItemData
+impl Eq for lalia_features::NotePiece
+impl Eq for lalia_features::NoteRefuse
 impl Eq for lalia_features::PersonalCommand
 impl Eq for lalia_features::PersonalRefuse
+impl Eq for lalia_features::PollPart
+impl Eq for lalia_features::PollView
+impl Eq for lalia_features::Stretch
 impl Eq for lalia_features::chat::ChatCommand
 impl Eq for lalia_features::chat::ChatItemData
 impl Eq for lalia_features::chat::ChatItemState
 impl Eq for lalia_features::chat::ChatRefuse
+impl Eq for lalia_features::folders::FoldersCommand
+impl Eq for lalia_features::folders::FoldersRefuse
+impl Eq for lalia_features::notes::NoteAct
+impl Eq for lalia_features::notes::NoteCommand
+impl Eq for lalia_features::notes::NoteItemData
+impl Eq for lalia_features::notes::NotePiece
+impl Eq for lalia_features::notes::NoteRefuse
+impl Eq for lalia_features::notes::NoteState
+impl Eq for lalia_features::notes::Stretch
+impl Eq for lalia_features::notes::tree::Stretch
 impl Eq for lalia_features::personal::PersonalCommand
 impl Eq for lalia_features::personal::PersonalRefuse
+impl Eq for lalia_features::poll::PollPart
+impl Eq for lalia_features::poll::PollView
 impl FeatureDef for lalia_features::ChatFeature
+impl FeatureDef for lalia_features::FoldersFeature
+impl FeatureDef for lalia_features::NotesFeature
 impl FeatureDef for lalia_features::PersonalFeature
 impl FeatureDef for lalia_features::chat::ChatFeature
+impl FeatureDef for lalia_features::folders::FoldersFeature
+impl FeatureDef for lalia_features::notes::NotesFeature
 impl FeatureDef for lalia_features::personal::PersonalFeature
+impl Ord for lalia_features::PollPart
+impl Ord for lalia_features::poll::PollPart
 impl PartialEq for lalia_features::ChatCommand
 impl PartialEq for lalia_features::ChatItemData
 impl PartialEq for lalia_features::ChatItemState
 impl PartialEq for lalia_features::ChatRefuse
+impl PartialEq for lalia_features::FoldersCommand
+impl PartialEq for lalia_features::FoldersRefuse
+impl PartialEq for lalia_features::NoteAct
+impl PartialEq for lalia_features::NoteCommand
+impl PartialEq for lalia_features::NoteItemData
+impl PartialEq for lalia_features::NotePiece
+impl PartialEq for lalia_features::NoteRefuse
 impl PartialEq for lalia_features::PersonalCommand
 impl PartialEq for lalia_features::PersonalRefuse
+impl PartialEq for lalia_features::PollPart
+impl PartialEq for lalia_features::PollView
+impl PartialEq for lalia_features::Stretch
 impl PartialEq for lalia_features::chat::ChatCommand
 impl PartialEq for lalia_features::chat::ChatItemData
 impl PartialEq for lalia_features::chat::ChatItemState
 impl PartialEq for lalia_features::chat::ChatRefuse
+impl PartialEq for lalia_features::folders::FoldersCommand
+impl PartialEq for lalia_features::folders::FoldersRefuse
+impl PartialEq for lalia_features::notes::NoteAct
+impl PartialEq for lalia_features::notes::NoteCommand
+impl PartialEq for lalia_features::notes::NoteItemData
+impl PartialEq for lalia_features::notes::NotePiece
+impl PartialEq for lalia_features::notes::NoteRefuse
+impl PartialEq for lalia_features::notes::NoteState
+impl PartialEq for lalia_features::notes::Stretch
+impl PartialEq for lalia_features::notes::tree::Stretch
 impl PartialEq for lalia_features::personal::PersonalCommand
 impl PartialEq for lalia_features::personal::PersonalRefuse
+impl PartialEq for lalia_features::poll::PollPart
+impl PartialEq for lalia_features::poll::PollView
+impl PartialOrd for lalia_features::PollPart
+impl PartialOrd for lalia_features::poll::PollPart
 impl StructuralPartialEq for lalia_features::ChatCommand
 impl StructuralPartialEq for lalia_features::ChatItemData
 impl StructuralPartialEq for lalia_features::ChatItemState
 impl StructuralPartialEq for lalia_features::ChatRefuse
+impl StructuralPartialEq for lalia_features::FoldersCommand
+impl StructuralPartialEq for lalia_features::FoldersRefuse
+impl StructuralPartialEq for lalia_features::NoteAct
+impl StructuralPartialEq for lalia_features::NoteCommand
+impl StructuralPartialEq for lalia_features::NoteItemData
+impl StructuralPartialEq for lalia_features::NotePiece
+impl StructuralPartialEq for lalia_features::NoteRefuse
 impl StructuralPartialEq for lalia_features::PersonalCommand
 impl StructuralPartialEq for lalia_features::PersonalRefuse
+impl StructuralPartialEq for lalia_features::PollPart
+impl StructuralPartialEq for lalia_features::PollView
+impl StructuralPartialEq for lalia_features::Stretch
 impl StructuralPartialEq for lalia_features::chat::ChatCommand
 impl StructuralPartialEq for lalia_features::chat::ChatItemData
 impl StructuralPartialEq for lalia_features::chat::ChatItemState
 impl StructuralPartialEq for lalia_features::chat::ChatRefuse
+impl StructuralPartialEq for lalia_features::folders::FoldersCommand
+impl StructuralPartialEq for lalia_features::folders::FoldersRefuse
+impl StructuralPartialEq for lalia_features::notes::NoteAct
+impl StructuralPartialEq for lalia_features::notes::NoteCommand
+impl StructuralPartialEq for lalia_features::notes::NoteItemData
+impl StructuralPartialEq for lalia_features::notes::NotePiece
+impl StructuralPartialEq for lalia_features::notes::NoteRefuse
+impl StructuralPartialEq for lalia_features::notes::NoteState
+impl StructuralPartialEq for lalia_features::notes::Stretch
+impl StructuralPartialEq for lalia_features::notes::tree::Stretch
 impl StructuralPartialEq for lalia_features::personal::PersonalCommand
 impl StructuralPartialEq for lalia_features::personal::PersonalRefuse
+impl StructuralPartialEq for lalia_features::poll::PollPart
+impl StructuralPartialEq for lalia_features::poll::PollView
 pub const lalia_features::MENTION_LIMIT: usize
 pub const lalia_features::chat::MAX_REACTION_BYTES: usize
 pub const lalia_features::chat::MENTION_LIMIT: usize
 pub enum lalia_features::ChatCommand
 pub enum lalia_features::ChatRefuse
+pub enum lalia_features::FoldersCommand
+pub enum lalia_features::FoldersRefuse
+pub enum lalia_features::NoteCommand
+pub enum lalia_features::NoteRefuse
 pub enum lalia_features::PersonalCommand
 pub enum lalia_features::PersonalRefuse
+pub enum lalia_features::PollPart
 pub enum lalia_features::chat::ChatCommand
 pub enum lalia_features::chat::ChatRefuse
+pub enum lalia_features::folders::FoldersCommand
+pub enum lalia_features::folders::FoldersRefuse
+pub enum lalia_features::notes::NoteCommand
+pub enum lalia_features::notes::NoteRefuse
 pub enum lalia_features::personal::PersonalCommand
 pub enum lalia_features::personal::PersonalRefuse
+pub enum lalia_features::poll::PollPart
 pub fn lalia_features::builtin_features() -> Vec<lalia_contract::FeatureOps>
 pub fn lalia_features::chat::chat_item_key(target: lalia_proto::chat::MessageRef) -> Vec<u8>
 pub fn lalia_features::chat::decode_chat_item_key(bytes: &[u8]) -> Option<lalia_proto::chat::MessageRef>
@@ -150,27 +439,73 @@ pub fn lalia_features::chat_item_key(target: lalia_proto::chat::MessageRef) -> V
 pub fn lalia_features::decode_chat_item_key(bytes: &[u8]) -> Option<lalia_proto::chat::MessageRef>
 pub fn lalia_features::feature(label: lalia_proto::sync_gate::FeatureLabel) -> Option<lalia_contract::FeatureOps>
 pub lalia_features::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
+pub lalia_features::PollView::fn tally(self: &Self) -> Vec<u32>
 pub lalia_features::chat::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
+pub lalia_features::notes::tree::Entry::fn change(key: MessageRef, change: &'a Change) -> Self
+pub lalia_features::notes::tree::Entry::fn create(key: MessageRef, text: &'a str) -> Self
+pub lalia_features::notes::tree::Tree::fn new(entries: &[Entry<'_>]) -> Self
+pub lalia_features::notes::tree::Tree::fn origins(self: &Self) -> Vec<Stretch>
+pub lalia_features::notes::tree::Tree::fn pieces(self: &Self) -> impl Iterator<Item = (MessageRef, String)>
+pub lalia_features::notes::tree::Tree::fn splice(self: &Self, at: usize, count: usize, text: &str) -> Option<(Option<Put>, Vec<Out>)>
+pub lalia_features::notes::tree::Tree::fn text(self: &Self) -> String
+pub lalia_features::poll::PollView::fn tally(self: &Self) -> Vec<u32>
 pub mod lalia_features
 pub mod lalia_features::chat
+pub mod lalia_features::folders
+pub mod lalia_features::notes
+pub mod lalia_features::notes::tree
 pub mod lalia_features::personal
+pub mod lalia_features::poll
 pub struct lalia_features::ChatFeature
 pub struct lalia_features::ChatItemData
 pub struct lalia_features::ChatItemState
+pub struct lalia_features::FoldersFeature
+pub struct lalia_features::NoteAct
+pub struct lalia_features::NoteItemData
+pub struct lalia_features::NotePiece
+pub struct lalia_features::NotesFeature
 pub struct lalia_features::PersonalFeature
+pub struct lalia_features::PollView
+pub struct lalia_features::Stretch
 pub struct lalia_features::chat::ChatFeature
 pub struct lalia_features::chat::ChatItemData
 pub struct lalia_features::chat::ChatItemState
+pub struct lalia_features::folders::FoldersFeature
+pub struct lalia_features::notes::NoteAct
+pub struct lalia_features::notes::NoteItemData
+pub struct lalia_features::notes::NotePiece
+pub struct lalia_features::notes::NoteState
+pub struct lalia_features::notes::NotesFeature
+pub struct lalia_features::notes::Stretch
+pub struct lalia_features::notes::tree::Entry<'a>
+pub struct lalia_features::notes::tree::Stretch
+pub struct lalia_features::notes::tree::Tree
 pub struct lalia_features::personal::PersonalFeature
 pub struct lalia_features::personal::PersonalState
+pub struct lalia_features::poll::PollView
 pub use lalia_features::ChatCommand (= chat::ChatCommand)
 pub use lalia_features::ChatFeature (= chat::ChatFeature)
 pub use lalia_features::ChatItemData (= chat::ChatItemData)
 pub use lalia_features::ChatItemState (= chat::ChatItemState)
 pub use lalia_features::ChatRefuse (= chat::ChatRefuse)
+pub use lalia_features::FolderList (= lalia_proto::folders::FolderList)
+pub use lalia_features::FolderState (= lalia_proto::folders::FolderState)
+pub use lalia_features::FoldersCommand (= folders::FoldersCommand)
+pub use lalia_features::FoldersFeature (= folders::FoldersFeature)
+pub use lalia_features::FoldersRefuse (= folders::FoldersRefuse)
 pub use lalia_features::MENTION_LIMIT (= chat::MENTION_LIMIT)
+pub use lalia_features::NoteAct (= notes::NoteAct)
+pub use lalia_features::NoteCommand (= notes::NoteCommand)
+pub use lalia_features::NoteItemData (= notes::NoteItemData)
+pub use lalia_features::NotePiece (= notes::NotePiece)
+pub use lalia_features::NoteRefuse (= notes::NoteRefuse)
+pub use lalia_features::NotesFeature (= notes::NotesFeature)
 pub use lalia_features::PersonalCommand (= personal::PersonalCommand)
 pub use lalia_features::PersonalFeature (= personal::PersonalFeature)
 pub use lalia_features::PersonalRefuse (= personal::PersonalRefuse)
+pub use lalia_features::PollPart (= poll::PollPart)
+pub use lalia_features::PollView (= poll::PollView)
+pub use lalia_features::Stretch (= notes::Stretch)
 pub use lalia_features::chat_item_key (= chat::chat_item_key)
 pub use lalia_features::decode_chat_item_key (= chat::decode_chat_item_key)
+pub use lalia_features::notes::Stretch (= tree::Stretch)

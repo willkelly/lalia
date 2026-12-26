@@ -15,6 +15,8 @@ void main() {
     var told = <String, int>{};
     var now = <String, Alert>{};
     var number = 0, rings = 0;
+    // People rename channels for fun, also while a notification stands.
+    var den = 'den';
     // The rings of the last frame. A new program has heard none of its own.
     int? heard;
     var sound = true, showText = true, open = true;
@@ -38,9 +40,10 @@ void main() {
         sound: sound,
         showText: showText,
         title: (a) => 'title of\n${a.chat}',
+        channel: (chat) => '#$den in $chat',
       );
       final chat = tc.draw(sampled(['a', 'b', 'c']));
-      switch (tc.draw(integers(min: 0, max: 8))) {
+      switch (tc.draw(integers(min: 0, max: 9))) {
         case 0 || 1 || 2:
           // A frame can bring messages in several chats. It rings once, with
           // the newest.
@@ -55,7 +58,9 @@ void main() {
                 count: (now[chat]?.count ?? 0) + 1,
                 item: '$number',
                 author: 'Mira',
-                text: 'words $number',
+                outside: null,
+                text: tc.draw(booleans()) ? 'words $number' : 'to <#7> $number',
+                channels: const {'<#7>': 'g'},
               ),
             };
           }
@@ -71,7 +76,9 @@ void main() {
                 count: a.count,
                 item: a.item,
                 author: a.author,
+                outside: a.outside,
                 text: '${a.text}, edited',
+                channels: a.channels,
               ),
             };
           }
@@ -95,6 +102,8 @@ void main() {
           told = {};
           if (tc.draw(booleans())) now = {};
           heard = null;
+        case 9:
+          den = 'den ${tc.draw(integers(min: 0, max: 3))}';
       }
       final calls = follow();
       expect(follow(), isEmpty, reason: 'the same frame again');
@@ -119,7 +128,10 @@ void main() {
       for (final a in now.values) {
         final body = [
           if (a.count > 1) '${a.count} new messages',
-          if (showText) a.text else if (a.count == 1) 'New message',
+          if (showText)
+            a.text.replaceAll('<#7>', '#$den in g')
+          else if (a.count == 1)
+            'New message',
         ].join('\n');
         // What the person or a begun close took away stays away.
         if (fresh.contains(a) || desk.containsKey(a.chat)) {
@@ -139,5 +151,14 @@ void main() {
     expect(alertLine('Mira\n\u202eadmin\u0007'), 'Mira admin');
     expect(alertText('👩‍👩‍👧' * 300).length, lessThan(8 * 200 + 1));
     expect(alertText('x' * 201), '${'x' * 199}…');
+  });
+
+  test('a channel in a notification has its name and opens no spoiler', () {
+    String read(String text) =>
+        alertText(text, const {'<#7>': 'g'}, (chat) => '#a||b');
+    expect(read('see <#7>, not <#8>'), 'see #a||b, not <#8>');
+    expect(read('||<#7> the butler||'), '(spoiler)');
+    expect(read('<#7> ||the butler||'), '#a||b (spoiler)');
+    expect(read('${'x' * 198}<#7>'), '${'x' * 198}#…');
   });
 }

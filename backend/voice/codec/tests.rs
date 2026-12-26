@@ -79,6 +79,34 @@ fn recovery_does_not_consume_the_following_packet_and_reset_discards_prediction(
     }
 }
 
+/// While packets are only late, sound is made up. When they come, each of them
+/// sounds as if it had come in time.
+#[hegel::test(test_cases = 64)]
+fn made_up_sound_changes_no_packet_that_comes_after_it(tc: TestCase) {
+    let mut encoder = Encoder::new().unwrap();
+    let (mut steady, mut waits) = (Decoder::new().unwrap(), Decoder::new().unwrap());
+    let loss = tc.draw(gs::integers::<u32>().max_value(20));
+    encoder.configure(Rate::High, loss).unwrap();
+    for n in 0..tc.draw(gs::integers::<u64>().min_value(1).max_value(40)) {
+        let pitch = tc.draw(gs::integers::<u16>().min_value(100).max_value(4000));
+        let word = std::array::from_fn(|i| {
+            let i = f32::from(u16::try_from(i).unwrap());
+            (TAU * f32::from(pitch) * i / 48_000.).sin() * 0.2
+        });
+        let _ = encoder.capture(n * 960, &word).unwrap();
+        let packet = encoder.capture(n * 960 + 480, &word).unwrap().unwrap();
+        let (mut wants, mut is) = ([0.; FRAME], [0.; FRAME]);
+        let late = tc.draw(gs::integers::<u8>().max_value(4));
+        for _ in 0..late {
+            waits.decode(Input::Lost, &mut is).unwrap();
+        }
+        assert_eq!(waits.go_back(), late > 0);
+        steady.decode(Input::Packet(packet), &mut wants).unwrap();
+        waits.decode(Input::Packet(packet), &mut is).unwrap();
+        assert_eq!(wants, is);
+    }
+}
+
 #[test]
 fn a_gap_or_invalid_sample_permanently_closes_this_encoder() {
     for (at, sample, error) in [
@@ -99,7 +127,7 @@ pub(crate) fn syllables() -> (Vec<f32>, Vec<Vec<u8>>, usize) {
     let mut delay: c_int = 0;
     // SAFETY: OPUS_GET_LOOKAHEAD takes one writable opus_int32 pointer.
     assert_eq!(
-        unsafe { opus_encoder_ctl(encoder.state.as_ptr(), 4027, &raw mut delay) },
+        unsafe { opus_encoder_ctl(encoder.handle.0.as_ptr(), 4027, &raw mut delay) },
         0
     );
     let delay = usize::try_from(delay).unwrap();

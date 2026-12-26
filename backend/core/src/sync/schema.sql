@@ -2,22 +2,32 @@
 -- records. The left slot, unlike the attestation, can survive without one.
 -- Kind: 0 entry, 1 wrap, 2 seal, 3 attestation, 4 left.
 -- Status: 0 control, 1 admitted, 2 held seal, 3 key, 4 blind.
--- Keep raw last and use a rowid tree: metadata reads need no overflow pages.
+-- Chat, devices, key and origin are short numbers of `names`. The tables with a BLOB chat hold the id itself.
+-- The version of an event that counts is the one that its entry names.
+-- record_no is never given out twice: an entry can outlive its record, and
+-- would then name another one.
+-- A record is saved once: its bytes in raw, or proof and body (original.rs).
+-- An own one keeps raw until another device has it.
+-- Keep these three last and use a rowid tree: metadata reads need no overflow pages.
 CREATE TABLE IF NOT EXISTS sync_records (
-    a BLOB NOT NULL, id BLOB NOT NULL, signer BLOB NOT NULL, kind INTEGER NOT NULL,
-    received INTEGER NOT NULL, damage BLOB,
-    event BLOB, author_seq INTEGER, hour INTEGER, sender BLOB, key_id BLOB, recipient BLOB,
+    record_no INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NOT NULL, id BLOB NOT NULL, signer INTEGER NOT NULL, kind INTEGER NOT NULL,
+    damage BLOB,
+    event BLOB, author_seq INTEGER, hour INTEGER, sender INTEGER, key_id INTEGER, recipient INTEGER,
     status INTEGER NOT NULL, unavailable INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL, charge INTEGER NOT NULL, own INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
-    seq INTEGER, origin BLOB, raw BLOB NOT NULL,
-    UNIQUE(a,id)
+    seq INTEGER, origin INTEGER, proof BLOB, body BLOB, raw BLOB,
+    CHECK((raw IS NULL)=(body IS NOT NULL) AND (body IS NULL)=(proof IS NULL))
 );
-CREATE INDEX IF NOT EXISTS sync_signer ON sync_records(signer,a,id);
-CREATE INDEX IF NOT EXISTS sync_by_kind ON sync_records(a,signer,kind);
+-- Six bytes of a hash name nearly always one record. Readers compare the rest.
+-- That an id has one row is not kept by a list, but by the one writer: it looks
+-- before it adds a record.
+CREATE INDEX IF NOT EXISTS sync_ids ON sync_records(a,substr(id,1,6));
+CREATE INDEX IF NOT EXISTS sync_signer ON sync_records(a,signer);
+CREATE INDEX IF NOT EXISTS sync_control ON sync_records(a,signer) WHERE kind IN (1,2);
+-- What a start looks through (whole_again).
+CREATE INDEX IF NOT EXISTS sync_damaged ON sync_records(a) WHERE damage IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_recheck ON sync_records(a,signer,id) WHERE status>1;
-CREATE INDEX IF NOT EXISTS sync_seal_candidates ON sync_records(a,signer,id) WHERE status=1;
 CREATE INDEX IF NOT EXISTS sync_held ON sync_records(a,signer,event,author_seq DESC,id) WHERE status=2;
-CREATE INDEX IF NOT EXISTS sync_reason ON sync_records(a,status,signer,author_seq,id);
 CREATE INDEX IF NOT EXISTS sync_key_wait ON sync_records(a,sender,key_id,id) WHERE status=3;
 CREATE INDEX IF NOT EXISTS sync_wraps ON sync_records(a,sender,key_id,id) WHERE kind=1;
 CREATE INDEX IF NOT EXISTS sync_wrap_page ON sync_records(a,sender,id) WHERE kind=1;
@@ -28,17 +38,6 @@ CREATE INDEX IF NOT EXISTS sync_edges ON sync_records(a,signer,recipient,sender,
 CREATE UNIQUE INDEX IF NOT EXISTS sync_push ON sync_records(a,seq) WHERE seq IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_unconfirmed ON sync_records(a,seq)
     WHERE seq IS NOT NULL AND own=1 AND delivered=0;
-
-CREATE TABLE IF NOT EXISTS sync_winners (
-    a BLOB NOT NULL, signer BLOB NOT NULL, event BLOB NOT NULL, id BLOB NOT NULL,
-    PRIMARY KEY(a,signer,event)
-);
-CREATE VIEW IF NOT EXISTS accepted_entries AS
-    SELECT w.rowid AS rowid, w.a AS audience_id, w.signer AS author_device,
-           w.event AS event_id, r.raw AS envelope_cbor, w.id AS entry_hash,
-           r.delivered, r.hour, r.unavailable
-      FROM sync_winners w JOIN sync_records r ON r.a=w.a AND r.id=w.id;
-CREATE INDEX IF NOT EXISTS sync_primary ON items(chat,primary_device,primary_event);
 
 CREATE TABLE IF NOT EXISTS sync_bodies (a BLOB PRIMARY KEY, body BLOB) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sync_attestations (
@@ -59,7 +58,7 @@ CREATE INDEX IF NOT EXISTS sync_seal_source ON sync_seals(a,seal_id,event,id);
 
 -- The key ends in the id. No record lookup is needed to fold a partial run.
 CREATE TABLE IF NOT EXISTS sync_keys (
-    a BLOB NOT NULL, s INTEGER NOT NULL, k BLOB NOT NULL,
+    a INTEGER NOT NULL, s INTEGER NOT NULL, k BLOB NOT NULL,
     PRIMARY KEY(a,s,k)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sync_dir (

@@ -27,6 +27,40 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
+  /// The disk with it may not answer for as long as it likes. [id]: it can be
+  /// left out here.
+  Widget _preparing(BuildContext context, UiState s, String name, int? id) {
+    final text = Text(
+      'Preparing ${isolated(name)}…',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      strutStyle: logStrut,
+      style: const TextStyle(fontSize: 13, color: Lalia.soft),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: id == null
+          ? text
+          : m.Row(
+              children: [
+                Flexible(child: text),
+                IconButton(
+                  tooltip: 'Leave out $name',
+                  constraints: BoxConstraints.tight(
+                    Size.square(buttonSize(context, 32)),
+                  ),
+                  padding: EdgeInsets.zero,
+                  iconSize: 16,
+                  onPressed: s.coreStopped == null
+                      ? () => store.dispatch(LeaveOut(id))
+                      : null,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+    );
+  }
+
   /// The message waits for this answer: a file is never left out unsaid.
   Widget _undecided(UiState s, int id, AddingFile file) {
     final name = splitPath(file.path).$2;
@@ -69,7 +103,7 @@ class ComposerBar extends StatelessWidget {
               row == null
                   ? 'An earlier text of this message was already sent.'
                   : 'An earlier text of this message was already sent: '
-                        '“${row.text}”',
+                        '“${_readable(s, row)}”',
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               strutStyle: logStrut,
@@ -77,7 +111,7 @@ class ComposerBar extends StatelessWidget {
             ),
             Wrap(
               children: [
-                if (row != null && s.canChange(row))
+                if (row != null && s.canEdit(row))
                   TextButton(
                     onPressed: () => store.dispatch(ChangeSent(chat)),
                     child: const Text('Change that message'),
@@ -101,7 +135,7 @@ class ComposerBar extends StatelessWidget {
       : max(kMinInteractiveDimension, 16 * scale);
 
   static double quoteHeight(BuildContext context, UiState s, String chat) =>
-      s.conv(chat).quote == null
+      s.conv(chat).quote == null && s.conv(chat).editing == null
       ? 0
       : max(buttonSize(context, 32), 19 * lineScale(context)) + 5;
 
@@ -109,7 +143,8 @@ class ComposerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = store.state;
     final scale = lineScale(context);
-    final error = s.conv(chat).commandError;
+    final edit = s.conv(chat).editing;
+    final error = edit == null ? s.conv(chat).commandError : null;
     final errorLine = error == null ? 0.0 : lineHeight * scale;
     final reason = s.core.networkReceiveOnly ? null : s.core.networkReadOnly;
     final status = reasonHeight(s, scale);
@@ -145,50 +180,50 @@ class ComposerBar extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (s.conv(chat).otherDrafts.isNotEmpty)
+                    if (edit == null && s.conv(chat).otherDrafts.isNotEmpty)
                       _drafts(context, s, chat),
                     if (s.fileWork(chat) != null)
                       FileWork(store: store, chat: chat),
                     if (s.canTransferIn(chat) && s.attachNotice != null)
                       _notice('file-offer-notice', s.attachNotice!),
+                    if (s.chat(chat)?.needsNewer ?? false)
+                      _notice(
+                        ident('needs-newer', chat),
+                        'This ${s.isDirect(chat) ? 'conversation' : 'channel'} '
+                        'has items that need a newer Lalia.',
+                      ),
                     // An empty field says it itself.
                     if (s.archived(chat) &&
-                        s.conv(chat).draft.isNotEmpty &&
+                        s.conv(chat).box.text.isNotEmpty &&
                         !s.hasCommand(chat))
                       _notice(
                         ident('archived', chat),
                         'This channel is archived. Your text stays here.',
                       ),
-                    for (final use in s.waitingFiles(chat))
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: MessageFile(
-                          store: store,
-                          chat: chat,
-                          named: use.file,
-                          use: use,
-                        ),
-                      ),
-                    for (final (at, name) in [
-                      for (final file in s.adding.values)
-                        (file.chat, splitPath(file.path).$2),
-                      for (final use in s.exchanging.values)
-                        (use.chat, use.file.name),
-                    ])
-                      if (at == chat)
+                    // They go with the next message, not with this edit.
+                    if (edit == null)
+                      for (final use in s.waitingFiles(chat))
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Text(
-                            'Preparing $name…',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            strutStyle: logStrut,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Lalia.soft,
-                            ),
+                          child: MessageFile(
+                            store: store,
+                            chat: chat,
+                            named: use.file,
+                            use: use,
                           ),
                         ),
+                    for (final held in s.held(chat))
+                      _Held(
+                        key: ValueKey(('held', held.id)),
+                        store: store,
+                        held: held,
+                      ),
+                    for (final MapEntry(:key, value: file) in s.adding.entries)
+                      if (file.chat == chat)
+                        _preparing(context, s, splitPath(file.path).$2, key),
+                    // The row of the file itself removes it.
+                    for (final use in s.exchanges(chat))
+                      _preparing(context, s, use.file.name, null),
                     for (final file in s.notTaken)
                       if (file.chat == chat)
                         Semantics(
@@ -209,9 +244,21 @@ class ComposerBar extends StatelessWidget {
                     for (final MapEntry(:key, value: file)
                         in s.undecided.entries)
                       if (file.chat == chat) _undecided(s, key, file),
-                    if (s.conv(chat).sentAs case final sent?)
+                    if (s.conv(chat).sentAs case final sent? when edit == null)
                       _alreadySent(s, chat, sent),
-                    if (above > 0) _quote(context, s, chat),
+                    if (edit?.error case final reason?)
+                      // It can hold a message of any length.
+                      ConstrainedBox(
+                        key: ValueKey(reason),
+                        constraints: BoxConstraints(
+                          maxHeight: 5 * lineHeight * scale,
+                        ),
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: _notice(ident('edit-error', chat), reason),
+                        ),
+                      ),
+                    if (above > 0) _above(context, s, chat),
                     if (error != null)
                       Semantics(
                         identifier: ident('command-error', chat),
@@ -240,7 +287,7 @@ class ComposerBar extends StatelessWidget {
                       passOn: passOn,
                       width: box.maxWidth,
                       inlineQuote: inline
-                          ? _quote(context, s, chat, inline: true)
+                          ? _above(context, s, chat, inline: true)
                           : null,
                       minHeight: composer,
                       maxHeight: max(
@@ -288,6 +335,7 @@ class ComposerBar extends StatelessWidget {
 
   Widget _notice(String identifier, String text) => Semantics(
     identifier: identifier,
+    liveRegion: true,
     container: true,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -376,19 +424,23 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
-  Widget _quote(
+  /// What the text in the box is, unless it is a plain message.
+  Widget _above(
     BuildContext context,
     UiState s,
     String id, {
     bool inline = false,
   }) {
+    final editing = s.conv(id).editing;
     final copy = s.conv(id).composer;
     final row = copy.legacyQuote ? null : s.replyTarget(id, copy.draft.quote);
     final pause = s.replyPause(id, copy);
     final network = s.core.networkId != null;
     final compact = network && lineScale(context) > 1.5;
     final excerpt = row == null ? '' : _excerpt(s, row);
-    final label = pause == null
+    final label = editing != null
+        ? 'Editing a message'
+        : pause == null
         ? 'Replying to $excerpt'
         : network
         ? 'Reply paused: ${pause.reason}${row == null ? '' : ' · $excerpt'}'
@@ -408,26 +460,36 @@ class ComposerBar extends StatelessWidget {
         children: [
           Expanded(
             child: Semantics(
-              identifier: ident('quote', id),
+              identifier: ident(editing == null ? 'quote' : 'editing', id),
               container: true,
               child: Text(
-                compact ? pause?.short ?? '↳ $excerpt' : label,
+                !compact
+                    ? label
+                    : editing != null
+                    ? 'Editing'
+                    : pause?.short ?? '↳ $excerpt',
                 semanticsLabel: label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: compact ? 12 : 13,
-                  color: network && pause != null ? Lalia.amber : Lalia.soft,
+                  color: network && pause != null && editing == null
+                      ? Lalia.amber
+                      : Lalia.soft,
                 ),
               ),
             ),
           ),
           IconButton(
-            tooltip: 'Cancel reply',
+            tooltip: editing == null ? 'Cancel reply' : 'Cancel editing',
             constraints: network
                 ? BoxConstraints.tight(Size.square(buttonSize(context, 32)))
                 : iconButtonSize(context, 32),
-            onPressed: () => store.dispatch(CancelQuote(id)),
+            onPressed: editing?.sent != null
+                ? null
+                : () => store.dispatch(
+                    editing == null ? CancelQuote(id) : CancelEdit(id),
+                  ),
             icon: const Glyph(Icons.close, size: 16),
           ),
         ],
@@ -505,7 +567,10 @@ class Composer extends StatelessWidget {
       store.dispatch(Submit(chat, nowMs: store.wallClock()));
 
   void _insert(String text, {bool separate = false}) {
-    if (store.state.activeChat != chat || !store.state.canCompose(chat)) return;
+    if (store.state.activeChat != chat ||
+        !store.state.canTypeIn(chat, passOn: false)) {
+      return;
+    }
     final value = controller.value;
     final range = value.selection.isValid
         ? value.selection
@@ -635,6 +700,18 @@ class Composer extends StatelessWidget {
     );
   }
 
+  Widget _pollButton(String name, double size) => Pressable(
+    identifier: ident('poll', chat),
+    label: 'Ask a poll in $name',
+    tooltip: true,
+    radius: Lalia.radius,
+    onTap: () => store.dispatch(OpenPoll(chat)),
+    child: SizedBox.square(
+      dimension: size,
+      child: const Center(child: Glyph(Icons.poll_outlined, size: 22)),
+    ),
+  );
+
   Widget _emojiButton(String name, double size) {
     final label = 'Insert emoji in $name';
     final enabled = store.state.canComposeIfVisible(chat);
@@ -714,22 +791,8 @@ class Composer extends StatelessWidget {
       return KeyEventResult.skipRemainingHandlers;
     }
     if (!isEnter(controller, event)) return KeyEventResult.ignored;
-    // Enter belongs to the note as soon as it becomes active.
     final active = store.state.activeChat;
     if (active == null) return KeyEventResult.ignored;
-    final note = store.state.notes[active];
-    if (note != null) {
-      // Browsers pass the platform's edit on. A native runner without
-      // the key fence would instead insert the newline in the chat.
-      if (passOn) return KeyEventResult.skipRemainingHandlers;
-      if (event is KeyDownEvent && store.state.canCompose(active)) {
-        final start = min(note.selBase, note.selExtent);
-        final end = max(note.selBase, note.selExtent);
-        final text = note.text.replaceRange(start, end, '\n');
-        store.dispatch(NoteInput(active, Typed(text, start + 1, start + 1)));
-      }
-      return KeyEventResult.handled;
-    }
     // The keyboard is with the active item as the model has it now: in
     // a composer that still holds the focus of the frame before, after
     // Alt+Down say, Enter sends the active item's draft, where what was
@@ -744,10 +807,15 @@ class Composer extends StatelessWidget {
     final name = s.labelName(chat, info.name);
     final send = buttonSize(context, 36);
     final canSend = s.canSubmitIfVisible(chat);
-    final pause = s.replyPause(chat, s.conv(chat).composer);
+    final edit = s.conv(chat).editing;
+    final pause = edit == null
+        ? s.replyPause(chat, s.conv(chat).composer)
+        : null;
     final sendLabel = switch (chat == safeChannel.id && s.core.networkSafeSend
         ? null
         : s.core.networkReadOnly) {
+      _ when edit?.sent != null => 'Saving…',
+      _ when edit != null && canSend => 'Save',
       _ when canSend && s.hasCommand(chat) => 'Run command',
       _ when s.isDiscord(chat) => 'Discord · Incoming only',
       _ when s.isNative(chat) && !s.listed(chat) =>
@@ -764,10 +832,10 @@ class Composer extends StatelessWidget {
         'Send to $name. Sending paused.',
       null when pause != null && s.core.networkId != null =>
         'Send to $name. Reply paused: ${pause.reason}.',
-      null when s.filesPause(chat) != null =>
+      null when edit == null && s.filesPause(chat) != null =>
         'Send to $name. ${s.filesPause(chat)}',
       null when !canSend && s.overTextLimit(chat) =>
-        'Send to $name. Shorten the message to $networkTextLimitLabel.',
+        '${edit == null ? 'Send to $name' : 'Save'}. Shorten the message to $networkTextLimitLabel.',
       null => 'Send to $name',
     };
     final stopped = s.coreStopped != null;
@@ -787,13 +855,17 @@ class Composer extends StatelessWidget {
     final showEmoji =
         !incoming &&
         !touch &&
-        width >= (single ? 320 : 400) * iconScale(context);
+        width >= (single ? 300 : 400) * iconScale(context);
     final showGif =
         !incoming &&
         store.klipy.configured &&
         chat != safeChannel.id &&
         !s.core.textOnly &&
         width >= (single ? 320 : 360) * iconScale(context);
+    final showPoll =
+        !incoming &&
+        s.canAsk(chat) &&
+        width >= (single ? 300 : 400) * iconScale(context);
     final number = s.numbers[chat];
     // Compact headers omit shortcut numbers. Keep the name here too unless
     // enlarged text or a reply leaves room for only the shortcut.
@@ -879,8 +951,9 @@ class Composer extends StatelessWidget {
               ),
             ),
           if (showGif) _gifButton(name, send),
+          if (showPoll) _pollButton(name, send),
           if (showEmoji) _emojiButton(name, send),
-          if (showEmoji || showGif) ...[
+          if (showEmoji || showGif || showPoll) ...[
             Padding(
               padding: const EdgeInsets.only(left: 4, right: 12),
               child: SizedBox(
@@ -992,7 +1065,11 @@ class Composer extends StatelessWidget {
                         hint: Padding(
                           padding: const EdgeInsets.only(left: 5),
                           child: Text(
-                            stopped
+                            edit != null
+                                ? s.needsText(chat, edit.msg)
+                                      ? 'Write something, or delete the message'
+                                      : 'Its files stay without words'
+                                : stopped
                                 ? 'Lalia has stopped; your draft is kept'
                                 : incoming
                                 ? 'Incoming only · /help for commands'
@@ -1042,7 +1119,9 @@ class Composer extends StatelessWidget {
                       }
                     : null,
                 icon: Glyph(
-                  incoming || s.hasCommand(chat)
+                  edit != null
+                      ? Icons.check
+                      : incoming || s.hasCommand(chat)
                       ? Icons.terminal
                       : Icons.send_outlined,
                   size: 19,
@@ -1051,6 +1130,65 @@ class Composer extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// A message that has not gone, because a disk has not answered. Most do at
+/// once, so this comes on the screen gently.
+class _Held extends StatelessWidget {
+  const _Held({super.key, required this.store, required this.held});
+  final Store store;
+  final NotGone held;
+
+  @override
+  Widget build(BuildContext context) {
+    final files = held.files.join(', ');
+    final waits = files.isEmpty
+        ? 'Waits for the message before it'
+        : 'Waiting for the disk with $files';
+    final words = held.words.trim().split('\n').first;
+    final still = MediaQuery.disableAnimationsOf(context);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: still ? 0 : 400),
+      curve: const Interval(0.5, 1),
+      builder: (context, shown, child) => IgnorePointer(
+        ignoring: shown < 1,
+        child: ClipRect(
+          child: Align(
+            alignment: Alignment.topLeft,
+            heightFactor: shown,
+            child: child,
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: m.Row(
+          children: [
+            Flexible(
+              child: Text(
+                words.isEmpty ? waits : '$waits: $words',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                strutStyle: logStrut,
+                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              ),
+            ),
+            if (held.id case final id?)
+              TextButton(
+                onPressed: store.state.coreStopped == null
+                    ? () => store.dispatch(TakeBack(id))
+                    : null,
+                child: Text(
+                  'Take back',
+                  semanticsLabel: 'Take back ${words.isEmpty ? files : words}',
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

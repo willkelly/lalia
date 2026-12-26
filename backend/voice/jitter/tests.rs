@@ -31,12 +31,32 @@ fn a_single_frame_starts_at_the_deadline_then_conceals_fades_and_stops() {
     assert!(block[BLOCK - 1].abs() < 0.005);
     assert_eq!(playout.render(4800, &mut block).unwrap(), Source::Silent);
     assert_eq!(block, [0.; BLOCK]);
-    assert!(!playout.push(25, 4800, &data).unwrap());
+    assert!(!playout.push(23, 4800, &data).unwrap());
     assert!(playout.push(500, 4800, &data).unwrap());
     assert_eq!(playout.render(5280, &mut block).unwrap(), Source::Silent);
     assert_eq!(playout.render(6720, &mut block).unwrap(), Source::Silent);
     assert_eq!(playout.buffered(), 0);
     assert!(!playout.push(500, 7200, &data).unwrap());
+}
+
+#[test]
+fn a_packet_that_is_only_late_is_heard() {
+    let data = packet();
+    let mut playout = Playout::new().unwrap();
+    let mut block = [0.; BLOCK];
+    playout.push(23, 0, &data).unwrap();
+    for (at, source) in [
+        (1920, Source::Real),
+        (2400, Source::Real),
+        (2880, Source::Concealed),
+    ] {
+        assert_eq!(playout.render(at, &mut block).unwrap(), source);
+    }
+    assert!(playout.push(24, 3360, &data).unwrap());
+    // After the 20 ms that are filled already.
+    let sources = [3360, 3840, 4320].map(|at| playout.render(at, &mut block).unwrap());
+    assert_eq!(sources[2], Source::Real);
+    assert!(!playout.push(24, 4800, &data).unwrap());
 }
 
 #[test]
@@ -99,7 +119,7 @@ fn independent_capture_clocks_stay_audible_without_periodic_gaps() {
 }
 
 #[hegel::test(test_cases = 48)]
-fn reorder_loss_and_bursts_never_replay_or_exceed_the_target_plus_two(tc: TestCase) {
+fn reorder_loss_and_bursts_never_replay_or_exceed_the_limit(tc: TestCase) {
     let data = packet();
     let mut playout = Playout::new().unwrap();
     let mut block = [0.; BLOCK];
@@ -126,19 +146,15 @@ fn reorder_loss_and_bursts_never_replay_or_exceed_the_target_plus_two(tc: TestCa
             highest = highest.max(seq);
             if playout.push(seq, at, &data).unwrap() {
                 assert!(!playout.push(seq, at, &data).unwrap());
-                // A new spurt can replace the entire queue with one packet.
-                if playout.buffered() == 1 {
-                    pending.clear();
-                }
                 assert!(pending.insert(seq));
             }
-            // Overflow and target shrink drop the furthest future audio.
+            // Overflow drops the oldest audio.
             while pending.len() > playout.buffered() {
-                pending.pop_last();
+                recent = pending.pop_first().unwrap();
             }
             assert_eq!(pending.len(), playout.buffered());
             assert!((1..=6).contains(&playout.target_packets()));
-            assert!(playout.buffered() <= playout.target_packets() + 2);
+            assert!(playout.buffered() <= LIMIT);
         }
         let source = playout.render(at, &mut block).unwrap();
         // Only rendering consumes the front. Probe the newest consumed
@@ -153,7 +169,7 @@ fn reorder_loss_and_bursts_never_replay_or_exceed_the_target_plus_two(tc: TestCa
             assert_eq!(block, [0.; BLOCK]);
         }
     }
-    playout.flush().unwrap();
+    playout.flush();
     assert_eq!(
         playout.render(84 * 480, &mut block).unwrap(),
         Source::Silent
@@ -162,38 +178,144 @@ fn reorder_loss_and_bursts_never_replay_or_exceed_the_target_plus_two(tc: TestCa
 }
 
 #[test]
-fn discontinuities_fade_before_new_audio_but_revocation_never_drains() {
+fn a_gap_fades_before_new_audio_but_revocation_never_drains() {
     let data = packet();
-    for (seq, arrival) in [(9, 1440), (2, 3841)] {
-        for revoke in [false, true] {
-            let mut p = Playout::new().unwrap();
-            let mut block = [0.; BLOCK];
-            p.push(0, 0, &data).unwrap();
-            p.push(1, 960, &data).unwrap();
-            // Delay the first render in the long-gap case so the
-            // previous talk spurt is active, not already silent.
-            let mut at = if seq == 2 { 2880 } else { 960 };
-            while at < arrival {
-                p.render(at, &mut block).unwrap();
-                at += 480;
-            }
-            let last = block[BLOCK - 1];
-            assert_ne!(last, 0.);
+    for revoke in [false, true] {
+        let mut p = Playout::new().unwrap();
+        let mut block = [0.; BLOCK];
+        for (seq, arrival) in [(0, 0), (1, 960), (9, 960), (10, 960)] {
             assert!(p.push(seq, arrival, &data).unwrap());
-            assert_eq!(p.target_packets(), if seq == 2 { 2 } else { 1 });
-            assert!(!p.push(seq - 1, arrival, &data).unwrap());
-            assert!(!p.push(u32::MAX, arrival, &data).unwrap());
-            if revoke {
-                p.flush().unwrap();
-                assert_eq!(p.render(at, &mut block).unwrap(), Source::Silent);
-                assert_eq!(block, [0.; BLOCK]);
-            } else {
-                assert_eq!(p.render(at, &mut block).unwrap(), Source::Concealed);
-                assert_eq!(block[0], last);
-                assert!(block.windows(2).all(|w| w[0].abs() >= w[1].abs()));
-                assert_eq!(block[BLOCK - 1], 0.);
-                assert!(p.push(seq + 1, arrival + 480, &data).unwrap());
-                assert_eq!(p.render(at + 480, &mut block).unwrap(), Source::Real);
+        }
+        // What was said before the gap is heard to its end.
+        for n in 2..5 {
+            assert_eq!(p.render(480 * n, &mut block).unwrap(), Source::Real);
+        }
+        if revoke {
+            p.flush();
+            assert_eq!(p.render(2400, &mut block).unwrap(), Source::Silent);
+            assert_eq!(block, [0.; BLOCK]);
+            continue;
+        }
+        p.render(2400, &mut block).unwrap();
+        let gap: Vec<_> = (6..16)
+            .map(|n| {
+                let source = p.render(480 * n, &mut block).unwrap();
+                (source, block[BLOCK - 1].abs())
+            })
+            .collect();
+        let real = gap.iter().position(|(s, _)| *s == Source::Real).unwrap();
+        assert!(real > 0 && gap[real - 1].1 < 0.005, "{gap:?}");
+        assert!(!p.push(8, 7680, &data).unwrap());
+    }
+}
+
+/// A tone whose packets are late now and then. What fills the gap fades away,
+/// and the tone comes back in the middle of a wave: that must not click.
+#[hegel::test(test_cases = 48)]
+fn sound_that_comes_late_goes_on_without_a_click(tc: TestCase) {
+    let up_to = |max| tc.draw(gs::integers::<u32>().max_value(max));
+    let mut encoder = Encoder::new().unwrap();
+    let mut p = Playout::new().unwrap();
+    let mut out = [0.; BLOCK];
+    // One wave does not fit into a packet, so each gap ends elsewhere in it.
+    let pitch = 0.02 + 0.0001 * up_to(100) as f32;
+    let mut packets = Vec::new();
+    let mut late = 0;
+    let mut last = 0.;
+    for n in 0..160_u32 {
+        let mut opus = Vec::new();
+        for half in 0..2 {
+            let at = usize::try_from(2 * n + half).unwrap() * BLOCK;
+            let tone = std::array::from_fn(|i| 0.3 * ((at + i) as f32 * pitch).sin());
+            let at = u64::try_from(at).unwrap();
+            if let Some(packet) = encoder.capture(at, &tone).unwrap() {
+                opus = packet.to_vec();
+            }
+        }
+        packets.push((n, opus));
+        if late == 0 && n % 20 == 10 {
+            late = 3 + up_to(6);
+        }
+        late = late.saturating_sub(1);
+        let at = u64::from(n) * PERIOD;
+        if late == 0 {
+            for (sequence, opus) in packets.drain(..) {
+                p.push(sequence, at, &opus).unwrap();
+            }
+        }
+        for half in 0..2 {
+            p.render(at + half * 480, &mut out).unwrap();
+            for sample in out {
+                // The first packet may begin loud.
+                assert!(n < 8 || f32::abs(sample - last) < 0.03, "a click");
+                last = sample;
+            }
+        }
+    }
+}
+
+/// A turn begins with eight packets at once. The silent ones are skipped at
+/// once, and the first pause gives back the delay of the others.
+#[hegel::test(test_cases = 48)]
+fn a_turn_that_begins_with_its_past_is_soon_in_time(tc: TestCase) {
+    let up_to = |max| tc.draw(gs::integers::<u32>().max_value(max));
+    let mut encoder = Encoder::new().unwrap();
+    let mut p = Playout::new().unwrap();
+    let mut out = [0.; BLOCK];
+    let mut speaks = |n: u32, spoken: bool| {
+        let mut opus = None;
+        for half in 0..2 {
+            let at = usize::try_from(2 * n + half).unwrap() * BLOCK;
+            let tone = std::array::from_fn(|i| {
+                0.2 * f32::from(u8::from(spoken)) * ((at + i) as f32 * 0.05).sin()
+            });
+            let at = u64::try_from(at).unwrap();
+            opus = encoder.capture(at, &tone).unwrap().map(<[u8]>::to_vec);
+        }
+        opus.unwrap()
+    };
+    let mut n = 0;
+    for _ in 0..12 {
+        // How much of the past is silent, then words, a pause, words.
+        let silent = up_to(7);
+        let words = 9 + up_to(40);
+        let pause = 15;
+        let mut waiting = Vec::new();
+        let begins = n;
+        for turn in 0..words + pause + 10 {
+            let spoken = turn >= silent && !(words..words + pause).contains(&turn);
+            waiting.push((n, speaks(n, spoken)));
+            n += 1;
+            let at = u64::from(n) * PERIOD;
+            if turn >= 7 {
+                for (sequence, opus) in waiting.drain(..) {
+                    assert!(p.push(sequence, at, &opus).unwrap());
+                }
+            }
+            for half in 0..2 {
+                p.render(at + half * 480, &mut out).unwrap();
+            }
+            // A target of one packet, and one more while a frame is played.
+            let extra = match turn {
+                0..=12 => 9,
+                _ if turn < words + pause => 10 - silent as usize,
+                _ => 2,
+            };
+            assert!(
+                p.buffered() <= extra && p.target_packets() <= 2,
+                "{} wait for {} in turn {begins}, packet {turn}, {silent} silent",
+                p.buffered(),
+                p.target_packets()
+            );
+        }
+        // Nothing is sent, and my speaker goes on.
+        let gap = 20 + up_to(100);
+        for _ in 0..gap {
+            speaks(n, false);
+            n += 1;
+            for half in 0..2 {
+                p.render(u64::from(n) * PERIOD + half * 480, &mut out)
+                    .unwrap();
             }
         }
     }

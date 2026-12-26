@@ -43,7 +43,13 @@ struct Jobs<'a> {
     h: &'a mut History,
     /// Who signed anything saved in a room, by device.
     signers: Vec<BTreeSet<(Room, u8)>>,
+    /// Who signed a wrap that is saved in a room, by device. It stays saved
+    /// while its signer is removed, also when it is no longer compared.
+    wraps: Vec<BTreeSet<(Room, u8)>>,
     blocked: Vec<Blocked>,
+    /// Rooms that wait for Share. The change of a signer ended the cover of
+    /// its saved wraps there.
+    uncovered: Vec<BTreeSet<Room>>,
     /// How far the enumeration of a changed signer came.
     cursors: Vec<BTreeMap<u8, Vec<u8>>>,
     /// Blocked by a first record of a signer after a session could start.
@@ -62,7 +68,36 @@ impl Jobs<'_> {
     }
 
     fn ready(&self, i: usize, r: Room) -> bool {
+        self.counted(i, r) && !self.uncovered[i].contains(&r)
+    }
+
+    /// No signer blocks this room.
+    fn counted(&self, i: usize, r: Room) -> bool {
         self.blocked[i].keys().all(|&(room, _)| room != r)
+    }
+
+    /// The rooms and signers of the wraps that are compared with peers now.
+    fn compared(&self, i: usize) -> BTreeSet<(Room, u8)> {
+        let n = self.node(i);
+        let rows = |r: Room| n.inclusion_page(r.a(), 0, 1000).unwrap().2;
+        let all = SHARED
+            .into_iter()
+            .flat_map(|r| rows(r).into_iter().map(move |row| (r, row)));
+        all.filter(|(r, row)| n.record(r.a(), row.key.id()).unwrap().unwrap().kind == Kind::Wrap)
+            .map(|(r, row)| (r, share::device(row.signer)))
+            .collect()
+    }
+
+    /// The rooms and signers of the saved wraps that a full peer accepts from
+    /// this device, by the rules of the share model.
+    fn covering(&self, i: usize) -> BTreeSet<(Room, u8)> {
+        let p = &self.h.peers[i];
+        let covers = |&(r, by): &(Room, u8)| {
+            // This judges the signer, with this device at the other ends.
+            let wrap = Wrap::new(by, p.seed, Key(p.seed, 0), 0);
+            p.model.covers(r, wrap)
+        };
+        self.wraps[i].iter().copied().filter(covers).collect()
     }
 
     /// A received record can bring a new signer to a room at any time. Take
@@ -137,8 +172,20 @@ impl Jobs<'_> {
             head = head.with(d, kind);
             changed.push((d, kind == Missing));
         }
-        self.h.service(head).await;
+        let mut before = Vec::new();
         for i in 0..self.h.peers.len() {
+            let compared = self.compared(i);
+            self.wraps[i].extend(&compared);
+            before.push((self.covering(i), compared));
+        }
+        self.h.service(head).await;
+        for (i, (before, compared)) in before.into_iter().enumerate() {
+            let after = self.covering(i);
+            let ended: BTreeSet<_> = before.difference(&after).copied().collect();
+            if !ended.is_subset(&compared) {
+                t.observed("N", "job", "blocked", "removedAgain", "blocked");
+            }
+            self.uncovered[i].extend(ended.into_iter().map(|(r, _)| r));
             for &(d, _) in &changed {
                 self.cursors[i].insert(d, Vec::new());
             }
@@ -173,6 +220,19 @@ impl Jobs<'_> {
                 continue;
             }
             assert!(ran);
+            if old.kind == JobKind::Share {
+                let next = after
+                    .iter()
+                    .find(|j| (j.position.kind, j.position.audience) == (old.kind, old.audience));
+                // A new cause during the last page keeps the wait only if it
+                // came first. Just its mark tells.
+                let over = next.is_none_or(|j| {
+                    j.position.generation != old.generation && j.partial.records == 0
+                });
+                if over {
+                    self.uncovered[i].retain(|r| Some(r.a()) != old.audience);
+                }
+            }
             let Some(d) = old.signer.map(share::device) else {
                 continue;
             };
@@ -222,6 +282,11 @@ impl Jobs<'_> {
                             .all(|row| head.listed(share::device(row.signer)))
                     );
                     t.observed("N", "job", "blocked", "lastCurrentFinishes", "ready");
+                    return;
+                }
+                if self.counted(i, r) {
+                    let open = self.node(i).inclusion_page(r.a(), 0, 1).unwrap().1;
+                    assert!(!open, "{r:?} opened before Share has run");
                     return;
                 }
                 "otherSignerCompletes"
@@ -361,7 +426,9 @@ async fn run(h: &mut History, posts: &[(usize, Room)], acts: &[Act], tail: &[Act
         .collect::<BTreeSet<_>>();
     let mut jobs = Jobs {
         signers: vec![signers; 3],
+        wraps: vec![BTreeSet::new(); 3],
         blocked: vec![Blocked::new(); 3],
+        uncovered: vec![BTreeSet::new(); 3],
         cursors: vec![BTreeMap::new(); 3],
         late: BTreeSet::new(),
         posts: h.posts.keys().copied().collect(),
@@ -382,7 +449,7 @@ async fn run(h: &mut History, posts: &[(usize, Room)], acts: &[Act], tail: &[Act
         jobs.act(act, t).await;
     }
     for i in 0..3 {
-        while !jobs.blocked[i].is_empty() {
+        while !(jobs.blocked[i].is_empty() && jobs.uncovered[i].is_empty()) {
             assert!(jobs.step(i, t).await);
         }
     }
@@ -399,6 +466,7 @@ fn inclusion_work_blocks_an_audience() {
         ["N", "job", "blocked", "concurrentWrite", "blocked"],
         ["N", "job", "blocked", "lastCurrentFinishes", "ready"],
         ["N", "job", "blocked", "otherSignerCompletes", "blocked"],
+        ["N", "job", "blocked", "removedAgain", "blocked"],
         ["N", "job", "blocked", "reopen", "blocked"],
         ["N", "job", "blocked", "staleGeneration", "blocked"],
         ["N", "job", "ready", "reversal", "blocked"],
@@ -418,6 +486,18 @@ fn inclusion_work_blocks_an_audience() {
         };
         // Every history removes both signers, then returns them.
         let mut acts = vec![Act::Flip([true, true])];
+        let mut posts = posts;
+        // In some, the first one is back in between and gone again before two
+        // devices compare its wraps anew. With Share queued last, only that
+        // keeps the room shut.
+        if below(4) == 0 {
+            posts.insert(0, (1, Channel));
+            let first = Act::Flip([true, false]);
+            acts.extend([Act::Finish(0), Act::Finish(2), first, first]);
+            for i in [0, 2] {
+                acts.extend([Act::Reverse(i, [false, true]), Act::Finish(i)]);
+            }
+        }
         for _ in 0..8 + below(16) {
             acts.push(match below(10) {
                 0 => Act::Flip(which()),
@@ -518,8 +598,22 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
         ..Limits::default()
     };
     h.relimit(1, limits).await;
+    // The wraps of the revoked device cover no more, so the chat is shut until
+    // Share has run. The hub keeps its seals back.
+    while h.shares(0, r) {
+        assert!(h.peers[0].node.step_due(Some(Class::Job)).await.unwrap());
+    }
     if plan.recounted {
         while h.peers[1].node.step_due(None).await.unwrap() {}
+    } else {
+        // A long count goes on after Share. A full disk holds back a short one.
+        let n = &h.peers[1].node;
+        let who = (JobKind::Recount, Some(a), Some(id(3)));
+        let mut jobs = n.jobs(0).unwrap().into_iter().map(|j| j.position);
+        let count = jobs
+            .find(|p| (p.kind, p.audience, p.signer) == who)
+            .unwrap();
+        order::hold(n, a, &count, &mut 0).await;
     }
     let before = limits::charged(&h.peers[1].node, a, id(3));
     h.connected = Some(h.connect_edge(1, false).await);
@@ -557,8 +651,7 @@ async fn refuse(h: &mut History, plan: &Refusal, t: &mut Trace) {
     h.disconnect_edge(1, cut, t).await;
 
     let receipt = h.peers[0].node.leave(a, stream::request()).await.unwrap();
-    let node = h.peers[0].node.clone();
-    node.shutdown().await.unwrap();
+    h.peers[0].node.shutdown().await.unwrap();
     let fault = DiskCorruption::CorruptSyncRecord {
         audience_id: a,
         id: receipt.id,

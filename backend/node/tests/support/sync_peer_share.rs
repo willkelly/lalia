@@ -70,6 +70,15 @@ impl Original {
             stamp: None,
         }
     }
+
+    /// A Wrap that a Share job signed, not a command.
+    pub(super) fn shared(r: Room, hash: EntryHash, p: &Peer, row: &Record, symbol: Key) -> Self {
+        assert_eq!((row.kind, row.status), (Kind::Wrap, Status::Control));
+        Self {
+            shared: true,
+            ..Self::local(r, hash, p, row, symbol)
+        }
+    }
 }
 
 impl History {
@@ -82,14 +91,16 @@ impl History {
             let mut posts = 0;
             let mut command = 0;
             let mut share = 0;
-            let mut own = 0;
             for (&(r, _), original) in self
                 .originals
                 .iter()
                 .filter(|(_, o)| o.env.signer == id(p.seed))
             {
-                // Settings go from one device of a person to the other.
-                own += usize::from(r == Personal);
+                // What one leaf wrote reaches the other one over the hub.
+                let other = |q: &&Peer| q.seed != 1 && q.seed != p.seed;
+                let reads = |q: &Peer| q.model.reads(r, q.seed);
+                relay +=
+                    usize::from(p.seed != 1 && self.peers.iter().find(other).is_some_and(reads));
                 if original.shared {
                     assert!(original.wrap.is_some());
                     share += 1;
@@ -102,10 +113,12 @@ impl History {
                     posts += 1;
                 }
             }
-            assert_eq!(attestations, PRIVATE.len());
-            if self.peers.len() == 3 && p.seed != 1 {
-                relay += attestations + posts + command + share - own;
-            }
+            let private = if p.seed == profile::BRIDGE {
+                0
+            } else {
+                PRIVATE.len()
+            };
+            assert_eq!(attestations, private);
             shares += share;
             entries += posts;
             eprintln!(
@@ -115,7 +128,8 @@ impl History {
         }
         assert_eq!(shares, self.shared);
         let (resent, dropped) = (self.restored.resent, self.restored.dropped);
-        assert_eq!(entries, self.posts.len() + resent - dropped);
+        let beside = self.features.beside();
+        assert_eq!(entries, self.posts.len() + resent - dropped - beside);
         let since = |cell| totals.of(cell) - start.of(cell);
         let (confirmations, rotations, walk, push, relayed) = (
             since(seen::CONFIRMATIONS),
@@ -132,17 +146,17 @@ impl History {
                 - 1
         };
         let expected: usize = self.originals.keys().map(|&(r, _)| others(r)).sum();
-        assert_eq!(walk + push, expected);
-        assert_eq!(relay, relayed);
+        assert_eq!(walk + push + since(seen::LEARNED), expected);
+        assert_eq!(relay, relayed + since(seen::LEARNED_RELAYS));
         assert_eq!(entries, since(seen::POSTS) - dropped);
-        let losses = usize::from(self.unsent.is_some());
+        let losses = usize::from(self.unsent.is_some()) + self.restored.unsent;
         assert_eq!(since(seen::WRITER_LOSSES), losses);
         assert_eq!(since(seen::WRITER_REGAINS), losses);
-        let damaged = usize::from(self.damaged.is_some());
+        let damaged = usize::from(self.damaged.is_some()) + self.restored.damaged;
         assert_eq!(since(seen::DAMAGED_WRAPS), damaged);
         assert_eq!(since(seen::REPAIRED_WRAPS), damaged);
         if let Some((d, r, h)) = self.unsent {
-            let writer = &self.peers[usize::from(d - 1)];
+            let writer = &self.peers[self.index(d)];
             assert!(writer.node.record(r.a(), h).unwrap().unwrap().delivered);
         }
         assert_eq!(
@@ -158,12 +172,13 @@ impl History {
     // A symbol names the sender and the generation of its outbound key.
     // Random ids are bound only by the first command of that generation.
     fn symbol(&self, r: Room, sender: DeviceId, key: KeyId) -> Key {
-        self.keys
-            .iter()
-            .find_map(|(&(room, k), &bound)| {
-                (room == r && id(k.0) == sender && bound == key).then_some(k)
-            })
-            .expect("unknown sender key")
+        self.bound(r, sender, key).expect("unknown sender key")
+    }
+
+    pub(super) fn bound(&self, r: Room, sender: DeviceId, key: KeyId) -> Option<Key> {
+        self.keys.iter().find_map(|(&(room, k), &bound)| {
+            (room == r && id(k.0) == sender && bound == key).then_some(k)
+        })
     }
 
     pub(super) fn installed(&self, book: &PersistedKeyBook) -> BTreeMap<(Room, Key), bool> {
@@ -207,10 +222,41 @@ impl History {
         original
     }
 
+    /// Every saved wrap before this sequence counts, whoever signed it.
+    pub(super) fn give_up(&mut self, i: usize, end: i64) {
+        let p = &self.peers[i];
+        let sending = p.model.keys.iter().filter(|(_, out)| **out);
+        let given_up: Vec<_> = sending
+            .map(|(&key, _)| key)
+            .filter(|&(r, k)| {
+                let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
+                rows.iter().take_while(|row| row.sequence < end).any(|row| {
+                    let w = p.node.record(r.a(), row.key.id()).unwrap().unwrap();
+                    w.kind == Kind::Wrap && w.key_id == Some(self.keys[&(r, k)]) && {
+                        let to = share::device(w.recipient.unwrap());
+                        p.model.barred(r, share::device(w.signer), to)
+                    }
+                })
+            })
+            .collect();
+        for key in given_up {
+            self.peers[i].model.keys.insert(key, false);
+        }
+    }
+
+    /// This book was read after `give_up`. A wrap that came in since then
+    /// counts only if the book shows it.
+    pub(super) fn give_up_by(&mut self, i: usize, book: &BTreeMap<(Room, Key), bool>) {
+        let sure = self.peers[i].model.keys.clone();
+        self.give_up(i, i64::MAX);
+        for (key, out) in &mut self.peers[i].model.keys {
+            *out |= sure[key] && book.get(key) == Some(&true);
+        }
+    }
+
     // Reconstruct exactly the prefix visible to the job. A concurrent
     // incoming batch either precedes the entire local commit or follows it.
-    pub(super) fn view(&self, p: &Peer, r: Room, through: i64) -> Model {
-        let mut m = p.model.clone();
+    pub(super) fn prefix(&self, mut m: Model, p: &Peer, r: Room, through: i64) -> Model {
         let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
         for row in rows.into_iter().take_while(|row| row.sequence <= through) {
             let hash = row.key.id();
@@ -227,6 +273,11 @@ impl History {
                 m.save(r, w.by, Some(w), original.env.clone(), row.origin, p.now);
             }
         }
+        m
+    }
+
+    pub(super) fn view(&self, p: &Peer, r: Room, through: i64) -> Model {
+        let m = self.prefix(p.model.clone(), p, r, through);
         for &(a, k) in m.keys.keys() {
             if a == r && k.0 != p.seed {
                 assert!(
@@ -271,6 +322,12 @@ impl History {
 
     pub(super) async fn step(&mut self, i: usize) -> bool {
         self.check_acks();
+        self.learn_chats();
+        // The automatic worker takes every turn itself.
+        if self.peers[i].auto {
+            self.absorb();
+            return false;
+        }
         self.sample(i);
         self.look(i);
         let p = &self.peers[i];
@@ -278,16 +335,52 @@ impl History {
         let pending = p.node.jobs(0).unwrap();
         let pages = self.before_pages(i, &pending);
         let unread = self.covering_unread(p);
-        let ran = p.node.step_due(None).await.unwrap();
+        let mark = p.mark();
+        let result = p.node.step_due(None).await;
+        // A failed page keeps its work and still uses up the turn.
+        let ran = p.attempt(mark, result).unwrap_or(true);
         if ran && !pages.is_empty() {
             let after = p.node.jobs(0).unwrap();
             for page in pages {
                 page.check(i, self, &after);
             }
         }
+        self.give_up(i, i64::MAX);
+        let book = self.peers[i].node.observe_snapshot().unwrap();
+        let installed = self.installed(&book.key_book().unwrap());
+        self.give_up_by(i, &installed);
         let p = &self.peers[i];
-        let book = p.node.observe_snapshot().unwrap().key_book().unwrap();
-        let installed = self.installed(&book);
+        // Name the output of this turn first. An automatic peer may have
+        // received it already, and may have signed originals of its own.
+        let mut outputs = Vec::new();
+        for (r, high) in before {
+            let (_, _, rows) = p.node.inclusion_page(r.a(), high, 1000).unwrap();
+            let local: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    // An introduction brings the attestation of another
+                    // device. A learner's own is known before it is signed.
+                    let known = self.originals.get(&(r, row.key.id()));
+                    row.origin.is_none()
+                        && !self.removed.contains_key(&(p.seed, r, row.key.id()))
+                        && !((self.learning() || row.signer != id(p.seed))
+                            && known.is_some_and(|o| o.env.domain == trust::DOMAIN_ATTESTATION))
+                })
+                .collect();
+            for row in &local {
+                let hash = row.key.id();
+                let saved = p.node.record(r.a(), hash).unwrap().unwrap();
+                if saved.kind != Kind::Wrap {
+                    continue; // Checked by its kind below.
+                }
+                let (sender, key) = (saved.sender.unwrap(), saved.key_id.unwrap());
+                let original = Original::shared(r, hash, p, &saved, self.symbol(r, sender, key));
+                assert!(self.originals.insert((r, hash), original).is_none());
+            }
+            outputs.push((r, local));
+        }
+        self.absorb();
+        let p = &self.peers[i];
         for (key, out) in &p.model.keys {
             assert_eq!(installed.get(key), Some(out));
         }
@@ -300,7 +393,7 @@ impl History {
                 .find(|&key| !p.model.keys.contains_key(key))
                 .unwrap();
             assert!(ran && (sender_key.0 != p.seed || self.restored.lost_key(room, sender_key)));
-            let view = self.view(p, room, i64::MAX);
+            let view = self.latest(i, room);
             let addressed: BTreeSet<_> = view
                 .effective(room)
                 .filter_map(|(_, w)| (w.to == p.seed && w.key.0 == sender_key.0).then_some(w.key))
@@ -311,16 +404,16 @@ impl History {
                 }
             }
         }
-        for (r, high) in before {
-            let (_, _, rows) = p.node.inclusion_page(r.a(), high, 1000).unwrap();
-            let local: Vec<_> = rows
-                .iter()
-                .filter(|row| {
-                    row.origin.is_none() && !self.removed.contains_key(&(p.seed, r, row.key.id()))
-                })
-                .collect();
+        for (r, local) in outputs {
             let Some(first) = local.first() else { continue };
+            let p = &self.peers[i];
             let saved = p.node.record(r.a(), first.key.id()).unwrap().unwrap();
+            if saved.kind == Kind::Attestation {
+                // The chat became known after `work` looked for one.
+                assert!(ran && local.len() == 1);
+                self.attested(i, r);
+                continue;
+            }
             if saved.kind == Kind::Seal {
                 assert!(ran && local.len() == 1);
                 self.check_seal(i, r, &saved);
@@ -336,7 +429,9 @@ impl History {
                     pos.kind == JobKind::Share
                         && pos.audience == Some(r.a())
                         && pos.cursor.is_empty()
-                })
+                }),
+                "no Share job in {r:?} at {} for {local:?} since {before:?} in {pending:?}",
+                p.seed
             );
             assert_eq!(installed, p.model.keys);
             let mut view = self.view(p, r, first.sequence - 1);
@@ -367,16 +462,12 @@ impl History {
                     saved.sender.unwrap(),
                     saved.key_id.unwrap(),
                 );
-                let mut original =
-                    Original::local(r, hash, p, &saved, self.symbol(r, need.1, need.2));
-                original.shared = true;
                 assert_eq!(
                     owed.pop_first(),
                     Some(need),
                     "unexpected local Wrap signer={} origin=None tuple={need:?} status=Control {r:?} {hash:?}",
                     p.seed
                 );
-                assert!(self.originals.insert((r, hash), original).is_none());
                 self.shared += 1;
                 eprintln!(
                     "peer-share local={} room={r:?} seq={} kind=Wrap origin=None status=Control recipient={} sender={} key={} linked={}",

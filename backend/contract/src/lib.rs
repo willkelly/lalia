@@ -32,10 +32,15 @@ pub enum ItemAim {
     Create,
     On(Vec<u8>),
     Slot(Vec<u8>),
-    /// Forward-unknown newer format/variant: kept silent & unassigned until app upgrades.
-    ForwardUnknown {
+    /// From a later version. It changes the item that it names, else it gets
+    /// a row of its own. Its time is only a guess, unless `signed_time_ms`
+    /// says that this version can read it.
+    Newer {
+        on: Option<Vec<u8>>,
         signed_time_ms: Option<i64>,
     },
+    /// A kind that no version uses any more. It shows nothing.
+    Retired,
     /// Malformed payload: NEVER folded into any item; gets its own T3 damage row keyed by `nr`.
     Damaged {
         signed_time_ms: Option<i64>,
@@ -46,7 +51,7 @@ pub enum ItemAim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AimOutcome {
     Item(Vec<u8>),
-    ForwardUnknown {
+    Newer {
         signed_time_ms: Option<i64>,
     },
     Damaged {
@@ -56,6 +61,8 @@ pub enum AimOutcome {
     Failed {
         signed_time_ms: Option<i64>,
     },
+    /// Kept without a row: a retired kind, or a feature that is not registered.
+    Nothing,
 }
 
 /// Compact CBOR metadata stored in `items.data` for an independent T3 damage row.
@@ -85,7 +92,6 @@ pub enum ChatStatus {
         next_nr: i64,
         done: u64,
         total: u64,
-        due_ms: i64,
         error: String,
     },
     Denied,
@@ -167,6 +173,8 @@ pub enum CommandRefusal<R> {
     RecordTooLarge(RecordTooLarge),
     Staging(StageError),
     StoreError(String),
+    /// Nothing was saved, and nothing will be until the disk has room.
+    DiskFull,
     /// The feature panicked. Nothing was signed or saved.
     Failed,
 }
@@ -190,6 +198,7 @@ impl<R: std::fmt::Display> std::fmt::Display for CommandRefusal<R> {
             Self::RecordTooLarge(size) => size.fmt(f),
             Self::Staging(why) => write!(f, "cannot prepare command: {why}"),
             Self::StoreError(err) => write!(f, "store error: {err}"),
+            Self::DiskFull => write!(f, "the disk is full"),
             Self::Failed => write!(f, "the feature failed on this command"),
         }
     }
@@ -316,13 +325,49 @@ pub struct CommandRequest<C> {
     pub command: C,
 }
 
-/// Generic window pagination cursor: breaks ties cleanly by `damage_nr` (for damaged rows) vs
-/// `item_key` (for healthy items) so damaged and healthy rows at the same `place` never collide.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A place in the order of a chat, as the store sorts it. Where the lines for
+/// damaged entries stand is told apart, so none meets a message of its time.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WindowCursor {
     pub place: i64,
-    pub damage_nr: Option<i64>,
-    pub item_key: Vec<u8>,
+    pub damage: bool,
+    /// Orders what has the same place. Only the store makes it.
+    pub tie: Vec<u8>,
+}
+
+impl WindowCursor {
+    /// For whoever only carries it. It stays good when its row is gone. The
+    /// first byte says how the rest is made.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![1];
+        bytes.extend(self.place.to_be_bytes());
+        bytes.push(self.damage.into());
+        bytes.extend(&self.tie);
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (place, rest) = bytes.strip_prefix(&[1])?.split_first_chunk()?;
+        let (damage, tie) = match rest.split_first()? {
+            (0, tie) => (false, tie),
+            (1, tie) => (true, tie),
+            _ => return None,
+        };
+        Some(Self {
+            place: i64::from_be_bytes(*place),
+            damage,
+            tie: tie.to_vec(),
+        })
+    }
+}
+
+/// Which rows a page has. In each the oldest row comes first.
+#[derive(Debug, Clone, Copy)]
+pub enum WindowPart<'a> {
+    Newest,
+    Before(&'a WindowCursor),
+    /// With the row that stands there.
+    From(&'a WindowCursor),
 }
 
 /// One row returned by the ONE shared `window<F>` route (`S1`/`C11`, `core-tables.md` T1/T3).
@@ -359,6 +404,8 @@ pub enum WindowRow {
 pub enum NotShown {
     /// This device has wrong bytes.
     Damaged,
+    /// Only a later version knows what it is.
+    Newer,
     /// The feature panicked. A newer version of it can show the row.
     Failed,
 }
@@ -367,6 +414,7 @@ impl NotShown {
     pub const fn status(self) -> ItemStatus {
         match self {
             Self::Damaged => ItemStatus::Damaged,
+            Self::Newer => ItemStatus::Newer,
             Self::Failed => ItemStatus::Failed,
         }
     }
@@ -377,8 +425,14 @@ impl NotShown {
 pub struct WindowPage {
     pub status: ChatStatus,
     pub rows: Vec<WindowRow>,
+    /// Where each row stands. A row does not say it itself.
+    pub places: Vec<WindowCursor>,
+    /// On the side to which the page was read.
     pub has_more: bool,
+    /// The oldest row of the page, if there are more before it.
     pub older_cursor: Option<WindowCursor>,
+    /// The first row after the page. Only a page read `From` a place has it.
+    pub newer_cursor: Option<WindowCursor>,
     /// The latest entry number of the store when these rows were read. What
     /// a reader saw in this window arrived no later.
     pub arrival: i64,
@@ -419,7 +473,6 @@ pub struct AcceptedInput {
     pub event_id: EventId,
     pub author: AuthorId,
     pub signed_time_ms: Option<i64>,
-    pub received_ms: i64,
     pub payload: Vec<u8>,
 }
 
@@ -535,7 +588,8 @@ pub enum ItemStatus {
     Shown = 0,
     Deleted = 2,
     Damaged = 3,
-    // 4 is taken by a branch that lands before this one.
+    /// An entry of a later version, with a row like a damaged one.
+    Newer = 4,
     Failed = 5,
 }
 
@@ -545,6 +599,7 @@ impl ItemStatus {
             0 => Some(Self::Shown),
             2 => Some(Self::Deleted),
             3 => Some(Self::Damaged),
+            4 => Some(Self::Newer),
             5 => Some(Self::Failed),
             _ => None,
         }
@@ -669,6 +724,10 @@ pub trait FeatureDef: 'static {
     /// change that only the creator may make still waits, and the core
     /// refuses a command for one.
     const SHOWS_WITHOUT_CREATE: bool = false;
+    /// No write on an item competes with another: their order is only shown.
+    /// Each then follows what its writer held of the item, as a new item
+    /// follows its chat, so nobody's stamp can stop a later write.
+    const WRITES_FOLLOW: bool = false;
 
     /// Declaring this capability confines commands to the member's personal audience.
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = None;
@@ -733,11 +792,18 @@ pub struct Projection {
     pub primary: Primary,
     pub effect: Option<SummaryEffect>,
     pub files: Vec<FileRef>,
-    /// The device whose entry names each of these files. In an item that
+    /// The entry that names each of these files, and its device. In an item that
     /// others may change it need not be the maker of the item. This is the
     /// device after whose entry the file first shows, so no entry may make a
     /// file show that an earlier entry of another device brought.
-    pub named_by: BTreeMap<BlobHash, DeviceId>,
+    pub named_by: BTreeMap<BlobHash, Naming>,
+}
+
+/// The entry with which an item names a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Naming {
+    pub device: DeviceId,
+    pub nr: i64,
 }
 
 /// A file that an item names. Its part is its place in the item's list.
@@ -791,9 +857,10 @@ impl ItemAim {
     fn signed_time(&self, stamp: i64) -> Option<i64> {
         match self {
             Self::Create | Self::On(_) | Self::Slot(_) => Some(stamp),
-            Self::Damaged { signed_time_ms } | Self::ForwardUnknown { signed_time_ms } => {
+            Self::Damaged { signed_time_ms } | Self::Newer { signed_time_ms, .. } => {
                 *signed_time_ms
             }
+            Self::Retired => None,
         }
     }
 }
@@ -831,10 +898,14 @@ impl FeatureOps {
             let (aim, stamp, decoded) = classify::<F>(payload);
             let out = match aim {
                 ItemAim::Create => AimOutcome::Item(default_item_key(device, event_id)),
-                ItemAim::On(k) | ItemAim::Slot(k) => AimOutcome::Item(k),
-                ItemAim::ForwardUnknown { signed_time_ms } => {
-                    AimOutcome::ForwardUnknown { signed_time_ms }
+                ItemAim::On(k) | ItemAim::Slot(k) | ItemAim::Newer { on: Some(k), .. } => {
+                    AimOutcome::Item(k)
                 }
+                ItemAim::Newer {
+                    on: None,
+                    signed_time_ms,
+                } => AimOutcome::Newer { signed_time_ms },
+                ItemAim::Retired => AimOutcome::Nothing,
                 ItemAim::Damaged { signed_time_ms } => AimOutcome::Damaged { signed_time_ms },
             };
             let rank = match (&out, F::REDUCTION) {
@@ -1079,7 +1150,7 @@ pub struct Folded<F: FeatureDef> {
     creator: Option<AuthorId>,
     // The entry that the row names, and its stamp.
     primary: Option<(Primary, i64)>,
-    named_by: BTreeMap<BlobHash, DeviceId>,
+    named_by: BTreeMap<BlobHash, Naming>,
 }
 
 /// T2: the stamp of the latest write that this new one competes with. The
@@ -1197,7 +1268,7 @@ fn select<'a, F: FeatureDef>(
                     create_entry = Some(entry);
                 }
             }
-            ItemAim::On(t) if t.as_slice() == item_key => {
+            ItemAim::On(t) | ItemAim::Newer { on: Some(t), .. } if t.as_slice() == item_key => {
                 changed = changed.max(r.nr);
                 on_entries.push(entry);
             }
@@ -1210,8 +1281,12 @@ fn select<'a, F: FeatureDef>(
                     slot_winners.insert(author, entry);
                 }
             }
-            ItemAim::ForwardUnknown { .. } => {}
-            ItemAim::Create | ItemAim::On(_) | ItemAim::Slot(_) | ItemAim::Damaged { .. } => {
+            ItemAim::Newer { on: None, .. } | ItemAim::Retired => {}
+            ItemAim::Newer { on: Some(_), .. }
+            | ItemAim::Create
+            | ItemAim::On(_)
+            | ItemAim::Slot(_)
+            | ItemAim::Damaged { .. } => {
                 has_damaged = true;
             }
         }
@@ -1258,13 +1333,17 @@ impl<F: FeatureDef> Folded<F> {
             named_by: BTreeMap::new(),
         };
         if let Some(create) = create {
-            folded.note_files(create.device);
+            folded.note_files(create);
         }
         Some(folded)
     }
 
-    /// What the item names since the last entry was named by this device.
-    fn note_files(&mut self, by: DeviceId) {
+    /// What the item names since the last entry was named by this one.
+    fn note_files(&mut self, by: &ItemEntry<'_, F::Decoded>) {
+        let by = Naming {
+            device: by.device,
+            nr: by.nr,
+        };
         let files = F::files(&self.state);
         let is_named = |hash: &BlobHash| files.iter().any(|file| file.hash == *hash);
         self.named_by.retain(|hash, _| is_named(hash));
@@ -1307,7 +1386,7 @@ impl<F: FeatureDef> Folded<F> {
             self.primary = Some((Primary::of(e, None), e.stamp_ms));
         }
         F::add(&mut self.state, e);
-        self.note_files(e.device);
+        self.note_files(e);
     }
 
     /// The row, with everything in it that the core decides.

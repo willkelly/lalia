@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::Bytes;
 use tokio::runtime::Runtime;
@@ -33,6 +34,7 @@ impl Frames {
 
     /// Click on Download once the message is there, and wait for the file.
     fn save(&mut self, key: &FileKeyDto, folder: &str) -> FileDto {
+        std::fs::create_dir_all(folder).unwrap();
         while !do_want_file(
             self.1,
             key.clone(),
@@ -91,13 +93,13 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     // Not a multiple of the piece size, and more than one piece.
     let content: Vec<u8> = (0..300_001_u32).map(|n| n.to_le_bytes()[1]).collect();
     fs::write(dir.path().join("a list.bin"), &content).unwrap();
-    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin"), false)
+    let named = choose_file(a, chat.clone(), sub("a list.bin"), false)
         .unwrap()
         .unwrap()
         .file;
     assert_eq!((&*named.name, named.size), ("a list.bin", 300_001));
     // A folder is no file, and nothing waits after the refusal.
-    do_add_draft_file(a, chat.clone(), sub("b"), false).unwrap_err();
+    choose_file(a, chat.clone(), sub("b"), false).unwrap_err();
     let send = |files| do_send_post(a, chat.clone(), "x".into(), String::new(), None, files);
     let number = || {
         let rows = session_node(a).unwrap().file_table().unwrap();
@@ -105,15 +107,17 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
         waiting.next().unwrap().key.part
     };
     let first_number = number();
-    let item = send(vec![named.clone()]).unwrap().item.unwrap();
+    let files = looked(a, vec![named]).unwrap();
+    let item = send(files.clone()).unwrap().item.unwrap();
     // The same action again is the same message, though its draft is gone.
-    assert_eq!(send(vec![named]).unwrap().item, Some(item.clone()));
+    assert_eq!(send(files).unwrap().item, Some(item.clone()));
 
     let window = WindowRequestDto {
         chat_id_hex: chat.clone(),
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     };
     show_windows(b, 1, vec![window.clone()], vec![]).unwrap();
     let key = FileKeyDto {
@@ -132,17 +136,37 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     // still here, and it is known that they came through this chat.
     let first = key.item.clone();
     do_withdraw_post(a, chat.clone(), "y".into(), first).unwrap();
-    let named = do_add_draft_file(a, chat.clone(), sub("a list.bin"), false)
+    let named = choose_file(a, chat.clone(), sub("a list.bin"), false)
         .unwrap()
         .unwrap()
         .file;
     assert_ne!(number(), first_number, "it named the sent file");
-    let sent = do_send_post(a, chat, "z".into(), String::new(), None, vec![named]);
+    // Somebody else's app sends whatever name it likes.
+    let raw = "a\u{202e} l\u{2066}ist.\u{200b}bin";
+    let named = FileRefDto {
+        name: raw.into(),
+        ..named
+    };
+    let sent = do_send_post(
+        a,
+        chat,
+        "z".into(),
+        String::new(),
+        None,
+        looked(a, vec![named]).unwrap(),
+    );
     let key = FileKeyDto {
         item: sent.unwrap().item.unwrap(),
         ..key
     };
     let saved = frames.save(&key, &sub("Lalia"));
+    // One clean name wherever it is seen, and on the disk.
+    let shown = "a list.bin";
+    assert_eq!(saved.file.name, shown);
+    let posted = Runtime::new()
+        .unwrap()
+        .block_on(do_file_name(b, key.clone()));
+    assert_eq!(posted.unwrap().as_deref(), Some(shown));
     // Nothing that the person already has is changed.
     assert_eq!(saved.saved_path, Some(sub("Lalia/a list (2).bin")));
     let rows = session_node(b).unwrap().file_table().unwrap();

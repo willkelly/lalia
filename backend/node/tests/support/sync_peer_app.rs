@@ -1,5 +1,19 @@
 //! The app keeps a page on screen until a commit wakes it. A page that
 //! changes without its wake would stay wrong until something else happens.
+//!
+//! A look reads all pages again unless nothing can have changed them since the
+//! last reading: no other connection has committed to the store, as SQLite
+//! itself says (`data_version`), and each chat has the same status. A stalled
+//! rebuild is the one thing on a page that is only in memory, and the status
+//! names it. The keys and rights that a page needs are loaded from the store.
+//! If the loaded keys went wrong by themselves, the next commit would show it,
+//! not the next look.
+//! Nothing on a page depends on the time alone: no reading of a window asks a
+//! clock. A feature that shows or hides a row at a time has to add that to
+//! `Read`, or a look after `set_clock` would miss it.
+//! The wake and the token are what a look tests, so they never decide this.
+//! A restart begins with nothing read, and `commands_loss_and_restart` ends each
+//! history with a whole look.
 use super::features::Unread;
 use super::*;
 use lalia_node::{UnreadCount, WindowPage};
@@ -8,8 +22,15 @@ use tokio::sync::watch;
 
 type Token = lalia_node::sync::app::TimelineToken;
 
+/// The data version of a store, and the status of the chats on screen.
+type Read = (i64, BTreeMap<Room, ChatStatus>);
+
 pub(super) struct App {
     state: watch::Receiver<u64>,
+    // Never writes, so each commit gives it another data version.
+    store: rusqlite::Connection,
+    // From just before the last time that all pages were read.
+    read: Option<Read>,
     // The first page of each feature in each room.
     pages: BTreeMap<Room, (Token, BTreeMap<FeatureLabel, WindowPage>)>,
     // The list of chats. Settings and read positions change it as well.
@@ -19,21 +40,49 @@ pub(super) struct App {
     held: BTreeMap<Room, Unread>,
     /// The same of the page before, with its number. A click can still be on it.
     before: BTreeMap<Room, (i64, Unread)>,
+    /// Asked at one of the last looks, and not yet read to its end.
+    pub(super) search: search::Asked,
 }
 
 impl App {
-    pub(super) fn new(node: &Node) -> Self {
+    pub(super) fn new(node: &Node, core: &CoreConfig) -> Self {
+        let path = core.path.as_deref().unwrap();
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
         Self {
             state: node.watch_state(),
+            store: rusqlite::Connection::open_with_flags(path, flags).unwrap(),
+            read: None,
             pages: BTreeMap::new(),
             unread: BTreeMap::new(),
             held: BTreeMap::new(),
             before: BTreeMap::new(),
+            search: search::Asked::default(),
         }
     }
 }
 
 impl App {
+    pub(super) fn page(&self, r: Room, feature: FeatureLabel) -> &WindowPage {
+        &self.pages[&r].1[&feature]
+    }
+
+    /// The person leaves the chat. The next look opens it anew.
+    pub(super) fn close(&mut self, r: Room) {
+        self.pages.remove(&r);
+    }
+
+    /// Somebody has changed the file under this chat, and nobody wakes the app
+    /// for that. The next look opens the chat anew and reads its number again.
+    pub(super) fn tampered(&mut self, r: Room) {
+        self.close(r);
+        self.unread.remove(&r);
+    }
+
+    /// The next look reads every page, whatever the store says.
+    pub(super) fn forget(&mut self) {
+        self.read = None;
+    }
+
     /// The number that the page on screen carries, and what it could show.
     pub(super) fn shown(&self, r: Room, before: bool) -> Option<(i64, &Unread)> {
         if before {
@@ -57,6 +106,14 @@ impl History {
         pages
     }
 
+    /// Read every page, whatever the store says.
+    pub(super) fn look_anew(&mut self) {
+        for i in 0..self.peers.len() {
+            self.peers[i].app.forget();
+            self.look(i);
+        }
+    }
+
     pub(super) fn look(&mut self, i: usize) {
         let seed = self.peers[i].seed;
         let readable: BTreeSet<_> = ROOMS
@@ -71,7 +128,16 @@ impl History {
         let p = &self.peers[i];
         let unread = |r: Room| p.node.chat_state(r.a()).unwrap().1;
         let token = |r: Room| p.node.timeline_token(r.a()).unwrap();
+        // Before the pages, so that a commit during the reading counts as new.
+        let version = p
+            .app
+            .store
+            .pragma_query_value(None, "data_version", |r| r.get(0));
+        let status = |r: Room| p.node.chat_state(r.a()).unwrap().0;
+        let status = p.app.pages.keys().map(|&r| (r, status(r))).collect();
+        let read = Some((version.unwrap(), status));
         let mut pages: BTreeMap<_, _> = (p.app.pages.keys())
+            .filter(|_| p.app.read != read)
             .map(|&r| (r, (token(r), self.pages(p, r))))
             .collect();
         let counts: BTreeMap<_, _> = p.app.unread.keys().map(|&r| (r, unread(r))).collect();
@@ -117,7 +183,9 @@ impl History {
                 counts.insert(r, p.node.chat_state(r.a()).unwrap().1);
             }
         }
-        let app = &mut self.peers[i].app;
+        let Peer { app, node, .. } = &mut self.peers[i];
+        app.search.look(node);
+        app.read = read;
         for (r, _) in &fresh {
             if let Some((arrival, held)) = app.shown(*r, false) {
                 let old = (arrival, held.clone());

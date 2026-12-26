@@ -2,14 +2,13 @@
 library;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform;
 
 import '../core/library.dart' show isWindowsPath, safeLibraryLabel;
 
 export '../core/library.dart' show isFullPath, isWindowsPath;
 
-bool get _onWindows =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+bool get _onWindows => defaultTargetPlatform == TargetPlatform.windows;
 
 /// The folder of [path] with its last separator, and the name after it. A
 /// backslash separates only in a path of Windows: elsewhere it is a character

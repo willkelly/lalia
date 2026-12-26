@@ -3,7 +3,9 @@
 //! the same sequence numbers again. Everything another device has must return
 //! to it. What no other device has is gone with the replaced file.
 use super::*;
+use broken::Damage;
 use features::Ask;
+use lalia_core::CoreStore;
 use lalia_core::sync::Record;
 use std::path::{Path, PathBuf};
 
@@ -13,13 +15,23 @@ pub(super) enum Step {
     Copy(usize),
     /// Close the store, replace it by the copy and open that.
     PutBack(usize),
+    /// The closed store is damaged. The person keeps it locked once, and then
+    /// goes on without it: nothing is left but the identity.
+    Lose(usize, Damage),
     /// Cut the Links, if they are up.
     Apart,
     /// Only this leaf meets the hub, until both have the same.
     Meet(usize),
     Post(usize, Room),
+    /// Several posts in one signed record. The number says how many, and which
+    /// of them count.
+    Page(usize, Room, usize),
+    /// Write by a feature whose commands name the version that they saw.
+    Naming(usize, Room),
     /// Change an own post. Without one, post.
     Edit(usize, Room),
+    /// Change the newest own message that came in a page, or delete it.
+    InPage(usize, Room, bool),
     /// Repeat the command of a forgotten entry. Its action id is in the copy.
     /// The flag asks for another text. The number picks an entry.
     Resend(usize, bool, usize),
@@ -57,15 +69,19 @@ pub(super) fn draw<T>(
             let room = SHARED[up_to(3)];
             for _ in 0..1 + up_to(3) {
                 let r = if coin() { room } else { SHARED[up_to(3)] };
-                round.push(if coin() {
-                    Step::Post(i, r)
-                } else {
-                    Step::Edit(i, r)
+                round.push(match up_to(3) {
+                    0 => Step::Page(i, r, up_to(63)),
+                    1 => Step::Post(i, r),
+                    _ => Step::Edit(i, r),
                 });
             }
             round.extend(coin().then_some(Step::Meet(first)));
         }
-        round.push(Step::PutBack(i));
+        round.push(if i < 2 && coin() {
+            Step::Lose(i, Damage::ALL[up_to(Damage::ALL.len() - 1)])
+        } else {
+            Step::PutBack(i)
+        });
         if writers.contains(&i) {
             for _ in 0..1 + up_to(2) {
                 let late = up_to(2) == 2;
@@ -95,6 +111,15 @@ pub(super) fn draw<T>(
             }
         }
     }
+    for _ in 0..up_to(2) {
+        let i = writers.start() + up_to((devices - 1).min(*writers.end()) - writers.start());
+        let (at, r) = (from + up_to(steps.len() - from), SHARED[up_to(3)]);
+        steps.insert(at, wrap(Step::Page(i, r, up_to(63))));
+        if coin() {
+            let at = at + 1 + up_to(steps.len() - at - 1);
+            steps.insert(at, wrap(Step::InPage(i, r, coin())));
+        }
+    }
     // In the rounds above, a first version seldom comes back and wins while
     // its command is saved again. Here nothing can come between: the others
     // get both posts, and the second one has a higher number than its new
@@ -103,12 +128,20 @@ pub(super) fn draw<T>(
         let last = (devices - 1).min(*writers.end());
         let i = writers.start() + up_to(last - writers.start());
         let room = SHARED[up_to(3)];
-        let mut round = vec![Step::Apart, Step::Copy(i)];
-        round.extend([Step::Post(i, room), Step::Post(i, room)]);
+        // Half of the time these are all by a feature whose commands name a
+        // version. The copy then has a beginning to write to.
+        let naming = coin();
+        let write = if naming { Step::Naming } else { Step::Post };
+        let mut round = vec![Step::Apart];
+        round.extend(naming.then(|| write(i, room)));
+        round.push(Step::Copy(i));
+        round.extend([write(i, room), write(i, room)]);
         // The hub does not know here which leaf it will meet.
         let leaves = if i == 0 { 1..=2 } else { i..=i };
         round.extend(leaves.map(Step::Meet));
         round.extend([Step::PutBack(i), Step::Late(i, coin(), up_to(4))]);
+        // The device has seen both versions now, and writes next to them.
+        round.extend([write(i, room), write(i, room)]);
         let at = from + up_to(steps.len() - from);
         steps.splice(at..at, round.into_iter().map(wrap));
     }
@@ -121,6 +154,11 @@ pub(super) const OWNED: [[&str; 5]; 3] = [
     ["N", "window", "tick", "replaceWithUnconfirmed", "pending"],
     ["N", "window", "shown", "higherWaitsForKey", "shown"],
 ];
+
+/// Far above every number that a history reaches by counting.
+const SERVICE_TIME: u64 = 1_798_070_400_000;
+
+pub(super) const LOST: &str = "store given up";
 
 struct Saved {
     model: Model,
@@ -158,13 +196,22 @@ pub(super) struct Restored {
     copies: BTreeMap<u8, Saved>,
     /// What others still had when a device forgot it. The device can miss it
     /// until it holds the record again.
-    lost: BTreeMap<(u8, Room, EntryHash), Option<Event>>,
+    lost: BTreeMap<(u8, Room, EntryHash), Vec<Event>>,
     lost_keys: BTreeSet<(Room, Key)>,
     /// Nobody has these any more.
     gone: BTreeMap<(Room, EntryHash), share::Original>,
     gone_posts: BTreeSet<Event>,
     pub(super) dropped: usize,
     pub(super) resent: usize,
+    /// How often each device gave its store up.
+    losses: BTreeMap<u8, u64>,
+    /// An unsent entry and a damaged Wrap that were noted about such a store.
+    /// Both were over by then.
+    pub(super) unsent: usize,
+    pub(super) damaged: usize,
+    /// The own numbers in all stores. Only an older copy may use one again.
+    numbers: BTreeSet<(DeviceId, Room, u64)>,
+    copied: BTreeSet<DeviceId>,
     versions: BTreeMap<(Room, EntryHash), Version>,
     samples: BTreeMap<Event, Sample>,
     events: Vec<[&'static str; 4]>,
@@ -186,6 +233,19 @@ impl Restored {
     pub(super) fn any(&self) -> bool {
         !self.lost.is_empty() || !self.gone.is_empty()
     }
+    pub(super) fn any_begun_again(&self) -> bool {
+        !self.losses.is_empty()
+    }
+    /// Whether this device once went on with nothing but its identity.
+    pub(super) fn begun_again(&self, seed: u8) -> bool {
+        self.losses.contains_key(&seed)
+    }
+    /// No two records of a device have the same number in a chat, over all the
+    /// stores that it had.
+    pub(super) fn number(&mut self, d: DeviceId, r: Room, number: u64) {
+        let new = self.numbers.insert((d, r, number));
+        assert!(new || self.copied.contains(&d), "an own number came twice");
+    }
     pub(super) fn lost(&self, seed: u8, r: Room, hash: EntryHash) -> bool {
         self.lost.contains_key(&(seed, r, hash))
     }
@@ -196,13 +256,13 @@ impl Restored {
     fn forgotten(&self, seed: u8) -> impl Iterator<Item = Event> {
         let lost = self.lost.iter();
         lost.filter(move |&(&(d, ..), _)| d == seed)
-            .filter_map(|(_, event)| *event)
+            .flat_map(|(_, events)| events.iter().copied())
     }
     pub(super) fn lost_post(&self, seed: u8, r: Room, e: EventId) -> bool {
-        let own = Some((r, id(seed), e));
+        let own = (r, id(seed), e);
         self.lost
             .iter()
-            .any(|(k, event)| k.0 == seed && *event == own)
+            .any(|(k, events)| k.0 == seed && events.contains(&own))
     }
     /// It can lose its place to another entry with the same event.
     pub(super) fn contested(&self, r: Room, hash: EntryHash) -> bool {
@@ -215,20 +275,21 @@ impl Restored {
     }
 }
 
-/// A closed store with its side files.
-pub(super) struct Files(Vec<(PathBuf, Option<Vec<u8>>)>);
+/// A closed store with its side files, and the places of its member lists.
+pub(super) struct Files(Vec<(PathBuf, Option<Vec<u8>>)>, wire::Places);
 
 impl Files {
-    pub(super) fn read(path: &Path) -> Self {
+    pub(super) fn read(path: &Path, places: &wire::Places) -> Self {
         let files = ["", "-wal", "-shm"].map(|end| {
             let file = PathBuf::from(format!("{}{end}", path.display()));
             let bytes = file.exists().then(|| std::fs::read(&file).unwrap());
             (file, bytes)
         });
-        Self(files.into())
+        Self(files.into(), places.clone())
     }
 
-    pub(super) fn put_back(self) {
+    pub(super) fn put_back(self, places: &mut wire::Places) {
+        *places = self.1;
         for (file, bytes) in self.0 {
             match bytes {
                 Some(bytes) => std::fs::write(file, bytes).unwrap(),
@@ -240,28 +301,25 @@ impl Files {
 }
 
 /// Nothing may hold the file open while it is copied or replaced.
-pub(super) async fn reopen(p: Peer, disk: impl FnOnce(&Path)) -> (Peer, wire::Process) {
-    let Peer {
-        seed,
-        model,
-        rights_changes,
-        opened,
-        core,
-        limits,
-        now,
-        clocks,
-        node,
-        wiring,
-        ..
-    } = p;
-    node.shutdown().await.unwrap();
-    drop(node);
-    disk(core.path.as_deref().unwrap());
-    let mut reopened = Peer::open_with(seed, core, now, limits).await;
+pub(super) async fn reopen(
+    p: Peer,
+    auto: bool,
+    disk: impl FnOnce(&Path, &mut wire::Places),
+) -> (Peer, wire::Process) {
+    p.node.shutdown().await.unwrap();
+    let (seed, now, limits, rights_changes) = (p.seed, p.now, p.limits, p.rights_changes);
+    let (model, earlier, core) = (p.model.clone(), p.earlier.clone(), p.core.clone());
+    let (opened, mut places) = (p.opened, p.wiring.places());
+    let chats_lost = p.chats_lost.clone();
+    let wiring = p.let_go();
+    disk(core.path.as_deref().unwrap(), &mut places);
+    let mut reopened = Peer::open_with(seed, core, now, limits, auto).await;
+    reopened.earlier = earlier;
+    reopened.wiring.go_on(places);
     reopened.model = model;
     reopened.rights_changes = rights_changes;
+    reopened.chats_lost = chats_lost;
     reopened.opened = opened + 1;
-    reopened.clocks = clocks;
     (reopened, wiring)
 }
 
@@ -271,7 +329,7 @@ impl History {
             Step::Copy(i) if i >= self.peers.len() => {}
             Step::Copy(i) => {
                 let mut copy = None;
-                let up = self.closed(i, t, |path| copy = Some(Files::read(path)));
+                let up = self.closed(i, t, |path, places| copy = Some(Files::read(path, places)));
                 if up.await {
                     self.connect().await;
                 }
@@ -288,15 +346,30 @@ impl History {
             Step::PutBack(i) => {
                 let seed = self.peers.get(i).map(|p| p.seed);
                 if let Some(copy) = seed.and_then(|d| self.restored.copies.remove(&d)) {
-                    self.put_back(i, copy, t).await;
+                    self.count_bridge(i, bridge::OLDER, totals);
+                    self.restored.copied.insert(id(copy.model.local));
+                    self.put_back(i, copy, t, totals).await;
                 }
             }
+            Step::Lose(i, _) if i >= self.peers.len() => {}
+            Step::Lose(i, damage) => self.lose(i, damage, t, totals).await,
             Step::Apart if self.connected.is_none() => {}
             Step::Apart => self.disconnect(t).await,
             Step::Meet(leaf) => self.meet_only(leaf, t).await,
-            Step::Post(i, r) | Step::Edit(i, r) if !self.may_write(i, r) => {}
+            Step::Post(i, r)
+            | Step::Page(i, r, _)
+            | Step::Naming(i, r)
+            | Step::Edit(i, r)
+            | Step::InPage(i, r, _)
+                if !self.may_write(i, r) => {}
             Step::Post(i, r) => self.post(i, r, totals).await,
+            Step::Page(i, r, pick) => self.page(i, r, pick, totals).await,
+            Step::Naming(i, r) => {
+                let event = Some(self.next_event());
+                assert!(self.send(i, r, event, Ask::Naming, totals).await.is_some());
+            }
             Step::Edit(i, r) => self.edit(i, r, totals).await,
+            Step::InPage(i, r, delete) => self.in_page(i, r, delete, totals).await,
             Step::Resend(i, ..) if i >= self.peers.len() => {}
             Step::Resend(i, changed, pick) => self.resend(i, None, changed, pick, totals).await,
             Step::Late(i, ..) if i >= self.peers.len() => {}
@@ -324,24 +397,110 @@ impl History {
         }
     }
 
-    /// Whether the Links were up. They are down now.
-    async fn closed(&mut self, i: usize, t: &mut Trace, disk: impl FnOnce(&Path)) -> bool {
+    async fn lose(&mut self, i: usize, damage: Damage, t: &mut Trace, totals: &mut Seen) {
         let up = self.connected.is_some();
         if up {
             self.disconnect(t).await;
         }
-        let (reopened, wiring) = reopen(self.peers.remove(i), disk).await;
+        let mut struck = false;
+        let core = self.peers[i].core.clone();
+        let device = id(self.peers[i].seed);
+        self.closed(i, t, |path, places| {
+            // A store that is still whole gets it, and is looked at below.
+            let whole = Files::read(path, places);
+            struck = damage.strike(path);
+            if struck {
+                let before = broken::bytes(path);
+                for _ in 0..2 {
+                    let config = lalia_core::sync::Config {
+                        local: device,
+                        network: network(),
+                        service: seed_dev(SERVICE),
+                        limits: Default::default(),
+                    };
+                    let error = CoreStore::open(core.clone(), config).err().unwrap();
+                    let asks = lalia_core::Unreadable::is_in(&error);
+                    assert!(asks, "{damage:?}: {error:#}");
+                    assert_eq!(broken::bytes(path), before, "{damage:?} wrote something");
+                }
+            }
+            whole.put_back(places);
+        })
+        .await;
+        eprintln!("peer-lost seed={} {damage:?} {struck}", self.peers[i].seed);
+        totals.many(LOST, usize::from(struck));
+        *self.restored.losses.entry(self.peers[i].seed).or_default() += 1;
+        let newest = self.head.clone();
+        let nothing = Saved {
+            model: Model {
+                local: self.peers[i].seed,
+                ..Model::empty()
+            },
+            files: Files(
+                ["", "-wal", "-shm"]
+                    .map(|end| {
+                        (
+                            broken::beside(self.peers[i].core.path.as_deref().unwrap(), end),
+                            None,
+                        )
+                    })
+                    .into(),
+                wire::Places::new(),
+            ),
+            credit: credit::Saved::default(),
+            features: features::Copied::default(),
+            holes: BTreeMap::new(),
+        };
+        self.restored.copies.remove(&self.peers[i].seed);
+        // What was noted about rows of this one store ends with it.
+        let seed = self.peers[i].seed;
+        self.removed.retain(|(local, ..), _| *local != seed);
+        let unsent = self.unsent.take_if(|(local, ..)| *local == seed);
+        self.restored.unsent += usize::from(unsent.is_some());
+        let damaged = self.damaged.take_if(|w| w.local == seed);
+        self.restored.damaged += usize::from(damaged.is_some());
+        self.put_back(i, nothing, t, totals).await;
+        // The service has the newest head, and says what time it is.
+        self.head = newest;
+        let after = SERVICE_TIME + self.restored.losses.values().sum::<u64>();
+        let p = &mut self.peers[i];
+        p.node
+            .apply_offer(self.head.signed(), Some(after))
+            .await
+            .unwrap();
+        p.see_head(&self.head);
+        if up {
+            self.connect().await;
+        }
+    }
+
+    /// Whether the Links were up. They are down now.
+    async fn closed(
+        &mut self,
+        i: usize,
+        t: &mut Trace,
+        disk: impl FnOnce(&Path, &mut wire::Places),
+    ) -> bool {
+        let up = self.connected.is_some();
+        if up {
+            self.disconnect(t).await;
+        }
+        self.features.films.close(self.peers[i].seed).await;
+        let auto = self.run.auto(i);
+        let (reopened, wiring) = reopen(self.peers.remove(i), auto, disk).await;
         self.retired.push(wiring);
+        let device = reopened.node.device_id();
+        self.features.ways.get_mut().starts(device, false);
         self.peers.insert(i, reopened);
         up
     }
 
-    fn may_write(&self, i: usize, r: Room) -> bool {
+    pub(super) fn may_write(&self, i: usize, r: Room) -> bool {
         let p = self.peers.get(i);
         p.is_some_and(|p| p.model.writes(r, p.seed))
     }
 
-    async fn put_back(&mut self, i: usize, copy: Saved, t: &mut Trace) {
+    async fn put_back(&mut self, i: usize, copy: Saved, t: &mut Trace, totals: &Seen) {
         let seed = self.peers[i].seed;
         // The others learn nothing new after this point.
         let up = self.connected.is_some();
@@ -356,7 +515,9 @@ impl History {
             .filter_map(|&(r, hash)| {
                 let row = self.peers[i].node.record(r.a(), hash).unwrap()?;
                 let event = row.event.filter(|_| row.kind == Kind::Entry);
-                Some(((r, hash), event.map(|e| (r, row.signer, e))))
+                let events = event.map(|e| self.features.messages(e)).unwrap_or_default();
+                let events = events.into_iter().map(|e| (r, row.signer, e));
+                Some(((r, hash), events.collect::<Vec<_>>()))
             })
             .collect();
         let pages = ROOMS.map(|r| {
@@ -366,8 +527,8 @@ impl History {
         let pages = Arc::new(wire::Pages::from(pages));
         let held_files = self.held_files(i).await;
         let mut known = BTreeSet::new();
-        self.closed(i, t, |db| {
-            copy.files.put_back();
+        self.closed(i, t, |db, places| {
+            copy.files.put_back(places);
             known = files::known(db, &held_files.stored);
         })
         .await;
@@ -379,7 +540,7 @@ impl History {
         self.quiet.holes.retain(|&(d, _), _| d != seed);
         let holes = copy.holes.into_iter().filter(|((d, _), _)| *d == seed);
         self.quiet.holes.extend(holes);
-        let later = std::mem::replace(&mut self.peers[i].model, copy.model).keys;
+        let later = self.peers[i].turn(copy.model).keys;
         let row = |j: usize, r: Room, hash| self.peers[j].node.record(r.a(), hash).unwrap();
         // The copy itself can hold what had come back before it was made. What
         // was missing all the time still is.
@@ -393,7 +554,7 @@ impl History {
             .collect();
         let (kept, gone): (Vec<_>, Vec<_>) = forgotten
             .into_iter()
-            .partition(|&(r, hash)| (0..self.peers.len()).any(|j| row(j, r, hash).is_some()));
+            .partition(|&(r, hash)| (0..self.peers.len()).any(|j| self.held(j, r, hash)));
         eprintln!(
             "peer-restore seed={seed} head={}->{} returning={} gone={}",
             self.head.version,
@@ -401,8 +562,15 @@ impl History {
             kept.len(),
             gone.len()
         );
+        let lost = (kept.iter().chain(&gone)).filter_map(|key| held[key].first());
+        let pages = lost
+            .filter(|post| self.features.in_page(message(post)))
+            .count();
+        totals.many(PAGE_OLDER, pages);
         for (r, hash) in kept {
-            self.restored.lost.insert((seed, r, hash), held[&(r, hash)]);
+            self.restored
+                .lost
+                .insert((seed, r, hash), held[&(r, hash)].clone());
         }
         for (r, hash) in gone {
             let original = self.originals.remove(&(r, hash)).unwrap();
@@ -410,8 +578,9 @@ impl History {
             self.restored.lost.retain(|k, _| (k.1, k.2) != (r, hash));
             self.shared -= usize::from(original.shared);
             self.restored.gone.insert((r, hash), original);
-            if let Some(event) = held[&(r, hash)] {
-                self.restored.dropped += 1;
+            let events = &held[&(r, hash)];
+            self.restored.dropped += usize::from(!events.is_empty());
+            for &event in events {
                 if !self.uncontest(event, hash) {
                     self.features.forget(named(event));
                     self.restored.gone_posts.insert(event);
@@ -446,6 +615,11 @@ impl History {
             })
     }
 
+    /// Nobody can open what this key locks, now or later.
+    pub(super) fn locked(&self, r: Room, k: Key) -> bool {
+        self.peers.iter().all(|p| self.gone_key(p.seed, r, k))
+    }
+
     /// One of two entries with this event is gone. The other one stands for
     /// the event again.
     fn uncontest(&mut self, event: Event, gone: EntryHash) -> bool {
@@ -463,30 +637,77 @@ impl History {
     }
 
     /// No entry goes ahead of its wraps. An older copy can therefore not take
-    /// a key from everybody and leave the entry that it sealed. A sender with a
-    /// damaged wrap waits for Share first (sync-3c §11). A wrap that a full pool
-    /// refused is still open in §12, so no copy is restored while there is one.
+    /// a key from everybody and leave the entry that it sealed, even where a
+    /// full pool refused a wrap. A sender with a damaged wrap waits for Share
+    /// first (sync-3c §11). Whoever reads the entry can still get its key, and
+    /// not only from a device that is no longer active. Only a helper that lost
+    /// every wrap of a key gives the entry away without one.
     fn check_opened(&self) {
-        assert!(self.tight.is_none(), "sync-3c §12 is open for a full pool");
         for (&(r, hash), original) in &self.originals {
+            if original.wrap.is_some() {
+                // A device that writes here has signed it again by now. One that
+                // may not write, as a helper, can keep a damaged wrap.
+                for p in self.peers.iter().filter(|p| p.model.writes(r, p.seed)) {
+                    let row = p.node.record(r.a(), hash).unwrap();
+                    let whole = row.is_none_or(|row| row.damage.is_none());
+                    assert!(whole, "a damaged wrap outlived the restore");
+                }
+            }
             let nodes = self.peers.iter().map(|p| &p.node);
             let rows = nodes.filter_map(|n| n.record(r.a(), hash).unwrap());
             let rows: Vec<_> = rows.collect();
-            let damaged = original.wrap.is_some() && rows.iter().any(|row| row.damage.is_some());
-            assert!(!damaged, "a damaged wrap outlived the restore");
             // Whatever nobody holds any more has left `originals`.
             let row = &rows[0];
             if row.kind == Kind::Entry {
                 let k = self.sender_key(r, row.signer, row.event.unwrap(), hash);
-                assert!(
-                    !self.peers.iter().all(|p| self.gone_key(p.seed, r, k)),
-                    "nobody can open {r:?} {hash:?} {k:?}"
-                );
+                let readers = || self.peers.iter().filter(|p| self.head_reads(r, p.seed));
+                if self.quiet.unsigned.contains(&(r, k))
+                    && !readers().any(|p| self.given(p.seed, r, k))
+                {
+                    continue;
+                }
+                assert!(!self.locked(r, k), "nobody can open {r:?} {hash:?} {k:?}");
+                for p in readers() {
+                    let row = p.node.record(r.a(), hash).unwrap();
+                    assert!(
+                        row.is_none_or(|row| row.status != Status::Key) || self.given(p.seed, r, k),
+                        "nobody can give {} the key of {r:?} {hash:?} {k:?}",
+                        p.seed
+                    );
+                }
             }
         }
     }
 
-    async fn edit(&mut self, i: usize, r: Room, totals: &mut Seen) {
+    /// The newest head here. Not every device has it yet.
+    pub(super) fn newest(&self) -> &Model {
+        let models = self.peers.iter().map(|p| &p.model);
+        models.max_by_key(|m| m.head.version).unwrap()
+    }
+
+    fn head_reads(&self, r: Room, seed: u8) -> bool {
+        self.newest().reads(r, seed)
+    }
+
+    /// An active writer has this key or a wrap of it that still covers is
+    /// held somewhere for a writer, who then shares it, or for `seed`.
+    fn given(&self, seed: u8, r: Room, k: Key) -> bool {
+        let m = self.newest();
+        let has = |p: &Peer| m.writes(r, p.seed) && p.model.keys.contains_key(&(r, k));
+        let opens =
+            |w: Wrap| w.key == k && m.writes(r, w.by) && (w.to == seed || m.writes(r, w.to));
+        let mut originals = self.originals.iter();
+        self.peers.iter().any(has)
+            || originals.any(|(&(room, _), o)| room == r && o.wrap.is_some_and(opens))
+    }
+
+    /// The newest own post that this device has and that `wanted` takes.
+    fn newest_post(
+        &self,
+        i: usize,
+        r: Room,
+        wanted: impl Fn(MessageRef) -> bool,
+    ) -> Option<MessageRef> {
         let p = &self.peers[i];
         let snap = p.node.observe_snapshot().unwrap();
         let own = snap
@@ -496,7 +717,27 @@ impl History {
             .map(|(device, event_id)| MessageRef { device, event_id })
             .filter(|m| m.device == id(p.seed) && self.features.is_post((r.a(), *m)));
         let age = |m: &MessageRef| self.age(&(r, m.device, m.event_id));
-        if let Some(target) = own.max_by_key(age) {
+        own.filter(|&m| wanted(m)).max_by_key(age)
+    }
+
+    /// The device refuses it if the message is deleted already.
+    async fn in_page(&mut self, i: usize, r: Room, delete: bool, totals: &mut Seen) {
+        if let Some(target) = self.newest_post(i, r, |m| self.features.in_page(m)) {
+            let (event, p) = (self.next_event(), &self.peers[i]);
+            let entry = (r.a(), p.message(event));
+            let change = if delete {
+                features::delete(entry, target)
+            } else {
+                features::edit(entry, target, format!("edit 1 {}", self.posts.len()), p.now)
+            };
+            let ask = Ask::Again(&change, false);
+            self.send(i, r, Some(event), ask, totals).await;
+        }
+    }
+
+    async fn edit(&mut self, i: usize, r: Room, totals: &mut Seen) {
+        if let Some(target) = self.newest_post(i, r, |_| true) {
+            let p = &self.peers[i];
             let event = self.next_event();
             let text = format!("edit {}", self.posts.len());
             let edit = features::edit((r.a(), p.message(event)), target, text, p.now);
@@ -556,6 +797,8 @@ impl History {
             .filter(|post| {
                 let mut sent = self.restored.versions.iter();
                 post.1 == device
+                    // A page has no command that could be repeated.
+                    && !self.features.in_page(message(post))
                     && p.model.writes(post.0, p.seed)
                     && !sent.any(|(_, v)| v.post == *post)
             })
@@ -566,6 +809,18 @@ impl History {
             .copied()
             .filter(|post| features::makes_item(&self.posts[post].0.fact))
             .collect();
+        // Half of the time one that a later command can name, but not the
+        // beginning of its item: without that, there is nothing to look at.
+        let mut notes = forgotten.clone();
+        notes.retain(|post| {
+            let fact = &self.posts[post].0.fact;
+            self.features.names_version(fact) && !features::makes_item(fact)
+        });
+        let made = if pick.is_multiple_of(2) && !notes.is_empty() {
+            notes
+        } else {
+            made
+        };
         // The original of the latest one mostly has a higher number than its
         // new version, and then wins.
         let latest = made
@@ -636,7 +891,8 @@ impl History {
             .unwrap();
         let old_sequence = row.author_seq.unwrap();
         let old_key = self.posts[&post].1;
-        let wins = rank(sequence, hash) > rank(old_sequence, first);
+        // What nobody can open is never admitted, and takes no part.
+        let wins = self.locked(r, old_key) || rank(sequence, hash) > rank(old_sequence, first);
         eprintln!("peer-contest old={old_sequence} new={sequence} new_wins={wins}");
         if wins {
             self.features.contest(&new, (first, old_written));
@@ -665,7 +921,7 @@ impl History {
             let p = &self.peers[i];
             let lost = self.restored.lost.iter().filter(|(k, _)| k.0 == p.seed);
             let returned: BTreeSet<_> = lost
-                .filter_map(|(_, event)| *event)
+                .flat_map(|(_, events)| events.iter().copied())
                 .filter(|post| {
                     let mut twice = self.restored.versions.iter();
                     post.1 == id(p.seed)
@@ -692,7 +948,7 @@ impl History {
     /// Own entries that came back over this very contact. It never confirms
     /// them, but at the hub the other contact does.
     pub(super) fn awaiting_contact(&self, p: &Peer, r: Room) -> u64 {
-        let Some(j) = self.only_reader(usize::from(p.seed) - 1, r) else {
+        let Some(j) = self.only_reader(self.index(p.seed), r) else {
             return 0;
         };
         let Some(start) = p.reader(id(self.peers[j].seed), r) else {
@@ -732,7 +988,7 @@ impl History {
     pub(super) fn sender_key(&self, r: Room, d: DeviceId, e: EventId, hash: EntryHash) -> Key {
         match self.restored.versions.get(&(r, hash)) {
             Some(v) => v.key,
-            None => self.posts[&(r, d, e)].1,
+            None => self.posts[&(r, d, self.features.first(e))].1,
         }
     }
 
@@ -901,4 +1157,8 @@ impl History {
         }
         self.restored.samples.insert(slot, now);
     }
+}
+
+fn message(&(_, device, event_id): &Event) -> MessageRef {
+    MessageRef { device, event_id }
 }

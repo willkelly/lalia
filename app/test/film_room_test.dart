@@ -1,0 +1,1297 @@
+// The film of a room on one device, against 2.1, 2.2, 2.4 and 2.5 of
+// doc/design/watch-together.md: any history of the people, the clock and the
+// player. Two real devices are in screens_history_test.dart.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kDoubleTapTimeout;
+import 'package:flutter/material.dart' hide Row;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show TestCase, booleans, integers, sampled;
+import 'package:lalia/core/core.dart' show FilmStore;
+import 'package:lalia/core/frb/api.dart' show FeatureDto;
+import 'package:lalia/core/player_device.dart';
+import 'package:lalia/core/protocol.dart' show generalChannel;
+import 'package:lalia/core/voice.dart';
+import 'package:lalia/ui/film.dart';
+import 'package:lalia/ui/film_view.dart' show filmProblem, filmRest;
+import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/watch.dart' show rateLabel, time;
+
+import 'scale_test.dart' show checkFit;
+import 'support/app.dart';
+import 'support/film_player.dart';
+import 'support/fonts.dart';
+import 'support/hegel.dart';
+import 'support/voice.dart';
+
+final _film = (generalChannel.id, 'e1', 0);
+const _names = ['Ada', 'Bo'];
+
+/// A press as the design defines it.
+typedef _Step = ({
+  int count,
+  String by,
+  bool playing,
+  int positionMs,
+  int atMs,
+  int speed,
+});
+
+/// The core of a device in a room, with the rules of the core: the higher
+/// count wins, and nobody can press while a later step waits.
+class _Core extends StagedVoice implements FilmStore {
+  _Core(this.wrong);
+  final Wrong wrong;
+  final films = <Completer<Film>>[];
+
+  @override
+  Future<Film> film(String chat, String item, int part) {
+    wrong.unless((chat, item, part), _film);
+    films.add(Completer());
+    return films.last.future;
+  }
+
+  late void Function() onJoin;
+  int joins = 0;
+  bool isIn = false;
+  FilmWaitsDto? waits;
+  _Step step = first;
+  (FilmSignDto?, int)? sign;
+  var there = <String>[];
+
+  static const first = (
+    count: 0,
+    by: 'me',
+    playing: false,
+    positionMs: 0,
+    atMs: 0,
+    speed: 1000,
+  );
+
+  void tell() {
+    final mine = MyVoiceDto(
+      join: BigInt.from(joins),
+      chatIdHex: '',
+      film: MyFilmDto(
+        id: FilmIdDto(
+          feature: FeatureDto.chat,
+          item: _film.$2,
+          part_: _film.$3,
+        ),
+        step: FilmStepDto(
+          count: BigInt.from(step.count),
+          byHex: step.by,
+          byName: step.by,
+          join: BigInt.one,
+          mine: step.by == 'me',
+          playing: step.playing,
+          positionMs: step.positionMs,
+          atUs: step.atMs * 1000,
+          speedMilli: step.speed,
+        ),
+        withinUs: 0,
+        waits: waits,
+      ),
+      mic: VoiceMicDto.off,
+      muted: true,
+      sound: VoiceSoundDto.running,
+    );
+    told.add((
+      mine: isIn ? mine : null,
+      place: null,
+      film: isIn ? _film : null,
+      places: const {},
+      films: {
+        if (there.isNotEmpty)
+          _film: [
+            for (final name in there)
+              VoicePersonDto(
+                deviceHex: name,
+                memberIdHex: name,
+                name: name,
+                mic: false,
+                muted: true,
+                relayed: false,
+                volume: 100,
+                place: 0,
+                ownPlace: false,
+                loaded: 0,
+              ),
+          ],
+      },
+      filmNames: {_film: 'Trip.mp4'},
+      notice: null,
+      way: VoiceWayDto.speak,
+      muted: true,
+      hasWorker: true,
+    ));
+  }
+
+  /// What I pressed for all since the test looked last.
+  final presses = <PressFilm>[];
+
+  @override
+  void doVoice(VoiceDeed deed) {
+    switch (deed) {
+      case PressFilm():
+        wrong.unless(deed.join.toInt(), joins);
+        wrong.unless(waits, isNull, reason: 'pressed while a step waits');
+        presses.add(deed);
+        step = (
+          count: max(step.count, deed.playing ? 1 : 0) + 1,
+          by: 'me',
+          playing: deed.playing,
+          positionMs: deed.positionMs,
+          atMs: deed.atUs ~/ 1000,
+          speed: deed.speed,
+        );
+        tell();
+      case SignFilm(:final join, sign: final now, :final loaded):
+        wrong.unless(join.toInt(), joins);
+        sign = (now, loaded);
+      case LeaveVoice():
+        isIn = false;
+        tell();
+      case JoinFilm(:final film):
+        wrong.unless(film, _film);
+        onJoin();
+      default:
+        wrong.unless(deed, isNull);
+    }
+  }
+}
+
+/// What must have happened in a run.
+const _rows = {
+  'joined where it plays',
+  'joined, and it waits',
+  'moved again after a drift',
+  'followed the others',
+  'the end for all',
+  'another pressed just before my finger',
+  'somebody came and pressed nothing',
+  'one notice for two presses',
+  'back to the others',
+  'back while a later step waits',
+  'broke just before it started',
+  'started on time',
+  'went on alone',
+  'the button in the pane of my own film',
+  'took my place along',
+  'my picture stood, and it was said',
+  'my place stayed out of theirs',
+  'stopped its download',
+  'could not play',
+  'went on out of sight',
+};
+
+typedef _Pressed = ({bool playing, int positionMs, int speed});
+
+class _History {
+  _History(
+    this.tc,
+    this.tester,
+    this.store,
+    this.core,
+    this.runner,
+    this.reached,
+  );
+  final TestCase tc;
+  final WidgetTester tester;
+  final Store store;
+  final _Core core;
+  final FilmRunner runner;
+  final Set<String> reached;
+
+  int? pausedAt;
+  bool alone = false;
+
+  /// Its pane is not on the screen, and the small bar is.
+  bool hidden = false;
+
+  /// Somebody else turned play into pause or back then.
+  int? turned;
+
+  /// Before the presses that the last notice sums up, and when it came.
+  (_Step, int)? noticed;
+  Completer<void>? inChat;
+  bool small = false;
+  int films = 0, taken = 0;
+  int get lengthMs => runner.lengthMs;
+  String? problem;
+  bool knowsLength = false;
+
+  FilmDeck? get deck => runner.decks.values.firstOrNull;
+  bool get isOpen => deck?.opening.isCompleted ?? false;
+  bool get asked => core.films.isNotEmpty && !core.films.last.isCompleted;
+
+  int _cut(int ms) => max(0, knowsLength ? min(lengthMs, ms) : ms);
+  int lineAt(int ms) {
+    final s = core.step;
+    return _cut(
+      s.positionMs + (s.playing ? max(0, ms - s.atMs) * s.speed ~/ 1000 : 0),
+    );
+  }
+
+  int get line => lineAt(runner.now);
+  bool get atEnd => knowsLength && line == lengthMs;
+  bool get runs => core.step.playing && !atEnd;
+  bool get moves => core.waits == null && pausedAt == null;
+
+  /// So long the last move of the player took. The next one goes ahead of the
+  /// others by twice that, and waits for them there.
+  int moved = 0;
+
+  /// Until then it can wait for them after the last move, which went ahead by
+  /// the time of the one before.
+  int waitsTill = 0;
+
+  /// So long my picture has stood while the film goes on for the others.
+  int lag = 0;
+  bool get lags =>
+      core.isIn &&
+      isOpen &&
+      problem == null &&
+      pausedAt == null &&
+      runs &&
+      runner.now >= core.step.atMs &&
+      // Waiting for data it stands too, and may have to move on after that.
+      (!deck!.moves || deck!.stalled);
+
+  /// The clock and the player go on together.
+  Future<void> pass(int ms) async {
+    for (var left = ms; left > 0; left -= 50) {
+      final now = min(50, left);
+      lag = lags ? lag + now : 0;
+      runner.now += now;
+      if (deck case final deck? when deck.moves && !deck.stalled) {
+        deck.runs(now);
+      }
+      await tester.pump(Duration(milliseconds: now));
+    }
+  }
+
+  void join() {
+    final own = alone ? store.film : null;
+    final mine = own == null || own.phase == FilmPhase.end ? 0 : own.positionMs;
+    alone = hidden = false;
+    pausedAt = turned = problem = null;
+    noticed = null;
+    knowsLength = false;
+    core
+      ..joins += 1
+      ..isIn = true
+      ..waits = null
+      ..there = [
+        for (final name in _names)
+          if (tc.draw(booleans())) name,
+      ]
+      ..step = _Core.first;
+    if (core.there.isNotEmpty) {
+      final they = tc.draw(sampled(['wait', 'pressed', 'only came']));
+      if (they == 'wait') {
+        core.waits = FilmWaitsDto.clock;
+        reached.add('joined, and it waits');
+      } else if (they == 'pressed') {
+        _others();
+        // I see the button for the first time, so nobody turned it.
+        turned = null;
+        if (core.step.playing) reached.add('joined where it plays');
+      }
+    }
+    core
+      ..presses.clear()
+      ..tell();
+    _came = (mine: mine, alone: core.there.isEmpty);
+  }
+
+  /// Where I was as I came, and whether nobody was there.
+  ({int mine, bool alone})? _came;
+
+  /// From the pane of my own film.
+  Future<void> _together() async {
+    final button = byId('film-together');
+    if (button.evaluate().isEmpty) {
+      await tester.tap(find.byTooltip('Speed, volume and more'));
+      await tester.pumpAndSettle();
+      // The row in the chat can say it too.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(PopupMenuItem<void>),
+          matching: find.text(_label),
+        ),
+      );
+      await tester.pumpAndSettle();
+    } else {
+      await tester.tap(button);
+    }
+    expect(core.isIn, isTrue);
+    reached.add('the button in the pane of my own film');
+  }
+
+  String get _label => core.there.isEmpty ? 'Watch together' : 'Join';
+
+  /// Somebody else presses something.
+  void _others() {
+    final s = core.step, ran = runs;
+    // The way takes a while, or the step is old.
+    final int late = tc.draw(sampled([-20000, -400, 0, 200, 300]));
+    final at = runner.now + late;
+    core
+      ..waits = null
+      ..step = (
+        count: max(s.count, s.playing ? 1 : 0) + 1,
+        by: tc.draw(sampled(core.there)),
+        playing: tc.draw(booleans()),
+        positionMs: switch (tc.draw(sampled(['here', 'anywhere', 'the end']))) {
+          'here' => lineAt(max(runner.now, at)),
+          'anywhere' => tc.draw(integers(min: 0, max: lengthMs)),
+          _ => lengthMs - 1000,
+        },
+        atMs: at,
+        speed: tc.draw(booleans()) ? s.speed : tc.draw(sampled(filmSpeeds)),
+      );
+    turned = ran == runs ? null : runner.now;
+  }
+
+  /// Somebody else presses, and I read what became different by it.
+  Future<void> _pressed() async {
+    final before = core.step, said = _said;
+    final joining = core.waits != null && before.count == 0;
+    _others();
+    core.tell();
+    await tester.pump();
+    // As I come, it can be an hour old.
+    if (joining) return expect(_said, said);
+    final after = core.step;
+    var from = before;
+    if (noticed case (
+      final first,
+      final at,
+    ) when before.by == after.by && runner.now - at < 2000) {
+      from = first;
+      reached.add('one notice for two presses');
+    }
+    noticed = (from, runner.now);
+    final speed = after.speed == from.speed ? null : rateLabel(after.speed);
+    final words = after.playing != from.playing
+        ? [after.playing ? 'started the film' : 'paused', ?speed].join(' · ')
+        : speed == null
+        ? 'jumped to ${time(after.positionMs)}'
+        : 'set the speed to $speed';
+    expect(_said, '${after.by} $words');
+  }
+
+  String? get _said => (store.film! as RoomFilm).said;
+
+  /// Of two who pressed nothing the core takes the step of the higher device.
+  Future<void> _comes() async {
+    final by = tc.draw(sampled(_names)), said = _said, s = core.step;
+    core
+      ..there = [by]
+      ..step = (
+        count: 0,
+        by: by,
+        playing: s.playing,
+        positionMs: s.positionMs,
+        atMs: s.atMs,
+        speed: s.speed,
+      )
+      ..tell();
+    await tester.pump();
+    expect(_said, said, reason: 'coming is no press');
+    reached.add('somebody came and pressed nothing');
+  }
+
+  /// What must come of a gesture that moves only me.
+  void _onlyMe() {
+    if (pausedAt != null) {
+      pausedAt = null;
+      reached.add('back to the others');
+      if (core.waits != null) reached.add('back while a later step waits');
+    } else if (core.waits == null && runs) {
+      pausedAt = store.film!.positionMs;
+    }
+  }
+
+  /// [go] presses [want] for all, or nothing if that is null.
+  Future<void> _forAll(Future<void> Function() go, _Pressed? want) async {
+    core.presses.clear();
+    final now = runner.now;
+    await go();
+    if (want == null) return expect(core.presses, isEmpty);
+    turned = null;
+    final press = core.presses.single;
+    expect((
+      playing: press.playing,
+      positionMs: press.positionMs,
+      speed: press.speed,
+    ), want);
+    expect(press.atUs, (now + (press.playing ? 300 : 0)) * 1000);
+  }
+
+  _Pressed? _turn() {
+    final speed = core.step.speed;
+    if (core.waits != null) return null;
+    if (turned case final at? when runner.now - at < 500) {
+      reached.add('another pressed just before my finger');
+      return null;
+    }
+    return runs
+        ? (playing: false, positionMs: line, speed: speed)
+        : (playing: true, positionMs: atEnd ? 0 : line, speed: speed);
+  }
+
+  _Pressed? _jump(int by) => moves
+      ? (
+          playing: core.step.playing,
+          positionMs: _cut(line + by),
+          speed: core.step.speed,
+        )
+      : null;
+
+  /// On the picture, which takes the keyboard by Tab.
+  Future<void> _key(
+    LogicalKeyboardKey key, {
+    bool shift = false,
+    String? character,
+    int held = 0,
+  }) async {
+    pictureKeys(tester).requestFocus();
+    await tester.pump();
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(key, character: character);
+    for (var n = 0; n < held; n++) {
+      await tester.sendKeyRepeatEvent(key, character: character);
+    }
+    await tester.sendKeyUpEvent(key);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+  }
+
+  /// The player reaches its target, if it has one to go to.
+  void _arrive() {
+    final deck = this.deck, target = deck?.target;
+    if (deck == null || target == null || deck.there) return;
+    waitsTill = runner.now + 2 * moved;
+    moved = runner.now - deck.askedAt;
+    deck
+      ..there = true
+      ..positionMs = target.positionMs;
+    runner
+      ..say(deck, PlayerAligned.new)
+      ..say(deck, PlayerPosition.new);
+  }
+
+  void _report() {
+    final deck = this.deck;
+    if (deck == null || !deck.moves || deck.stalled) return;
+    if (deck.positionMs >= lengthMs) {
+      deck.ended = true;
+      runner.say(deck, PlayerEnded.new);
+    } else {
+      runner.say(deck, PlayerPosition.new);
+    }
+  }
+
+  Film _given() => (
+    session: 1,
+    id: ++films,
+    size: 1000,
+    drop: () => taken++,
+    gone: (inChat = Completer()).future,
+  );
+
+  /// Leaves the room with a film of my own, not at its start.
+  Future<void> goAlone() => _steps([
+    'the core gives the film',
+    'opened',
+    'the globe button',
+    'all goes well',
+    'the person button',
+    'continue on my own',
+  ]);
+
+  /// Goes from there to the room, where nobody is, and takes it.
+  Future<void> rare() async {
+    await goAlone();
+    await _steps(['nobody is there', 'watch it together']);
+  }
+
+  Future<void> _steps(List<String> names) async {
+    for (final name in names) {
+      await step(name);
+    }
+  }
+
+  /// One that is drawn, or [only] this one if it can be done now.
+  Future<void> step([String? only]) async {
+    final inRoom = core.isIn, deck = this.deck;
+    final steps = <String, FutureOr<void> Function()>{
+      if (!inRoom) 'join': join,
+      'time goes by': () => pass(tc.draw(integers(min: 1, max: 3000))),
+      // Those are mostly short.
+      'a while goes by': () => pass(1500),
+      if (asked)
+        'the core gives the film': () => core.films.last.complete(_given()),
+      if (deck != null && !isOpen) 'opened': _opened,
+      if (deck?.target != null && !deck!.there) 'in place': _arrive,
+      if (deck != null && deck.moves && !deck.stalled) ...{
+        'the player says where it is': _report,
+        'the player drifts': () {
+          final before = deck.target;
+          deck.positionMs = _cut(
+            deck.positionMs + tc.draw(sampled([-9000, 9000])),
+          );
+          _report();
+          if (inRoom && before != deck.target) {
+            reached.add('moved again after a drift');
+          }
+        },
+        'data is missing': () {
+          deck.stalled = true;
+          runner.say(deck, PlayerStalled.new);
+        },
+        'the computer is too slow': () {
+          core.presses.clear();
+          runner.say(deck, PlayerSlow.new);
+          expect(core.presses, isEmpty, reason: 'the speed belongs to all');
+        },
+      },
+      if (deck != null && deck.moves && deck.stalled)
+        'data comes': () {
+          deck.stalled = false;
+          runner.say(deck, PlayerResumed.new);
+        },
+      if (inRoom) ...{
+        if (core.there.isEmpty && core.step.count == 0)
+          'somebody comes': _comes,
+        if (core.there.isNotEmpty) ...{
+          'another presses': _pressed,
+          'a later step waits': () => core
+            ..waits = tc.draw(sampled(FilmWaitsDto.values))
+            ..tell(),
+        },
+        if (pausedAt != null || core.waits == null && runs)
+          'the person button': () async {
+            core.presses.clear();
+            await tester.tap(await _show(byId('film-mine')));
+            _onlyMe();
+            expect(core.presses, isEmpty);
+          },
+        'the globe button': () => _forAll(
+          () async =>
+              tester.tap(await _show(byId('film-all')), warnIfMissed: false),
+          _turn(),
+        ),
+        if (!hidden && tester.getSize(byId('film-picture')).height > 40)
+          'a click on the picture': () async {
+            core.presses.clear();
+            final mouse = await tester.createGesture(
+              kind: PointerDeviceKind.mouse,
+            );
+            await mouse.down(tester.getCenter(byId('film-picture')));
+            await mouse.up();
+            // Else it rests on a button that comes there, whose hint hides words.
+            await mouse.removePointer();
+            // Until then it could become a double click, and the film goes on.
+            await pass(kDoubleTapTimeout.inMilliseconds);
+            _onlyMe();
+            expect(core.presses, isEmpty);
+          },
+        if (!hidden) ...{
+          'Space': () async {
+            final stands = moves && !runs;
+            core.presses.clear();
+            await _key(LogicalKeyboardKey.space, held: 1);
+            _onlyMe();
+            expect(core.presses, isEmpty);
+            if (stands) {
+              expect(find.textContaining('Shift+Space plays'), findsOneWidget);
+            }
+          },
+          'Shift+Space': () => _forAll(
+            () => _key(LogicalKeyboardKey.space, shift: true, held: 1),
+            _turn(),
+          ),
+          'a key that jumps': () async {
+            final (key, by) = tc.draw(
+              sampled([
+                (LogicalKeyboardKey.arrowLeft, -5000),
+                (LogicalKeyboardKey.arrowRight, 5000),
+                (LogicalKeyboardKey.keyJ, -10000),
+                (LogicalKeyboardKey.keyL, 10000),
+              ]),
+            );
+            final shift = tc.draw(booleans());
+            await _forAll(
+              () => _key(key, shift: shift, held: 2),
+              shift ? _jump(by) : null,
+            );
+            if (!shift) {
+              expect(find.textContaining('moves it for everyone'), findsOne);
+            }
+          },
+          'a key that does nothing here': () async {
+            final (key, character) = tc.draw(
+              sampled([
+                (LogicalKeyboardKey.home, null),
+                (LogicalKeyboardKey.end, null),
+                (LogicalKeyboardKey.comma, '<'),
+                (LogicalKeyboardKey.period, '>'),
+              ]),
+            );
+            await _forAll(() => _key(key, character: character), null);
+          },
+        },
+        if (isOpen && !hidden) ...{
+          'touch the slider': () async {
+            final at = tc.draw(sampled([0.0, 0.3, 0.8]));
+            final box = tester.getRect(
+              find.descendant(
+                of: byId('film-position'),
+                matching: find.byType(Slider),
+              ),
+            );
+            core.presses.clear();
+            final may = moves;
+            await tester.tapAt(
+              Offset(box.left + 13 + (box.width - 26) * at, box.center.dy),
+            );
+            if (!may) return expect(core.presses, isEmpty);
+            final asked = core.presses.single.positionMs;
+            expect(asked, closeTo(lengthMs * at, lengthMs / 20));
+            turned = null;
+          },
+          'the menu of speeds': () async {
+            final may = moves, speed = tc.draw(sampled(filmSpeeds));
+            // The volume in it is always mine.
+            final opens =
+                may || find.byTooltip('Speed and volume').evaluate().isNotEmpty;
+            await tester.tap(byId('film-speed'), warnIfMissed: false);
+            await tester.pump();
+            await pass(400);
+            expect(
+              find.byType(PopupMenuItem<void>),
+              opens ? findsWidgets : findsNothing,
+            );
+            if (!opens) return;
+            checkChosen(core.step.speed);
+            if (!may) {
+              await _forAll(
+                () => tester.tap(
+                  find.text(rateLabel(speed)).last,
+                  warnIfMissed: false,
+                ),
+                null,
+              );
+              await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+              return pass(400);
+            }
+            final s = core.step;
+            await _forAll(
+              () => tester.tap(find.text(rateLabel(speed)).last),
+              speed == s.speed
+                  ? null
+                  : (
+                      playing: s.playing,
+                      positionMs: lineAt(runner.now + (s.playing ? 300 : 0)),
+                      speed: speed,
+                    ),
+            );
+            await tester.pump();
+            await pass(400);
+          },
+        },
+        // Its left edge has no button.
+        if (byId('film-people').evaluate().isNotEmpty)
+          'a click on the people': () async {
+            final active = store.state.activeItem;
+            final line = tester.getRect(byId('film-people'));
+            await tester.tapAt(line.centerLeft + const Offset(2, 0));
+            await tester.pump();
+            expect(store.state.activeItem, active, reason: 'the pane in use');
+          },
+        'leave': () async {
+          await tester.tap(await _show(byId('voice:leave')));
+          expect(core.isIn, isFalse);
+        },
+        if (!hidden)
+          'hide it': () async {
+            await hideFilm(tester, store.film!.name);
+            hidden = true;
+          }
+        else
+          'show it again': () async {
+            await tester.tap(await _show(byId('film-show')));
+            hidden = false;
+          },
+        'a deed on the panes': () async {
+          final name = tc.draw(sampled([...layoutDeeds.keys]));
+          tc.note(name);
+          core.presses.clear();
+          store.dispatch(layoutDeeds[name]!);
+          await tester.pump();
+          await _slides();
+          expect(core.presses, isEmpty);
+          hidden = filmHidden(tester, name);
+          if (hidden) reached.add('went on out of sight');
+        },
+        if (pausedAt case final at? when !hidden)
+          'continue on my own': () async {
+            final speed = core.step.speed;
+            await tester.tap(await _show(find.text('Continue on my own')));
+            expect(core.isIn, isFalse);
+            final film = store.film!;
+            expect(film, isNot(isA<RoomFilm>()));
+            expect((film.positionMs, film.speed), (at, speed));
+            alone = true;
+            reached.add('went on alone');
+            if (only == null && !tc.draw(booleans())) return;
+            // Its button leads back to the room.
+            core.films.last.complete(_given());
+            await tester.pump();
+            _opened();
+          },
+        if (asked && problem == null)
+          'stop the download': () {
+            (store.film! as RoomFilm).stopped();
+            problem = PlayerFailure.stopped;
+            reached.add('stopped its download');
+          },
+        if (deck != null)
+          'it breaks': () {
+            runner.breaks(deck, 'playback');
+            problem = 'playback';
+            reached.add('could not play');
+          },
+        if (deck?.target?.playing == false && !deck!.there && runs)
+          'it breaks just before it starts': () async {
+            _arrive();
+            runner.breaks(deck, 'playback');
+            problem = 'playback';
+            await tester.pump();
+            if (!hidden && tc.draw(booleans())) await _tryAgain();
+            await pass(600);
+            reached.add('broke just before it started');
+          },
+        if (problem != null && !hidden) 'try again': _tryAgain,
+        if (isOpen)
+          'the message is deleted': () async {
+            inChat!.complete();
+            // The core hears of it by itself, a little sooner or later.
+            if (tc.draw(booleans())) await tester.pump();
+            core
+              ..isIn = false
+              ..tell();
+          },
+        if (isOpen) 'all goes well': _allGoesWell,
+      },
+      if (alone) ...{
+        if (store.film?.surface != null) 'watch it together': _together,
+        'people come and go': () => core
+          ..there = [
+            for (final name in _names)
+              if (tc.draw(booleans())) name,
+          ]
+          ..tell(),
+        'nobody is there': () => core
+          ..there = []
+          ..tell(),
+        'close it': () {
+          store.closeFilm();
+          alone = false;
+        },
+      },
+    };
+    final often = {
+      'join',
+      'somebody comes',
+      'the core gives the film',
+      'opened',
+      'in place',
+      'continue on my own',
+      'watch it together',
+      'another presses',
+      'all goes well',
+      'it breaks just before it starts',
+      if (pausedAt != null)
+        core.waits == null ? 'a later step waits' : 'the person button',
+    };
+    if (only != null && !steps.containsKey(only)) return;
+    final String name =
+        only ??
+        tc.draw(
+          sampled([
+            for (final name in steps.keys)
+              for (var n = often.contains(name) ? 6 : 2; n > 0; n--) name,
+          ]),
+        );
+    tc.note(name);
+    final before = _panes;
+    await steps[name]!();
+    await tester.pump();
+    await pass(1);
+    if (_panes != before) await _slides();
+    await check(name);
+  }
+
+  void _opened() {
+    knowsLength = true;
+    if (pausedAt case final at?) pausedAt = min(lengthMs, at);
+    deck!.opening.complete(
+      PlayerSurface(
+        texture: 7,
+        durationMs: lengthMs,
+        width: 640,
+        height: 360,
+        audio: 'available',
+      ),
+    );
+  }
+
+  /// The strip of panes comes to rest.
+  Future<void> _slides() => pass(400);
+
+  /// What the strip of panes shows.
+  String get _panes =>
+      [for (final item in store.state.visibleItems) item.chat].join(' ');
+
+  Future<void> _tryAgain() async {
+    for (final film in core.films) {
+      if (!film.isCompleted) film.complete(_given());
+    }
+    await tester.tap(await _show(find.text('Try again')));
+    problem = null;
+  }
+
+  /// A player whose moves succeed is where the room is, or where I paused.
+  Future<void> _allGoesWell() async {
+    final slow = store.film!.tooMuch != null;
+    final before = deck!;
+    if (before.stalled) {
+      before.stalled = false;
+      runner.say(before, PlayerResumed.new);
+    }
+    _arrive();
+    final until = max(waitsTill, runner.now + 2 * moved) + 5000;
+    for (var n = 0; runner.now < until; n++) {
+      _arrive();
+      await pass(250);
+      if (n.isOdd) _report();
+    }
+    _arrive();
+    await tester.pump();
+    final now = deck!, s = core.step;
+    if (slow) return;
+    if (pausedAt case final at?) {
+      expect((now.positionMs, now.moves), (at, false), reason: 'my pause');
+    } else if (!s.playing) {
+      expect((now.positionMs, now.moves), (line, false), reason: 'it stands');
+    } else if (lineAt(runner.now - 1000) == lengthMs) {
+      expect((now.positionMs, now.moves), (lengthMs, false), reason: 'the end');
+      reached.add('the end for all');
+    } else if (s.atMs < runner.now - 1000 && line < lengthMs - 1000) {
+      expect(now.moves, isTrue, reason: 'it plays with the others');
+      expect(now.positionMs, closeTo(line, s.speed * .55));
+      reached.add('followed the others');
+      if (!tc.draw(booleans())) return;
+      final before = now.target;
+      now.positionMs += line > lengthMs ~/ 2 ? -9000 : 9000;
+      _report();
+      expect(now.target, isNot(before), reason: 'it goes back to the others');
+      reached.add('moved again after a drift');
+      // One that is there at once starts with the others.
+      while (!now.moves && !atEnd) {
+        _arrive();
+        await pass(10);
+      }
+      if (atEnd) return;
+      expect(now.positionMs, closeTo(line, s.speed * .1));
+      reached.add('started on time');
+    }
+  }
+
+  /// Scrolls to it, but only where not everything has room.
+  Future<Finder> _show(Finder what) async {
+    if (small) {
+      await tester.ensureVisible(what);
+      await tester.pump();
+    }
+    return what;
+  }
+
+  Future<void> check(String after) async {
+    expect(runner.wrong.all, isEmpty, reason: after);
+    final film = store.film;
+    expect(runner.decks.length, lessThanOrEqualTo(1), reason: after);
+    if (!core.isIn) {
+      expect(film, alone ? isNotNull : isNull, reason: after);
+      if (!alone) {
+        expect(runner.decks, isEmpty, reason: after);
+      } else if (film!.surface != null) {
+        // In a narrow pane it is in the menu.
+        final menu = find.byTooltip('Speed, volume and more').evaluate();
+        expect(
+          find.descendant(
+            of: byId('film-together'),
+            matching: find.text(_label),
+          ),
+          menu.isEmpty ? findsOneWidget : findsNothing,
+          reason: after,
+        );
+        _ownKeeps.check(tester, 640 / 360, after);
+        checkFit(tester, after);
+      }
+      return;
+    }
+    if (_came case (:final mine, alone: final nobody)?) {
+      _came = null;
+      if (nobody && mine > 0) {
+        final s = core.step;
+        expect((s.count, s.playing, s.positionMs), (1, false, mine));
+        reached.add('took my place along');
+      } else {
+        expect(core.presses, isEmpty, reason: 'who comes moves nobody');
+        if (mine > 0) reached.add('my place stayed out of theirs');
+      }
+    }
+    film as RoomFilm;
+    if (!lags) lag = 0;
+    // It is said after a second. Just then nothing is asked.
+    final catching = lag > 1100 ? true : (lag < 900 ? false : null);
+    final saysIt =
+        !(deck?.stalled ?? false) && core.waits != FilmWaitsDto.clock;
+    expect(filmHidden(tester, after), hidden, reason: after);
+    expect(film.join.toInt(), core.joins);
+    expect(film.pausedForMe, pausedAt != null, reason: after);
+    if (pausedAt case final at?) expect(film.positionMs, at, reason: after);
+    expect(film.roomMs, line, reason: after);
+    expect(film.speed, core.step.speed, reason: after);
+    final mine = pausedAt != null
+        ? 'Back to the others'
+        : core.waits == null && runs
+        ? 'Pause for me'
+        : null;
+    Future<void> seen(Finder what, bool expected, {bool inBar = false}) async {
+      // In a small window a person may have to scroll to the words, but never
+      // to the buttons below a picture.
+      if (expected && !(inBar && film.surface != null)) await _show(what);
+      expect(
+        what.hitTestable(),
+        expected ? findsOneWidget : findsNothing,
+        reason: '$what after $after',
+      );
+    }
+
+    for (final words in ['Back to the others', 'Pause for me']) {
+      await seen(find.byTooltip(words), words == mine, inBar: true);
+    }
+    for (final words in ['Pause for everyone', 'Play for everyone']) {
+      await seen(
+        find.byTooltip(words),
+        words.startsWith('Pause') == runs,
+        inBar: true,
+      );
+    }
+    Future<void> caught(String words) async {
+      if (catching == null) return;
+      await seen(find.text(words), catching && saysIt);
+      if (catching && saysIt) reached.add('my picture stood, and it was said');
+    }
+
+    if (hidden) {
+      if (film.said == null && core.waits == null) await caught('Catching up');
+      return checkFit(tester, after);
+    }
+    await seen(find.text('Continue on my own'), pausedAt != null);
+    await seen(
+      find.text('Joining the film'),
+      core.waits != null && core.step.count == 0,
+    );
+    // Else nothing says why the buttons are off.
+    await seen(
+      find.textContaining('Somebody changed the playback'),
+      core.waits == FilmWaitsDto.clock && core.step.count > 0,
+    );
+    await caught('Catching up…');
+    if (problem case final kind?) {
+      await seen(find.text(filmProblem(kind)), true);
+    }
+    await seen(find.text('Try again'), problem != null);
+    // Only a pane too low for it, where all buttons are in one line, does
+    // without the line of people.
+    final people = byId('film-people'), slider = byId('film-position');
+    final low = people.evaluate().isEmpty;
+    if (low) {
+      expect(
+        tester.getSize(pictureInPane).height,
+        lessThan(tester.view.physicalSize.height / 2),
+        reason: 'nobody to be seen after $after',
+      );
+    } else {
+      expect(
+        find.descendant(
+          of: people,
+          matching: find.text(
+            core.there.isEmpty ? 'Waiting for others' : core.there.join(' · '),
+          ),
+        ),
+        findsOneWidget,
+        reason: after,
+      );
+    }
+    if (film.surface != null) {
+      final apart =
+          tester.getCenter(slider).dy - tester.getCenter(byId('film-all')).dy;
+      expect(apart.abs() < 1, low, reason: 'one line of buttons after $after');
+    }
+    final still = pausedAt != null ? FilmSignDto.paused : null;
+    expect(
+      core.sign?.$1,
+      problem != null
+          ? FilmSignDto.cannotPlay
+          : !isOpen || deck!.stalled || (catching ?? false)
+          ? FilmSignDto.loads
+          : catching == null
+          ? isIn([still, FilmSignDto.loads])
+          : still,
+      reason: 'the sign after $after',
+    );
+    checkFit(tester, after);
+    // Else a word that comes leads the hand to the wrong button. They move with
+    // the pane, when the bar of voice below it grows.
+    if (film.surface != null) {
+      final button = tester.getCenter(byId('film-all'));
+      final pane = tester.getRect(pictureInPane);
+      expect(
+        button,
+        // Apart from the rounding of a sum.
+        offsetMoreOrLessEquals(_places[pane] ??= button, epsilon: .01),
+        reason: 'the buttons stay after $after',
+      );
+      _keeps.check(tester, 640 / 360, after);
+    }
+  }
+
+  final _places = <Rect, Offset>{};
+  final _keeps = PictureKeeps(), _ownKeeps = PictureKeeps();
+
+  /// Every socket is let go, once.
+  Future<void> end() async {
+    for (final film in core.films) {
+      if (!film.isCompleted) film.complete(_given());
+    }
+    await tester.pump(filmRest);
+    expect(runner.decks, isEmpty);
+    expect(taken, films, reason: 'sockets let go, once');
+  }
+}
+
+/// I join the room of the film, in a window of [size] with a text of [scale].
+Future<_History> _join(
+  WidgetTester tester,
+  TestCase tc,
+  Set<String> reached, {
+  required Object key,
+  required int lengthMs,
+  required Size size,
+  required double scale,
+}) async {
+  final runner = FilmRunner(lengthMs: lengthMs)..now = 100000;
+  final core = _Core(runner.wrong)..clock = () => runner.now;
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  final store = await pumpApp(
+    tester,
+    core: core,
+    key: key,
+    size: size,
+    player: runner,
+    clock: () => runner.now,
+    disposeAtEnd: false,
+  );
+  core.out.add(network({generalChannel.id: 'General', 'random': 'Random'}));
+  await tester.pump();
+  final history = _History(tc, tester, store, core, runner, reached)
+    ..small = size.height < 800 || scale > 1;
+  core.onJoin = history.join;
+  history.join();
+  await tester.pump();
+  await history.check('the first join');
+  return history;
+}
+
+void main() {
+  testWidgets(
+    'the film of a room follows the others',
+    (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await loadFontsForPictures();
+      final reached = <String>{};
+      var run = 0;
+      await checkProperty(testCases: 200, (tc) async {
+        // The time of a long one grows wider while it plays.
+        final lengthMs = tc.draw(sampled([60000, 60000, 40000000]));
+        final (drawn, scale) = tc.draw(sampled(filmWindows));
+        // A tile can have any width, and at some of them the buttons just fit.
+        final size = drawn.width > 800
+            ? drawn
+            : Size(
+                tc.draw(integers(min: 400, max: 700)).toDouble(),
+                drawn.height,
+              );
+        final history = await _join(
+          tester,
+          tc,
+          reached,
+          key: 'room ${run++}',
+          lengthMs: lengthMs,
+          size: size,
+          scale: scale,
+        );
+        try {
+          if (tc.draw(integers(min: 0, max: 9)) == 0) await history.rare();
+          for (var n = tc.draw(integers(min: 1, max: 40)); n > 0; n--) {
+            await history.step();
+          }
+        } finally {
+          await letGoOfKeys(tester);
+        }
+        await tester.pumpWidget(const SizedBox());
+        history.store.dispose();
+        await history.end();
+      });
+      expect(_rows.difference(reached), isEmpty, reason: 'rows not reached');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('the end of the film is told when it is there', (tester) async {
+    await checkProperty(testCases: 100, (tc) async {
+      final runner = FilmRunner()..now = 100000;
+      final speed = tc.draw(sampled(filmSpeeds));
+      final left = tc.draw(integers(min: 1, max: 20));
+      final late = tc.draw(integers(min: -10, max: 10));
+      final since = runner.now + late;
+      final told = MyFilmDto(
+        id: FilmIdDto(
+          feature: FeatureDto.chat,
+          item: _film.$2,
+          part_: _film.$3,
+        ),
+        step: FilmStepDto(
+          count: BigInt.two,
+          byHex: 'Bo',
+          byName: 'Bo',
+          join: BigInt.one,
+          mine: false,
+          playing: true,
+          positionMs: runner.lengthMs - left,
+          atUs: since * 1000,
+          speedMilli: speed,
+        ),
+        withinUs: 0,
+      );
+      final film = RoomFilm(
+        name: 'Trip.mp4',
+        device: runner,
+        open: () async => (
+          session: 1,
+          id: 1,
+          size: 1000,
+          gone: Completer<void>().future,
+          drop: () {},
+        ),
+        now: () => runner.now,
+        join: BigInt.one,
+        film: told,
+        tell: (_) {},
+      );
+      late bool shown;
+      film.addListener(() => shown = film.runs);
+      await tester.pump();
+      // The length is known from here on, at any part of a millisecond of film.
+      final opens = tc.draw(integers(min: 0, max: 90));
+      final again = tc.draw(integers(min: 0, max: 90));
+      for (var ms = 0; ms < 100; ms++) {
+        if (ms == opens) {
+          runner.decks.values.single.opening.complete(
+            PlayerSurface(
+              texture: 7,
+              durationMs: runner.lengthMs,
+              width: 640,
+              height: 360,
+              audio: 'available',
+            ),
+          );
+          await tester.pump();
+        }
+        if (ms == again) film.told(told);
+        if (ms >= opens) {
+          final on = max(0, runner.now - since) * speed ~/ 1000;
+          expect(shown, on < left, reason: '$ms ms, at speed $speed');
+        }
+        runner.now += 1;
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+      expect(shown, isFalse);
+      film.dispose();
+      expect(runner.wrong.all, isEmpty);
+    });
+  });
+
+  testWidgets(
+    'the buttons of my own film fit at every width',
+    (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await loadFontsForPictures();
+      var run = 0;
+      final lines = <bool>{};
+      await checkProperty(testCases: 6, (tc) async {
+        final history = await _join(
+          tester,
+          tc,
+          {},
+          key: 'widths ${run++}',
+          lengthMs: tc.draw(sampled([60000, 40000000])),
+          size: const Size(1280, 800),
+          scale: tc.draw(sampled([1.0, 1.0, 1.3])),
+        );
+        await history.goAlone();
+        final core = history.core;
+        final first = tc.draw(integers(min: 0, max: 2));
+        for (var width = 700 + first; width < 2300; width += 3) {
+          tester.view.physicalSize = Size(width.toDouble(), 1400);
+          await tester.pump();
+          final sizes = <Size>{};
+          for (final there in [<String>[], _names]) {
+            core
+              ..there = [...there]
+              ..tell();
+            await tester.pump();
+            final why = '${there.length} people, $width wide';
+            expect(tester.takeException(), isNull, reason: why);
+            if (byId('film-together').evaluate().isEmpty) continue;
+            sizes.add(tester.getSize(byId('film-picture')));
+            lines.add(
+              (tester.getCenter(byId('film-play')).dy -
+                          tester.getCenter(byId('film-speed')).dy)
+                      .abs() <
+                  1,
+            );
+          }
+          expect(sizes.length, lessThan(2), reason: 'the picture at $width');
+        }
+        await tester.pumpWidget(const SizedBox());
+        history.store.dispose();
+        await history.end();
+      });
+      expect(lines, {true, false}, reason: 'on one line and on two');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+}

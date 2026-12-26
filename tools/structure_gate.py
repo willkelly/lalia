@@ -36,9 +36,11 @@ ALLOWED_INTERNAL_DEPS: Dict[str, Set[str]] = {
     "lalia-contract": {"lalia-proto"},
     "lalia-features": {"lalia-proto", "lalia-contract"},
     "lalia-core": {"lalia-proto", "lalia-contract"},
-    "lalia-node": {"lalia-proto", "lalia-contract", "lalia-core", "lalia-features"},
-    "lalia-api": {"lalia-node", "lalia-release"},
+    "lalia-node": {"lalia-proto", "lalia-contract", "lalia-core", "lalia-features", "lalia-pictures", "lalia-voice", "lalia-screen"},
+    "lalia-api": {"lalia-node", "lalia-pictures", "lalia-release", "lalia-screen"},
+    "lalia-pictures": set(),
     "lalia-voice": set(),
+    "lalia-screen": {"lalia-proto"},
     "lalia-release": set(),
     "lalia-service": {"lalia-proto"},
     "lalia-bridge": {"lalia-node"},
@@ -63,9 +65,13 @@ ONLY_EXTERNAL_DEPS: Dict[str, Set[str]] = {
 
 # Allowed production timer modules (4c) — exact suffixes relative to repo root
 ALLOWED_TIMER_MODULES: Tuple[str, ...] = (
-    "backend/core/src/timer.rs",
     "backend/core/src/worker_timer.rs",
     "backend/node/src/link_timer.rs",
+    # The service at sign-in is outside of our protocol, so nothing else ends a silence.
+    "backend/node/src/service_client.rs",
+    "backend/screen/src/patience.rs",
+    # Invented pictures at a steady pace, only with the feature `drawn`.
+    "backend/screen/src/drawn.rs",
 )
 
 # Allowed production test-hook modules/paths (4d) — exact suffixes relative to repo root
@@ -75,10 +81,14 @@ ALLOWED_TEST_HOOK_PATHS: Tuple[str, ...] = (
     "backend/core/src/worker/observe.rs",
     "backend/core/src/fault.rs",
     "backend/core/src/store_fault.rs",
+    "backend/node/src/entropy.rs",
     "backend/node/src/fault.rs",
+    "backend/node/src/sync/files/observe.rs",
+    "backend/node/src/sync/folders/observe.rs",
 )
 
-# Limit conditional compilation in the rebuild path to work and WAL observations.
+# Limit conditional compilation in the rebuild path to work and WAL observations,
+# and elsewhere to the connection that test snapshots read with and the texts of its SQL.
 METER_HOOKS = {
     "backend/core/src/changes.rs": {
         "pub(crate) wal: crate::observe::WalMeter,",
@@ -90,6 +100,10 @@ METER_HOOKS = {
         "let start = std::time::Instant::now();",
         "sample.record_passive(start, &result);",
         "global.wal.hook(pages, sample);",
+    },
+    "backend/core/src/db.rs": {
+        "let db = crate::work::note_texts(db);",
+        "pub(crate) fn prepare_built(&self, sql: &str) -> Result<Statement<'_>> {",
     },
     "backend/core/src/rebuild.rs": {
         "work: crate::worker::observe::Work,",
@@ -106,6 +120,8 @@ METER_HOOKS = {
         "meter: crate::work::Meter::default(),",
         "store.meter.install(&mut store.conn)?;",
         "let _scope = self.meter.resume(aud);",
+        "pub(crate) reader: crate::observe::IdleReader,",
+        "reader: Default::default(),",
     },
     "backend/core/src/worker.rs": {
         "observed: observe::Counters,",
@@ -380,6 +396,22 @@ def find_cfg_test_module_ranges(tokens: Sequence[Token]) -> List[Tuple[int, int]
             continue
         i += 1
     return ranges
+
+
+def cfg_test_files(path: Path, tokens: Sequence[Token]) -> Set[Path]:
+    """Return the files that `path` includes only as `#[cfg(test)] mod name;`."""
+    found: Set[Path] = set()
+    for start, end in find_cfg_test_module_ranges(tokens):
+        texts = [t.text for t in tokens[start:end + 1]]
+        if texts[-1] != ";":
+            continue
+        if "path" in texts:
+            found.add(path.parent / texts[texts.index("path") + 2].strip('"'))
+        else:
+            own = path.stem in ("lib", "main", "mod")
+            folder = path.parent if own else path.with_suffix("")
+            found.add(folder / f"{texts[-2]}.rs")
+    return found
 
 
 def strip_cfg_test_modules(tokens: Sequence[Token]) -> List[Token]:
@@ -673,7 +705,8 @@ def fmt_bound(b: dict) -> str:
     if "outlives" in b:
         return b["outlives"]
     if "use" in b:
-        return "use<" + ", ".join(b["use"]) + ">"
+        # Each one is {"param": "T"} or {"lifetime": "'a"}.
+        return "use<" + ", ".join(name for arg in b["use"] for name in arg.values()) + ">"
     return "?"
 
 
@@ -1478,7 +1511,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ok, out = check_b_public_surface(manifest_path, crates, target_dir, args.snapshot_dir, args.update_snapshots)
         results.append(("b", ok, out))
     if "c" in selected:
-        ok, out = check_c_timers(ws_root, files, prod_tokens)
+        only_tests = {t for p, (_, toks) in raw_tokens.items() for t in cfg_test_files(p, toks)}
+        timed = [(cr, p) for cr, p in files if p not in only_tests]
+        ok, out = check_c_timers(ws_root, timed, prod_tokens)
         results.append(("c", ok, out))
     if "d" in selected:
         ok, out = check_d_test_hooks(ws_root, files, raw_tokens)

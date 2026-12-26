@@ -927,7 +927,8 @@ class ReportReady extends PlayerEffect {
           // Said of an older target: where the player was on its way
           // to somewhere it is no longer going.
           break;
-        case PlayerOther():
+        // The room has one speed for all, and step 2 decides what follows.
+        case PlayerOther() || PlayerSlow():
           break;
         case PlayerStalled():
           s.stalled = true;
@@ -1063,7 +1064,8 @@ const Map<String, String> _failures = {
 String failureText(String kind, {bool streaming = false}) => switch (kind) {
   PlayerFailure.absent => noPlayer,
   'file_busy' => fileErrorText(kind),
-  'unsupported' => 'This device cannot play this kind of video.',
+  'unsupported' || 'decoder' => 'This device cannot play this kind of video.',
+  'package' => 'This copy of Lalia is incomplete. Download Lalia again.',
   'unreadable' || 'file' when streaming => 'This video could not be streamed.',
   'unreadable' =>
     'This device could not read its copy of the video. Try saving it '

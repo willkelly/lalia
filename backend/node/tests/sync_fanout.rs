@@ -11,17 +11,18 @@ pub mod profile;
 pub mod worker;
 
 use harness::link::{self, Link};
+use lalia_core::StoreFault;
 use lalia_core::sync::Status;
 use lalia_node::sync::Node;
 use lalia_node::{
     ChatFeature, ChatStatus, CommandOutcome, CommandRequest, ItemRowView, ItemStatus,
     SignedEnvelope, WindowRow,
 };
-use lalia_proto::ids::{AudienceId, DeviceId};
+use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::link::{Handle, Keeper, State as Contact};
 use lalia_proto::roster::{AudienceKind, Role};
 use lalia_proto::seal::entry_envelope_hash;
-use lalia_proto::sync::pair::{Demand, Stage, State};
+use lalia_proto::sync::pair::{Demand, Reason, Stage, State};
 use lalia_proto::sync::{Session, Set};
 use lalia_proto::trust::SyncScope;
 use profile::common::{TestRosterBuilder, seed_aud, seed_event};
@@ -30,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const CHANNELS: usize = 101;
 
 async fn on_progress(node: &Node, ready: impl Fn() -> bool) {
-    let mut progress = node.watch_progress();
+    let mut progress = node.watch_progress().unwrap();
     while !ready() {
         assert!(node.stalled_work().is_empty());
         progress.changed().await.unwrap();
@@ -160,6 +161,23 @@ async fn current(node: &Node, peer: DeviceId, live: &BTreeSet<AudienceId>) {
     .await;
 }
 
+async fn send(node: &Node, chat: AudienceId, event: EventId, text: &str) {
+    let request = CommandRequest {
+        chat,
+        action_id: hex::encode(event.as_bytes()),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: Some(event),
+        command: chat_command::native(text.into(), None),
+    };
+    let result = node.command::<ChatFeature>(request).await.unwrap();
+    assert!(
+        matches!(result, CommandOutcome::Done { device, event_id, replayed: false, .. }
+        if device == node.device_id() && event_id == event),
+        "{result:?}"
+    );
+}
+
 async fn post(link: &Link, session: Session) {
     let chat = session.audience;
     let event = seed_event(101);
@@ -179,20 +197,7 @@ async fn post(link: &Link, session: Session) {
             .rows
             .is_empty()
     );
-    let request = CommandRequest {
-        chat,
-        action_id: hex::encode(event.as_bytes()),
-        base_nr: None,
-        base_fingerprint: None,
-        explicit_event_id: Some(event),
-        command: chat_command::native(text.into(), None),
-    };
-    let result = sender.command::<ChatFeature>(request).await.unwrap();
-    assert!(
-        matches!(result, CommandOutcome::Done { device, event_id, replayed: false, .. }
-        if device == session.peer && event_id == event),
-        "{result:?}"
-    );
+    send(sender, chat, event, text).await;
 
     let (high, ready, rows) = sender.inclusion_page(chat, 0, 256).unwrap();
     assert!(ready && rows.last().unwrap().sequence == high);
@@ -250,7 +255,7 @@ async fn post(link: &Link, session: Session) {
     assert_eq!(body, text);
 }
 
-async fn exercise(link: &mut Link, channels: &BTreeSet<AudienceId>) -> Sessions {
+async fn exercise(link: &mut Link, channels: &BTreeSet<AudienceId>) -> (Sessions, AudienceId) {
     let sessions = Sessions::capture(link, channels).await;
     // L opened the network stream in this direction. It uses one credit
     // but never enters the observed audience order.
@@ -301,7 +306,37 @@ async fn exercise(link: &mut Link, channels: &BTreeSet<AudienceId>) -> Sessions 
     let last = opens.last().unwrap().audience;
     post(link, sessions.expected[&last]).await;
     sessions.check(link, &live);
-    sessions
+    (sessions, last)
+}
+
+/// A session that still compares can save something small on a full disk. One
+/// that has finished shows that the disk works, so its commit alone starts the
+/// chat again that a failed commit stopped. The clock stands still here.
+async fn a_push_starts_the_stopped_chat(link: &Link, sessions: &Sessions, used: AudienceId) {
+    let mut chats = sessions.expected.keys();
+    let chat = *chats.find(|a| **a != used).unwrap();
+    let receiver = &link.high;
+    let state =
+        || receiver.inspect_sync(|_, _, _, pairs| pairs[&(sessions.high.peer, chat)].state());
+    let shown = |chat| {
+        let page = receiver.window::<ChatFeature>(chat, None, 3).unwrap();
+        page.rows.len()
+    };
+    // Nothing else may use up the fault.
+    on_progress(receiver, || receiver.jobs(0).unwrap().is_empty()).await;
+    receiver.set_store_fault(StoreFault::FailNextCommit("one push".into()));
+    send(&link.low, chat, seed_event(102), "not saved at first").await;
+    on_progress(receiver, || state() == State::Idle(Reason::Local)).await;
+    // Its keys are there since the first post. So this one makes no job at the
+    // receiver, whose commit would start the other chat too.
+    send(&link.low, used, seed_event(103), "saved").await;
+    on_progress(receiver, || shown(used) == 2).await;
+    assert_ne!(
+        state(),
+        State::Idle(Reason::Local),
+        "a commit of a finished session left {chat:?} stopped"
+    );
+    on_progress(receiver, || shown(chat) == 1).await;
 }
 
 async fn run() {
@@ -318,11 +353,13 @@ async fn run() {
     }
     let mut link = link::connect([1, 2], roster.sign()).await;
     let mut events = link.log.clone();
-    let sessions = tokio::select! {
+    let (sessions, last) = tokio::select! {
         biased;
         _ = events.wait_for(|log| log.ended) => panic!("Link closed or audience reset"),
         sessions = exercise(&mut link, &channels) => sessions,
     };
+    // This resets one stream, so it comes after the look at the log.
+    a_push_starts_the_stopped_chat(&link, &sessions, last).await;
     let (low, high) = tokio::join!(link.low.shutdown(), link.high.shutdown());
     low.unwrap();
     high.unwrap();

@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 default = ["libfido2"]
 libfido2 = ["lalia-node/libfido2"]
 bundled-sqlite = ["lalia-node/bundled-sqlite"]
+# The commands that convert a profile of the form before, and that say whether
+# this version opens one. Never in an app.
+convert = ["dep:rustix", "lalia-node/convert"]
 test-support = ["lalia-node/test-support"]
 updates = ["lalia-release/updates"]
 
@@ -22,23 +25,38 @@ hex = "0.4"
 lalia-node = { path = "../node", default-features = false }
 lalia-pictures = { path = "../pictures" }
 lalia-release = { path = "../release" }
+lalia-screen = { path = "../screen", features = ["codec"] }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"], optional = true }
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 tracing = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 
 [dev-dependencies]
+base64 = "0.23"
 hegeltest = "0.54.5"
 image = { version = "=0.25.10", default-features = false }
 iroh = { version = "1", default-features = false }
 iroh-blobs = { version = "=0.105.0", default-features = false, features = ["fs-store"] }
-lalia-api = { path = ".", features = ["test-support"] }
+lalia-api = { path = ".", features = ["convert", "test-support"] }
 lalia-contract = { path = "../contract" }
 lalia-proto = { path = "../proto" }
+postcard = { version = "1.1", features = ["use-std"] }
 ring = "0.17"
 rusqlite = { version = "=0.44.0", default-features = false }
+serde_json = "1"
+# Ctrl+C in `check_profile`.
+tokio = { version = "1", features = ["signal"] }
+
+[[example]]
+name = "convert_profile"
+required-features = ["convert"]
+
+[[example]]
+name = "check_profile"
+required-features = ["convert"]
 
 [lints]
 workspace = true

@@ -7,6 +7,8 @@
 #     export PKG_CONFIG_PATH=PREFIX/lib/pkgconfig
 #
 # Windows has no pkg-config: there it is PREFIX/bin/pkgconf.exe.
+# For kept.sh, everything it reads:
+# Made of: tool/echo-factory.sh tool/rnnoise.cmake backend/voice/echo_factory.cc backend/voice/echo_factory.h
 set -euo pipefail
 tool=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
@@ -27,6 +29,7 @@ get() { # SHA-256 URL
         echo "$2 is not the file that we know" >&2
         exit 1
     }
+    echo "$2 SHA-256 $1" >> "$work/sources"
 }
 # The versions of tool/linux-runtime.scm: voice-libs-test.py compares them.
 get 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1 \
@@ -108,10 +111,12 @@ meson=(python3 -m mesonbuild.mesonmain)
 # -k 0 shows every error at once.
 "${meson[@]}" compile -C webrtc --ninja-args=-k,0
 "${meson[@]}" install -C webrtc --no-rebuild
-# These texts must go with every app that has the libraries in it.
+# These texts and places must go with every app that has the libraries in it.
+rm -f "$prefix/licenses/SOURCES.txt"
 for library in opus-1.6.1 abseil-cpp-20240722.0 webrtc-audio-processing-2.1 rnnoise-0.2; do
     texts=$(cd "$library" && find . -type f \( -name 'LICENSE*' -o -name COPYING -o -name PATENTS -o -name AUTHORS \))
     [ -n "$texts" ] || { echo "FAILED: $library has no license text" >&2; exit 1; }
     mkdir -p "$prefix/licenses/$library"
     tar cf - -C "$library" -T - <<< "$texts" | tar xf - -C "$prefix/licenses/$library"
+    echo "$library: $(grep -F "/$library.tar." sources)" >> "$prefix/licenses/SOURCES.txt"
 done

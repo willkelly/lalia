@@ -6,7 +6,8 @@
 OUT is a new folder: a Git repository with one commit that holds the files of
 COMMIT (HEAD if left out) without their history. With --on it is one commit on
 top of the branch main of REPOSITORY, which is only read; the files are the same,
-and those that were only there are gone. Nothing is sent anywhere.
+and those that were only there are gone. Then OUT.diff has the difference, so that
+only this has to be read again. Nothing is sent anywhere.
 A file that looks private stops the script, and OUT is not made. Then clean
 the file, or add it to LEFT_OUT or an example to the lists below. A new document
 is refused until somebody has read it and adds it to DOCUMENTS.
@@ -38,6 +39,7 @@ LEFT_OUT = {
     "doc/history.md": "working notes",
     "doc/speed.": "working notes",
     "old-sync-tests/": "not in the build",
+    "bridge/IMPORT.md": "only for the owner's own import",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
     "deploy/peer/": "only for the computers at home",
@@ -48,7 +50,9 @@ LEFT_OUT = {
 # it here. A private note looks like any other text, so no pattern finds it.
 DOCUMENTS = set("""
     README.md app/README.md app/fonts/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
-    app/tool/toolchain/README.md backend/release/vectors/README.md bridge/README.md
+    app/tool/toolchain/README.md backend/release/vectors/README.md backend/vendor/moq-video/LALIA.md
+    backend/vendor/moq-video/README.md backend/vendor/netwatch/LALIA.md
+    backend/vendor/netwatch/README.md backend/vendor/noq-proto/LALIA.md bridge/README.md
     cloudflare/README.md deploy/discord/README.md deploy/discord/home/README.md deploy/dns/README.md
     deploy/relay/README.md doc/blind-holder.md
     doc/calendar.md doc/catalog.md doc/contract.md doc/conversation-states.md doc/desktop-apps.md
@@ -67,24 +71,32 @@ NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
 # Files that are not text. Every kind here is looked at by a person first.
 BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/fonts/[A-Za-z-]+\.ttf"
                     r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3|app/sounds/message\.wav"
+                    r"|tool/parts/player/films/(H264|HEVC|HEVC10|MPEG4)-[A-Z0-9]+\.(mp4|mkv|avi)"
                     r"|backend/pictures/tests/camera/written/(progressive|restarts)\.jpg"
-                    r"|backend/api/tests/profiles/10ced4ccb/(ada|bo)/(identity\.cbor|lalia\.sqlite3)")
+                    r"|backend/api/tests/profiles/(10ced4ccb|39e585570|7f7fb346c|904385303|e531b3a7c|f0adb14e3)/(ada|bo)"
+                    r"/(identity\.cbor|lalia\.sqlite3(-files/(blobs\.db|checks/[0-9a-f]{64}))?)")
 FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
 EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1 10.0.0.2
     192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0
-    169.254.1.1 169.254.4.5""".split())
-EXAMPLE_FOLDERS = {"a", "x", "me", "you", "will", "alice", "ada", "Ada",
-                   "/media/backup", "/media/Backup", "/media/keys", "/mnt/big"}
-# Made-up keys for the tests, and one address inside a license notice.
+    169.254.1.1 169.254.4.5 10.0.0.0 172.16.0.0 192.168.0.0 10.0.2.2""".split())
+EXAMPLE_FOLDERS = {"a", "x", "me", "you", "alice", "anna", "ada", "Ada",
+                   "/media/backup", "/media/Backup", "/media/keys", "/mnt/big", "/mnt/disk", "/mnt/films",
+                   "/mnt/gone", "/mnt/other"}
+# Made-up IDs, and the edges of what a number can hold.
+EXAMPLE_IDS = set("""123456789012345678 223456789012345678 323456789012345678 423456789012345678
+    523456789012345678 987654321098765432 9007199254740993 9223372036854775807 9223372036854775808
+    9223372036249975808 9223372032016375808 9223372036854775806 18446744073709551615 18446744073709551616""".split())
+# Made-up keys for the tests, and the addresses of authors of parts.
 TEST_KEYS = {"app/test/discord_channels_test.dart", "doc/vectors/general-seal.json"}
-CREDITS = {"john@whatisaph.one"}
+CREDITS = {"john@whatisaph.one", "kixelated@gmail.com"}
 
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\s*\w|\bgh[pousr]_\w{30}|\bgithub_pat_\w{20}"
                     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-\w{10}|\bsk-[\w-]{30}|AGE-SECRET-KEY-1\w{20}"
                     r"|\bAIza[\w-]{35}|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
                     r"|\b[MNO][\w-]{23,25}\.[\w-]{6}\.[\w-]{27,}"
                     r"|(?i:secret|token|passw(or)?d|api_?key)[\"']?\s*[:=]\s*[\"'][A-Za-z0-9+/_=-]{24,}[\"']")
-EMAIL = re.compile(r"[\w.%+-]+@(?:[\w-]+\.)+[A-Za-z]{2,}")
+# Only from the beginning of a name, or a long line without an @ takes hours.
+EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+@(?:[\w-]+\.)+[A-Za-z]{2,}")
 # Names reserved for examples, and names that only look like addresses.
 NOT_EMAIL = re.compile(r".*@(.*\.)?(example(\.(org|com|net|invalid))?|invalid|test)|.*@users\.noreply\.github\.com"
                        r"|(noreply|git)@.*|sk-ssh-ed25519@openssh\.com"
@@ -92,6 +104,10 @@ NOT_EMAIL = re.compile(r".*@(.*\.)?(example(\.(org|com|net|invalid))?|invalid|te
 PRIVATE_IP = re.compile(r"\b(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])"
                         r"|169\.254)\.\d+\.\d+(?:\.\d+)?\b")
 FOLDER = re.compile(r"(?:(?<!\w)/home/|/Users/|[A-Z]:\\+Users\\+)([\w.-]+)|(?<!\w)(/mnt/\w+|/media/\w+)")
+
+DISCORD_ID = re.compile(r"(?<![\w.])[1-9]\d{16,19}(?![\w.])")
+# As our agents are called.
+AGENT = re.compile(r"\ba[0-9a-f]{16}\b", re.ASCII)
 
 
 def problems(name, data, words):
@@ -109,22 +125,27 @@ def problems(name, data, words):
         text = data.decode("latin-1")
         kinds = [("a secret", SECRET)]
     else:
-        kinds = [("a secret", SECRET), ("a private address", PRIVATE_IP), ("a local folder", FOLDER)]
+        kinds = [("a secret", SECRET), ("a private address", PRIVATE_IP), ("a local folder", FOLDER),
+                 ("a number like a Discord ID", DISCORD_ID)]
         if not NOTICES.match(name):
             kinds.append(("an email address", EMAIL))
+    if name != "Cargo.lock" and not name.startswith("backend/vendor/"):
+        kinds.append(("a name like an agent's", AGENT))
     for what, pattern in kinds:
         for found in pattern.finditer(text):
             value = found[0]
             if (what == "a private address" and value in EXAMPLE_ADDRESSES
                     or what == "a local folder" and (found[1] or found[2]) in EXAMPLE_FOLDERS
+                    or what == "a number like a Discord ID" and value in EXAMPLE_IDS
                     or what == "a secret" and name in TEST_KEYS
                     or what == "an email address" and (value in CREDITS or NOT_EMAIL.fullmatch(value))):
                 continue
             line = text.count("\n", 0, found.start()) + 1
             yield f"line {line}: {what}" + ("" if what == "a secret" else f": {value}")
-    for word in words:
-        if found := re.search(rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])", name + "\n" + text, re.I):
-            yield f"line {(name + chr(10) + text).count(chr(10), 0, found.start())}: the name {word}"
+    text = name + "\n" + text
+    any_of = "|".join(map(re.escape, words))
+    if words and (found := re.search(rf"(?<![A-Za-z])({any_of})(?![A-Za-z])", text, re.I)):
+        yield f"line {text.count(chr(10), 0, found.start())}: the name {found[0].lower()}"
 
 
 def left_out(name):
@@ -175,9 +196,10 @@ def main():
             print(f"REFUSED   {member.name}: {problem}")
     if refused:
         sys.exit(f"{refused} private details. Nothing was made.")
-    for member in keep:
-        if not member.isdir():
-            print(f"publish   {member.name}")
+    if not args.on:
+        for member in keep:
+            if not member.isdir():
+                print(f"publish   {member.name}")
     archive.extractall(args.out, keep, filter="data")
     for path in args.out.rglob("*.md"):
         text = path.read_text("utf-8")
@@ -194,6 +216,14 @@ def main():
         git(*here, "update-ref", "refs/heads/main", "FETCH_HEAD")
     git(*here, "add", "--all", "--force")
     git(*here, "commit", "--quiet", "--message", "Import the Lalia source snapshot")
+    if args.on:
+        kinds = {"A": "new       ", "M": "changed   ", "D": "gone      ", "T": "changed   "}
+        for line in git(*here, "diff", "--no-renames", "--name-status", "HEAD^", text=True).splitlines():
+            kind, name = line.split("\t", 1)
+            print(kinds[kind] + name)
+        diff = Path(f"{args.out}.diff")
+        diff.write_bytes(git(*here, "diff", "--no-renames", "HEAD^"))
+        print(git(*here, "diff", "--shortstat", "HEAD^", text=True).strip() + f", see {diff}")
     print(f"{sum(not m.isdir() for m in keep)} files, commit {git(*here, 'rev-parse', 'HEAD', text=True).strip()}")
 
 

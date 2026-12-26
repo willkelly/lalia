@@ -61,7 +61,7 @@ pub fn post_body(text: String, reply: Option<MessageRef>, posted_time_ms: i64) -
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        poll: None,
     }
 }
 
@@ -74,7 +74,7 @@ pub fn native(text: String, reply: Option<MessageRef>) -> ChatCommand {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        poll: None,
     }
 }
 
@@ -83,6 +83,8 @@ pub fn edit(target: MessageRef, text: String) -> ChatCommand {
         target,
         text,
         link_preview: None,
+        origin: None,
+        base: None,
     }
 }
 
@@ -96,4 +98,29 @@ pub fn react(target: MessageRef, emoji: String, desired: ReactionState) -> ChatC
         emoji,
         desired,
     }
+}
+
+/// Something else that could have been written, so that a reader who does not
+/// compare shows it.
+pub fn other_text(payload: Vec<u8>) -> Vec<u8> {
+    use lalia_proto::chat::ChatPayload;
+    let mut other: ChatPayload = lalia_proto::wire::decode(&payload).unwrap();
+    match &mut other {
+        ChatPayload::Post { text, .. } | ChatPayload::Edit { text, .. } => {
+            text.push_str(" damaged")
+        }
+        ChatPayload::Withdraw { .. }
+        | ChatPayload::Reaction { .. }
+        | ChatPayload::Vote { .. }
+        | ChatPayload::Close { .. }
+        | ChatPayload::Unknown(_) => return [payload, vec![0]].concat(),
+    }
+    lalia_proto::wire::encode(&other).unwrap()
+}
+
+pub fn other_signature(envelope: &[u8]) -> [u8; 64] {
+    let envelope = lalia_proto::wire::SignedEnvelope::from_bytes(envelope).unwrap();
+    let mut signature: [u8; 64] = *envelope.signature;
+    signature[17] ^= 1;
+    signature
 }

@@ -8,15 +8,17 @@ use iroh::{EndpointId, RelayUrl, TransportAddr};
 use lalia_proto::link::{Failure, Frame, Handle, Keeper};
 use lalia_proto::roster::RosterState;
 use lalia_proto::sync::Network;
+use n0_future::future::poll_once;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::DeviceId;
-use crate::link_io::{Route, Socket, Streams, Transport};
+use crate::link_io::{Route, Socket, Streams};
 use crate::link_timer::LinkClock;
 use crate::sync::Node;
+use crate::sync::online::Online;
 use crate::sync::profile::Relays;
+use crate::{DeviceId, Entropy};
 
 pub(crate) enum Change {
     Connected,
@@ -28,7 +30,6 @@ pub(crate) type Notification = Option<(Handle, Change)>;
 
 pub(crate) struct Driver {
     pub(crate) clock: Arc<dyn LinkClock>,
-    pub(crate) transport: Arc<dyn Transport>,
     pub(crate) wake: Arc<Notify>,
     pub(crate) registered: Arc<Notify>,
 }
@@ -49,6 +50,8 @@ pub(crate) struct Links {
     tasks: BTreeMap<Handle, Task>,
     presence: watch::Sender<Option<Arc<Frame>>>,
     pub(crate) routes: Arc<BTreeMap<DeviceId, bool>>,
+    /// How often our own relays have refused this device since one admitted it.
+    pub(crate) relay_refusals: u32,
 }
 
 fn usable(id: DeviceId) -> bool {
@@ -60,8 +63,9 @@ impl Links {
         local: DeviceId,
         roster: &RosterState,
         relays: Option<Arc<Relays>>,
+        entropy: &Entropy,
     ) -> anyhow::Result<Self> {
-        let mut keeper = Keeper::new(local, roster.network_id(), crate::os_bytes()?);
+        let mut keeper = Keeper::new(local, roster.network_id(), entropy.bytes()?);
         keeper.configure(roster, usable);
         Ok(Self {
             relays,
@@ -71,6 +75,7 @@ impl Links {
             keeper,
             tasks: BTreeMap::new(),
             routes: Arc::default(),
+            relay_refusals: 0,
         })
     }
 
@@ -90,6 +95,14 @@ impl Links {
             });
             self.cancel(outgrown.map(|(&handle, _)| handle));
         }
+    }
+
+    /// A new endpoint asks our own relays first, as at the start.
+    pub(crate) fn online(&mut self) {
+        self.public_home = false;
+        // A dial just before the close may have failed because of ourselves.
+        self.missed.clear();
+        self.keeper.online();
     }
 
     fn dial_missed(&mut self, peer: DeviceId) {
@@ -140,8 +153,10 @@ impl Links {
     pub(crate) fn cancel(&self, handles: impl IntoIterator<Item = Handle>) {
         for handle in handles {
             if let Some(task) = self.tasks.get(&handle) {
+                // Its task drops the socket as soon as it hears of this.
+                let socket = self.socket(handle);
                 task.cancel.cancel();
-                if let Some(socket) = self.socket(handle) {
+                if let Some(socket) = socket {
                     socket.close();
                 }
             }
@@ -204,6 +219,13 @@ impl Links {
     }
 }
 
+async fn closed(online: &Option<Online>) -> bool {
+    match online {
+        Some(online) => poll_once(online.transport.closed()).await.is_some(),
+        None => true,
+    }
+}
+
 impl Driver {
     pub(crate) fn start(node: &Arc<Node>) {
         let weak = Arc::downgrade(node);
@@ -212,7 +234,13 @@ impl Driver {
         node.tasks.spawn(async move {
             loop {
                 let Some(node) = weak.upgrade() else { return };
+                // Until a new endpoint stands nothing is dialed, and every
+                // open attempt ends by itself.
+                let offline = closed(&node.online()).await;
                 let Ok(due) = node.with_links(|links, _| {
+                    if offline {
+                        return None;
+                    }
                     let now = clock.now();
                     links.expire(now, clock.as_ref());
                     for handle in links.keeper.take_ready(now) {
@@ -241,7 +269,7 @@ impl Driver {
         handle: Handle,
         inbound: Option<Arc<dyn Socket>>,
     ) {
-        let driver = &node.driver;
+        let online = node.online();
         let cancel = CancellationToken::new();
         let addrs = links.dial_addrs(handle.peer);
         links.tasks.insert(
@@ -256,9 +284,12 @@ impl Driver {
         let weak = Arc::downgrade(node);
         let outgoing = inbound.is_none();
         let socket = inbound.ok_or_else(|| {
-            let (transport, cancel) = (driver.transport.clone(), cancel.clone());
+            let (online, cancel) = (online.clone(), cancel.clone());
             // A dial that is cancelled must not take a connection any more.
             node.tasks.network(async move {
+                let Some(Online { transport, .. }) = online else {
+                    return Err((Failure::Offline, false));
+                };
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => Err((Failure::Cancelled, false)),
@@ -290,12 +321,16 @@ impl Driver {
                     (failure, false)
                 } => end,
             };
+            // Through the way it came or went, not the one that replaced it.
+            let offline = closed(&online).await;
+            drop(online);
+            let failure = if offline { Failure::Offline } else { failure };
             if let Some(node) = weak.upgrade() {
                 let driver = &node.driver;
                 // Nothing is left to settle in a node that has ended.
                 node.with_links(|links, change| {
                     links.tasks.remove(&handle);
-                    if unreachable && !cancel.is_cancelled() {
+                    if unreachable && !offline && !cancel.is_cancelled() {
                         links.dial_missed(handle.peer);
                     }
                     let now = driver.clock.now();

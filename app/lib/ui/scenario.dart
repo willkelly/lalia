@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 
@@ -30,21 +29,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
 
   String _id() => 'sim-${s.clientId}-${_next++}';
 
-  // A click on the simulator's example exercises the real launcher.
-  // Keep the example itself available offline alongside the web client.
-  static final _example = kIsWeb
-      ? LinkPreview(
-          Uri.base.resolve('example.html').toString(),
-          'Lalia example',
-          'A sample link from the chat simulator.',
-        )
-      : const LinkPreview(
-          'https://example.org/',
-          'Example Domain',
-          'This domain is for use in documentation examples.',
-        );
-
-  void _incoming(String chat, String text, {LinkPreview? preview}) {
+  void _incoming(String chat, String text) {
     final info = s.chat(chat);
     if (info == null) return;
     final id = _id();
@@ -59,7 +44,6 @@ class _ScenarioBarState extends State<ScenarioBar> {
         ts: DateTime.now().millisecondsSinceEpoch,
       ),
     );
-    if (preview != null) _send(Command.preview(chat, id, preview));
   }
 
   /// The newest outgoing row that satisfies [test].
@@ -140,7 +124,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
         moving.where((f) => f.sameKey('#dev', 'mira', 'case')).firstOrNull ??
         moving.firstOrNull;
     final shared = s.core.files != null;
-    final active = s.notes[s.activeChat]?.chat ?? s.activeChat;
+    final active = s.activeChat;
     final sending = _latest((r) => r.status == 'sending');
     final waiting = _latest(
       (r) => !r.confirmed && r.status != 'queued' && r.status != 'rejected',
@@ -148,8 +132,6 @@ class _ScenarioBarState extends State<ScenarioBar> {
     final unsaved = _latest((r) => !r.history && r.status != 'queued');
     final last = active == null ? null : s.rowsOf(active).lastOrNull;
     final dm = s.dms.firstOrNull;
-    // The note on screen, or failing that the first there is.
-    final doc = s.docAt(s.activeChat ?? '') ?? s.core.docs?.firstOrNull;
     final hidden = s.more.firstOrNull;
     // The receipt controls can act on a post in a hidden conversation.
     // Identify the latest text submission independently of the open panes.
@@ -235,11 +217,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
                     'Receive link',
                     active == null
                         ? null
-                        : () => _incoming(
-                            active,
-                            'See ${_example.url}',
-                            preview: _example,
-                          ),
+                        : () => _incoming(active, 'See https://example.org/'),
                   ),
                   button(
                     'react',
@@ -254,22 +232,6 @@ class _ScenarioBarState extends State<ScenarioBar> {
                               member: 'noah',
                               want: true,
                               opid: _id(),
-                            ),
-                          ),
-                  ),
-                  button(
-                    'note',
-                    'Mira edits the note',
-                    doc == null
-                        ? null
-                        : () => _send(
-                            Command.edited(
-                              chat: doc.chat,
-                              id: doc.id,
-                              author: 'mira',
-                              at: 0,
-                              delete: 0,
-                              insert: 'Mira was here.\n',
                             ),
                           ),
                   ),

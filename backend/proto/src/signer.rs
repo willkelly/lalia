@@ -3,12 +3,14 @@
 //! rules. `doc/design/membership.md` has the tables.
 
 use crate::ids::{AudienceId, DeviceId, MemberId, X25519Public};
+use crate::mirror::{self, MAX_MIRRORED, mirrored_channel};
 use crate::roster::{
     AudienceRecord, DeviceEnrollmentProof, DeviceKind, DeviceProvenance, DeviceRecord,
     MAX_CHANNEL_NAME_BYTES, MAX_NAME_BYTES, MemberRecord, Role, RosterActor, RosterBody,
     RosterError, TypedRosterRequest, propose_requests,
 };
 use crate::wire::{self, SignedEnvelope, WireError};
+use minicbor::{Decode, Encode};
 
 /// Asking for the same again finds it in the roster and signs nothing.
 pub enum Wish {
@@ -125,12 +127,80 @@ pub fn founder_lost(
     body: &RosterBody,
     device: DeviceId,
 ) -> Result<Option<RosterBody>, Refusal> {
+    let request = TypedRosterRequest::RevokeDevice { device_id: device };
+    decide(saved, body, vec![(key_holder(body)?, request)])
+}
+
+fn key_holder(body: &RosterBody) -> Result<RosterActor, RosterError> {
     let is_founder = |m: &&MemberRecord| m.role == Role::Founder;
     let founder = body.members.iter().find(is_founder);
     let member_id = founder.ok_or(RosterError::NoActiveFounder)?.member_id;
-    let actor = RosterActor::FounderLoginRecovery { member_id };
-    let request = TypedRosterRequest::RevokeDevice { device_id: device };
-    decide(saved, body, vec![(actor, request)])
+    Ok(RosterActor::FounderLoginRecovery { member_id })
+}
+
+/// The holder of the service's key lets a bridge in.
+pub fn let_bridge_in(
+    saved: &SignedEnvelope,
+    body: &RosterBody,
+    device_id: DeviceId,
+    enc_key: X25519Public,
+) -> Result<Option<RosterBody>, Refusal> {
+    let device = DeviceRecord {
+        device_id,
+        active: true,
+        kind: DeviceKind::BridgeDevice { enc_key },
+    };
+    if body.devices.contains(&device) {
+        return Ok(None);
+    }
+    let request = TypedRosterRequest::AddDevice {
+        device,
+        enrollment_proof: None,
+    };
+    decide(saved, body, vec![(key_holder(body)?, request)])
+}
+
+/// What a bridge wants a channel to be called.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct Mirror {
+    #[n(0)]
+    pub discord: u64,
+    /// The name in Lalia that this one replaces. Without it the channel is only
+    /// made.
+    #[n(1)]
+    pub from: Option<String>,
+    #[n(2)]
+    pub to: String,
+}
+
+/// Every wish that holds on this roster. The others are left out: somebody
+/// gave another name, or there is no room. The roster that comes back says it.
+pub fn mirror(
+    saved: &SignedEnvelope,
+    body: &RosterBody,
+    bridge: DeviceId,
+    wishes: Vec<Mirror>,
+) -> Result<Option<RosterBody>, Refusal> {
+    let mut next = body.clone();
+    let mut requests = Vec::new();
+    // Each one costs work, and more can never be there.
+    for Mirror { discord, from, to } in wishes.into_iter().take(MAX_MIRRORED) {
+        let id = mirrored_channel(body.network_id, discord);
+        let there = next.audiences.iter().find(|a| a.audience_id == id);
+        let holds = there.is_none_or(|a| from.is_some() && a.initial_name == from);
+        if !holds || !good_channel_name(&to) {
+            continue;
+        }
+        let mut tried = next.clone();
+        if mirror::mirror(&mut tried, bridge, discord, to.clone()).is_err() {
+            continue;
+        }
+        next = tried;
+        let request = TypedRosterRequest::Mirror { discord, name: to };
+        requests.push((RosterActor::Device(bridge), request));
+    }
+    decide(saved, body, requests)
 }
 
 fn decide(
@@ -221,7 +291,8 @@ pub fn requests(
                 | TypedRosterRequest::RevokeDevice { .. }
                 | TypedRosterRequest::CreateChannel { .. }
                 | TypedRosterRequest::UpdateChannel { .. }
-                | TypedRosterRequest::SetChannelMembers { .. } => false,
+                | TypedRosterRequest::SetChannelMembers { .. }
+                | TypedRosterRequest::Mirror { .. } => false,
             };
             (!holds).then(|| by(request)).into_iter().collect()
         }

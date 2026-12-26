@@ -28,7 +28,6 @@ fn one_key_across_classification_pages(tc: TestCase) {
             FeatureLabel::Chat,
             id(1, n),
             encode(&post(1, format!("item {n}"), None)).unwrap(),
-            1,
         )
     };
     let change = |i: usize, target, stamp| {
@@ -84,15 +83,17 @@ fn one_key_across_classification_pages(tc: TestCase) {
         .map(|i| {
             let a = k.min(total - i * k);
             let marks = a.saturating_sub(2usize.saturating_sub(i * k));
+            // The message that the changes come to is done where it stands.
+            let passed = i * k + a >= to.try_into().unwrap();
             rebuild::Turn {
                 marks,
-                ..rebuild::classify(a, i * k + a)
+                ..rebuild::classify(a, i * k + a - usize::from(passed))
             }
         })
         .collect();
     let keys = BTreeMap::from([
         (model::item(id(1, from)), (count + 1, 0, 1)),
-        (model::item(id(1, to)), (count + 1, count, count + 1)),
+        (model::item(id(1, to)), (count + 1, count, count)),
     ]);
     plan.extend(rebuild::folds(k, keys.values().copied()));
     let mut settled = 0;
@@ -110,7 +111,15 @@ fn one_key_across_classification_pages(tc: TestCase) {
         for (index, key) in keys.keys().enumerate() {
             let row = raw.items.iter().find(|r| r.item == *key).unwrap();
             if index >= settled {
-                assert_eq!(Some(row), prior.iter().find(|r| r.item == *key));
+                let mut before = prior.iter().find(|r| r.item == *key).unwrap().clone();
+                if before.row < 0 && row.row > 0 {
+                    // It was an ordinary message. Its new row keeps the place
+                    // and the count until it is folded.
+                    before.row = row.row;
+                    before.data.clear();
+                    before.text = None;
+                }
+                assert_eq!(*row, before);
             } else {
                 let text = if *key == model::item(id(1, from)) {
                     format!("item {from}")
@@ -140,8 +149,8 @@ fn one_key_across_classification_pages(tc: TestCase) {
     drop(store);
     let mut returns = Vec::new();
     let mut changes = vec![];
-    for (i, e) in moved.iter().enumerate() {
-        let prior = change(i, from, e.1.received_ms);
+    for i in 0..moved.len() {
+        let prior = change(i, from, i64::try_from(count + 2 - i).unwrap());
         let nr = total + 2 * (i + 1);
         changes.push((
             EntryChange {
@@ -196,7 +205,7 @@ fn one_key_across_classification_pages(tc: TestCase) {
 
 #[hegel::test(test_cases = 12, show_statistics = true)]
 fn last_pending_key_retired_live(tc: TestCase) {
-    use lalia_core::{Clock, ManualClock, RebuildWorker, StepWorkerOutcome, StoreFault};
+    use lalia_core::{RebuildWorker, StepWorkerOutcome, StoreFault};
     use rebuild::Turn;
     #[derive(Clone, Copy, PartialEq)]
     enum Interrupt {
@@ -207,7 +216,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
     }
     use Interrupt::{Regrant, Reopen, Stall};
     let chat = seed_aud(1);
-    let clock = ManualClock::new(0);
+    let now = 0;
     let edit_at = |n, stamp| {
         let mut e = edit(chat, 1, stamp);
         e.1.event_id = seed_event(n);
@@ -225,7 +234,6 @@ fn last_pending_key_retired_live(tc: TestCase) {
                 FeatureLabel::Chat,
                 id(1, 1),
                 encode(&post(1, "start".into(), None)).unwrap(),
-                1,
             ),
         );
         write(&mut store, &mut tape, edit_at(2, 2));
@@ -246,7 +254,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
         plan.extend(rebuild::folds(1, [(3, 2, 1)]));
         for (i, &turn) in plan.iter().enumerate() {
             let before = revision(&store);
-            let outcome = worker.step_once(&mut store, &clock).0;
+            let outcome = worker.step_once(&mut store, now).0;
             let ready = i + 1 == plan.len();
             assert_eq!(
                 outcome,
@@ -281,9 +289,9 @@ fn last_pending_key_retired_live(tc: TestCase) {
             if i == 0 {
                 let at = revision(&store);
                 write(&mut store, &mut tape, edit_at(3, 3));
-                // An own entry that no other device has yet wakes the list
-                // of chats once, never the chat.
-                assert_eq!(revision(&store), (at.0, at.1 + 1));
+                // The chat shows what is written while it is prepared. An own
+                // entry that no other device has yet wakes the list too.
+                assert_eq!(revision(&store), (at.0 + 1, at.1 + 1));
                 assert_eq!(store.chat_run_state(chat).unwrap().unwrap(), run);
             }
         }
@@ -313,7 +321,6 @@ fn last_pending_key_retired_live(tc: TestCase) {
                 FeatureLabel::Chat,
                 id(1, 1),
                 encode(&post(1, "start".into(), None)).unwrap(),
-                1,
             ),
         );
         for i in 2..=n {
@@ -333,7 +340,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
             |s: &mut CoreStore, w: &mut RebuildWorker, turn: Turn, done: usize, finish: bool| {
                 let before = s.chat_token(chat);
                 let prior = s.chat_run_state(chat).unwrap().unwrap();
-                let (outcome, promoted) = w.step_once(s, &clock);
+                let (outcome, promoted) = w.step_once(s, now);
                 assert!(promoted.is_empty());
                 assert_eq!(
                     outcome,
@@ -448,7 +455,6 @@ fn last_pending_key_retired_live(tc: TestCase) {
             FeatureLabel::Chat,
             id(1, 1),
             encode(&post(1, "start".into(), None)).unwrap(),
-            1,
         );
         for e in [root, edit_at(2, 3), edit_at(3, 2)] {
             write(&mut store, &mut tape, e);
@@ -457,7 +463,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
             .start_chat_rebuild_version(chat, CURRENT_VIEW_VERSION)
             .unwrap();
         let mut worker = RebuildWorker::from_store(&store).unwrap();
-        let clock = ManualClock::new(0);
+        let now = std::cell::Cell::new(0);
         let run = Runs::from([(
             chat,
             Run {
@@ -476,7 +482,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
         let step =
             |s: &mut CoreStore, w: &mut RebuildWorker, t: &Tape, turn: Turn, k, finish: bool| {
                 let before = revision(s);
-                let (outcome, promoted) = w.step_once(s, &clock);
+                let (outcome, promoted) = w.step_once(s, now.get());
                 let expected = if finish {
                     StepWorkerOutcome::Finished {
                         chat,
@@ -489,7 +495,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
                     }
                 };
                 assert_eq!(outcome, expected, "{turn:?}");
-                let promotion = interrupt == Stall && clock.now_ms() == 1000 && turn.history == 2;
+                let promotion = interrupt == Stall && now.get() == 1000 && turn.history == 2;
                 assert_eq!(promoted, if promotion { vec![chat] } else { vec![] });
                 turn.check(&w.observation(s).unwrap(), chat, k);
                 if turn.held == 3 {
@@ -523,18 +529,16 @@ fn last_pending_key_retired_live(tc: TestCase) {
                 FeatureLabel::Chat,
                 id(1, 4),
                 encode(&post(4, "other".into(), None)).unwrap(),
-                4,
             ),
         );
         if retire {
             write(&mut store, &mut tape, edit_at(5, 5));
         }
         held(&store, &worker, &tape);
-        // Each new own entry wakes the list of chats, not the chat.
-        assert_eq!(
-            revision(&store),
-            (before.0, before.1 + 1 + u64::from(retire))
-        );
+        // Each new entry shows in the chat at once, and an own one wakes the
+        // list of chats too. The duplicate wakes neither.
+        let new = 1 + u64::from(retire);
+        assert_eq!(revision(&store), (before.0 + new, before.1 + new));
         match interrupt {
             Interrupt::None => (),
             Reopen => {
@@ -559,7 +563,7 @@ fn last_pending_key_retired_live(tc: TestCase) {
                             ChatStatus::Denied
                         );
                         assert_eq!(
-                            worker.step_once(&mut store, &clock).0,
+                            worker.step_once(&mut store, now.get()).0,
                             StepWorkerOutcome::Idle
                         );
                     }
@@ -572,19 +576,19 @@ fn last_pending_key_retired_live(tc: TestCase) {
                 store.set_fault(StoreFault::FailNextRebuildChunk(
                     "synthetic store error".into(),
                 ));
-                assert!(matches!(worker.step_once(&mut store,&clock).0,
+                assert!(matches!(worker.step_once(&mut store, now.get()).0,
                     StepWorkerOutcome::Stalled {chat:c,error} if c==chat && error.contains("synthetic store error")));
                 assert_eq!(sql::collect(snapshot(&store, None).unwrap()), before);
                 assert!(
                     store.chat_token(chat) > screen,
                     "the screen stays on preparing"
                 );
-                clock.set_ms(999);
+                now.set(999);
                 assert_eq!(
-                    worker.step_once(&mut store, &clock).0,
+                    worker.step_once(&mut store, now.get()).0,
                     StepWorkerOutcome::Idle
                 );
-                clock.set_ms(1000);
+                now.set(1000);
             }
         }
         let k = if interrupt == Reopen { 1 } else { 2 };
@@ -625,9 +629,9 @@ pub(super) fn edit(chat: AudienceId, target: u64, at: i64) -> Delivery {
             text: format!("revision {at}"),
             posted_time_ms: at,
             link_preview: None,
+            origin: None,
         })
         .unwrap(),
-        at,
     );
     event.1.chat = chat;
     event
@@ -674,10 +678,21 @@ pub(super) fn workload(
 }
 
 fn is_on(f: &Input) -> bool {
-    matches!(
-        decode(&f.payload_cbor),
-        Ok(ChatPayload::Edit { .. } | ChatPayload::Reaction { .. } | ChatPayload::Withdraw { .. })
-    )
+    f.feature == FeatureLabel::Chat
+        && match decode(&f.payload_cbor) {
+            Ok(
+                ChatPayload::Edit { .. }
+                | ChatPayload::Reaction { .. }
+                | ChatPayload::Withdraw { .. }
+                | ChatPayload::Vote { .. }
+                | ChatPayload::Close { .. },
+            ) => true,
+            Ok(ChatPayload::Unknown(_)) => matches!(
+                model::later(&f.payload_cbor),
+                Some((model::Later::Change(_), _))
+            ),
+            Ok(ChatPayload::Post { .. }) | Err(_) => false,
+        }
 }
 
 // Freeze every original page before any re-extraction assigns new numbers.
@@ -692,7 +707,19 @@ pub(super) fn walk(
         .map(|(&chat, work)| (chat, Run::start(work.rows.iter().copied())))
         .collect();
     observe(store, &runs, &[], &[]);
-    for (chat, Workload { rows, members }) in original {
+    // An ordinary message is done when the walk reads it. No key is noted.
+    let ordinary: BTreeSet<Item> = sql::collect(snapshot(store, None).unwrap())
+        .items
+        .into_iter()
+        .filter(|r| r.row < 0 && !r.is_damage)
+        .map(|r| {
+            let chat = AudienceId::from_bytes(r.chat.as_slice().try_into().unwrap());
+            let feature = FeatureLabel::from_tag(r.feature.try_into().unwrap());
+            (chat, feature, r.item)
+        })
+        .collect();
+    for (chat, Workload { rows, mut members }) in original {
+        members.retain(|_, (item, _)| !ordinary.contains(item));
         let mut plan = vec![];
         let mut keys = BTreeMap::new();
         for (item, on) in members.values() {
@@ -791,6 +818,27 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
             valid,
         )];
         if !departure {
+            // An older version did not count it. The walk does.
+            cells.push((
+                EntryChange {
+                    count: Some(Some(0)),
+                    ..Default::default()
+                },
+                valid,
+            ));
+            // An older version read another time, and either the count or
+            // none. Its place is not where the entry is saved, so it needs a
+            // row.
+            for count in [Some(1), None] {
+                cells.push((
+                    EntryChange {
+                        stamp: Some(Some(9)),
+                        count: Some(count),
+                        ..Default::default()
+                    },
+                    valid,
+                ));
+            }
             cells.push((
                 EntryChange {
                     author: Some(vec![0xff]),
@@ -864,7 +912,6 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                     FeatureLabel::Chat,
                     id(1, i),
                     encode(&post(stamp, format!("item {i}"), None)).unwrap(),
-                    stamp,
                 );
                 input.1.chat = chat;
                 write(&mut store, &mut tape, input);
@@ -874,9 +921,18 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                     write(&mut store, &mut tape, edit(chat, i, 2));
                 }
             }
+            // Only a message with a second entry has a row that can be left
+            // over, so both of its entries lose their chat.
+            let joined = !departure && change.chat.is_some();
+            let mut changes = vec![(change.clone(), nr)];
+            if joined {
+                write(&mut store, &mut tape, edit(chat, 1, stamp + 1));
+                changes.push((change.clone(), 3));
+            }
             drop(store);
-            old_view(&path, chat, &[(change.clone(), nr)]).unwrap();
-            let max = if departure { 5 } else { 2 };
+            old_view(&path, chat, &changes).unwrap();
+            let last = if departure { 5 } else { 2 };
+            let max = last + i64::from(joined);
             let mut expected = vec![];
             if departure || class == Class::Assigned {
                 expected.push((
@@ -887,26 +943,41 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
             }
             expected.push((
                 model::item(id(1, 2)),
-                max,
+                last,
                 if departure { "revision 2" } else { "item 2" }.to_string(),
             ));
-            let original = if departure { 4 } else { 2 };
-            let total = original - usize::from(class == Class::Global);
+            let original = if departure { 4 } else { 2 } + usize::from(joined);
+            let lost = if joined {
+                2
+            } else {
+                usize::from(class == Class::Global)
+            };
+            let total = original - lost;
             for pass in 1..=2 {
                 let mut store = open(&path, K, false);
                 assert_eq!(store.pending_rebuild_chats().unwrap(), [chat]);
                 // Only losing the sole Create's location leaves its old key
                 // untouched. A surviving Create or a trusted damage row
                 // refolds that key. A second run has nothing left to sweep.
-                let stale = usize::from(pass == 1 && !departure && class == Class::Global);
-                let previous = sql::collect(snapshot(&store, None).unwrap()).items;
-                let mut plan = vec![
-                    rebuild::classify(total, total),
-                    rebuild::Turn {
-                        history: total,
+                let stale = usize::from(pass == 1 && joined);
+                let mut previous = sql::collect(snapshot(&store, None).unwrap()).items;
+                // An ordinary message is done when the walk reads it. One that
+                // lost its other entries is ordinary for the second run.
+                let ordinary = previous.iter().filter(|r| r.row < 0 && !r.is_damage);
+                let misplaced = usize::from(pass == 1 && change.stamp.is_some());
+                let noted = total - ordinary.count() + misplaced;
+                if misplaced > 0 {
+                    // The walk corrects its count before it gets its row.
+                    let old = previous.iter_mut().find(|r| r.row == -1).unwrap();
+                    old.count = Some(1);
+                }
+                let mut plan = vec![rebuild::classify(total, noted)];
+                if noted > 0 {
+                    plan.push(rebuild::Turn {
+                        history: noted,
                         ..Default::default()
-                    },
-                ];
+                    });
+                }
                 if stale > 0 {
                     plan.push(rebuild::Turn {
                         stale,
@@ -934,9 +1005,10 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                                     .1,
                                 UnreadCount::Unknown
                             );
-                            assert!(page.rows.is_empty());
                             let raw = sql::collect(snapshot(store, None).unwrap());
-                            if progress == total {
+                            let shown = prepared_rows(store, chat, &raw.items, 50);
+                            sql::window_rows(chat, FeatureLabel::Chat, &shown, page.rows, |_| None);
+                            if progress < 2 * total {
                                 assert!(
                                     raw.items
                                         .iter()
@@ -954,11 +1026,7 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                     },
                 );
                 let global = store.store_damage_rows().unwrap();
-                assert_eq!(
-                    global.len(),
-                    usize::from(class == Class::Global),
-                    "{change:?}"
-                );
+                assert_eq!(global.len(), lost, "{change:?}");
                 if let Some(row) = global.first() {
                     assert_eq!((row.chat_raw.len(), row.nr), (shape.chat, shape.nr));
                     assert!(!row.reason.is_empty());
@@ -967,7 +1035,7 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                 let items = sql::items(raw.items);
                 let damage = items
                     .iter()
-                    .filter_map(sql::Item::damage)
+                    .filter_map(|i| i.own_row().map(|(_, nr, place)| (nr, place)))
                     .collect::<Vec<_>>();
                 let want = match class {
                     Class::Damage { place, nr } => vec![(u64::try_from(nr).unwrap(), place)],
@@ -978,9 +1046,11 @@ fn saved_row_class_controls_membership_and_count(tc: TestCase) {
                 assert_eq!(damage, want, "{change:?} departure={departure} pass={pass}");
                 let mut rows: Vec<_> = items
                     .into_iter()
-                    .filter(|r| r.damage().is_none())
+                    .filter(|r| r.own_row().is_none())
                     .map(|r| {
                         assert_eq!(r.chat, chat);
+                        let place = store.load_item_place(chat, FeatureLabel::Chat, &r.key);
+                        assert_eq!(place.unwrap(), Some(stamp), "{change:?}");
                         (
                             r.key,
                             i64::try_from(r.changed).unwrap(),
@@ -1053,13 +1123,12 @@ fn changed_extraction_refolds_both_ends_including_no_item() {
                     FeatureLabel::Chat,
                     id(1, i),
                     encode(&post(1, format!("item {i}"), None)).unwrap(),
-                    1,
                 ),
             );
         }
         let old = edit(chat, 1, 2);
         write(&mut store, &mut tape, old);
-        let current = fact(FeatureLabel::Chat, moving, payload, 2);
+        let current = fact(FeatureLabel::Chat, moving, payload);
         // Only the interpretation changes at upgrade. The old view and
         // membership remain until the run visits the original row.
         drop(store);
@@ -1071,19 +1140,21 @@ fn changed_extraction_refolds_both_ends_including_no_item() {
         let mut store = open(&path, 1, false);
         // MOVE adds one departure. Its second credit follows the
         // destination when assigned, otherwise the origin.
-        let mut plan: Vec<_> = (1..=3).map(|n| rebuild::classify(1, n)).collect();
+        // The second message is ordinary, so it is done when the walk reads it.
+        let mut plan: Vec<_> = [1, 1, 2].map(|n| rebuild::classify(1, n)).into();
         plan[2].marks = 1;
-        plan.push(rebuild::classify(0, 3));
+        plan.push(rebuild::classify(0, 2));
         let assigned = matches!(class, "on" | "create");
-        let mut folds = BTreeMap::from([
-            (model::item(id(1, 1)), (2, 0, if assigned { 1 } else { 2 })),
-            (
-                model::item(id(1, 2)),
-                if class == "on" { (2, 1, 2) } else { (1, 0, 1) },
-            ),
-        ]);
-        if class == "create" {
-            folds.insert(model::item(moving), (1, 0, 1));
+        let mut folds =
+            BTreeMap::from([(model::item(id(1, 1)), (2, 0, if assigned { 1 } else { 2 }))]);
+        match class {
+            "on" => {
+                folds.insert(model::item(id(1, 2)), (2, 1, 1));
+            }
+            "create" => {
+                folds.insert(model::item(moving), (1, 0, 1));
+            }
+            _ => {}
         }
         plan.extend(rebuild::folds(1, folds.into_values()));
         let mut slices = plan.iter();

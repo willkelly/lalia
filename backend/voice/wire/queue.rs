@@ -1,6 +1,6 @@
 //! Nonblocking transmit half. Confine one outbox to each side of the link.
 //! Only opening a stream allocates; never enqueue from a device callback.
-use super::{Bytes, Frame, Id, Lane, Message, Packet, Serial, invalid};
+use super::{Bytes, Frame, Id, Kind, Lane, Message, Microphone, Packet, Serial, invalid};
 use std::{collections::VecDeque, io};
 
 const CONTROLS: usize = 32;
@@ -65,17 +65,31 @@ impl<P> Outbox<P> {
         }
     }
 
+    /// For the recording of a shared app, which is one stream.
+    pub fn from_app(generation: Serial) -> Self {
+        let mut new = Self {
+            lane: Lane::Shared,
+            ..Self::to_runner()
+        };
+        new.register(Key {
+            generation,
+            id: Serial::MIN,
+        });
+        new
+    }
+
     /// Treat every control error (including overflow) as link loss.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "only answers matter")]
     pub fn control(&mut self, frame: Frame) -> io::Result<()> {
         match frame.message {
             Message::Bind { .. } | Message::Flush(_) => return Err(invalid()),
-            Message::Close | Message::Closed | Message::Deafen(true) | Message::OutputLost(_) => {
+            Message::Close | Message::Closed | Message::OutputLost { .. } => {
                 self.tracks
                     .retain(|track| track.key.generation != frame.generation);
             }
             Message::Mic {
                 request,
-                success: false,
+                state: Microphone::Failed | Microphone::Missing | Microphone::Refused,
             } => {
                 let key = Key {
                     generation: frame.generation,
@@ -109,7 +123,7 @@ impl<P> Outbox<P> {
 
     /// Allocate across *all* network links and generations, regardless of
     /// which connection-local receive index the pair selected.
-    pub fn bind(&mut self, generation: Serial, account: Id) -> io::Result<Serial> {
+    pub fn bind(&mut self, generation: Serial, account: Id, kind: Kind) -> io::Result<Serial> {
         if self.tracks.len() >= super::MAX_STREAMS
             || self.last.is_some_and(|last| last.generation > generation)
         {
@@ -121,7 +135,11 @@ impl<P> Outbox<P> {
             .ok_or_else(invalid)?;
         self.push_control(Frame {
             generation,
-            message: Message::Bind { stream, account },
+            message: Message::Bind {
+                stream,
+                account,
+                kind,
+            },
         })?;
         self.register(Key {
             generation,
@@ -158,7 +176,7 @@ impl<P> Outbox<P> {
         Ok(())
     }
 
-    /// On mute (encoder), deafen, output loss or teardown. Retain a
+    /// On mute (encoder), output loss or teardown. Retain a
     /// partially sent frame only to preserve the next frame boundary.
     /// Flush can overtake it: the reader discards unbound media and
     /// neither stream IDs nor generation/request pairs can be reused.
@@ -207,6 +225,12 @@ impl<P> Outbox<P> {
             )
     }
 
+    pub fn shared(&mut self, generation: Serial, packet: Packet, permit: P) -> bool {
+        let id = Serial::MIN;
+        self.lane == Lane::Shared
+            && self.enqueue(Key { generation, id }, Message::Shared(packet), permit)
+    }
+
     fn enqueue(&mut self, key: Key, message: Message, permit: P) -> bool {
         let Some(track) = self.tracks.iter_mut().find(|t| t.key == key) else {
             return false;
@@ -240,10 +264,10 @@ impl<P> Outbox<P> {
         if self.partial.is_none() && self.tracks.iter().all(|t| t.packets.is_empty()) {
             return None;
         }
-        Some(if self.lane == Lane::ToRunner {
-            Lane::Received
-        } else {
-            Lane::Encoded
+        Some(match self.lane {
+            Lane::ToRunner => Lane::Received,
+            Lane::Shared => Lane::Shared,
+            Lane::ToPeer | Lane::Received | Lane::Encoded => Lane::Encoded,
         })
     }
 

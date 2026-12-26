@@ -13,6 +13,9 @@ use crate::link::FrameError;
 pub enum Kind {
     Live,
     Files,
+    /// A group of pictures of a shared screen. It is no stream of notes and
+    /// may end at any time.
+    Pictures,
 }
 
 impl Kind {
@@ -20,6 +23,7 @@ impl Kind {
         match self {
             Self::Live => 0,
             Self::Files => 1,
+            Self::Pictures => 2,
         }
     }
 
@@ -27,6 +31,7 @@ impl Kind {
         match code {
             0 => Some(Self::Live),
             1 => Some(Self::Files),
+            2 => Some(Self::Pictures),
             _ => None,
         }
     }

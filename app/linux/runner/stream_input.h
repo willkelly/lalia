@@ -3,60 +3,33 @@
 #include <fcntl.h>
 #include <gst/app/gstappsrc.h>
 #include <sys/socket.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
-#include <cstddef>
-#include <cstring>
 
-// One local connection for the whole open, including the container probe.
+// The film's bytes: the core answers "offset, length" on this socket with
+// exactly that many. One for the whole open, including the container probe.
 // Only appsrc's serialized byte pulls use it after the probe. GTK can
 // interrupt either operation with shutdown; close waits for the last user.
 class StreamInput {
  public:
-  StreamInput() = default;
+  // The socket is ours from here on.
+  StreamInput(int socket, guint64 size) : fd(socket), size(size) {}
   StreamInput(const StreamInput&) = delete;
   StreamInput& operator=(const StreamInput&) = delete;
-  ~StreamInput() {
-    if (fd >= 0) close(fd);
-  }
+  ~StreamInput() { close(fd); }
 
-  const char* open(const char* path, const char* stamp) {
-    constexpr char prefix[] = "lalia-stream:";
-    constexpr size_t length = sizeof(prefix) - 1 + 64;
-    if (!g_str_has_prefix(path, prefix) || std::strlen(path) != length ||
-        std::strspn(path + sizeof(prefix) - 1, "0123456789abcdef") != 64 ||
-        !stamp || !g_str_has_prefix(stamp, "stream:") ||
-        !g_ascii_string_to_unsigned(stamp + 7, 10, 1, G_MAXINT64, &size,
-                                    nullptr))
-      return "invalid";
+  const char* start() {
     if (size < sizeof(header)) return "unsupported";
-
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    static_assert(length < sizeof(address.sun_path), "Invalid stream name");
-    std::memcpy(address.sun_path + 1, path, length);
-    // Linux abstract names have a leading NUL and no trailing terminator.
-    // A full accept queue must not block the GTK thread.
-    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    ucred peer{};
-    socklen_t bytes = sizeof(peer);
-    if (fd < 0 ||
-        connect(fd, reinterpret_cast<sockaddr*>(&address),
-                offsetof(sockaddr_un, sun_path) + 1 + length) != 0 ||
-        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes) != 0 ||
-        bytes != sizeof(peer) || peer.uid != geteuid() ||
-        !request(0, sizeof(header)))
+    // The core reads at its own pace, which must not block the GTK thread.
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 || !request(0, sizeof(header)))
       return "unreadable";
     return nullptr;
   }
 
   int descriptor() const { return fd; }
-  void interrupt() {
-    if (fd >= 0) shutdown(fd, SHUT_RDWR);
-  }
+  void interrupt() { shutdown(fd, SHUT_RDWR); }
 
   unsigned char header[12];
   // Called by the GTK fd watch. Only switch to blocking reads when the
@@ -88,9 +61,9 @@ class StreamInput {
   }
 
  private:
-  int fd = -1;
+  const int fd;
+  const guint64 size;
   size_t received = 0;
-  guint64 size = 0;
   guint64 position = 0;
   static constexpr guint max_request = 1024 * 1024;
 

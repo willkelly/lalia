@@ -228,7 +228,7 @@ impl Peer {
         Facts {
             keeper: &self.k,
             trust: &self.trust,
-            ready: true,
+            ready: Ok(true),
             cut: self.saved.high(),
             observed: self.saved.high() + 100,
         }
@@ -239,7 +239,7 @@ impl Peer {
         let facts = Facts {
             keeper: &self.k,
             trust: &self.trust,
-            ready: true,
+            ready: Ok(true),
             cut,
             observed: cut + 100,
         };

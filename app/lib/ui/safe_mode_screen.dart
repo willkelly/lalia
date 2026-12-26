@@ -7,7 +7,6 @@ class _NetworkNotices extends StatelessWidget {
     required this.reopen,
     required this.folderError,
     required this.demo,
-    required this.reconnectVoice,
     required this.fit,
     required this.height,
   });
@@ -16,7 +15,7 @@ class _NetworkNotices extends StatelessWidget {
   final VoidCallback? chooseFolder;
   final VoidCallback? reopen;
   final String? folderError;
-  final bool demo, reconnectVoice;
+  final bool demo;
   final int fit;
   final double height;
   UiState get state => store.state;
@@ -122,8 +121,6 @@ class _NetworkNotices extends StatelessWidget {
             : safeAudience,
       if (showingSafe && !state.hasSafeChannel)
         'Channel unavailable. Your draft is kept.',
-      if (state.voiceLink == VoiceLink.unavailable && reconnectVoice)
-        'Voice unavailable. Reconnect from Devices & recovery.',
       if (state.core.networkId != null &&
           showing(generalChannel.id) &&
           !state.listed(generalChannel.id))
@@ -170,11 +167,7 @@ class _NetworkNotices extends StatelessWidget {
                           onPressed: _covered || state.jump != null
                               ? null
                               : reopen,
-                          child: Text(
-                            state.core.recoveryReady
-                                ? 'Resume chat'
-                                : 'Check again',
-                          ),
+                          child: Text(_reopenButton(state.core)),
                         ),
                       if (state.core.recoveryHold && chooseFolder != null)
                         TextButton(

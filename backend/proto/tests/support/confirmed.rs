@@ -12,21 +12,13 @@ pub struct Confirmed {
     pub devices: BTreeSet<DeviceId>,
     /// Oldest first.
     pub first: BTreeMap<MemberId, Vec<DeviceId>>,
-    out: BTreeSet<MemberId>,
 }
 
 impl Confirmed {
     /// After each signed roster. An approval counts. A person whose only
-    /// active device is not confirmed goes on with that one. A person who was
-    /// removed and let in again has none until then.
+    /// active device is not confirmed goes on with that one. So does a person
+    /// who was removed and let in again: none of theirs is active until then.
     pub fn follow(&mut self, body: &RosterBody) {
-        for m in &body.members {
-            if !m.active {
-                self.out.insert(m.member_id);
-            } else if self.out.remove(&m.member_id) {
-                self.first.remove(&m.member_id);
-            }
-        }
         let mut active: BTreeMap<MemberId, Vec<DeviceId>> = BTreeMap::new();
         for d in &body.devices {
             if d.is_approved() {

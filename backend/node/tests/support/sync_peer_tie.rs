@@ -8,7 +8,7 @@ pub(super) struct Tie(Pick);
 
 /// One device writes an entry of a later version, wherever it may write.
 pub(super) fn draw_later(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(5)) {
+    for _ in 0..tc.draw(gs::integers::<usize>().max_value(7)) {
         let at = tc.draw(
             gs::integers::<usize>()
                 .min_value(proof::after_blocks(changes))
@@ -35,9 +35,57 @@ impl History {
         let Some(r) = pick.of(&able.collect::<Vec<_>>()) else {
             return;
         };
+        // Only the settings of the first person reach another device, and few of
+        // these steps write there. So such a step writes each of the three kinds.
+        let picks = if r == Personal {
+            let mut kinds = vec![Pick(0), Pick(1), Pick(2)];
+            kinds.rotate_left(pick.next(3));
+            kinds
+        } else {
+            vec![pick]
+        };
+        for pick in picks {
+            // Without a poll in the chat the first one asks it.
+            loop {
+                let event = self.next_event();
+                let ask = Ask::Later(pick, None);
+                let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
+                // Otherwise the half known text stays.
+                let mut more = Pick(pick.0.rotate_right(16));
+                if written.command == features::HALF_EDIT && more.next(2) == 0 {
+                    let target = written.fact.item.as_ref().unwrap();
+                    let target = features::personal::message(&target.2).unwrap();
+                    self.replace_half(i, r, pick, target, totals).await;
+                }
+                if written.command != "post" {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The later version puts a known text over the half known one, and then the
+    /// same person edits here, which is allowed again. By itself this seldom
+    /// comes about.
+    async fn replace_half(
+        &mut self,
+        i: usize,
+        r: Room,
+        pick: Pick,
+        target: MessageRef,
+        totals: &mut Seen,
+    ) {
+        let now = self.peers[i].now;
+        self.peers[i].set_clock(now.saturating_add(1));
         let event = self.next_event();
-        let sent = self.send(i, r, Some(event), Ask::Later(pick), totals).await;
-        assert!(sent.is_some());
+        let ask = Ask::Later(pick, Some(target));
+        let _ = self.send(i, r, Some(event), ask, totals).await.unwrap();
+        let event = self.next_event();
+        let id = (r.a(), self.peers[i].message(event));
+        let edit = features::edit(id, target, "mine".into(), 0);
+        // It is refused if the message is deleted or not here.
+        let ask = Ask::Again(&edit, false);
+        let _ = self.send(i, r, Some(event), ask, totals).await;
     }
 
     pub(super) async fn tie(
@@ -67,6 +115,8 @@ impl History {
         self.peers[pair[1]].set_clock(now);
         let room = pick.next(SHARED.len());
         let mut items = Vec::new();
+        let one_person = pair.contains(&0) && pair.contains(&2) && !self.bridge;
+        let mut poll = None;
         for (home, rooms) in [(false, &SHARED[..]), (true, &[Personal])] {
             let both = |r: &Room| {
                 let writes = |i: usize| {
@@ -88,6 +138,13 @@ impl History {
                 let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
                 items.push((r, written.fact.item.unwrap()));
             }
+            if one_person && !home {
+                let event = self.next_event();
+                let ask = features::poll((r.a(), self.peers[pair[0]].message(event)));
+                let ask = Ask::Again(&ask, false);
+                let sent = self.send(pair[0], r, Some(event), ask, totals).await;
+                poll = Some((r, sent.unwrap().1.fact.id.1));
+            }
         }
         self.drain(first).await;
         self.disconnect(t).await;
@@ -103,6 +160,16 @@ impl History {
                 stamps.push(written.stamp);
             }
             assert_eq!(stamps[0], stamps[1], "{item:?} on {pair:?}");
+        }
+        // Who asked closes the poll on their other device. This seldom comes
+        // about by itself.
+        if let Some((r, target)) = poll {
+            let event = self.next_event();
+            let close = (r.a(), self.peers[pair[1]].message(event));
+            let close = features::close(close, target);
+            let ask = Ask::Again(&close, false);
+            let sent = self.send(pair[1], r, Some(event), ask, totals).await;
+            sent.expect("the poll is here and is the person's own");
         }
         if up {
             self.connect().await;

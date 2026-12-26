@@ -175,10 +175,10 @@ impl Trust {
         }
     }
 
-    /// Whether a seal counts. In a DM any active device of an original
-    /// participant can give it, present or departed: like every signature it
-    /// lasts until the device is revoked. Signing a new one also requires the
-    /// right to write.
+    /// Whether a seal counts. In a DM a device of any original participant can
+    /// give it, present or departed, if it may vouch for the target's person:
+    /// like every signature it lasts until the device is revoked. Signing a
+    /// new one also requires the right to write.
     pub fn can_seal(&self, sealer: DeviceId, audience: AudienceId, target: DeviceId) -> bool {
         if sealer == target
             || member(&self.roster, sealer).is_none()
@@ -192,6 +192,7 @@ impl Trust {
                     && self.roster.is_device_active(sealer)
                     && dm.body.member_device(&self.roster, sealer)
                     && dm.body.member_device(&self.roster, target)
+                    && member(&self.roster, target).is_some_and(|p| self.roster.vouches(sealer, p))
             }),
             AudienceKind::Channel | AudienceKind::Personal => {
                 seal::can_seal(&self.roster, sealer, target, audience)

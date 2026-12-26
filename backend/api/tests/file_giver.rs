@@ -8,6 +8,7 @@ use iroh_blobs::provider::events::{
     ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode, ThrottleMode,
 };
 use iroh_blobs::store::mem::MemStore;
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::link_io::ALPN;
 use lalia_node::{Bytes, StoreFault};
@@ -80,8 +81,16 @@ impl Peer {
         send.write_all(&hello.encode().unwrap()).await.unwrap();
         let mut notes = link.open_uni().await.unwrap();
         notes.write_all(&[Kind::Files.code()]).await.unwrap();
-        let mut theirs = link.accept_uni().await.unwrap();
-        assert_eq!(theirs.read_u8().await.unwrap(), Kind::Files.code());
+        // It opens the streams of other kinds too.
+        let files = async {
+            loop {
+                let mut stream = link.accept_uni().await.unwrap();
+                if stream.read_u8().await.unwrap() == Kind::Files.code() {
+                    break stream;
+                }
+            }
+        };
+        let theirs = in_time("a stream for the notes about files", files).await;
         Self {
             endpoint,
             link,
@@ -176,6 +185,7 @@ fn window(chat: &str) -> Vec<WindowRequestDto> {
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     }]
 }
 
@@ -215,7 +225,7 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         .session_id;
     connect_sessions(a, b).unwrap();
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
-    let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false)
+    let file = choose_file(a, chat.clone(), sub("file.bin"), false)
         .unwrap()
         .unwrap()
         .file;
@@ -226,7 +236,14 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
             .unwrap()
             .as_bytes(),
     );
-    let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, vec![file]);
+    let sent = do_send_post(
+        a,
+        chat.clone(),
+        "x".into(),
+        String::new(),
+        None,
+        looked(a, vec![file]).unwrap(),
+    );
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
         feature: FeatureDto::Chat,
@@ -299,7 +316,7 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     let mut session = founder.session_id;
     std::fs::write(sub("sent.txt"), "one").unwrap();
     std::fs::write(sub("waiting.txt"), "two").unwrap();
-    let sent = do_add_draft_file(session, chat.clone(), sub("sent.txt"), false)
+    let sent = choose_file(session, chat.clone(), sub("sent.txt"), false)
         .unwrap()
         .unwrap()
         .file;
@@ -310,11 +327,11 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
             action.into(),
             String::new(),
             None,
-            vec![file],
+            looked(session, vec![file]).unwrap(),
         )
     };
     let item = send(session, "x", sent).unwrap().item.unwrap();
-    let waiting = do_add_draft_file(session, chat.clone(), sub("waiting.txt"), false)
+    let waiting = choose_file(session, chat.clone(), sub("waiting.txt"), false)
         .unwrap()
         .unwrap()
         .file;
@@ -355,6 +372,12 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     }));
     let refused = send(session, "y", waiting.clone()).unwrap_err();
     assert!(format!("{refused:?}").contains("cannot be opened"));
+    // Whoever presses Play is told too, and does not wait for the timer.
+    #[cfg(unix)]
+    {
+        let refused = run.block_on(do_film(session, key.clone())).unwrap_err();
+        assert!(format!("{refused:?}").contains("cannot be opened"));
+    }
 
     // Nobody clicks. The next try finds that both files are lost, and there is
     // no other device.
@@ -380,11 +403,18 @@ fn sent_and_closed(dir: &Path) -> (u64, FileKeyDto) {
         .unwrap()
         .session_id;
     std::fs::write(sub("file.bin"), vec![7; 1 << 20]).unwrap();
-    let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false)
+    let file = choose_file(a, chat.clone(), sub("file.bin"), false)
         .unwrap()
         .unwrap()
         .file;
-    let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, vec![file]);
+    let sent = do_send_post(
+        a,
+        chat.clone(),
+        "x".into(),
+        String::new(),
+        None,
+        looked(a, vec![file]).unwrap(),
+    );
     let item = sent.unwrap().item.unwrap();
     // The store keeps a file open for a while after its use.
     close_session(a).unwrap();
@@ -512,10 +542,17 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     let windows: Vec<_> = chats.iter().flat_map(|chat| window(chat)).collect();
     show_windows(b, 1, windows, vec![]).unwrap();
     let keys = chats.map(|chat| {
-        let file = do_add_draft_file(a, chat.clone(), sub("file.bin"), false);
+        let file = choose_file(a, chat.clone(), sub("file.bin"), false);
         let file = file.unwrap().unwrap().file;
         let id = format!("to {chat}");
-        let sent = do_send_post(a, chat.clone(), id, String::new(), None, vec![file]);
+        let sent = do_send_post(
+            a,
+            chat.clone(),
+            id,
+            String::new(),
+            None,
+            looked(a, vec![file]).unwrap(),
+        );
         FileKeyDto {
             chat_id_hex: chat,
             feature: FeatureDto::Chat,
@@ -574,7 +611,8 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
                 match peer.hear().await {
                     Note::Want(file) if file != wanted => asked = Some(file),
                     Note::Enough(file) if file == wanted => ended = true,
-                    note @ (Note::Want(_) | Note::Answer(..) | Note::Enough(_)) => {
+                    note
+                    @ (Note::Want(_) | Note::Answer(..) | Note::Enough(_) | Note::Disk(..)) => {
                         panic!("{note:?}")
                     }
                 }
@@ -606,6 +644,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     assert!(0 < more && more <= 4 * MIB + PIECE, "{from:?}");
     assert!(two < last && last <= two + 3 * MIB + PIECE, "{from:?}");
     let stored = sub("b/copy");
+    std::fs::create_dir(&stored).unwrap();
     do_want_file(
         b,
         first,
@@ -633,10 +672,17 @@ fn no_file_is_saved_where_the_mark_cannot_be_written() {
     let founder = create_profile(sub("a"), "one".into(), true).unwrap();
     let (session, chat) = (founder.session_id, founder.default_chat_id_hex);
     std::fs::write(sub("sent.txt"), "one").unwrap();
-    let draft = do_add_draft_file(session, chat.clone(), sub("sent.txt"), false);
+    let draft = choose_file(session, chat.clone(), sub("sent.txt"), false);
     let file = draft.unwrap().unwrap().file;
     let post = ("x".to_owned(), String::new());
-    let sent = do_send_post(session, chat.clone(), post.0, post.1, None, vec![file]);
+    let sent = do_send_post(
+        session,
+        chat.clone(),
+        post.0,
+        post.1,
+        None,
+        looked(session, vec![file]).unwrap(),
+    );
     show_windows(session, 1, window(&chat), vec![]).unwrap();
     let key = FileKeyDto {
         chat_id_hex: chat,

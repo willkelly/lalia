@@ -13,14 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hegel::{Hegel, TestCase, generators as gs};
 use lalia_contract::{AimOutcome, FeatureOps, RawEntryRow, Reduction, WriteWho, default_item_key};
-use lalia_features::{builtin_features, feature};
+use lalia_features::{builtin_features, chat_item_key, feature};
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, Count, LinkPreview, MessageRef, ReactionState,
+    AttachmentRef, AuthorId, ChatPayload, Count, LinkPreview, MessageRef, Poll, PollChoice,
+    ReactionState,
 };
+use lalia_proto::folders::FoldersPayload;
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
+use lalia_proto::notes::{
+    Change, Character, Create, Delete, NotePayload, Out, Place, Put, Restore, run_check,
+};
+use lalia_proto::origin::{Changing, Fixed, Origin, Reactions};
 use lalia_proto::personal::{AlertLevel, PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
-use lalia_proto::wire::encode;
+use lalia_proto::wire::{encode, field};
 
 const UNKNOWN_KIND: &[u8] = &[0x82, 0x18, 0x63, 0xa0];
 const DAMAGED: &[u8] = &[0xff];
@@ -29,11 +35,12 @@ const DAMAGED: &[u8] = &[0xff];
 fn fixture(label: FeatureLabel) -> Vec<(u8, Vec<u8>)> {
     match label {
         FeatureLabel::Chat => chat(),
+        FeatureLabel::Folders => folders(),
         FeatureLabel::Personal => personal(),
+        FeatureLabel::Notes => notes(),
         FeatureLabel::Calendar
-        | FeatureLabel::Folders
-        | FeatureLabel::Notes
         | FeatureLabel::Bridge
+        | FeatureLabel::Page
         | FeatureLabel::Unknown(_) => panic!("add fixed inputs for {label:?}"),
     }
 }
@@ -46,8 +53,73 @@ fn event(index: usize) -> EventId {
     EventId::from_bytes([u8::try_from(index).unwrap(); 16])
 }
 
-fn member(author: u8) -> AuthorId {
-    AuthorId::Member(MemberId::from_bytes([author; 32]))
+const BRIDGE: u8 = 9;
+
+fn author(by: u8) -> AuthorId {
+    match by {
+        BRIDGE => AuthorId::Device(device(by)),
+        _ => AuthorId::Member(MemberId::from_bytes([by; 32])),
+    }
+}
+
+/// Two messages from outside, one of them not readable at first, and what
+/// changes them. A member who claims the same is not believed.
+fn mirrored(first: usize) -> Vec<(u8, Vec<u8>)> {
+    let fixed = |writer: Option<u64>| Fixed {
+        id: 7,
+        writer,
+        name: writer.map(|_| "Ada".into()),
+        notice: Some("words of the bridge".into()),
+        ..Fixed::default()
+    };
+    let post = |writer| ChatPayload::Post {
+        poll: None,
+        posted_time_ms: 5_000,
+        text: "outside".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        origin: Some(Box::new(Origin {
+            fixed: fixed(writer),
+            now: Changing::default(),
+        })),
+        sent_ms: None,
+        count: None,
+    };
+    let edit = |by: u8, index, now| ChatPayload::Edit {
+        posted_time_ms: 5_001,
+        target: MessageRef {
+            device: device(by),
+            event_id: event(first + index),
+        },
+        text: "outside".into(),
+        link_preview: None,
+        origin: Some(Box::new(now)),
+    };
+    let reactions = Changing {
+        reactions: Some(vec![Reactions {
+            emoji: None,
+            name: "x".into(),
+            count: 2,
+        }]),
+        ..Changing::default()
+    };
+    let edited = Changing {
+        edited_ms: Some(5),
+        fixed: Some(fixed(Some(10))),
+        ..Changing::default()
+    };
+    let entries = [
+        (BRIDGE, post(Some(8))),
+        (BRIDGE, post(None)),
+        (1, post(Some(8))),
+        (BRIDGE, edit(BRIDGE, 0, reactions.clone())),
+        (BRIDGE, edit(BRIDGE, 1, edited)),
+        (1, edit(1, 2, reactions)),
+    ];
+    let encoded = |(by, payload)| (by, encode(&payload).unwrap());
+    entries.map(encoded).to_vec()
 }
 
 fn chat() -> Vec<(u8, Vec<u8>)> {
@@ -76,15 +148,17 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         }]),
         link_preview: Some(preview.clone()),
         mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
-        bridge_author: Some("Ada".into()),
+        origin: None,
         sent_ms: Some(900),
         count: Some(Count { now: 1, prev: 0 }),
+        poll: None,
     };
     let edit = |target, text: &str| ChatPayload::Edit {
         posted_time_ms: 2_000,
         target,
         text: text.into(),
         link_preview: Some(preview.clone()),
+        origin: None,
     };
     let reaction = |posted_time_ms, target, desired, emoji: &str| ChatPayload::Reaction {
         posted_time_ms,
@@ -98,7 +172,28 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         posted_time_ms: 3_000,
         target: message(1),
     };
-    // Message 0 is edited, 1 is withdrawn and 2 stays as posted.
+    let mut poll = post(None);
+    if let ChatPayload::Post { poll, .. } = &mut poll {
+        *poll = Some(Poll {
+            choices: ["a", "b", "c"]
+                .map(|text| PollChoice { text: text.into() })
+                .into(),
+            most: Some(2),
+        });
+    }
+    let vote = |posted_time_ms, choices| ChatPayload::Vote {
+        posted_time_ms,
+        target: message(13),
+        choices,
+    };
+    let close = |posted_time_ms, closed| ChatPayload::Close {
+        posted_time_ms,
+        target: message(13),
+        closed,
+        seen: closed.then(|| vec![1, 0, 1]),
+    };
+    // Message 0 is edited, 1 is withdrawn and 2 stays as posted. Message 13
+    // is a poll with a replaced, an impossible and a late vote.
     let mut entries: Vec<_> = [
         (1, post(None)),
         (1, post(Some(message(0)))),
@@ -119,11 +214,30 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         ),
         (2, reaction(2_002, message(0), ReactionState::Present, " ")),
         (1, withdraw),
+        (1, poll),
+        (2, vote(2_000, 0b001)),
+        (2, vote(2_001, 0b110)),
+        (3, vote(2_000, 0b111)),
+        (1, close(2_000, false)),
+        (1, close(2_001, true)),
+        (2, close(2_002, false)),
+        (1, vote(2_002, 0b100)),
     ]
     .iter()
     .map(|(author, payload)| (*author, encode(payload).unwrap()))
     .collect();
     entries.extend([(1, UNKNOWN_KIND.to_vec()), (1, DAMAGED.to_vec())]);
+    // The next free kind, as a message of its own and as a change of one.
+    // Whoever takes the number puts the next one here.
+    let free = 7u32;
+    let own = (free, BTreeMap::from([(0u32, 4_000i64)]));
+    let change = (free, UnknownChange(4_001, message(0)));
+    let retired = (4u32, BTreeMap::from([(0u32, 4_002i64)]));
+    entries.extend([
+        (1, encode(&own).unwrap()),
+        (2, encode(&change).unwrap()),
+        (1, encode(&retired).unwrap()),
+    ]);
     // A post with only text, then one with a field that may be ignored.
     let plain = encode(&ChatPayload::Post {
         sent_ms: None,
@@ -133,23 +247,32 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         count: None,
+        poll: None,
     })
     .unwrap();
     entries.extend([(1, plain.clone()), (1, with_field(&plain, 32))]);
     // Every kind once with its next free low key. Whoever takes the number
     // puts the next one here.
     for (free, payload) in [
-        (9, plain),
-        (4, encode(&edit(message(0), "later")).unwrap()),
-        (2, entries[9].1.clone()),
+        (11, plain),
+        (5, encode(&edit(message(0), "later")).unwrap()),
+        (2, entries[12].1.clone()),
         (4, entries[5].1.clone()),
+        // On the poll, these replace what their writers sent before.
+        (3, encode(&vote(2_003, 0b001)).unwrap()),
+        (3, encode(&close(2_003, true)).unwrap()),
     ] {
         entries.push((1, with_field(&payload, free)));
     }
+    entries.extend(mirrored(entries.len()));
     entries
 }
+
+#[derive(minicbor::Encode)]
+#[cbor(map)]
+struct UnknownChange(#[n(0)] i64, #[n(1)] MessageRef);
 
 /// One more field at the end of the payload map.
 fn with_field(payload: &[u8], key: u8) -> Vec<u8> {
@@ -179,6 +302,153 @@ fn personal() -> Vec<(u8, Vec<u8>)> {
     entries
 }
 
+fn notes() -> Vec<(u8, Vec<u8>)> {
+    let entry = |author, index| MessageRef {
+        device: device(author),
+        event_id: event(index),
+    };
+    let sent_ms = 900;
+    let create = |stamp_ms, text: &str| {
+        NotePayload::Create(Create {
+            stamp_ms,
+            sent_ms,
+            text: text.into(),
+        })
+    };
+    let beside = |entry, text, number| Character {
+        entry,
+        check: run_check(text),
+        number,
+    };
+    let change = |note, stamp_ms, place, text: &str, out| {
+        NotePayload::Change(Change {
+            stamp_ms,
+            note,
+            sent_ms,
+            put: Some(Put {
+                place,
+                text: text.into(),
+            }),
+            out,
+        })
+    };
+    let delete = |note| {
+        NotePayload::Delete(Delete {
+            stamp_ms: 3_000,
+            note,
+            sent_ms,
+        })
+    };
+    let (first, second, gone) = (entry(1, 0), entry(1, 1), entry(2, 99));
+    let after = |number| Place::After(beside(first, "ab\ncd", number));
+    let before = |number| Place::Before(beside(first, "ab\ncd", number));
+    let out = Out {
+        entry: first,
+        check: run_check("ab\ncd"),
+        ranges: vec![(1, 1), (3, 9)],
+    };
+    let mut entries: Vec<_> = [
+        (1, create(1_000, "ab\ncd")),
+        (1, create(1_001, "deleted")),
+        // Two at each place, against the order of their keys and times.
+        (3, change(first, 2_000, after(4), "[3]", None)),
+        (2, change(first, 2_001, after(4), "[2]", None)),
+        (3, change(first, 2_000, before(1), "(3)", None)),
+        (2, change(first, 2_001, before(1), "(2)", Some(vec![out]))),
+        (2, change(first, 2_002, Place::Start, "start", None)),
+        // Its character is not here.
+        (2, change(first, 2_003, after(5), "piece", None)),
+        // The beginning of this one is not here.
+        (3, change(gone, 2_004, Place::Start, "part", None)),
+        (1, delete(first)),
+        (2, delete(first)),
+        (1, delete(second)),
+        (
+            3,
+            NotePayload::Restore(Restore {
+                stamp_ms: 2_500,
+                note: first,
+                sent_ms,
+                deletes: vec![entry(1, 9), entry(2, 10)],
+            }),
+        ),
+    ]
+    .iter()
+    .map(|(author, payload)| (*author, encode(payload).unwrap()))
+    .collect();
+    // {0: time, 1: note} of the next free kind, and a deletion with its next
+    // free key. Whoever takes one of them puts the next one here.
+    let on = |kind, more: &[u8]| {
+        let mut bytes = vec![0x82, kind, 0xa3, 0, 1, 1];
+        bytes.extend(encode(&second).unwrap());
+        bytes.extend(more);
+        bytes
+    };
+    entries.extend([
+        (1, on(4, &[2, 1])),
+        (1, {
+            let mut bytes = on(2, &[2, 1, 3, 1]);
+            bytes[2] = 0xa4;
+            bytes
+        }),
+        (1, UNKNOWN_KIND.to_vec()),
+        (1, DAMAGED.to_vec()),
+    ]);
+    entries
+}
+
+fn folders() -> Vec<(u8, Vec<u8>)> {
+    let share = |index| MessageRef {
+        device: device(1),
+        event_id: event(index),
+    };
+    let list = |by, stamp_ms, index, key| {
+        let payload = FoldersPayload::List {
+            stamp_ms,
+            share: share(index),
+            hash: BlobHash::from_bytes([by; 32]),
+            size: 12,
+            files: 3,
+            bytes: 40,
+            device: device(key),
+        };
+        (by, encode(&payload).unwrap())
+    };
+    let new = FoldersPayload::Share {
+        stamp_ms: 1_000,
+        name: "Films".into(),
+    };
+    let new = (1, encode(&new).unwrap());
+    let stop = |by, index| {
+        let payload = FoldersPayload::Stop {
+            stamp_ms: 4_000,
+            share: share(index),
+        };
+        (by, encode(&payload).unwrap())
+    };
+    // Share 0 stays and has a list, 1 is stopped, 2 has no list yet.
+    let mut entries = vec![
+        new.clone(),
+        new.clone(),
+        new.clone(),
+        list(1, 2_000, 0, 1),
+        list(2, 3_000, 0, 1),
+        list(2, 3_000, 0, 2),
+        list(1, 3_000, 0, 2),
+        stop(2, 0),
+        list(1, 2_000, 1, 1),
+        stop(1, 1),
+        (1, UNKNOWN_KIND.to_vec()),
+        (1, DAMAGED.to_vec()),
+        (1, vec![0x82, 0x03, 0xa0]),
+        (1, with_field(&new.1, 32)),
+    ];
+    for (free, (by, payload)) in [(3, new), (7, list(1, 5_000, 0, 1)), (2, stop(1, 0))] {
+        entries.push((by, with_field(&payload, free)));
+    }
+    entries
+}
+
 #[test]
 fn the_version_is_the_digest_of_the_view() {
     let mut wrong = Vec::new();
@@ -193,7 +463,7 @@ fn the_version_is_the_digest_of_the_view() {
             text += &format!("{aim:?} {stamp_ms} {rank:?}\n");
             let key = match aim {
                 AimOutcome::Item(key) => key,
-                AimOutcome::ForwardUnknown { .. } | AimOutcome::Damaged { .. } => {
+                AimOutcome::Newer { .. } | AimOutcome::Damaged { .. } | AimOutcome::Nothing => {
                     default_item_key(device, event_id)
                 }
                 AimOutcome::Failed { .. } => unreachable!("only the core says so"),
@@ -201,7 +471,7 @@ fn the_version_is_the_digest_of_the_view() {
             items.entry(key).or_default().push(RawEntryRow {
                 device,
                 event_id,
-                author: Some(member(*author)),
+                author: Some(self::author(*author)),
                 stamp_ms,
                 nr: i64::try_from(index).unwrap() + 1,
                 mark: false,
@@ -212,7 +482,7 @@ fn the_version_is_the_digest_of_the_view() {
             // Also when the last entry has left the item.
             for left in [false, true] {
                 rows.last_mut().unwrap().mark = left;
-                for viewer in [None, Some(member(1)), Some(member(2))] {
+                for viewer in [None, Some(self::author(1)), Some(self::author(2))] {
                     let row =
                         (ops.fold_row)(key, rows, viewer).map(|p| (p.view, p.primary, p.effect));
                     text += &format!("{row:?}\n");
@@ -229,6 +499,48 @@ fn the_version_is_the_digest_of_the_view() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An older version finds the message that a new kind changes only by this
+/// rule, so breaking it would hide the entry there without a word.
+#[test]
+fn key_1_names_an_item_if_and_only_if_the_entry_changes_it() {
+    for ops in builtin_features() {
+        let entries = fixture(ops.label);
+        let ids = || {
+            (0..)
+                .zip(&entries)
+                .map(|(i, (a, _))| (device(*a), event(i)))
+        };
+        // One entry is for a note that is not here.
+        let gone = (device(2), event(99));
+        let items = ids().chain([gone]).map(|(d, e)| default_item_key(d, e));
+        let items: BTreeSet<_> = items.collect();
+        for ((author, event_id), (_, payload)) in ids().zip(&entries) {
+            let own = default_item_key(author, event_id);
+            let aim = (ops.aim)(author, event_id, payload).0;
+            // What cannot be read changes nothing in any version.
+            let readable = !matches!(aim, AimOutcome::Damaged { .. });
+            let changed = if let AimOutcome::Item(key) = aim
+                && key != own
+                && items.contains(&key)
+            {
+                Some(key)
+            } else {
+                None
+            };
+            // The map of `[tag, {...}]`, or the payload itself.
+            let map = payload.iter().position(|b| b & 0xe0 == 0xa0);
+            let map = map.filter(|_| readable);
+            let named = map.and_then(|at| field::<MessageRef>(&payload[at..], 1));
+            assert_eq!(
+                changed,
+                named.map(chat_item_key),
+                "{:?} {payload:x?}",
+                ops.label
+            );
+        }
+    }
 }
 
 /// One entry of the fixed inputs, by a drawn author.
@@ -252,7 +564,7 @@ fn shown(ops: &FeatureOps, item: &[u8], entries: &[&Written], viewer: u8) -> Str
             RawEntryRow {
                 device,
                 event_id,
-                author: Some(member(e.author)),
+                author: Some(author(e.author)),
                 stamp_ms: (ops.aim)(device, event_id, &e.payload).1,
                 nr: i64::try_from(e.index).unwrap() + 1,
                 mark: false,
@@ -260,7 +572,7 @@ fn shown(ops: &FeatureOps, item: &[u8], entries: &[&Written], viewer: u8) -> Str
             }
         })
         .collect();
-    let row = (ops.fold_row)(item, &rows, Some(member(viewer))).map(|mut p| {
+    let row = (ops.fold_row)(item, &rows, Some(author(viewer))).map(|mut p| {
         p.view.changed = 0;
         (p.view, p.primary, p.effect)
     });

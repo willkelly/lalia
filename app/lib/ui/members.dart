@@ -18,9 +18,6 @@ import 'model.dart'
         FilterMembers,
         ExpandMember,
         MessageMember,
-        VoiceControls,
-        VoiceOp,
-        VoiceEvent,
         SetDmBlock,
         BlockReview,
         ConfirmBlocks,
@@ -714,6 +711,7 @@ class _MemberListState extends State<MemberList> {
     final n = entry.devices.length;
     final summary = [
       if (entry.own) 'You',
+      if (entry.account case final id? when profile == null) ?state.roleOf(id),
       if (blocked)
         profile == null
             ? state.blockLabel(entry.account!)
@@ -769,20 +767,6 @@ class _MemberListState extends State<MemberList> {
                 ),
               ),
             ),
-            if (entry.account case final account?
-                when directory.friends && profile == null)
-              if (widget.state.control(VoiceOp.dial, dial: '@$account')
-                  case final call?)
-                Semantics(
-                  key: ValueKey(call),
-                  container: true,
-                  identifier: ident('call-member', account),
-                  child: IconButton(
-                    tooltip: 'Call ${entry.name}',
-                    onPressed: () => widget.dispatch(VoiceEvent(call)),
-                    icon: const Glyph(Icons.call_outlined, size: 20),
-                  ),
-                ),
             if (entry.account case final account?
                 when state.canMessage(account))
               Semantics(

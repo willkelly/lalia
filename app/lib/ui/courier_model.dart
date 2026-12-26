@@ -104,7 +104,12 @@ void _changeCouriers(UiState s, List<Effect> effects, CourierChange change) {
   _send(s, effects, command);
 }
 
-void _courierReply(UiState s, _Wiring w, CourierChange change, Snapshot reply) {
+void _courierReply(
+  UiState s,
+  List<Effect> effects,
+  CourierChange change,
+  Snapshot reply,
+) {
   final dialog = change.dialog;
   bool confirmed(Snapshot view) => switch (change) {
     UseCouriers(:final enabled) =>
@@ -132,10 +137,10 @@ void _courierReply(UiState s, _Wiring w, CourierChange change, Snapshot reply) {
   if (problem != null) return;
   if (dialog.offer case final offer?) {
     s.dialog = offer;
-    _apply(s, ConfirmOffer(offer), w);
+    _apply(s, ConfirmOffer(offer), effects);
   } else if (dialog.retry case final retry?) {
     s.dialog = null;
-    _retrySend(s, w.effects, retry);
+    _retrySend(s, effects, retry);
   } else if (dialog.post case final post?) {
     s.dialog = null;
     final source = s.convs[post.source];
@@ -148,6 +153,6 @@ void _courierReply(UiState s, _Wiring w, CourierChange change, Snapshot reply) {
       return;
     }
     // Resolve the original name again, including /msg collision checks.
-    _submitChat(s, w.effects, post.source, post.nowMs);
+    _submitChat(s, effects, post.source, post.nowMs);
   }
 }

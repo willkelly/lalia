@@ -390,7 +390,7 @@ async fn handoff(h: &mut History, i: usize, room: Room, first: usize, t: &mut Tr
     assert_eq!(writer.timeline_token(a).unwrap(), published);
     assert_eq!(receiver.timeline_token(a).unwrap().chat, reader_token + 1);
     post.credit(writer, hash, true);
-    assert!(h.peers.iter().all(|p| h.complete(p)));
+    assert!(h.converged());
     h.check(true);
     t.observed("NS", "contact", "current", "identicalAction", "current");
 }

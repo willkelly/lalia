@@ -5,13 +5,14 @@
 
 use crate::db::Connection;
 use anyhow::{Result, anyhow};
-use lalia_contract::{FeatureDef, StoreDamageRow, WindowCursor, WindowPage, WindowReadError};
+use lalia_contract::{FeatureDef, StoreDamageRow, WindowPage, WindowPart, WindowReadError};
 use lalia_proto::chat::AuthorId;
-use lalia_proto::ids::AudienceId;
+use lalia_proto::ids::{AudienceId, EntryHash};
 use lalia_proto::sender_keys::PersistedKeyBook;
 use lalia_proto::wire::{WireError, decode};
 use rusqlite::OptionalExtension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 
 use crate::changes::Wakes;
 use crate::checkpoint;
@@ -25,6 +26,14 @@ use crate::schema::{CoreConfig, init_schema};
 use crate::tx::{CommitPlanResult, TxPlan, commit_tx_plan_inner};
 use crate::window::{WindowVerifyCtx, query_window_conn};
 use crate::worker::RebuildWorker;
+
+/// A record that a walk could not open. Without an id it is gone since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadableRecord {
+    pub record: i64,
+    pub chat: AudienceId,
+    pub id: Option<EntryHash>,
+}
 
 /// A refused record never enters the transaction.
 #[derive(Debug)]
@@ -69,7 +78,7 @@ pub(crate) fn key_book(conn: &Connection) -> Result<PersistedKeyBook> {
         .optional()?;
     match raw {
         Some(bytes) => {
-            decode(&bytes).map_err(|e| anyhow!("damaged sender_keys_store payload: {e}"))
+            decode(&bytes).map_err(|e| conn.health.distrust(anyhow!("damaged key book: {e}")))
         }
         None => Ok(PersistedKeyBook {
             keys: Vec::new(),
@@ -86,6 +95,9 @@ pub struct CoreStore {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) meter: crate::work::Meter,
     pub(crate) wakes: Wakes,
+    // Closes before `conn`: only the last connection, a writer, clears the WAL.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) reader: crate::observe::IdleReader,
     pub(crate) conn: Connection,
     // Field order closes SQLite before releasing ownership on drop.
     writer: Option<std::fs::File>,
@@ -97,6 +109,8 @@ pub struct CoreStore {
     pub(crate) fault: FaultState,
     /// No waiting file gets a number below this one.
     pub(crate) next_draft_file: u32,
+    /// Numbers of files that are still being read.
+    pub(crate) chosen_files: BTreeSet<u32>,
     /// By that number, for as long as the store is open.
     pub(crate) originals: BTreeMap<u32, crate::files::Original>,
 }
@@ -134,23 +148,38 @@ impl CoreStore {
             }
             None => (None, None),
         };
+        // Asked before SQLite has the file: closing it gives up its locks.
+        let writable = db_path
+            .as_ref()
+            .is_some_and(|path| File::options().write(true).open(path).is_ok());
         let mut conn = Connection::new(match &db_path {
             Some(path) => rusqlite::Connection::open(path)?,
             None => rusqlite::Connection::open_in_memory()?,
         });
         let settings = crate::sqlite::SqliteSettings::expected(db_path.is_some());
-        let empty = settings.check_format(conn.raw())?;
-        crate::sync::check_mode(&conn, sync)?;
-        settings.configure(conn.raw(), empty)?;
         let wakes = Wakes::default();
-        if config.path.is_some() {
-            checkpoint::install(conn.raw_mut(), wakes.global.clone())?;
-        }
+        let mut begin = || {
+            let empty = settings.check_format(conn.raw())?;
+            crate::sync::check_mode(&conn, sync)?;
+            // SQLite only reads a file that is of a format of a later SQLite.
+            // No version of this program has one.
+            if writable && conn.raw().is_readonly("main")? {
+                return Err(conn.health.unreadable().into());
+            }
+            settings.configure(conn.raw(), empty)?;
+            if config.path.is_some() {
+                checkpoint::install(conn.raw_mut(), wakes.global.clone())?;
+            }
+            anyhow::Ok(())
+        };
+        begin().map_err(|error| conn.health.judge(error))?;
         let mut store = Self {
             sync: crate::sync::State::new(sync),
             #[cfg(any(test, feature = "test-support"))]
             meter: crate::work::Meter::default(),
             wakes,
+            #[cfg(any(test, feature = "test-support"))]
+            reader: Default::default(),
             conn,
             writer,
             view_version: config.view_version,
@@ -160,28 +189,55 @@ impl CoreStore {
             registry: FeatureRegistry::from_features(config.features),
             fault: FaultState::default(),
             next_draft_file: 0,
+            chosen_files: BTreeSet::new(),
             originals: BTreeMap::new(),
         };
         #[cfg(any(test, feature = "test-support"))]
         store.meter.install(&mut store.conn)?;
-        init_schema(&mut store)?;
-        store.wakes.personal = crate::summary::personal(&store.conn)?;
-        store.wakes.listed = crate::summary::listed(&store.conn)?;
+        store
+            .fill()
+            .map_err(|error| store.conn.health.judge(error))?;
         Ok(store)
+    }
+
+    fn fill(&mut self) -> Result<()> {
+        init_schema(self)?;
+        self.wakes.personal = crate::summary::personal(&self.conn)?;
+        self.wakes.listed = crate::summary::listed(&self.conn)?;
+        Ok(())
+    }
+
+    /// Something was read that shows damage. Every commit is refused from
+    /// then on, and the files keep their bytes when the store closes.
+    pub fn is_unreadable(&self) -> bool {
+        self.conn.health.is_bad()
+    }
+
+    /// Another connection to its file has met damage.
+    pub fn distrust(&self) {
+        self.conn.health.unreadable();
     }
 
     /// Attempt a passive WAL checkpoint without giving up the writer.
     pub fn drain_checkpoints(&mut self) -> Result<()> {
         if self.writer.is_some() {
-            checkpoint::drain(self.conn.raw(), &self.wakes.global)?;
+            checkpoint::drain(self.conn.raw(), &self.wakes.global)
+                .map_err(|error| self.conn.health.judge(error))?;
         }
         Ok(())
     }
 
     /// After tasks stop, fence even retained node handles before yielding the writer.
     pub fn release_writer(&mut self) -> Result<()> {
+        if self.is_unreadable() {
+            // Closed for good, so that its files can be moved.
+            self.conn = Connection::new(rusqlite::Connection::open_in_memory()?);
+            self.writer = None;
+        }
         if self.writer.is_some() {
-            self.drain_checkpoints()?;
+            // A full disk refuses this. It is noted there, and the log keeps
+            // every commit for the next start.
+            self.drain_checkpoints().ok();
             self.conn.raw().pragma_update(None, "query_only", true)?;
             let fenced: bool = self
                 .conn
@@ -261,11 +317,40 @@ impl CoreStore {
         Ok(st)
     }
 
+    /// The next record after `after` that a walk could not open.
+    pub fn next_unreadable(&self, after: i64) -> Result<Option<UnreadableRecord>> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT u.record,u.chat,r.id FROM unreadable u
+                 LEFT JOIN sync_records r ON r.record_no=u.record
+                 WHERE u.record>?1 ORDER BY u.record LIMIT 1",
+            )?
+            .query_row([after], |r| {
+                Ok(UnreadableRecord {
+                    record: r.get(0)?,
+                    chat: AudienceId::from_bytes(r.get(1)?),
+                    id: r.get::<_, Option<_>>(2)?.map(EntryHash::from_bytes),
+                })
+            })
+            .optional()?)
+    }
+
+    /// Somebody has looked at it. A damaged one leaves with its mark.
+    pub fn looked_at(&mut self, record: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if tx.execute("DELETE FROM unreadable WHERE record=?1", [record])? > 0 {
+            self.wakes.commit(tx)?;
+        }
+        Ok(())
+    }
+
     /// Process ONE arrival-order rebuild chunk of at most `self.chunk_size` entries (`T1`).
     pub(crate) fn rebuild_chat_chunk(
         &mut self,
         aud: AudienceId,
         version: u32,
+        first_page: bool,
         partial: &mut Option<crate::refold::Partial>,
     ) -> Result<RebuildChunkOutcome> {
         #[cfg(any(test, feature = "test-support"))]
@@ -278,6 +363,7 @@ impl CoreStore {
             aud,
             version,
             self.chunk_size,
+            first_page,
             &mut self.fault.chunk,
             partial,
         )
@@ -314,9 +400,9 @@ impl CoreStore {
         chat: AudienceId,
         worker: &RebuildWorker,
         item: Option<&[u8]>,
-        before: Option<&WindowCursor>,
+        part: WindowPart<'_>,
         limit: usize,
-        verify_ctx: Option<WindowVerifyCtx<'_>>,
+        verify_ctx: Option<WindowVerifyCtx>,
     ) -> std::result::Result<WindowPage, WindowReadError> {
         let status = worker
             .chat_status(self, chat)
@@ -327,7 +413,7 @@ impl CoreStore {
             chat,
             status,
             item,
-            before,
+            part,
             limit,
             self.local_author,
             verify_ctx,

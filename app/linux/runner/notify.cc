@@ -1,73 +1,9 @@
 #include "notify.h"
 
-#include <dlfcn.h>
-
-#include <atomic>
-#include <memory>
-#include <thread>
-
+#include "chime.h"
 #include "notifier.h"
 
 namespace {
-// tool/chime.py writes exactly this header and format.
-constexpr gsize kWaveHeader = 44;
-
-// The part of <pulse/simple.h> that one sound needs. PipeWire has it, too.
-// The library is loaded when it is needed, so that Lalia also starts on a
-// computer without it. Its binary interface has been the same since 2006.
-struct SampleSpec {
-  int format;
-  uint32_t rate;
-  uint8_t channels;
-};
-constexpr SampleSpec kChime = {3 /* S16LE */, 48000, 1};
-constexpr int kPlayback = 1;
-
-void play_samples(const char* samples, gsize size) {
-  void* pulse = dlopen("libpulse-simple.so.0", RTLD_NOW | RTLD_LOCAL);
-  if (!pulse) return;
-  auto* open = reinterpret_cast<void* (*)(
-      const char* server, const char* name, int direction, const char* device,
-      const char* stream, const SampleSpec*, const void* map,
-      const void* buffer, int* error)>(dlsym(pulse, "pa_simple_new"));
-  auto* write = reinterpret_cast<int (*)(void*, const void*, size_t, int*)>(
-      dlsym(pulse, "pa_simple_write"));
-  auto* drain = reinterpret_cast<int (*)(void*, int*)>(
-      dlsym(pulse, "pa_simple_drain"));
-  auto* close =
-      reinterpret_cast<void (*)(void*)>(dlsym(pulse, "pa_simple_free"));
-  if (!open || !write || !drain || !close) return;
-  void* stream = open(nullptr, "Lalia", kPlayback, nullptr, "New message",
-                      &kChime, nullptr, nullptr, nullptr);
-  if (!stream) return;
-  if (write(stream, samples, size, nullptr) == 0) drain(stream, nullptr);
-  close(stream);
-}
-
-// One short sound at a time. Without a sound server nothing happens. A server
-// that does not answer holds only the thread, and Lalia still ends.
-class Chime {
- public:
-  explicit Chime(std::string file) : file_(std::move(file)) {}
-
-  void play() {
-    if (playing_->exchange(true)) return;
-    std::thread([playing = playing_, file = file_] {
-      g_autofree char* wave = nullptr;
-      gsize size = 0;
-      if (g_file_get_contents(file.c_str(), &wave, &size, nullptr) &&
-          size > kWaveHeader)
-        play_samples(wave + kWaveHeader, size - kWaveHeader);
-      *playing = false;
-    }).detach();
-  }
-
- private:
-  const std::string file_;
-  const std::shared_ptr<std::atomic_bool> playing_ =
-      std::make_shared<std::atomic_bool>(false);
-};
-
 struct Notifications {
   FlView* view;
   FlMethodChannel* channel;
@@ -76,7 +12,14 @@ struct Notifications {
 
   Notifications(FlView* view, GDBusConnection* bus, const std::string& sound)
       : view(view),
-        chime(sound),
+        chime("libpulse-simple.so.0", sound,
+              [this](const std::string& why) {
+                if (!why.empty())
+                  g_message("No message sound: %s", why.c_str());
+                g_autoptr(FlValue) silent = fl_value_new_bool(!why.empty());
+                fl_method_channel_invoke_method(channel, "silent", silent,
+                                                nullptr, nullptr, nullptr);
+              }),
         notifier(
             bus, APPLICATION_ID, sound,
             [this](const std::string& key, const std::string& token) {
@@ -113,6 +56,13 @@ struct Notifications {
 
   void called(FlMethodCall* call) {
     auto* args = fl_method_call_get_args(call);
+    const auto* method = fl_method_call_get_name(call);
+    // A new Dart program or profile has missed what was told before.
+    if (g_str_equal(method, "silent")) {
+      g_autoptr(FlValue) silent = fl_value_new_bool(!chime.silence().empty());
+      fl_method_call_respond_success(call, silent, nullptr);
+      return;
+    }
     auto text = [&](const char* name) {
       auto* value = fl_value_lookup_string(args, name);
       return value && fl_value_get_type(value) == FL_VALUE_TYPE_STRING
@@ -128,7 +78,6 @@ struct Notifications {
       return value && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL &&
              fl_value_get_bool(value);
     };
-    const auto* method = fl_method_call_get_name(call);
     if (g_str_equal(method, "close")) {
       notifier.close(text("chat"));
     } else if (g_str_equal(method, "show") && text("title") && text("body")) {

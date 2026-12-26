@@ -1,0 +1,15 @@
+device a4mk-bnqe-fhkm confirmed=true active=true founder=false
+device nwch-81af-j7c0 confirmed=true active=true founder=true
+draft "draft of Nor this answer" of "ce28ed286d1b3dd5e9ebd5f83ae71b8dfbd1f95e7216ca801a941d6ecc1d019968609ea2c2bce88b061452711c4331a9": "Nor this answer"
+draft "draft of Not sent yet" of "": "Not sent yet"
+app settings Some([1, 2, 3])
+channel "General" archived=false unread=Some(0) muted=true dimmed=false unconfirmed=0
+  d050e61cd677e6bd197ffb2542140e0886c1b3ab1854a5c6aa374b5d84adb58fcf981f312f6a83a432230e100d6a9a8d Shown by "ada" mine=true delivered=Some(true) at 1798188593547 "Hello Bo" edited=false answers None 🎉 by ["bo"]
+  ce28ed286d1b3dd5e9ebd5f83ae71b8dfbd1f95e7216ca801a941d6ecc1d019968609ea2c2bce88b061452711c4331a9 Shown by "bo" mine=false delivered=None at 1798188593656 "Hi Ada" edited=false answers Some("d050e61cd677e6bd197ffb2542140e0886c1b3ab1854a5c6aa374b5d84adb58fcf981f312f6a83a432230e100d6a9a8d") 👍 by ["ada"]
+  ce28ed286d1b3dd5e9ebd5f83ae71b8dfbd1f95e7216ca801a941d6ecc1d01998b629e2ccc2f2a2538aa2a15faf8256f Deleted by "bo" mine=false delivered=None at 1798188593687 "" edited=false answers None
+  d050e61cd677e6bd197ffb2542140e0886c1b3ab1854a5c6aa374b5d84adb58ff7ce75d5a34187f75212be25d383a3bb Shown by "ada" mine=true delivered=Some(true) at 1798188594476 "The file of ada" edited=false answers None
+  ce28ed286d1b3dd5e9ebd5f83ae71b8dfbd1f95e7216ca801a941d6ecc1d019925e74366978d5bce2ac540fa660befed Shown by "bo" mine=false delivered=None at 1798188594636 "The file of bo" edited=false answers None
+  d050e61cd677e6bd197ffb2542140e0886c1b3ab1854a5c6aa374b5d84adb58ffffacd97893a1f667971d45eb5494413 Shown by "ada" mine=true delivered=Some(true) at 1798188594873 "How are you?" edited=true answers None
+dm "bo" archived=false unread=Some(1) muted=false dimmed=true unconfirmed=0
+  d050e61cd677e6bd197ffb2542140e0886c1b3ab1854a5c6aa374b5d84adb58fb5e64df2784a1fafa2b50a990fb4b51f Shown by "ada" mine=true delivered=Some(true) at 1798188595021 "Only for you" edited=false answers None
+  ce28ed286d1b3dd5e9ebd5f83ae71b8dfbd1f95e7216ca801a941d6ecc1d0199bcec2243daf1b891930ee61b9a56b421 Shown by "bo" mine=false delivered=None at 1798188595223 "Thank you" edited=false answers None

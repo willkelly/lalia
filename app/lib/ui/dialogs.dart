@@ -5,26 +5,30 @@ import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
 import '../core/core.dart' show FileRoom;
-import '../core/protocol.dart' show PeerRoute, VoiceLink, Chat, FolderReshare;
+import '../core/note_desk.dart' show NotesCore;
+import '../core/outside.dart' show isolated;
+import '../core/protocol.dart' show PeerRoute, Chat, FolderReshare;
+import '../core/search.dart';
 import 'account_screen.dart';
 import 'calendar_screen.dart';
+import 'calendar_time.dart' show monthOf, shortDay;
 import 'catalog_screen.dart';
 import 'courier_screen.dart';
-import 'desktop_files.dart' show PathChoice;
 import 'devices.dart' show DeviceList;
 import 'file_limit.dart';
+import 'files_dialogs.dart';
 import 'file_view.dart';
 import 'folder_screen.dart';
+import 'shared_folders.dart';
 import 'general_watch.dart' show deviceLabels;
 import 'host_view.dart';
 import 'ident.dart';
-import 'key_fence.dart' show enterSends, isEnter;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
 import 'message_picture.dart' show PictureView;
 import 'model.dart';
-import 'notes_sync.dart' show NotesSync;
+import 'notes_screen.dart';
 import 'pane.dart' show DragLabel, Glyph, buttonSize, lineHeight, lineScale;
 import 'replacement.dart';
 import 'sidebar.dart'
@@ -32,27 +36,27 @@ import 'sidebar.dart'
         Dot,
         Marker,
         Pressable,
+        alertDefault,
         alertLevelNames,
         alertOptions,
         markerLabel,
         two;
 import 'store.dart';
 import 'theme.dart';
+import 'version_setting.dart';
 
 /// Draws the model's current dialog over the window.  Dialogs are state,
 /// not routes: opening and closing them goes through [step] like
 /// everything else, so they block sending and reading as the model says.
+/// The name of the button that leaves the chats for the setup.
+String setupButton({required bool alerts}) =>
+    alerts ? 'Close chat and open alerts in setup' : 'Open account setup';
+
 class DialogLayer extends StatelessWidget {
-  const DialogLayer({
-    super.key,
-    required this.store,
-    this.onOpenSetup,
-    this.onReconnectVoice,
-  });
+  const DialogLayer({super.key, required this.store, this.onOpenSetup});
 
   final Store store;
   final VoidCallback? onOpenSetup;
-  final VoidCallback? onReconnectVoice;
 
   @override
   Widget build(BuildContext context) {
@@ -60,11 +64,7 @@ class DialogLayer extends StatelessWidget {
     final (String title, double width, Widget body) = switch (dialog) {
       SettingsDialog() => ('Settings', 480.0, _Settings(store: store)),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
-      DraftsDialog() => (
-        store.state.core.networkId == null ? 'Note drafts' : 'Local drafts',
-        560.0,
-        _DraftReview(store: store),
-      ),
+      DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
       NetworkSetupDialog(:final alerts) => (
         alerts ? 'Replacement alerts' : _devices(store.state),
         560.0,
@@ -90,11 +90,7 @@ class DialogLayer extends StatelessWidget {
               if (onOpenSetup != null && store.state.core.networkId != null)
                 OutlinedButton(
                   onPressed: onOpenSetup,
-                  child: Text(
-                    alerts
-                        ? 'Close chat and open alerts in setup'
-                        : 'Open account setup',
-                  ),
+                  child: Text(setupButton(alerts: alerts)),
                 )
               else if (!alerts && store.state.core.accountSetup)
                 OutlinedButton.icon(
@@ -102,30 +98,6 @@ class DialogLayer extends StatelessWidget {
                   icon: const Glyph(Icons.open_in_new, size: 16),
                   label: const Text('Manage devices'),
                 ),
-              if (store.state.core.networkReadOnly case final reason?
-                  when !alerts)
-                Text('Voice is off. $reason')
-              else if (!alerts && store.state.core.textOnly)
-                const Text('Voice is off in text-only mode.')
-              else if (store.state.voiceLink case final link? when !alerts) ...[
-                Text(switch (link) {
-                  VoiceLink.connecting => 'Connecting voice…',
-                  VoiceLink.connected => 'Voice connected on this device.',
-                  VoiceLink.unavailable =>
-                    'Voice is unavailable on this device.',
-                }),
-                if (link == VoiceLink.unavailable &&
-                    onReconnectVoice != null) ...[
-                  const Text(
-                    'Reconnecting saves your drafts and reopens chat. '
-                    'You’ll need to rejoin the call and unmute yourself.',
-                  ),
-                  OutlinedButton(
-                    onPressed: onReconnectVoice,
-                    child: const Text('Reconnect voice'),
-                  ),
-                ],
-              ],
               if (!alerts)
                 _DeviceLinks(
                   state: store.state,
@@ -165,26 +137,22 @@ class DialogLayer extends StatelessWidget {
       NewChannelDialog() => (
         'Create channel',
         420.0,
-        _CreationForm(store: store, note: false),
+        _CreationForm(store: store),
+      ),
+      PollDialog d => (
+        'Poll in ${store.state.labelName(d.chat)}',
+        480.0,
+        _PollForm(store: store, dialog: d),
       ),
       ChannelDialog d => (
-        switch (d.change) {
-          ChannelChange.rename => 'Rename channel',
-          ChannelChange.archive => 'Archive channel',
-          ChannelChange.restore => 'Restore channel',
-        },
+        d.archive ? 'Archive channel' : 'Restore channel',
         420.0,
         _ChannelForm(store: store, dialog: d),
       ),
       PostDialog d => (
-        d.delete ? 'Delete message' : 'Edit message',
+        'Delete message',
         480.0,
-        _PostForm(store: store, dialog: d),
-      ),
-      NewNoteDialog() => (
-        'New note',
-        420.0,
-        _CreationForm(store: store, note: true),
+        _DeleteForm(store: store, dialog: d),
       ),
       PickerDialog(:final beside) => (
         beside
@@ -207,6 +175,15 @@ class DialogLayer extends StatelessWidget {
         'Picture',
         double.infinity,
         PictureView(store: store, dialog: d),
+      ),
+      NotesDialog(:final chat) => (
+        'Notes · ${store.state.labelName(chat)}',
+        620.0,
+        NotesScreen(
+          core: store.core as NotesCore,
+          chat: chat,
+          archived: store.state.archived(chat),
+        ),
       ),
       LinkDialog(:final url) => ('Couldn’t open link', 480.0, _Link(url: url)),
       FilesDialog(:final chat) => (
@@ -253,23 +230,27 @@ class DialogLayer extends StatelessWidget {
         480.0,
         FileOffer(store: store),
       ),
-      SaveElsewhereDialog(:final use, :final path) => (
-        'Save ${use.file.name} in another folder',
+      FollowDialog d => (
+        store.state.files.followOf(d.at) == null
+            ? 'Follow ${store.state.filesName(d.at)}'
+            : 'You follow ${store.state.filesName(d.at)}',
+        470.0,
+        FollowAsk(store: store, dialog: d),
+      ),
+      ShareFolderDialog d => (
+        'Share a folder',
         480.0,
-        PathAsk(
-          store: store,
-          kind: 'save-elsewhere',
-          choice: PathChoice.folder,
-          path: path,
-          hint: '/path/to/folder',
-          about:
-              'Choose where to save this file. Other downloads still go to '
-              'the usual folder.',
-          shown: 'Save to',
-          go: 'Save here',
-          onChanged: (path) => store.dispatch(SaveElsewherePath(path)),
-          onConfirm: () => store.dispatch(const ConfirmSaveElsewhere()),
-        ),
+        ShareFolderAsk(store: store, dialog: d),
+      ),
+      StopFolderDialog d => (
+        'Stop sharing ${store.state.filesName((share: d.share, path: ''))}?',
+        440.0,
+        StopFolderAsk(store: store, dialog: d),
+      ),
+      SaveElsewhereDialog(:final use, :final path) => (
+        'Save ${isolated(use.file.name)} in another folder',
+        480.0,
+        SaveElsewhereAsk(store: store, path: path),
       ),
       FileExportDialog(:final file, :final open) => (
         'Save a copy of ${store.state.file(file)?.filename ?? 'the file'}'
@@ -278,7 +259,7 @@ class DialogLayer extends StatelessWidget {
         FileExport(store: store),
       ),
     };
-    final calendar = dialog is CalendarDialog;
+    final calendar = dialog is CalendarDialog || dialog is NotesDialog;
     final browser =
         dialog is FilesDialog ||
         dialog is PictureDialog ||
@@ -422,6 +403,7 @@ class _Settings extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const VersionSetting(),
           if (s.core.networkId != null)
             page(
               'network-setup',
@@ -480,7 +462,10 @@ class _Settings extends StatelessWidget {
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Load external previews & GIFs'),
+            title: const Text('Load GIFs'),
+            subtitle: const Text(
+              'GIFs are loaded from KLIPY when a message with one is shown.',
+            ),
             value: s.channelPrefs.externalMedia,
             onChanged: (enabled) =>
                 store.dispatch(SetExternalMedia(s.channelScope, enabled)),
@@ -492,7 +477,7 @@ class _Settings extends StatelessWidget {
               itemBuilder: (_) => alertOptions(store, null),
               child: ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Channels without their own choice'),
+                title: const Text(alertDefault),
                 subtitle: Text(
                   'Notifications: '
                   '${alertLevelNames[s.core.channelAlert] ?? 'loading…'}',
@@ -503,6 +488,12 @@ class _Settings extends StatelessWidget {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Message sound'),
+              subtitle: s.silent && s.channelPrefs.messageSound
+                  ? const Text(
+                      'No sound: Lalia found no sound output on this computer.',
+                      style: TextStyle(color: Lalia.amber),
+                    )
+                  : null,
               value: s.channelPrefs.messageSound,
               onChanged: (on) =>
                   store.dispatch(SetMessageAlerts(s.channelScope, sound: on)),
@@ -529,71 +520,57 @@ class _Settings extends StatelessWidget {
 }
 
 class _CreationForm extends StatelessWidget {
-  const _CreationForm({required this.store, required this.note});
+  const _CreationForm({required this.store});
   final Store store;
-  final bool note;
 
   @override
   Widget build(BuildContext context) {
     final state = store.state;
     final creation = state.creation;
-    final pending = note ? state.creatingNote : creation.sent != null;
-    final allowed = note ? state.canCreateNote : state.canCreateChannel;
+    final pending = creation.sent != null;
+    final allowed = state.canCreateChannel;
     final error =
         state.coreStopped ??
         state.core.networkReadOnly ??
-        (!allowed
-            ? (note
-                  ? 'Note creation is unavailable.'
-                  : 'Channel creation is unavailable.')
-            : note
-            ? state.noteTitleError
-            : creation.error);
-    void create() =>
-        store.dispatch(note ? const CreateNote() : const CreateChannel());
+        (!allowed ? 'Channel creation is unavailable.' : creation.error);
+    void create() => store.dispatch(const CreateChannel());
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
         children: [
-          Text(
-            note
-                ? 'Everyone in General can read and edit this note. Change the first heading to rename it.'
-                : 'Everyone in this network can read and post here. The channel stays in Lalia.',
+          const Text(
+            'Everyone in this network can read and post here. The channel stays in Lalia.',
           ),
           Semantics(
-            identifier: note ? 'note-title' : 'channel-name',
+            identifier: 'channel-name',
             child: TextFormField(
-              initialValue: note ? state.noteTitle : creation.name,
+              initialValue: creation.name,
               autofocus: true,
               readOnly: pending,
-              decoration: InputDecoration(
-                labelText: note ? 'Note title' : 'Channel name',
-                prefixText: note ? null : '#',
+              decoration: const InputDecoration(
+                labelText: 'Channel name',
+                prefixText: '#',
               ),
-              onChanged: (name) => store.dispatch(
-                note ? NoteTitleChanged(name) : ChannelNameChanged(name),
-              ),
+              onChanged: (name) => store.dispatch(ChannelNameChanged(name)),
+              // Enter goes on working after a click on "Stop".
+              onTapOutside: (_) {},
               onEditingComplete: create,
             ),
           ),
           if (error != null)
             Semantics(liveRegion: true, child: Text(error))
-          else if (!note && !pending && state.channelNameTaken)
-            Semantics(
-              liveRegion: true,
-              child: const Text('A channel already has this name.'),
-            ),
+          else if (!pending && state.channelNameTaken(creation.name))
+            Semantics(liveRegion: true, child: const Text(nameTaken)),
           FilledButton(
             onPressed: !pending && allowed ? create : null,
-            child: Text(
-              pending
-                  ? 'Creating…'
-                  : note
-                  ? 'Create in General'
-                  : 'Create',
-            ),
+            child: Text(pending ? 'Creating…' : 'Create'),
           ),
+          if (!pending && state.files.can.share)
+            TextButton(
+              onPressed: () => store.dispatch(const OpenShareFolder()),
+              child: const Text('Share a folder instead…'),
+            ),
           if (state.canStopChannel)
             TextButton(
               onPressed: () => store.dispatch(const StopChannel()),
@@ -614,49 +591,31 @@ class _ChannelForm extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = dialog;
     final pending = d.sent != null;
-    final rename = d.change == ChannelChange.rename;
     void save() => store.dispatch(const SaveChannel());
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
         children: [
-          if (rename)
-            Semantics(
-              identifier: 'rename-channel',
-              child: TextFormField(
-                initialValue: d.text,
-                autofocus: true,
-                readOnly: pending,
-                decoration: InputDecoration(
-                  labelText: 'New name for “${d.name}”',
-                ),
-                onChanged: (name) => store.dispatch(ChannelRenamed(name)),
-                onEditingComplete: save,
-              ),
-            )
-          else
-            Text(
-              d.change == ChannelChange.archive
-                  ? '${d.name} moves to the end of the list for everyone. '
-                        'Its messages stay. You can restore it.'
-                  : 'Everyone can write in ${d.name} again.',
-            ),
+          Text(
+            d.archive
+                ? '${d.name} moves to the end of the list for everyone. '
+                      'Its messages stay. You can restore it.'
+                : 'Everyone can write in ${d.name} again.',
+          ),
           if (d.error case final error?)
             Semantics(liveRegion: true, child: Text(error)),
           FilledButton(
-            autofocus: !rename,
-            onPressed: pending || !store.state.mayDo(d.change, d.chat)
+            autofocus: true,
+            onPressed: pending || !store.state.canChangeChannel(d.chat)
                 ? null
                 : save,
             child: Text(
               pending
                   ? 'Saving…'
-                  : switch (d.change) {
-                      ChannelChange.rename => 'Rename',
-                      ChannelChange.archive => 'Archive',
-                      ChannelChange.restore => 'Restore',
-                    },
+                  : d.archive
+                  ? 'Archive'
+                  : 'Restore',
             ),
           ),
           if (store.state.canStopChannel)
@@ -673,77 +632,117 @@ class _ChannelForm extends StatelessWidget {
 String _devices(UiState s) =>
     s.core.accountSetup ? 'Devices & recovery' : 'Device connections';
 
-class _PostForm extends StatefulWidget {
-  const _PostForm({required this.store, required this.dialog});
+class _DeleteForm extends StatelessWidget {
+  const _DeleteForm({required this.store, required this.dialog});
   final Store store;
   final PostDialog dialog;
 
   @override
-  State<_PostForm> createState() => _PostFormState();
-}
-
-class _PostFormState extends State<_PostForm> {
-  late final _text = TextEditingController(text: widget.dialog.text);
-
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final store = widget.store, d = widget.dialog;
+    final d = dialog;
     final pending = d.sent != null;
-    final stopped = store.state.coreStopped != null;
-    void save() => store.dispatch(const SavePost());
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
         children: [
-          if (d.delete) ...[
-            Semantics(
-              identifier: 'delete-post',
-              child: Text(d.text, maxLines: 6, overflow: TextOverflow.ellipsis),
-            ),
-            const Text('It disappears for everyone in this chat.'),
-          ] else
-            Semantics(
-              identifier: 'edit-post',
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: (_, event) => isEnter(_text, event)
-                    ? enterSends(event, stopped ? () {} : save)
-                    : KeyEventResult.ignored,
-                child: TextField(
-                  controller: _text,
-                  autofocus: true,
-                  readOnly: pending,
-                  minLines: 1,
-                  maxLines: 12,
-                  onChanged: (text) => store.dispatch(PostTextChanged(text)),
-                ),
-              ),
-            ),
+          Semantics(
+            identifier: 'delete-post',
+            child: Text(d.text, maxLines: 6, overflow: TextOverflow.ellipsis),
+          ),
+          const Text('It disappears for everyone in this chat.'),
           if (d.error case final error?)
             Semantics(liveRegion: true, child: Text(error)),
           FilledButton(
-            autofocus: d.delete,
-            onPressed: pending || stopped ? null : save,
-            child: Text(
-              pending
-                  ? 'Saving…'
-                  : d.delete
-                  ? 'Delete'
-                  : 'Save',
+            autofocus: true,
+            onPressed: pending || store.state.coreStopped != null
+                ? null
+                : () => store.dispatch(const ConfirmDelete()),
+            child: Text(pending ? 'Deleting…' : 'Delete'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PollForm extends StatelessWidget {
+  const _PollForm({required this.store, required this.dialog});
+  final Store store;
+  final PollDialog dialog;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = dialog;
+    final pending = d.sent != null;
+    final stopped = store.state.coreStopped != null;
+    Widget field(
+      String id,
+      String label,
+      String text,
+      UiEvent Function(String) on, {
+      String? error,
+      int lines = 1,
+    }) => Semantics(
+      key: ValueKey(id),
+      identifier: id,
+      child: TextFormField(
+        initialValue: text,
+        autofocus: id == 'poll-question',
+        readOnly: pending,
+        // The question is the text of a message and may have several lines.
+        // A choice is one line: a break in a pasted text becomes a space.
+        minLines: 1,
+        maxLines: lines,
+        inputFormatters: [
+          if (lines == 1)
+            FilteringTextInputFormatter.deny('\n', replacementString: ' '),
+        ],
+        decoration: InputDecoration(labelText: label, errorText: error),
+        onChanged: (text) => store.dispatch(on(text)),
+      ),
+    );
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14,
+        children: [
+          field(
+            'poll-question',
+            'Question',
+            d.question,
+            QuestionChanged.new,
+            error: d.questionError,
+            lines: 6,
+          ),
+          for (final (n, choice) in d.choices.indexed)
+            field(
+              'poll-choice-$n',
+              'Choice ${n + 1}',
+              choice,
+              (text) => ChoiceChanged(n, text),
+              error: d.choiceError(n),
             ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Several answers'),
+            value: d.several,
+            onChanged: pending
+                ? null
+                : (on) => store.dispatch(SeveralChanged(on)),
+          ),
+          if (d.error case final error?)
+            Semantics(liveRegion: true, child: Text(error)),
+          FilledButton(
+            onPressed: pending || stopped || !d.ready
+                ? null
+                : () => store.dispatch(const SavePoll()),
+            child: Text(pending ? 'Saving…' : 'Create poll'),
           ),
           if (d.changed && !pending)
             TextButton(
-              onPressed: () => store.dispatch(const DiscardPost()),
-              child: const Text('Discard changes'),
+              onPressed: () => store.dispatch(const DiscardPoll()),
+              child: const Text('Discard poll'),
             ),
         ],
       ),
@@ -830,13 +829,11 @@ class _DraftReview extends StatefulWidget {
 }
 
 class _DraftReviewState extends State<_DraftReview> {
-  NotesSync? _discarding;
   String? _discardRecovery;
 
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    final notes = store.unavailableDrafts;
     final network = store.state.core.networkId != null;
     final chatStyle = Lalia.chat(store.state.channelPrefs.variableWidth);
     return SingleChildScrollView(
@@ -847,22 +844,9 @@ class _DraftReviewState extends State<_DraftReview> {
             const Text(
               'The core stopped before identifying this history. Reopen it to check for saved drafts.',
             ),
-          if (store.state.noteProfileChanged)
-            const Text(
-              'The profile changed. These drafts stay with the original profile. Reopen the window to load the new notes.',
-            ),
           if (store.draftError case final error?) Text(error),
           if (store.unsavedDrafts case final warning?) Text(warning),
-          if (store.exitBlocked &&
-              (store.draftError != null || store.unsavedDrafts != null))
-            const Text(
-              'Close the window again to exit without saving new typing.',
-            ),
-          if (store.canRetryDrafts)
-            TextButton(
-              onPressed: store.retryDrafts,
-              child: const Text('Retry saving drafts'),
-            ),
+          if (store.exitWarning case final warning?) Text(warning),
           if (store.canSetAside) ...[
             const Text(
               'Keep the original file in a private recovery folder and start a new checkpoint. Unreadable drafts cannot be restored automatically.',
@@ -928,85 +912,14 @@ class _DraftReviewState extends State<_DraftReview> {
                   ],
                 ),
               ],
-            for (final post in store.state.pending.values) ...[
+            for (final (:title, :text) in store.state.unsent) ...[
               const Divider(),
-              Text(
-                '${store.state.labelName(post.chat)} · Pending · May already be posted',
-              ),
-              SelectableText(post.draft, style: chatStyle),
+              Text(title),
+              SelectableText(text, style: chatStyle),
             ],
-            for (final MapEntry(key: chat, value: c)
-                in store.state.convs.entries)
-              for (final copy in [c.composer, ...c.copies])
-                if (copy.draft.text.isNotEmpty) ...[
-                  const Divider(),
-                  Text(
-                    copy.postId == null
-                        ? '${store.state.labelName(chat)} · Unsent'
-                        : '${store.state.labelName(chat)} · Not confirmed · May already be posted',
-                  ),
-                  SelectableText(copy.draft.text, style: chatStyle),
-                ],
           ],
-          if (!network &&
-              notes.isEmpty &&
-              store.draftError == null &&
-              !store.draftsUnchecked)
-            const Text('No drafts are waiting for unavailable notes.'),
-          for (final note in notes) ...[
-            const Divider(),
-            Text(
-              [
-                store.state.labelName(note.chat),
-                if (note.title.isNotEmpty) note.title,
-                'Note unavailable',
-              ].join(' · '),
-            ),
-            if (note.sharingNotice case final notice?) Text(notice),
-            if (note.canType)
-              TextButton(
-                onPressed: () => store.dispatch(OpenNote(note.chat, note.id)),
-                child: const Text('Edit local draft'),
-              ),
-            for (final text in {
-              if (note.sent != null || note.unsentDraft) note.text,
-              ...note.kept,
-            })
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: SelectableText(text, style: Lalia.document),
-              ),
-            if (network)
-              const Text(
-                'Read only. Check the shared note before reusing this text.',
-              )
-            else if (note.sent != null)
-              const Text('The submitted edit may already be shared.'),
-            if (store.draftError == null)
-              if (_discarding != note)
-                TextButton(
-                  onPressed: () => setState(() => _discarding = note),
-                  child: const Text('Discard local drafts'),
-                )
-              else ...[
-                const Text(
-                  'Discard all local copies for this note? This cannot be undone '
-                  'and does not retract an edit already sent.',
-                ),
-                Wrap(
-                  children: [
-                    TextButton(
-                      onPressed: () => setState(() => _discarding = null),
-                      child: const Text('Keep drafts'),
-                    ),
-                    TextButton(
-                      onPressed: () => store.discardUnavailable(note),
-                      child: const Text('Confirm discard'),
-                    ),
-                  ],
-                ),
-              ],
-          ],
+          if (!network && store.draftError == null && !store.draftsUnchecked)
+            const Text('No drafts are waiting.'),
         ],
       ),
     );
@@ -1225,7 +1138,7 @@ class _Overview extends StatelessWidget {
               child: Stack(
                 children: [
                   _card(context, s, item.chat, compact: compact),
-                  if (s.items.length > 1)
+                  if (s.closes(item.chat))
                     Positioned(
                       top: 0,
                       right: 0,
@@ -1259,16 +1172,11 @@ class _Overview extends StatelessWidget {
     final chat = s.chat(id);
     final name = s.name(id) ?? id;
     final active = id == s.activeChat;
-    // Whether a draft exists is shown; what it says is not.  A note
-    // says how its text stands.
-    final draft =
-        s.notes[id]?.label ??
-        (s.conv(id).draft.isEmpty ? null : 'Unsent draft');
-    final kind = chat == null
-        ? 'Shared note'
-        : chat.isDm
-        ? 'Private message'
-        : 'Channel';
+    // Whether a draft exists is shown; what it says is not.
+    final draft = s.conv(id).draft.isEmpty ? null : 'Unsent draft';
+    final kind =
+        s.page(id)?.kind ??
+        (chat?.isDm == true ? 'Private message' : 'Channel');
     return Pressable(
       identifier: ident('overview', id),
       selected: active,
@@ -1394,6 +1302,8 @@ typedef _Hit = ({
   String detail,
   IconData icon,
   UiEvent event,
+  // The title of a message, with the words that were looked for.
+  List<({String text, bool marked})>? pieces,
 });
 
 class _PickerState extends State<_Picker> {
@@ -1403,6 +1313,25 @@ class _PickerState extends State<_Picker> {
   final _scroll = ScrollController();
   String? _choice;
   PickerDialog? _lastQuery;
+  String? _firstFound;
+
+  /// How many hits stand before the first message.
+  int _above = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_further);
+  }
+
+  void _further() {
+    final view = _scroll.position;
+    final last =
+        (view.pixels + view.viewportDimension) ~/ (52 * lineScale(context));
+    if (store.state.search != null) {
+      store.dispatch(SearchFurther(last - _above));
+    }
+  }
 
   @override
   void dispose() {
@@ -1420,28 +1349,13 @@ class _PickerState extends State<_Picker> {
         detail: '',
         icon: c.isDm ? Icons.person_outline : Icons.forum_outlined,
         event: PickerChoose(chat: c.id),
+        pieces: null,
       );
     }
     final query = d.query.trim().toLowerCase();
     final all = d.filter == PickerFilter.all;
     if (all && query.isEmpty) return;
     final names = {for (final c in s.chats) c.id: s.labelName(c.id, c.name)};
-    if (all || d.filter == PickerFilter.notes) {
-      for (final doc in s.documents) {
-        if (doc.successor != null ||
-            !doc.title.toLowerCase().contains(query) &&
-                !doc.text.toLowerCase().contains(query)) {
-          continue;
-        }
-        yield (
-          id: ident('picker-note', doc.chat, doc.id),
-          title: s.documentLabel(doc),
-          detail: names[doc.chat] ?? 'Note',
-          icon: Icons.description_outlined,
-          event: OpenNote(doc.chat, doc.id, beside: d.beside),
-        );
-      }
-    }
     if (!d.beside && (all || d.filter == PickerFilter.files)) {
       for (final f in s.searchableFiles) {
         final name = names[f.chat];
@@ -1452,27 +1366,53 @@ class _PickerState extends State<_Picker> {
           detail: name,
           icon: Icons.attach_file,
           event: ShowFiles(f.chat, first: keyOf(f)),
+          pieces: null,
         );
       }
     }
-    if (all || d.filter == PickerFilter.messages) {
-      for (final r in s.messageMatches(query)) {
-        final name = names[r.chat];
-        if (name == null || d.beside && r.chat == s.activeChat) continue;
-        final position = s.positionOf(r);
+    if (s.files.isOn && (all || d.filter == PickerFilter.files)) {
+      for (final (key, name, detail) in s.filesPlaces) {
+        if (!'$name $detail'.toLowerCase().contains(query)) continue;
         yield (
-          id: ident(
-            'picker-message',
-            r.chat,
-            position.event ? 'event' : 'post',
-            position.id,
-          ),
-          title: r.text,
-          detail: '$name · ${s.memberName(r.author)}',
-          icon: Icons.chat_bubble_outline,
-          event: FindInChat(r.chat, query: d.query, target: position),
+          id: ident('picker-files', key),
+          title: name,
+          detail: detail,
+          icon: Icons.folder_outlined,
+          event: OpenFiles(key, beside: d.beside),
+          pieces: null,
         );
       }
+      if (!d.beside && s.files.can.share && 'share a folder…'.contains(query)) {
+        yield (
+          id: 'picker-share-folder',
+          title: 'Share a folder…',
+          detail: 'Files',
+          icon: Icons.add,
+          event: const OpenShareFolder(),
+          pieces: null,
+        );
+      }
+    }
+    _firstFound = null;
+    for (final (:row, :marks) in s.search?.hits ?? const <FoundMessage>[]) {
+      final name = names[row.chat];
+      if (name == null || d.beside && row.chat == s.activeChat) continue;
+      final pieces = snippet(row.text, marks);
+      final id = ident('picker-message', row.chat, row.eventId ?? row.id);
+      _firstFound ??= id;
+      yield (
+        id: id,
+        title: [for (final p in pieces) p.text].join(),
+        detail: [
+          name,
+          s.writerName(row),
+          if (row.ts case final ms?)
+            shortDay(ms, store.calendarOffset, now: store.wallClock()),
+        ].join(' · '),
+        icon: Icons.chat_bubble_outline,
+        event: OpenFound(row),
+        pieces: pieces,
+      );
     }
   }
 
@@ -1482,13 +1422,8 @@ class _PickerState extends State<_Picker> {
         HardwareKeyboard.instance.isShiftPressed || widget.dialog.beside;
     store.dispatch(switch (event) {
       PickerChoose(:final chat) => PickerChoose(chat: chat, beside: beside),
-      FindInChat(:final chat, :final query, :final target) => FindInChat(
-        chat,
-        query: query,
-        target: target,
-        beside: beside,
-      ),
-      OpenNote(:final chat, :final id) => OpenNote(chat, id, beside: beside),
+      OpenFound(:final row) => OpenFound(row, beside: beside),
+      OpenFiles(:final key) => OpenFiles(key, beside: beside),
       _ => event,
     });
   }
@@ -1511,8 +1446,13 @@ class _PickerState extends State<_Picker> {
     if (d != _lastQuery) {
       _lastQuery = d;
       _choice = matches.isEmpty || d.query.isEmpty
-          ? hits.firstOrNull?.id
+          ? hits.where((hit) => hit.pieces == null).firstOrNull?.id
           : null;
+    }
+    _above = hits.where((hit) => hit.pieces == null).length;
+    // Answers only add at the end, so this stays the newest one.
+    if (_choice == null && _above == 0 && s.search?.answer != null) {
+      _choice = _firstFound;
     }
     final target = s.pickerTarget(matches);
     final automatic = target == null ? null : ident('picker', target);
@@ -1525,6 +1465,7 @@ class _PickerState extends State<_Picker> {
           ? (delta > 0 ? 0 : hits.length - 1)
           : (index + delta) % hits.length;
       setState(() => _choice = hits[next].id);
+      if (s.search != null) store.dispatch(SearchFurther(next - _above));
       if (_scroll.hasClients) {
         final view = _scroll.position;
         final top = next * height;
@@ -1585,17 +1526,15 @@ class _PickerState extends State<_Picker> {
           child: m.Row(
             children: [
               for (final filter in PickerFilter.values)
-                if (!d.beside || filter != PickerFilter.files) _filter(filter),
+                if ((!d.beside || filter != PickerFilter.files) &&
+                    (filter != PickerFilter.messages || s.core.findsMessages))
+                  _filter(filter),
+              if (d.chat case final chat?) _onlyIn(s, chat),
             ],
           ),
         ),
         const SizedBox(height: 8),
-        if (hits.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(12),
-            child: Text('No matches', style: TextStyle(color: Lalia.soft)),
-          )
-        else
+        if (hits.isNotEmpty)
           Flexible(
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: 6 * height),
@@ -1608,7 +1547,78 @@ class _PickerState extends State<_Picker> {
               ),
             ),
           ),
+        if (_progress(s, d, none: hits.isEmpty) case final words?)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              words,
+              key: const ValueKey('progress'),
+              style: const TextStyle(fontSize: 13, color: Lalia.soft),
+            ),
+          ),
       ],
+    );
+  }
+
+  /// How far the search in the messages has come.
+  String? _progress(UiState s, PickerDialog d, {required bool none}) {
+    final search = s.search;
+    if (search == null) {
+      if (!none) return null;
+      return d.filter == PickerFilter.messages
+          ? 'Type a word to search all messages.'
+          : 'No matches';
+    }
+    final answer = search.answer;
+    if (answer?.failure case final why?) {
+      final said = 'Could not search all messages: $why';
+      return search.hits.isEmpty ? '$said\nType again to retry.' : said;
+    }
+    String many(int n, String one, String more) =>
+        n == 1 ? '1 $one' : '$n $more';
+    final left = [
+      if (answer?.preparing case final n? when n > 0)
+        '${many(n, 'chat is', 'chats are')} still being prepared.',
+      if (answer?.unreadable case final n? when n > 0)
+        '${many(n, 'message', 'messages')} could not be read.',
+    ];
+    final on = search.asking ? '…' : '.';
+    final words = [
+      if (answer == null)
+        'Searching…'
+      else if (answer.more)
+        if (answer.reachedMs case final ms?)
+          'Searched back to ${monthOf(ms, store.calendarOffset)}$on'
+        else
+          'Searching…'
+      else if (none)
+        left.isEmpty ? 'Nothing found.' : 'Nothing found so far.',
+      ...left,
+    ];
+    return words.isEmpty ? null : words.join(' ');
+  }
+
+  /// Only one chat is searched. A press ends that.
+  Widget _onlyIn(UiState s, String chat) {
+    final name = s.labelName(chat);
+    return Pressable(
+      label: 'Only in $name. Search all chats instead',
+      identifier: 'only-in',
+      radius: Lalia.radius,
+      onTap: () => _query(widget.dialog.query, PickerFilter.messages),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: m.Row(
+          children: [
+            Text(
+              'Only in $name',
+              style: const TextStyle(fontSize: 13, color: Lalia.text),
+            ),
+            const SizedBox(width: 4),
+            const Glyph(Icons.close, size: 14, color: Lalia.soft),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1621,7 +1631,6 @@ class _PickerState extends State<_Picker> {
       PickerFilter.channels => 'Channels',
       PickerFilter.messages => 'Messages',
       PickerFilter.files => 'Files',
-      PickerFilter.notes => 'Notes',
     };
     return Pressable(
       label: label,
@@ -1648,6 +1657,11 @@ class _PickerState extends State<_Picker> {
       ),
     );
   }
+
+  static const _marked = TextStyle(
+    color: Lalia.accent,
+    fontWeight: FontWeight.w600,
+  );
 
   Widget _match(UiState s, _Hit hit, bool selected) {
     final chat = switch (hit.event) {
@@ -1692,13 +1706,29 @@ class _PickerState extends State<_Picker> {
                   color: selected ? Lalia.accent : Lalia.dim,
                 ),
               const SizedBox(width: 10),
+              if (chat != null) ...[
+                Text(
+                  two(s.numbers[chat]),
+                  style: Lalia.tabular.copyWith(color: Lalia.dim),
+                ),
+                const SizedBox(width: 10),
+              ],
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      name,
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          for (final piece
+                              in hit.pieces ?? [(text: name, marked: false)])
+                            TextSpan(
+                              text: piece.text,
+                              style: piece.marked ? _marked : null,
+                            ),
+                        ],
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1717,13 +1747,7 @@ class _PickerState extends State<_Picker> {
                   ],
                 ),
               ),
-              if (chat != null) ...[
-                Marker(state: s, chat: chat),
-                Text(
-                  two(s.numbers[chat]),
-                  style: Lalia.tabular.copyWith(color: Lalia.dim),
-                ),
-              ],
+              if (chat != null) Marker(state: s, chat: chat),
             ],
           ),
         ),

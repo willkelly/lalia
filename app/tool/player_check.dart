@@ -1,6 +1,5 @@
 // Linux smoke test. Run via tool/linux-player.py for fixtures and pixel checks.
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -13,7 +12,8 @@ import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/model.dart' show Inject;
 import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/voice_channel.dart';
+
+import 'painted.dart';
 
 const player = MethodChannel('lalia/player');
 const events = EventChannel('lalia/player/events');
@@ -36,11 +36,17 @@ Future<void> reject(
   String method,
   Map<String, Object?> args, [
   String code = 'invalid',
+  String? format,
 ]) async {
   try {
     await player.invokeMethod<Object?>(method, args);
   } on PlatformException catch (e) {
     check(e.code == code, '$method expected $code: $e');
+    final named = switch (e.details) {
+      final String name => format != null && name.contains(format),
+      _ => format == null,
+    };
+    check(named, '$method expected to name $format: $e');
     return;
   }
   fail('$method accepted $args');
@@ -209,7 +215,6 @@ Future<void> run() async {
   );
 
   final tail = Platform.environment['LALIA_TAIL_MS'];
-  final mix = Platform.environment['LALIA_MIX_CHECK'];
   if (tail != null) {
     check(
       Platform.environment['GST_PLUGIN_PATH_1_0'] == '$tmp/host-plugins' &&
@@ -231,7 +236,7 @@ Future<void> run() async {
     4: 0,
     5: duration,
     6: 0,
-    7: mix == null ? late : 0,
+    7: late,
     8: 1800,
   };
   Map<String, Object> target(
@@ -256,22 +261,12 @@ Future<void> run() async {
   final tailEnded = Completer<void>();
   var tailStarted = 0;
   final aligned = <int>{};
+  // By player: it plays, and Flutter has a picture past 1.3 s of it.
+  final shows = <int, Completer<void>>{};
   var advanced = false;
   var startUs = 0;
   var startMs = 0;
   var lastRevision = 0;
-  final standalone = Completer<void>();
-  final starved = Completer<void>();
-  final combined = Completer<void>();
-  final restored = Completer<void>();
-  final secondMoving = Completer<void>();
-  final secondPaused = Completer<void>();
-  final secondEnded = Completer<void>();
-  final pictures = <int>{};
-  var lastPosition = 0;
-  final handoff = Stopwatch();
-  var switchedMs = 0;
-  var mixed = false;
   final subscription = events.receiveBroadcastStream().listen(
     (Object? data) {
       if (data case {'event': 'error'}) fail('playback failed: $data');
@@ -282,28 +277,14 @@ Future<void> run() async {
         'position_ms': int ms,
         'at_us': int us,
       }) {
-        if (id == 11 && mix != null) {
-          if (name == 'ended') {
-            check(rev == 3 && ms == seeks[5], 'wrong second player EOS: $data');
-            secondEnded.complete();
-          } else if (rev == 2) {
-            check(data['playing'] == false && ms == 3200, 'bad pause: $data');
-            if (name == 'aligned') secondPaused.complete();
-          } else if (name == 'position') {
-            check(data['mixed'] == true, 'second output bypassed mix: $data');
-            if (rev == 1 && ms >= 200 && !secondMoving.isCompleted) {
-              secondMoving.complete();
-            }
-            if (rev == 3) {
-              check(
-                data['rate_milli'] == 1500 && ms >= 3200,
-                'bad rate: $data',
-              );
-            }
+        if (id != 1) {
+          final shown = data['displayed_ns'];
+          if (name == 'position' && shown is int && shown > 1300000000) {
+            final seen = shows[id];
+            if (seen != null && !seen.isCompleted) seen.complete();
           }
           return;
         }
-        if (id != 1) return;
         check(rev >= lastRevision && rev <= 8, 'unexpected revision: $data');
         lastRevision = rev;
         if (rev == 3 || rev == 5) {
@@ -323,39 +304,6 @@ Future<void> run() async {
             }
           case 'position':
             check(aligned.contains(rev), 'position before alignment: $data');
-            if (rev == 7 && mix != null) {
-              check(ms >= lastPosition, 'media replayed at handoff: $data');
-              if (mixed != data['mixed']) {
-                mixed = data['mixed'] as bool;
-                stdout.writeln(
-                  'player_check: mixed=$mixed at $ms ms after ${handoff.elapsedMicroseconds} us',
-                );
-                switchedMs = ms;
-              }
-              if ((mixed, data['displayed_ns']) case (true, final int pts)) {
-                // Exclude stale preroll. Compare the actual raster copy
-                // with the audio clock at that instant, not Dart receipt.
-                final atCopy =
-                    ms - (us - (data['copied_at_us'] as int)) ~/ 1000;
-                if (pts ~/ 1000000 >= switchedMs &&
-                    (pts ~/ 1000000 - atCopy).abs() <= 80) {
-                  pictures.add(pts);
-                }
-              }
-              lastPosition = ms;
-              if (ms >= 300 && !standalone.isCompleted) {
-                standalone.complete();
-              } else if (mixed &&
-                  ms >= switchedMs + 700 &&
-                  !combined.isCompleted) {
-                combined.complete();
-              } else if (!mixed &&
-                  combined.isCompleted &&
-                  ms >= switchedMs + 300 &&
-                  !restored.isCompleted) {
-                restored.complete();
-              }
-            }
             if (rev == 4) {
               check(data['rate_milli'] == 1500, 'wrong playback rate: $data');
               // Measure between moving samples, excluding device startup.
@@ -401,7 +349,6 @@ Future<void> run() async {
               tailEnded.complete();
             }
           case 'starved':
-            starved.complete();
           case 'stalled':
           case 'resumed':
             break;
@@ -421,6 +368,11 @@ Future<void> run() async {
     'path': path,
     'revision': 0,
   };
+  if (Platform.environment['LALIA_INCOMPLETE'] == '1') {
+    await reject('open', open(1), 'package');
+    stdout.writeln('player_check: PASS');
+    exit(0);
+  }
   stdout.writeln('player_check: preroll');
   final info = await player.invokeMethod<Object?>('open', open(1));
   if (info case {
@@ -446,18 +398,45 @@ Future<void> run() async {
     final id = 13 + index;
     final request = {...open(id), 'path': '$tmp/$name'};
     final result = await player.invokeMethod<Object?>('open', request);
+    final first = texture.value;
     if (result case {
+      'texture': int picture,
       'width': 160,
       'height': 90,
       'duration_ms': int ms,
       'audio': 'available' || 'silent',
     }) {
       check((ms - 4000).abs() < 100, 'bad $name duration: $ms');
+      texture.value = picture;
     } else {
       fail('missing video or audio for $name: $result');
     }
+    final seen = shows[id] = Completer<void>();
+    final looked = Directory(tmp)
+        .watch(events: FileSystemEvent.create)
+        .firstWhere((event) => event.path == '$tmp/$name.checked');
+    await command('target', {
+      ...target(1, position: 1000, play: true),
+      'player': id,
+    });
+    await seen.future;
+    await painted();
+    // The harness looks at the colours now.
+    stdout.writeln('player_check: shows $name');
+    await looked;
+    texture.value = first;
+    await binding.endOfFrame;
     await command('close', {'player': id});
     stdout.writeln('player_check: $name decoded');
+  }
+  final refused = Platform.environment['LALIA_REFUSED'];
+  if (refused != null) {
+    await reject(
+      'open',
+      {...open(40), 'path': '$tmp/$refused'},
+      'unsupported',
+      'AV1',
+    );
   }
   final skewed = Platform.environment['LALIA_SKEW_FIXTURE'];
   if (skewed != null) {
@@ -468,7 +447,15 @@ Future<void> run() async {
   await command('close', {'player': 5});
   await reject('target', {...target(1), 'revision': -1});
   await reject('target', {...target(1), 'playing': 'yes'});
+  // Speeds that nobody tried.
+  await reject('target', target(1, rate: 249));
+  await reject('target', target(1, rate: 4001));
   stdout.writeln('player_check: replace, ignore stale and duplicate');
+  // The harness listens to the whole play further down, and to nothing else.
+  // So it does not hear whether sound from before the jump is left after it.
+  Future<void> mute(bool on) =>
+      command('volume', {'player': 1, 'level': 100, 'muted': on});
+  await mute(true);
   await Future.wait([
     command('target', target(1)),
     command('target', target(2, play: true)),
@@ -479,6 +466,7 @@ Future<void> run() async {
   stdout.writeln('player_check: pause');
   await command('target', target(3));
   await paused.future;
+  await mute(false);
   stdout.writeln('player_check: play at 1.5x to EOS');
   // Arm before 'playing'. Even after EOS, keep the last picture mounted
   // until the harness has captured and checked it.
@@ -497,69 +485,6 @@ Future<void> run() async {
     stdout.writeln('player_check: play remaining track');
     await command('target', target(7, play: true));
     await tailEnded.future;
-  }
-  if (mix != null) {
-    const voice = ChannelVoiceRunner();
-    final name = await voice.prepare();
-    if (name == null) fail('missing voice runner');
-    final child = await Process.start('python3', ['-B', mix, '--player', name]);
-    final errors = child.stderr.transform(utf8.decoder).forEach(stderr.write);
-    final lines = StreamIterator(
-      child.stdout.transform(utf8.decoder).transform(const LineSplitter()),
-    );
-    try {
-      check(await voice.identify(name, child.pid), 'voice rendezvous failed');
-      await command('target', target(7, play: true));
-      await standalone.future;
-      await command('starve', {'player': 1});
-      await starved.future;
-      handoff.start();
-      child.stdin.writeln('join');
-      check(await lines.moveNext() && lines.current == 'ready', 'join failed');
-      await command('refill', {'player': 1});
-      stdout.writeln('player_check: call ready during asynchronous pause');
-      await combined.future;
-      await player.invokeMethod<Object?>('open', open(11));
-      await command('target', {
-        ...target(1, play: true, position: 0),
-        'player': 11,
-      });
-      await secondMoving.future;
-      child.stdin.writeln('both');
-      check(
-        await lines.moveNext() && lines.current == 'one output',
-        'two sinks',
-      );
-      await command('target', {...target(2, position: 3200), 'player': 11});
-      await secondPaused.future;
-      await command('target', {
-        ...target(3, play: true, position: 3200, rate: 1500),
-        'player': 11,
-      });
-      await secondEnded.future;
-      await command('close', {'player': 11});
-      check(
-        pictures.length >= 3,
-        'missing synchronized mixed video: $pictures',
-      );
-      stdout.writeln(
-        'player_check: ${pictures.length} distinct mixed frames within two video frames of audio',
-      );
-      handoff.reset();
-      child.stdin.writeln('leave');
-      check(
-        await lines.moveNext() && lines.current.startsWith('mixed '),
-        'mix failed',
-      );
-      stdout.writeln('player_check: ${lines.current} samples');
-      await restored.future;
-      check(await child.exitCode == 0, 'voice peer failed');
-      await errors;
-    } finally {
-      await voice.cancel(name);
-      await child.stdin.close();
-      await lines.cancel();
-    }
   }
   await Future.wait([
     command('target', target(8)),

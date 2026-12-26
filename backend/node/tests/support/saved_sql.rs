@@ -1,10 +1,12 @@
 //! One observation of the saved rows, independent of the production fold
 //! and of the expected state. Preserve duplicates and ordering.
 use lalia_node::{
-    AlertLevel, ChatItemData, CoreSnapshot, ItemRowView, ItemStatus, SnapshotItem, WindowRow,
+    AlertLevel, ChatItemData, CoreSnapshot, ItemRowView, ItemStatus, NotShown, SnapshotItem,
+    WindowRow,
 };
 use lalia_proto::chat::{AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
+use lalia_proto::origin::Origin;
 use lalia_proto::sync_gate::FeatureLabel;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,6 +87,14 @@ pub fn pages(
     assert!(!all.entries_truncated && !all.items_truncated);
     assert_eq!(all.entries.len(), all.entry_count);
     assert_eq!(all.items.len(), all.item_count);
+    // Rows and ordinary messages come one list after the other.
+    all.items.sort_by_cached_key(|r| {
+        let tie = match lalia_contract::decode_default_item_key(&r.item) {
+            Some((device, event)) => [&device.as_bytes()[..4], event.as_bytes()].concat(),
+            None => r.item.clone(),
+        };
+        (r.chat.clone(), r.feature, r.place, r.is_damage, tie)
+    });
     unique(all.chats.iter().map(|r| &r.chat));
     unique(all.items.iter().map(|r| r.row));
     unique(
@@ -136,7 +146,6 @@ pub struct Entry {
     pub author: Vec<u8>,
     pub payload: Vec<u8>,
     pub stamp: Option<i64>,
-    pub received: i64,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -172,6 +181,25 @@ pub struct Visible {
     pub reactions: BTreeSet<(AuthorId, String)>,
     pub files: Vec<lalia_proto::chat::AttachmentRef>,
     pub newer: bool,
+    pub origin: Option<Box<Origin>>,
+    pub text_newer: bool,
+    pub poll: Option<Poll>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Poll {
+    pub choices: Vec<String>,
+    pub most: usize,
+    // The numbers of the choices that each person took.
+    pub votes: BTreeMap<AuthorId, BTreeSet<usize>>,
+    pub closed: bool,
+    pub seen: Option<Vec<u32>>,
+    pub newer: bool,
+}
+
+// The numbers of the bits that are set.
+pub fn bits(vote: u32) -> BTreeSet<usize> {
+    (0..32).filter(|n| vote >> n & 1 == 1).collect()
 }
 
 impl Item {
@@ -214,23 +242,26 @@ impl Item {
     }
 
     /// The rules of the feature failed on the whole item. If they fail on
-    /// one entry, that entry has a damage row of its own.
+    /// one entry, that entry has a row of its own.
     pub fn failed(&self) -> bool {
         self.status == ItemStatus::Failed && self.data.is_empty()
     }
 
-    pub fn damage(&self) -> Option<(u64, i64)> {
-        if self.status != ItemStatus::Damaged
-            && (self.status != ItemStatus::Failed || self.failed())
-        {
-            return None;
-        }
+    /// The row of an entry that cannot be shown, with its number and place.
+    pub fn own_row(&self) -> Option<(NotShown, u64, i64)> {
+        let why = match self.status {
+            ItemStatus::Shown | ItemStatus::Deleted => return None,
+            ItemStatus::Failed if self.failed() => return None,
+            ItemStatus::Failed => NotShown::Failed,
+            ItemStatus::Damaged => NotShown::Damaged,
+            ItemStatus::Newer => NotShown::Newer,
+        };
         assert_eq!(self.unread, 0);
         assert!(self.text.is_none() && self.parent.is_none());
         let nr = u64::from_be_bytes(self.key.as_slice().try_into().unwrap());
         assert!(nr > 0);
         assert_eq!(self.changed, nr);
-        Some((nr, self.place))
+        Some((why, nr, self.place))
     }
 
     pub fn chat(&self, arrival: u64) -> Visible {
@@ -239,7 +270,7 @@ impl Item {
         let deleted = match self.status {
             ItemStatus::Shown => false,
             ItemStatus::Deleted => true,
-            other @ (ItemStatus::Damaged | ItemStatus::Failed) => {
+            other @ (ItemStatus::Damaged | ItemStatus::Newer | ItemStatus::Failed) => {
                 panic!("unexpected status {other:?}")
             }
         };
@@ -266,6 +297,16 @@ impl Item {
             reactions,
             files: data.files,
             newer: data.newer,
+            origin: data.origin,
+            text_newer: data.text_newer,
+            poll: data.poll.map(|p| Poll {
+                choices: p.choices,
+                most: p.most.try_into().unwrap(),
+                votes: p.votes.into_iter().map(|(a, v)| (a, bits(v))).collect(),
+                closed: p.closed,
+                seen: p.seen,
+                newer: p.newer,
+            }),
         }
     }
 }
@@ -286,11 +327,10 @@ pub fn window_rows<'a>(
         .filter(|r| r.chat == chat && r.feature == feature)
     {
         let row = displayed.next().expect("window omitted a saved row");
-        if let Some((nr, place)) = item.damage() {
+        if let Some((why, nr, place)) = item.own_row() {
             assert!(
-                matches!(row, WindowRow::NotShown { nr: n, place: p, why, ref reason, .. }
-                if number(n) == nr && p == place && why.status() == item.status
-                    && !reason.is_empty()),
+                matches!(row, WindowRow::NotShown { nr: n, place: p, why: w, ref reason, .. }
+                if number(n) == nr && p == place && w == why && !reason.is_empty()),
                 "T3 {chat:?} {feature:?}: expected saved damage nr {nr} at {place}"
             );
         } else if item.failed() {
@@ -400,16 +440,19 @@ pub fn snapshot(raw: CoreSnapshot) -> (Saved, Vec<Global>) {
                 payload: r.payload,
                 author: r.author,
                 stamp: r.stamp,
-                received: r.received,
             })
         })
         .collect();
     let items = items(raw.items);
-    // A device that makes an item starts from its last count.
+    // A device that makes an item starts from its last count, at first from 0.
     for i in items.iter().filter(|i| i.count.is_some()) {
         let device = DeviceId::from_bytes(i.key[..32].try_into().unwrap());
         let last = raw.last_counts.get(&(i.chat, device)).copied();
-        assert!(last >= i.count, "{last:?} is below {:?}", i.count);
+        assert!(
+            last.or(Some(0)) >= i.count,
+            "{last:?} is below {:?}",
+            i.count
+        );
     }
     let chats = raw
         .chats
@@ -490,7 +533,7 @@ pub fn items(raw: Vec<SnapshotItem>) -> Vec<Item> {
                 stamp: r.stamp,
                 time: r.time,
             };
-            assert_eq!(r.is_damage, item.damage().is_some());
+            assert_eq!(r.is_damage, item.own_row().is_some());
             item
         })
         .collect()

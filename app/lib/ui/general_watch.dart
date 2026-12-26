@@ -89,7 +89,7 @@ extension GeneralWatch on Snapshot {
   /// Watch and inline images both require a unique, visible signed offer.
   Map<String, FileRow> get verifiedMediaFiles {
     final rejected = {
-      for (final row in rows.followedBy(extra ?? const []))
+      for (final row in rows)
         if (row.status == 'rejected') row.eventId,
     };
     final unique = <String, FileRow>{};

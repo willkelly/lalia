@@ -1,9 +1,11 @@
 //! A device joins through a founder who then goes offline for good. The
 //! other device still has the roster from before.
+#[allow(dead_code)]
 #[path = "support/gated_node.rs"]
 mod gated_node;
 #[path = "../../test_common.rs"]
 mod test_common;
+#[allow(dead_code)]
 #[path = "support/worker.rs"]
 mod worker;
 

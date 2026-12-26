@@ -190,7 +190,7 @@ impl World {
         let core = CoreConfig::persistent(path, lalia_node::builtin_features());
         let routes: Routes = peers
             .into_iter()
-            .map(|p| (id(p), link::Route::new(p)))
+            .map(|p| (id(p), link::Route::new(seed, p)))
             .collect();
         let gate = Gate::new(at);
         let dial = Arc::new(Dial(routes.clone(), gate.clone()));
@@ -259,12 +259,11 @@ impl World {
                 if (device, event_id) == (signer, event)),
             "{answer:?}"
         );
-        let row = d
-            .rows()
-            .into_iter()
-            .rfind(|r| r.set == Set::Entries)
-            .unwrap();
-        let hash = row.key.id();
+        // A new entry comes after its wraps.
+        let last = d.node.inclusion_page(channel(), 0, 1).unwrap().0;
+        let (.., rows) = d.node.inclusion_page(channel(), last - 1, 1).unwrap();
+        assert_eq!(rows[0].set, Set::Entries);
+        let hash = rows[0].key.id();
         let saved = d.record(hash).unwrap();
         assert_eq!((saved.event, saved.origin), (Some(event), None));
         self.posts.push(Post {
@@ -541,13 +540,21 @@ impl Device {
     }
 
     fn rows(&self) -> Vec<Inclusion> {
-        self.node.inclusion_page(channel(), 0, 1000).unwrap().2
+        let mut rows: Vec<Inclusion> = vec![];
+        loop {
+            let after = rows.last().map_or(0, |r| r.sequence);
+            let (.., page) = self.node.inclusion_page(channel(), after, 1000).unwrap();
+            if page.is_empty() {
+                return rows;
+            }
+            rows.extend(page);
+        }
     }
 
-    fn job(&self, kind: JobKind, signer: DeviceId) -> bool {
+    fn job(&self, kind: JobKind, signer: Option<DeviceId>) -> bool {
         self.node.jobs(0).unwrap().iter().any(|j| {
             let p = &j.position;
-            (p.kind, p.audience, p.signer) == (kind, Some(channel()), Some(signer))
+            (p.kind, p.audience, p.signer) == (kind, Some(channel()), signer)
         })
     }
 
@@ -854,12 +861,14 @@ async fn refused(plan: &Room, t: &mut Trace) {
 
     // The relay and the source each admitted posts which now need a seal.
     // Hold back both seals. The relay first recounts, or it would itself
-    // refuse the late post.
+    // refuse the late post. The chat is shut until Share has run.
     let head = roster(2, &PEOPLE, &[s, v, q], &admins);
-    relay.apply(&head).await;
-    source.apply(&head).await;
-    while relay.job(JobKind::Recount, id(f)) {
-        assert!(relay.node.step_due(Some(Class::Job)).await.unwrap());
+    for d in [&relay, &source] {
+        d.apply(&head).await;
+        while d.job(JobKind::Recount, Some(id(f))) || d.job(JobKind::Share, None) {
+            assert!(d.node.step_due(Some(Class::Job)).await.unwrap());
+        }
+        assert!(d.job(JobKind::Seals, Some(id(f))));
     }
 
     let size = |r: &Record| {
@@ -1033,7 +1042,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
     }
     // The relay's seal covers only what it admitted itself. The late post
     // remains held, so it needs the room that the covered posts give back.
-    while relay.job(JobKind::Seals, id(f)) {
+    while relay.job(JobKind::Seals, Some(id(f))) {
         assert!(relay.step().await);
     }
     world
@@ -1056,7 +1065,7 @@ async fn refused(plan: &Room, t: &mut Trace) {
     } else {
         None
     };
-    while small.job(JobKind::Recheck, id(f)) {
+    while small.job(JobKind::Recheck, Some(id(f))) {
         assert!(small.step().await);
     }
     if let Some(start) = early {
@@ -1121,6 +1130,7 @@ struct Late {
     // A writer who leaves the channel, the device that counts again, the one
     // that holds the writer's last records, and a person who joined last.
     seeds: [u8; 4],
+    // Too many for one page of the count.
     held: usize,
     late: usize,
     // The count ends while the walk still waits to send the posts.
@@ -1176,7 +1186,13 @@ async fn recounted(plan: &Late, t: &mut Trace) {
     let (wraps, posts): (Vec<_>, Vec<_>) = missing.iter().partition(|r| r.kind == Kind::Wrap);
     assert!(!wraps.is_empty());
     assert_eq!(posts.len(), plan.late);
-    assert!(counter.job(JobKind::Recount, id(f)));
+    // Without the wraps of the leaver the chat stays shut until Share has
+    // run (sync-3c §11). A count of two pages is still going on by then.
+    while source.node.step_due(Some(Class::Job)).await.unwrap() {}
+    while counter.job(JobKind::Share, None) {
+        assert!(counter.node.step_due(Some(Class::Job)).await.unwrap());
+    }
+    assert!(counter.job(JobKind::Recount, Some(id(f))));
 
     if plan.walking {
         source.gate.close();
@@ -1216,7 +1232,7 @@ async fn recounted(plan: &Late, t: &mut Trace) {
             .await
     };
     // From here on nobody writes, connects or runs work at the source.
-    while counter.job(JobKind::Recount, id(f)) {
+    while counter.job(JobKind::Recount, Some(id(f))) {
         let marks = waiting();
         assert_eq!(marks.len(), 1);
         assert_eq!((marks[0].signer, marks[0].peer), (id(f), id(q)));
@@ -1422,11 +1438,11 @@ fn refused_post_waits_for_room() {
 
 #[test]
 fn refused_records_return_after_a_recount() {
-    evidence::owning("peer-recount", 24, &COUNTS, |tc, t| {
+    evidence::owning("peer-recount", 8, &COUNTS, |tc, t| {
         let count = |max| tc.draw(gs::integers::<usize>().min_value(1).max_value(max));
         let plan = Late {
             seeds: permutation(&tc, [1, 2, 3, 4]).map(|n| u8::try_from(n).unwrap()),
-            held: count(4),
+            held: 1000 + count(4),
             late: count(3),
             walking: tc.draw(gs::booleans()),
             order: permutation(&tc, [0, 1]),

@@ -49,6 +49,7 @@ const tokens = {
   ...surfaces,
   ...inks,
   'divider': Lalia.divider,
+  'track': Lalia.track,
   'accentOn': Lalia.accentOn,
 };
 
@@ -278,6 +279,24 @@ void main() {
       if (tip == null || hint == null) fail('tooltip or hint text is unset');
       expect(contrast(tip, fills['tooltip']!), greaterThanOrEqualTo(readable));
       expect(contrast(hint, fills['input']!), greaterThanOrEqualTo(readable));
+    });
+
+    test('shows both parts of a slider wherever it lies', () {
+      final slider = theme.sliderTheme;
+      for (final (done, rest) in [
+        (scheme.primary, slider.inactiveTrackColor!),
+        (slider.disabledActiveTrackColor!, slider.disabledInactiveTrackColor!),
+      ]) {
+        for (final s in const [
+          Lalia.background,
+          Lalia.panel,
+          Lalia.activePane,
+          Lalia.panelRaised,
+        ]) {
+          expect(contrast(rest, s), greaterThanOrEqualTo(3), reason: '$s');
+        }
+        expect(contrast(done, rest), greaterThan(2));
+      }
     });
 
     testWidgets('leaves a field that asks for no border without one', (

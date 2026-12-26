@@ -2,7 +2,7 @@
 """Write sounds/message.wav: two soft sine tones, made here and nowhere else.
 
 Run it from app/ after a change; the same input gives the same bytes. The
-Linux runner (linux/runner/notify.cc) relies on this format: 48 kHz, mono,
+Linux runner (linux/runner/chime.cc) relies on this format: 48 kHz, mono,
 16 bit, with a header of 44 bytes.
 """
 import math

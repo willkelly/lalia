@@ -69,7 +69,7 @@ String? impossible(String first, String next) {
 }
 
 String operation(Command command) => switch (command.op) {
-  'snapshot' when command.args.containsKey('before') => 'older',
+  'snapshot' when command.args.containsKey('chat') => 'older',
   'snapshot' when command.args.containsKey('limit') => 'subscribe',
   'submit' when command.args['reply'] != null => 'reply',
   'react' => command.args['want'] == true ? 'react on' : 'react off',
@@ -184,10 +184,13 @@ class Session {
   /// open or not. Then the app's windows are shown again.
   /// The arrival of the page that the core gave last.
   late int arrival;
-  Command seenTo(String message, {String scope = chat}) =>
-      Command.displayed(scope, message, arrival: arrival);
 
-  Future<({List<ItemRowDto> rows, bool hasMore})> read(
+  /// Where each message stood when it was last read.
+  final places = <String, String>{};
+  Command seenTo(String message, {String scope = chat}) =>
+      Command.displayedTo(scope, places[message]!, arrival: arrival);
+
+  Future<({List<ItemRowDto> rows, bool hasOlder})> read(
     int limit, {
     String? scope,
   }) async {
@@ -208,10 +211,11 @@ class Session {
     final ChatWindowState(:window, :items) = core.adapterState.chatWindow(id)!;
     expect(window.status.state, StateDto.ready);
     arrival = window.arrival;
+    places.addAll({for (final item in items) item.head.id: item.head.at});
     await dispatch(Command('snapshot', {'chat': chat}));
     return (
       rows: [for (final item in items) item.head],
-      hasMore: window.hasMore,
+      hasOlder: window.hasOlder,
     );
   }
 
@@ -263,7 +267,7 @@ class Session {
     final screen = answered;
     // Check the whole store, including potential wrong targets off screen.
     final query = await read(model.length + 1);
-    expect(query.hasMore, isFalse);
+    expect(query.hasOlder, isFalse);
     expect(query.rows.length, model.length);
     expect(query.rows.map((r) => r.event).toSet().length, model.length);
     // Learn a new event's identity by client ID, independently of placement.
@@ -424,8 +428,8 @@ class Session {
   Future<void> resize(int limit) async {
     final before = size;
     size = limit;
-    await send(Command.subscribe(limit: limit));
-    // subscribe promises this size in the answer, even in a quiet chat.
+    await send(Command.openWindow(chat, limit: limit));
+    // The window promises this size in the answer, even in a quiet chat.
     await check();
     for (final m in model.skip(max(0, model.length - max(before, size)))) {
       m.record('resize');
@@ -433,11 +437,8 @@ class Session {
   }
 
   Future<void> older(int count) async {
-    final first = ui.rowsOf(chat).first;
     size += count;
-    await send(
-      Command.page(chat: chat, limit: count, before: ui.messageId(first)!),
-    );
+    await send(Command.openWindow(chat, limit: size));
     await check();
     for (final m in model.skip(max(0, model.length - size))) {
       m.record('older');
@@ -449,7 +450,7 @@ class Session {
   Future<void> resizeTogether(List<int> limits) async {
     final answers = <Future<Snapshot>>[];
     for (final limit in limits) {
-      answers.add(dispatch(Command.subscribe(limit: limit)));
+      answers.add(dispatch(Command.openWindow(chat, limit: limit)));
     }
     final replies = await Future.wait(answers);
     for (final (i, answer) in replies.indexed) {
@@ -528,7 +529,6 @@ Future<void> rejectReferences(Session s, String missing) async {
         want: want,
         opid: 'missing-$want',
       ),
-    s.seenTo(missing),
   ]) {
     expect(
       await s.send(command, reject: true),
@@ -911,11 +911,10 @@ void main() {
           // the next successful command before issuing a write that waits
           // for its frame: refusal must not leave the stream stuck.
           await s.resize(limit);
-          final bounds = s.answered.core.toJson()['timeline_bounds'];
-          expect(bounds, containsPair(id, containsPair('loaded', 0)));
-          if (!valid) {
-            expect(bounds, containsPair(id, containsPair('error', isNotEmpty)));
-          }
+          final shown = s.answered.core;
+          expect(shown.rows.where((r) => r.chat == id), isEmpty);
+          expect(shown.loadedPart(id)!.limit, limit);
+          if (!valid) expect(shown.loadedPart(id)!.failure, isNotEmpty);
           await s.post();
           await s.edit(s.model.first);
           await s.resize(5);

@@ -1,10 +1,5 @@
-// Nothing the app draws may need a font it does not carry: in a browser
-// the engine would ask a font server for it, and a chat client must not
-// tell a third party that it started or that someone sent a heart.
-//
-// LALIA_WEB names a built web client (`build/web`) to check as well.
+// Nothing the app draws may need a font it does not carry.
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -153,40 +148,5 @@ void main() {
       }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
-  );
-
-  final web = Platform.environment['LALIA_WEB'];
-  test(
-    'a built web client carries every font the app bundles',
-    () {
-      final assets = Directory('$web/assets');
-      expect(Directory('${assets.path}/private-fonts').existsSync(), isFalse);
-      final manifest = {
-        for (final {'family': String family, 'fonts': List<Object?> fonts}
-            in jsonDecode(
-              File('${assets.path}/FontManifest.json').readAsStringSync(),
-            ))
-          family: [
-            for (final font in fonts)
-              if (font case {'asset': final String asset}) asset,
-          ],
-      };
-      expect(
-        manifest.keys,
-        unorderedEquals([...bundledFonts.keys, 'MaterialIcons']),
-      );
-      for (final MapEntry(key: family, value: files) in bundledFonts.entries) {
-        expect(manifest[family], files, reason: family);
-      }
-      for (final file in manifest.values.expand((files) => files)) {
-        final built = File('${assets.path}/$file');
-        expect(
-          built.existsSync() && built.lengthSync() > 0,
-          isTrue,
-          reason: file,
-        );
-      }
-    },
-    skip: web == null ? 'LALIA_WEB is not set' : null,
   );
 }

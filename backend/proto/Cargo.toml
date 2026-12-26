@@ -10,18 +10,21 @@ blake3 = { version = "1", features = ["zeroize"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 ed25519-dalek = { version = "3", features = ["zeroize"] }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
+miniz_oxide = { version = "0.9", optional = true }
 ring = { version = "0.17", optional = true }
 zeroize = { version = "1", features = ["derive"] }
 
 [features]
 default = ["keys"]
 # Sender keys and what is sealed with them. The service has no use for them.
-keys = ["dep:ring"]
+keys = ["dep:miniz_oxide", "dep:ring"]
 
 [dev-dependencies]
 hegeltest = "0.54.5"
+hex = "0.4"
 lalia-contract = { path = "../contract" }
 lalia-features = { path = "../features" }
+miniz_oxide = "0.9"
 
 [lints]
 workspace = true

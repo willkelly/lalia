@@ -34,8 +34,10 @@ bool showsPicture(Store store, NamedFile file) =>
 bool _here(FileUseState? state) => switch (state) {
   FileUseState.draft ||
   FileUseState.here ||
+  FileUseState.onlyHere ||
   FileUseState.saving ||
   FileUseState.cannotSave ||
+  FileUseState.notThere ||
   FileUseState.saved => true,
   _ => false,
 };
@@ -163,7 +165,9 @@ class MessagePicture extends StatelessWidget {
     final use = s.fileUse(row, part);
     final show = ShowFile(row, part);
     final unasked =
-        row.eventId != null && use == null && !s.askedToShow(row, part);
+        row.eventId != null &&
+        (use == null || use.state.isLeft) &&
+        !s.askedToShow(row, part);
     if (unasked && named.size <= unaskedBytes) {
       SchedulerBinding.instance.addPostFrameCallback(
         (_) => store.dispatch(ShowFile(row, part, unasked: true)),
@@ -207,7 +211,9 @@ class MessagePicture extends StatelessWidget {
                   if (here && picture != size)
                     const DecoratedBox(decoration: _frame),
                   if (here) Center(child: _picture(context, picture)),
-                  if (!here || use?.state == FileUseState.cannotSave)
+                  if (!here ||
+                      use?.state == FileUseState.cannotSave ||
+                      use?.state == FileUseState.notThere)
                     _words(context, use, show, over: here),
                 ],
               ),
@@ -258,10 +264,13 @@ class MessagePicture extends StatelessWidget {
   }) {
     final s = store.state;
     final off = s.coreStopped != null;
-    final (label, press) = switch (use?.state) {
-      // Nothing to stop: the words say why, or that it goes on by itself.
-      FileUseState.noAccess || FileUseState.unreadable => (null, null),
-      _ when use != null => ('Cancel', () => store.dispatch(CancelFile(use))),
+    final (label, press) = switch (use) {
+      // The large view has room for all that one can do then.
+      _ when over => ('Open', () => store.dispatch(OpenPicture(row, part))),
+      _ when use != null && !use.state.isLeft => (
+        'Cancel',
+        () => store.dispatch(CancelFile(use)),
+      ),
       _ when s.canShow(row, part) => ('Show', () => store.dispatch(show)),
       _ => (null, null),
     };
@@ -279,7 +288,7 @@ class MessagePicture extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: box.maxWidth),
-                  child: FileWords(named: named, use: use),
+                  child: FileWords(named: named, use: use, own: row.outgoing),
                 ),
               ),
             ),
@@ -376,6 +385,7 @@ class PictureView extends StatelessWidget {
                 chat: row.chat,
                 named: named,
                 use: use,
+                own: row.outgoing,
                 onSave: () => store.dispatch(SaveFile(row, part)),
               ),
             ),

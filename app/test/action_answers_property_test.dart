@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart'
     show EditableText, EditableTextState, SizedBox, UniqueKey;
@@ -8,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, integers, sampled;
 import 'package:lalia/core/core.dart';
+import 'package:lalia/core/devices.dart' show NetworkDevice;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/model.dart';
@@ -18,6 +20,7 @@ import 'support/hegel.dart';
 import 'support/player.dart';
 
 final _chat = generalChannel.id;
+String _sha256(String text) => '${sha256.convert(utf8.encode(text))}';
 
 /// A node that answers by action ID as T2 says: the same content again is
 /// the same answer, other content is refused with the message it became.
@@ -29,40 +32,54 @@ class _Node {
   /// The settings that the app could not read.
   final aside = <List<int>>[];
   List<Chat> chats = const [generalChannel];
-  List<Doc>? docs;
+
+  /// What the roster says of the person.
+  bool admin = false;
   final posts = <String, String>{};
-  final _actions = <String, (String, String)>{};
+  final _actions = <String, (String, String, Object?)>{};
   int rev = 0;
 
-  void show({int? seq, String? error, String? alreadySent}) => core.out.add(
-    Snapshot(
-      rev: ++rev,
-      seq: seq,
-      error: error,
-      online: false,
-      chats: chats,
-      docs: docs,
-      rows: [
-        for (final (i, MapEntry(:key, :value)) in posts.entries.indexed)
-          Row(
-            chat: _chat,
-            id: 'row-$i',
-            eventId: key,
-            author: localMember,
-            text: value,
-            status: 'sent',
-          ),
-      ],
-      defaultChat: _chat,
-      localEndpoint: '1' * 64,
-      networkId: '2' * 64,
-      extensions: {
-        'changes_posts': true,
-        'answers_actions': true,
-        'already_sent': ?alreadySent,
-      },
-    ),
-  );
+  void show({int? seq, String? error, String? alreadySent, String? kind}) =>
+      core.out.add(
+        Snapshot(
+          rev: ++rev,
+          seq: seq,
+          error: error,
+          errorKind: kind,
+          online: false,
+          chats: chats,
+          rows: [
+            for (final (i, MapEntry(:key, :value)) in posts.entries.indexed)
+              Row(
+                chat: _chat,
+                id: 'row-$i',
+                eventId: key,
+                author: localMember,
+                text: value,
+                status: 'sent',
+              ),
+          ],
+          defaultChat: _chat,
+          localEndpoint: '1' * 64,
+          networkId: '2' * 64,
+          devices: [
+            NetworkDevice(
+              id: '1' * 64,
+              code: 'own',
+              member: 'me',
+              active: true,
+              confirmed: true,
+              admin: admin,
+            ),
+          ],
+          extensions: {
+            'changes_posts': true,
+            'answers_actions': true,
+            'replies': true,
+            'already_sent': ?alreadySent,
+          },
+        ),
+      );
 
   /// Handle what was sent. [saves] says whether the disk takes it, and
   /// [answers] whether the app hears about it.
@@ -73,18 +90,29 @@ class _Node {
     if (!edit && command.op != 'submit') throw StateError(command.op);
     final id = command.args[edit ? 'opid' : 'id']! as String;
     final text = command.args['text']! as String;
-    if (_actions[id] case (final item, final before)) {
+    if (_actions[id] case (final item, final before, final to)) {
       if (!answers) return show(seq: seq, error: 'No answer.');
-      return before == text
+      return before == text && to == command.args['reply']
           ? show(seq: seq)
           : show(seq: seq, error: 'Other content.', alreadySent: item);
+    }
+    if (edit) {
+      final old = posts[command.args['msg']]!;
+      if (old != text && _sha256(old) != command.args['base']) {
+        return show(
+          seq: seq,
+          error: answers ? 'Edited.' : 'No answer.',
+          kind: answers ? editedMeanwhile : null,
+        );
+      }
     }
     if (saves) {
       final item = edit
           ? command.args['msg']! as String
           : '${posts.length + 1}'.padLeft(96, '0');
-      posts[item] = text;
-      _actions[id] = (item, text);
+      // Half an emoji does not get through.
+      posts[item] = wellFormed(text);
+      _actions[id] = (item, text, command.args['reply']);
       // In the same transaction as the message.
       for (final list in drafts.values) {
         list.removeWhere((d) => d.action == id);
@@ -137,7 +165,7 @@ class _Run extends Staged implements DraftStore {
   bool saves = true;
 
   @override
-  Future<bool> settled() async {
+  Future<bool> settled([Future<void> Function()? last]) async {
     for (var i = 0; i < 4; i++) {
       await null;
     }
@@ -146,6 +174,7 @@ class _Run extends Staged implements DraftStore {
     while (sent.isNotEmpty) {
       node.handle(saves: saves, answers: true);
     }
+    if (all) await last?.call();
     return all;
   }
 
@@ -198,16 +227,23 @@ void main() {
 
     var texts = 0;
     var expected = 0;
+    // The words of edits that ended without being saved.
+    final aside = <String>[];
     for (var turn = tc.draw(integers(min: 1, max: 3)); turn > 0; turn--) {
       // One message, with as many lost answers and changes as drawn.
       var wanted = 'text ${++texts}';
-      void type() =>
-          store.dispatch(DraftChanged(_chat, wanted, wanted.length, 0));
+      void type() => store.dispatch(
+        DraftChanged(
+          _chat,
+          wanted,
+          wanted.length,
+          0,
+          edit: store.state.conv(_chat).editing?.msg,
+        ),
+      );
       // After a new start the text is in its place, or it was sent.
       bool wasSent() {
-        final typed =
-            store.state.dialog?.toJson()['text'] ??
-            store.state.conv(_chat).draft;
+        final typed = store.state.conv(_chat).box.text;
         if (typed == '') {
           expect(node.posts.values, contains(wanted), reason: 'it was sent');
           return true;
@@ -229,16 +265,16 @@ void main() {
         final crashes = tries <= 4 && tc.draw(booleans());
         if (crashes) await store.flushDrafts();
         final conv = store.state.conv(_chat);
-        if (store.state.dialog is PostDialog) {
-          store.dispatch(const SavePost());
-        } else if (conv.sentAs case final sent?) {
+        // The last run ended when its edit was saved, but not yet its draft.
+        final hasWords = node.posts[conv.editing?.msg] == wanted;
+        if (conv.sentAs case final sent?) {
           // Enter does nothing here: the person has to choose.
           store.dispatch(Submit(_chat, nowMs: tries));
           expect(node.core.sent, isEmpty);
           expect(node.posts[sent], isNot(wanted));
           if (tc.draw(booleans())) {
             store.dispatch(ChangeSent(_chat));
-            expect(conv.draft, isNotEmpty);
+            expect(store.state.conv(_chat).editing, isNotNull);
             continue;
           }
           expected = node.posts.length + 1;
@@ -259,10 +295,10 @@ void main() {
           continue;
         }
         await store.flushDrafts();
-        if (node.core.sent.isEmpty) {
-          // Only an edit that first shows another text sends nothing.
-          expect((store.state.dialog as PostDialog?)?.error, isNotNull);
-          continue;
+        if (hasWords) {
+          expect(node.core.sent, isEmpty, reason: 'nothing is left to change');
+          expect(store.state.conv(_chat).box.text, isEmpty);
+          break;
         }
         final (saves, answers) = tries > 4
             ? (true, true)
@@ -275,11 +311,15 @@ void main() {
           node.handle(saves: true, answers: true);
         }
         if (tc.draw(booleans())) await restart();
-        final open = store.state.dialog as PostDialog?;
         final now = store.state.conv(_chat);
-        if (open == null && now.draft.isEmpty && now.copies.isEmpty) break;
-        expect(open?.text ?? now.draft, wanted, reason: 'the text is kept');
-        if (open == null && tc.draw(booleans())) {
+        expect(
+          [for (final copy in now.copies) copy.draft.text],
+          aside,
+          reason: 'what was put aside stays there',
+        );
+        if (now.box.text.isEmpty) break;
+        expect(now.box.text, wanted, reason: 'the text is kept');
+        if (now.editing == null && tc.draw(booleans())) {
           // Clearing the field begins something new. The app must not ask
           // about the old text, whatever became of it.
           store.dispatch(const DraftChanged('#general', '', 0, 0));
@@ -295,37 +335,35 @@ void main() {
         }
         if (tc.draw(booleans())) {
           wanted = 'text ${++texts}';
-          open == null ? type() : store.dispatch(PostTextChanged(wanted));
+          type();
         }
       }
       expect(node.posts.values.where((t) => t == wanted), hasLength(1));
       expect(node.posts, hasLength(expected));
+      if (tc.draw(booleans())) {
+        store.dispatch(EditPost(_chat, node.posts.keys.last));
+        final text = 'edit ${++texts}';
+        store.dispatch(
+          DraftChanged(_chat, text, text.length, 0, edit: node.posts.keys.last),
+        );
+        store.dispatch(CancelEdit(_chat));
+        aside.add(text);
+        if (tc.draw(booleans())) await restart();
+        final now = store.state.conv(_chat);
+        expect(now.box.text, isEmpty, reason: 'it is no draft');
+        expect([for (final copy in now.copies) copy.draft.text], aside);
+      }
     }
   });
 
-  property('font, outside media, hidden notes and the last chat come back '
-      'after every restart, and what cannot be read is kept', (tc) async {
+  property('font, outside media, the last chat and the end of the rights of '
+      'an admin come back after every restart, and what cannot be read is '
+      'kept', (tc) async {
     final other = '#native-${'3' * 64}';
     final node = _Node()
       ..chats = [
         generalChannel,
         Chat(id: other, name: 'other', kind: 'channel'),
-      ]
-      ..docs = [
-        Doc(
-          chat: _chat,
-          id: 'notes',
-          title: 'Notes',
-          text: '',
-          revision: 0,
-          saved: true,
-          pending: false,
-          shared: 0,
-          retained: 0,
-          editable: true,
-          editors: const [],
-          from: 0,
-        ),
       ];
     late Store store;
     var starts = 0;
@@ -340,15 +378,16 @@ void main() {
 
     await start();
     addTearDown(() => store.dispose());
-    var font = true, media = true, hidden = false;
+    var font = true, media = true;
     var sound = true, words = true;
+    // They were an admin, and have not read yet that it is over.
+    var wasAdmin = false;
     String? chat;
     final damaged = <List<int>>[];
     int? wreckedAt;
     bool wrecked() =>
         damaged.isNotEmpty && identical(node.settings, damaged.last);
-    // What a later version has saved. It can have the hidden notes in a form
-    // of its own.
+    // What a later version has saved, and the hidden notes of an earlier one.
     var later = <String, Object?>{};
     // Nothing asks this process before it ends.
     Future<void> end() async {
@@ -361,7 +400,7 @@ void main() {
     for (var i = tc.draw(integers(min: 1, max: 20)); i >= 0; i--) {
       final scope = store.state.channelScope;
       final before = starts;
-      switch (i == 0 ? 5 : tc.draw(integers(min: 0, max: 9))) {
+      switch (i == 0 ? 5 : tc.draw(integers(min: 0, max: 11))) {
         case 0:
           font = tc.draw(booleans());
           store.dispatch(SetChatFont(scope, variableWidth: font));
@@ -374,9 +413,6 @@ void main() {
         case 9:
           words = !words;
           store.dispatch(SetMessageAlerts(scope, text: words));
-        case 2:
-          hidden = !hidden;
-          store.dispatch(ToggleChannelOption(scope, 'notes', NoteOption.hide));
         case 3:
           final next = tc.draw(sampled([_chat, other]));
           store.dispatch(SelectChat(chat = next));
@@ -385,7 +421,16 @@ void main() {
           await start();
         case 5:
           await end();
+          // The roster can change while this device is away.
+          if (!wrecked() && tc.draw(booleans())) node.admin = !node.admin;
           await start();
+        case 10:
+          node.admin = !node.admin;
+          node.show();
+          await pumpEventQueue();
+        case 11:
+          store.dispatch(NoLongerAdminRead(scope));
+          wasAdmin = false;
         case 6:
           await end();
           final text = tc.draw(
@@ -398,8 +443,9 @@ void main() {
           // This test itself has taken the text before away.
           if (wrecked()) damaged.removeLast();
           damaged.add(node.settings = [...text]);
+          node.admin = wasAdmin = false;
           await start();
-          (font, media, hidden, chat) = (true, true, false, null);
+          (font, media, chat) = (true, true, null);
           (sound, words) = (true, true);
           later = {};
         case _:
@@ -424,7 +470,6 @@ void main() {
       }
       // It is said again until something is saved.
       if (starts > before && wrecked()) wreckedAt = starts;
-      if (starts > before && later.containsKey('hiddenNotes')) hidden = false;
       expect(
         store.channelError,
         starts == wreckedAt ? contains('cannot be read') : isNull,
@@ -432,7 +477,8 @@ void main() {
       final kept = store.state.channelPrefs;
       expect((kept.variableWidth, kept.externalMedia), (font, media));
       expect((kept.messageSound, kept.messageText), (sound, words));
-      expect(kept.hiddenNotes, hidden ? {'notes'} : isEmpty);
+      wasAdmin = wasAdmin || node.admin;
+      expect(store.state.noLongerAdmin, wasAdmin && !node.admin);
       if (starts > 1 && chat != null && store.state.activeChat == null) {
         expect(kept.lastChat, chat);
         expect(store.initialNetworkChat, chat);
@@ -554,6 +600,53 @@ void main() {
       kept();
       await tester.pumpWidget(const SizedBox());
     });
+  });
+
+  test('a message is not edited for half an emoji that it cannot hold', () {
+    final node = _Node();
+    final store = Store(node.core, clientId: 'a');
+    node.show();
+    store.dispatch(SelectChat(_chat));
+    store.dispatch(DraftChanged(_chat, 'Hi \uD83D!', 0, 0));
+    store.dispatch(Submit(_chat, nowMs: 1));
+    node.handle(saves: true, answers: false);
+    // As an answer it is another message, so the box asks.
+    store.dispatch(Reply(_chat, node.posts.keys.single));
+    store.dispatch(Submit(_chat, nowMs: 2));
+    node.handle(saves: true, answers: true);
+    store.dispatch(ChangeSent(_chat));
+    expect(store.state.conv(_chat).editing, isNotNull);
+    node.core.sent.clear();
+    store.dispatch(Submit(_chat, nowMs: 3));
+    expect(node.core.sent, isEmpty);
+    expect(store.state.conv(_chat).editing, isNull);
+    expect(node.posts.values, ['Hi \uFFFD!']);
+  });
+
+  test('an edit ends without a change once the message says the same', () {
+    final node = _Node();
+    final store = Store(node.core, clientId: 'a');
+    node.show();
+    store.dispatch(SelectChat(_chat));
+    store.dispatch(DraftChanged(_chat, 'Hi', 0, 0));
+    store.dispatch(Submit(_chat, nowMs: 1));
+    node.handle(saves: true, answers: true);
+    final msg = node.posts.keys.single;
+    store.dispatch(EditPost(_chat, msg));
+    store.dispatch(DraftChanged(_chat, 'Hi \uD83D!', 0, 0, edit: msg));
+    // Another device was faster, and what was typed is refused.
+    node.posts[msg] = 'Hello';
+    store.dispatch(Submit(_chat, nowMs: 2));
+    node.handle(saves: true, answers: true);
+    expect(store.state.conv(_chat).editing!.error, contains('Hello'));
+    // Now the other device writes the same words.
+    node.posts[msg] = 'Hi \uFFFD!';
+    node.show();
+    expect(store.state.conv(_chat).editing, isNotNull);
+    node.core.sent.clear();
+    store.dispatch(Submit(_chat, nowMs: 3));
+    expect(node.core.sent, isEmpty);
+    expect(store.state.conv(_chat).editing, isNull);
   });
 
   testWidgets('the message field asks what the changed text is', (

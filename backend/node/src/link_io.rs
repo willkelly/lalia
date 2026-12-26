@@ -1,16 +1,17 @@
 //! The authenticated connection is held by its task. Policy keeps only
 //! a weak handle so it can close the transport immediately on revocation.
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use anyhow::Result;
 use iroh::endpoint::{
     Connection, PathId, PathList, ReadError, RecvStream, SendStream, VarInt, WriteError,
 };
-use iroh::protocol::{AcceptError, ProtocolHandler};
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
-use iroh_relay::client::ClientBuilder;
+use iroh_relay::client::{self, ClientBuilder};
+use iroh_relay::protos::handshake;
 use lalia_proto::link::Handle;
 use lalia_proto::note::Kind;
 use lalia_proto::sync::pair::Reason;
@@ -48,6 +49,29 @@ pub trait RecvHalf: Send + Unpin {
     fn stop(&mut self, reason: Reason);
 }
 
+/// My end of a one-way stream. Dropping it sends the rest.
+pub trait OneWay: AsyncWrite + Unpin + Send {
+    /// After the shutdown: the peer has everything, or wants no more.
+    fn arrived(&mut self) -> IoFuture<'_, ()>;
+    /// Send no more, not even what was already written.
+    fn cut(&mut self);
+}
+
+impl OneWay for SendStream {
+    fn arrived(&mut self) -> IoFuture<'_, ()> {
+        let stopped = self.stopped();
+        Box::pin(async {
+            stopped.await?;
+            Ok(())
+        })
+    }
+
+    fn cut(&mut self) {
+        // An error: it has arrived or was cut before.
+        self.reset(0u32.into()).ok();
+    }
+}
+
 /// If several Links are live, report the best selected path among them.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Route {
@@ -64,6 +88,10 @@ fn selected(paths: PathList<'_>) -> Route {
         _ => Route::Unknown,
     }
 }
+
+/// So many bytes of datagrams wait at most, on each connection. The oldest
+/// give way.
+pub const DATAGRAMS: usize = 4096;
 
 pub trait Socket: Send + Sync {
     fn remote(&self) -> DeviceId;
@@ -88,7 +116,7 @@ pub trait Socket: Send + Sync {
         Box::pin(async { anyhow::bail!("socket does not support audience streams") })
     }
     /// Start a one-way stream of this kind. Only after the network Hello.
-    fn open_one_way(&self, _kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>> {
+    fn open_one_way(&self, _kind: Kind) -> IoFuture<'_, Box<dyn OneWay>> {
         Box::pin(std::future::pending())
     }
     /// The next one-way stream of the peer, from its kind byte on. Dropping
@@ -96,6 +124,14 @@ pub trait Socket: Send + Sync {
     /// it, however slow its consumer is: unread streams fill the window that
     /// sync on this connection shares.
     fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
+        Box::pin(std::future::pending())
+    }
+    /// It may get lost, and an older one that still waits gives way to it.
+    fn send_datagram(&self, _raw: Vec<u8>) {}
+    /// Only if at most so many bytes wait here. So what is less urgent takes
+    /// no place from the rest.
+    fn send_datagram_behind(&self, _raw: Vec<u8>, _waiting: usize) {}
+    fn read_datagram(&self) -> IoFuture<'_, Vec<u8>> {
         Box::pin(std::future::pending())
     }
     fn close(&self);
@@ -110,6 +146,28 @@ pub trait Transport: Send + Sync {
     /// Whether this relay admits our device. The caller sets the time limit.
     fn check(&self, _relay: RelayUrl) -> IoFuture<'_, ()> {
         Box::pin(async { anyhow::bail!("transport does not support relays") })
+    }
+    /// Ends when nothing comes or goes here any more.
+    fn closed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::pending())
+    }
+    /// Opens another one like it.
+    fn opener(&self) -> Arc<dyn Opener> {
+        Arc::new(OnlyOnce)
+    }
+}
+
+/// Holds nothing of what it opened: a port is free only once every handle of
+/// the old endpoint is gone.
+pub trait Opener: Send + Sync {
+    fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)>;
+}
+
+struct OnlyOnce;
+
+impl Opener for OnlyOnce {
+    fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)> {
+        Box::pin(async { anyhow::bail!("this transport opens only once") })
     }
 }
 
@@ -133,6 +191,17 @@ pub(crate) fn unreachable(error: &anyhow::Error) -> bool {
                 ..
             }
         )
+    )
+}
+
+/// The relay answered a check, and does not admit this device.
+pub(crate) fn turned_away(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref(),
+        Some(client::ConnectError::Handshake {
+            source: handshake::Error::ServerDeniedAuth { .. },
+            ..
+        })
     )
 }
 
@@ -221,11 +290,26 @@ impl Socket for Connection {
         })
     }
 
-    fn open_one_way(&self, kind: Kind) -> IoFuture<'_, Box<dyn AsyncWrite + Unpin + Send>> {
+    fn send_datagram(&self, raw: Vec<u8>) {
+        // It only fails when the connection ends or cannot carry it.
+        Connection::send_datagram(self, raw.into()).ok();
+    }
+
+    fn send_datagram_behind(&self, raw: Vec<u8>, waiting: usize) {
+        if self.datagram_send_buffer_space() + waiting >= DATAGRAMS {
+            Socket::send_datagram(self, raw);
+        }
+    }
+
+    fn read_datagram(&self) -> IoFuture<'_, Vec<u8>> {
+        Box::pin(async move { Ok(Connection::read_datagram(self).await?.to_vec()) })
+    }
+
+    fn open_one_way(&self, kind: Kind) -> IoFuture<'_, Box<dyn OneWay>> {
         Box::pin(async move {
             let mut send = self.open_uni().await?;
             send.write_all(&[kind.code()]).await?;
-            let send: Box<dyn AsyncWrite + Unpin + Send> = Box::new(send);
+            let send: Box<dyn OneWay> = Box::new(send);
             Ok(send)
         })
     }
@@ -244,7 +328,8 @@ impl Socket for Connection {
 
 fn code(reason: Reason) -> VarInt {
     VarInt::from_u32(match reason {
-        Reason::Restart => 1,
+        // Our end of a session that the peer already ended.
+        Reason::Restart | Reason::PeerFailed => 1,
         Reason::Permission => 2,
         Reason::Protocol => 3,
         Reason::UnknownAudience => 4,
@@ -316,13 +401,23 @@ impl Drop for Receiver {
     }
 }
 
-#[derive(Default, Debug)]
-pub(crate) struct Handler(pub(crate) OnceLock<Weak<Node>>);
+#[derive(Debug)]
+struct Handler(Weak<Node>);
+
+/// The only place that says what a device takes from others, at the start
+/// and after its endpoint was replaced.
+pub(crate) fn router(endpoint: Endpoint, node: &Weak<Node>, files: impl ProtocolHandler) -> Router {
+    let _network = crate::tasks::network().enter();
+    Router::builder(endpoint)
+        .accept(ALPN, Handler(node.clone()))
+        .accept(iroh_blobs::ALPN, files)
+        .spawn()
+}
 
 impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         crate::tasks::assert_network();
-        if let Some(node) = self.0.get().and_then(Weak::upgrade) {
+        if let Some(node) = self.0.upgrade() {
             let tasks = node.tasks.clone();
             tasks.spawn(async move { accept_link(&node, Arc::new(conn)) });
         } else {

@@ -210,6 +210,14 @@ class FolderDialog extends Dialog {
     this.parent,
     this.removedOffsets = const {},
   });
+  @override
+  Object get form => (FolderDialog, panel, target?.sender, fromSettings);
+  @override
+  bool holds(UiState s) => switch (panel) {
+    FolderPanel.choose || FolderPanel.destination => path.isNotEmpty,
+    FolderPanel.downloads => path != (s.core.folders?.destination ?? ''),
+    _ => false,
+  };
   final FolderPanel panel;
   @override
   final bool fromSettings;

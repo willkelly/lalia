@@ -8,7 +8,7 @@
 //! Every history still ends in full convergence.
 use super::*;
 use lalia_core::StoreFault;
-use lalia_core::sync::{Limits, Waiting};
+use lalia_core::sync::{Job, Limits, Waiting};
 use lalia_node::ItemRowView;
 use lalia_node::sync::Observation as O;
 use lalia_proto::seal::HistorySealBody;
@@ -234,7 +234,7 @@ impl World {
     }
 
     async fn launch(&self, seed: u8, to: u8, limits: Limits, core: CoreConfig) -> Side {
-        let route = link::Route::new(to);
+        let route = link::Route::new(seed, to);
         let mut setup = harness::configured(seed, &core, Some(route.clone())).await;
         setup.network = network();
         setup.limits = limits;
@@ -539,7 +539,15 @@ async fn run_held(case: Held, t: &mut Trace) {
 
     w.head = w.head.next().revoke(5).revoke(6);
     let signed = w.head.signed();
-    w.sides[0].node.apply_roster(signed).await.unwrap();
+    let n = &w.sides[0].node;
+    n.apply_roster(signed).await.unwrap();
+    // Their wraps cover no more, so the chat is shut until Share has run. The
+    // seals come after it.
+    let share = |j: &Job| j.position.kind == JobKind::Share;
+    while n.jobs(0).unwrap().iter().any(share) {
+        assert!(n.step_due(None).await.unwrap());
+    }
+    assert!(seals(&w.sides[0], r).is_empty());
     let mut held: BTreeSet<_> = retired.map(id).into();
     for _ in 0..case.sealed {
         assert!(held.remove(&seal_next(&w, 0, r).await));
@@ -1078,10 +1086,6 @@ enum Trouble {
 // The Links form a ring, so each node dials exactly one other.
 const RING: usize = 3;
 
-fn idle_local(p: &Side, remote: DeviceId, r: Room) -> bool {
-    p.state(remote, r) == PairState::Idle(Reason::Local)
-}
-
 impl World {
     async fn ring(&mut self, i: usize, j: usize) {
         if (i + 1) % RING == j {
@@ -1100,9 +1104,12 @@ impl World {
             .sum()
     }
 
-    fn apart(&self, i: usize, j: usize, r: Room) -> bool {
-        let (a, b) = (&self.sides[i], &self.sides[j]);
-        a.heard(b, r) && idle_local(a, b.id(), r) && idle_local(b, a.id(), r)
+    // Each end knows whose store failed.
+    fn apart(&self, faulty: usize, other: usize, r: Room) -> bool {
+        let (a, b) = (&self.sides[faulty], &self.sides[other]);
+        a.heard(b, r)
+            && a.state(b.id(), r) == PairState::Idle(Reason::Local)
+            && b.state(a.id(), r) == PairState::Idle(Reason::PeerFailed)
     }
 
     fn together(&self, i: usize, j: usize, r: Room) -> bool {
@@ -1119,7 +1126,7 @@ impl World {
         [x, y]: [usize; 2],
         when: When,
         posts: &[(usize, Room)],
-        mut order: [(Room, usize); 2],
+        order: [(Room, usize); 2],
         t: &mut Trace,
     ) {
         let [xid, yid] = [x, y].map(|i| self.sides[i].id());
@@ -1194,50 +1201,53 @@ impl World {
             }
         }
         let marks = [x, y].map(|i| self.sides[i].mark());
-        // The store works again, but that alone starts nothing. A commit
-        // in the other room does not either.
-        if !failed.contains(&order[1].0) {
-            order.swap(0, 1);
-        }
-        for (r, i) in order {
-            let stopped = failed.contains(&r);
-            if stopped {
-                assert!(self.apart(x, y, r));
-                for (i, remote) in [(0, yid), (1, xid)] {
-                    let p = &self.sides[[x, y][i]];
-                    p.steps(marks[i], remote, r, |step| {
-                        assert!(step.effects.is_empty());
-                        assert_eq!(step.after, PairState::Idle(Reason::Local));
-                        None::<()>
-                    });
-                    let opened = p.since(marks[i], |fact| match fact {
-                        Fact::Opened(_, open) if open.audience == r.a() => Some(*open),
-                        _ => None,
-                    });
-                    assert_eq!(opened, []);
-                }
-                t.wiring("Driver", "Error", "stopLocally");
-            }
-            self.post([x, y][i], r).await;
-            self.until(|| self.together(x, y, r)).await;
-            if stopped {
+        // The store works again, but that alone starts nothing.
+        for &r in &failed {
+            assert!(self.apart(x, y, r));
+            for (i, remote) in [(0, yid), (1, xid)] {
                 let p = &self.sides[[x, y][i]];
-                let first = p.steps(marks[i], [yid, xid][i], r, |step| {
-                    let acted = !step.effects.is_empty();
-                    acted.then(|| (step.event, step.before, step.effects.clone()))
+                p.steps(marks[i], remote, r, |step| {
+                    assert!(step.effects.is_empty() && step.after == step.before);
+                    None::<()>
                 });
-                let (event, before, effects) = &first[0];
-                assert_eq!(
-                    (*event, *before),
-                    (Input::Committed, PairState::Idle(Reason::Local))
-                );
-                assert!(matches!(
-                    effects[..],
-                    [Effect::Open(..)] | [Effect::WakeNetwork]
-                ));
-                t.wiring("Pair", "Event", "Committed");
+                let opened = p.since(marks[i], |fact| {
+                    if let Fact::Opened(_, open) = fact
+                        && open.audience == r.a()
+                    {
+                        Some(*open)
+                    } else {
+                        None
+                    }
+                });
+                assert_eq!(opened, []);
             }
+            t.wiring("Driver", "Error", "stopLocally");
         }
+        // The first commit at the faulty end releases every room, whatever
+        // it is about. The other end cannot send it a post in a stopped
+        // room, so there only the timer is left.
+        let (posted, by) = order[0];
+        self.post([x, y][by], posted).await;
+        if by == 1 && failed.contains(&posted) {
+            assert!(self.apart(x, y, posted));
+            // The timer may just be setting its wait anew, but its moment stands.
+            let (route, node) = (&self.sides[x].route, &self.sides[x].node);
+            route.advance(node.retry_due().unwrap());
+        }
+        self.until(|| CHANNELS.into_iter().all(|r| self.together(x, y, r)))
+            .await;
+        for &r in &failed {
+            let acted =
+                |step: &Step| (!step.effects.is_empty()).then_some((step.event, step.before));
+            let ours = self.sides[x].steps(marks[0], yid, r, acted);
+            let theirs = self.sides[y].steps(marks[1], xid, r, acted);
+            assert_eq!(ours[0], (Input::Committed, PairState::Idle(Reason::Local)));
+            assert!(matches!(theirs[0].0, Input::Want(..) | Input::Open(..)));
+            t.wiring("Pair", "Event", "Committed");
+        }
+        let (r, i) = order[1];
+        self.post([x, y][i], r).await;
+        self.until(|| self.together(x, y, r)).await;
         assert_eq!(self.sides[x].handles(yid), handles);
         self.settle(&[x, y]).await;
     }
@@ -1501,12 +1511,7 @@ impl World {
             rejected.iter().map(|r| r.0).collect::<BTreeSet<_>>(),
             failed
         );
-        // The store works again. Traffic on this Link does not repeat the
-        // request, because the same list is still current.
-        hold.cancel();
-        let r = CHANNELS[0];
-        self.post(from, r).await;
-        self.until(|| self.together(0, 1, r)).await;
+        // The store works again, but nothing has told the device so.
         for &room in rooms {
             let a = room.a();
             assert_eq!(self.knows(to, room), !failed.contains(&a));
@@ -1522,16 +1527,22 @@ impl World {
         for &(a, request) in &rejected {
             assert_eq!(self.requests(to, mark, a), [request]);
         }
+        // A new contact or any saved commit does.
         if relink {
             self.cut(0).await;
             self.link(0, 1).await;
         } else {
-            self.advance(from).await;
+            hold.cancel();
+            self.post(from, CHANNELS[0]).await;
         }
         self.settle(&[0, 1]).await;
+        for &room in rooms {
+            assert!(self.knows(to, room));
+        }
         for (a, request) in rejected {
             let requests = self.requests(to, mark, a);
-            assert!(requests.len() > 1 && requests[1..].iter().all(|r| *r != request));
+            // The same list is still current unless the contact is new.
+            assert_eq!(requests[1] == request, !relink);
             t.wiring("Lists", "Input", "rejected");
         }
     }

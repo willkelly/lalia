@@ -53,6 +53,11 @@ impl Writer {
         fs::create_dir_all(parent)?;
         let path = match path.symlink_metadata() {
             Ok(_) => {
+                ensure!(
+                    path.metadata()?.is_file(),
+                    "{} is not an ordinary file",
+                    path.display()
+                );
                 // SQLite WAL files are also named by path. Hard links would give
                 // one database two unrelated sets of sidecars.
                 #[cfg(unix)]

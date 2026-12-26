@@ -155,11 +155,16 @@ abstract interface class SignInPort implements ServicePort {
     void Function(bool other) waiting,
   );
 
-  /// Waits like [prepare].
+  /// A [post] with what the clock of the service said in this answer, if it
+  /// can be read.
+  Future<TimedReply> timedPost(String what, Map<String, String> body);
+
+  /// Waits like [prepare]. [time] is that of the answer with the [roster].
   Future<Core> join(
     String folder,
     Account account,
     Uint8List roster,
+    DateTime? time,
     void Function(bool other) waiting,
   );
 
@@ -407,7 +412,7 @@ class SignIn {
       );
       _check(run);
       if (request == null) continue;
-      final reply = await _port.post('join', {
+      final (:reply, :time) = await _port.timedPost('join', {
         ..._proof,
         'request': base64Encode(request),
       });
@@ -429,6 +434,7 @@ class SignIn {
         folder,
         account,
         base64Decode(roster),
+        time,
         waiting,
       );
       try {

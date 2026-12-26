@@ -2,8 +2,9 @@
 //! while its file store stays (`doc/design/files.md` 6, "An older table").
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::Bytes;
 use tokio::runtime::Runtime;
@@ -76,12 +77,12 @@ impl Device {
     /// Wait for the message of this file, without the file.
     fn has_message(&mut self, key: &FileKeyDto) {
         let node = session_node(self.session).unwrap();
-        node.set_free_room(Some(-1));
+        self.rt.block_on(node.set_free_room(Some(-1))).unwrap();
         while !do_want_file(self.session, key.clone(), None).unwrap() {
             self.next();
         }
         do_cancel_file(self.session, key.clone()).unwrap();
-        node.set_free_room(None);
+        self.rt.block_on(node.set_free_room(None)).unwrap();
     }
 
     fn shows(&self, chats: &[&String]) {
@@ -90,6 +91,7 @@ impl Device {
             feature: FeatureDto::Chat,
             item: None,
             limit: 10,
+            at: None,
         };
         show_windows(self.session, 1, chats.iter().map(window).collect(), vec![]).unwrap();
     }
@@ -137,11 +139,14 @@ fn history(older: Older, limit: Option<u64>) {
     let founder = create_profile(sub("a"), "one".into(), true).unwrap();
     let mut a = Device::opened(founder.session_id);
     let chat = founder.default_chat_id_hex;
+    // As after a new sign-in, which a device without its table needs.
     let join = |a: u64, name: &str| {
         let link = export_join(a).unwrap();
         let request = prepare_join(sub(name), name.into(), None, link).unwrap();
         let join = admit_member_device(a, request).unwrap();
-        let opened = open_joined_session(sub(name), join, true).unwrap();
+        let now = UNIX_EPOCH.elapsed().unwrap().as_millis();
+        let now = Some(u64::try_from(now).unwrap());
+        let opened = open_signed_in_session(sub(name), join, now, true).unwrap();
         (Device::opened(opened.session_id), opened.member_id_hex)
     };
     let reopen = |b: Device, change: &dyn Fn()| {
@@ -162,13 +167,13 @@ fn history(older: Older, limit: Option<u64>) {
         // Some are larger than what the store keeps inside its database.
         let size = if name == "own.bin" { 100_000 } else { 1_000 };
         fs::write(sub(name), name.repeat(size)).unwrap();
-        let added = do_add_draft_file(device.session, chat.clone(), sub(name), false);
+        let added = choose_file(device.session, chat.clone(), sub(name), false);
         added.unwrap().unwrap().file
     };
     let send = |device: &Device, chat: &String, name: &str| {
         let file = choose(device, name);
         let hash = file.hash_hex.clone();
-        let files = vec![file];
+        let files = looked(device.session, vec![file]).unwrap();
         let sent = do_send_post(
             device.session,
             chat.clone(),
@@ -260,12 +265,12 @@ fn history(older: Older, limit: Option<u64>) {
         fs::remove_dir_all(profile.join("lalia.sqlite3-files")).unwrap();
         b = join(a.session, "b").0;
         let node = session_node(b.session).unwrap();
-        node.set_free_room(Some(0));
+        b.rt.block_on(node.set_free_room(Some(0))).unwrap();
         b.shows(&[&chat]);
         connect_sessions(a.session, b.session).unwrap();
         b.says(&of_own, FileStateDto::NoRoom);
         assert_eq!(b.bytes("own.bin"), Some(Bytes::Wanted));
-        node.set_free_room(None);
+        b.rt.block_on(node.set_free_room(None)).unwrap();
     }
     for device in [a, b, c] {
         close_session(device.session).unwrap();

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../core/core.dart' show DraftStore;
+import '../core/voice.dart' show VoiceEffect;
 import 'model.dart';
 
 /// Where the person's own choices on this device are kept.
@@ -56,17 +57,35 @@ SavedChoices readChoices(String? saved) {
   return (
     choices: ChannelPreferences(
       dimmed: ids('dimmed'),
-      hiddenNotes: ids('hiddenNotes'),
       lastChat: lastChat is String ? lastChat : null,
       variableWidth: json['variableWidth'] == true,
       externalMedia:
           !json.containsKey('externalMedia') || json['externalMedia'] == true,
+      filmVolume: switch (json['filmVolume']) {
+        final int level when _level(level) => level,
+        _ => 100,
+      },
       messageSound: json['messageSound'] != false,
       messageText: json['messageText'] != false,
+      admin: json['admin'] == true,
+      effectsOff: {
+        for (final effect in VoiceEffect.values)
+          if (switch (json[effect.key]) {
+            final bool on => !on,
+            _ => VoiceEffect.offAtFirst.contains(effect),
+          })
+            effect,
+      },
+      speechMark: switch (json['speechMark']) {
+        final int mark when mark >= 0 && mark <= 100 => mark,
+        _ => null,
+      },
     ),
     fields: json,
   );
 }
+
+bool _level(Object? value) => value is int && value >= 1 && value <= 100;
 
 Iterable<String>? _ids(Object? value) =>
     value is List<Object?> && value.every((id) => id is String)
@@ -76,26 +95,35 @@ Iterable<String>? _ids(Object? value) =>
 /// [choices] over [fields]. What a later version wrote stays, also where it
 /// has another form for a field that is known here.
 String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
+  final switches = {for (final effect in VoiceEffect.values) effect.key};
   bool known(String key, Object? value) => switch (key) {
     'lastChat' => value is String?,
+    'speechMark' => value is int?,
+    'filmVolume' => _level(value),
     'variableWidth' ||
     'externalMedia' ||
     'messageSound' ||
-    'messageText' => value is bool,
+    'messageText' ||
+    'admin' => value is bool,
+    _ when switches.contains(key) => value is bool,
     _ => _ids(value) != null,
   };
   final all = {
     ...choices.toJson(),
     // These are left out while they have their first value.
-    if (fields.containsKey('hiddenNotes'))
-      'hiddenNotes': choices.hiddenNotes.toList(),
     if (fields.containsKey('variableWidth'))
       'variableWidth': choices.variableWidth,
     if (fields.containsKey('externalMedia'))
       'externalMedia': choices.externalMedia,
+    if (fields.containsKey('filmVolume')) 'filmVolume': choices.filmVolume,
     if (fields.containsKey('messageSound'))
       'messageSound': choices.messageSound,
     if (fields.containsKey('messageText')) 'messageText': choices.messageText,
+    if (fields.containsKey('admin')) 'admin': choices.admin,
+    if (fields.containsKey('speechMark')) 'speechMark': choices.speechMark,
+    for (final effect in VoiceEffect.values)
+      if (fields.containsKey(effect.key))
+        effect.key: !choices.effectsOff.contains(effect),
   };
   return jsonEncode({
     ...fields,

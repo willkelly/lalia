@@ -100,6 +100,18 @@ void connect(FrbCore a, FrbCore b) {
   }
 }
 
+/// Takes a film as the player of the runner does. The answer lets it go.
+void Function() takeFilm(int session, int id) {
+  final socket = _library
+      .lookupFunction<Int32 Function(Uint64, Uint32), int Function(int, int)>(
+        'lalia_take_film',
+      )(session, id);
+  if (socket < 0) throw StateError('The film is gone.');
+  final close = DynamicLibrary.process()
+      .lookupFunction<Int32 Function(Int32), int Function(int)>('close');
+  return () => close(socket);
+}
+
 /// Sets the clock that every node of this process reads.
 void setNodeClock(int ms) =>
     _library.lookupFunction<Void Function(Int64), void Function(int)>(
@@ -140,4 +152,15 @@ int storeSql(String dir, String sql) => using((arena) {
     sql.toNativeUtf8(allocator: arena),
   );
   return found < 0 ? throw StateError('Failed: $sql') : found;
+});
+
+/// What the search of the core says about made-up folders: the lines of
+/// `view_trial.rs` go in, and an answer in lines comes back.
+String tryFolderView(String question) => using((arena) {
+  final ask = _library
+      .lookupFunction<
+        Pointer<Utf8> Function(Pointer<Utf8>),
+        Pointer<Utf8> Function(Pointer<Utf8>)
+      >('lalia_test_folder_view');
+  return ask(question.toNativeUtf8(allocator: arena)).toDartString();
 });

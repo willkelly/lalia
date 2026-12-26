@@ -1,6 +1,8 @@
 //! Each schedule publishes only after every assertion in every draw passed.
 //! Keep the frozen requirements out of the input generator and the oracles.
 use hegel::{HealthCheck, Hegel, Settings, TestCase};
+use lalia_node::Entropy;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
@@ -49,6 +51,41 @@ pub fn histories(name: &str, draws: u64, mut run: impl FnMut(TestCase, &mut Trac
     batch(name, draws, None, &AtomicBool::default(), &mut run);
 }
 
+/// One history that draws nothing. Its nodes get the bytes of a given seed too.
+#[allow(dead_code, reason = "not every test target has one")]
+pub fn fixed(run: impl FnOnce()) {
+    OPENED.set(given_seed().map(|seed| [seed, 0, 0]));
+    run();
+    OPENED.set(None);
+}
+
+thread_local! {
+    // The seed of the batch that this thread runs, the number of its history
+    // and how many nodes that has opened.
+    static OPENED: Cell<Option<[u64; 3]>> = const { Cell::new(None) };
+}
+
+/// The number of the history that this thread runs in its batch.
+#[allow(dead_code, reason = "not every test target asks for it")]
+pub fn history() -> usize {
+    let [_, history, _] = OPENED.get().expect("a batch with a seed");
+    history.try_into().unwrap()
+}
+
+/// The random bytes of a node that opens now. A history of a given seed gets
+/// the same ones again, so its records have the same names and order. No two
+/// openings share them, or a key would come again after a restart.
+#[allow(dead_code, reason = "not every test target opens nodes")]
+pub fn entropy() -> Entropy {
+    let Some([seed, history, opened]) = OPENED.get() else {
+        assert!(given_seed().is_none(), "no history of the seed opens this");
+        return Entropy::system();
+    };
+    OPENED.set(Some([seed, history, opened + 1]));
+    let place = [seed, history, opened].map(u64::to_le_bytes);
+    Entropy::fixed(*blake3::hash(place.as_flattened()).as_bytes())
+}
+
 fn batch(
     name: &str,
     draws: u64,
@@ -67,6 +104,10 @@ fn batch(
     let mut counts = BTreeMap::<Observation, u64>::new();
     let mut completed = 0;
     Hegel::new(|tc| {
+        if let Some(seed) = seed.or_else(given_seed) {
+            eprintln!("{name}: history {completed} of HEGEL_SEED={seed}");
+            OPENED.set(Some([seed, completed, 0]));
+        }
         let mut trace = Trace::default();
         run(tc, &mut trace);
         for fact in trace.0 {
@@ -76,6 +117,7 @@ fn batch(
     })
     .settings(settings)
     .run();
+    OPENED.set(None);
     if stopped.load(Ordering::Relaxed) {
         return;
     }
@@ -85,6 +127,13 @@ fn batch(
 
 fn given_seed() -> Option<u64> {
     std::env::var("HEGEL_SEED").ok().map(|s| s.parse().unwrap())
+}
+
+/// Say how rare something is. More batches are no failure by themselves: the
+/// nodes never run twice in the same way, so correct code needs them at times.
+#[allow(dead_code, reason = "not every test target draws more batches")]
+pub fn batches(name: &str, used: u64, first_missed: &impl std::fmt::Debug) {
+    eprintln!("batches {name}: {used} used, missing after the first: {first_missed:?}");
 }
 
 /// Histories that own rows must reach each of them. A rare row can be
@@ -97,6 +146,7 @@ pub fn owning(
     mut run: impl FnMut(TestCase, &mut Trace),
 ) {
     let mut missing: BTreeSet<_> = owned.iter().copied().collect();
+    let mut first = None;
     for number in 0..4 {
         // The same seed would draw the same histories again.
         let seed = given_seed().filter(|_| number > 0);
@@ -107,7 +157,9 @@ pub fn owning(
                 missing.remove(row);
             });
         });
+        let first_missed = first.get_or_insert_with(|| missing.clone());
         if missing.is_empty() {
+            batches(name, number + 1, first_missed);
             return;
         }
     }
@@ -115,7 +167,8 @@ pub fn owning(
 }
 
 /// The same as `histories`, in batches that run side by side. Each batch has
-/// its own seed and collects its own `S`. `LALIA_BATCH=n` repeats only one.
+/// its own seed and collects its own `S`. `LALIA_BATCH=n` repeats only one,
+/// and `LALIA_BATCH=n,m` only these.
 /// The first red history ends the run. To confirm a failure, Hegel would
 /// repeat it many times, because nodes never run twice in the same way, and
 /// each time takes about a minute.
@@ -127,14 +180,15 @@ pub fn side_by_side<S: Default + Send>(
     run: impl Fn(TestCase, &mut Trace, &mut S) + Sync,
 ) -> Vec<S> {
     let only = std::env::var("LALIA_BATCH").ok();
-    let only = only.map(|n| n.parse::<u64>().unwrap());
+    let only: Option<Vec<u64>> =
+        only.map(|all| all.split(',').map(|n| n.parse().unwrap()).collect());
     let base = given_seed().unwrap_or_else(|| RandomState::new().hash_one(0));
     // A run that is killed names no failure, but it can still be repeated.
     eprintln!("{name}: HEGEL_SEED={base}");
     let red = AtomicBool::default();
     std::thread::scope(|scope| {
         let running: Vec<_> = batches
-            .filter(|n| only.is_none_or(|o| o == *n))
+            .filter(|n| only.as_ref().is_none_or(|o| o.contains(n)))
             .map(|n| {
                 let (run, red) = (&run, &red);
                 let work = move || {

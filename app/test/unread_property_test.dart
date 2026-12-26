@@ -61,7 +61,7 @@ void main() {
         if (command.op != 'displayed') continue;
         reports++;
         final all = posts[chat]!;
-        final at = all.indexWhere((p) => p.id == command.args['event_id']);
+        final at = all.indexWhere((p) => p.id == command.args['at']);
         final arrival = command.args['arrival']! as int;
         // Settings that still prepare refuse the read.
         if (ready) {
@@ -116,6 +116,7 @@ void main() {
                     author: p.mine ? localMember : 'Bob',
                     id: p.id,
                     eventId: p.id,
+                    place: p.id,
                     text: 'words',
                     status: 'sent',
                   ),
@@ -266,7 +267,7 @@ void main() {
         for (final SendCommand(:command)
             in result.effects.whereType<SendCommand>()) {
           if (command.op == 'displayed') {
-            reports.add((command.args['event_id'], command.args['arrival']));
+            reports.add((command.args['at'], command.args['arrival']));
           }
         }
       }
@@ -303,6 +304,7 @@ void main() {
                     author: arrival == 0 ? localMember : 'Alice',
                     id: text,
                     eventId: text,
+                    place: text,
                     text: text,
                     status: 'sent',
                   ),

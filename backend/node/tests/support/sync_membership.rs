@@ -33,7 +33,6 @@ fn membership(store: &CoreStore, event: Event) -> TxPlan {
     action(Action::Trust {
         staged: store.sync().unwrap().stage(event).unwrap(),
         origin,
-        received_ms: 37,
     })
 }
 
@@ -155,7 +154,6 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
             })
             .collect(),
         origin: None,
-        received_ms: 41,
     });
     let result = store.commit_tx_plan(&plan).unwrap();
     assert_eq!(result.sync.outcomes, [Outcome::Stored; 2]);
@@ -256,7 +254,6 @@ fn startup(trace: &mut Trace, nonce: [u8; 32], unknown: u64, loss: Loss, reverse
                 let row = row.unwrap();
                 assert_eq!(row.raw, env.as_bytes());
                 assert_eq!(row.charge, 0);
-                assert_eq!(row.received_ms, 37);
                 ranks.push((None, *id.as_bytes()));
             }
         }
@@ -438,6 +435,12 @@ fn damaged_roster_or_key_book_refuses_open_without_changing_any_table() {
         key: "latest_roster_env".into(),
         bytes: bytes.to_vec(),
     };
+    // What was saved with a key can be neither read nor passed on without it.
+    let mut store = open(CoreConfig::memory(builtin_features()));
+    prepare(&mut store, &[seed_aud(1)], true);
+    let mut fewer = store.load_key_book().unwrap();
+    assert!(fewer.keys.pop().is_some());
+    let fewer = encode(&fewer).unwrap();
     for (name, fault) in [
         ("roster bytes", meta(&[0xff])),
         ("roster signature", meta(&signature)),
@@ -445,6 +448,10 @@ fn damaged_roster_or_key_book_refuses_open_without_changing_any_table() {
         (
             "key book",
             DiskCorruption::CorruptSenderKeys { bytes: vec![0xff] },
+        ),
+        (
+            "key book without a key",
+            DiskCorruption::CorruptSenderKeys { bytes: fewer },
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -660,7 +667,6 @@ fn delayed_left_report_spares_repaired_and_replaced_winners() {
                     let row = db.record(a, key).unwrap().unwrap();
                     assert_eq!(row.raw, env.as_bytes());
                     assert_eq!(row.damage, None);
-                    assert_eq!(row.received_ms, 37);
                     assert_eq!(row.sequence, Some(seq));
                     assert_eq!(row.origin, origin);
                     assert_eq!(

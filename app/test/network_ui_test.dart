@@ -1,28 +1,26 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, fromRegex, integers, lists, sampled, text;
 import 'package:lalia/core/core.dart';
-import 'package:lalia/core/links.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/drafts.dart';
-import 'package:lalia/ui/drafts_io.dart';
 import 'package:lalia/ui/file_view.dart' show FileCard;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/notes_sync.dart';
 import 'package:lalia/ui/pane.dart';
 import 'package:lalia/ui/store.dart';
 
-import 'notes_durable_test.dart' show Memory;
 import 'scale_test.dart' show checkFit, cutText;
 import 'support/app.dart';
 import 'support/catalog.dart' show offer;
@@ -108,7 +106,6 @@ class _Driver extends Wire implements LocalCore {
   bool receiveOnly = false;
   bool safeSend = false;
   String? warning;
-  String? voice;
   Map<String, Object?>? replacement;
   bool replaceAccountKey = false;
   Map<String, Object?>? signIn;
@@ -122,8 +119,10 @@ class _Driver extends Wire implements LocalCore {
   bool canRename = false;
   bool discordPreparing = false;
   List<Map<String, Object?>>? files;
-  List<Doc>? docs;
   String? displayError;
+
+  /// What is loaded of each chat. Without it the core sends whole chats.
+  Map<String, Map<String, Object?>>? parts;
 
   @override
   Stream<Snapshot> get snapshots => super.snapshots.map((s) {
@@ -153,20 +152,21 @@ class _Driver extends Wire implements LocalCore {
         if (safeSend) 'network_safe_send': true,
         'network_warning': ?warning,
         if (discordPreparing) 'discord_preparing': true,
-        'voice_runner': ?voice,
         'network_replacement': ?replacement,
         if (replaceAccountKey) 'network_replace_account_key': true,
         'network_sign_in': ?signIn,
         'network_member_count': ?memberCount,
         'network_names': ?names,
         'routes': routes,
+        if (parts != null) ...{'chat_windows': true, 'timeline_bounds': parts},
       } else
         'remote_endpoint': _network,
-      'chats': [for (final chat in chats) chat.toJson()],
+      'chats': [
+        for (final chat in chats) {...chat.toJson(), 'unread': ?chat.unread},
+      ],
       'reactions': ?reactions,
       'replies': ?replies,
       'files': ?files,
-      'docs': ?docs?.map((d) => d.toJson()).toList(),
       'rows': [
         for (final r in [...history, ...s.rows]) r.toJson(),
       ],
@@ -175,6 +175,27 @@ class _Driver extends Wire implements LocalCore {
   });
 
   void push() => happen(const Command.snapshot());
+}
+
+/// The file of the drafts, without a disk.
+class Memory implements DraftFile {
+  Uint8List? data;
+  Object? failure;
+
+  @override
+  (String, int) open(DraftProfile profile) => ('here', 10);
+  @override
+  Uint8List? read() => data;
+  @override
+  void replace(Uint8List? contents) {
+    if (failure case final error?) throw error;
+    data = contents;
+  }
+
+  @override
+  String setAside() => throw UnsupportedError('memory');
+  @override
+  void close() {}
 }
 
 // Let focus, layout and link changes overtake a checkpoint before release.
@@ -242,7 +263,7 @@ Future<void> _readExplanation(WidgetTester tester, String reason) async {
     tester.renderObject<RenderParagraph>(details).didExceedMaxLines,
     isFalse,
   );
-  expect(details.hitTestable(at: Alignment.topLeft), findsOneWidget);
+  expect(beginningOf(details), findsOneWidget);
   final before = tester.getTopLeft(details).dy;
   await pressKey(tester, LogicalKeyboardKey.pageDown);
   await tester.pumpAndSettle();
@@ -1313,140 +1334,6 @@ void main() {
     expect(find.text('Invite a member'), findsNothing);
   });
 
-  testWidgets('link updates alone never start voice or relaunch the profile', (
-    tester,
-  ) async {
-    final driver = _Driver()..chats = _both;
-    final store = Store(driver, clientId: 'test');
-    addTearDown(store.close);
-    await tester.pumpWidget(
-      LaliaApp(
-        store: store,
-        onReconnectVoice: () => fail('unexpected restart'),
-      ),
-    );
-    store.dispatch(const OpenNetworkSetup());
-    await tester.pumpAndSettle();
-    await checkProperty((tc) async {
-      final status = tc.draw(
-        sampled(['connecting', 'connected', 'unavailable', 'new', null]),
-      );
-      final paused = tc.draw(sampled([null, 'Removed', 'Paused', _upgrade]));
-      final textOnly = tc.draw(booleans());
-      driver
-        ..voice = status
-        ..readOnly = paused
-        ..receiveOnly = paused == _upgrade
-        ..safeMode = textOnly ? 'text_only' : null
-        ..push();
-      await tester.pumpAndSettle();
-      final reconnect = status == 'unavailable' && paused == null && !textOnly;
-      if (paused != null) {
-        expect(find.text('Voice is off. $paused'), findsOneWidget);
-      } else if (textOnly) {
-        expect(find.text('Voice is off in text-only mode.'), findsOneWidget);
-      }
-      expect(
-        find.text('Reconnect voice'),
-        reconnect ? findsOneWidget : findsNothing,
-      );
-      expect(
-        driver.sent.where((c) => c['op'].toString().startsWith('voice')),
-        isEmpty,
-      );
-    });
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets(
-    'voice reconnect releases the profile only after saving the draft',
-    (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(320, 480);
-      addTearDown(tester.view.reset);
-      final memory = Memory();
-      Store open(_Driver driver) => Store(
-        driver..chats = _both,
-        clientId: 'test',
-        drafts: NetworkDrafts(NetworkDraftStorage(memory)),
-      );
-      final driver = _Driver()
-        ..voice = 'connecting'
-        ..defaultChat = _general;
-      final store = open(driver);
-      final events = <String>[];
-      driver.snapshots.listen(null, onDone: () => events.add('closed'));
-      await tester.pumpWidget(
-        LaliaApp(store: store, onReconnectVoice: () => events.add('reopen')),
-      );
-      await tester.pumpAndSettle();
-      store.dispatch(const OpenNetworkSetup());
-      await tester.pumpAndSettle();
-      final reconnect = find.text('Reconnect voice');
-      expect(find.text('Connecting voice…'), findsOneWidget);
-      for (final status in ['connected', 'future-status', null]) {
-        driver
-          ..voice = status
-          ..push();
-        await tester.pumpAndSettle();
-        expect(reconnect, findsNothing);
-        expect(
-          find.text('Voice connected on this device.'),
-          status == 'connected' ? findsOneWidget : findsNothing,
-        );
-      }
-      driver
-        ..voice = 'unavailable'
-        ..push();
-      await tester.pumpAndSettle();
-      expect(reconnect, findsOneWidget);
-      driver
-        ..readOnly = 'Paused'
-        ..push();
-      await tester.pumpAndSettle();
-      expect(reconnect, findsNothing);
-      await pressKey(tester, LogicalKeyboardKey.escape);
-      driver
-        ..readOnly = null
-        ..push();
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Reconnect from Devices'), findsOneWidget);
-      memory.failure = DraftFailure.full;
-      await tester.enterText(composer(_general), 'my unfinished message');
-      Future<void> attempt() async {
-        store.dispatch(const OpenNetworkSetup());
-        await tester.pumpAndSettle();
-        await tester.ensureVisible(reconnect);
-        await tester.tap(reconnect);
-      }
-
-      await attempt();
-      await tester.pumpAndSettle();
-      expect(store.state.dialog, isA<DraftsDialog>());
-      expect(events, isEmpty);
-      memory.failure = null;
-      store.retryDrafts();
-      await pressKey(tester, LogicalKeyboardKey.escape);
-      await attempt();
-      await tester.pump();
-      expect(events, ['closed', 'reopen']);
-      final fresh = _Driver()
-        ..defaultChat = _general
-        ..voice = 'connected';
-      final restored = open(fresh);
-      addTearDown(restored.close);
-      await tester.pumpWidget(LaliaApp(store: restored));
-      await tester.pumpAndSettle();
-      expect(restored.state.conv(_general).draft, 'my unfinished message');
-      expect(fresh.ops('submit'), isEmpty);
-      expect(
-        fresh.sent.where((c) => c['op'].toString().startsWith('voice')),
-        isEmpty,
-      );
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
-
   testWidgets(
     'devices and recovery opens setup from the drawer without an alert',
     (tester) async {
@@ -1499,7 +1386,7 @@ void main() {
       final store = Store(
         driver,
         clientId: 'test',
-        drafts: NetworkDrafts(NetworkDraftStorage(memory)),
+        drafts: SessionDrafts(NetworkDraftStorage(memory)),
       );
       final events = <String>[];
       driver.snapshots.listen(null, onDone: () => events.add('closed'));
@@ -1531,7 +1418,6 @@ void main() {
       expect(store.state.dialog, isA<DraftsDialog>());
       expect(events, isEmpty);
       memory.failure = null;
-      store.retryDrafts();
       await pressKey(tester, LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(store.state.conv(_general).draft, 'save this');
@@ -1583,66 +1469,54 @@ void main() {
     }
   });
 
-  test(
-    'only Safe mode and gaps reject rich history inside or outside the window',
-    () {
-      for (final row in [
-        _post('one'),
-        _post('ordinary', chat: _general),
-        Row.fromJson({..._retry.toJson(), 'chat': _general}),
-        _retry,
-        _gap(_author, 'author'),
-        _gap(_author, 'missing', chat: _general),
-        _gap(_author, 'unknown', chat: _private.id),
+  test('only Safe mode and gaps reject rich history', () {
+    for (final row in [
+      _post('one'),
+      _post('ordinary', chat: _general),
+      Row.fromJson({..._retry.toJson(), 'chat': _general}),
+      _retry,
+      _gap(_author, 'author'),
+      _gap(_author, 'missing', chat: _general),
+      _gap(_author, 'unknown', chat: _private.id),
+    ]) {
+      Snapshot decode(Map<String, Object?> fields) => Snapshot.fromJson({
+        ...wire,
+        'rows': [
+          {...row.toJson(), ...fields},
+        ],
+      });
+      decode({'future_field': true, 'reply': null});
+      for (final fields in [
+        {'reply': 'one'},
+        {'reply_event': _author},
+        {'reply_event': _author, 'reply_unavailable': true},
+        {'file': FileRef(sender: _author, id: 'file').toJson()},
+        {
+          'preview': const LinkPreview(
+            'https://example.org',
+            'title',
+            '',
+          ).toJson(),
+        },
+        {
+          'reactions': {
+            '👍': Reaction(members: [_author], pending: false).toJson(),
+          },
+        },
       ]) {
-        for (final key in ['rows', 'extra']) {
-          Snapshot decode(Map<String, Object?> fields) => Snapshot.fromJson({
-            ...wire,
-            'extra': [],
-            'windows': {
-              row.chat: {'start': key == 'rows' ? 0 : 1, 'total': 1},
-            },
-            key: [
-              {...row.toJson(), 'index': 0, ...fields},
-            ],
-          });
-          decode({'future_field': true, 'quoted': null, 'reply': null});
-          for (final fields in [
-            {'reply': 'one'},
-            {'reply_event': _author},
-            {'reply_event': _author, 'reply_unavailable': true},
-            {'quoted': const Quote(author: 'You', text: 'forged').toJson()},
-            {'file': FileRef(sender: _author, id: 'file').toJson()},
-            {
-              'preview': const LinkPreview(
-                'https://example.org',
-                'title',
-                '',
-              ).toJson(),
-            },
-            {
-              'reactions': {
-                '👍': Reaction(members: [_author], pending: false).toJson(),
-              },
-            },
-          ]) {
-            if (row.chat == _general && row.gap == null) {
-              final snapshot = decode(fields);
-              final post =
-                  (key == 'rows' ? snapshot.rows : snapshot.extra!).single;
-              expect(post.toJson(), {...row.toJson(), 'index': 0, ...fields});
-            } else {
-              expect(
-                () => decode(fields),
-                throwsFormatException,
-                reason: '$key $row $fields',
-              );
-            }
-          }
+        if (row.chat == _general && row.gap == null) {
+          final snapshot = decode(fields);
+          expect(snapshot.rows.single.toJson(), {...row.toJson(), ...fields});
+        } else {
+          expect(
+            () => decode(fields),
+            throwsFormatException,
+            reason: '$row $fields',
+          );
         }
       }
-    },
-  );
+    }
+  });
 
   test('legacy General quotes cannot be mistaken for signed targets', () async {
     final reply = Row.fromJson({
@@ -1670,7 +1544,7 @@ void main() {
       ),
     );
     disk.close();
-    final store = Store(driver, clientId: 'test', drafts: NetworkDrafts(disk));
+    final store = Store(driver, clientId: 'test', drafts: SessionDrafts(disk));
     addTearDown(driver.close);
     addTearDown(store.close);
     expect(await store.flushDrafts(), isTrue);
@@ -1738,20 +1612,13 @@ void main() {
       {...second, 'event_id': first['event_id']},
       {..._gap('1' * 64, 'missing').toJson(), 'id': first['id']},
     ]) {
-      for (final change in [
-        {
+      expect(
+        () => Snapshot.fromJson({
+          ...wire,
           'rows': [first, duplicate],
-        },
-        {
-          'rows': [first],
-          'extra': [duplicate],
-        },
-      ]) {
-        expect(
-          () => Snapshot.fromJson({...wire, ...change}),
-          throwsFormatException,
-        );
-      }
+        }),
+        throwsFormatException,
+      );
     }
   });
 
@@ -2110,10 +1977,7 @@ void main() {
     await tester.pumpAndSettle();
     checkFit(tester, 'unavailable General');
     const notice = 'General is unavailable. Your draft is kept.';
-    expect(
-      find.text(notice).hitTestable(at: Alignment.topLeft),
-      findsOneWidget,
-    );
+    expect(beginningOf(find.text(notice)), findsOneWidget);
     expect(tester.getSemantics(byId('safe-mode')).label, notice);
     expect(typingGoesTo(tester, _general), isTrue);
     expect(
@@ -2187,7 +2051,7 @@ void main() {
     final store = Store(
       driver,
       clientId: 'test',
-      drafts: NetworkDrafts(_AsyncDisk()),
+      drafts: SessionDrafts(_AsyncDisk()),
     );
     try {
       expect(await store.flushDrafts(), isTrue);
@@ -2369,7 +2233,6 @@ void main() {
       ..._post('answer', chat: _general, event: _local).toJson(),
       'reply_event': event,
       'reply': other.id,
-      'quoted': const Quote(author: 'You', text: 'forged').toJson(),
     });
     final driver = _Driver()
       ..chats = _both
@@ -2510,9 +2373,8 @@ void main() {
         text: 'answer',
         status: 'received',
         replyEvent: event,
-        // Conflicting legacy hints must never supply a signed excerpt.
+        // A conflicting legacy hint must never supply a signed excerpt.
         reply: oldId,
-        quoted: const Quote(author: 'You', text: 'forged'),
       );
       final driver = _Driver()
         ..chats = _both
@@ -2758,7 +2620,7 @@ void main() {
     final store = Store(
       driver,
       clientId: 'test',
-      drafts: NetworkDrafts(_AsyncDisk()),
+      drafts: SessionDrafts(_AsyncDisk()),
     );
     addTearDown(driver.close);
     addTearDown(store.close);
@@ -3017,12 +2879,21 @@ void main() {
           ..history = [replacement, ?target]
           ..reactions = enabled
           ..push();
-        // A menu can survive the repaint; a chip can be tapped before it.
-        if (menu) await tester.pumpAndSettle();
-        await tester.tap(
-          menu ? find.bySemanticsLabel('React $emoji') : chip(original, custom),
-        );
-        if (enabled && target == moved) toggle(event, menu ? emoji : custom);
+        // Both can be tapped before the repaint. After it the menu is there
+        // only if its message is.
+        final choice = menu
+            ? find.bySemanticsLabel('React $emoji')
+            : chip(original, custom);
+        var there = true;
+        if (menu && tc.draw(booleans())) {
+          await tester.pumpAndSettle();
+          there = target == moved;
+          expect(choice, there ? findsOneWidget : findsNothing);
+        }
+        if (there) {
+          await tester.tap(choice);
+          if (enabled && target == moved) toggle(event, menu ? emoji : custom);
+        }
         expect(driver.ops('react'), hasLength(changes.length));
 
         final rows = [replacement, moved]
@@ -3665,7 +3536,7 @@ void main() {
         size: const Size(320, 480),
       );
       final notice = find.text('Read-only: $reason');
-      expect(notice.hitTestable(at: Alignment.topLeft), findsOneWidget);
+      expect(beginningOf(notice), findsOneWidget);
       await tester.tap(find.text('Open Safe mode'));
       await tester.pumpAndSettle();
       checkFit(tester, 'read-only network');
@@ -3677,7 +3548,7 @@ void main() {
       expect(store.state.conv(_chat).draft, 'draft');
       checkFit(tester, 'read-only draft');
       expect(driver.ops('submit'), isEmpty);
-      expect(notice.hitTestable(at: Alignment.topLeft), findsOneWidget);
+      expect(beginningOf(notice), findsOneWidget);
       expect(tester.getSemantics(byId('safe-mode')).label, contains(reason));
       await tester.tap(byId('read-only:$_chat'));
       await _readExplanation(tester, reason);
@@ -4091,9 +3962,12 @@ void main() {
       store.dispatch(const WindowFocusChanged(false));
       store.dispatch(const SelectChat(_chat));
       await tester.pumpAndSettle();
-      final log = tester.getRect(find.byType(Log));
       final target = byId(ident('msg', _chat, '$_author:70'));
       final scroll = Scrollable.of(tester.element(target)).position;
+      // Away from the end, where the list is lower.
+      scroll.jumpTo(scroll.pixels - 60);
+      await tester.pumpAndSettle();
+      final log = tester.getRect(find.byType(Log));
       final edge = scroll.pixels + tester.getTopLeft(target).dy - log.bottom;
       scroll.jumpTo(edge);
       await tester.pumpAndSettle();
@@ -4225,7 +4099,7 @@ void main() {
       expect(byId('dialog'), findsNothing);
       expect(find.text(older.text), findsOneWidget);
       final text = find.textContaining(warning);
-      expect(text.hitTestable(at: Alignment.topLeft), findsOneWidget);
+      expect(beginningOf(text), findsOneWidget);
       await Scrollable.ensureVisible(tester.element(text), alignment: 1);
       await tester.pumpAndSettle();
       expect(text.hitTestable(at: const Alignment(0, 0.99)), findsOneWidget);
@@ -4366,7 +4240,7 @@ void main() {
         await tester.ensureVisible(paragraph);
         await tester.pumpAndSettle();
         checkFit(tester, text);
-        expect(paragraph.hitTestable(at: Alignment.topLeft), findsOneWidget);
+        expect(beginningOf(paragraph), findsOneWidget);
         expect(tester.getSemantics(paragraph).label, text);
         final box = tester.renderObject<RenderParagraph>(paragraph);
         expect(box.didExceedMaxLines, isFalse);
@@ -4418,17 +4292,12 @@ void main() {
       );
       store.dispatch(const SelectChat(_chat));
       await tester.pumpAndSettle();
-      final list = find.descendant(
-        of: find.byType(Log),
-        matching: find.byType(ListView),
-      );
-      final scroll = tester.widget<ListView>(list).controller!;
-      scroll.jumpTo(0);
-      await tester.pumpAndSettle();
+      final list = find.byType(Log);
+      final scroll = await toFirstRow(tester, list);
       final placeholder = byId(ident('gap', _chat, gap.id));
       final message = byId(ident('msg', _chat, post.id));
       final top = tester.getTopLeft(list).dy - 3;
-      scroll.jumpTo(tester.getTopLeft(placeholder).dy - top);
+      scroll.jumpTo(scroll.pixels + tester.getTopLeft(placeholder).dy - top);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(placeholder).dy, top);
       driver.history[1] = post;
@@ -4452,11 +4321,8 @@ void main() {
     final store = await pumpApp(tester, core: driver);
     store.dispatch(const SelectChat(_chat));
     await tester.pumpAndSettle();
-    final list = find.descendant(
-      of: find.byType(Log),
-      matching: find.byType(ListView),
-    );
-    tester.widget<ListView>(list).controller!.jumpTo(505);
+    final scroll = await toFirstRow(tester, find.byType(Log));
+    scroll.jumpTo(scroll.pixels + 505);
     await tester.pumpAndSettle();
     expect(store.state.conv(_chat).atEnd, isFalse);
     final anchor = byId(ident('msg', _chat, _post('21').id));
@@ -4466,6 +4332,523 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(anchor).dy, top);
     expect(store.state.conv(_chat).unread, 1);
+  });
+
+  testWidgets('a row that grows leaves the line that is read in place', (
+    tester,
+  ) async {
+    final posts = [for (var i = 0; i < 80; i++) _post('$i')];
+    final driver = _Driver()
+      ..chats = const [safeChannel, _private]
+      ..history = posts.toList();
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final log = find.byType(Log);
+    Rect of(int i) => tester.getRect(byId(ident('msg', _chat, posts[i].id)));
+    Future<void> grow(int i, int lines) async {
+      driver.history[i] = Row.fromJson({
+        ...posts[i].toJson(),
+        'text': 'line\n' * lines,
+      });
+      driver.push();
+      // The first frame that shows it is already right.
+      await tester.pump();
+    }
+
+    // At the newest the end stays in sight, not the line at the top.
+    final end = of(79).bottom;
+    await grow(79, 9);
+    expect(of(79).bottom, end);
+    await grow(76, 9);
+    expect(of(79).bottom, end);
+    await tester.pumpAndSettle();
+    expect(store.state.conv(_chat).atEnd, isTrue);
+
+    // Rows below the one that is read were drawn when the chat opened, so
+    // they stand on the other side of it than the end of the list.
+    final scroll = Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    );
+    scroll.position.jumpTo(scroll.position.pixels - 900);
+    await tester.pumpAndSettle();
+    expect(store.state.conv(_chat).atEnd, isFalse);
+    final view = tester.getRect(log);
+    final read = [
+      for (var i = 0; i < 80; i++)
+        if (byId(ident('msg', _chat, posts[i].id)).evaluate().isNotEmpty) i,
+    ].firstWhere((i) => of(i).top >= view.top);
+    final top = of(read).top;
+    for (final (i, lines) in [
+      (read - 1, 6),
+      (read + 2, 7),
+      (read, 4),
+      (read - 1, 1),
+      (read + 2, 1),
+      (read - 1, 12),
+      // Taller than what the list keeps ready beyond the screen.
+      (read + 2, 90),
+      (read + 2, 1),
+    ]) {
+      await grow(i, lines);
+      expect(of(read).top, moreOrLessEquals(top), reason: '$i has $lines');
+      // The list moved, not the reader.
+      expect(store.state.conv(_chat).atEnd, isFalse);
+    }
+    // The window gets narrower and lower, and every line breaks anew.
+    tester.view.physicalSize = const Size(330, 420);
+    await tester.pump();
+    expect(
+      of(read).top - tester.getRect(log).top,
+      moreOrLessEquals(top - view.top),
+    );
+    // Closed and opened again, the chat stands where it was left.
+    store.dispatch(const SelectChat('#dev'));
+    await tester.pumpAndSettle();
+    expect(byId(ident('msg', _chat, posts[read].id)), findsNothing);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    expect(store.state.conv(_chat).atEnd, isFalse);
+    expect(
+      of(read).top - tester.getRect(log).top,
+      moreOrLessEquals(top - view.top, epsilon: 1),
+    );
+  });
+
+  testWidgets('a message taller than the window keeps its own top edge', (
+    tester,
+  ) async {
+    Row post(int i, int lines) =>
+        Row.fromJson({..._post('$i').toJson(), 'text': 'line\n' * lines});
+    final driver = _Driver()
+      ..chats = const [safeChannel, _private]
+      ..history = [for (var i = 0; i < 40; i++) post(i, i == 5 ? 200 : 1)];
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final log = find.byType(Log);
+    final scroll = await toFirstRow(tester, log);
+    final tall = byId(ident('msg', _chat, _post('5').id));
+    Rect view() => tester.getRect(log);
+    double top() => tester.getTopLeft(tall).dy - view().top;
+    scroll.jumpTo(scroll.pixels + top() + 700);
+    await tester.pumpAndSettle();
+    void fills() {
+      expect(top(), moreOrLessEquals(-700));
+      expect(tester.getBottomLeft(tall).dy, greaterThan(view().bottom));
+      expect(store.state.conv(_chat).atEnd, isFalse);
+    }
+
+    fills();
+    // Above it, below it, and at its own end.
+    for (final (i, lines) in [(4, 9), (6, 9), (4, 1), (5, 260), (5, 180)]) {
+      driver.history[i] = post(i, lines);
+      driver.push();
+      await tester.pump();
+      fills();
+    }
+    // A row comes in above, and the window gets lower.
+    driver.history = [_post('earlier', late: true), ...driver.history];
+    driver.push();
+    await tester.pump();
+    fills();
+    tester.view.physicalSize = const Size(900, 420);
+    await tester.pump();
+    fills();
+  });
+
+  testWidgets('other rows far back keep the reader and the ends right', (
+    tester,
+  ) async {
+    final posts = [for (var i = 0; i < 160; i++) _post('$i')];
+    final driver = _Driver()
+      ..chats = const [safeChannel, _private]
+      ..history = posts.sublist(0, 80);
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final log = find.byType(Log);
+    Finder row(int i) => byId(ident('msg', _chat, posts[i].id));
+    ScrollPosition place() => Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    ).position;
+    place().jumpTo(place().pixels - 900);
+    await tester.pumpAndSettle();
+    // Opened there, the list is not drawn down to its last row.
+    store.dispatch(const SelectChat('#dev'));
+    await tester.pumpAndSettle();
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final scroll = place();
+    final view = tester.getRect(log);
+    List<int> shown() => [
+      for (var i = 0; i < 80; i++)
+        if (row(i).evaluate().isNotEmpty)
+          if (tester.getRect(row(i)).overlaps(view)) i,
+    ];
+
+    // Rows that nobody sees: one long drag can reach the new end at once.
+    final (first, end) = (
+      tester.getRect(row(shown()[1])),
+      scroll.maxScrollExtent,
+    );
+    final read = shown()[1];
+    driver
+      ..history = posts.toList()
+      ..push();
+    await tester.pump();
+    expect(scroll.maxScrollExtent, greaterThan(end + 80 * 10));
+    expect(tester.getRect(row(read)), first);
+
+    // All rows on screen go.
+    final gone = shown();
+    driver
+      ..history.removeWhere(gone.map((i) => posts[i]).contains)
+      ..push();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(row(gone.last + 1)).top,
+      moreOrLessEquals(view.top, epsilon: 1),
+      reason: 'the next row stands on top',
+    );
+
+    // A paragraph longer than the screen becomes one line while it is read.
+    final long = gone.last + 1;
+    final at = driver.history.indexOf(posts[long]);
+    void lines(int count) => driver
+      ..history[at] = Row.fromJson({
+        ...posts[long].toJson(),
+        'text': 'line\n' * count,
+      })
+      ..push();
+    lines(90);
+    await tester.pumpAndSettle();
+    scroll.jumpTo(scroll.pixels + 700);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(row(long)).top, lessThan(view.top - 600));
+    expect(tester.getRect(row(long)).bottom, greaterThan(view.bottom));
+    lines(1);
+    await tester.pump();
+    expect(
+      tester.getRect(row(long)).top,
+      moreOrLessEquals(view.top, epsilon: 1),
+      reason: 'what was read of it stays',
+    );
+  });
+
+  testWidgets('rows that come with a jump to a quote leave its target', (
+    tester,
+  ) async {
+    final posts = [
+      for (var i = 0; i < 80; i++)
+        _post('$i', chat: _general, event: '$i'.padLeft(64, '0')),
+    ];
+    final reply = Row(
+      chat: _general,
+      id: '$_relay:reply',
+      author: _relay,
+      eventId: 'e' * 64,
+      text: 'answer',
+      status: 'received',
+      replyEvent: posts[30].eventId,
+    );
+    final driver = _Driver()
+      ..chats = _both
+      ..defaultChat = _general
+      ..replies = true
+      ..history = [...posts, reply];
+    await pumpApp(tester, core: driver);
+    await tester.pumpAndSettle();
+    await tester.tap(byId(ident('excerpt', _general, reply.id)));
+    // Before the next frame.
+    driver
+      ..history.insert(5, _post('late', chat: _general, event: 'f' * 64))
+      ..push();
+    await tester.pumpAndSettle();
+    final view = tester.getRect(find.byType(Log));
+    final target = tester.getRect(byId(ident('msg', _general, posts[30].id)));
+    expect(
+      target.top - view.top,
+      moreOrLessEquals(.3 * (view.height - target.height), epsilon: 1),
+    );
+  });
+
+  testWidgets('the last loaded row is not the newest while more follow', (
+    tester,
+  ) async {
+    final driver = _Driver()
+      ..chats = [
+        Chat.fromJson({...safeChannel.toJson(), 'unread': 5}),
+      ]
+      ..history = [
+        for (var i = 0; i < 80; i++)
+          Row.fromJson({
+            ..._post('$i', event: '$i'.padLeft(64, '0')).toJson(),
+            'place': 'p$i',
+          }),
+      ];
+    void loaded(Object? at, {required bool newer}) => driver
+      ..parts = {
+        _chat: {'limit': 200, 'at': at, 'has_newer': newer, 'arrival': 1},
+      }
+      ..push();
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final scroll = Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    ).position;
+    Future<void> toEnd() async {
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+
+    scroll.jumpTo(scroll.pixels - 600);
+    await tester.pumpAndSettle();
+    final read = driver.ops('displayed').length;
+    loaded(store.state.conv(_chat).at, newer: true);
+    await tester.pumpAndSettle();
+    await toEnd();
+    expect(byId(ident('msg', _chat, driver.history.last.id)), findsOneWidget);
+    final button = byId(ident('latest', _chat));
+    expect(button, findsOneWidget, reason: 'newer rows are not loaded');
+    expect(store.state.conv(_chat).atEnd, isFalse);
+    // Unread ones can stand above, where nobody has been.
+    expect(driver.ops('displayed'), hasLength(read));
+
+    // The button asks for the newest rows at once, not for more of these.
+    await tester.tap(button);
+    expect(store.state.conv(_chat).at, isNull);
+    loaded(null, newer: false);
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(store.state.conv(_chat).atEnd, isTrue);
+    expect(driver.ops('displayed'), hasLength(read + 1));
+  });
+
+  testWidgets('a part too small for the screen grows with one question', (
+    tester,
+  ) async {
+    final driver = _Driver()
+      ..history = [for (var i = 0; i < 8; i++) _post('$i')]
+      ..parts = {
+        _chat: {'limit': 8, 'has_older': true},
+      };
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    for (var frame = 0; frame < 4; frame++) {
+      await tester.pump();
+    }
+    expect(driver.ops('snapshot').map((op) => op['limit']).nonNulls, [200]);
+  });
+
+  testWidgets('a reader who goes on past the rows on their way asks again', (
+    tester,
+  ) async {
+    final driver = _Driver()
+      ..history = [
+        for (var i = 0; i < 240; i++)
+          Row.fromJson({..._post('$i').toJson(), 'place': 'p$i'}),
+      ]
+      ..parts = {
+        _chat: {'limit': 200, 'has_older': true},
+      };
+    int asked() =>
+        driver.ops('snapshot').where((op) => op['at'] != null).length;
+    final store = await pumpApp(tester, core: driver);
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    final scroll = Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    ).position;
+    // The answer has a hundred rows on each side of the place.
+    scroll.jumpTo(scroll.pixels - 300);
+    await tester.pumpAndSettle();
+    expect(asked(), 1);
+    scroll.jumpTo(scroll.pixels - 300);
+    await tester.pumpAndSettle();
+    expect(asked(), 1);
+    scroll.jumpTo(scroll.pixels - 4000);
+    await tester.pumpAndSettle();
+    expect(asked(), 2);
+  });
+
+  testWidgets('a chat that is being prepared says so and asks for no place', (
+    tester,
+  ) async {
+    final history = [
+      for (var i = 0; i < 80; i++)
+        Row.fromJson({..._post('$i').toJson(), 'place': 'p$i'}),
+    ];
+    final driver = _Driver()..history = [];
+    void loaded(Map<String, Object?> part) => driver
+      ..parts = {
+        _chat: {'limit': 200, 'has_older': true, ...part},
+      }
+      ..push();
+    List<Object?> asked() => [
+      for (final op in driver.ops('snapshot'))
+        if (op['chat'] == _chat) op['at'],
+    ];
+    final store = await pumpApp(tester, core: driver);
+    loaded({'prepared': 0.0});
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    expect(find.text('Lalia is preparing the messages (0%)…'), findsOneWidget);
+
+    // The newest rows are there long before all others.
+    driver.history = history;
+    loaded({'prepared': 0.456});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the messages'), findsNothing);
+    await toFirstRow(tester, find.byType(Log));
+    final note = find.text('Lalia is preparing older messages (45%)…');
+    expect(note.hitTestable(), findsOneWidget);
+    expect(find.textContaining('Loading'), findsNothing);
+    loaded({'prepared': 0.5, 'stopped': 'The disk is full.'});
+    await tester.pumpAndSettle();
+    await toFirstRow(tester, find.byType(Log));
+    expect(
+      find
+          .text('Lalia is preparing older messages (50%)…\nThe disk is full.')
+          .hitTestable(),
+      findsOneWidget,
+    );
+    expect(asked().nonNulls, isEmpty);
+
+    // The reader is still up there when the chat is ready.
+    loaded({});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('preparing'), findsNothing);
+    expect(asked().nonNulls, hasLength(1));
+  });
+
+  testWidgets('older messages are asked for once, and again after a failure', (
+    tester,
+  ) async {
+    final driver = _Driver()
+      ..history = [
+        for (var i = 0; i < 80; i++)
+          Row.fromJson({..._post('$i').toJson(), 'place': 'p$i'}),
+      ];
+    void loaded(Map<String, Object?> part) => driver
+      ..parts = {
+        _chat: {'limit': 200, 'has_older': true, ...part},
+      }
+      ..push();
+    List<Object?> asked() => [
+      for (final op in driver.ops('snapshot'))
+        if (op['chat'] == _chat) op['at'],
+    ];
+    final store = await pumpApp(tester, core: driver);
+    loaded({});
+    store.dispatch(const SelectChat(_chat));
+    await tester.pumpAndSettle();
+    expect(asked(), isEmpty);
+    final scroll = Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    ).position;
+    scroll.jumpTo(scroll.pixels - 300);
+    await tester.pumpAndSettle();
+    // The rows on screen are now held, whatever comes at the end.
+    final place = asked().single;
+    expect(place, startsWith('p'));
+    await toFirstRow(tester, find.byType(Log));
+    expect(find.text('Loading messages…').hitTestable(), findsOneWidget);
+    expect(asked(), [place]);
+
+    loaded({'at': place, 'failure': 'The disk is broken.'});
+    await tester.pumpAndSettle();
+    final failed = find.text('Could not load messages: The disk is broken.');
+    // It is taller than the note before it. What is read stays, so its first
+    // line is just above, and the button is on screen.
+    expect(find.text('Try again').hitTestable(), findsOneWidget);
+    await toFirstRow(tester, find.byType(Log));
+    expect(failed.hitTestable(), findsOneWidget);
+    expect(asked(), [place]);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(asked(), [place, place]);
+
+    loaded({'at': place, 'has_older': false});
+    await tester.pumpAndSettle();
+    await toFirstRow(tester, find.byType(Log));
+    expect(failed, findsNothing);
+    expect(
+      find.textContaining('This is the beginning of').hitTestable(),
+      findsOneWidget,
+    );
+
+    // A place from another version of the app leads to the newest messages.
+    loaded({'at': place, 'bad_place': true});
+    await tester.pumpAndSettle();
+    expect(asked(), [place, place, null]);
+    expect(store.state.conv(_chat).atEnd, isTrue);
+    loaded({});
+    await tester.pumpAndSettle();
+    expect(byId(ident('latest', _chat)), findsNothing);
+    expect(
+      byId(ident('msg', _chat, driver.history.last.id)).hitTestable(),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a row that comes above an open menu leaves it open', (
+    tester,
+  ) async {
+    final posts = [
+      for (var i = 0; i < 40; i++)
+        _post('$i', chat: _general, event: '$i'.padLeft(64, '0')),
+    ];
+    posts[39] = Row.fromJson({...posts[39].toJson(), 'text': 'line\n' * 20});
+    final driver = _Driver()
+      ..chats = _both
+      ..defaultChat = _general
+      ..replies = true
+      ..history = posts.toList();
+    final store = await pumpApp(tester, core: driver);
+    await tester.pumpAndSettle();
+    final scroll = Scrollable.of(
+      tester.element(find.bySubtype<SliverList>().first),
+    ).position;
+    scroll.jumpTo(scroll.pixels - 100);
+    await tester.pumpAndSettle();
+    await tester.tap(byId(ident('actions', _general, posts[39].id)));
+    await tester.pumpAndSettle();
+    // Below the line that is read, and above the message of the menu.
+    driver
+      ..history.insert(
+        38,
+        _post('late', chat: _general, event: 'f' * 64, late: true),
+      )
+      ..push();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply in General'));
+    await tester.pumpAndSettle();
+    expect(store.state.conv(_general).quote, posts[39].eventId);
+
+    // The next ones stand in the other half of the list. A screen reader goes
+    // through both in order.
+    driver
+      ..history.addAll([
+        for (final id in ['a', 'b']) _post(id, chat: _general, event: id * 64),
+      ])
+      ..push();
+    await tester.pumpAndSettle();
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final places = {
+      for (final (i, row) in driver.history.indexed)
+        ident('msg', _general, row.id): i,
+    };
+    final heard = <int>[];
+    for (final node in tester.semantics.simulatedAccessibilityTraversal()) {
+      for (SemanticsNode? n = node; n != null; n = n.parent) {
+        if (places[n.identifier] case final i?) heard.add(i);
+      }
+    }
+    expect(heard, containsAllInOrder([40, 41, 42]));
+    expect(heard, heard.toList()..sort());
   });
 
   test('network identity isolates pending sends and drafts on a push', () {
@@ -4516,65 +4899,6 @@ void main() {
     expect(store.state.conv(_chat).otherDrafts, isEmpty);
     expect(store.state.conv(_private.id).draft, 'private to the pair');
     expect(driver.ops('submit'), isEmpty);
-  });
-
-  test('a network cannot open or replace a pair’s note archive', () async {
-    final dir = Directory.systemTemp.createTempSync('network-notes-');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final lock = File('${dir.path}/$_local-$_network.json.lock')..createSync();
-    final saved = File('${lock.path}.drafts/saved');
-    final docs = ReferenceMachine().handle({'op': 'snapshot'}).docs!;
-    final key = noteLink('#dev', 'notes');
-    final pair = _Driver(stateFile: dir.path)
-      ..network = null
-      ..chats = const [_private]
-      ..docs = docs;
-    final private = Store(pair, clientId: 'pair');
-    try {
-      expect(await private.flushDrafts(), isTrue);
-      pair.hold = true;
-      private.dispatch(const OpenNote('#dev', 'notes'));
-      private.dispatch(NoteInput(key, const Typed('private', 7, 7)));
-      expect(await private.flushDrafts(), isTrue);
-    } finally {
-      await private.close();
-      await pair.close();
-    }
-    final original = saved.readAsBytesSync();
-    final driver = _Driver(stateFile: dir.path)..docs = docs;
-    final drafts = NoteDrafts(LocalDraftFile(dir.path));
-    final store = Store(driver, clientId: 'public', drafts: drafts);
-    try {
-      expect(await store.flushDrafts(), isTrue);
-      expect(store.unavailableDrafts, isEmpty);
-      expect(store.state.notes, isEmpty);
-      store.dispatch(const OpenNote('#dev', 'notes'));
-      store.dispatch(NoteInput(key, const Typed('public', 6, 6)));
-      expect(store.state.notes, isEmpty);
-      expect(driver.ops('edit'), isEmpty);
-      expect(await store.flushDrafts(), isTrue);
-      expect(drafts.write, throwsA(DraftFailure.identity));
-      // Even a malformed combined identity cannot resolve the pair's path.
-      final mixed = (
-        simulated: false,
-        localEndpoint: _local,
-        remoteEndpoint: _network,
-        networkId: _network,
-      );
-      final file = LocalDraftFile(dir.path);
-      addTearDown(file.close);
-      expect(() => file.open(mixed), throwsA(DraftFailure.identity));
-      final storage = DraftStorage(file);
-      expect(() => storage.open(mixed), throwsA(DraftFailure.identity));
-      expect(
-        () => storage.replace(const DraftCheckpoint()),
-        throwsA(DraftFailure.identity),
-      );
-    } finally {
-      await store.close();
-      await driver.close();
-    }
-    expect(saved.readAsBytesSync(), original);
   });
 
   test(
@@ -4732,6 +5056,8 @@ void main() {
         expect(first.state.conv(_chat).draft, 'newer');
         first.dispatch(const Submit(_chat));
         first.dispatch(const DraftChanged(_chat, 'latest', 3, 1));
+        // The save is tried again first, and refused again.
+        expect(await first.flushDrafts(), isFalse);
         expect(driver.ops('submit').map((post) => post['text']), [
           'older',
           'newer',
@@ -4751,8 +5077,6 @@ void main() {
         expect(first.draftError, isNotNull);
         expect(disk.readAsBytesSync(), before);
         blocker.deleteSync();
-        first.dispatch(const ReviewDrafts());
-        first.retryDrafts();
         expect(await first.flushDrafts(), isTrue);
         expect(driver.ops('submit'), hasLength(2));
         await first.close();

@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/links.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/model.dart';
 
@@ -13,54 +12,6 @@ Command incoming(String chat, String id, {String text = 'hello'}) =>
     Command.incoming(chat: chat, id: id, author: 'mira', text: text, ts: 1);
 
 void main() {
-  for (final passOn in [false, true]) {
-    testWidgets('focus without a tap activates a note but cannot undo a '
-        'pending chat move (passOn: $passOn)', (tester) async {
-      final store = await pumpApp(
-        tester,
-        size: const Size(1900, 900),
-        passOn: passOn,
-      );
-      store.dispatch(const SelectChat('#dev', beside: true));
-      final note = noteLink('#dev', 'notes');
-      store.dispatch(const OpenNote('#dev', 'notes', beside: true));
-      store.dispatch(const DraftChanged('#general', 'keep', 4, 4));
-      await tester.pump();
-      await tester.pump();
-      expect(typingIn(tester), ['#general']);
-      FocusNode node(String id) =>
-          tester.widget<TextField>(composer(id)).focusNode!;
-
-      // The platform moves the caret without invoking TextField.onTap.
-      node(note).requestFocus();
-      await tester.pumpAndSettle();
-      expect(store.state.activeChat, note);
-      tester.testTextInput.enterText('note');
-      await tester.pump();
-      await tester.tap(pane('#dev'));
-      await tester.pumpAndSettle();
-      expect(store.state.activeChat, '#dev');
-      expect(store.state.notes[note]!.text, 'note');
-      tester.testTextInput.enterText('here');
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pump();
-      expect(store.state.rowsOf('#dev').last.text, 'here');
-      expect(store.state.conv('#general').draft, 'keep');
-      expect(store.state.rowsOf('#general'), isEmpty);
-
-      // A late focus request in the old frame must not redirect the move.
-      store.dispatch(const FocusItem('#general'));
-      node(note).requestFocus();
-      FocusManager.instance.applyFocusChangesIfNeeded();
-      expect(node(note).hasPrimaryFocus, isTrue);
-      expect(store.state.activeChat, '#general');
-      await tester.pump();
-      await tester.pump();
-      expect(typingIn(tester), ['#general']);
-      expect(store.state.activeChat, '#general');
-    });
-  }
-
   testWidgets('the picker opens with the keyboard in its field', (
     tester,
   ) async {
@@ -96,36 +47,6 @@ void main() {
     expect(field.focusNode!.hasFocus, isTrue);
   });
 
-  testWidgets(
-    'switcher arrows choose a message and search stays in that pane',
-    (tester) async {
-      final store = await pumpApp(tester);
-      await tester.enterText(composer('#general'), 'keep this');
-      say(store, '#dev', 'first', 'Trail map');
-      say(store, '#general', 'second', 'Trail loop');
-      await chord(tester, LogicalKeyboardKey.keyK, control: true);
-      await tester.pumpAndSettle();
-      tester.testTextInput.enterText('trail');
-      await tester.pumpAndSettle();
-      await tester.tap(byId('filter:messages'));
-      await tester.pumpAndSettle();
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump();
-      say(store, '#general', 'third', 'Trail update');
-      await tester.pumpAndSettle();
-      await chord(tester, LogicalKeyboardKey.enter, shift: true);
-      await tester.pumpAndSettle();
-      expect(store.state.activeChat, '#dev');
-      expect(store.state.visible('#general'), isTrue);
-      expect(find.text('1 of 1'), findsOneWidget);
-      expect(store.state.conv('#general').draft, 'keep this');
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(typingIn(tester), ['#dev']);
-      expect(store.state.rowsOf('#dev'), hasLength(1));
-    },
-  );
-
   testWidgets('the search keeps the keyboard whatever is found', (
     tester,
   ) async {
@@ -139,29 +60,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.state.finding?.query, text);
     }
-  });
-
-  testWidgets('opening a note beside search keeps the search keyboard', (
-    tester,
-  ) async {
-    final store = await pumpApp(tester, size: const Size(1280, 800));
-    await chord(tester, LogicalKeyboardKey.keyF, control: true);
-    await tester.pumpAndSettle();
-    tester.testTextInput.enterText('ridge');
-    await tester.pumpAndSettle();
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await click(tester, byId('doc:#dev:notes'));
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.pumpAndSettle();
-    checkScreen(tester, store.state, 'note beside search');
-    await chord(tester, LogicalKeyboardKey.keyF, control: true);
-    await tester.pumpAndSettle();
-    expect(store.state.activeSpace.columns, hasLength(2));
-    expect(store.state.finding?.query, 'ridge');
-    tester.testTextInput.enterText('trail');
-    await tester.pump();
-    expect(store.state.finding?.query, 'trail');
-    expect(store.state.conv('#general').draft, isEmpty);
   });
 
   testWidgets('closing Account opened from search restores browser focus', (
@@ -212,10 +110,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No matches'), findsOneWidget);
     checkScreen(tester, store.state, 'in conversation');
-    await tester.tap(find.byTooltip('Search all conversations'));
-    await tester.pumpAndSettle();
-    expect(textIn('picker-query', 'no such place'), findsOneWidget);
-    expect(find.text('No matches'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(typingIn(tester), ['#general']);

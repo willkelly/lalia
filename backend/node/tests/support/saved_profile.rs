@@ -7,8 +7,16 @@ use lalia_proto::roster::{AudienceKind, Role};
 pub mod common;
 use common::*;
 
+/// The one device that belongs to nobody. No synthetic roster has a member's
+/// device by this number where entries are written.
+pub const BRIDGE: u8 = 8;
+
 // Devices 1 and 3 belong to the same member in every synthetic roster.
 pub fn fixture_author(device: DeviceId) -> AuthorId {
+    static OUTSIDE: std::sync::LazyLock<DeviceId> = std::sync::LazyLock::new(|| seed_dev(BRIDGE));
+    if device == *OUTSIDE {
+        return AuthorId::Device(device);
+    }
     static DEVICES: std::sync::LazyLock<[DeviceId; 4]> =
         std::sync::LazyLock::new(|| [1, 2, 3, 4].map(seed_dev));
     let [local, remote, sibling, second] = *DEVICES;

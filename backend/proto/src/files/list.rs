@@ -1,5 +1,6 @@
 //! What is in a shared folder, as the file that its entry names
 //! (`doc/design/folders.md` 2.3). Both sides use these same rules.
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use minicbor::{Decode, Decoder, Encode};
@@ -121,4 +122,43 @@ pub fn read_list(bytes: &[u8]) -> Option<Vec<ListedFile>> {
         }
     }
     Some(files.into_values().collect())
+}
+
+/// What has become of a file between two lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Added,
+    Changed,
+    Gone,
+}
+
+/// What differs between two lists that `read_list` has read. A file that only
+/// became ready, or is not ready now, has not changed.
+pub fn compare_lists<'a>(
+    before: &'a [ListedFile],
+    now: &'a [ListedFile],
+) -> Vec<(&'a ListedFile, Change)> {
+    let (mut before, mut now) = (before.iter().peekable(), now.iter().peekable());
+    let mut found = Vec::new();
+    loop {
+        let order = match (before.peek(), now.peek()) {
+            (None, None) => return found,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(old), Some(new)) => old.file.path.cmp(&new.file.path),
+        };
+        let old = before.next_if(|_| order != Ordering::Greater);
+        let new = now.next_if(|_| order != Ordering::Less);
+        let change = match (old, new) {
+            (Some(old), Some(new)) => {
+                let contents = old.file.hash.zip(new.file.hash);
+                contents
+                    .is_some_and(|(old, new)| old != new)
+                    .then_some((new, Change::Changed))
+            }
+            (Some(old), None) => Some((old, Change::Gone)),
+            (None, new) => new.map(|new| (new, Change::Added)),
+        };
+        found.extend(change);
+    }
 }

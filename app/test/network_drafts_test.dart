@@ -110,7 +110,7 @@ void main() {
     final store = Store(
       wire,
       clientId: 'test',
-      drafts: NetworkDrafts(DraftWorker(dir.path)),
+      drafts: SessionDrafts(DraftWorker(dir.path)),
     )..dispatch(CoreSnapshot(_snapshot(chats, rows: rows, replies: replies)));
     addTearDown(() async {
       await store.close();
@@ -142,6 +142,23 @@ void main() {
     expect((c.draft, c.selBase, c.selExtent), ('unfinished', 7, 2));
   });
 
+  test('a mixed identity opens no draft file', () {
+    List<String> files() => [for (final f in dir.listSync()) f.path]..sort();
+    final before = files();
+    final file = LocalDraftFile(dir.path);
+    addTearDown(file.close);
+    expect(
+      () => file.open((
+        simulated: false,
+        localEndpoint: _local,
+        remoteEndpoint: _network,
+        networkId: _network,
+      )),
+      throwsA(DraftFailure.identity),
+    );
+    expect(files(), before);
+  });
+
   for (final (kind, id) in [
     ('Discord', '#discord-9007199254740993-18446744073709551615'),
     ('native', '#native-${'a' * 64}'),
@@ -171,7 +188,7 @@ void main() {
           final store = Store(
             wire,
             clientId: 'test',
-            drafts: NetworkDrafts(DraftWorker(dir.path)),
+            drafts: SessionDrafts(DraftWorker(dir.path)),
           )..dispatch(CoreSnapshot(snapshot));
           addTearDown(store.close);
           expect(await store.flushDrafts(), isTrue);
@@ -381,7 +398,7 @@ void main() {
         status: 'sent',
       );
       if (read() case {
-        'chats': [{'drafts': [_, _, final List<Object?> submitted]}],
+        'chats': [{'drafts': [final List<Object?> submitted, _]}],
       }) {
         // An older client may have duplicated a copy or edited its payload
         // while preserving our opaque extension.
@@ -816,12 +833,12 @@ void main() {
     next.dispatch(const OpenPicker());
     expect(next.state.dialog, isA<PickerDialog>());
     expect(await next.requestExit(), isFalse);
-    expect(next.exitBlocked, isFalse);
+    expect(next.exitWarning, isNull);
     next.dispatch(const Escape());
     expect(await next.requestExit(), isFalse);
     expect(next.state.dialog, isA<DraftsDialog>());
     expect(next.state.conv(_other.id).draft, 'new');
-    expect(await next.requestExit(forSetup: true), isFalse);
+    expect(await next.requestExit(button: 'Open account setup'), isFalse);
     expect(saved.readAsBytesSync(), original);
   });
 
@@ -891,7 +908,7 @@ void main() {
       Store start(String prefix, List<Row> rows) => Store(
         wire,
         clientId: prefix,
-        drafts: NetworkDrafts(NetworkDraftStorage(_Disk(dir.path))),
+        drafts: SessionDrafts(NetworkDraftStorage(_Disk(dir.path))),
       )..dispatch(CoreSnapshot(_snapshot([safeChannel], rows: rows)));
       var store = start('first', []);
       try {
@@ -996,7 +1013,7 @@ void main() {
       final store = Store(
         wire,
         clientId: 'burst',
-        drafts: NetworkDrafts(NetworkDraftStorage(disk)),
+        drafts: SessionDrafts(NetworkDraftStorage(disk)),
       )..dispatch(CoreSnapshot(initial));
       final keep = <String>[];
       const chat = '#safe-mode';
@@ -1061,8 +1078,6 @@ void main() {
         }
         expect(saved.readAsBytesSync(), before);
         disk.full = false;
-        store.dispatch(const ReviewDrafts());
-        store.retryDrafts();
         expect(await store.flushDrafts(), isTrue);
         expect(wire.ops('submit'), sent);
       } finally {

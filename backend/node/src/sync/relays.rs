@@ -1,11 +1,11 @@
 //! Which relays iroh may choose our home from. An operator that fails us
 //! stays out of the map until a check of our own shows that it admits this
 //! device: iroh would keep picking a relay that answers probes and refuses us.
-use super::{Node, facts::Observation, profile::Relays};
-use crate::link_io::IoFuture;
+use super::{Node, facts::Observation, online::Online, profile::Relays};
+use crate::link_io::{self, IoFuture};
 use crate::link_timer::LinkClock;
 use iroh::{Endpoint, RelayConfig, RelayUrl, Watcher, endpoint::RelayStatus};
-use lalia_proto::link::spread;
+use lalia_proto::link::Backoff;
 use n0_future::StreamExt;
 use std::{
     collections::BTreeSet,
@@ -58,7 +58,7 @@ struct Operator {
     place: Place,
     /// The next wait. Only a connection as our home shows that the relay
     /// works, so passing a check does not shorten it.
-    wait: u64,
+    wait: Backoff,
     shown: Shown,
     connected: bool,
     answers: bool,
@@ -66,8 +66,7 @@ struct Operator {
 
 impl Operator {
     fn fail(&mut self, now: u64, jitter: u8) {
-        self.place = Place::Waiting(now.saturating_add(spread(self.wait, jitter)));
-        self.wait = (self.wait * 2).min(LAST_WAIT);
+        self.place = Place::Waiting(self.wait.failed([FIRST_WAIT, LAST_WAIT], now, jitter));
     }
 }
 
@@ -83,7 +82,7 @@ impl Default for Plan {
     fn default() -> Self {
         let operator = Operator {
             place: Place::In,
-            wait: FIRST_WAIT,
+            wait: Backoff::default(),
             shown: Shown::Home,
             connected: false,
             answers: false,
@@ -119,7 +118,7 @@ impl Plan {
             operator.connected = home == Home::Connected;
             match (home, operator.place) {
                 (Home::Connected, Place::In) => {
-                    operator.wait = FIRST_WAIT;
+                    operator.wait = Backoff::default();
                     operator.shown = Shown::Home;
                 }
                 (Home::Failed, Place::In) => {
@@ -165,9 +164,9 @@ impl Plan {
                 Place::In => {}
                 Place::Waiting(_) => {
                     operator.place = Place::Checking(now.saturating_add(CHECK_LIMIT));
-                    operator.wait = FIRST_WAIT;
+                    operator.wait = Backoff::default();
                 }
-                Place::Checking(_) => operator.wait = FIRST_WAIT,
+                Place::Checking(_) => operator.wait = Backoff::default(),
             }
         }
     }
@@ -264,12 +263,15 @@ async fn next_answer(checks: &mut Checks<'_>) -> (usize, anyhow::Result<()>) {
 
 pub(super) async fn track(
     weak: Weak<Node>,
-    clock: Arc<dyn LinkClock>,
-    endpoint: Endpoint,
+    clock: &dyn LinkClock,
+    Online {
+        endpoint,
+        transport,
+        ..
+    }: Online,
     relays: Arc<Relays>,
 ) {
     let Some(node) = weak.upgrade() else { return };
-    let transport = node.driver.transport.clone();
     let registered = node.driver.registered.clone();
     drop(node);
     let mut reports = endpoint.net_report().stream();
@@ -280,6 +282,7 @@ pub(super) async fn track(
     loop {
         let old = plan;
         let mut new_home = false;
+        let mut admitted = None;
         let due = async {
             match old.next_due() {
                 Some(at) => clock.until(at).await,
@@ -308,13 +311,30 @@ pub(super) async fn track(
                     .collect();
                 new_home = !now.is_subset(&connected);
                 connected = now;
+                // One that admits us counts more than one that does not.
+                let mut ours = statuses.iter().filter(|s| relays.operators.contains(s.url()));
+                if home.contains(&Home::Connected) {
+                    admitted = Some(true);
+                } else if ours.any(|s| s.auth_denied_reason().is_some()) {
+                    admitted = Some(false);
+                }
             },
             () = registered.notified() => plan.check_now(clock.now(), |_| true),
             (i, result) = next_answer(&mut checks) => {
                 tracing::debug!(relay = %relays.operators[i], ?result, "relay checked");
                 plan.checked(i, result.is_ok(), clock.now(), clock.jitter());
+                admitted = match &result {
+                    Ok(()) => Some(true),
+                    Err(error) => link_io::turned_away(error).then_some(false),
+                };
             },
             () = due => plan.tick(clock.now(), clock.jitter()),
+        }
+        if let Some(admitted) = admitted {
+            let Some(node) = weak.upgrade() else { return };
+            if node.relay_answered(admitted).is_err() {
+                return;
+            }
         }
         for (i, url) in relays.operators.iter().enumerate() {
             let place = plan.operators[i].place;

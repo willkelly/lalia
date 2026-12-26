@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 import logging
 import re
+import unicodedata
 
 
 CHANNEL_NAME_CHANGE = 4
@@ -50,6 +51,44 @@ def valid_title(name):
     # 100 Unicode scalars fit the signer's 400-byte UTF-8 limit.
     return (isinstance(name, str) and 1 <= len(name) <= 100 and not name.isspace()
             and not _CONTROL.search(name) and not _URL.search(name))
+
+
+_BLANK = "\u115f\u1160\u2800\u3164\uffa0"  # Letters and symbols that show nothing.
+
+
+def _signs(text):
+    """The visible signs. An emoji can be made of many characters."""
+    signs = []
+    for c in text:
+        flag = "\U0001f1e6" <= c <= "\U0001f1ff"
+        if signs and (
+                unicodedata.category(c)[0] == "M" or "\U0001f3fb" <= c <= "\U0001f3ff"
+                or "\U000e0020" <= c <= "\U000e007f" or "\u200d" in (c, signs[-1][-1])
+                or flag and len(signs[-1]) == 1 and "\U0001f1e6" <= signs[-1] <= "\U0001f1ff"):
+            signs[-1] += c
+        else:
+            signs.append(c)
+    return signs
+
+
+def shown_name(name, channel):
+    """A Discord channel's name without what no name may have. Never an
+    identity: two channels may have the same one, and any may change."""
+    name = _CONTROL.sub("", name).strip() if isinstance(name, str) else ""
+    if all(c in _BLANK or unicodedata.category(c)[0] in "CMZ" for c in name):
+        return f"discord {channel}"
+    return name
+
+
+def fitted(name, channel, room):
+    """The one form in which Lalia gets that name, in so many bytes. Only the
+    core knows how many: the bridge's program says it."""
+    if len(name.encode()) <= room:
+        return name
+    signs = _signs(name)
+    while len("".join([*signs, "…"]).encode()) > room and signs:
+        signs.pop()
+    return "".join([*signs, "…"]) if signs else f"discord {channel}"
 
 
 class _Phase(Enum):

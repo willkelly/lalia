@@ -19,6 +19,10 @@
   variant lalia_release::Answer::SameOrOlder
   variant lalia_release::Answer::UnknownKey
   variant lalia_release::Answer::Unreadable
+  variant lalia_release::Failed::Busy
+  variant lalia_release::Failed::Damaged
+  variant lalia_release::Failed::Disk(io::Error)
+  variant lalia_release::Failed::Source(io::Error)
   variant lalia_release::Refused::Hash
   variant lalia_release::Refused::Kind
   variant lalia_release::Refused::Length
@@ -41,17 +45,20 @@ impl Clone for lalia_release::Keys
 impl Clone for lalia_release::Manifest
 impl Clone for lalia_release::Refused
 impl Clone for lalia_release::Unreadable
+impl Clone for lalia_release::Versions
 impl Copy for lalia_release::BadKeys
 impl Copy for lalia_release::Refused
 impl Copy for lalia_release::Unreadable
 impl Debug for lalia_release::Answer
 impl Debug for lalia_release::BadKeys
 impl Debug for lalia_release::Built
+impl Debug for lalia_release::Failed
 impl Debug for lalia_release::File
 impl Debug for lalia_release::Keys
 impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
 impl Debug for lalia_release::Unreadable
+impl Debug for lalia_release::Versions
 impl Display for lalia_release::BadKeys
 impl Display for lalia_release::Unreadable
 impl Eq for lalia_release::Answer
@@ -62,6 +69,7 @@ impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
 impl Error for lalia_release::BadKeys
 impl Error for lalia_release::Unreadable
+impl From<Error> for lalia_release::Failed
 impl From<Refused> for lalia_release::Answer
 impl From<Refused> for lalia_release::Refused
 impl PartialEq for lalia_release::Answer
@@ -77,7 +85,9 @@ impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
 pub enum lalia_release::Answer
+pub enum lalia_release::Failed
 pub enum lalia_release::Refused
+pub fn lalia_release::no_way_back() -> io::Result<()>
 pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<crate::manifest::Manifest, Refused>
 pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
 pub lalia_release::Built::fn find(library: &[u8]) -> Option<Self>
@@ -86,6 +96,12 @@ pub lalia_release::Keys::fn lines(self: &Self) -> impl Iterator<Item = String>
 pub lalia_release::Keys::fn read(text: &str) -> Result<Self, BadKeys>
 pub lalia_release::Keys::fn sha256(self: &Self) -> [u8; 32]
 pub lalia_release::Manifest::fn write(self: &Self) -> Result<String, Unreadable>
+pub lalia_release::Versions::fn is_ready(self: &Self, version: u64) -> bool
+pub lalia_release::Versions::fn load(self: &Self, version: u64, file: &File, source: impl Read, progress: impl FnMut(u64)) -> Result<(), Failed>
+pub lalia_release::Versions::fn mark_opened(self: &Self) -> io::Result<()>
+pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
+pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
+pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
 pub mod lalia_release
 pub struct lalia_release::BadKeys
 pub struct lalia_release::Built
@@ -93,12 +109,16 @@ pub struct lalia_release::File
 pub struct lalia_release::Keys
 pub struct lalia_release::Manifest
 pub struct lalia_release::Unreadable
+pub struct lalia_release::Versions
 pub use lalia_release::Answer (= answer::Answer)
 pub use lalia_release::BadKeys (= keys::BadKeys)
 pub use lalia_release::Built (= built::Built)
+pub use lalia_release::Failed (= versions::Failed)
 pub use lalia_release::File (= manifest::File)
 pub use lalia_release::Keys (= keys::Keys)
 pub use lalia_release::Manifest (= manifest::Manifest)
 pub use lalia_release::Refused (= signature::Refused)
 pub use lalia_release::Unreadable (= manifest::Unreadable)
+pub use lalia_release::Versions (= versions::Versions)
+pub use lalia_release::no_way_back (= versions::no_way_back)
 pub use lalia_release::open (= signature::open)

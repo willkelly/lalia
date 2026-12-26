@@ -1,19 +1,19 @@
 //! Typed store observations and paged snapshots from a pinned read transaction.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::db::Connection;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use lalia_contract::{
-    DraftRecord, FeatureDef, FeatureOps, StoreDamageRow, WindowCursor, WindowPage, WindowReadError,
+    DraftRecord, FeatureDef, FeatureOps, StoreDamageRow, WindowCursor, WindowPage, WindowPart,
+    WindowReadError,
 };
-use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
+use lalia_proto::chat::AuthorId;
+use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, NetworkId};
 use lalia_proto::personal::AlertLevel;
 use lalia_proto::sync_gate::FeatureLabel;
-use rusqlite::{
-    MAIN_DB, OpenFlags, OptionalExtension, Row, params, params_from_iter, types::Value,
-    wal::CheckpointMode,
-};
+use rusqlite::{MAIN_DB, OpenFlags, Row, params_from_iter, types::Value, wal::CheckpointMode};
 
 pub use crate::checkpoint::CHECKPOINT_PAGES;
 use crate::rebuild::{ChatRunState, damage_from_row};
@@ -21,14 +21,23 @@ pub use crate::sqlite::{
     AutoVacuum, Encoding, JournalMode, LockingMode, SecureDelete, SqliteSettings, Synchronous,
     TempStore,
 };
-use crate::tx::{next_sequence, stored_version};
+use crate::tx::stored_version;
 pub use crate::work::LiveWork;
-use crate::{CURRENT_VIEW_VERSION, CoreConfig, CoreStore, RebuildWorker};
+use crate::{CoreConfig, CoreStore, RebuildWorker};
 
 mod clock;
 mod measurement;
+#[cfg(feature = "convert")]
+pub mod old;
 mod sync;
 pub use crate::worker::observe::{ChatWorkerInfo, WorkerObservation};
+
+/// The network that a store was made for.
+fn network(db: &Connection) -> Result<NetworkId> {
+    let saved = crate::meta::read::<Vec<u8>>(db, "store_mode")?.context("missing store mode")?;
+    let id = saved.get(4..36).context("damaged store mode")?;
+    Ok(NetworkId::from_bytes(id.try_into()?))
+}
 
 /// Runs one statement on a store behind the back of its node, open or not: a
 /// full disk, a damaged entry, or a count. Returns the first number that it
@@ -98,14 +107,19 @@ impl CoreStore {
         feature: FeatureLabel,
         item_key: &[u8],
     ) -> Result<Option<i64>> {
+        let found = crate::ordinary::find(&self.conn, chat, feature, item_key)?;
+        Ok(found.first().map(|(at, _)| at.place))
+    }
+
+    /// The rows of `items` that the chat's present run, or a live write
+    /// during it, has written, and the messages that need none.
+    pub fn rows_of_run(&self, chat: AudienceId) -> Result<std::collections::BTreeSet<i64>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT place FROM items WHERE chat = ?1 AND feature = ?2 AND is_damage = 0 AND item = ?3",
-                params![chat.as_bytes().as_slice(), i64::from(feature.to_tag()), item_key],
-                |r| r.get(0),
-            )
-            .optional()?)
+            .prepare("SELECT row FROM items WHERE chat=(SELECT short FROM names WHERE id=?1) AND generation=(SELECT generation FROM chats WHERE chat=?1)
+                 UNION ALL SELECT -nr FROM entries WHERE chat=(SELECT short FROM names WHERE id=?1) AND item IS NULL AND nr>=1 AND mark=0")?
+            .query_map([chat.as_bytes().as_slice()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// `rebuild_view`, measured.
@@ -124,15 +138,7 @@ impl CoreStore {
         author: DeviceId,
         event_id: EventId,
     ) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT envelope_cbor FROM accepted_entries
-             WHERE audience_id=?1 AND author_device=?2 AND event_id=?3",
-                params![aud.as_bytes(), author.as_bytes(), event_id.as_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?)
+        Ok(crate::tx::saved_original(&self.conn, aud, author, event_id)?.map(|r| r.raw))
     }
 
     /// Count all SQL result rows and VM steps until finish, including
@@ -157,7 +163,19 @@ impl CoreStore {
         before: Option<&WindowCursor>,
         limit: usize,
     ) -> std::result::Result<WindowPage, WindowReadError> {
-        self.window_with_worker::<F>(chat, &RebuildWorker::default(), None, before, limit, None)
+        let part = before.map_or(WindowPart::Newest, WindowPart::Before);
+        self.window_with_worker::<F>(chat, &RebuildWorker::default(), None, part, limit, None)
+    }
+}
+
+impl crate::search::SearchReader {
+    /// What a search reads, counted as for a store.
+    pub fn measured<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> Result<(T, LiveWork)> {
+        let meter = crate::work::Meter::default();
+        meter.install(&mut self.db)?;
+        meter.start_live()?;
+        let answer = run(self);
+        Ok((answer, meter.finish_live()?))
     }
 }
 
@@ -207,7 +225,6 @@ pub struct SnapshotEntry {
     pub first: i64,
     pub author: Vec<u8>,
     pub stamp: Option<i64>,
-    pub received: i64,
     pub payload: Vec<u8>,
     pub version: SnapshotVersion,
 }
@@ -296,7 +313,7 @@ impl Section {
         order: &[&'static str],
         mut read: impl FnMut(&Row<'_>) -> Result<T>,
     ) -> Result<Vec<T>> {
-        if self.done {
+        if self.done || limit == 0 {
             return Ok(Vec::new());
         }
         let columns = order.join(",");
@@ -310,7 +327,7 @@ impl Section {
         while page.len() < limit {
             let clause = if self.key.is_empty() { "" } else { &seek };
             let sql = format!("SELECT * FROM ({select}){clause} ORDER BY {columns} LIMIT ?");
-            let mut stmt = db.raw().prepare(&sql)?;
+            let mut stmt = db.prepare_built(&sql)?;
             let take = (limit - page.len()).min(crate::REBUILD_CHUNK_SIZE);
             let max = Value::Integer(i64::try_from(take)?);
             let end = page.len() + take;
@@ -332,8 +349,7 @@ impl Section {
         }
         let more = format!("SELECT 1 FROM ({select}){seek} ORDER BY {columns} LIMIT 1");
         self.done = !db
-            .raw()
-            .prepare(&more)?
+            .prepare_built(&more)?
             .exists(params_from_iter(self.chat.iter().chain(&self.key)))?;
         Ok(page)
     }
@@ -351,7 +367,7 @@ fn post_count(db: &Connection, chat: &[u8]) -> Result<u64> {
         items.page(
             db,
             crate::REBUILD_CHUNK_SIZE,
-            "SELECT feature,is_damage,item,is_damage=0 FROM items WHERE chat=?",
+            "SELECT feature,is_damage,item,is_damage=0 FROM items WHERE chat=(SELECT short FROM names WHERE id=?)",
             &["feature", "is_damage", "item"],
             |row| {
                 count += u64::from(row.get::<_, bool>(3)?);
@@ -359,12 +375,153 @@ fn post_count(db: &Connection, chat: &[u8]) -> Result<u64> {
             },
         )?;
     }
+    let mut ordinary = Section {
+        chat: Some(Value::Blob(chat.to_vec())),
+        ..Section::default()
+    };
+    while !ordinary.done {
+        ordinary.page(
+            db,
+            crate::REBUILD_CHUNK_SIZE,
+            "SELECT feature,stamp,nr FROM entries INDEXED BY idx_entries_ordinary
+             WHERE chat=(SELECT short FROM names WHERE id=?) AND item IS NULL AND nr>=1",
+            &["feature", "stamp", "nr"],
+            |_| {
+                count += 1;
+                Ok(())
+            },
+        )?;
+    }
     Ok(count)
+}
+
+fn saved_item(db: &Connection, row: i64) -> Result<SnapshotItem> {
+    Ok(db
+        .prepare(
+            "SELECT i.row,(SELECT id FROM names WHERE short=i.chat),i.feature,i.is_damage,(SELECT key FROM item_bytes WHERE key_no=i.item),i.status,i.stamp,i.place,i.time,i.after,
+                    i.unread,i.changed,i.data,t.text,i.count FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
+        )?
+        .query_row([row], |r| {
+            Ok(SnapshotItem {
+                row: r.get(0)?,
+                chat: r.get(1)?,
+                feature: r.get(2)?,
+                is_damage: r.get(3)?,
+                item: r.get(4)?,
+                status: r.get(5)?,
+                stamp: r.get(6)?,
+                place: r.get(7)?,
+                time: r.get(8)?,
+                after: r.get(9)?,
+                unread: r.get(10)?,
+                count: r.get(14)?,
+                changed: r.get(11)?,
+                data: r.get(12)?,
+                text: r.get(13)?,
+            })
+        })?)
+}
+
+/// A message without a row, as every reader makes it. The count is the one
+/// that the badge uses.
+fn ordinary_item(
+    db: &Connection,
+    registry: &crate::FeatureRegistry,
+    local_author: Option<AuthorId>,
+    chat: AudienceId,
+    label: FeatureLabel,
+    (nr, stamp): (i64, i64),
+) -> Result<SnapshotItem> {
+    let Some(entry) = crate::ordinary::by_number(db, chat, nr)? else {
+        // The notice that every reader makes until the walk writes it.
+        return Ok(SnapshotItem {
+            row: -nr,
+            chat: chat.as_bytes().to_vec(),
+            feature: i64::from(label.to_tag()),
+            is_damage: true,
+            item: nr.to_be_bytes().to_vec(),
+            status: lalia_contract::ItemStatus::Damaged as i64,
+            stamp,
+            place: stamp,
+            time: stamp,
+            after: None,
+            unread: 0,
+            count: None,
+            changed: nr,
+            data: lalia_proto::wire::encode(&lalia_contract::DamageItemData {
+                nr,
+                reason: crate::ordinary::BAD_HEADER.to_owned(),
+            })?,
+            text: None,
+        });
+    };
+    let item = lalia_contract::default_item_key(entry.device, entry.event_id);
+    let view = match crate::ordinary::view(registry, label, &entry, local_author) {
+        Some(p) => p.view,
+        None => {
+            crate::effective::failed_item(db, registry, chat, label, &item, true)?
+                .ok_or_else(|| anyhow::anyhow!("no message {nr}"))?
+                .view
+        }
+    };
+    let (unread, count) = crate::ordinary::unread(nr, entry.count, entry.stamp_ms);
+    Ok(SnapshotItem {
+        row: -nr,
+        chat: chat.as_bytes().to_vec(),
+        feature: i64::from(label.to_tag()),
+        is_damage: false,
+        item,
+        status: view.status as i64,
+        stamp: view.stamp,
+        place: entry.stamp_ms,
+        time: view.time,
+        after: view.after,
+        unread,
+        count,
+        changed: view.changed,
+        data: view.data,
+        text: view.text,
+    })
+}
+
+/// The connection of the last snapshot. The next one uses it again, because
+/// opening one reads the whole schema and prepares every statement anew. It
+/// holds no transaction here, so it sees each commit and blocks no checkpoint.
+/// So a test must never write into the database file past SQLite while the store
+/// is open: this connection could still show the old pages.
+#[derive(Default)]
+pub(crate) struct IdleReader(Arc<Mutex<Option<Connection>>>);
+
+struct Reader {
+    db: Option<Connection>,
+    idle: Weak<Mutex<Option<Connection>>>,
+}
+
+impl std::ops::Deref for Reader {
+    type Target = Connection;
+
+    #[allow(clippy::expect_used, reason = "only drop takes the connection")]
+    fn deref(&self) -> &Connection {
+        self.db.as_ref().expect("held until drop")
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        // After the store has closed, nobody would close this connection.
+        if let (Some(idle), Some(db)) = (self.idle.upgrade(), self.db.take())
+            && db.raw().execute_batch("ROLLBACK").is_ok()
+        {
+            *idle.lock().unwrap_or_else(|e| e.into_inner()) = Some(db);
+        }
+    }
 }
 
 /// Owns the reader until drop. No SQL or access to the connection escapes.
 pub struct SnapshotCursor {
-    db: Connection,
+    db: Reader,
+    registry: crate::FeatureRegistry,
+    local_author: Option<AuthorId>,
     meter: crate::work::Meter,
     opening: LiveWork,
     _temporary: Option<tempfile::TempDir>,
@@ -378,6 +535,7 @@ pub struct SnapshotCursor {
     entries: Section,
     ranks: Section,
     items: Section,
+    ordinary: Section,
     sent: Section,
     drafts: Section,
     chats: Section,
@@ -391,14 +549,14 @@ pub struct SnapshotCursor {
 
 pub fn snapshot(store: &CoreStore, worker: Option<WorkerObservation>) -> Result<SnapshotCursor> {
     let mut cursor = match path(store) {
-        Some(path) => SnapshotCursor::open(path, None)?,
+        Some(path) => SnapshotCursor::open(store, path, None, &store.reader)?,
         None => {
             let temp = tempfile::tempdir()?;
             let path = temp.path().join("snapshot.sqlite3");
             store
                 .conn
                 .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])?;
-            SnapshotCursor::open(&path, Some(temp))?
+            SnapshotCursor::open(store, &path, Some(temp), &IdleReader::default())?
         }
     };
     cursor.integrity = store
@@ -411,23 +569,6 @@ pub fn snapshot(store: &CoreStore, worker: Option<WorkerObservation>) -> Result<
         .collect::<Vec<_>>()
         .into_iter();
     cursor.worker = worker;
-    Ok(cursor)
-}
-
-/// Observe a closed profile only after the current app has opened it.
-pub fn snapshot_file(path: &Path) -> Result<SnapshotCursor> {
-    let cursor = SnapshotCursor::open(path, None)?;
-    let current = crate::schema::current_views(&cursor.db)?
-        && cursor.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_access')
-            AND NOT EXISTS(SELECT 1 FROM chats WHERE version!=?1)",
-            [CURRENT_VIEW_VERSION],
-            |r| r.get(0),
-        )?;
-    ensure!(
-        current,
-        "snapshot requires a profile opened with the current schema"
-    );
     Ok(cursor)
 }
 
@@ -499,8 +640,8 @@ impl SnapshotCursor {
     /// Fail on overflow so a partial list can never appear complete.
     pub fn accepted_ids(&self, chat: AudienceId, limit: usize) -> Result<Vec<(DeviceId, EventId)>> {
         let mut stmt = self.db.prepare(
-            "SELECT author_device, event_id FROM accepted_entries WHERE audience_id=?1
-             ORDER BY author_device, event_id",
+            "SELECT (SELECT id FROM names WHERE short=e.device) AS device, e.event FROM entries e JOIN sync_records r ON r.record_no=e.record
+             WHERE e.chat=(SELECT short FROM names WHERE id=?1) AND e.mark=0 ORDER BY device, e.event",
         )?;
         let mut rows = stmt.query([chat.as_bytes()])?;
         let mut ids = Vec::new();
@@ -526,28 +667,47 @@ impl SnapshotCursor {
         self.opening
     }
 
-    fn open(path: &Path, temporary: Option<tempfile::TempDir>) -> Result<Self> {
-        let mut db = Connection::new(rusqlite::Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?);
+    fn open(
+        store: &CoreStore,
+        path: &Path,
+        temporary: Option<tempfile::TempDir>,
+        idle: &IdleReader,
+    ) -> Result<Self> {
+        let kept = idle.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut db = match kept {
+            Some(db) => db,
+            None => Connection::new(rusqlite::Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?),
+        };
         let meter = crate::work::Meter::default();
         meter.install(&mut db)?;
         meter.start_live()?;
         db.raw()
             .execute_batch("PRAGMA query_only = ON; BEGIN DEFERRED;")?;
+        db.keys.unlock(network(&db)?, &crate::store::key_book(&db)?);
         // BEGIN alone does not pin a WAL snapshot. Read before releasing the node lock.
         let next_nr = crate::meta::ENTRY.read(&db)?;
         let (entry_count, item_count): (i64, i64) = db.query_row(
-            "SELECT (SELECT count(*) FROM entries), (SELECT count(*) FROM items)",
+            "SELECT (SELECT count(*) FROM entries), (SELECT count(*) FROM items)
+                  + (SELECT count(*) FROM entries e JOIN names c ON c.short=e.chat WHERE e.item IS NULL AND e.nr>=1 AND e.mark=0 AND length(c.id)=32)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        // Counting the joined view would issue one record seek for every winner.
-        let count: i64 = db.query_row("SELECT count(*) FROM sync_winners", [], |r| r.get(0))?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM entries e JOIN sync_records r ON r.record_no=e.record WHERE e.mark=0",
+            [],
+            |r| r.get(0),
+        )?;
         let accepted_entry_count = usize::try_from(count)?;
         Ok(Self {
-            db,
+            db: Reader {
+                db: Some(db),
+                idle: Arc::downgrade(&idle.0),
+            },
+            registry: store.registry.clone(),
+            local_author: store.local_author(),
             opening: meter.finish_live()?,
             meter,
             _temporary: temporary,
@@ -561,6 +721,7 @@ impl SnapshotCursor {
             entries: Section::default(),
             ranks: Section::default(),
             items: Section::default(),
+            ordinary: Section::default(),
             sent: Section::default(),
             drafts: Section::default(),
             chats: Section::default(),
@@ -614,34 +775,63 @@ impl SnapshotCursor {
         if summary {
             self.entries.done = true;
             self.items.done = true;
+            self.ordinary.done = true;
         }
-        let mut accepted = db.prepare(crate::tx::ACCEPTED_BY_SLOT)?;
         let entries = self.entries.page(db, limit,
-            "SELECT chat,device,event,feature,item,mark,nr,first,author,stamp,received,payload FROM entries",
+            "SELECT chat,device,event,feature,item,mark,nr,ifnull(first,nr),author,stamp,record,number FROM entries",
             &["chat","nr"], |r| {
-                let chat: Vec<u8> = r.get(0)?;
-                let device: Vec<u8> = r.get(1)?;
+                let (chat_n, device_n): (crate::names::Short, crate::names::Short) = (r.get(0)?, r.get(1)?);
+                let chat = crate::names::id(db, chat_n)?;
+                let device = crate::names::id(db, device_n)?;
                 let event: Vec<u8> = r.get(2)?;
                 let mark = r.get(5)?;
+                let record: Option<i64> = r.get(10)?;
+                let saved = record.map(|n| crate::sync::Record::read(db, n)).transpose()?.flatten();
+                let number: Option<i64> = r.get(11)?;
+                let payload = db.prepare(concat!("SELECT ", crate::original::content_columns!(),
+                    " FROM entries e LEFT JOIN sync_records r ON r.record_no=e.record WHERE e.chat=?1 AND e.nr=?2"))?
+                    .query_row([chat_n, r.get(6)?], |r| crate::original::content(db, r, 0))?;
                 let version = if mark == 1 {
                     SnapshotVersion::Mark
-                } else if let Some((bytes,hash)) = accepted.query_row([&chat,&device,&event],
-                    |row| Ok((row.get::<_,Vec<u8>>(0)?,row.get::<_,Vec<u8>>(1)?))).optional()?
-                    && let Some((author_seq, entry_hash)) = stored_version(&bytes, &hash, &chat, &device, &event) {
+                } else if let (Some(saved), Some(number), Some(_)) = (&saved, number, &payload) {
+                    let author_seq = if number > 0 { u64::try_from(number).ok() } else { saved.author_seq };
+                    SnapshotVersion::Entry { author_seq, entry_hash: saved.id }
+                } else if let Some(saved) = &saved
+                    && let Some((author_seq, entry_hash)) = stored_version(&saved.raw, saved.id.as_bytes(), &chat, &device, &event) {
                     SnapshotVersion::Entry { author_seq, entry_hash }
                 } else {
                     SnapshotVersion::Damaged
                 };
-                Ok(SnapshotEntry { chat,device,event,feature:r.get(3)?,item:r.get(4)?,mark,nr:r.get(6)?,
-                    first:r.get(7)?,author:r.get(8)?,stamp:r.get(9)?,received:r.get(10)?,payload:r.get(11)?,version })
+                let item = crate::ordinary::key(db, r.get(4)?, &[device.as_slice(), &event].concat())?;
+                Ok(SnapshotEntry { chat,device,event,feature:r.get(3)?,item,mark,nr:r.get(6)?,
+                    first:r.get(7)?,author:crate::names::id(db, r.get(8)?)?,stamp:r.get(9)?,payload:payload.unwrap_or_default(),version })
             })?;
-        let items = self.items.page(db,item_limit,
-            "SELECT i.row,i.chat,i.feature,i.is_damage,i.item,i.status,i.stamp,i.place,i.time,i.after,
-                    i.unread,i.changed,i.data,t.text,i.count FROM items i LEFT JOIN item_texts t ON t.row=i.row",
-            &["chat","feature","place","is_damage","item"], |r| Ok(SnapshotItem {
-                row:r.get(0)?,chat:r.get(1)?,feature:r.get(2)?,is_damage:r.get(3)?,item:r.get(4)?,status:r.get(5)?,
-                stamp:r.get(6)?,place:r.get(7)?,time:r.get(8)?,after:r.get(9)?,unread:r.get(10)?,count:r.get(14)?,
-                changed:r.get(11)?,data:r.get(12)?,text:r.get(13)? }))?;
+        let mut items = self.items.page(
+            db,
+            item_limit,
+            "SELECT row,chat,feature,place,is_damage,tie FROM items",
+            &["chat", "feature", "place", "is_damage", "tie"],
+            |r| saved_item(db, r.get(0)?),
+        )?;
+        if self.items.done {
+            items.extend(self.ordinary.page(
+                db,
+                item_limit - items.len(),
+                "SELECT chat,feature,stamp,nr FROM entries INDEXED BY idx_entries_ordinary
+                 WHERE item IS NULL AND nr>=1 AND mark=0 AND chat IN (SELECT short FROM names WHERE length(id)=32)",
+                &["chat", "feature", "stamp", "nr"],
+                |r| {
+                    ordinary_item(
+                        db,
+                        &self.registry,
+                        self.local_author,
+                        AudienceId::from_bytes(crate::names::fixed(db, r.get(0)?)?),
+                        FeatureLabel::from_tag(r.get(1)?),
+                        (r.get(3)?, r.get(2)?),
+                    )
+                },
+            )?);
+        }
         let sent = self.sent.page(
             db,
             limit,
@@ -707,7 +897,7 @@ impl SnapshotCursor {
             db,
             limit,
             "SELECT DISTINCT effect_chat AS chat FROM items
-                 WHERE chat=(SELECT v FROM meta WHERE k='personal') AND effect_chat IS NOT NULL",
+                 WHERE chat=(SELECT short FROM names JOIN meta ON id=v WHERE k='personal') AND effect_chat IS NOT NULL",
             &["chat"],
             |r| Ok(AudienceId::from_bytes(r.get(0)?)),
         )?;
@@ -737,7 +927,7 @@ impl SnapshotCursor {
                             AudienceId::from_bytes(r.get(0)?),
                             DeviceId::from_bytes(r.get(1)?),
                         ),
-                        next_sequence(r.get(2)?)?,
+                        u64::try_from(r.get::<_, i64>(2)?)? + 1,
                     ))
                 },
             )?
@@ -763,6 +953,7 @@ impl SnapshotCursor {
         self.finished = [
             &self.entries,
             &self.items,
+            &self.ordinary,
             &self.sent,
             &self.chats,
             &self.drafts,
@@ -794,7 +985,7 @@ impl SnapshotCursor {
             item_count: self.item_count,
             accepted_entry_count: self.accepted_entry_count,
             entries_truncated: !self.entries.done,
-            items_truncated: !self.items.done,
+            items_truncated: !self.items.done || !self.ordinary.done,
             entries,
             items,
             sent,

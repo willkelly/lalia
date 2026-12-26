@@ -1,9 +1,11 @@
 #include "player.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <gst/app/gstappsink.h>
+#include <gst/pbutils/pbutils.h>
 #ifdef LALIA_WATCH_CHECK
 #include <gst/video/video.h>
 
@@ -12,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <functional>
@@ -21,13 +24,18 @@
 #include <utility>
 
 #include "media_bus.h"
+#include "sleep_lock.h"
 #include "stream_input.h"
+#include "tempo.h"
 #include "video_texture.h"
 
 namespace {
 
-void reject(FlMethodCall* call, const char* code) {
-  fl_method_call_respond_error(call, code, nullptr, nullptr, nullptr);
+// If a track is the reason, [format] names it for the person.
+void reject(FlMethodCall* call, const char* code,
+            const char* format = nullptr) {
+  g_autoptr(FlValue) name = format ? fl_value_new_string(format) : nullptr;
+  fl_method_call_respond_error(call, code, nullptr, name, nullptr);
 }
 
 void number(FlValue* map, const char* key, int64_t n) {
@@ -58,6 +66,14 @@ int64_t integer(FlValue* args, const char* name) {
 
 bool available = false;
 
+// Who must act if a part of the player is missing: a package brings them
+// all, and otherwise they are the system's.
+#ifdef LALIA_GST_PLUGINS
+const char* const incomplete = "package";
+#else
+const char* const incomplete = "decoder";
+#endif
+
 bool init_media() {
 #ifdef LALIA_GST_PLUGINS
   // Before GTK and Flutter start threads. Do not import the host's
@@ -71,6 +87,8 @@ bool init_media() {
                          "GST_REGISTRY_1_0"};
   for (auto* key : paths) g_setenv(key, "", TRUE);
   g_setenv("GST_REGISTRY_1_0", cache, TRUE);
+  // Nothing is searched, so no scanner of the system may start either.
+  gst_registry_fork_set_enabled(FALSE);
   const bool ready = gst_init_check(nullptr, nullptr, nullptr);
   // Restore the launch environment before loading any modules. In
   // particular, a viewer opened with url_launcher needs its own plugins.
@@ -83,15 +101,23 @@ bool init_media() {
   g_unlink(cache);
   g_rmdir(dir);
   if (!ready) return false;
+  // The package may lie in any folder, and may be moved.
+  g_autofree char* program = g_file_read_link("/proc/self/exe", nullptr);
+  if (!program) return false;
+  g_autofree char* folder = g_path_get_dirname(program);
   g_auto(GStrv) modules = g_strsplit(LALIA_GST_PLUGINS, ":", -1);
   for (auto p = modules; *p; ++p) {
-    g_autoptr(GstPlugin) plugin = gst_plugin_load_file(*p, nullptr);
-    if (!plugin) return false;
+    g_autofree char* path = g_canonicalize_filename(*p, folder);
+    g_autoptr(GstPlugin) plugin = gst_plugin_load_file(path, nullptr);
+    if (!plugin) {
+      g_message("Cannot load %s", *p);
+      return false;
+    }
   }
 #else
   if (!gst_init_check(nullptr, nullptr, nullptr)) return false;
 #endif
-  return true;
+  return tempo_register();
 }
 
 // Select a single local demuxer without running generic typefinders on
@@ -107,16 +133,41 @@ const char* container(const unsigned char* header, size_t size) {
   return nullptr;
 }
 
+bool exists(const char* element) {
+  g_autoptr(GstElementFactory) factory = gst_element_factory_find(element);
+  return factory;
+}
+
+// Every element of a description, which stands between "!".
+bool all_exist(const char* description) {
+  g_auto(GStrv) elements = g_strsplit(description, " ! ", 0);
+  for (auto** element = elements; *element; element++) {
+    g_auto(GStrv) words = g_strsplit(*element, " ", 2);
+    if (!exists(words[0])) return false;
+  }
+  return true;
+}
+
+// Fedora has OpenH264 where its libav lacks H.264. It cannot play every
+// profile, and shows nothing of an interlaced film without an error.
+const char* const openh264 = "h264parse ! openh264dec name=openh264";
+
+// What plays a track, in the words of gst-launch. Old AVI files cut their
+// sound anywhere, so MP3 and AC-3 need a parser that finds the frames again.
 const char* codec(const GstStructure* format) {
   if (gst_structure_has_name(format, "video/x-vp8")) return "vp8dec";
   if (gst_structure_has_name(format, "video/x-vp9")) return "vp9dec";
   if (gst_structure_has_name(format, "video/x-theora")) return "theoradec";
   if (gst_structure_has_name(format, "audio/x-opus")) return "opusdec";
   if (gst_structure_has_name(format, "audio/x-vorbis")) return "vorbisdec";
-  if (gst_structure_has_name(format, "video/x-h264")) return "avdec_h264";
+  if (gst_structure_has_name(format, "video/x-h264"))
+    return exists("avdec_h264") || !all_exist(openh264) ? "avdec_h264"
+                                                        : openh264;
   if (gst_structure_has_name(format, "video/x-h265")) return "avdec_h265";
-  if (gst_structure_has_name(format, "audio/x-ac3")) return "avdec_ac3";
-  if (gst_structure_has_name(format, "audio/x-eac3")) return "avdec_eac3";
+  if (gst_structure_has_name(format, "audio/x-ac3"))
+    return "ac3parse ! avdec_ac3";
+  if (gst_structure_has_name(format, "audio/x-eac3"))
+    return "ac3parse ! avdec_eac3";
   if (gst_structure_has_name(format, "audio/x-flac")) return "avdec_flac";
   gint version;
   if (gst_structure_get_int(format, "mpegversion", &version)) {
@@ -127,7 +178,7 @@ const char* codec(const GstStructure* format) {
       gint layer;
       if (version == 1 && gst_structure_get_int(format, "layer", &layer) &&
           layer == 3)
-        return "avdec_mp3";
+        return "mpegaudioparse ! avdec_mp3";
     }
   }
   return nullptr;
@@ -210,9 +261,17 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
                              nullptr, nullptr))
     return;
   const char* decoder = codec(format);
+  g_autofree char* spoken = gst_pb_utils_get_codec_description(caps);
   if (!decoder) {
-    GST_ELEMENT_ERROR(pipeline, STREAM, CODEC_NOT_FOUND, ("Unsupported track"),
-                      (nullptr));
+    GST_ELEMENT_ERROR_WITH_DETAILS(
+        pipeline, STREAM, WRONG_TYPE, ("Unsupported track"), (nullptr),
+        ("format", G_TYPE_STRING, spoken, nullptr));
+    return;
+  }
+  if (!all_exist(decoder)) {
+    GST_ELEMENT_ERROR_WITH_DETAILS(
+        pipeline, STREAM, CODEC_NOT_FOUND, ("Missing decoder"), (nullptr),
+        ("format", G_TYPE_STRING, spoken, nullptr));
     return;
   }
   if (video && !dimensions(format)) {
@@ -229,7 +288,8 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
     description += " ! capsfilter caps=\"video/x-raw,width=(int)[1,4096],"
                    "height=(int)[1,4096]\"";
   else
-    description += " ! audioconvert ! audioresample ! volume name=gain"
+    description += " ! audioconvert ! audioresample ! laliatempo"
+                   " ! audioconvert ! volume name=gain"
                    " ! autoaudiosink name=output";
   g_autoptr(GError) error = nullptr;
   g_autoptr(GstElement) track = gst_parse_bin_from_description(
@@ -237,6 +297,8 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
   if (track && !error) {
     gst_object_ref_sink(track);
     gst_object_set_name(GST_OBJECT(track), name);
+    g_object_set_data_full(G_OBJECT(track), "lalia-format",
+                           g_steal_pointer(&spoken), g_free);
     g_autoptr(GstElement) output =
         gst_bin_get_by_name(GST_BIN(pipeline), "video");
     // A single demuxer feeds both tracks. Let one queue grow while the
@@ -261,6 +323,26 @@ void link_stream(GstElement* demuxer, GstPad* pad, MediaTrack* mixed) {
       return;
   }
   GST_ELEMENT_ERROR(pipeline, STREAM, FAILED, ("Cannot start track"), (nullptr));
+}
+
+// The format of the track that an error is about, or nothing.
+std::string refused_format(GstElement* pipeline, GstMessage* message) {
+  const GstStructure* details = nullptr;
+  gst_message_parse_error_details(message, &details);
+  const char* format =
+      details ? gst_structure_get_string(details, "format") : nullptr;
+  if (format) return format;
+  // Its decoder gave up later.
+  for (auto* name : {"picture", "audio"}) {
+    g_autoptr(GstElement) track = gst_bin_get_by_name(GST_BIN(pipeline), name);
+    if (!track || !gst_object_has_as_ancestor(GST_MESSAGE_SRC(message),
+                                             GST_OBJECT(track)))
+      continue;
+    format = static_cast<const char*>(
+        g_object_get_data(G_OBJECT(track), "lalia-format"));
+    return format ? format : "";
+  }
+  return "";
 }
 
 // autoaudiosink substitutes a clocked fakesink if no device can open.
@@ -386,6 +468,9 @@ struct Player {
   guint watch = 0;
   VideoTexture* texture = nullptr;
   bool stalled = false;
+  bool missing = false;
+  // The format that the error names.
+  std::string format;
   bool audio_only = false;
   bool routing = false;
   bool aligned_once = false;
@@ -409,16 +494,17 @@ struct Player {
         opening(FL_METHOD_CALL(g_object_ref(call))) {}
   ~Player();
   const char* open_file(const char* path, FlValue* stamp);
-  const char* open_stream(const char* path, FlValue* stamp);
+  const char* open_film(int64_t session, int64_t film, int64_t size);
   const char* preroll(const unsigned char* header, size_t size);
   bool advance();
   bool reroute();
   bool start(Phase transition);
   bool handle(GstMessage* message);
-  bool emit(const char* event);
+  bool emit(const char* event, const char* kind = nullptr);
   bool aligned(bool resumed = false);
   bool present(bool clear = false);
   void fail(const char* code);
+  const char* refusal();
 };
 
 struct Players {
@@ -428,6 +514,14 @@ struct Players {
   FlMethodChannel* methods;
   bool listening = false;
   std::map<int64_t, std::unique_ptr<Player>> active;
+  // No player outlives a sleep: nobody wants a film to start with the lid.
+  SleepLock sleep{[this]() {
+    while (!active.empty()) active.begin()->second->fail("asleep");
+  }};
+  void remove(int64_t id) {
+    active.erase(id);
+    if (active.empty()) sleep.release();
+  }
 
   // At most two players. A stalled seek on one must not occupy the only
   // thread available to seek or tear down the other.
@@ -500,14 +594,26 @@ Player::~Player() {
   }
 }
 
+// Another decoder of the system may play what OpenH264 did not. A package
+// has no other, and is complete.
+const char* Player::refusal() {
+  if (missing) return incomplete;
+#ifndef LALIA_GST_PLUGINS
+  g_autoptr(GstElement) limited =
+      gst_bin_get_by_name(GST_BIN(media->pipeline), "openh264");
+  if (limited) return incomplete;
+#endif
+  return "unsupported";
+}
+
 void Player::fail(const char* code) {
   if (opening) {
-    reject(opening, code);
+    reject(opening, code, format.empty() ? nullptr : format.c_str());
     g_clear_object(&opening);
   } else {
-    emit("error");
+    emit("error", code);
   }
-  owner->active.erase(id);
+  owner->remove(id);
 }
 
 // Match the Unix Stamp from the peer's successful file open. Check the
@@ -522,7 +628,6 @@ std::string file_stamp(const struct stat& info) {
 }
 
 const char* Player::open_file(const char* path, FlValue* stamp) {
-  if (g_str_has_prefix(path, "lalia-stream:")) return open_stream(path, stamp);
   // Hold the actual file, not a name which can be replaced while playing.
   // Neither the path nor media metadata is interpreted as a URI or pipeline.
   if (!g_path_is_absolute(path)) return "invalid";
@@ -532,19 +637,31 @@ const char* Player::open_file(const char* path, FlValue* stamp) {
     return "unreadable";
   if (stamp && file_stamp(info) != fl_value_get_string(stamp))
     return "unreadable";
-  if (!available) return "unsupported";
+  if (!available) return incomplete;
   unsigned char header[12];
   auto size = pread(fd, header, sizeof(header), 0);
   if (size < 0) return "unreadable";
   return preroll(header, size);
 }
 
-const char* Player::open_stream(const char* path, FlValue* stamp) {
-  if (!available) return "unsupported";
-  media->stream = std::make_unique<StreamInput>();
-  auto* error =
-      media->stream->open(path, stamp ? fl_value_get_string(stamp) : nullptr);
-  if (error) return error;
+// The core gives the socket of a film to the first who asks, so its number
+// never passes through the app. Dart has loaded the library before.
+int take_film(int64_t session, int64_t film) {
+  using Take = int (*)(uint64_t, uint32_t);
+  static const auto take = [] {
+    auto* core = dlopen("liblalia_api.so", RTLD_NOW | RTLD_NOLOAD);
+    return core ? reinterpret_cast<Take>(dlsym(core, "lalia_take_film"))
+                : nullptr;
+  }();
+  return take ? take(session, film) : -1;
+}
+
+const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
+  if (!available) return incomplete;
+  const int socket = take_film(session, film);
+  if (socket < 0) return "unreadable";
+  media->stream = std::make_unique<StreamInput>(socket, std::max<int64_t>(size, 0));
+  if (auto* error = media->stream->start()) return error;
   watch = g_unix_fd_add(
       media->stream->descriptor(), G_IO_IN,
       [](int, GIOCondition, gpointer data) -> gboolean {
@@ -613,7 +730,7 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
         auto* player = static_cast<Player*>(data);
         if (player->handle(message)) return G_SOURCE_CONTINUE;
         player->watch = 0;
-        player->fail(player->opening ? "unsupported" : "playback");
+        player->fail(player->opening ? player->refusal() : "playback");
         return G_SOURCE_REMOVE;
       },
       this);
@@ -623,14 +740,14 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   return nullptr;
 }
 
-bool Player::emit(const char* event) {
+bool Player::emit(const char* event, const char* kind) {
   if (!owner->listening) return true;
   g_autoptr(FlValue) value = fl_value_new_map();
   number(value, "player", id);
   number(value, "revision", desired.revision);
   fl_value_set_string_take(value, "event", fl_value_new_string(event));
-  if (g_str_equal(event, "error")) {
-    fl_value_set_string_take(value, "kind", fl_value_new_string("playback"));
+  if (kind) {
+    fl_value_set_string_take(value, "kind", fl_value_new_string(kind));
   } else {
     gint64 ns = 0;
     // A requested position is never evidence of actual alignment.
@@ -658,8 +775,8 @@ bool Player::emit(const char* event) {
             gst_pipeline_get_clock(GST_PIPELINE(media->pipeline));
         g_autoptr(GstClock) audio = gst_element_provide_clock(sink);
         if (!audio || audio != clock) return false;
-        displayed_frame(value, texture);
       }
+      displayed_frame(value, texture);
       fl_value_set_string_take(value, "mixed", fl_value_new_bool(media->mixed));
     }
 #endif
@@ -724,11 +841,6 @@ bool Player::present(bool clear) {
 }
 
 bool Player::aligned(bool resumed) {
-#ifdef LALIA_HOST_CHECK
-  if (resumed)
-    g_print("host_check: native resume %" G_GINT64_FORMAT "\n",
-            applied.revision);
-#endif
 #ifdef LALIA_WATCH_CHECK
   reused_preroll = resumed;
   paused_rgba.clear();
@@ -837,6 +949,9 @@ bool Player::handle(GstMessage* message) {
       if (error)
         g_message("Video playback failed: %s (%d)",
                   g_quark_to_string(error->domain), error->code);
+      missing = g_error_matches(error, GST_STREAM_ERROR,
+                                GST_STREAM_ERROR_CODEC_NOT_FOUND);
+      format = refused_format(pipeline, message);
       return false;
     }
     case GST_MESSAGE_BUFFERING:
@@ -851,6 +966,7 @@ bool Player::handle(GstMessage* message) {
       break;
     case GST_MESSAGE_APPLICATION:
       if (gst_message_has_name(message, "lalia-route")) return reroute();
+      if (gst_message_has_name(message, "lalia-slow")) return emit("slow");
 #ifdef LALIA_PLAYER_CHECK
       if (gst_message_has_name(message, "lalia-starved")) return emit("starved");
 #endif
@@ -1005,7 +1121,8 @@ void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
   auto& active = players->active;
   if (method == "open") {
     auto* path = field(args, "path", FL_VALUE_TYPE_STRING);
-    if (!path) return reject(request, "invalid");
+    const auto film = integer(args, "film");
+    if (!path == (film < 0)) return reject(request, "invalid");
     auto* stamp = fl_value_lookup_string(args, "stamp");
     if (stamp && fl_value_get_type(stamp) != FL_VALUE_TYPE_STRING)
       return reject(request, "invalid");
@@ -1013,12 +1130,16 @@ void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
     if (active.count(id) || active.size() >= 2) return reject(request, "busy");
     auto* player = new Player(players, id, revision, request);
     active[id].reset(player);
-    if (const auto* error = player->open_file(fl_value_get_string(path), stamp))
+    players->sleep.hold();
+    if (const auto* error =
+            path ? player->open_file(fl_value_get_string(path), stamp)
+                 : player->open_film(integer(args, "session"), film,
+                                     integer(args, "size")))
       player->fail(error);
     return;
   }
   if (method == "close") {
-    active.erase(id);
+    players->remove(id);
   } else {
     if (!active.count(id)) return reject(request, "closed");
     auto* player = active.at(id).get();
@@ -1094,6 +1215,7 @@ std::shared_ptr<MediaBus> register_player(FlView* view) {
         auto* players = static_cast<Players*>(data);
         players->listening = false;
         players->active.clear();
+        players->sleep.release();
         return nullptr;
       },
       players, nullptr);

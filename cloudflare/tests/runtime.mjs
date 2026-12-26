@@ -47,8 +47,13 @@ export const devices = {
   read: (device, roster) => call(1, device, Buffer.from(roster ?? "", "base64")).toString("base64"),
   remove: (device, base, member) => call(2, device, number(base), Buffer.of(0), unhex(member)).toString("base64"),
   letIn: (device, base, member) => call(2, device, number(base), Buffer.of(1), unhex(member)).toString("base64"),
+  makeAdmin: (device, base, member) => call(2, device, number(base), Buffer.of(2), unhex(member)).toString("base64"),
+  removeAdmin: (device, base, member) => call(2, device, number(base), Buffer.of(3), unhex(member)).toString("base64"),
   channel: (device, base, n) => call(5, device, number(base), Buffer.of(n)).toString("base64"),
   yes: (device, base, member, other) => call(7, device, number(base), unhex(member), Buffer.of(other)).toString("base64"),
+  bridgeLine: device => call(10, device).toString(),
+  mirror: (device, base, discord, from, to) => call(11, device, number(base), number(discord), Buffer.of(from === null ? 0 : 1),
+    Buffer.from(`${from ?? ""}\n${to}`)).toString("base64"),
   code: device => call(8, device).toString(),
   id: device => call(3, device).toString("hex"),
 };
@@ -61,8 +66,10 @@ export function describe(roster) {
   const of = kind => lines.filter(([k]) => k === kind).map(([, ...rest]) => rest);
   return {
     version: Number(of("version")[0][0]),
-    members: new Map(of("member").map(([id, active, ...name]) => [id, { active: active === "true", name: name.join(" ") }])),
+    members: new Map(of("member").map(([id, active, role, ...name]) => [id, { active: active === "true", role, name: name.join(" ") }])),
     devices: new Map(of("device").map(([id, active, owner]) => [id, { active: active === "true", owner }])),
+    bridges: of("bridge").map(([id, active]) => ({ id, active: active === "true" })),
+    mirrored: of("mirrored").map(name => name.join(" ")),
     readers: of("reader").map(([id]) => id),
   };
 }

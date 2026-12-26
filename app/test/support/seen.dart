@@ -15,8 +15,9 @@ class Seen {
       if ((_cells[cell] ?? 0) < least) cell,
   };
 
-  /// Prints the table and fails if one of [required] came too seldom.
-  void check(Map<String, int> required) {
+  /// Prints the table. If one of [required] came too seldom, this fails with
+  /// [all] and else says so.
+  void check(Map<String, int> required, {required bool all}) {
     debugPrint(
       (_cells.entries.map((e) => '${e.key}: ${e.value}').toList()..sort()).join(
         '\n',
@@ -26,8 +27,8 @@ class Seen {
       for (final cell in missing(required))
         '$cell ${_cells[cell] ?? 0} of ${required[cell]}',
     ];
-    if (seldom.isNotEmpty) {
-      throw StateError('happened too seldom: ${seldom.join(', ')}');
-    }
+    if (seldom.isEmpty) return;
+    if (all) throw StateError('happened too seldom: ${seldom.join(', ')}');
+    debugPrint('not reached: ${seldom.join(', ')}');
   }
 }

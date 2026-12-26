@@ -39,6 +39,7 @@ async function run(args, changed = {}) {
   const said = [];
   const io = { ...tools.outside, keys: () => keys, relay: () => undefined, pass: () => null, say: line => said.push(line),
     commit: () => commit, copy: () => "COPY IT", sure: async () => true, answers: async () => true,
+    people: async () => ({ all: 3, without: 0 }),
     build(texts) {
       if (built !== JSON.stringify(texts)) {
         execFileSync("node_modules/.bin/cf", ["build"], { stdio: "pipe", env: { ...process.env, ...texts } });
@@ -62,8 +63,19 @@ async function run(args, changed = {}) {
   return { said: said.join("\n"), stopped };
 }
 
+// What look.mjs says of the account now, with the real tool.
+async function looked() {
+  const [{ look }, { run: tool }] = await Promise.all([import("../look.mjs"), import("../live.mjs")]);
+  const lines = [];
+  const open = look(tool, line => lines.push(line));
+  assert.equal(open, 0, lines.join("\n"));
+  assert.match(lines.at(-1), /nothing stands out/);
+  return lines.join("\n");
+}
+
 test("the new service takes the place of the old one, and then its data goes", async () => {
   await start();
+  assert.match(await looked(), /Its database: lalia-accounts\n +Its objects: Registration, Recovery\n +Used by nothing else/);
   const { RELAY_TOKEN_SHA256: relays } = (await account.look()).texts;
   assert.match((await run([])).stopped, /--founder YOUR_DISCORD_ID/);
   assert.match((await run([...founder, "--check"])).said, /no way back[\s\S]*Nothing was changed/);
@@ -87,6 +99,8 @@ test("the new service takes the place of the old one, and then its data goes", a
   assert.ok(now.database, "the first step deletes nothing");
   assert.equal(Object.keys(now.secrets).length, 5);
 
+  assert.match(await looked(), /Database of the old service: lalia-accounts\n[\s\S]*Used by nothing else/);
+
   // Again, from what is live now. A key goes there only if it is missing.
   const sent = [];
   const upload = (secrets, texts) => sent.push(Object.keys(secrets)) && tools.outside.upload(secrets, texts);
@@ -107,6 +121,7 @@ test("the new service takes the place of the old one, and then its data goes", a
   assert.deepEqual(now.classes, ["Network"]);
   assert.equal(now.database, false);
   assert.deepEqual(Object.keys(now.secrets).sort(), ["DISCORD_CLIENT_SECRET", "MEMBER_KEY", "ROSTER_SIGNING_KEY"]);
+  assert.match(await looked(), /Database of the old service: none\n +Its objects: Network\n +Used by nothing else/);
   assert.match((await run(["--delete-old-data"])).said, /Nothing of the old service is left/);
   assert.equal((await run([])).stopped, null);
 });
@@ -116,7 +131,7 @@ test("the relays get their first token, keep it, and can get another one", async
   const { RELAY_TOKEN_SHA256, ...texts } = (await account.look()).texts;
   await account.change({ texts });
   assert.match((await run(founder)).stopped, /no token yet. Make it first: node keys.mjs/);
-  assert.match((await run(founder, { relay: () => null })).stopped, /cannot be read. Nothing was changed/);
+  assert.match((await run(founder, { relay: () => null })).stopped, /Nothing was changed.*relay-token is in pass, but could not be read/);
   assert.deepEqual((await account.look()).changes, []);
   const value = async () => (await account.look()).texts.RELAY_TOKEN_SHA256;
   const first = await run(founder, { relay: () => token });
@@ -216,7 +231,8 @@ test("it stops before anything that cannot be right", async () => {
   await stops(["--founder", "me"], /Usage/);
   await stops(["--founder"], /Usage/);
   await stops(["--delete-old-data", ...founder], /Usage/);
-  await stops(founder, /node keys.mjs/, { keys: () => null });
+  await stops(founder, /Nothing was changed.*does not have lalia\/network-keys[^]*bring it from there/, { keys: () => undefined });
+  await stops(founder, /Nothing was changed.*network-keys is in pass, but could not be read[^]*Do not make a new one\.$/, { keys: () => null });
   for (const file of [".env", ".env.local", ".dev.vars"]) await stops(founder, /Move that away/, { files: () => ["look.mjs", file] });
   delete process.env.XDG_RUNTIME_DIR;
   await stops(founder, /no safe place for the keys/);
@@ -227,6 +243,34 @@ test("it stops before anything that cannot be right", async () => {
   await stops([...founder, "--discord-secret-from-pass"], /There is no lalia\/discord-client-secret in pass/);
   await account.change({ texts: { PUBLIC_ORIGIN: "https://auth.example.org" }, secrets: { DISCORD_CLIENT_SECRET: "old one" } });
   await stops(founder, /has no DISCORD_CLIENT_ID/);
+});
+
+test("before the word it says who is in the live network, by numbers", async () => {
+  await start();
+  const never = () => assert.fail("there is no network yet");
+  assert.equal((await run(founder, { people: never })).stopped, null);
+  await account.change({ changes: [] });
+  for (const [people, wanted] of [
+    [async () => ({ all: 3, without: 2 }), /take the live network\. People: 3\. Without a first device: 2\./],
+    [async () => ({ refused: "not_set_up" }), /Nobody has signed in yet\./],
+    [async () => ({ refused: "wrong" }), /UNKNOWN: it refused the question \(wrong\)/],
+    [async () => { throw new Error("no answer"); }, /UNKNOWN: no answer/],
+  ]) {
+    let shown = null;
+    const said = [];
+    const sure = async () => { shown = said.join("\n"); return false; };
+    const asked = await run([], { people, sure, say: line => said.push(line) });
+    assert.equal(asked.stopped, "Nothing was changed.");
+    assert.match(shown, wanted);
+    // Another commit than the live one: --check names it, and no live setting may be shown.
+    assert.match((await run(["--check"], { people, commit: () => "d".repeat(40) })).said, wanted);
+  }
+  assert.deepEqual((await account.look()).changes, []);
+});
+
+test("what the tool says is shown without the settings", () => {
+  assert.equal(tools.hide(`A ("${founder[1]}")\nB ("${settings.NETWORK_ID}")\nC ("https://x")`,
+    { A: founder[1], B: settings.NETWORK_ID, C: "https://x" }), 'A ("(hidden)")\nB ("(hidden)")\nC ("https://x")');
 });
 
 test("a new Discord secret comes from pass", async () => {
@@ -240,9 +284,28 @@ test("another network, another founder or another user of the data is left alone
   await start();
   await run(founder);
   await account.change({ changes: [] });
+  assert.match((await run([], { keys: () => undefined })).stopped, /encrypted second copy: bring it from there/);
   assert.match((await run(["--founder", "523456789012345678"])).stopped, /another founder/);
   assert.match((await run([], { keys: () => ({ ...keys, network: "08".repeat(32) }) })).stopped, /Another network is live/);
   await account.change({ others: ["blog"] });
   assert.match((await run(["--delete-old-data"])).stopped, /Something else uses the old data: worker blog/);
   assert.deepEqual((await account.look()).changes, []);
+});
+
+test("the log of a deployed service holds no request", () => {
+  // Here and not beside the other tests of the service: every build writes to
+  // the same folder, and only the tests of one file take turns.
+  built = null;
+  execFileSync("node_modules/.bin/cf", ["build"], { stdio: "pipe", env: { ...process.env, ...settings } });
+  const config = JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json"));
+  assert.deepEqual(config.observability, {
+    redactQueryString: true, logs: { enabled: true, invocationLogs: false }, traces: { enabled: false },
+  });
+  assert.equal(config.workersDev, false);
+  assert.equal(config.previewUrls, false);
+  assert.deepEqual(config.domains, ["auth.example.org"]);
+  // A secret has a name there and no value.
+  for (const key of ["DISCORD_CLIENT_SECRET", "MEMBER_KEY", "ROSTER_SIGNING_KEY"]) {
+    assert.deepEqual(config.env[key], { type: "secret" });
+  }
 });

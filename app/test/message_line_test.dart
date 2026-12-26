@@ -1,6 +1,7 @@
 import 'dart:math' show max;
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
@@ -14,6 +15,8 @@ import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
 
 import 'support/app.dart';
+import 'support/commands.dart';
+import 'support/crowded.dart';
 import 'support/hegel.dart';
 import 'support/room.dart' show focusedId, pressKey, tabTo;
 import 'support/wire.dart';
@@ -42,6 +45,74 @@ Rect _words(WidgetTester tester, String text) {
     TextSelection(baseOffset: 0, extentOffset: text.length),
   );
   return boxes.last.toRect().shift(tester.getTopLeft(body));
+}
+
+/// Scrolls this button to a place in the list, from 0 at the top to 1.
+Future<void> _bring(WidgetTester tester, Finder button, double place) async {
+  final at = Scrollable.ensureVisible(
+    button.evaluate().single,
+    alignment: place,
+  );
+  await tester.pumpAndSettle();
+  await at;
+}
+
+/// The part of a message that the list shows.
+Rect? _visible(WidgetTester tester, Finder message) {
+  if (message.evaluate().isEmpty) return null;
+  final log = Scrollable.of(message.evaluate().single);
+  final cut = tester
+      .getRect(message)
+      .intersect(tester.getRect(find.byWidget(log.widget)));
+  return cut.height > precisionErrorTolerance ? cut : null;
+}
+
+/// Where the open menu of a message stands, and whether it had to be made
+/// shorter there. It must be a right place.
+(String, bool) _beside(
+  WidgetTester tester,
+  Finder menu,
+  Rect message,
+  String when,
+) {
+  final window = Offset.zero & tester.view.physicalSize;
+  final box = tester.getRect(menu);
+  expect(window.expandToInclude(box), window);
+  final room = max(message.top, window.height - message.bottom) - 8;
+  final more = tester
+      .state<ScrollableState>(
+        find.descendant(of: menu, matching: find.byType(Scrollable)),
+      )
+      .position
+      .maxScrollExtent;
+  // The list adds up its entries in another order than the menu's measure
+  // did, so the sums differ in their last bits. Flutter's own bound for that:
+  // 1e-10, a ten-billionth of a pixel.
+  final shortened = more > precisionErrorTolerance;
+  if (room >= 150) {
+    expect(box.overlaps(message), isFalse, reason: '$box on $message, $when');
+    if (shortened) {
+      expect(
+        box.height + more,
+        greaterThan(room),
+        reason: '$box and $more more, $when',
+      );
+    }
+    return (box.top >= message.bottom ? 'below' : 'above', shortened);
+  }
+  expect(
+    box.height,
+    lessThanOrEqualTo(window.height / 2),
+    reason: 'more than half of $window, $when',
+  );
+  // Not squeezed into the little room beside the message.
+  expect(
+    box.height >= 150 || !shortened,
+    isTrue,
+    reason: '$box beside $message, $when',
+  );
+  expect(box.overlaps(message), isTrue, reason: '$box beside $message, $when');
+  return ('on a long message', shortened);
 }
 
 void main() {
@@ -195,8 +266,8 @@ void main() {
     final log = find.byType(Log);
     final list = find.descendant(of: log, matching: find.byType(Scrollable));
     final position = tester.state<ScrollableState>(list).position;
-    for (final offset in [position.maxScrollExtent, 123.0, 0.0]) {
-      position.jumpTo(offset);
+    for (final back in [0.0, 123.0, 700.0]) {
+      position.jumpTo(position.maxScrollExtent - back);
       await tester.pump();
       final viewport = tester.getRect(log);
       final nicks = find.descendant(of: log, matching: find.text('<mira>'));
@@ -204,6 +275,8 @@ void main() {
         for (final e in nicks.evaluate())
           find.byElementPredicate((x) => e == x),
       ].where((nick) => viewport.contains(tester.getTopLeft(nick))).toList();
+      double top(Finder nick) => tester.getTopLeft(nick).dy;
+      shown.sort((a, b) => top(a).compareTo(top(b)));
       expect(shown.length, greaterThan(2));
       expect(unpainted(tester, shown.first), isFalse);
       expect(unpainted(tester, shown[1]), isTrue);
@@ -344,6 +417,7 @@ void main() {
   ) async {
     final store = await pumpApp(tester);
     const line = 'Unsupported message. Update Lalia.';
+    const part = 'Part of this message needs a newer Lalia.';
     Row post(String id, String text, {bool newer = true}) => Row(
       chat: '#general',
       id: id,
@@ -367,11 +441,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text(line), findsNWidgets(2));
-    expect(textIn('msg:#general:known', line), findsNothing);
+    // Beside a text it speaks of the part, not of the whole message.
+    expect(find.text(line), findsOneWidget);
+    expect(find.text(part), findsOneWidget);
     final words = tester.getRect(textIn('msg:#general:both', 'some words'));
     expect(
-      tester.getRect(textIn('msg:#general:both', line)).topLeft,
+      tester.getRect(textIn('msg:#general:both', part)).topLeft,
       words.bottomLeft,
     );
     // Without text the line stands where the text would be.
@@ -391,7 +466,7 @@ void main() {
     await tester.pumpAndSettle();
     final last = _words(tester, text);
     final button = tester.getRect(byId('reaction:#general:m:👍'));
-    expect(button.left, moreOrLessEquals(last.right, epsilon: 1));
+    expect(button.left, moreOrLessEquals(last.right + 4, epsilon: 1));
     expect(button.center.dy, inInclusiveRange(last.top, last.bottom));
   });
 
@@ -402,9 +477,7 @@ void main() {
     const url = 'https://example.org/';
     say(store, '#general', 'm', '$url look');
     store.dispatch(
-      Inject(
-        Command.preview('#general', 'm', const LinkPreview(url, 'Title', '')),
-      ),
+      Inject(previewOf('#general', 'm', const LinkPreview(url, 'Title', ''))),
     );
     _react(store, 'm', '👍');
     await tester.pumpAndSettle();
@@ -430,7 +503,7 @@ void main() {
     final button = tester.getRect(heart);
     expect(line.height, lineHeight);
     expect(button.height, lineHeight);
-    expect(button.left, moreOrLessEquals(text.right, epsilon: 1));
+    expect(button.left, moreOrLessEquals(text.right + 4, epsilon: 1));
     expect(button.top, line.top);
     expect(
       tester.getSemantics(heart),
@@ -600,6 +673,7 @@ void main() {
         for (var frame = 0; frame < 4; frame++) {
           await tester.pump(const Duration(milliseconds: 40));
           expect(coveredByReactions(tester), isEmpty);
+          expect(crowded(tester), isEmpty);
         }
         expect(byId('msg:$chat:m2'), findsOneWidget);
       }
@@ -615,26 +689,13 @@ void main() {
     var rev = store.state.core.rev;
     const words = 'A few words that fill a line and go on in the next one. ';
     // Opens the menu of one message and says where it came to be.
-    Future<String?> open(
+    Future<String> open(
       Size size,
       double scale,
-      List<String> texts,
-      double Function() drag,
-      String Function(List<String>) pick,
-    ) async {
-      // Each case starts with an empty chat. The log keeps its old place when
-      // its messages change size, a fault of its own (OPEN in the roadmap).
-      store.dispatch(
-        CoreSnapshot(
-          Snapshot(
-            rev: ++rev,
-            online: true,
-            defaultChat: '#general',
-            chats: const [generalChannel],
-            rows: const [],
-          ),
-        ),
-      );
+      List<String> texts, {
+      bool last = false,
+      bool centered = false,
+    }) async {
       store.dispatch(const JumpToLatest('#general'));
       await tester.pumpAndSettle();
       tester.view.physicalSize = size;
@@ -662,39 +723,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.dragFrom(
-        Offset(size.width / 2, size.height / 2),
-        Offset(0, drag()),
-      );
-      await tester.pumpAndSettle();
-      final ids = [
-        for (var i = 0; i < texts.length; i++)
-          if (byId('actions:#general:r$rev-$i').hitTestable() case final button
-              when button.evaluate().isNotEmpty)
-            'r$rev-$i',
-      ];
-      if (ids.isEmpty) return null;
-      final id = pick(ids);
-      await tester.tap(byId('actions:#general:$id'));
+      final id = 'r$rev-${last ? texts.length - 1 : 0}';
+      final button = byId('actions:#general:$id');
+      if (centered) await _bring(tester, button, 0.5);
+      await tester.tap(button);
       await tester.pumpAndSettle();
       final heart = find.bySemanticsLabel('React ❤️');
-      final menu = tester.getRect(
-        find
-            .ancestor(of: heart, matching: find.byType(SingleChildScrollView))
-            .first,
-      );
-      final message = tester.getRect(byId('msg:#general:$id'));
       expect(heart.hitTestable(), findsOneWidget);
-      expect((Offset.zero & size).expandToInclude(menu), Offset.zero & size);
-      final room = max(message.top, size.height - message.bottom) - 8;
-      final String place;
-      if (room >= 150) {
-        place = menu.top >= message.bottom ? 'below' : 'above';
-        expect(menu.overlaps(message), isFalse, reason: '$menu on $message');
-      } else {
-        place = 'on a long message';
-        expect(menu.height, lessThanOrEqualTo(size.height / 2));
-      }
+      final menu = find
+          .ancestor(of: heart, matching: find.byType(SingleChildScrollView))
+          .first;
+      final (place, _) = _beside(
+        tester,
+        menu,
+        _visible(tester, byId('msg:#general:$id'))!,
+        '$size at $scale',
+      );
       await tester.tap(heart);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 1));
@@ -704,34 +748,251 @@ void main() {
       return place;
     }
 
-    // The drawn cases reach each place only by chance, so these do it first.
-    const wide = Size(1000, 480);
+    const wide = Size(1000, 480), low = Size(1000, 330);
     expect(
       [
-        await open(wide, 1, ['Hi'], () => 0, (ids) => ids.first),
-        await open(wide, 1, List.filled(30, 'Hi'), () => 0, (ids) => ids.last),
-        await open(wide, 1, [words * 40], () => 5000, (ids) => ids.single),
+        await open(wide, 1, List.filled(10, 'Hi')),
+        await open(wide, 1, List.filled(30, 'Hi'), last: true),
+        await open(wide, 1, [words * 40], centered: true),
+        // Only here half the window is less than the whole menu.
+        await open(low, 1.8, [words * 40], centered: true),
       ],
-      ['below', 'above', 'on a long message'],
+      ['below', 'above', 'on a long message', 'on a long message'],
     );
+  }, variant: desktop);
+
+  testWidgets('the menu of a message stays beside it and goes at once', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester);
+    var rev = store.state.core.rev;
+    final seen = <String>{};
     await checkProperty((tc) async {
-      final size = Size(
+      // A trial that failed leaves its menu open.
+      tester
+          .state<NavigatorState>(find.byType(Navigator).first)
+          .popUntil((route) => route.isFirst);
+      store.dispatch(const CancelQuote('#general'));
+      await tester.pumpAndSettle();
+      Size size() => Size(
         tc.draw(sampled(const [320, 380, 600, 1000])),
         tc.draw(sampled(const [480, 800, 1200])),
       );
-      final scale = tc.draw(sampled(const [1.0, 1.5, 2.0]));
-      final count = tc.draw(integers(min: 1, max: 30));
-      await open(
-        size,
-        scale,
-        [
-          for (var i = 0; i < count; i++)
-            tc.draw(sampled(['Hi', words, words * 6, words * 40, 'one\ntwo'])),
-        ],
-        () => 100.0 * tc.draw(integers(min: 0, max: 12)),
-        (ids) => tc.draw(sampled(ids)),
+      var window = size();
+      tester.view.physicalSize = window;
+      tester.platformDispatcher.textScaleFactorTestValue = tc.draw(
+        sampled(const [1, 1.5, 2]),
       );
-    }, testCases: 80);
+      const words = 'A few words that fill a line and go on in the next one. ';
+      String text() =>
+          tc.draw(sampled(['Hi', words, words * 6, words * 40, 'one\ntwo']));
+      final trial = rev;
+      Row post(int i, String text, {String? gap}) => Row(
+        chat: '#general',
+        id: 'r$trial-$i',
+        author: i.isEven ? 'mira' : localMember,
+        ts: i,
+        text: text,
+        gap: gap,
+        status: 'received',
+      );
+      final rows = [
+        for (var i = 0, n = tc.draw(integers(min: 1, max: 30)); i < n; i++)
+          post(i, text()),
+      ];
+      void say(List<Row> rows) => store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: ++rev,
+            online: true,
+            reactions: true,
+            defaultChat: '#general',
+            chats: const [generalChannel],
+            rows: [...rows],
+          ),
+        ),
+      );
+      store.dispatch(const JumpToLatest('#general'));
+      await tester.pumpAndSettle();
+      say(rows);
+      await tester.pumpAndSettle();
+      final log = Scrollable.of(
+        find.bySemanticsIdentifier(RegExp('^msg:#general:')).evaluate().first,
+      );
+      log.position.jumpTo(
+        max(
+          0,
+          log.position.maxScrollExtent -
+              100 * tc.draw(integers(min: 0, max: 12)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // A message covers most of the list only from its first line on.
+      if (tc.draw(booleans())) {
+        final built = [
+          for (final row in rows)
+            if (byId('actions:#general:${row.id}') case final button
+                when button.evaluate().isNotEmpty)
+              button,
+        ];
+        await _bring(tester, tc.draw(sampled(built)), 0);
+      }
+      final ids = [
+        for (final row in rows)
+          if (byId('actions:#general:${row.id}').hitTestable() case final button
+              when button.evaluate().isNotEmpty)
+            row.id,
+      ];
+      if (ids.isEmpty) return;
+      final id = tc.draw(sampled(ids));
+      final reply = find.text('Reply in General');
+      Rect? message() => _visible(tester, byId('msg:#general:$id'));
+
+      // The menu is right in this frame, not only in the next one.
+      bool holds(String after, {bool atRest = false}) {
+        final at = message();
+        final menu = find.ancestor(
+          of: reply,
+          matching: find.byType(SingleChildScrollView),
+        );
+        if (at == null || menu.evaluate().isEmpty) {
+          expect(
+            at,
+            isNull,
+            reason: 'the menu went without its message, $after',
+          );
+          return false;
+        }
+        if (menu.hitTestable().evaluate().isEmpty) {
+          expect(atRest, isFalse, reason: 'the menu stays away, $after');
+          seen.add('one frame without');
+          return true;
+        }
+        final (place, shortened) = _beside(tester, menu, at, after);
+        seen.addAll([place, if (shortened) 'shortened']);
+        return true;
+      }
+
+      await tester.tap(byId('actions:#general:$id'));
+      await tester.pump();
+      await tester.pump();
+      var open = holds('opened');
+      expect(open, isTrue);
+      final at = rows.indexWhere((r) => r.id == id);
+      for (var n = tc.draw(integers(min: 0, max: 4)); n > 0 && open; n--) {
+        final what = tc.draw(
+          sampled(const ['arrives', 'edited', 'deleted', 'scrolls', 'window']),
+        );
+        switch (what) {
+          case 'arrives':
+            rows.add(post(rows.length, text()));
+            say(rows);
+          case 'edited':
+            rows[at] = post(at, text());
+            say(rows);
+          case 'deleted':
+            rows[at] = post(at, '', gap: 'deleted');
+            say(rows);
+          case 'scrolls':
+            final p = log.position;
+            p.jumpTo(
+              (p.pixels + 60 * tc.draw(integers(min: -10, max: 10))).clamp(
+                p.minScrollExtent,
+                p.maxScrollExtent,
+              ),
+            );
+          case 'window':
+            tester.view.physicalSize = window = size();
+        }
+        for (var frame = 0; frame < 3 && open; frame++) {
+          await tester.pump();
+          open = holds('$what, frame $frame');
+        }
+        await tester.pumpAndSettle();
+        open = open && holds('$what, at rest', atRest: true);
+        if (what == 'deleted') {
+          expect(open, isFalse, reason: 'there is nothing left to choose for');
+          seen.add(what);
+        }
+        seen.add(open ? what : 'left with its message');
+      }
+      expect(reply.evaluate().isNotEmpty, open);
+      if (open) {
+        await tester.ensureVisible(reply);
+        await tester.pump();
+        await tester.tap(reply);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(reply, findsNothing, reason: 'the menu does not fade out');
+        expect(store.state.conv('#general').quote, id);
+        store.dispatch(const CancelQuote('#general'));
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }, testCases: 150);
+    // The next test always meets these two. Here they are rare.
+    expect(seen.difference({'one frame without', 'shortened'}), {
+      'below',
+      'above',
+      'on a long message',
+      'scrolls',
+      'arrives',
+      'edited',
+      'deleted',
+      'window',
+      'left with its message',
+    });
+  }, variant: desktop);
+
+  testWidgets('a menu that needs another height is away for one frame', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    tester.view.physicalSize = const Size(600, 1200);
+    final store = await pumpApp(tester);
+    store.dispatch(
+      CoreSnapshot(
+        Snapshot(
+          rev: store.state.core.rev + 1,
+          online: true,
+          reactions: true,
+          defaultChat: '#general',
+          chats: const [generalChannel],
+          rows: const [
+            Row(
+              chat: '#general',
+              id: 'only',
+              author: localMember,
+              ts: 0,
+              text: 'Hi',
+              status: 'received',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(byId('actions:#general:only'));
+    await tester.pumpAndSettle();
+    final menu = find.ancestor(
+      of: find.text('Reply in General'),
+      matching: find.byType(SingleChildScrollView),
+    );
+    final before = tester.getRect(menu);
+    tester.view.physicalSize = const Size(600, 440);
+    final shown = <bool>[];
+    for (var frame = 0; frame < 4; frame++) {
+      await tester.pump();
+      expect(menu, findsOneWidget);
+      shown.add(menu.hitTestable().evaluate().isNotEmpty);
+    }
+    // The list moves in the first frame, and the menu then needs its height.
+    expect(shown, [false, true, true, true]);
+    final after = tester.getRect(menu);
+    expect(after.height, lessThan(before.height));
+    expect(after.overlaps(tester.getRect(byId('msg:#general:only'))), isFalse);
   }, variant: desktop);
 
   testWidgets(
@@ -890,4 +1151,113 @@ void main() {
       expect(find.byTooltip(store.state.memberName(e.key)), findsWidgets);
     }
   });
+
+  testWidgets('the newest message stays in view when all text grows', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(tester, size: const Size(320, 1600));
+    // Only the first rows are built while the end is guessed, so a long
+    // one before short ones puts the guess far below the true end.
+    say(store, '#general', 'a', 'A paragraph that needs many lines. ' * 40);
+    for (var i = 0; i < 12; i++) {
+      say(store, '#general', 'b$i', 'Hi');
+    }
+    await tester.pumpAndSettle();
+    expect(byId('msg:#general:b11'), findsOneWidget);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    for (var frame = 0; frame < 4; frame++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    final last = byId('msg:#general:b11');
+    expect(last, findsOneWidget);
+    final position = Scrollable.of(tester.element(last)).position;
+    expect(position.pixels, position.maxScrollExtent);
+  }, variant: desktop);
+
+  // A list that has moved by itself takes the message away from under the
+  // pointer. Every way in which its rows change is here, wide or narrow.
+  for (final way in ['size', 'shorter', 'fewer', 'other rows']) {
+    testWidgets('a message stays while its menu opens: $way', (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final store = await pumpApp(tester);
+      var rev = store.state.core.rev;
+      const words = 'A few words that fill a line and go on in the next one. ';
+      final texts = ['Hi', words, words * 6, words * 40, 'one\ntwo'];
+      const loaded = 40;
+      void show({Set<int> changed = const {}, int from = 0}) => store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: ++rev,
+            online: true,
+            reactions: true,
+            defaultChat: '#general',
+            chats: const [generalChannel],
+            rows: [
+              for (var i = from; i < from + loaded; i++)
+                if (way != 'fewer' || !changed.contains(i))
+                  Row(
+                    chat: '#general',
+                    id: 'r$i',
+                    author: i.isEven ? 'mira' : localMember,
+                    ts: i,
+                    text: changed.contains(i)
+                        ? 'Hi'
+                        : texts[(i * 7 + i ~/ 5) % texts.length],
+                    status: 'received',
+                  ),
+            ],
+          ),
+        ),
+      );
+      show();
+      await tester.pumpAndSettle();
+      var opened = 0;
+      await checkProperty((tc) async {
+        var size = const Size(600, 800);
+        if (way == 'size') {
+          size = Size(
+            tc.draw(sampled(const [320, 380, 600, 1000])),
+            tc.draw(sampled(const [480, 800, 1200])),
+          );
+          tester.view.physicalSize = size;
+          tester.platformDispatcher.textScaleFactorTestValue = tc.draw(
+            sampled(const [1.0, 1.5, 2.0]),
+          );
+        } else if (way == 'other rows') {
+          show(from: loaded ~/ 2 * tc.draw(integers(min: 0, max: 4)));
+        } else if (tc.draw(booleans())) {
+          show(
+            changed: {
+              for (var i = 0; i < loaded; i++)
+                if (tc.draw(integers(min: 0, max: 3)) > 0) i,
+            },
+          );
+        }
+        await tester.pumpAndSettle();
+        final by = 400.0 * tc.draw(integers(min: -3, max: 6));
+        await tester.dragFrom(size.center(Offset.zero), Offset(0, by));
+        await tester.pumpAndSettle();
+        final shown = [
+          for (final row in store.state.core.rows)
+            if (byId(
+              'actions:#general:${row.id}',
+            ).hitTestable().evaluate().isNotEmpty)
+              row.id,
+        ];
+        if (shown.isEmpty) return;
+        final id = tc.draw(sampled(shown));
+        final message = byId('msg:#general:$id');
+        final top = tester.getTopLeft(message).dy;
+        await tester.tap(byId('actions:#general:$id'));
+        await tester.pumpAndSettle();
+        opened++;
+        expect(message, findsOneWidget);
+        expect(tester.getTopLeft(message).dy, closeTo(top, 1));
+        await tester.tapAt(const Offset(1, 1));
+        await tester.pumpAndSettle();
+      }, testCases: 100);
+      expect(opened, greaterThan(20));
+    }, variant: desktop);
+  }
 }

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use lalia_api::api::files::*;
 use lalia_api::api::*;
 use lalia_node::{FileRow, Save};
 use tokio::runtime::Runtime;
@@ -83,6 +84,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
             feature: FeatureDto::Chat,
             item: None,
             limit: 10,
+            at: None,
         };
         show_windows(session, 1, vec![window], vec![]).unwrap();
     }
@@ -94,7 +96,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         let name = format!("{n}.bin");
         fs::write(sub(&name), picture(n)).unwrap();
         // As it is, because the end would be cut off.
-        let added = do_add_draft_file(a, chat.clone(), sub(&name), true);
+        let added = choose_file(a, chat.clone(), sub(&name), true);
         files.push(added.unwrap().unwrap().file);
     }
     let sent = do_send_post(
@@ -103,7 +105,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         "x".into(),
         String::new(),
         None,
-        files.clone(),
+        looked(a, files.clone()).unwrap(),
     );
     let item = sent.unwrap().item.unwrap();
     let keys = [0, 1, 2, 3].map(|part| FileKeyDto {
@@ -136,7 +138,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     // `y` was asked for first, but then the person looked at it. Two fit, so
     // the third drives out `x`.
     assert!(
-        do_picture(b.session, files[1].clone(), 100)
+        wait(do_picture(b.session, files[1].clone(), 100))
             .unwrap()
             .is_some()
     );
@@ -177,7 +179,8 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     let node = session_node(b.session).unwrap();
     rt.block_on(node.stored_files()).unwrap();
     do_set_file_limit(b.session, Some(10_000_000_000)).unwrap();
-    node.set_disk_size(u64::try_from(3 * SIZE + SIZE / 2).unwrap());
+    rt.block_on(node.set_disk_size(u64::try_from(3 * SIZE + SIZE / 2).unwrap()))
+        .unwrap();
     assert!(do_want_file(b.session, w.clone(), None).unwrap());
     b.becomes(&[(x, Some(Here)), (y, Some(Here)), (w, Some(Here))]);
     rt.block_on(node.stored_files()).unwrap();

@@ -6,7 +6,7 @@ use lalia_contract::AcceptedInput;
 use lalia_core::sync::{Action, Config, Incoming, Plaintext};
 use lalia_core::{
     AcceptedEntryWrite, CommitPlanResult, CoreConfig, CoreStore, RebuildWorker, StepWorkerOutcome,
-    SystemClock, TxPlan,
+    TxPlan,
 };
 use lalia_proto::chat::{ChatPayload, derive_personal_replica_id, payload_posted_ms};
 use lalia_proto::ids::{AudienceId, DeviceId, EventId, NetworkId, Nonce};
@@ -38,14 +38,17 @@ fn key(chat: AudienceId, sender: DeviceId) -> [u8; 32] {
     )
 }
 
-pub fn open(core: CoreConfig) -> CoreStore {
-    let sync = Config {
+pub fn config() -> Config {
+    Config {
         network: network(),
         service: seed_dev(250),
         local: seed_dev(1),
         limits: Default::default(),
-    };
-    CoreStore::open(core, sync).unwrap()
+    }
+}
+
+pub fn open(core: CoreConfig) -> CoreStore {
+    CoreStore::open(core, config()).unwrap()
 }
 
 /// From this roster on, device 1 reads exactly these channels.
@@ -78,15 +81,21 @@ pub fn grant(store: &mut CoreStore, version: u64, chats: &[AudienceId]) {
             }
         })
     });
+    // What it has stays as it is, also in a chat that it no longer reads.
+    let mut held = store.load_key_book().unwrap().keys;
+    for k in keys {
+        if !held.iter().any(|h| h.key_id == k.key_id) {
+            held.push(k);
+        }
+    }
     let plan = TxPlan {
         sync: Some(Action::Trust {
             staged,
             origin: None,
-            received_ms: 1,
         }),
         key_base: Some(sync.key_base()),
         key_book: Some(PersistedKeyBook {
-            keys: keys.collect(),
+            keys: held,
             revoked_approvals: None,
             refused_approvals: None,
             confirmed_private_devices: None,
@@ -121,7 +130,6 @@ pub fn receive_as(
                     plaintext: Some(plaintext),
                 }],
                 origin: None,
-                received_ms: input.received_ms,
             }),
             ..Default::default()
         })
@@ -208,15 +216,21 @@ pub fn rebuild(store: &mut CoreStore, chat: AudienceId) -> Result<usize> {
     ensure!(store.is_readable(chat)?, "cannot drive denied chat");
     store.start_chat_rebuild_version(chat, store.view_version())?;
     let mut worker = RebuildWorker::from_store(store)?;
-    worker.set_priority_chat(Some(chat));
+    worker.set_priority(vec![chat]);
     let mut processed = 0;
     loop {
-        let (step, _) = worker.step_once(store, &SystemClock);
+        let (step, _) = worker.step_once(store, 0);
         processed += worker.observation(store)?.last_chunk_processed_entries;
         match step {
             StepWorkerOutcome::Progressed { chat: c, .. } if c == chat => {}
             StepWorkerOutcome::Finished { chat: c, .. } if c == chat => return Ok(processed),
-            other => anyhow::bail!("unexpected worker outcome: {other:?}"),
+            other @ (StepWorkerOutcome::Idle
+            | StepWorkerOutcome::Progressed { .. }
+            | StepWorkerOutcome::Finished { .. }
+            | StepWorkerOutcome::Stalled { .. }
+            | StepWorkerOutcome::AlreadyDone { .. }) => {
+                anyhow::bail!("unexpected worker outcome: {other:?}")
+            }
         }
     }
 }

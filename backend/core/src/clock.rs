@@ -1,4 +1,4 @@
-//! Injectable wall-clock abstraction for deterministic timer/backoff execution (`C3`/`C10`).
+//! Injectable wall-clock abstraction, so a test can choose the time.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +10,7 @@ pub fn unix_now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Injectable wall-clock abstraction so all timestamps and rebuild timers flow through ONE clock.
+/// Injectable wall-clock abstraction for stamps. Nothing waits on it, as anybody can set it.
 pub trait Clock: Send + Sync {
     fn now_ms(&self) -> i64;
 }

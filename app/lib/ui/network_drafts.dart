@@ -41,13 +41,12 @@ List<_Fields> _chatEntries(Map<String, _ChatDrafts> chats) => [
     },
 ];
 
-/// Runs in the same worker as the private notes codec. A network archive
+/// Runs in a worker of its own. A network archive
 /// cannot be rebound, even to the same keys in a different profile.
 class NetworkDraftStorage implements DraftWriter {
   NetworkDraftStorage(this.file);
   final DraftFile file;
   _Fields? _scope;
-  late int _changed;
   // Only a successful read or an explicit set-aside permits replacement.
   _Fields? _extra;
 
@@ -64,13 +63,12 @@ class NetworkDraftStorage implements DraftWriter {
         profile.remoteEndpoint != null) {
       throw DraftFailure.identity;
     }
-    final (path, changed) = file.open(profile);
-    _changed = changed;
+    final (path, _) = file.open(profile);
     _scope = {'profile': path, 'genesis': network, 'local': local};
     final contents = file.read();
     if (contents == null) {
       _extra = {};
-      return DraftBook._({});
+      return DraftBook._();
     }
     try {
       final (book, extra) = _read(contents);
@@ -93,16 +91,7 @@ class NetworkDraftStorage implements DraftWriter {
       if (chats.containsKey(chat)) throw const FormatException();
       chats[chat] = _readChat(chat, data);
     }
-    // Older windows preserve these optional fields when saving posts.
-    // A replaced marker cannot prove continuity of an edit's base.
-    var notes = <String, _Draft>{};
-    if (fields.containsKey('notes') || fields.containsKey('notes_changed')) {
-      notes = _readNotes(_take<List<Object?>>(fields, 'notes'));
-      if (_take<int>(fields, 'notes_changed') != _changed) {
-        notes = notes.map((key, value) => MapEntry(key, value.displaced()));
-      }
-    }
-    return (DraftBook._(notes, chats), fields);
+    return (DraftBook._(chats), fields);
   }
 
   static _ChatDrafts _readChat(
@@ -192,25 +181,13 @@ class NetworkDraftStorage implements DraftWriter {
     final extra = _extra;
     if (scope == null || extra == null) throw DraftFailure.identity;
     Uint8List? contents;
-    if (checkpoint.chats.isNotEmpty ||
-        checkpoint.notes.isNotEmpty ||
-        extra.isNotEmpty) {
+    if (checkpoint.chats.isNotEmpty || extra.isNotEmpty) {
       try {
-        Uint8List encode(_Fields fields, DraftCheckpoint entries) => _pack({
-          ...fields,
-          ...scope,
-          'chats': entries.chats,
-          if (entries.notes.isNotEmpty) ...{
-            'notes_changed': _changed,
-            'notes': entries.notes,
-          },
-        });
+        Uint8List encode(_Fields fields, DraftCheckpoint entries) =>
+            _pack({...fields, ...scope, 'chats': entries.chats});
         contents = encode(extra, checkpoint);
         final (check, fields) = _read(contents);
-        final rebuilt = DraftCheckpoint(
-          notes: _entries(check._notes),
-          chats: _chatEntries(check._chats),
-        );
+        final rebuilt = DraftCheckpoint(chats: _chatEntries(check._chats));
         if (!listEquals(contents, encode(fields, rebuilt))) {
           throw const FormatException();
         }
@@ -232,45 +209,63 @@ class NetworkDraftStorage implements DraftWriter {
   void close() => file.close();
 }
 
-class NetworkDrafts extends SessionDrafts {
-  NetworkDrafts(super.writer);
+/// Only text still at risk belongs here. Chats temporarily absent from the
+/// directory must survive a save of another one.
+class SessionDrafts {
+  SessionDrafts(this.writer);
+  final DraftWriter writer;
+  int _generation = 0;
+  int get generation => _generation;
+  FutureOr<void> close() => writer.close();
+
+  DraftProfile? _opened;
+  final _damaged = <_Target>{};
+  Set<_Target> _protected = const {};
+  bool get damaged => _damaged.isNotEmpty;
+  bool get newer => _protected.isNotEmpty;
+  bool _hasDraft(_Target target) =>
+      target.$2.isEmpty && _chats.containsKey(target.$1);
+  Iterable<String> get unsaved =>
+      _protected.where(_hasDraft).map((target) => target.$1);
+
+  Map<EditKey, EditDraft> _edits = const {};
   final _chats = <String, _ChatDrafts>{};
   final _waiting = <String>{};
   bool _editsRestored = false;
   Set<String> _ids = const {};
 
-  @override
-  bool get network => true;
+  FutureOr<void> open(Snapshot core) {
+    final profile = core.identity;
+    if (_opened != null || profile.networkId == null) {
+      throw DraftFailure.identity;
+    }
+    _opened = profile;
+    final result = writer.open(profile);
+    if (result is Future<DraftBook>) return result.then(_install);
+    _install(result);
+  }
 
-  @override
-  bool _hasDraft(_Target target) => target.$2.isEmpty
-      ? _chats.containsKey(target.$1)
-      : super._hasDraft(target);
-
-  @override
   void _install(DraftBook book) {
-    super._install(book);
+    _damaged.addAll(book._damaged);
+    _protected = book._protected;
+    _edits = book._edits;
     _chats.addAll(book._chats);
     _waiting.addAll(_chats.keys);
     _ids = Set.unmodifiable(_chats.values.expand((chat) => chat.readIds));
   }
 
-  @override
-  UiState restore(
-    UiState state,
-    List<Effect> effects,
-    String Function() token,
-  ) {
-    state = super.restore(state, effects, token);
+  UiState restore(UiState state) {
+    if (state.coreStopped != null) return state;
+    if (_opened != state.core.identity) throw DraftFailure.identity;
     if (!_editsRestored) {
       _editsRestored = true;
       if (_edits.isNotEmpty) {
         state = state.copy()
           ..edits.addAll(_edits)
-          ..resumeEdits();
+          ..settleEdits();
       }
     }
-    if (_waiting.isEmpty || state.coreStopped != null) return state;
+    if (_waiting.isEmpty) return state;
     final next = state.copy()..recoveredPostIds = _ids;
     final listed = {for (final chat in state.core.chats) chat.id};
     for (final id in _waiting.toList()) {
@@ -294,21 +289,41 @@ class NetworkDrafts extends SessionDrafts {
     return next;
   }
 
-  @override
+  FutureOr<void> write() {
+    if (_opened == null) throw DraftFailure.identity;
+    final replacing = _damaged.where(_hasDraft).toList();
+    final result = writer.replace(
+      DraftCheckpoint(chats: _chatEntries(_chats), edits: _edits),
+    );
+    if (result is Future<void>) {
+      return result.then((_) => _damaged.removeAll(replacing));
+    }
+    _damaged.removeAll(replacing);
+  }
+
   void capture(UiState state) {
     if (state.core.identity != _opened) throw DraftFailure.identity;
-    super.capture(state);
     if (_editsRestored && !mapEquals(_edits, state.unsavedEdits)) {
       _edits = state.unsavedEdits;
       _generation++;
     }
     for (final MapEntry(key: chat, value: c) in state.convs.entries) {
       if (_waiting.contains(chat)) continue;
+      final sent = [
+        for (final post in state.pending.values)
+          if (post.chat == chat) post.copy,
+      ];
+      final box = c.saved(state.core);
+      // A text without an answer belongs in the box if that is empty.
+      final back =
+          sent.isNotEmpty &&
+          box.draft.text.isEmpty &&
+          box.draft.quote == null &&
+          box.tail.isEmpty;
       final copies = [
-        for (final copy in [c.saved(state.core), ...c.copies])
+        for (final copy in [back ? sent.removeAt(0) : box, ...c.copies])
           if (copy.rename == null) copy else copy.withRename(null),
-        for (final sent in state.pending.values)
-          if (sent.chat == chat) sent.copy,
+        ...sent,
       ];
       final draft = copies.first.draft;
       final empty =
@@ -316,6 +331,10 @@ class NetworkDrafts extends SessionDrafts {
       if (empty && !_chats.containsKey(chat)) continue;
       final saved = _chats[chat];
       if (listEquals(saved?.copies, copies)) continue;
+      // Nothing is written after the core has stopped. A text that it left
+      // without an answer now stands beside the box, but it is saved.
+      final known = {Conv.empty, ...?saved?.copies};
+      if (state.coreStopped != null && known.containsAll(copies)) continue;
       final extra = saved?.extra ?? {};
       // An empty composer is also the on-disk anchor for extensions.
       if (empty && extra.isEmpty && copies.single.tail.isEmpty) {
@@ -326,7 +345,4 @@ class NetworkDrafts extends SessionDrafts {
       _generation++;
     }
   }
-
-  @override
-  List<_Fields> get _chatDrafts => _chatEntries(_chats);
 }

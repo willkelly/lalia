@@ -17,19 +17,23 @@ pub fn newer(signer: &SigningKey, body: &RosterBody, place: u32) -> SignedEnvelo
         1..=3 => add_key(&plain, Some(place + 1)),
         _ => plain,
     };
-    let signature = sign_domain(signer, DOMAIN_ROSTER, &payload);
-    let envelope = SignedEnvelope::from_fields(EnvelopeFields {
-        domain: DOMAIN_ROSTER.to_owned(),
-        signer: DeviceId::from_bytes(signer.verifying_key().to_bytes()),
-        payload: payload.into(),
-        signature: signature.into(),
-    })
-    .unwrap();
+    let envelope = signed(signer, payload);
     if place == PLACES - 1 {
         decode(&add_key(envelope.as_bytes(), None)).unwrap()
     } else {
         envelope
     }
+}
+
+pub fn signed(signer: &SigningKey, payload: Vec<u8>) -> SignedEnvelope {
+    let signature = sign_domain(signer, DOMAIN_ROSTER, &payload);
+    SignedEnvelope::from_fields(EnvelopeFields {
+        domain: DOMAIN_ROSTER.to_owned(),
+        signer: DeviceId::from_bytes(signer.verifying_key().to_bytes()),
+        payload: payload.into(),
+        signature: signature.into(),
+    })
+    .unwrap()
 }
 
 /// Into this map, or into the first record of the list under `list`.

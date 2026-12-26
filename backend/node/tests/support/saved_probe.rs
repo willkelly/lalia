@@ -59,7 +59,8 @@ impl<const ALONE: bool> FeatureDef for Counter<ALONE> {
             0 => ItemAim::Create,
             1 | 2 => ItemAim::On(key.to_vec()),
             3 => ItemAim::Slot(key.to_vec()),
-            _ => ItemAim::ForwardUnknown {
+            _ => ItemAim::Newer {
+                on: None,
                 signed_time_ms: None,
             },
         };

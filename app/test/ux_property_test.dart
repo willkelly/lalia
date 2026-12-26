@@ -7,9 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' hide text;
-import 'package:lalia/core/links.dart';
-import 'package:lalia/core/protocol.dart' show Doc, Snapshot;
-import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/account.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/commands.dart';
@@ -42,8 +39,6 @@ const chats = [
   '#trading',
 ];
 
-/// Shared notes, by the chat each belongs to.
-const notes = ['#dev', '@mira', '#trading'];
 const texts = ['hi', 'two words', '  ', 'On my way ❤️ 👍🏽 – ok…', ''];
 const invalidCommands = ['/query missing', '/msg missing private'];
 const digits = [
@@ -156,12 +151,7 @@ Future<String> visit(
 }
 
 /// Performs one random action and returns its description.
-Future<String> act(
-  WidgetTester tester,
-  TestCase tc,
-  Store store,
-  Set<String> grants,
-) async {
+Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
   T pick<T>(List<T> xs) => tc.draw(sampled(xs));
   Future<String> tapIfThere(Finder f, String what) async {
     if (f.evaluate().isEmpty) return '$what (absent)';
@@ -201,16 +191,10 @@ Future<String> act(
   final action = tc.draw(integers(min: 0, max: 30));
   switch (action) {
     case 0 || 1:
-      // A conversation, or now and then a shared note: an item like
-      // any other.
-      final note = tc.draw(booleans(p: 0.3));
-      final chat = note ? pick(notes) : pick(chats);
+      final chat = pick(chats);
       final shift = tc.draw(booleans(p: 0.3));
       if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      final what = await tapIfThere(
-        byId(note ? 'doc:$chat:notes' : 'chat:$chat'),
-        'tap ${note ? 'note of ' : ''}$chat',
-      );
+      final what = await tapIfThere(byId('chat:$chat'), 'tap $chat');
       if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       return '$what shift=$shift';
     case 2 || 3:
@@ -221,25 +205,15 @@ Future<String> act(
       }
       // Type through the platform's existing connection. Asking the
       // tester to focus the target first would hide a misplaced key.
-      if (s.notes.containsKey(chat) && composer(chat).evaluate().isEmpty) {
-        return 'type (no field)';
-      }
       final expected = {
         for (final e in s.convs.entries) e.key: e.value.draft,
-        for (final e in s.notes.entries) e.key: e.value.text,
-        if (s.finding == null &&
-            (!s.notes.containsKey(chat) ||
-                (s.docAt(chat)?.editable ?? grants.contains(chat))))
-          chat: typed,
+        if (s.finding == null) chat: typed,
       };
       tester.testTextInput.enterText(typed);
       await tester.pump();
       if (s.finding != null) expect(store.state.finding?.query, typed);
       expect(
-        {
-          for (final e in store.state.convs.entries) e.key: e.value.draft,
-          for (final e in store.state.notes.entries) e.key: e.value.text,
-        },
+        {for (final e in store.state.convs.entries) e.key: e.value.draft},
         expected,
         reason: 'type "$typed" in $chat only',
       );
@@ -249,7 +223,6 @@ Future<String> act(
       final before = s.core.rows.length + s.pending.length;
       final submits =
           chat != null &&
-          !s.notes.containsKey(chat) &&
           s.finding == null &&
           s.dialog == null &&
           s.jump == null &&
@@ -283,12 +256,6 @@ Future<String> act(
       return 'Enter';
     case 5:
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      if (s.jump == null && s.dialog == null && !s.drawerOpen) {
-        final note = s.notes[s.activeChat];
-        if (note != null && note.unavailable) {
-          expect(store.state.activeChat, note.chat, reason: 'leave note');
-        }
-      }
       return 'Escape';
     case 6:
       final key = pick(const [
@@ -492,45 +459,9 @@ Future<String> act(
       await click(tester, button);
       await settle(tester);
       return id;
-    case 27:
-      // Draw a disappearance even in a story that has not yet visited
-      // a note. Take a real revision so the next core answer can restore it.
-      if (s.dialog != null || s.drawerOpen || s.jump != null) {
-        return 'vanish (covered)';
-      }
-      final doc = s.docAt(s.activeChat ?? '') ?? pick<Doc>(s.core.docs!);
-      final key = noteLink(doc.chat, doc.id);
-      if (s.activeChat != key) {
-        store.dispatch(OpenNote(doc.chat, doc.id));
-        await tester.pump();
-        await tester.pump();
-      }
-      final before = store.state.notes[key]!.text;
-      final said = switch (store.core) {
-        final SharedPeer peer => peer.push(),
-        final ReferenceCore core => core.machine.handle({'op': 'snapshot'}),
-        _ => fail('Expected a reference or paired core'),
-      };
-      store.dispatch(
-        CoreSnapshot(
-          Snapshot.fromJson({
-            ...said.toJson(),
-            'seq': null,
-            'docs': [
-              for (final d in said.docs!)
-                if (d.chat != doc.chat || d.id != doc.id) d.toJson(),
-            ],
-          }),
-        ),
-      );
-      expect(store.state.activeChat, key);
-      expect(store.state.notes[key]!.unavailable, isTrue);
-      expect(store.state.notes[key]!.text, before);
-      return 'vanish $key';
     case 28 || 29:
       final chat = s.activeChat;
       if (chat == null ||
-          s.notes.containsKey(chat) ||
           s.finding != null ||
           s.dialog != null ||
           s.drawerOpen ||
@@ -878,19 +809,6 @@ void main() {
         disposeAtEnd: false,
       );
       final log = <String>[];
-      // Remember the core's grants while each editor exists, including
-      // when one action both opens a note and removes its listing.
-      final grants = <String>{};
-      void recordGrants() {
-        final state = store.state;
-        grants.removeWhere((key) => !state.notes.containsKey(key));
-        for (final doc in state.core.docs ?? const <Doc>[]) {
-          final key = noteLink(doc.chat, doc.id);
-          if (doc.editable && state.notes.containsKey(key)) grants.add(key);
-        }
-      }
-
-      store.addListener(recordGrants);
       try {
         if (peer != null) {
           await alt(tester, LogicalKeyboardKey.digit3);
@@ -905,7 +823,7 @@ void main() {
           log.add(
             i < arranged
                 ? await arrange(tester, tc)
-                : await act(tester, tc, store, grants),
+                : await act(tester, tc, store),
           );
           // Twice: the first frame may itself report a size or focus.
           await tester.pump();
@@ -916,24 +834,11 @@ void main() {
           }
           final why = log.join('\n');
           checkInteraction(tester, store, why);
-          // The active item keeps the keyboard even across an omission.
+          // The active item keeps the keyboard.
           final chat = store.state.activeChat;
           if (chat != null &&
               store.state.dialog == null &&
               !store.state.drawerOpen) {
-            final note = store.state.notes[chat];
-            if (note != null && note.unavailable && store.state.jump == null) {
-              expect(
-                store.state.canCompose(chat),
-                grants.contains(chat),
-                reason: why,
-              );
-              expect(
-                byId(ident('note-leave', note.chat, note.id)),
-                findsOneWidget,
-                reason: why,
-              );
-            }
             if (store.state.finding != null) {
               expect(
                 typingGoesTo(tester, chat),
@@ -945,15 +850,6 @@ void main() {
                 isFalse,
                 reason: 'search\n$why',
               );
-            } else if (store.state.notes.containsKey(chat) &&
-                composer(chat).evaluate().isEmpty) {
-              // The narrow preview replaces the field and holds focus.
-              final note = store.state.notes[chat]!;
-              expect(
-                byId(ident('note-preview', note.chat, note.id)),
-                findsOneWidget,
-              );
-              expect(typingIn(tester), [chat], reason: 'keys\n$why');
             } else {
               expect(typingGoesTo(tester, chat), isTrue, reason: 'keys\n$why');
             }

@@ -1,7 +1,0 @@
-#!/bin/sh
-# Keep our uid and the capabilities needed to bring up loopback in a
-# fresh network namespace. Clear them before running the test.
-exec unshare --user --map-current-user --net --keep-caps sh -ec '
-    ip link set lo up
-    exec capsh --inh= --shell="$(command -v python3)" -- "$@"
-' sh "$(dirname "$0")/test.py" "$@"

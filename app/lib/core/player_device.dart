@@ -1,4 +1,4 @@
-/// The player a watch room shows its media with, as this app sees one.
+/// The player that shows a film, as this app sees one.
 ///
 /// A device opens one verified file, is told where it should be by
 /// targets, and says what it then did in events.  Every target has a
@@ -141,6 +141,19 @@ class PlayerResumed extends PlayerReport {
   });
 }
 
+/// This computer cannot keep up with the sound at the speed that is set,
+/// which has holes from here on.  Said once for each target.
+class PlayerSlow extends PlayerReport {
+  const PlayerSlow(
+    super.player,
+    super.revision, {
+    required super.positionMs,
+    required super.atMs,
+    super.rateMilli,
+    super.playing,
+  });
+}
+
 /// The player has played to the end of the media.
 class PlayerEnded extends PlayerReport {
   const PlayerEnded(
@@ -166,19 +179,56 @@ class PlayerOther extends PlayerEvent {
 }
 
 /// Why a player did not do what it was asked.  [kind] is the device's
-/// code (`unreadable`, `unsupported`, `invalid`, `busy`, `closed`,
-/// `playback`), [absent] where there is no player on this device, or
-/// one this version does not know, kept as it came.  Nothing else of the
-/// failure is kept: what a device says beside its code is for its own
-/// log.
+/// code (`unreadable`, `unsupported`, `decoder` if the system lacks one,
+/// `package` if a package that brings its own lacks one, `invalid`, `busy`,
+/// `closed`, `playback`, [asleep]), [absent] where there is no player on this
+/// device, or one this version does not know, kept as it came.  Of the rest
+/// only [format] is kept, to show it on this device.
 class PlayerFailure implements Exception {
-  const PlayerFailure(this.kind);
+  const PlayerFailure(this.kind, {this.format});
   final String kind;
+
+  /// The device's name for the format that it cannot play, such as "AV1".
+  final String? format;
 
   static const String absent = 'absent';
 
+  /// The computer goes to sleep, which closes every player.
+  static const String asleep = 'asleep';
+
+  /// The message with the film was deleted, or left this device.
+  static const String gone = 'gone';
+
+  /// The person stopped its download.
+  static const String stopped = 'stopped';
+
   @override
   String toString() => 'PlayerFailure($kind)';
+}
+
+/// A film that the core can read. The player fetches it from the core by
+/// [session] and [id], once, and learns no name or path. [drop] lets go of a
+/// film that no player took, and does nothing else, however often. [gone]
+/// ends when the film is no longer in the chat, and never if it stays.
+typedef Film = ({
+  int session,
+  int id,
+  int size,
+  void Function() drop,
+  Future<void> gone,
+});
+
+/// Plays a [Film].  Every failure is a [PlayerFailure].
+abstract interface class FilmDevice {
+  Stream<PlayerEvent> get events;
+
+  /// Opens [film], paused, as [player]: a positive number never used before.
+  Future<PlayerSurface> openFilm(int player, Film film, int revision);
+  Future<void> target(int player, PlayerTarget target);
+  Future<void> close(int player);
+
+  /// Whether the screen stays on, without a lock, for a film that runs.
+  Future<void> keepAwake(bool on);
 }
 
 /// A player.  Every failure is a [PlayerFailure].

@@ -1,20 +1,49 @@
-//! Entries of a later version of the app: an operation that nobody here
-//! knows, an alert level that nobody here knows, and a post with one more
-//! field. No device may show the first two, or call them damaged, and every
-//! device must keep them and pass them on. The third is a plain post to all.
-//! Its writer counts as it likes. Without a count in range it is never unread.
+//! Entries of a later version of the app. Every device must keep them and
+//! pass them on. A kind that nobody here knows has a line of its own, or
+//! marks the message that it changes. One that nobody uses any more shows
+//! nothing. A post with one more field is shown, and says that it has more
+//! if the field must be understood. So does one that claims to come from
+//! outside, unless a bridge wrote it. The writer of a post with a later field
+//! counts as it likes: without a count in range it is never unread. A vote or
+//! a close with one more field counts for nothing until the app is updated. It
+//! also votes for a choice that the poll does not have, and closes with numbers
+//! for other choices: no command here does.
 use super::*;
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, ItemAim, ItemEntry, ItemRowView, ReductionPlan,
     SummaryEffectFn,
 };
-use lalia_node::PersonalFeature;
-use lalia_proto::chat::{ChatPayload, Count};
+use lalia_node::{NotesFeature, PersonalFeature, PersonalPayload};
+use lalia_proto::chat::{ChatPayload, Count, Poll, PollChoice};
+use lalia_proto::notes::{self, Change, Character, Create, Delete, NotePayload, Put};
+use lalia_proto::personal::Setting;
 use lalia_proto::wire::{decode, encode};
 use std::marker::PhantomData;
 
-const OPERATION: &str = "later operation";
+const MESSAGE: &str = "later message";
+const CHANGE: &str = "later change";
+const DELETE: &str = "half known delete";
+const BEGINNING: &str = "half known beginning";
+const WORDS: &str = "half known change";
+const RETIRED: &str = "retired kind";
+const CLAIM: &str = "claimed origin";
+const MUST_KNOW: &str = "field that must be known";
+const SETTING: &str = "later setting";
+const HALF: &str = "half known setting";
 const LEVEL: &str = "later alert level";
+pub const HALF_EDIT: &str = "half known edit";
+/// It replaces any text. The later version can do that.
+const EDIT: &str = "edit with a field that may be ignored";
+const KINDS: [&str; 8] = [
+    MESSAGE, CHANGE, DELETE, RETIRED, MUST_KNOW, CLAIM, HALF_EDIT, EDIT,
+];
+/// What a note can get. The first as often as the others together.
+const NOTES: [&str; 4] = [WORDS, DELETE, CHANGE, BEGINNING];
+const HALF_VOTE: &str = "half known vote";
+const HALF_CLOSE: &str = "half known close";
+const WRONG_VOTE: &str = "vote for no choice";
+const WRONG_CLOSE: &str = "close with other numbers";
+const ON_POLLS: [&str; 4] = [HALF_VOTE, HALF_CLOSE, WRONG_VOTE, WRONG_CLOSE];
 /// The names of the posts, and the count that each one carries.
 const COUNTS: [(&str, Option<i64>); 5] = [
     ("later field, no count", None),
@@ -29,37 +58,38 @@ const COUNTS: [(&str, Option<i64>); 5] = [
 
 pub fn all() -> Vec<(&'static str, &'static str)> {
     let mut all = vec![
-        ("Chat", OPERATION),
-        ("Personal", OPERATION),
+        ("Personal", SETTING),
+        ("Personal", HALF),
         ("Personal", LEVEL),
     ];
+    all.extend(NOTES.map(|name| ("Notes", name)));
+    all.extend(KINDS.map(|name| ("Chat", name)));
+    all.extend(ON_POLLS.map(|name| ("Chat", name)));
     all.extend(COUNTS.map(|(name, _)| ("Chat", name)));
     all
 }
 
-/// A feature in its later version. It writes the given bytes.
-struct Later<F>(PhantomData<F>);
+/// A feature in its later version. It writes the given bytes. With the flag
+/// it is the reader of that version, which knows `plain::MUST_KNOW`.
+struct Later<F, const READS: bool = false>(PhantomData<F>);
 
-impl<F: FeatureDef> FeatureDef for Later<F> {
+impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
     type State = F::State;
     type Decoded = F::Decoded;
     type Command = Payload;
     type Refuse = &'static str;
     const LABEL: FeatureLabel = F::LABEL;
-    const VIEW_VERSION: u32 = F::VIEW_VERSION;
+    const VIEW_VERSION: u32 = F::VIEW_VERSION.wrapping_add(READS as u32);
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
     const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
+    const WRITES_FOLLOW: bool = F::WRITES_FOLLOW;
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = F::SUMMARY_EFFECT;
 
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
-        let (aim, stamp, decoded) = F::aim(payload);
-        // Only the later version can read the time of its own operation.
-        let own = decode::<(u32, i64)>(payload).map(|(_, own)| own);
-        let stamp = match aim {
-            ItemAim::ForwardUnknown { .. } => own.unwrap_or(stamp),
-            _ => stamp,
-        };
-        (aim, stamp, decoded)
+        if READS {
+            return F::aim(&without_field(payload));
+        }
+        F::aim(payload)
     }
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
         F::start(create)
@@ -118,59 +148,319 @@ async fn send<F: FeatureDef<Command: Send, Refuse: Send>>(node: &Node, w: &Writt
     );
 }
 
-impl Kit {
-    pub(super) async fn later(&mut self, mut pick: Pick, p: &Peer, id: Id, home: bool) -> Written {
-        let (chat, _) = id;
-        let stamp = model::reading(p.now);
-        let mut payload = submit::post(format!("later {}", self.facts.len()), None);
-        let (name, now) = COUNTS[pick.next(COUNTS.len())];
-        if let ChatPayload::Post {
-            posted_time_ms,
-            count,
-            ..
-        } = &mut payload
-        {
-            *posted_time_ms = stamp;
-            *count = now.map(|now| Count { now, prev: 0 });
+// The name of the entry, the key of its note and its bytes.
+type LaterNote = (&'static str, Vec<u8>, Payload);
+
+/// One more field at the end of the last map of an entry.
+fn with_field(mut value: Payload, map: usize, field: &[u8]) -> Payload {
+    value[map] += 1;
+    value.extend(field);
+    value
+}
+
+/// What the entry says to a reader who knows the field.
+fn without_field(payload: &[u8]) -> Payload {
+    let mut value = payload.to_vec();
+    if value.ends_with(chat::plain::MUST_KNOW) {
+        value.truncate(value.len() - chat::plain::MUST_KNOW.len());
+        // The map in `[kind, {...}]`.
+        value[2] -= 1;
+    }
+    value
+}
+
+/// The rules for notes in the version that knows the field.
+pub(super) fn note_rules() -> FeatureOps {
+    FeatureOps::of::<Later<NotesFeature, true>>()
+}
+
+/// An entry as that version reads it, if it is one of a note.
+pub(super) fn updated(fact: &Fact<Payload>) -> Fact<Payload> {
+    let mut fact = fact.clone();
+    let id = fact.id.1;
+    if let Some(Key(_, FeatureLabel::Notes, item)) = &mut fact.item {
+        fact.value = without_field(&fact.value);
+        if item.is_empty() {
+            *item = personal::key((FeatureLabel::Notes, id));
         }
-        let mut w = Written {
+    }
+    fact
+}
+
+/// The wrong ones are understood in full and make no sense.
+fn on_poll(wrong: bool) -> &'static [u8] {
+    if wrong {
+        chat::MAY_IGNORE
+    } else {
+        chat::plain::MUST_KNOW
+    }
+}
+
+impl Kit {
+    /// The writer may not hold the note, and no other device either.
+    fn later_note(&self, pick: &mut Pick, chat: AudienceId, stamp_ms: i64) -> LaterNote {
+        use chat::plain;
+        let text = format!("later {}", self.facts.len());
+        let sent_ms = stamp_ms;
+        let begun = self.facts.values().filter_map(|f| {
+            let notes = f.item.as_ref()?.1 == FeatureLabel::Notes;
+            if f.id.0 != chat || !notes || !makes_item(f) {
+                return None;
+            }
+            match decode(&f.value) {
+                Ok(NotePayload::Create(create)) => Some((f.id.1, create.text)),
+                _ => None,
+            }
+        });
+        let begun = pick.of(&begun.collect::<Vec<_>>());
+        let name = if pick.next(2) == 0 {
+            WORDS
+        } else {
+            pick.of(&NOTES[1..]).unwrap()
+        };
+        let half = |payload| with_field(encode(&payload).unwrap(), 2, plain::MUST_KNOW);
+        let (name, note, value) = match (name, begun) {
+            (WORDS, Some((note, old))) => {
+                let len = old.chars().count();
+                let place = if len == 0 {
+                    notes::Place::Start
+                } else {
+                    notes::Place::After(Character {
+                        entry: note,
+                        check: notes::run_check(&old),
+                        number: pick.next(len).try_into().unwrap(),
+                    })
+                };
+                let change = Change {
+                    stamp_ms,
+                    note,
+                    sent_ms,
+                    put: Some(Put { place, text }),
+                    out: None,
+                };
+                (name, note, half(NotePayload::Change(change)))
+            }
+            (DELETE, Some((note, _))) => {
+                let delete = Delete {
+                    stamp_ms,
+                    note,
+                    sent_ms,
+                };
+                (name, note, half(NotePayload::Delete(delete)))
+            }
+            (CHANGE, Some((note, _))) => (name, note, plain::unknown_kind(stamp_ms, Some(note))),
+            _ => {
+                let create = Create {
+                    stamp_ms,
+                    sent_ms,
+                    text,
+                };
+                return (BEGINNING, Vec::new(), half(NotePayload::Create(create)));
+            }
+        };
+        (name, personal::key((FeatureLabel::Notes, note)), value)
+    }
+
+    /// With `over` it puts a text there that is known here.
+    pub(super) async fn later(
+        &mut self,
+        pick: Pick,
+        over: Option<MessageRef>,
+        p: &Peer,
+        id: Id,
+        home: bool,
+    ) -> Written {
+        use chat::plain;
+        let mut pick = if home {
+            pick
+        } else {
+            // Most choices are small numbers. Unmixed, the later kinds collapse to 0.
+            Pick(pick.0.wrapping_mul(0x9e37_79b9).rotate_left(16))
+        };
+        let stamp = model::reading(p.now);
+        let (feature, command, item, value);
+        if home {
+            feature = "Personal";
+            item = Some(Key(id.0, FeatureLabel::Personal, Vec::new()));
+            let time = encode(&stamp).unwrap();
+            let setting = |body: &[u8]| [&[0xa2, 0], &time[..], &[1], body].concat();
+            // Level 3 for this chat.
+            let level = [&[0x82, 5, 0x82, 0x58, 32], &id.0.as_bytes()[..], &[3]].concat();
+            (command, value) = match pick.next(3) {
+                0 => (SETTING, setting(&[0x82, 0x18, 99, 0x80])),
+                1 => (LEVEL, setting(&level)),
+                _ => {
+                    let mute = PersonalPayload {
+                        stamp_ms: stamp,
+                        setting: Setting::Mute(id.0, true),
+                    };
+                    let mute = encode(&mute).unwrap();
+                    (HALF, with_field(mute, 0, plain::MUST_KNOW))
+                }
+            };
+        } else if over.is_none() && pick.next(3) == 0 {
+            feature = "Notes";
+            let note;
+            (command, note, value) = self.later_note(&mut pick, id.0, stamp);
+            item = Some(Key(id.0, FeatureLabel::Notes, note));
+        } else {
+            feature = "Chat";
+            // The writer may not hold the message, and no other device either.
+            let posts = self.facts.iter().filter(|((chat, r), f)| {
+                let own = Key(*chat, FeatureLabel::Chat, plain::item(*r));
+                *chat == id.0 && f.item.as_ref() == Some(&own)
+            });
+            let polls = posts.clone().filter(|(_, f)| {
+                let post = decode(&f.value);
+                matches!(post, Ok(ChatPayload::Post { poll: Some(_), .. }))
+            });
+            let polls: Vec<_> = polls.map(|((_, r), _)| *r).collect();
+            let posts: Vec<_> = posts.map(|((_, r), _)| *r).collect();
+            // Posts that had a text which this version only half understands.
+            let half_text = self.facts.iter().filter_map(|((_, r), f)| {
+                let half = f.value.ends_with(plain::MUST_KNOW);
+                match decode(&f.value).ok()? {
+                    ChatPayload::Edit {
+                        target,
+                        link_preview,
+                        ..
+                    } => (half || link_preview.is_some()).then_some(target),
+                    ChatPayload::Post { link_preview, .. } => link_preview.map(|_| *r),
+                    ChatPayload::Withdraw { .. }
+                    | ChatPayload::Reaction { .. }
+                    | ChatPayload::Vote { .. }
+                    | ChatPayload::Close { .. }
+                    | ChatPayload::Unknown(_) => None,
+                }
+            });
+            let half_text: Vec<_> = half_text.filter(|r| posts.contains(r)).collect();
+            // Only the creator can edit and close.
+            let writer = fixture_author(id.1.device);
+            let own = |of: &[MessageRef]| -> Vec<_> {
+                let own = |r: &&MessageRef| fixture_author(r.device) == writer;
+                of.iter().filter(own).copied().collect()
+            };
+            // The later version often puts a text there that is known here.
+            let replace = pick.of(&own(&half_text));
+            let replace = over.or(replace.filter(|_| pick.next(3) == 0));
+            let (field, now) = COUNTS[pick.next(COUNTS.len())];
+            let kind = match pick.next(5) {
+                _ if replace.is_some() => EDIT,
+                0 => field,
+                1 | 2 => pick.of(&KINDS).unwrap(),
+                3 if !own(&posts).is_empty() => HALF_EDIT,
+                _ => pick.of(&ON_POLLS).unwrap(),
+            };
+            let target = match kind {
+                HALF_VOTE | WRONG_VOTE => pick.of(&polls),
+                HALF_CLOSE | WRONG_CLOSE => pick.of(&own(&polls)),
+                HALF_EDIT | EDIT => replace.or_else(|| pick.of(&own(&posts))),
+                _ => pick.of(&posts),
+            };
+            command = match kind {
+                CHANGE | DELETE if target.is_none() => MESSAGE,
+                // The next one with this pick finds a post or poll to change.
+                HALF_EDIT | EDIT if target.is_none() => "post",
+                kind if ON_POLLS.contains(&kind) && target.is_none() => "post",
+                kind => kind,
+            };
+            item = match command {
+                CHANGE | DELETE | HALF_EDIT | EDIT | HALF_VOTE | HALF_CLOSE | WRONG_VOTE
+                | WRONG_CLOSE => Some(plain::item(target.unwrap())),
+                // A row of its own, but no item.
+                MESSAGE => Some(Vec::new()),
+                RETIRED => None,
+                _ => Some(plain::item(id.1)),
+            }
+            .map(|item| Key(id.0, FeatureLabel::Chat, item));
+            let posted_time_ms = stamp;
+            let post = |now: Option<i64>, outside: bool| {
+                let mut post = submit::post(format!("later {}", self.facts.len()), None);
+                if let ChatPayload::Post {
+                    posted_time_ms,
+                    count,
+                    origin,
+                    poll,
+                    ..
+                } = &mut post
+                {
+                    *posted_time_ms = stamp;
+                    let choice = |text: &str| PollChoice { text: text.into() };
+                    *poll = (command == "post").then(|| Poll {
+                        choices: ["a", "b", "c"].map(choice).into(),
+                        most: None,
+                    });
+                    *count = now.map(|now| Count { now, prev: 0 });
+                    *origin = outside.then(|| Box::new(plain::outside_origin(2)));
+                }
+                encode(&post).unwrap()
+            };
+            value = match command {
+                MESSAGE => plain::unknown_kind(stamp, None),
+                CHANGE => plain::unknown_kind(stamp, target),
+                RETIRED => encode(&(4u32, BTreeMap::from([(0u32, stamp)]))).unwrap(),
+                DELETE => {
+                    let target = target.unwrap();
+                    let delete = ChatPayload::Withdraw {
+                        posted_time_ms,
+                        target,
+                    };
+                    with_field(encode(&delete).unwrap(), 2, plain::MUST_KNOW)
+                }
+                HALF_EDIT | EDIT => {
+                    let edit = ChatPayload::Edit {
+                        posted_time_ms,
+                        target: target.unwrap(),
+                        text: format!("later {}", self.facts.len()),
+                        link_preview: None,
+                        origin: None,
+                    };
+                    let must = command == HALF_EDIT;
+                    let field = [chat::MAY_IGNORE, plain::MUST_KNOW][usize::from(must)];
+                    with_field(encode(&edit).unwrap(), 2, field)
+                }
+                HALF_VOTE | WRONG_VOTE => {
+                    let wrong = command == WRONG_VOTE;
+                    let vote = ChatPayload::Vote {
+                        posted_time_ms,
+                        target: target.unwrap(),
+                        choices: if wrong { 1 << 31 } else { 1 },
+                    };
+                    with_field(encode(&vote).unwrap(), 2, on_poll(wrong))
+                }
+                HALF_CLOSE | WRONG_CLOSE => {
+                    let wrong = command == WRONG_CLOSE;
+                    let close = ChatPayload::Close {
+                        posted_time_ms,
+                        target: target.unwrap(),
+                        closed: true,
+                        seen: wrong.then(|| vec![1]),
+                    };
+                    with_field(encode(&close).unwrap(), 2, on_poll(wrong))
+                }
+                "post" => post(None, false),
+                // The map in `[0, {...}]`.
+                MUST_KNOW => with_field(post(None, false), 2, plain::MUST_KNOW),
+                // The device of a member does what only a bridge may.
+                CLAIM => post(None, true),
+                _ => with_field(post(now, false), 2, chat::MAY_IGNORE),
+            };
+        }
+        let fact = Fact { id, item, value };
+        let w = Written {
             stamp,
-            feature: "Chat",
-            command: name,
-            fact: Fact {
-                value: encode(&payload).unwrap(),
-                ..post(id, String::new())
-            },
+            feature,
+            command,
+            fact,
             early: false,
             overtaken: false,
             cases: Vec::new(),
+            files: Vec::new(),
         };
-        if home || pick.next(3) == 0 {
-            w.command = OPERATION;
-            w.fact.item = None;
-            w.fact.value = if home {
-                w.feature = "Personal";
-                let time = encode(&stamp).unwrap();
-                let setting = if pick.next(2) == 0 {
-                    vec![0x82, 0x18, 99, 0x80]
-                } else {
-                    // Level 3 for this chat.
-                    w.command = LEVEL;
-                    [&[0x82, 5, 0x82, 0x58, 32], &chat.as_bytes()[..], &[3]].concat()
-                };
-                [&[0xa2, 0], &time[..], &[1], &setting[..]].concat()
-            } else {
-                encode(&(4u32, stamp)).unwrap()
-            };
-        } else {
-            // One more field at the end of the map in `[0, {...}]`.
-            w.fact.value[2] += 1;
-            w.fact.value.extend([0x18, 99, 0x81, 7]);
-        }
-        if home {
-            send::<PersonalFeature>(&p.node, &w).await;
-        } else {
-            send::<ChatFeature>(&p.node, &w).await;
+        match feature {
+            "Personal" => send::<PersonalFeature>(&p.node, &w).await,
+            "Notes" => send::<NotesFeature>(&p.node, &w).await,
+            _ => send::<ChatFeature>(&p.node, &w).await,
         }
         self.record(&w);
         w

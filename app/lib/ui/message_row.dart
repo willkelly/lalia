@@ -1,22 +1,5 @@
 part of 'pane.dart';
 
-// An external label must not look like a <member> or a URL. Ignore names
-// made entirely of spacing, formatting and combining characters.
-final _discordMarkup = RegExp(r'[<>:\\]|//|www\.', caseSensitive: false);
-final _visibleLabel = RegExp(
-  r'[^\p{C}\p{M}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]',
-  unicode: true,
-);
-
-String _discordLabel(String? value, String fallback) {
-  if (value == null ||
-      _discordMarkup.hasMatch(value) ||
-      !_visibleLabel.hasMatch(value)) {
-    return fallback;
-  }
-  return value.replaceAll(_labelControls, '\uFFFD').trim();
-}
-
 // Compare the signing identity, never the rendered name or account. Imported
 // posts carry their own attribution. Keep notices and replies self-contained.
 bool _continues(Row previous, Row row) {
@@ -36,9 +19,11 @@ bool _continues(Row previous, Row row) {
   if (row.author.isEmpty ||
       row.directGap != null ||
       previous.author != row.author ||
+      previous.outside?.writerId != row.outside?.writerId ||
+      // A webhook has another name in each message.
+      previous.outside?.writer != row.outside?.writer ||
       !ordinary(previous) ||
       !ordinary(row) ||
-      (row.index != null && previous.index != row.index! - 1) ||
       start == null ||
       end == null ||
       start < -calendarLimitMs ||
@@ -66,7 +51,7 @@ Widget _discordLine(
   String time,
 ) {
   const detail = TextStyle(fontSize: 13, color: Lalia.soft);
-  final name = _discordLabel(discord.authorName, 'Unknown');
+  final name = outsideLabel(discord.authorName, 'Unknown');
   final source = '\u2068${_bounded(name, 80)}\u2069 on Discord, via bridge';
   final nick = Lalia.mono.copyWith(
     fontSize: _logFontSize,
@@ -145,7 +130,7 @@ Widget _discordLine(
         ),
         for (final file in discord.attachments)
           Text(
-            'Attachment: \u2068${_bounded(_discordLabel(file.filename, 'unnamed'), 80)}\u2069'
+            'Attachment: \u2068${_bounded(outsideLabel(file.filename, 'unnamed'), 80)}\u2069'
             '${file.bytes == null ? '' : ' · ${file.bytes} B'}',
             strutStyle: logStrut,
             style: detail,
@@ -203,6 +188,8 @@ class _MessageLineState extends State<MessageLine> {
     final scale = lineScale(context);
     final menuWidth = 28 * iconScale(context);
     final network = s.core.networkId != null;
+    final msg = row.eventId;
+    final edited = msg != null && s.conv(row.chat).editing?.msg == msg;
     final (quoted, excerpt) = _replyLine(s, row);
     // Keep pending and failed sends visible. Confirmations are available
     // from the message menu without adding another line to a short post.
@@ -211,9 +198,18 @@ class _MessageLineState extends State<MessageLine> {
     // The post of a file is drawn as the file's card, which has the
     // name to go by; until the card comes, as the message it is.
     final file = s.core.fileOf(row);
+    final notes = row.outside?.lines ?? const [];
+    // A quote belongs to another message, so it does not count here.
+    final said = row.text.trim();
+    final blank =
+        said.isEmpty &&
+        file == null &&
+        row.file == null &&
+        row.preview == null &&
+        row.poll == null;
+    final empty = blank && row.files.isEmpty && notes.isEmpty;
     // Something else stands in for the text.
-    final bare =
-        file != null || row.text.isEmpty && (row.newer || row.files.isNotEmpty);
+    final bare = file != null || blank;
     final gif =
         store.externalMedia &&
             row.chat != safeChannel.id &&
@@ -249,12 +245,12 @@ class _MessageLineState extends State<MessageLine> {
     };
     final (authorId, name, code, display) = _attribution(s, row);
     final account = s.core.networkNames[authorId]?.account;
-    final nickText = '<$display>';
+    final nickText = _nickText(row, display);
     final nickStyle = Lalia.mono.copyWith(
       fontSize: _logFontSize,
       fontWeight: FontWeight.w700,
       color: Lalia.nick(
-        account ?? row.author,
+        account ?? row.outside?.key ?? row.author,
         local:
             row.outgoing ||
             (account != null &&
@@ -274,7 +270,9 @@ class _MessageLineState extends State<MessageLine> {
       ),
     );
     final author = Tooltip(
-      message: s.memberName(authorId ?? row.author),
+      message: row.outside == null
+          ? s.memberName(authorId ?? row.author)
+          : '\u2068$display\u2069 on Discord, via bridge',
       triggerMode: network ? TooltipTriggerMode.tap : null,
       child: name != null && code != null
           ? Wrap(
@@ -437,19 +435,39 @@ class _MessageLineState extends State<MessageLine> {
                           chat: row.chat,
                           named: named,
                           use: s.fileUse(row, part),
+                          own: row.outgoing,
                           // The core knows a message only by its signed id.
                           onSave: row.eventId == null
                               ? null
                               : () => store.dispatch(SaveFile(row, part)),
+                          onPlay: store.canPlayPosted(row, named)
+                              ? () => store.playPosted(row, part)
+                              : null,
+                          film: store.filmRoomOf(row, part, named),
                         ),
-                    if (row.newer)
-                      const Text(
-                        'Unsupported message. Update Lalia.',
+                    for (final note in notes)
+                      Text(
+                        note,
                         strutStyle: logStrut,
-                        style: TextStyle(fontSize: 13, color: Lalia.soft),
+                        style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                      ),
+                    if (row.poll case final poll?)
+                      _PollChoices(store: store, row: row, poll: poll),
+                    if (row.newer || empty)
+                      Text(
+                        !row.newer
+                            ? 'Empty message.'
+                            : empty
+                            ? 'Unsupported message. Update Lalia.'
+                            : 'Part of this message needs a newer Lalia.',
+                        strutStyle: logStrut,
+                        style: const TextStyle(fontSize: 13, color: Lalia.soft),
                       ),
                     if (bare &&
-                        (label != null || row.late || row.reactions.isNotEmpty))
+                        (label != null ||
+                            row.late ||
+                            row.edited ||
+                            row.reactions.isNotEmpty))
                       _text(label, unsent, scale, body: false),
                   ],
                 ),
@@ -460,7 +478,10 @@ class _MessageLineState extends State<MessageLine> {
           return MouseRegion(
             onEnter: (_) => _hovered.value = true,
             onExit: (_) => _hovered.value = false,
-            child: line,
+            child: ColoredBox(
+              color: edited ? Lalia.quote : Colors.transparent,
+              child: line,
+            ),
           );
         },
       ),
@@ -491,6 +512,42 @@ class _MessageLineState extends State<MessageLine> {
     },
   );
 
+  static const _openSpoiler = TextStyle(backgroundColor: Lalia.panelRaised);
+
+  /// The button of the spoiler that begins at [start]. It is there in both
+  /// states, so that the keyboard stays on it.
+  WidgetSpan _spoiler(int start) {
+    final open = store.state.spoilerOpen(row, start);
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      child: MergeSemantics(
+        child: Semantics(
+          identifier: ident('spoiler', row.chat, row.id, '$start'),
+          button: true,
+          label: open ? 'Hide spoiler' : 'Spoiler, hidden',
+          child: InkWell(
+            onTap: () => store.dispatch(ToggleSpoiler(row, start)),
+            child: ExcludeSemantics(
+              child: MediaQuery.withNoTextScaling(
+                child: Text(
+                  open ? ' Hide ' : ' Spoiler ',
+                  key: widget._entry.insets.putIfAbsent(start, GlobalKey.new),
+                  maxLines: 1,
+                  style: _chat.copyWith(
+                    fontSize: _logFontSize,
+                    color: Lalia.soft,
+                    backgroundColor: Lalia.panelRaised,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// The message, and at the end of its line where it fits, and on the
   /// next where it does not, how its delivery stands.
   ///
@@ -498,11 +555,45 @@ class _MessageLineState extends State<MessageLine> {
   /// for the text.
   Widget _text(String? label, bool unsent, double scale, {bool body = true}) {
     final spans = <InlineSpan>[];
+    final insets = body ? _insets(store.state, row) : const <_Inset>[];
+    final open = [
+      for (final spoiler in spoilers(row.text))
+        if (store.state.spoilerOpen(row, spoiler.start)) spoiler,
+    ];
+    // Text up to [end]. That of an open spoiler has a ground of its own.
     var at = 0;
-    for (final link
-        in body ? _links(store.state, row) : const <MessageLink>[]) {
-      spans.add(TextSpan(text: row.text.substring(at, link.start)));
-      final url = link.text;
+    void plain(int end) {
+      for (final (start: from, end: to) in open) {
+        for (final (edge, inside) in [(from, false), (to, true)]) {
+          final cut = min(edge, end);
+          if (cut <= at) continue;
+          spans.add(
+            TextSpan(
+              text: row.text.substring(at, cut),
+              style: inside ? _openSpoiler : null,
+            ),
+          );
+          at = cut;
+        }
+      }
+      if (end > at) spans.add(TextSpan(text: row.text.substring(at, end)));
+      at = max(at, end);
+    }
+
+    for (final (:start, :end, :link, :closing) in insets) {
+      plain(start);
+      at = end;
+      if (closing) {
+        spans.add(const WidgetSpan(child: SizedBox.shrink()));
+        continue;
+      }
+      if (link == null) {
+        spans.add(_spoiler(start));
+        continue;
+      }
+      final label = _linkLabel(store.state, link);
+      final chat = channelAt(link);
+      final opens = chat == null || store.state.listed(chat);
       var mouse = false;
       spans.add(
         WidgetSpan(
@@ -511,26 +602,31 @@ class _MessageLineState extends State<MessageLine> {
           child: Semantics(
             container: true,
             link: true,
-            enabled: true,
+            enabled: opens,
             child: Tooltip(
-              message: url,
+              message: label,
               child: InkWell(
                 onTapUp: (details) =>
                     mouse = details.kind == PointerDeviceKind.mouse,
-                onTap: () {
-                  final log = context.findAncestorStateOfType<_LogState>();
-                  final defer = mouse && log != null;
-                  mouse = false;
-                  if (defer) {
-                    log._mouseLink(row, url);
-                  } else {
-                    store.dispatch(OpenLink(url));
-                  }
-                },
+                onTap: !opens
+                    ? null
+                    : () {
+                        final log = context
+                            .findAncestorStateOfType<_LogState>();
+                        final defer = mouse && log != null;
+                        mouse = false;
+                        if (defer) {
+                          log._mouseLink(row, link);
+                        } else {
+                          store.dispatch(_opened(link));
+                        }
+                      },
                 onSecondaryTapUp: (details) {
                   final log = context.findAncestorStateOfType<_LogState>();
                   if (log?._copyMenu(details.globalPosition) != true) {
-                    Clipboard.setData(ClipboardData(text: url));
+                    Clipboard.setData(
+                      ClipboardData(text: label.replaceAll(_isolates, '')),
+                    );
                   }
                 },
                 // What is set within a line is scaled with the line,
@@ -538,8 +634,8 @@ class _MessageLineState extends State<MessageLine> {
                 // line is cut short, and is whole in its tooltip.
                 child: MediaQuery.withNoTextScaling(
                   child: Text(
-                    url,
-                    key: widget._entry.links.putIfAbsent(
+                    label,
+                    key: widget._entry.insets.putIfAbsent(
                       link.start,
                       GlobalKey.new,
                     ),
@@ -547,8 +643,8 @@ class _MessageLineState extends State<MessageLine> {
                     overflow: TextOverflow.ellipsis,
                     style: _chat.copyWith(
                       fontSize: _logFontSize,
-                      color: Lalia.aqua,
-                      decoration: TextDecoration.underline,
+                      color: opens ? Lalia.aqua : Lalia.dim,
+                      decoration: opens ? TextDecoration.underline : null,
                     ),
                   ),
                 ),
@@ -557,17 +653,22 @@ class _MessageLineState extends State<MessageLine> {
           ),
         ),
       );
-      at = link.start + url.length;
     }
-    if (body) spans.add(TextSpan(text: row.text.substring(at)));
+    if (body) plain(row.text.length);
     // WidgetSpan scales its child with the surrounding text.
     if (row.edited) {
       spans.add(
         WidgetSpan(
           child: MediaQuery.withNoTextScaling(
-            child: const Text(
-              ' (edited)',
-              style: TextStyle(fontSize: 12, color: Lalia.dim),
+            // A blank instead would break it into two lines, one of them over
+            // the text above.
+            child: const Padding(
+              padding: EdgeInsets.only(left: 4),
+              child: Text(
+                '(edited)',
+                maxLines: 1,
+                style: TextStyle(fontSize: 12, color: Lalia.dim),
+              ),
             ),
           ),
         ),
@@ -582,7 +683,11 @@ class _MessageLineState extends State<MessageLine> {
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: MediaQuery.withNoTextScaling(
-            child: _chip(e.key, e.value, enabled: enabled),
+            child: Padding(
+              // The frame of an own reaction keeps off what is before it.
+              padding: const EdgeInsets.only(left: 4),
+              child: _chip(e.key, e.value, enabled: enabled),
+            ),
           ),
         ),
       );
@@ -741,15 +846,39 @@ class _MessageLineState extends State<MessageLine> {
               onTap: () => store.dispatch(Reply(row.chat, msg)),
               child: Text('Reply in ${s.labelName(row.chat)}'),
             ),
-          if (s.canChange(row) && msg != null)
-            for (final delete in [false, true])
+          for (final (part, file) in row.files.indexed) ...[
+            if (store.canPlayPosted(row, file))
               PopupMenuItem<String>(
-                onTap: () =>
-                    store.dispatch(OpenPost(row.chat, msg, delete: delete)),
-                child: Text(delete ? 'Delete message' : 'Edit message'),
+                onTap: () => store.playPosted(row, part),
+                child: const Text('Watch beside'),
+              ),
+            if (store.filmRoomOf(row, part, file) case final film?
+                when s.canJoinFilm(film))
+              PopupMenuItem<String>(
+                onTap: () => store.watchPosted(film),
+                child: Text('${s.joinFilmLabel(film)} beside'),
+              ),
+          ],
+          if (s.canClose(row) && msg != null)
+            PopupMenuItem<String>(
+              onTap: () => store.dispatch(
+                SetPollClosed(row.chat, msg, closed: !row.poll!.closed),
+              ),
+              child: Text(row.poll!.closed ? 'Reopen poll' : 'Close poll'),
+            ),
+          if (s.canChange(row) && msg != null)
+            for (final (event, name) in [
+              if (s.canEdit(row)) (EditPost(row.chat, msg), 'Edit message'),
+              (DeletePost(row.chat, msg), 'Delete message'),
+            ])
+              PopupMenuItem<String>(
+                onTap: () => store.dispatch(event),
+                child: Text(name),
               ),
           PopupMenuItem<String>(
-            onTap: () => Clipboard.setData(ClipboardData(text: row.text)),
+            onTap: () => Clipboard.setData(
+              ClipboardData(text: _whole(store.state, row)),
+            ),
             child: const Text('Copy text'),
           ),
           if (authorId != null)
@@ -787,8 +916,7 @@ class _MessageLineState extends State<MessageLine> {
   }
 }
 
-/// Opens beside its message, never over it. Once something is chosen it is gone
-/// at once, so that what was chosen can be seen.
+/// Opens beside its message: see [showMessageMenu].
 class _MessageMenu extends PopupMenuButton<String> {
   const _MessageMenu({
     required super.itemBuilder,
@@ -802,59 +930,18 @@ class _MessageMenu extends PopupMenuButton<String> {
 }
 
 class _MessageMenuState extends PopupMenuButtonState<String> {
-  /// Below the message if the menu fits there, or else above it. If it fits
-  /// in neither place it is made shorter and scrolls. Only a message that
-  /// leaves no room at all is covered, and then not by more than half.
-  static (double top, double height) _place(
-    double want,
-    Rect message,
-    Rect button,
-    (double, double) screen,
-  ) {
-    final (top, bottom) = screen;
-    final below = bottom - message.bottom, above = message.top - top;
-    if (want <= below) return (message.bottom, want);
-    if (want <= above) return (message.top - want, want);
-    // The reactions and two choices.
-    if (max(below, above) >= 150) {
-      return below >= above ? (message.bottom, below) : (top, above);
-    }
-    final height = min(want, (bottom - top) / 2);
-    return (button.bottom.clamp(top, bottom - height), height);
-  }
-
   @override
   void showButtonMenu() {
-    final items = widget.itemBuilder(context);
     final line = context.findAncestorStateOfType<_MessageLineState>()!;
-    final navigator = Navigator.of(context);
-    final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
-    final safe = MediaQuery.paddingOf(context);
-    final want = items.fold(16.0, (sum, item) => sum + item.height);
-    Rect of(BuildContext context) {
-      final box = context.findRenderObject()! as RenderBox;
-      return box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
-    }
-
-    final button = of(context);
-    final (top, height) = _place(want, of(line.context), button, (
-      safe.top + 8,
-      overlay.size.height - safe.bottom - 8,
-    ));
-    showMenu(
-      context: context,
-      items: items,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(button.left, top, button.width, 0),
-        Offset.zero & overlay.size,
-      ),
-      constraints: BoxConstraints(
-        minWidth: 112,
-        maxWidth: 280,
-        maxHeight: height,
-      ),
-      // This menu has the same duration for opening and for closing.
-      popUpAnimationStyle: AnimationStyle.noAnimation,
+    final id = line.row.id, msg = line.store.state.messageId(line.row);
+    showMessageMenu(
+      line: line.context,
+      button: context,
+      // A row can be used again for another message.
+      there: () => msg == null
+          ? line.row.id == id
+          : line.store.state.messageId(line.row) == msg,
+      items: widget.itemBuilder(context),
     );
   }
 }

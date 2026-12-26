@@ -58,9 +58,9 @@ const notHere = 'Files cannot be shared in this conversation.';
 const nothingThere = 'There is nothing to paste.';
 const notRead = 'The clipboard cannot be read.';
 const otherMessage =
-    'The message changed before this could be pasted. Paste again.';
+    'Nothing was taken, because the message changed meanwhile. Try again.';
 const goneMeanwhile =
-    'Nothing was pasted: that conversation cannot take it any more.';
+    'Nothing was taken: that conversation cannot take it any more.';
 const noFileDropped = 'Only files and pictures can be dropped here.';
 const cannotBeSent = 'There is no file here that can be sent.';
 
@@ -129,13 +129,22 @@ class Pasting {
   }
 }
 
-/// A question to the core: for a file, to remove the one that waits, to
-/// exchange it with its original, or to send a message.
+/// A question to the core: for a file, to leave it out before it was read, to
+/// remove the one that waits, to exchange it with its original, or to send a
+/// message.
 class Question {
-  Question({this.add, this.remove, this.exchange, this.send});
+  Question({this.add, this.leave, this.remove, this.exchange, this.send});
   final Asked? add;
+  final Question? leave;
   final Waits? remove, exchange;
   final Sent? send;
+
+  /// For a file that is left out: the core has done that, so it can only
+  /// refuse the file.
+  var left = false, settled = false;
+
+  /// What came of [add] all the same.
+  Waits? came;
 }
 
 const nothingAdded =
@@ -190,9 +199,11 @@ class ChooseModel {
   /// Why the files hold the message back.
   String? get hold => undecided.any((a) => a.chat == active)
       ? 'Choose first: send the original or leave it out.'
-      : open.any((q) => q.add?.chat == active || q.exchange?.chat == active)
+      : preparingLines.isNotEmpty
       ? 'A file is being prepared.'
-      : open.any((q) => q.remove?.chat == active)
+      : open.any(
+          (q) => q.remove?.chat == active || q.leave?.add!.chat == active,
+        )
       ? 'A file is being removed.'
       : null;
 
@@ -203,7 +214,7 @@ class ChooseModel {
   }
 
   void _refuse(String chat, String name, String reason) =>
-      (refused[chat] ??= []).add('$name: $reason');
+      (refused[chat] ??= []).add('\u2068$name\u2069: $reason');
 
   void _none(String chat, String reason, {bool stay = false}) {
     if (!stay) active = chat;
@@ -247,10 +258,10 @@ class ChooseModel {
     }
   }
 
-  /// The oldest first.
+  /// What the desktop was asked for, the oldest first. A chooser is the only
+  /// one at its time.
   final List<Pasting> pastings = [];
-  void beginPaste(int start, int end) =>
-      pastings.add(Pasting(active, start, end));
+  void ask(int start, int end) => pastings.add(Pasting(active, start, end));
 
   /// Somebody, or a paste, puts [text] in the place of what is there.
   void put(String chat, int from, int to, String text) {
@@ -294,9 +305,8 @@ class ChooseModel {
   }
 
   /// [thing] is null after "Cancel".
-  void chosen(String chat, Thing? thing, {required bool stale}) {
-    if (thing != null && !stale) _add(chat, thing);
-  }
+  void chosen(Thing? thing) =>
+      thing == null ? pastings.removeLast() : paste(thing);
 
   void type(String text) => draft[active] = text;
 
@@ -304,7 +314,12 @@ class ChooseModel {
   void answer(Question q, Took took) {
     open.remove(q);
     final refuses = took == Took.refused;
-    if (q.add case final add?) {
+    if (q.leave case final add?) {
+      add.settled = true;
+      all.remove(add.came);
+    } else if (q.add case final add?) {
+      // Nobody waits for an answer about it, only for it to go.
+      if (q.left && (refuses || took == Took.stays)) return;
       switch (took) {
         case Took.refused:
           _refuse(add.chat, shownName(add.name), folder);
@@ -312,7 +327,7 @@ class ChooseModel {
           undecided.add(add);
         default:
           all.add(
-            Waits(
+            q.came = Waits(
               add.chat,
               shownName(add.name),
               add.name,
@@ -375,6 +390,17 @@ class ChooseModel {
     open.add(Question(remove: w));
   }
 
+  /// What is still read for this chat and may be left out.
+  List<Question> get reading => [
+    for (final q in open)
+      if (q.add?.chat == active && !q.left) q,
+  ];
+
+  void leaveOut(Question q) {
+    q.left = true;
+    open.add(Question(leave: q));
+  }
+
   void exchange(Waits w) {
     refused.remove(w.chat);
     open.add(Question(exchange: w));
@@ -388,12 +414,11 @@ class ChooseModel {
   }
 
   List<String> get preparingLines => [
+    for (final q in reading) 'Preparing \u2068${shownName(q.add!.name)}\u2069…',
+    // One that was removed is no longer waited for.
     for (final q in open)
-      if (q.add case final add? when add.chat == active)
-        'Preparing ${shownName(add.name)}…',
-    for (final q in open)
-      if (q.exchange case final w? when w.chat == active)
-        'Preparing ${w.name}…',
+      if (q.exchange case final w? when w.chat == active && all.contains(w))
+        'Preparing \u2068${w.name}\u2069…',
   ];
 }
 

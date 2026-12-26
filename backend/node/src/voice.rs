@@ -1,0 +1,976 @@
+//! Voice in a channel or a private chat (doc/design/live-sessions.md).
+//!
+//! One task holds the live state. The rest of the program sends it clicks
+//! and reads the newest `View`.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use lalia_core::Clock;
+use lalia_core::window::VoiceChoices;
+use lalia_proto::ids::{DeviceId, MemberId};
+use lalia_proto::link::{Handle, Path};
+use lalia_proto::live::{Access, AppSound, Effect, Event, Live, Message, Relayed, slept_between};
+pub use lalia_proto::live::{
+    App, FilmId, Mic, Notice, Pictures, Place, Press, Sign, SoundOffer, Step, Tile, Unheard, Waits,
+    Way,
+};
+use lalia_proto::live::{TimeAnswer, TimeAsk};
+use lalia_proto::trust::Trust;
+use lalia_screen::{Feed, Screen};
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use crate::LinkClock;
+use crate::sync::Node;
+use crate::tasks::NodeTasks;
+
+mod line;
+mod places;
+mod recording;
+mod screen;
+mod socket;
+mod worker;
+
+pub use screen::Stream;
+use screen::{FromScreen, Screens, Watched};
+
+pub(crate) use line::Lines;
+use line::{FromLink, Line, Packet};
+use places::Places;
+use recording::Recording;
+use socket::AppSocket;
+use worker::{Heard, HeardApp, Said, Worker};
+
+pub const MAX_VOLUME: u8 = 200;
+
+/// The sound of a shared app is sent if no more than this waits: two packets
+/// of it and some of voice. So voice always comes first.
+const BEHIND: usize = 1024;
+
+/// The sound worker of my join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    /// The app has not taken the sockets yet, or the devices still open.
+    Starting,
+    Running,
+    /// There is no microphone that could be opened.
+    ListenOnly,
+}
+
+/// The film of my room, as I follow it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Film {
+    /// Its time is on the clock of this computer (`LinkClock::micros`).
+    pub step: Step,
+    /// So far from where its teller has it can the step lie here.
+    pub within_us: i64,
+    /// Then nobody can press here.
+    pub waits: Option<Waits>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mine {
+    /// Of this join. A later one has another number.
+    pub number: u64,
+    pub place: Place,
+    /// Exactly in the room of a film.
+    pub film: Option<Film>,
+    pub mic: Mic,
+    /// What the others are told: nobody hears me until I do something.
+    pub muted: bool,
+    /// The microphone did not open.
+    pub unheard: Option<Unheard>,
+    pub sound: Sound,
+    pub share: Option<MyShare>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MyShare {
+    /// The picker is still open, and nobody was told.
+    pub picking: bool,
+    /// Those who get pictures, and the sound.
+    pub viewers: Vec<DeviceId>,
+    pub sound: Option<MySound>,
+    pub offer: SoundOffer,
+}
+
+/// The app that is heard with my screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MySound {
+    /// Of this choice, for `Voice::take_recording`.
+    pub number: u64,
+    pub app: App,
+    /// It has a stream now.
+    pub plays: bool,
+}
+
+/// Somebody shares a screen in my place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// Its number, for `Command::Watch`.
+    pub stream: u64,
+    pub width: u32,
+    pub height: u32,
+    pub tile: Tile,
+    /// How loud I hear the app that is shared with it. None: there is none.
+    pub sound: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub device: DeviceId,
+    /// Their computer says that sound leaves it.
+    pub mic: bool,
+    /// Nobody hears them until they do something about it.
+    pub muted: bool,
+    /// Their sound comes through a relay.
+    pub relayed: bool,
+    /// What they say about their film.
+    pub sign: Option<Sign>,
+    /// Where I hear them, in degrees: -90 is left, 90 is right. Only in the
+    /// place that I have joined, 0 elsewhere.
+    pub place: i8,
+    /// I chose it.
+    pub own_place: bool,
+    pub shared: Option<Shared>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    /// Grows with every change. The first one is 1.
+    pub number: u64,
+    pub mine: Option<Mine>,
+    pub way: Way,
+    /// I join muted.
+    pub muted: bool,
+    /// The other devices in each place that has any, and that I may see.
+    pub places: BTreeMap<Place, Vec<Person>>,
+    /// In percent, only for people who are not at 100.
+    pub volumes: BTreeMap<MemberId, u8>,
+    /// As I chose them, also of people who are not here.
+    pub own_places: BTreeMap<MemberId, i8>,
+    /// The last thing that needs words, with a number of its own.
+    pub notice: Option<(u64, Notice)>,
+    /// Why the share of that notice failed.
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Join(Place),
+    Leave,
+    Way(Way),
+    /// The key is down in this join, for `Way::Hold`. A press for an earlier
+    /// one, which was still on the screen, does nothing.
+    Talk(u64),
+    Hush,
+    /// In this join.
+    Mute(u64, bool),
+    Volume(MemberId, u8),
+    /// None gives them an automatic place again.
+    Place(MemberId, Option<i8>),
+    ResetPlaces,
+    /// Opens the picker of the desktop.
+    Share,
+    StopShare,
+    /// None: no sound with my screen.
+    ShareSound(Option<App>),
+    Watch(Stream),
+    StopWatching,
+    /// Of the app that this device shares.
+    AppVolume(DeviceId, u8),
+    /// For everybody in the room of this join.
+    Press(u64, Press),
+    /// What the player of this join has to say.
+    Sign(u64, Option<Sign>),
+    /// The message with the film of this join is gone.
+    FilmDeleted(u64),
+}
+
+impl Command {
+    /// Whether it opens something. If the computer slept since the click,
+    /// nobody may expect that any more. What only closes something, or is a
+    /// setting, still counts.
+    fn opens(&self) -> bool {
+        match self {
+            Self::Join(_)
+            | Self::Talk(_)
+            | Self::Mute(_, false)
+            | Self::Share
+            | Self::ShareSound(Some(_))
+            | Self::Watch(_)
+            | Self::Press(..) => true,
+            Self::Leave
+            | Self::Way(_)
+            | Self::Hush
+            | Self::Mute(_, true)
+            | Self::Volume(..)
+            | Self::Place(..)
+            | Self::ResetPlaces
+            | Self::StopShare
+            | Self::ShareSound(None)
+            | Self::AppVolume(..)
+            | Self::StopWatching
+            | Self::Sign(..)
+            | Self::FilmDeleted(_) => false,
+        }
+    }
+}
+
+/// With how long the computer had slept when it was clicked.
+type Click = (Duration, Command);
+
+/// The ends of the sound worker: controls, then packets.
+pub type Sockets = [AppSocket; 2];
+type Offer<S> = Arc<Mutex<Option<(u64, S)>>>;
+
+fn take<S>(offer: &Offer<S>, number: u64) -> Option<S> {
+    let mut offer = offer.lock().unwrap();
+    Some(offer.take_if(|(of, _)| *of == number)?.1)
+}
+
+pub struct Voice {
+    view: watch::Receiver<Arc<View>>,
+    commands: Mutex<Option<mpsc::UnboundedSender<Click>>>,
+    offer: Offer<Sockets>,
+    recordings: Offer<AppSocket>,
+    watched: Watched,
+    deadlines: Arc<dyn LinkClock>,
+    /// No choice will come any more, and none is on its way to the store.
+    kept: CancellationToken,
+    pub(crate) lines: Lines,
+}
+
+pub(crate) struct Setup {
+    pub local: DeviceId,
+    pub clock: Arc<dyn Clock>,
+    pub deadlines: Arc<dyn LinkClock>,
+    pub trust: watch::Receiver<Arc<Trust>>,
+    pub choices: VoiceChoices,
+    pub screen: Arc<dyn Screen>,
+    /// See `Live::new`.
+    pub first: u32,
+}
+
+fn choices(view: &View) -> VoiceChoices {
+    VoiceChoices {
+        volumes: view.volumes.clone(),
+        places: view.own_places.clone(),
+        way: view.way,
+        muted: view.muted,
+    }
+}
+
+/// Save each change of a choice, until the driver has ended. A slider moves
+/// faster than the disk, so only the newest state counts.
+pub(crate) fn keep_choices(
+    node: Weak<Node>,
+    mut view: watch::Receiver<Arc<View>>,
+    kept: DropGuard,
+) -> impl Future<Output = ()> {
+    // Read here, since a click may come before the task runs.
+    let mut saved = choices(&view.borrow_and_update());
+    async move {
+        let _kept = kept;
+        while view.changed().await.is_ok() {
+            let now = choices(&view.borrow_and_update());
+            if now == saved {
+                continue;
+            }
+            let Some(node) = node.upgrade() else { return };
+            match node.save_voice_choices(now.clone()).await {
+                Ok(()) => saved = now,
+                // `Node::stop` saves the last ones.
+                Err(_) if node.voice().closed() => {}
+                Err(error) => tracing::warn!(%error, "a choice for voice was not saved"),
+            }
+        }
+    }
+}
+
+impl Voice {
+    pub(crate) fn start(tasks: &NodeTasks, setup: Setup) -> Self {
+        let (commands, clicks) = mpsc::unbounded_channel();
+        let (lines, links, packets) = Lines::new();
+        let first = View {
+            number: 1,
+            way: setup.choices.way,
+            muted: setup.choices.muted,
+            volumes: setup.choices.volumes.clone(),
+            own_places: setup.choices.places.clone(),
+            ..View::default()
+        };
+        let (tx, view) = watch::channel(Arc::new(first));
+        let offer = Offer::default();
+        let recordings = Offer::default();
+        let watched = Watched::default();
+        let (screens, pictures) = Screens::new(setup.screen, watched.clone());
+        let mut trust = setup.trust;
+        let deadlines = setup.deadlines.clone();
+        let driver = Driver {
+            live: Live::new(
+                setup.local,
+                Relayed::Never,
+                setup.deadlines.slept(),
+                setup.choices.way,
+                setup.choices.muted,
+                setup.first,
+            ),
+            clock: setup.clock,
+            deadlines: setup.deadlines,
+            trust: trust.borrow_and_update().clone(),
+            links: BTreeMap::new(),
+            worker: None,
+            listeners: BTreeSet::new(),
+            volumes: setup.choices.volumes,
+            seats: Places::new(setup.choices.places),
+            notice: None,
+            reason: None,
+            screens,
+            view: tx,
+            offer: offer.clone(),
+            recording: None,
+            recordings: recordings.clone(),
+            viewers: BTreeSet::new(),
+            app_volumes: BTreeMap::new(),
+        };
+        // It passes on every packet of a call, so it must never wait.
+        let job = driver.run(deadlines.clone(), clicks, links, packets, pictures, trust);
+        let job = tasks.network(job);
+        tasks.spawn(async move {
+            job.await.ok();
+        });
+        Self {
+            view,
+            commands: Mutex::new(Some(commands)),
+            offer,
+            recordings,
+            watched,
+            deadlines,
+            kept: CancellationToken::new(),
+            lines,
+        }
+    }
+
+    /// For `keep_choices`.
+    pub(crate) fn kept(&self) -> DropGuard {
+        self.kept.clone().drop_guard()
+    }
+
+    /// Take no more clicks. Those that came before are finished, then it
+    /// leaves.
+    pub(crate) fn close(&self) {
+        *self.commands.lock().unwrap() = None;
+    }
+
+    fn closed(&self) -> bool {
+        self.commands.lock().unwrap().is_none()
+    }
+
+    /// After `close`.
+    pub(crate) async fn ended(&self) {
+        self.kept.cancelled().await;
+    }
+
+    pub(crate) fn choices(&self) -> VoiceChoices {
+        choices(&self.view.borrow())
+    }
+
+    /// The clock of [`Step::at_us`] and [`Press::at_us`].
+    pub fn micros(&self) -> i64 {
+        self.deadlines.micros()
+    }
+
+    pub fn view(&self) -> watch::Receiver<Arc<View>> {
+        self.view.clone()
+    }
+
+    /// Nothing happens after the node has stopped.
+    pub fn send(&self, command: Command) {
+        if let Some(commands) = &*self.commands.lock().unwrap() {
+            commands.send((self.deadlines.slept(), command)).ok();
+        }
+    }
+
+    /// They are given once for each join. Voice stops when the worker closes
+    /// them.
+    pub fn take_sockets(&self, join: u64) -> Option<Sockets> {
+        take(&self.offer, join)
+    }
+
+    /// Whoever takes it records the app of `MySound` with this number, until
+    /// the other end is closed. It is given once. The sound ends when they
+    /// close it.
+    pub fn take_recording(&self, number: u64) -> Option<AppSocket> {
+        take(&self.recordings, number)
+    }
+
+    /// The pictures of a stream while I watch it.
+    pub fn pictures(&self, stream: Stream) -> Option<Arc<Feed>> {
+        let watched = self.watched.lock().unwrap();
+        let (_, feed) = watched.as_ref().filter(|(of, _)| *of == stream)?;
+        Some(feed.clone())
+    }
+}
+
+fn app_volume(trust: &Trust, volumes: &BTreeMap<MemberId, u8>, device: DeviceId) -> u8 {
+    let volume = trust.person(device).and_then(|m| volumes.get(&m));
+    volume.copied().unwrap_or(100)
+}
+
+struct Driver {
+    live: Live,
+    clock: Arc<dyn Clock>,
+    deadlines: Arc<dyn LinkClock>,
+    trust: Arc<Trust>,
+    links: BTreeMap<Handle, Line>,
+    worker: Option<Worker>,
+    /// My voice goes to these.
+    listeners: BTreeSet<Handle>,
+    volumes: BTreeMap<MemberId, u8>,
+    seats: Places,
+    notice: Option<(u64, Notice)>,
+    /// Belongs to the notice with this number.
+    reason: Option<(u64, String)>,
+    screens: Screens,
+    view: watch::Sender<Arc<View>>,
+    offer: Offer<Sockets>,
+    recording: Option<Recording>,
+    recordings: Offer<AppSocket>,
+    /// My pictures and the sound with them go to these.
+    viewers: BTreeSet<Handle>,
+    /// In percent, until the app ends.
+    app_volumes: BTreeMap<MemberId, u8>,
+}
+
+impl Driver {
+    async fn run(
+        mut self,
+        deadlines: Arc<dyn LinkClock>,
+        mut clicks: mpsc::UnboundedReceiver<Click>,
+        mut links: mpsc::UnboundedReceiver<FromLink>,
+        mut packets: mpsc::Receiver<Packet>,
+        mut pictures: mpsc::UnboundedReceiver<FromScreen>,
+        mut trust: watch::Receiver<Arc<Trust>>,
+    ) {
+        let mut woken = deadlines.woken();
+        loop {
+            let ready = async {
+                match &self.worker {
+                    Some(worker) => worker.ready().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            };
+            let records = async {
+                match &self.recording {
+                    Some(recording) => recording.ready().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                click = clicks.recv() => match click {
+                    Some((slept, command)) => {
+                        // A click right after a new roster counts on it.
+                        if trust.has_changed().unwrap_or(false) {
+                            self.learn(&mut trust);
+                        }
+                        self.command(slept, command);
+                    }
+                    None => {
+                        self.step(Event::Leave);
+                        return self.settle();
+                    }
+                },
+                Some(input) = links.recv() => self.link(input),
+                Some((link, raw)) = packets.recv() => if !self.hear(link, &raw) {
+                    continue;
+                },
+                Some(said) = pictures.recv() => self.screen(said),
+                changed = trust.changed() => {
+                    if changed.is_err() {
+                        self.step(Event::Leave);
+                        return self.settle();
+                    }
+                    self.learn(&mut trust);
+                }
+                () = &mut woken => {
+                    // The new wait comes first, so no sleep is missed.
+                    woken = deadlines.woken();
+                    if !self.woke() {
+                        continue;
+                    }
+                }
+                _ = ready => if !self.listen() {
+                    continue;
+                },
+                _ = records => if !self.record() {
+                    continue;
+                },
+            }
+            self.settle();
+        }
+    }
+
+    fn learn(&mut self, trust: &mut watch::Receiver<Arc<Trust>>) {
+        self.trust = trust.borrow_and_update().clone();
+        self.step(Event::AccessChanged);
+    }
+
+    fn step(&mut self, event: Event) {
+        self.step_at(self.deadlines.slept(), event);
+    }
+
+    fn step_at(&mut self, slept: Duration, event: Event) {
+        for effect in self.live.step(&*self.trust, slept, event) {
+            match effect {
+                Effect::Send(link, ask) => {
+                    if let Some(line) = self.links.get(&link) {
+                        line.asks.send(ask).ok();
+                    }
+                }
+                Effect::AskTime(link, number) => {
+                    let ask = self.live.time_ask(number, self.deadlines.micros());
+                    let socket = self.links.get(&link).and_then(|line| line.socket.upgrade());
+                    if let (Some(socket), Some(ask)) = (socket, ask) {
+                        socket.send_datagram(ask.encode());
+                    }
+                }
+                Effect::Tell(what) => {
+                    self.notice = Some((self.notice.map_or(1, |(n, _)| n + 1), what));
+                }
+            }
+        }
+    }
+
+    fn command(&mut self, clicked: Duration, command: Command) {
+        self.woke();
+        if let Command::Talk(join)
+        | Command::Mute(join, _)
+        | Command::Press(join, _)
+        | Command::Sign(join, _)
+        | Command::FilmDeleted(join) = command
+            && self.live.mine().is_none_or(|m| m.number != join)
+        {
+            return;
+        }
+        // Read once: the computer may also fall asleep in here.
+        let slept = self.deadlines.slept();
+        if command.opens() && slept_between(clicked, slept) {
+            return;
+        }
+        let event = match command {
+            Command::Join(place) => {
+                let now_ms = u64::try_from(self.clock.now_ms()).unwrap_or(0);
+                Event::Join {
+                    place,
+                    now_ms,
+                    now_us: self.deadlines.micros(),
+                }
+            }
+            Command::Leave => Event::Leave,
+            Command::Way(way) => Event::Way(way),
+            Command::Talk(_) => Event::Talk(true),
+            Command::Hush => Event::Talk(false),
+            Command::Mute(_, muted) => Event::Mute(muted),
+            Command::Press(_, press) => Event::Press(press),
+            Command::Sign(_, sign) => Event::Sign(sign),
+            Command::FilmDeleted(_) => Event::FilmDeleted,
+            Command::Volume(member, percent) => {
+                self.volumes.insert(member, percent.min(MAX_VOLUME));
+                self.volumes.retain(|_, percent| *percent != 100);
+                return;
+            }
+            Command::Place(member, place) => return self.seats.choose(member, place),
+            Command::ResetPlaces => return self.seats.reset(),
+            Command::Share => Event::Share,
+            Command::StopShare => Event::StopShare,
+            Command::Watch((device, stream)) => Event::Watch { device, stream },
+            Command::StopWatching => Event::StopWatching,
+            Command::ShareSound(app) => Event::ShareSound(app),
+            Command::AppVolume(device, percent) => {
+                if let Some(member) = self.trust.person(device) {
+                    self.app_volumes.insert(member, percent.min(MAX_VOLUME));
+                }
+                return;
+            }
+        };
+        self.step_at(slept, event);
+    }
+
+    fn link(&mut self, input: FromLink) {
+        match input {
+            FromLink::Up(link, run, line) => {
+                self.links.insert(link, line);
+                self.step(Event::LinkUp(link, run));
+            }
+            FromLink::Down(link) => {
+                self.links.remove(&link);
+                self.step(Event::LinkDown(link));
+            }
+            FromLink::Offline => self.step(Event::Offline),
+            FromLink::Path(link, path) => self.step(Event::Path(link, path)),
+            FromLink::Note(link, message, seen) => {
+                match message {
+                    Message::State(told) => self.step(Event::Heard(link, told)),
+                    Message::Ask(ask) => self.step(Event::Asked(link, ask)),
+                    Message::Unknown => {}
+                }
+                drop(seen);
+            }
+            FromLink::Pictures(link, header, recv) => {
+                if !self.woke() && self.live.accepts(&*self.trust, link, header.number) {
+                    self.screens.arrive(link.peer, header, recv);
+                }
+            }
+        }
+    }
+
+    fn screen(&mut self, said: FromScreen) {
+        let before = self.notice;
+        let (event, reason) = said.event();
+        self.step(event);
+        if let Some((number, _)) = self.notice.filter(|_| self.notice != before) {
+            self.reason = reason.map(|reason| (number, reason));
+        }
+    }
+
+    /// Nothing of a call may go on after a sleep that nobody announced. Any
+    /// event ends it, so this only has to find one. Whether it did.
+    fn woke(&mut self) -> bool {
+        let woke = self.live.woke(self.deadlines.slept());
+        if woke {
+            self.step(Event::Sleep);
+        }
+        woke
+    }
+
+    /// Whether the state may have changed.
+    fn hear(&mut self, link: Handle, raw: &[u8]) -> bool {
+        if self.woke() {
+            return true;
+        }
+        if let Some(ask) = TimeAsk::decode(raw) {
+            let now = self.deadlines.micros();
+            let answer = self.live.time_answer(&*self.trust, link, ask, now);
+            let socket = self.links.get(&link).and_then(|line| line.socket.upgrade());
+            if let (Some(socket), Some(answer)) = (socket, answer) {
+                socket.send_datagram(answer.encode());
+            }
+            return false;
+        }
+        if let Some(answer) = TimeAnswer::decode(raw) {
+            let now_us = self.deadlines.micros();
+            self.step(Event::TimeAnswer {
+                from: link,
+                answer,
+                now_us,
+            });
+            return true;
+        }
+        let Some(worker) = &mut self.worker else {
+            return false;
+        };
+        let accepts = |number| self.live.accepts(&*self.trust, link, number);
+        let played = if let Some(voice) = lalia_proto::live::Voice::decode(raw) {
+            if !accepts(voice.number) {
+                return false;
+            }
+            worker.play(link.peer, voice.sequence, voice.opus)
+        } else if let Some(app) = AppSound::decode(raw) {
+            if !self.live.accepts_app(&*self.trust, link, &app) {
+                return false;
+            }
+            worker.play_app(app.sequence, app.opus)
+        } else {
+            return false;
+        };
+        let Err(error) = played else {
+            return false;
+        };
+        tracing::warn!(%error, "the sound worker is gone");
+        self.step(Event::SoundFailed);
+        true
+    }
+
+    /// Whether the state may have changed.
+    fn listen(&mut self) -> bool {
+        while let Some(worker) = &mut self.worker {
+            match worker.pump() {
+                Ok(None) => return false,
+                Ok(Some(Said::Voice { request, packet })) => {
+                    if self.woke() {
+                        return true;
+                    }
+                    // Its answer comes through the other socket, and can be
+                    // later than its first packet.
+                    if self.live.mine().map(|m| m.mic) == Some(Mic::Opening(request)) {
+                        let open = Ok(());
+                        self.step(Event::MicAnswer { request, open });
+                        self.settle();
+                    }
+                    self.speak(request, packet.sequence(), packet.opus());
+                    continue;
+                }
+                Ok(Some(Said::Ready)) => {}
+                Ok(Some(Said::Second)) => {
+                    // Only the clocks of a room are asked then.
+                    if self.live.mine().is_none_or(|m| m.film.is_none()) {
+                        continue;
+                    }
+                    let now_us = self.deadlines.micros();
+                    self.step(Event::SecondPlayed { now_us });
+                }
+                Ok(Some(Said::Lost { chosen })) => self.step(Event::DeviceChanged { chosen }),
+                // A device that was opened can still be asleep. That sound
+                // comes is the one sign that it is on.
+                Ok(Some(Said::Mic(request, open))) => {
+                    self.step(Event::MicAnswer { request, open });
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the sound worker is gone");
+                    self.step(Event::SoundFailed);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Whether the state may have changed.
+    fn record(&mut self) -> bool {
+        while let Some(recording) = &mut self.recording {
+            let number = recording.number;
+            match recording.next() {
+                Ok(None) => return false,
+                Ok(Some(recording::Said::Sound(packet))) => {
+                    if self.woke() {
+                        return true;
+                    }
+                    self.pass_on(number, &packet);
+                    continue;
+                }
+                Ok(Some(recording::Said::Plays)) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "the recording of the shared app is gone");
+                    self.step(Event::ShareSoundFailed(number));
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The sound of my app, to those who get my pictures.
+    fn pass_on(&self, sound: u64, packet: &lalia_voice::wire::Packet) {
+        let mine = self.live.mine();
+        let Some((mine, share)) = mine.and_then(|m| Some((m, m.share.as_ref()?))) else {
+            return;
+        };
+        let app = AppSound {
+            number: mine.number,
+            stream: share.stream,
+            sound,
+            sequence: packet.sequence(),
+            opus: packet.opus(),
+        };
+        let raw = app.encode();
+        for link in &self.viewers {
+            if let Some(socket) = self.links.get(link).and_then(|l| l.socket.upgrade()) {
+                socket.send_datagram_behind(raw.clone(), BEHIND);
+            }
+        }
+    }
+
+    fn speak(&self, request: u64, sequence: u32, opus: &[u8]) {
+        let Some(mine) = self.live.mine().filter(|m| m.mic == Mic::On(request)) else {
+            return;
+        };
+        let number = mine.number;
+        let voice = lalia_proto::live::Voice {
+            number,
+            sequence,
+            opus,
+        };
+        let raw = voice.encode();
+        for link in &self.listeners {
+            let line = self.links.get(link);
+            if let Some(socket) = line.and_then(|line| line.socket.upgrade()) {
+                socket.send_datagram(raw.clone());
+            }
+        }
+    }
+
+    /// Make everything outside as the state wants it.
+    fn settle(&mut self) {
+        while let Err(error) = self.sound() {
+            tracing::warn!(%error, "the sound worker failed");
+            self.worker = None;
+            self.step(Event::SoundFailed);
+        }
+        if let Err(error) = self.settle_recording() {
+            tracing::warn!(%error, "no recording of the shared app");
+            if let Some(number) = self.live.wanted(&*self.trust).sound {
+                self.step(Event::ShareSoundFailed(number));
+            }
+        }
+        let wanted = self.live.wanted(&*self.trust);
+        self.screens.settle(&self.live, &wanted, |link| {
+            Some(screen::Path(self.links.get(&link)?.pictures.clone()))
+        });
+        for (link, here) in wanted.tell {
+            if let Some(line) = self.links.get(&link) {
+                line.told.send_if_modified(|told| {
+                    let new = told.as_ref().is_none_or(|t| t.here != here);
+                    if new {
+                        *told = Some(self.live.say(here));
+                    }
+                    new
+                });
+            }
+        }
+        self.listeners = wanted.voice;
+        self.viewers = wanted.pictures;
+        self.publish();
+    }
+
+    fn settle_recording(&mut self) -> std::io::Result<()> {
+        let wanted = self.live.wanted(&*self.trust).sound;
+        if self.recording.as_ref().map(|r| r.number) == wanted {
+            return Ok(());
+        }
+        self.recording = None;
+        *self.recordings.lock().unwrap() = None;
+        if let Some(number) = wanted {
+            let (recording, socket) = Recording::open(number)?;
+            *self.recordings.lock().unwrap() = Some((number, socket));
+            self.recording = Some(recording);
+        }
+        Ok(())
+    }
+
+    fn sound(&mut self) -> std::io::Result<()> {
+        let wanted = self.live.wanted(&*self.trust);
+        if self.worker.as_ref().map(Worker::join) != wanted.engine {
+            self.worker = None;
+            *self.offer.lock().unwrap() = None;
+        }
+        let Some(mine) = self.live.mine() else {
+            self.seats.clear();
+            return Ok(());
+        };
+        let worker = match &mut self.worker {
+            Some(worker) => worker,
+            empty @ None => {
+                self.seats.clear();
+                let (worker, sockets) = Worker::open(mine.number)?;
+                *self.offer.lock().unwrap() = Some((mine.number, sockets));
+                empty.insert(worker)
+            }
+        };
+        let people = self.live.people(&*self.trust, mine.place);
+        let here = people.keys().filter_map(|d| self.trust.person(*d));
+        self.seats.seat(here.collect());
+        let people = people.into_iter().map(|(device, here)| {
+            let person = self.trust.person(device);
+            let volume = person.and_then(|m| self.volumes.get(&m));
+            let heard = Heard {
+                number: here.number,
+                volume: volume.copied().unwrap_or(100),
+                place: person.map_or(0, |m| self.seats.of(m).0),
+            };
+            (device, heard)
+        });
+        let app = self.live.heard_app(&*self.trust);
+        let app = app.map(|(from, number)| HeardApp {
+            from,
+            number,
+            volume: app_volume(&self.trust, &self.app_volumes, from),
+        });
+        worker.settle(&worker::Wanted {
+            mic: wanted.mic,
+            way: self.live.way(),
+            people: people.collect(),
+            app,
+        })
+    }
+
+    /// Only for people in my own place.
+    fn shared(&self, place: Place, device: DeviceId) -> Option<Shared> {
+        self.live.mine().filter(|mine| mine.place == place)?;
+        let people = self.live.people(&*self.trust, place);
+        let offer = people.get(&device)?.offer.as_ref()?;
+        Some(Shared {
+            stream: offer.stream,
+            width: offer.width,
+            height: offer.height,
+            tile: self.live.tile(&*self.trust, device)?,
+            sound: (offer.sound).map(|_| app_volume(&self.trust, &self.app_volumes, device)),
+        })
+    }
+
+    fn publish(&self) {
+        let places = self.live.places().into_iter().map(|place| {
+            let people = self.live.people(&*self.trust, place).into_iter();
+            let joined = self.live.mine().is_some_and(|m| m.place == place);
+            let people = people.map(|(device, here)| {
+                let shared = self.shared(place, device);
+                let person = self.trust.person(device).filter(|_| joined);
+                let (place, own_place) = person.map_or((0, false), |m| self.seats.of(m));
+                Person {
+                    device,
+                    mic: here.mic,
+                    muted: here.muted,
+                    relayed: matches!(
+                        self.live.path(device),
+                        Some(Path::OwnRelay | Path::PublicRelay)
+                    ),
+                    place,
+                    own_place,
+                    shared,
+                    sign: here.film.as_ref().and_then(|film| film.sign()),
+                }
+            });
+            (place, people.collect::<Vec<_>>())
+        });
+        let mut next = View {
+            number: self.view.borrow().number,
+            mine: self.live.mine().map(|m| Mine {
+                number: m.number,
+                place: m.place,
+                film: m.film.as_ref().map(|film| Film {
+                    step: film.here(),
+                    within_us: film.within_us,
+                    waits: self.live.film_waits(&*self.trust),
+                }),
+                mic: m.mic,
+                muted: self.live.muted_here(),
+                unheard: m.unheard,
+                sound: self.worker.as_ref().map_or(Sound::Starting, Worker::sound),
+                share: m.share.as_ref().map(|share| MyShare {
+                    picking: share.size.is_none(),
+                    viewers: share.viewers.iter().copied().collect(),
+                    sound: share.sound.as_ref().map(|sound| MySound {
+                        number: sound.number,
+                        app: sound.app.clone(),
+                        plays: self.recording.as_ref().is_some_and(|r| r.plays),
+                    }),
+                    offer: share.offer,
+                }),
+            }),
+            way: self.live.way(),
+            muted: self.live.muted(),
+            places: places.filter(|(_, people)| !people.is_empty()).collect(),
+            volumes: self.volumes.clone(),
+            own_places: self.seats.own().clone(),
+            notice: self.notice,
+            reason: (self.reason.as_ref())
+                .filter(|(of, _)| self.notice.is_some_and(|(n, _)| n == *of))
+                .map(|(_, reason)| reason.clone()),
+        };
+        if **self.view.borrow() != next {
+            next.number += 1;
+            self.view.send_replace(Arc::new(next));
+        }
+    }
+}

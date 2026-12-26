@@ -46,7 +46,7 @@ class _ComposerPointerState extends State<_ComposerPointer> {
 
   @override
   Widget build(BuildContext context) {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
       return Listener(
         onPointerDown: (event) {
           // Flutter shows the menu here only if the click changes the
@@ -120,6 +120,10 @@ class _ComposerPointerState extends State<_ComposerPointer> {
 }
 
 (String?, String?, String?, String) _attribution(UiState s, Row row) {
+  if (row.outside case final outside?) {
+    final name = _bounded(outsideName(outside.name), 80);
+    return (null, null, null, '$name${outside.sign}');
+  }
   final id = s.core.networkId == null
       ? null
       : row.outgoing
@@ -133,19 +137,45 @@ class _ComposerPointerState extends State<_ComposerPointer> {
 }
 
 Iterable<MessageLink> _links(UiState s, Row row) =>
-    messageLinks(row.text).where(
-      (link) =>
-          s.core.networkId == null ||
-          link.uri.scheme != 'lalia' ||
-          s.docAt(link.text)?.chat == row.chat,
-    );
+    messageLinks(row.text, channels: row.channels);
+
+String _linkLabel(UiState s, MessageLink link) => switch (channelAt(link)) {
+  null => link.text,
+  final chat => s.channelLabel(chat),
+};
+
+/// The text of [row], or [part] of it, as people read it. Only an edit
+/// starts from the signs that stand in the message itself.
+String _readable(UiState s, Row row, [TextRange? part]) =>
+    _channelNames(s, row, part?.textInside(row.text) ?? row.text);
+
+String _channelNames(UiState s, Row row, String text) => withChannels(
+  text,
+  row.channels,
+  (chat) => s.channelLabel(chat).replaceAll(_isolates, ''),
+);
+
+/// All that [row] says: the text, and what stands below it.
+String _whole(UiState s, Row row) => [
+  _readable(s, row),
+  ...?row.outside?.lines,
+].where((part) => part.trim().isNotEmpty).join('\n');
+
+UiEvent _opened(MessageLink link) => switch (channelAt(link)) {
+  final chat? => SelectChat(chat),
+  null => OpenLink(link.text),
+};
 
 final _lineBreak = RegExp(r'\r\n|[\r\n\u0085\u2028\u2029]');
 final _isolates = RegExp(r'[\u2066-\u2069]');
 
+/// Only a member of the network stands in angle brackets.
+String _nickText(Row row, String display) =>
+    row.outside == null ? '<$display>' : '[$display]';
+
 String _transcriptNick(UiState s, Row row) {
   final (_, _, _, display) = _attribution(s, row);
-  return '<$display>';
+  return _nickText(row, display);
 }
 
 String _transcriptLine(
@@ -156,21 +186,22 @@ String _transcriptLine(
 ]) {
   final time = clock(row.ts, offset);
   final discord = row.discord;
-  final text = part?.textInside(row.text) ?? row.text;
+  final text = _readable(s, row, part);
   return [
     if (time.isNotEmpty) time,
     if (discord != null) ...[
-      '[${_bounded(_discordLabel(discord.authorName, 'Unknown'), 24)}]',
+      '[${_bounded(outsideLabel(discord.authorName, 'Unknown'), 24)}]',
       if (discord.edited) 'Edited on Discord',
       if (row.disputed) 'Disputed Discord import',
       if (text.isNotEmpty) text,
       for (final file in discord.attachments)
-        _bounded(_discordLabel(file.filename, 'unnamed'), 80),
+        _bounded(outsideLabel(file.filename, 'unnamed'), 80),
     ] else ...[
       _transcriptNick(s, row),
       if (row.disputed) 'Disputed order:',
       ?_replyLine(s, row).$2?.replaceAll(_isolates, ''),
       s.core.fileOf(row)?.filename ?? text,
+      if (part == null) ...?row.outside?.lines,
     ],
   ].join(' ').replaceAll(_lineBreak, ' ');
 }
@@ -192,9 +223,41 @@ class _Span {
       _Span(first + n, last + n, start: start, end: end, nick: nick);
 }
 
-RenderParagraph? _paragraph(GlobalKey key) {
-  final render = key.currentContext?.findRenderObject();
+RenderParagraph? _paragraph(GlobalKey? key) {
+  final render = key?.currentContext?.findRenderObject();
   return render is RenderParagraph && render.attached ? render : null;
+}
+
+/// A link, or a mark of a spoiler: it stands in the line as a widget of its
+/// own, in the place of these characters. A spoiler begins with its button,
+/// and nothing is seen of the mark that ends an open one.
+typedef _Inset = ({int start, int end, MessageLink? link, bool closing});
+
+List<_Inset> _insets(UiState s, Row row) {
+  final marks = <_Inset>[
+    for (final (:start, :end) in spoilers(row.text))
+      if (s.spoilerOpen(row, start)) ...[
+        (
+          start: start,
+          end: start + spoilerMark.length,
+          link: null,
+          closing: false,
+        ),
+        (start: end - spoilerMark.length, end: end, link: null, closing: true),
+      ] else
+        (start: start, end: end, link: null, closing: false),
+  ];
+  return [
+    ...marks,
+    for (final link in _links(s, row))
+      if (!marks.any((m) => link.start >= m.start && link.start < m.end))
+        (
+          start: link.start,
+          end: link.start + link.text.length,
+          link: link,
+          closing: false,
+        ),
+  ]..sort((a, b) => a.start - b.start);
 }
 
 typedef _Word = ({TextRange range, bool nick});
@@ -238,13 +301,15 @@ mixin _TranscriptSelection on State<Log> {
   Map<LogPosition, _LogEntry> get _entries;
   LogPosition _position(Row row);
   void _showSelectedName(_LogEntry? entry);
-  RenderSliverList? _sliver;
+
+  /// The place of each row that is laid out and its box, from the top.
+  Iterable<(int, RenderBox)> get _children;
   late List<Row> _rows;
   late UiState _view;
   final _range = ValueNotifier<_Span?>(null);
   ({int index, int? offset})? _anchor;
   _Click? _click;
-  final _pendingLinks = <_Click, String>{};
+  final _pendingLinks = <_Click, MessageLink>{};
   _Word? _word;
   bool _block = false;
   bool _panning = false;
@@ -286,16 +351,16 @@ mixin _TranscriptSelection on State<Log> {
       final before = _view.conv(widget.chat);
       final after = s.conv(widget.chat);
       final newSelection =
-          after.selBase != after.selExtent &&
-          (before.selBase != after.selBase ||
-              before.selExtent != after.selExtent);
+          after.box.base != after.box.extent &&
+          (before.box.base != after.box.base ||
+              before.box.extent != after.box.extent);
       if (!_sameTarget(s) ||
           (_anchor != null && !s.windowFocused) ||
           newSelection) {
         _clearSelection();
       } else {
         if (!identical(_view.core, s.core)) _remap(s, rows, range);
-        if (!_active(s) || before.draft != after.draft) _yieldCopy();
+        if (!_active(s) || before.box.text != after.box.text) _yieldCopy();
       }
     }
     _view = s;
@@ -460,21 +525,14 @@ mixin _TranscriptSelection on State<Log> {
   }
 
   int? _rowAt(Offset point, {bool extending = false}) {
-    final list = _sliver;
-    if (list == null || !list.attached) return null;
     final box = context.findRenderObject()! as RenderBox;
     final y = box
         .globalToLocal(point)
         .dy
         .clamp(0.0, max(0.0, box.size.height - .01));
     int? last;
-    for (
-      var child = list.firstChild;
-      child != null;
-      child = list.childAfter(child)
-    ) {
-      final i = list.indexOf(child);
-      if (i >= _rows.length) break;
+    for (final (i, child) in _children) {
+      if (i < 0 || i >= _rows.length) continue;
       final top = child.localToGlobal(Offset.zero, ancestor: box).dy;
       if (top >= box.size.height) break;
       if (top + child.size.height <= 0) continue;
@@ -505,19 +563,16 @@ mixin _TranscriptSelection on State<Log> {
 
   int _expand(Row row, int offset) {
     if (row.discord == null) {
-      for (final link in _links(_view, row)) {
-        if (offset <= link.start) break;
-        offset += link.text.length - 1;
+      for (final inset in _insets(_view, row)) {
+        if (offset <= inset.start) break;
+        offset += inset.end - inset.start - 1;
       }
     }
     return min(offset, row.text.length);
   }
 
   String _nick(Row row) => switch (row.discord) {
-    final discord? => _bounded(
-      _discordLabel(discord.authorName, 'Unknown'),
-      24,
-    ),
+    final discord? => _bounded(outsideLabel(discord.authorName, 'Unknown'), 24),
     null => _transcriptNick(_view, row),
   };
 
@@ -534,16 +589,22 @@ mixin _TranscriptSelection on State<Log> {
     final body = _paragraph(entry.body);
     if (body == null) return null;
     var length = row.text.length;
-    for (final MapEntry(key: start, value: key) in entry.links.entries) {
-      final paragraph = _paragraph(key);
+    for (final (:start, :end, :link, closing: _) in _insets(_view, row)) {
+      length -= end - start - 1;
+      final paragraph = _paragraph(entry.insets[start]);
       if (paragraph == null) continue;
-      final size = paragraph.text.toPlainText().length;
-      length -= size - 1;
-      final word = _wordAt(paragraph, point, size);
+      final word = _wordAt(
+        paragraph,
+        point,
+        paragraph.text.toPlainText().length,
+      );
       if (word != null) {
+        // A channel's name is not in the text, so it is taken whole.
         return (
           nick: false,
-          range: TextRange(start: start + word.start, end: start + word.end),
+          range: link == null || channelAt(link) != null
+              ? TextRange(start: start, end: end)
+              : TextRange(start: start + word.start, end: start + word.end),
         );
       }
     }
@@ -567,14 +628,14 @@ mixin _TranscriptSelection on State<Log> {
     _pendingLinks.clear();
   }
 
-  void _openMouseLink(_Click click, String url) {
+  void _openMouseLink(_Click click, MessageLink link) {
     if (!_active(widget.store.state)) return;
     final row = _rows.where((r) => _position(r) == click.position).firstOrNull;
     if (row != null &&
         row.text == click.text &&
         _view.core.fileOf(row) == null &&
-        _links(_view, row).any((l) => l.text == url)) {
-      widget.store.dispatch(OpenLink(url));
+        _links(_view, row).contains(link)) {
+      widget.store.dispatch(_opened(link));
     }
   }
 
@@ -609,8 +670,8 @@ mixin _TranscriptSelection on State<Log> {
     }
     final click = _click = _Click(position, point, count, row.text);
     click.expiry = Timer(kDoubleTapTimeout, () {
-      final url = _pendingLinks.remove(click);
-      if (url != null) _openMouseLink(click, url);
+      final link = _pendingLinks.remove(click);
+      if (link != null) _openMouseLink(click, link);
     });
     if (count == 1) return;
     // The nickname can be hit independently of a rendered body. A card
@@ -625,15 +686,15 @@ mixin _TranscriptSelection on State<Log> {
     if (!_panning && _anchor != null) _finish();
   }
 
-  void _mouseLink(Row row, String url) {
+  void _mouseLink(Row row, MessageLink link) {
     final click = _click;
     if (click == null || click.position != _position(row)) {
-      widget.store.dispatch(OpenLink(url));
+      widget.store.dispatch(_opened(link));
     } else if (click.count == 1) {
       if (click.expiry.isActive) {
-        _pendingLinks[click] = url;
+        _pendingLinks[click] = link;
       } else {
-        _openMouseLink(click, url);
+        _openMouseLink(click, link);
       }
     }
   }
@@ -722,7 +783,11 @@ mixin _TranscriptSelection on State<Log> {
     final text = StringBuffer();
     if (range.first == range.last && range.start != null) {
       final row = _rows[range.first];
-      text.write(range.start!.textInside(range.nick ? _nick(row) : row.text));
+      text.write(
+        range.nick
+            ? range.start!.textInside(_nick(row))
+            : _readable(_view, row, range.start),
+      );
     } else {
       for (var i = range.first; i <= range.last; i++) {
         if (_rows[i].gap != null) continue;
@@ -797,20 +862,29 @@ mixin _TranscriptSelection on State<Log> {
   Widget _highlight(_LogEntry entry, int index, {required Widget child}) =>
       CustomPaint(
         key: entry.key,
-        foregroundPainter: _Highlight(_range, entry, index),
+        foregroundPainter: _Highlight(
+          _range,
+          entry,
+          index,
+          _insets(_view, _rows[index]),
+        ),
         child: child,
       );
 }
 
 class _Highlight extends CustomPainter {
-  _Highlight(this.range, this.entry, this.index) : super(repaint: range);
+  _Highlight(this.range, this.entry, this.index, this.insets)
+    : super(repaint: range);
   final ValueNotifier<_Span?> range;
   final _LogEntry entry;
   final int index;
+  final List<_Inset> insets;
 
   @override
   bool shouldRepaint(_Highlight old) =>
-      old.index != index || old.range != range;
+      old.index != index ||
+      old.range != range ||
+      !listEquals(old.insets, insets);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -837,27 +911,32 @@ class _Highlight extends CustomPainter {
 
     final body = _paragraph(span.nick ? entry.nick : entry.body);
     if (body == null) return;
-    if (span.nick || entry.links.isEmpty) {
+    if (span.nick || insets.isEmpty) {
       highlight(body, selection.start, selection.end);
       return;
     }
     // Highlight the actual linked words, not the entire WidgetSpan.
     var at = 0;
     var removed = 0;
-    for (final start in entry.links.keys.toList()..sort()) {
-      final link = _paragraph(entry.links[start]!);
-      if (link == null) continue;
-      final length = link.text.toPlainText().length;
+    for (final (:start, :end, :link, closing: _) in insets) {
+      final words = _paragraph(entry.insets[start]);
+      final length = end - start;
       highlight(
         body,
         max(at, selection.start) - removed,
         min(start, selection.end) - removed,
       );
-      highlight(
-        link,
-        max(0, selection.start - start),
-        min(length, selection.end - start),
-      );
+      if (words == null) {
+        // Nothing is painted there.
+      } else if (link != null) {
+        highlight(
+          words,
+          max(0, selection.start - start),
+          min(length, selection.end - start),
+        );
+      } else if (selection.start < end && selection.end > start) {
+        highlight(words, 0, words.text.toPlainText().length);
+      }
       removed += length - 1;
       at = start + length;
     }

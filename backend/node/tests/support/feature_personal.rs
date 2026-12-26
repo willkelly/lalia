@@ -108,7 +108,7 @@ pub fn writer(key: &Key) -> DeviceId {
 fn slots(tape: &Inputs, audience: AudienceId) -> personal::Slots {
     personal::fold(
         of_feature(tape, FeatureLabel::Personal)
-            .filter(|(id, ..)| id.0 == audience)
+            .filter(|(id, _, value)| id.0 == audience && !PersonalFeature::later(value))
             .map(|((_, id), _, value)| (id, fixture_author(id.device), meaning(value))),
     )
 }
@@ -236,8 +236,12 @@ impl Exchange for PersonalFeature {
             base: None,
         }
     }
-    const DIFFERS: bool = true;
-    fn others(req: &Request) -> Vec<(Request, bool)> {
+    const PARTS: &'static [(&'static str, &'static [&'static str])] = &[
+        ("alert", &["value"]),
+        ("dim", &["value"]),
+        ("read", &["value"]),
+    ];
+    fn others(req: &Request) -> Vec<(&'static str, Request, bool)> {
         let values = match req.value {
             // No choice, or another level.
             Value::Alert(was) => [None, Some(0), Some(1), Some(2)]
@@ -252,7 +256,10 @@ impl Exchange for PersonalFeature {
             value,
             ..req.clone()
         };
-        values.into_iter().map(|v| (other(v), false)).collect()
+        values
+            .into_iter()
+            .map(|v| ("value", other(v), false))
+            .collect()
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
         let slots = slots(tape, req.audience);
@@ -310,6 +317,14 @@ impl Exchange for PersonalFeature {
     }
     fn lives(personal: bool) -> bool {
         personal
+    }
+    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
+        let at = decode::<PersonalPayload>(payload).unwrap().stamp_ms;
+        Self::later(payload).then_some((NotShown::Newer, at))
+    }
+    fn later(payload: &[u8]) -> bool {
+        let PersonalPayload { setting, .. } = decode(payload).unwrap();
+        matches!(setting, Wire::Unknown(_)) || payload.ends_with(chat::plain::MUST_KNOW)
     }
     fn changes(_: &Fact<Payload>) -> bool {
         false

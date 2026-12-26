@@ -23,9 +23,8 @@ pub fn reading(now: i64) -> i64 {
 // The highest place that a new item follows. One that lies a day or more
 // ahead counts as if it was not there.
 pub fn top(now: i64, places: impl IntoIterator<Item = i64>) -> Option<i64> {
-    let now = reading(now);
-    let near = places.into_iter().filter(|p| *p < now || p - now < DAY);
-    near.max()
+    let limit = reading(now).saturating_add(DAY);
+    places.into_iter().filter(|&p| p < limit).max()
 }
 
 // An import has its own time, at most now. A new item goes above the
@@ -35,7 +34,7 @@ pub fn stamp(now: i64, rule: Rule) -> Option<i64> {
     let now = reading(now);
     let time = match rule {
         Rule::Import(requested) if requested < now => requested,
-        Rule::Follow(Some(top)) if top >= now => (top + 1).min(MAX_STAMP),
+        Rule::Follow(Some(top)) if top >= now => top.saturating_add(1).min(MAX_STAMP),
         Rule::Beat(Some(MAX_STAMP..)) => return None,
         Rule::Beat(Some(previous)) if previous >= now => previous + 1,
         Rule::Import(_) | Rule::Follow(_) | Rule::Beat(_) => now,
@@ -48,7 +47,10 @@ pub fn stamp(now: i64, rule: Rule) -> Option<i64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadKind {
     Known,
+    /// It says nothing about any item, and nobody is told.
     Unknown,
+    /// Only a later version can show it.
+    Newer,
     Malformed,
 }
 
@@ -90,7 +92,7 @@ impl RowShape {
         match self.mark {
             1 => Class::Departure,
             0 if self.author => match self.payload {
-                PayloadKind::Malformed => damage,
+                PayloadKind::Malformed | PayloadKind::Newer => damage,
                 PayloadKind::Unknown => Class::Unassigned,
                 PayloadKind::Known => Class::Assigned,
             },
@@ -378,6 +380,23 @@ impl<E: Ord, K: Ord, V: Eq> History<E, K, V> {
         Self(self.0[..usize::try_from(n).unwrap()].to_vec())
     }
 
+    // The same for a device that keeps only the version that won. What was
+    // replaced after `n` is still in an earlier reading.
+    pub fn prefix_with(&self, n: u64, earlier: &Self) -> Self
+    where
+        E: Clone,
+        K: Clone,
+        V: Clone,
+    {
+        let mut then = self.prefix(n);
+        for (now, old) in then.0.iter_mut().zip(&earlier.0) {
+            if now.is_none() {
+                now.clone_from(old);
+            }
+        }
+        then
+    }
+
     // A feature sees only its own events, at their original store-wide
     // numbers. Omitted audiences leave gaps even in historical prefixes.
     pub fn excluding(&self, skip: impl Fn(&E) -> bool) -> Self
@@ -489,6 +508,31 @@ impl<E: Ord, K: Ord, V: Eq> History<E, K, V> {
             .max()
     }
 
+    /// Whether an entry of this item had another version at `at`.
+    pub fn is_gone(&self, item: &K, at: u64) -> bool {
+        at <= self.nr() && self.base(item, at).is_none()
+    }
+
+    /// What is left of the first `n` numbers without the entries that another
+    /// version has replaced since.
+    pub fn left(&self, n: u64) -> Self
+    where
+        E: Clone,
+        K: Clone,
+        V: Clone,
+    {
+        let live = self.live_numbers();
+        self.prefix(n).excluding(|id| live.get(id) > Some(&n))
+    }
+
+    /// The entries that another version has replaced: their items and numbers.
+    pub fn replaced(&self) -> impl Iterator<Item = (&K, u64)> {
+        let live = self.live_numbers();
+        self.trusted()
+            .filter(move |(nr, e)| live[&e.id] != *nr)
+            .filter_map(|(nr, e)| Some((e.item.as_ref()?, nr)))
+    }
+
     // Replay the original prefix. Reject it if any entry that had already
     // belonged to this item changed its membership or value afterwards.
     // This also covers a mark being overwritten on re-entry. No marks, first
@@ -542,6 +586,9 @@ pub enum Refusal {
     Fingerprint,
     Deleted,
     NotCreator,
+    NotABridge,
+    // A rule of one feature, by name.
+    Feature(&'static str),
     Reaction,
     Save,
     StampOverflow,

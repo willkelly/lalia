@@ -11,8 +11,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/devices.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
-import 'package:lalia/core/service.dart';
-import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/ui/model.dart';
 
 import 'support/app_service.dart';
@@ -33,22 +31,31 @@ final _bad = [' ', 'two\nlines', 'é' * 201];
 
 typedef _Channels = Map<String, ({String name, bool archived})>;
 
-/// The command that the menu entry of a channel and its dialog send on this
-/// screen, or null if the entry is not there.
+/// The command that the menu entry of a channel leads to on this screen, or null
+/// if the entry is not there.
 Command? _pressed(Snapshot view, Command command) {
   final args = command.args;
   var s = step(UiState(clientId: 'test'), CoreSnapshot(view)).state;
-  final change = switch (args) {
-    {'to': _} => ChannelChange.rename,
-    {'archived': true} => ChannelChange.archive,
-    {'archived': false} => ChannelChange.restore,
+  final chat = args['chat']! as String;
+  final events = switch (args) {
+    {'to': final String to} => [
+      EditTitle(chat),
+      ChannelRenamed(to),
+      const SaveTitle(),
+    ],
+    {'archived': final bool archive} => [
+      OpenChannel(chat, archive: archive),
+      const SaveChannel(),
+    ],
     _ => fail('no entry sends $command'),
   };
-  s = step(s, OpenChannel(args['chat']! as String, change)).state;
-  if (s.dialog is! ChannelDialog) return null;
-  if (args['to'] case final String to) s = step(s, ChannelRenamed(to)).state;
-  final end = step(s, const SaveChannel());
-  return end.effects.whereType<SendCommand>().singleOrNull?.command;
+  final sent = <Command>[];
+  for (final event in events) {
+    final next = step(s, event);
+    s = next.state;
+    sent.addAll(next.effects.whereType<SendCommand>().map((e) => e.command));
+  }
+  return sent.where((sent) => sent.op == command.op).singleOrNull;
 }
 
 /// The service as it was deployed from ea5769509, before members could rename
@@ -133,16 +140,8 @@ class _Computer {
   }
 
   /// Another question than about channels.
-  Future<String?> about(DeviceAct? act, [String? target]) {
-    final port = DevicesIo(core.opened.sessionId, service);
-    return askService(
-      service..fault = null,
-      act == null ? 'read' : 'change',
-      ask: () => port.ask((act: act, target: target)),
-      take: port.take,
-      check: () {},
-    );
-  }
+  Future<String?> about(DeviceAct? act, [String? target]) =>
+      askFor(core, service..fault = null, act, target);
 
   _Channels get channels => {
     for (final chat in view.chats)
@@ -199,6 +198,8 @@ void main() {
             expect(end.error, isNull);
           } else {
             expect(await computer.core.settled(), isFalse, reason: 'it ends');
+            // It was told, so the next close goes on.
+            expect(await computer.core.settled(), isTrue);
           }
         });
         final after = service();
@@ -370,6 +371,33 @@ void main() {
       await tmp.delete(recursive: true);
     }
   }, testCases: 60);
+
+  test('closing ends what is asked while it already waits', () async {
+    HttpOverrides.global = null;
+    final tmp = await Directory.systemTemp.createTemp('lalia_closing_');
+    final online = SignInService();
+    final service = FaultyService(online);
+    final computer = _Computer('${tmp.path}/founder', service);
+    try {
+      await computer.open(
+        await joinAs(online, SignInService.founder, computer.folder),
+      );
+      service
+        ..waits = Completer()
+        ..fault = ServiceFault.silent;
+      late final Future<Snapshot> answer;
+      final leaving = computer.core.settled(() async {
+        answer = computer.send(Command.createChannel('tea', 'tea'));
+        await service.waits.future;
+      });
+      expect(await leaving, isFalse);
+      expect((await answer).error, startsWith('Stopped. '));
+      expect(await computer.core.settled(), isTrue);
+    } finally {
+      await computer.close();
+      await tmp.delete(recursive: true);
+    }
+  });
 
   test('a service with older rules refuses, and the app says why', () async {
     HttpOverrides.global = null;

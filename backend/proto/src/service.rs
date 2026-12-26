@@ -9,7 +9,7 @@ use crate::roster::{
     DeviceRecord, MemberRecord, Role, RosterBody, RosterEffect, RosterError, RosterEvent,
     RosterState, TypedRosterRequest, create_initial_roster, step_mut,
 };
-use crate::signer::{self, ChannelChange, ChannelRefusal, Newcomer, Wish};
+use crate::signer::{self, ChannelChange, ChannelRefusal, Mirror, Newcomer, Wish};
 use crate::wire::{self, EnvelopeFields, SignedEnvelope, WireError};
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
@@ -111,6 +111,30 @@ pub enum Change {
         #[n(1)]
         signature: ByteArray<64>,
     },
+    /// Only by the founder. An admin needs a confirmed device.
+    #[n(7)]
+    SetAdmin {
+        #[n(0)]
+        member: MemberId,
+        #[n(1)]
+        admin: bool,
+    },
+    /// Only by the holder of the service's key.
+    #[n(8)]
+    LetBridgeIn {
+        #[n(0)]
+        device: DeviceId,
+        #[n(1)]
+        key: X25519Public,
+    },
+    /// Only by a bridge. The answer is the newest roster, which says what
+    /// became of each wish. `base` is not looked at: `from` says on what each
+    /// wish stands.
+    #[n(9)]
+    Mirror {
+        #[n(0)]
+        channels: Vec<Mirror>,
+    },
 }
 
 impl From<ChannelChange> for Change {
@@ -148,8 +172,12 @@ pub enum Refusal {
     PersonRemoved,
     /// This device was removed.
     DeviceRemoved,
-    /// The other one was removed, so nobody can confirm it.
+    /// The device or the person that this is about was removed.
     RemovedAlready,
+    /// Whoever is to be an admin has no confirmed device.
+    NoConfirmedDevice,
+    /// The roster lists another bridge, active or removed.
+    BridgeBefore,
     /// The newest roster does not list this device.
     DeviceUnknown,
     /// The key belongs to another person already.
@@ -180,6 +208,8 @@ impl Refusal {
             Self::PersonRemoved => "person_removed",
             Self::DeviceRemoved => "device_removed",
             Self::RemovedAlready => "removed_already",
+            Self::NoConfirmedDevice => "no_confirmed_device",
+            Self::BridgeBefore => "bridge_before",
             Self::DeviceUnknown => "device_unknown",
             Self::DeviceTaken => "device_taken",
             Self::Name => "name",
@@ -205,6 +235,10 @@ impl From<RosterError> for Refusal {
             Self::NotAllowed
         } else if error == RosterError::UnconfirmedDevice {
             Self::Unconfirmed
+        } else if let RosterError::NoConfirmedDevice(_) = error {
+            Self::NoConfirmedDevice
+        } else if error == RosterError::BridgeBefore {
+            Self::BridgeBefore
         } else if error == RosterError::LimitExceeded {
             Self::Full
         } else if error == RosterError::UnknownVariant {
@@ -259,6 +293,65 @@ impl Unsigned {
 pub struct Service {
     state: RosterState,
     newest: Option<(SignedEnvelope, RosterBody)>,
+}
+
+/// What a person copies between `lalia-bridge` and `founder.mjs`: two public
+/// values, and a check against a lost letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeLine {
+    /// From the bridge: its device and its key.
+    Bridge(DeviceId, X25519Public),
+    /// For the bridge: whom it belongs to and whose signature it believes.
+    Network(NetworkId, DeviceId),
+}
+
+impl BridgeLine {
+    fn check(word: &str, values: &str) -> String {
+        let hash = blake3::derive_key(
+            "lalia/bridge-line/v1",
+            format!("{word}-{values}").as_bytes(),
+        );
+        hash[..4].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn read(text: &str) -> Option<Self> {
+        let (word, rest) = text.trim().split_once('-')?;
+        let (values, check) = rest.split_once('-')?;
+        let digits = values.len() == 128 && values.bytes().all(|b| b.is_ascii_hexdigit());
+        if !digits || check != Self::check(word, values) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&values[2 * i..2 * i + 2], 16).ok();
+        let bytes = (0..64).map(byte).collect::<Option<Vec<u8>>>()?;
+        let (first, second) = bytes.split_first_chunk::<32>()?;
+        let second: [u8; 32] = second.try_into().ok()?;
+        match word {
+            "bridge" => Some(Self::Bridge(
+                DeviceId::from_bytes(*first),
+                X25519Public::from_bytes(second),
+            )),
+            "network" => Some(Self::Network(
+                NetworkId::from_bytes(*first),
+                DeviceId::from_bytes(second),
+            )),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for BridgeLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (word, values) = match self {
+            Self::Bridge(device, key) => ("bridge", [device.as_bytes(), key.as_bytes()]),
+            Self::Network(network, signer) => ("network", [network.as_bytes(), signer.as_bytes()]),
+        };
+        let values: String = values
+            .into_iter()
+            .flatten()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        write!(f, "{word}-{values}-{}", Self::check(word, &values))
+    }
 }
 
 /// General has a fixed ID, so the founder who signs in again finds it.
@@ -347,10 +440,11 @@ impl Service {
     }
 
     /// What the holder of the key sends, as `founder.mjs` does: a question for
-    /// the newest roster, or the removal of a device of the founder.
-    pub fn by_key(&self, remove: Option<DeviceId>) -> Result<Unsigned, Refusal> {
+    /// the newest roster, the removal of a device of the founder or of the
+    /// bridge, or the admission of a bridge.
+    pub fn by_key(&self, change: Option<Change>) -> Result<Unsigned, Refusal> {
         let network = self.state.network_id();
-        let Some(device) = remove else {
+        let Some(change) = change else {
             let read = ReadRequest {
                 network,
                 roster: None,
@@ -364,7 +458,7 @@ impl Service {
         let change = ChangeRequest {
             network,
             base: body.version,
-            change: Change::RemoveDevice { device },
+            change,
         };
         Ok(Unsigned {
             domain: DOMAIN_CHANGE,
@@ -383,6 +477,32 @@ impl Service {
             .filter(|&d| self.owner(d) == founder.map(|m| (m.member_id, true)))
             .map(|d| (d, self.state.is_confirmed(d)))
             .collect()
+    }
+
+    /// What the bridge needs to know of its network.
+    pub fn line(&self) -> BridgeLine {
+        BridgeLine::Network(self.state.network_id(), self.state.service_signer())
+    }
+
+    /// The bridges, and whether they are active.
+    pub fn bridges(&self) -> Vec<(DeviceId, bool)> {
+        let devices = self.newest.iter().flat_map(|(_, body)| &body.devices);
+        devices
+            .filter(|d| matches!(d.kind, DeviceKind::BridgeDevice { .. }))
+            .map(|d| (d.device_id, d.active))
+            .collect()
+    }
+
+    /// How many active people there are, and how many of them have no first
+    /// device, as in rosters from before the list: none of theirs is confirmed.
+    pub fn people(&self) -> (usize, usize) {
+        let members = self.newest.iter().flat_map(|(_, body)| &body.members);
+        let active: Vec<_> = members.filter(|m| m.active).collect();
+        let without = active
+            .iter()
+            .filter(|m| self.state.first_devices(m.member_id).is_empty())
+            .count();
+        (active.len(), without)
     }
 
     /// The ordinary step of a device. An older roster changes nothing.
@@ -408,17 +528,21 @@ impl Service {
 
     /// Whether this device may be let in, for example by a relay.
     pub fn listed(&self, device: DeviceId) -> Result<(), Refusal> {
-        self.sender(device).map(|_| ())
+        self.sender(device)
     }
 
-    /// The person whose listed device signed this.
-    fn sender(&self, device: DeviceId) -> Result<MemberId, Refusal> {
+    /// Whether this is an active device of an active person, or the bridge.
+    fn sender(&self, device: DeviceId) -> Result<(), Refusal> {
         if self.newest.is_none() {
             return Err(Refusal::NotSetUp);
         }
+        let record = self.record(device)?;
+        if let DeviceKind::BridgeDevice { .. } = record.kind {
+            return record.active.then_some(()).ok_or(Refusal::DeviceRemoved);
+        }
         let (owner, active) = self.owner(device).ok_or(Refusal::DeviceUnknown)?;
         match self.person(owner) {
-            Some(person) if person.active && active => Ok(owner),
+            Some(person) if person.active && active => Ok(()),
             Some(person) if person.active => Err(Refusal::DeviceRemoved),
             _ => Err(Refusal::PersonRemoved),
         }
@@ -479,13 +603,33 @@ impl Service {
         let (saved, body) = self.newest.as_ref().ok_or(Refusal::NotSetUp)?;
         let next = if self.by_owner(envelope) {
             // Nobody in the network could remove a lost device of the founder.
-            let Change::RemoveDevice { device } = request.change else {
-                return Err(Refusal::NotAllowed);
-            };
-            self.record(device)
-                .and_then(|_| Ok(signer::founder_lost(saved, body, device)?))
+            match request.change {
+                Change::RemoveDevice { device } => self
+                    .record(device)
+                    .and_then(|_| Ok(signer::founder_lost(saved, body, device)?)),
+                Change::LetBridgeIn { device, key } => {
+                    signer::let_bridge_in(saved, body, device, key).map_err(Refusal::from)
+                }
+                Change::Create { .. }
+                | Change::Rename { .. }
+                | Change::Archive { .. }
+                | Change::Remove { .. }
+                | Change::SetAdmin { .. }
+                | Change::LetIn { .. }
+                | Change::Approve { .. }
+                | Change::Mirror { .. } => return Err(Refusal::NotAllowed),
+            }
         } else {
             self.sender(envelope.signer)?;
+            if let Change::Mirror { channels } = request.change {
+                if self.owner(envelope.signer).is_some() {
+                    return Err(Refusal::NotAllowed);
+                }
+                return match signer::mirror(saved, body, envelope.signer, channels)? {
+                    Some(next) => self.unsigned(&next),
+                    None => Ok(Answer::Holds),
+                };
+            }
             self.wish(request.change)
                 .and_then(|wish| Ok(signer::propose(saved, body, envelope.signer, wish)?))
         };
@@ -514,6 +658,16 @@ impl Service {
                 self.person(member).ok_or(Refusal::UnknownMember)?;
                 Wish::Request(TypedRosterRequest::RemoveMember { member_id: member })
             }
+            Change::SetAdmin { member, admin } => {
+                if !self.person(member).ok_or(Refusal::UnknownMember)?.active {
+                    return Err(Refusal::RemovedAlready);
+                }
+                let role = if admin { Role::Admin } else { Role::Member };
+                Wish::Request(TypedRosterRequest::SetRole {
+                    member_id: member,
+                    role,
+                })
+            }
             Change::LetIn { member } => {
                 self.person(member).ok_or(Refusal::UnknownMember)?;
                 Wish::LetIn(member)
@@ -521,6 +675,9 @@ impl Service {
             Change::RemoveDevice { device } => {
                 self.record(device)?;
                 Wish::Request(TypedRosterRequest::RevokeDevice { device_id: device })
+            }
+            Change::LetBridgeIn { .. } | Change::Mirror { .. } => {
+                return Err(Refusal::NotAllowed);
             }
             Change::Approve { device, signature } => {
                 if !self.record(device)?.active {

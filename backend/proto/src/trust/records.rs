@@ -1,9 +1,7 @@
 //! Verify immutable facts once. Storage, current authority and local
 //! admission are separate decisions, including for records held over a head change.
 
-use std::collections::BTreeSet;
-
-use minicbor::{Decode, Decoder};
+use minicbor::Decode;
 
 use super::rights::member;
 use super::{Charge, DOMAIN_ATTESTATION, DOMAIN_LEFT, DmBody, Left, Trust, TrustError};
@@ -13,30 +11,7 @@ use crate::seal::{DOMAIN_HISTORY_SEAL, HistorySealBody, entry_envelope_hash};
 use crate::sender_keys::{DOMAIN_KEY_WRAP, KeyWrapBody, wrap_roles};
 use crate::sync::Hour;
 use crate::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody, FeatureLabel};
-use crate::wire::{SignedEnvelope, WireError};
-
-struct Skip;
-
-impl<'a> Decode<'a, ()> for Skip {
-    fn decode(input: &mut Decoder<'a>, _: &mut ()) -> Result<Self, minicbor::decode::Error> {
-        input.skip()?;
-        Ok(Self)
-    }
-}
-
-fn single_map(raw: &[u8]) -> Result<(), minicbor::decode::Error> {
-    let mut input = Decoder::new(raw);
-    let mut seen = BTreeSet::new();
-    for pair in input.map_iter::<u64, Skip>()? {
-        if !seen.insert(pair?.0) {
-            return Err(minicbor::decode::Error::message("duplicate field"));
-        }
-    }
-    if input.position() != raw.len() {
-        return Err(minicbor::decode::Error::message("trailing bytes"));
-    }
-    Ok(())
-}
+use crate::wire::{SignedEnvelope, WireError, single_map};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
@@ -170,7 +145,7 @@ impl Trust {
             Proof::SavedId => envelope.decode_saved(domain)?,
         };
         for raw in [envelope.as_bytes(), envelope.payload.as_slice()] {
-            single_map(raw).map_err(|err| WireError::Decode(err.to_string()))?;
+            single_map(raw)?;
         }
         Ok(body)
     }

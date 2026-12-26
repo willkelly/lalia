@@ -124,13 +124,9 @@ void checkRoom(WidgetTester tester, Store store, String why) {
       reason: 'buttons: $why',
     );
   }
-  // The room never takes the active conversation or note's place.
+  // The room never takes the active conversation's place.
   final active = s.activeChat;
   if (!covered && active != null) {
-    final note = s.notes[active];
-    final id = note == null
-        ? ident('compose', active)
-        : ident('note-status', note.chat, note.id);
-    expect(byId(id), findsOneWidget, reason: why);
+    expect(byId(ident('compose', active)), findsOneWidget, reason: why);
   }
 }

@@ -58,6 +58,8 @@ pub enum Failure {
     Inactive,
     NotConnected,
     StaleStart,
+    /// This device was cut off, which says nothing about the peer.
+    Offline,
 }
 
 #[derive(Debug)]
@@ -73,9 +75,20 @@ pub struct Snapshot<'a> {
     pub last_failure: Option<Failure>,
 }
 
-/// Shorten a wait by up to 10%. Jitter comes from the caller.
-pub fn spread(delay: u64, jitter: u8) -> u64 {
-    delay - delay * u64::from(jitter) / 2550
+/// A wait that doubles after each failure, between two limits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Backoff {
+    failures: u8,
+}
+
+impl Backoff {
+    /// When to try again. Jitter comes from the caller and shortens the
+    /// wait by up to 10%.
+    pub fn failed(&mut self, [first, last]: [u64; 2], now: u64, jitter: u8) -> u64 {
+        let delay = first.saturating_mul(1 << self.failures).min(last);
+        self.failures = (self.failures + 1).min(32);
+        now.saturating_add(delay - delay * u64::from(jitter) / 2550)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -87,11 +100,13 @@ pub(super) struct Peer {
     closing: BTreeSet<Handle>,
     news: bool,
     due: u64,
-    failures: u8,
+    wait: Backoff,
     last_failure: Option<Failure>,
     contact: u64,
     since: u64,
     start: Option<[u8; 16]>,
+    /// Which of all the starts that this keeper has met.
+    run: u64,
     links: BTreeMap<Handle, (u64, [u8; 32])>,
     generation: Option<Handle>,
     report: Option<(u64, BTreeSet<DeviceId>)>,
@@ -111,7 +126,7 @@ impl Peer {
     }
 
     fn news(&mut self) {
-        self.failures = 0;
+        self.wait = Backoff::default();
         self.due = 0;
         self.news = self.outgoing.is_some() && self.links.is_empty();
     }
@@ -138,9 +153,7 @@ impl Peer {
             self.due = now;
             return;
         }
-        let delay = (1000_u64 << self.failures).min(60_000);
-        self.failures = (self.failures + 1).min(6);
-        self.due = now.saturating_add(spread(delay, jitter));
+        self.due = self.wait.failed([1000, 60_000], now, jitter);
     }
 
     fn forget_contact(&mut self) {
@@ -173,6 +186,8 @@ pub struct Keeper {
     pub(super) candidates: BTreeMap<Handle, Candidate>,
     pub(super) next: u64,
     number: u64,
+    /// Starts of any peer that it has linked to.
+    runs: u64,
     pub(super) stopped: bool,
 }
 
@@ -202,6 +217,7 @@ impl Keeper {
             candidates: BTreeMap::new(),
             next: 0,
             number: 0,
+            runs: 0,
             stopped: false,
         }
     }
@@ -286,7 +302,7 @@ impl Keeper {
                     peer.close_links(&mut close);
                     self.number += 1;
                 }
-                peer.failures = 0;
+                peer.wait = Backoff::default();
                 peer.due = 0;
                 peer.news = false;
             } else if let Some((_, devices)) = &mut peer.report {
@@ -322,6 +338,14 @@ impl Keeper {
     pub fn news_for_all(&mut self) {
         for peer in self.peers.values_mut().filter(|peer| !peer.ending) {
             peer.news();
+        }
+    }
+
+    /// This device can dial again. A peer that failed before keeps its wait
+    /// for the next failure.
+    pub fn online(&mut self) {
+        for peer in self.peers.values_mut() {
+            peer.due = 0;
         }
     }
 
@@ -492,6 +516,8 @@ impl Keeper {
             }
             peer.close_links(&mut close);
             peer.start = Some(start);
+            self.runs += 1;
+            peer.run = self.runs;
             peer.generation = Some(handle);
             peer.since = now;
         }
@@ -500,6 +526,14 @@ impl Keeper {
         peer.links
             .insert(handle, peer.reported_head.unwrap_or((version, body_hash)));
         Ok(close)
+    }
+
+    /// Which run of the peer's app a standing Link reaches. A later run has a
+    /// higher number, also if the peer was removed in between. One run gets a
+    /// new number after all Links to it were lost.
+    pub fn run(&self, handle: Handle) -> Option<u64> {
+        let peer = self.peers.get(&handle.peer)?;
+        peer.links.contains_key(&handle).then_some(peer.run)
     }
 
     pub fn agreed(&self, handle: Handle) -> bool {
@@ -538,7 +572,7 @@ impl Keeper {
             }
             if peer.outgoing == Some(handle) {
                 peer.outgoing = None;
-                if !attempt.cancelled {
+                if !attempt.cancelled && failure != Failure::Offline {
                     peer.failed(now, jitter);
                 }
             }
@@ -546,10 +580,12 @@ impl Keeper {
             peer.last_failure = Some(failure);
             self.number += 1;
             if now.saturating_sub(peer.since) >= 60_000 {
-                peer.failures = 0;
+                peer.wait = Backoff::default();
             }
             peer.forget_contact();
-            peer.failed(now, jitter);
+            if failure != Failure::Offline {
+                peer.failed(now, jitter);
+            }
         } else {
             peer.closing.remove(&handle);
         }

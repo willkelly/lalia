@@ -1,0 +1,99 @@
+# Tries one part of the app on real Windows and Mac machines, in minutes instead
+# of a whole app: it builds this part and runs its tests. By hand only: Actions,
+# "One part", "Run workflow". It keeps no app, only libraries of others and what
+# Cargo has built, for the next run.
+#
+# A part is the script tool/parts/PART.sh, which gets the folder of its
+# libraries. If it has a line "# Libraries: SCRIPT", SCRIPT builds them into that
+# folder, and only again when it changes or a file in its line "# Made of:".
+name: One part
+
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        type: choice
+        options: [core, sound, player]
+      system:
+        description: The first one is Windows, then a Mac with an Apple processor and one with an Intel processor
+        type: choice
+        options: [all, windows-2025, macos-15, macos-15-intel]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: part-${{ inputs.part }}-${{ inputs.system }}
+  cancel-in-progress: true
+
+env:
+  RUST: "1.98.1"
+  MACOSX_DEPLOYMENT_TARGET: "10.15"
+  PART: ${{ inputs.part }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  part:
+    name: ${{ inputs.part }} on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.system == 'all' && '["windows-2025", "macos-15", "macos-15-intel"]' || format('["{0}"]', inputs.system)) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      LIBS: ${{ github.workspace }}/target/libs/${{ inputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Say what the kept parts are made of
+        id: made
+        run: |
+          script=$(sed -n 's/^# Libraries: //p' "tool/parts/$PART.sh")
+          if [ -n "$script" ]; then
+            echo "script=$script"
+            echo "libs=libs-$PART-${{ matrix.runner }}-$(cat "$script" $(sed -n 's/^# Made of: //p' "$script") | git hash-object --stdin)"
+          fi >> "$GITHUB_OUTPUT"
+          echo "cargo=cargo-$PART-${{ matrix.runner }}-$RUST-$(git hash-object Cargo.lock)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: libs
+        if: steps.made.outputs.libs != ''
+        with:
+          path: ${{ env.LIBS }}
+          key: ${{ steps.made.outputs.libs }}
+      - name: Build the libraries
+        if: steps.made.outputs.libs != '' && steps.libs.outputs.cache-hit != 'true'
+        run: ${{ steps.made.outputs.script }} "$LIBS"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.made.outputs.libs != '' && steps.libs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.LIBS }}
+          key: ${{ steps.made.outputs.libs }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cargo
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sound
+          key: ${{ steps.made.outputs.cargo }}
+          restore-keys: cargo-${{ inputs.part }}-${{ matrix.runner }}-
+      - name: Build and test this part
+        run: tool/parts/$PART.sh "$LIBS"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Also after a red test: the next try is then as fast.
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/sound
+          key: ${{ steps.made.outputs.cargo }}

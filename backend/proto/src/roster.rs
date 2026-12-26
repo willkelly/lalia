@@ -144,8 +144,8 @@ pub struct MemberRecord {
     pub display_name: Option<String>,
     /// Every device that nobody had to confirm, in the order in which they
     /// became the first. They stay after their removal, as the roots of the
-    /// approvals, until the person is let in again. Rosters from before leave
-    /// it out: nothing is approved there.
+    /// approvals and also when the person is let in again. Rosters from before
+    /// leave it out: nothing is approved there.
     #[n(4)]
     #[cbor(skip_if = "Vec::is_empty")]
     pub first: Vec<DeviceId>,
@@ -624,6 +624,11 @@ pub enum RosterError {
     DirectDmCannotBeLeft(AudienceId),
     /// A device that came by login has no rights over others.
     UnconfirmedDevice,
+    /// An admin always has a confirmed device.
+    NoConfirmedDevice(MemberId),
+    /// The roster lists a bridge, active or removed. A new one does not know
+    /// yet what that one wrote.
+    BridgeBefore,
     InvalidPersonalAudience(AudienceId),
 }
 
@@ -725,6 +730,12 @@ pub enum TypedRosterRequest {
         audience_id: AudienceId,
         members: Vec<MemberId>,
     },
+    /// Only by a bridge: make the channel of this Discord channel, or give it
+    /// another name.
+    Mirror {
+        discord: u64,
+        name: String,
+    },
 }
 
 /// What two people compare to know that they mean the same device: 60 bits,
@@ -793,6 +804,27 @@ impl RosterBody {
         let first = self.first_devices(person);
         let confirmed = first.contains(&id) || !first.is_empty() && device.is_approved();
         device.active.then_some((person, confirmed))
+    }
+
+    fn has_confirmed(&self, member: MemberId) -> bool {
+        let own = |d: &&DeviceRecord| owned_by(d, member);
+        let confirmed = |d: &DeviceRecord| self.principal(d.device_id).is_some_and(|(_, yes)| yes);
+        self.devices.iter().filter(own).any(confirmed)
+    }
+
+    /// After a device of this person came or went. An admin without a
+    /// confirmed one goes on as a member, before a login becomes the first:
+    /// whoever gets into their Discord account must not become an admin.
+    /// Nobody takes the role from the founder.
+    fn devices_changed(&mut self, member: MemberId) {
+        if !self.has_confirmed(member)
+            && let Some(person) = self.members.iter_mut().find(|m| m.member_id == member)
+            && person.active
+            && person.role == Role::Admin
+        {
+            person.role = Role::Member;
+        }
+        self.follow_first(member);
     }
 
     /// The only device of a person becomes the first, if nobody approved it.
@@ -997,6 +1029,7 @@ pub fn create_initial_roster(
 /// Private: callers must use `create_initial_roster` (v1) or `propose_requests` (v2+).
 fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Result<(), RosterError> {
     // First, because it needs no version: it holds after the last one too.
+    // The version comes last, so that it hides no other reason.
     if let Some(cur) = current
         && cur.members == next.members
         && cur.devices == next.devices
@@ -1004,25 +1037,14 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
     {
         return Err(RosterError::NoOpChange);
     }
-    if next.version == 0 {
-        return Err(RosterError::ZeroVersion);
-    }
-    if next.version == u64::MAX {
-        return Err(RosterError::VersionOverflow);
-    }
     if next.members.len() > MAX_MEMBERS
         || next.devices.len() > MAX_DEVICES
         || next.audiences.len() > MAX_AUDIENCES
     {
         return Err(RosterError::LimitExceeded);
     }
-    if let Some(cur) = current {
-        if next.network_id != cur.network_id {
-            return Err(RosterError::WrongNetwork);
-        }
-        if next.version <= cur.version {
-            return Err(RosterError::ZeroVersion);
-        }
+    if current.is_some_and(|cur| next.network_id != cur.network_id) {
+        return Err(RosterError::WrongNetwork);
     }
     let mut members = BTreeMap::new();
     let mut active_founders = 0usize;
@@ -1253,6 +1275,12 @@ fn validate_transition(current: Option<&RosterBody>, next: &RosterBody) -> Resul
             DeviceKind::BridgeDevice { .. } | DeviceKind::BlindPeer | DeviceKind::Unknown(_) => {}
         }
     }
+    if next.version == u64::MAX {
+        return Err(RosterError::VersionOverflow);
+    }
+    if next.version <= current.map_or(0, |c| c.version) {
+        return Err(RosterError::ZeroVersion);
+    }
     Ok(())
 }
 
@@ -1304,7 +1332,8 @@ fn login_may(body: &RosterBody, member: MemberId, request: &TypedRosterRequest) 
         | TypedRosterRequest::RevokeDevice { .. }
         | TypedRosterRequest::ApproveDevice { .. }
         | TypedRosterRequest::CreateChannel { .. }
-        | TypedRosterRequest::UpdateChannel { .. } => false,
+        | TypedRosterRequest::UpdateChannel { .. }
+        | TypedRosterRequest::Mirror { .. } => false,
     }
 }
 
@@ -1315,6 +1344,11 @@ fn may_remove(actor: Role, target: Role) -> bool {
         Role::Admin => actor == Role::Founder,
         Role::Member | Role::Unknown(_) => matches!(actor, Role::Founder | Role::Admin),
     }
+}
+
+/// Who may make whom an admin or a member. The founder stays the founder.
+fn may_set_role(actor: Role, target: Role) -> bool {
+    actor == Role::Founder && target != Role::Founder
 }
 
 /// Whether a request gives a channel a new name and does nothing else.
@@ -1335,6 +1369,12 @@ fn apply_request(
     actor: RosterActor,
     req: TypedRosterRequest,
 ) -> Result<(), RosterError> {
+    let req = match (actor, req) {
+        (RosterActor::Device(id), TypedRosterRequest::Mirror { discord, name }) => {
+            return crate::mirror::mirror(next, id, discord, name);
+        }
+        (_, req) => req,
+    };
     // The device that acts, if it came by login. Its person may have more
     // rights than it can use.
     let mut unconfirmed = None;
@@ -1375,7 +1415,6 @@ fn apply_request(
         RosterActor::Login(member) if login_may(next, member, &req) => (member, Role::Admin, false),
         RosterActor::Login(_) => return Err(RosterError::UnauthorizedActor),
     };
-    let is_founder = actor_role == Role::Founder;
     let is_admin = matches!(actor_role, Role::Founder | Role::Admin);
     let require_non_recovery = |ok: bool| {
         if !ok || is_recovery {
@@ -1399,7 +1438,6 @@ fn apply_request(
                 // inactive so they must enroll a brand-new device.
                 existing.active = true;
                 existing.role = Role::Member;
-                existing.first.clear();
                 if display_name.is_some() {
                     existing.display_name = display_name;
                 }
@@ -1435,14 +1473,18 @@ fn apply_request(
             }
         }
         TypedRosterRequest::SetRole { member_id, role } => {
-            require_non_recovery(is_founder && matches!(role, Role::Admin | Role::Member))?;
+            require_non_recovery(matches!(role, Role::Admin | Role::Member))?;
+            let confirmed = next.has_confirmed(member_id);
             let target = next
                 .members
                 .iter_mut()
                 .find(|m| m.member_id == member_id && m.active)
                 .ok_or(RosterError::UnknownMember(member_id))?;
-            if target.role == Role::Founder {
+            if !may_set_role(actor_role, target.role) {
                 return Err(RosterError::UnauthorizedActor);
+            }
+            if role == Role::Admin && !confirmed {
+                return Err(RosterError::NoConfirmedDevice(member_id));
             }
             target.role = role;
         }
@@ -1509,15 +1551,24 @@ fn apply_request(
                         return Err(RosterError::InvalidEnrollmentProof(device.device_id));
                     }
                 }
-                DeviceKind::BridgeDevice { .. } | DeviceKind::BlindPeer => {
-                    require_non_recovery(is_admin)?;
+                // By the holder of the service's key alone.
+                DeviceKind::BridgeDevice { .. } => {
+                    if !is_recovery {
+                        return Err(RosterError::UnauthorizedActor);
+                    }
+                    let bridge =
+                        |d: &DeviceRecord| matches!(d.kind, DeviceKind::BridgeDevice { .. });
+                    if next.devices.iter().any(bridge) {
+                        return Err(RosterError::BridgeBefore);
+                    }
                 }
+                DeviceKind::BlindPeer => require_non_recovery(is_admin)?,
                 DeviceKind::Unknown(_) => return Err(RosterError::UnknownVariant),
             }
             let owner = owner_of(&device);
             next.devices.push(device);
             if let Some(owner) = owner {
-                next.follow_first(owner);
+                next.devices_changed(owner);
             }
         }
         TypedRosterRequest::ApproveDevice {
@@ -1576,9 +1627,15 @@ fn apply_request(
                         });
                     }
                 }
-                DeviceKind::BridgeDevice { .. } | DeviceKind::BlindPeer => {
-                    require_non_recovery(is_admin)?;
+                // It cannot come back, and no other one can come in yet.
+                DeviceKind::BridgeDevice { .. } if held_back => {
+                    return Err(RosterError::UnconfirmedDevice);
                 }
+                DeviceKind::BridgeDevice { .. } if actor_role != Role::Founder => {
+                    return Err(RosterError::UnauthorizedActor);
+                }
+                DeviceKind::BridgeDevice { .. } => {}
+                DeviceKind::BlindPeer => require_non_recovery(is_admin)?,
                 DeviceKind::Unknown(_) => return Err(RosterError::UnknownVariant),
             }
             let owner = owner_of(dev);
@@ -1586,7 +1643,7 @@ fn apply_request(
                 d.active = false;
             }
             if let Some(owner) = owner {
-                next.follow_first(owner);
+                next.devices_changed(owner);
             }
         }
         TypedRosterRequest::CreateChannel {
@@ -1667,6 +1724,7 @@ fn apply_request(
                 .ok_or(RosterError::UnknownAudience(audience_id))?;
             aud.members = uniq;
         }
+        TypedRosterRequest::Mirror { .. } => return Err(RosterError::UnauthorizedActor),
     }
     Ok(())
 }
@@ -1804,6 +1862,19 @@ impl RosterState {
                 })
     }
 
+    /// Whether this device may vouch for posts of a removed device of `person`.
+    /// A login that nobody has confirmed may only for its own person, and only
+    /// while no device of that person is confirmed: else nobody could.
+    pub fn vouches(&self, device: DeviceId, person: MemberId) -> bool {
+        let own = |id: &DeviceId| self.devices.get(id).and_then(owner_of) == Some(person);
+        self.is_confirmed(device)
+            || own(&device)
+                && !self
+                    .devices
+                    .keys()
+                    .any(|id| own(id) && self.is_confirmed(*id))
+    }
+
     /// Whether this device may change channels and members.
     pub fn manages(&self, device: DeviceId) -> bool {
         self.is_confirmed(device) && self.device_owner(device).is_some_and(|p| self.is_admin(p))
@@ -1815,6 +1886,23 @@ impl RosterState {
         let actor = self.devices.get(&device).and_then(owner_of).and_then(role);
         self.is_confirmed(device)
             && matches!((actor, role(person)), (Some(a), Some(b)) if may_remove(a, b))
+    }
+
+    /// Whether this device may make this person an admin, or a member again.
+    pub fn sets_role(&self, device: DeviceId, person: MemberId) -> bool {
+        let role = |id| self.members.get(&id).filter(|m| m.active).map(|m| m.role);
+        let actor = self.devices.get(&device).and_then(owner_of).and_then(role);
+        self.is_confirmed(device)
+            && matches!((actor, role(person)), (Some(a), Some(b)) if may_set_role(a, b))
+            && (role(person) == Some(Role::Admin)
+                || self.confirmed_devices(person).next().is_some())
+    }
+
+    /// The confirmed devices of this person that are in use.
+    pub fn confirmed_devices(&self, person: MemberId) -> impl Iterator<Item = DeviceId> {
+        let own = move |d: &DeviceId| self.device_owner(*d) == Some(person);
+        let devices = self.devices.keys().copied().filter(own);
+        devices.filter(|&d| self.is_confirmed(d))
     }
 
     /// Whether this device may give a channel a new name.
@@ -1829,6 +1917,12 @@ impl RosterState {
         self.audiences
             .get(&audience_id)
             .and_then(|a| a.initial_name.as_deref())
+    }
+
+    pub fn is_bridged(&self, audience_id: AudienceId) -> bool {
+        self.audiences
+            .get(&audience_id)
+            .is_some_and(AudienceRecord::is_bridged)
     }
 
     pub fn audience_archived(&self, audience_id: AudienceId) -> bool {
@@ -1854,6 +1948,14 @@ impl RosterState {
             | DeviceKind::BlindPeer
             | DeviceKind::Unknown(_) => None,
         }
+    }
+
+    pub fn is_bridge_device(&self, device_id: DeviceId) -> bool {
+        self.is_device_active(device_id)
+            && self
+                .devices
+                .get(&device_id)
+                .is_some_and(|d| matches!(d.kind, DeviceKind::BridgeDevice { .. }))
     }
 
     pub fn is_blind_peer(&self, device_id: DeviceId) -> bool {
@@ -2260,8 +2362,8 @@ fn apply_body(
             confirmed.push(id);
         }
     }
-    // Removing a person ends their devices, and coming back begins a new list
-    // of first ones. What the old ones approved is over, and nothing is wrong.
+    // A service from before emptied the list of a person who was let in again.
+    // What their old devices approved is over, and nothing is wrong.
     let over: BTreeSet<DeviceId> = approved_by.into_values().flatten().collect();
     let over = |id: &DeviceId| over.contains(id) && !next_devices[id].active;
     let unapproved: Vec<(DeviceId, bool)> = next_devices

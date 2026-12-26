@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
-import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb_core.dart';
@@ -26,6 +25,17 @@ final _general = generalChannel.id;
 
 Row? _post(UiState s, String text) =>
     s.rowsOf(_general).where((r) => r.text == text).firstOrNull;
+
+/// Writes down each time that the app makes itself a client for the web.
+class _Asked extends HttpOverrides {
+  var times = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    times++;
+    return super.createHttpClient(context);
+  }
+}
 
 void main() {
   // Every frame is drawn, as in a real window. Otherwise only `pump` draws
@@ -50,7 +60,6 @@ void main() {
         tester,
         core: core,
         key: key,
-        preview: (_) async => null,
         disposeAtEnd: false,
       );
       await until(store, (s) => s.activeChat == _general);
@@ -111,7 +120,6 @@ void main() {
       await tester.tap(byId(ident('actions', _general, post.id)));
       await tester.pumpAndSettle();
       await tester.tap(find.text(choice));
-      await until(mine, (s) => s.dialog is PostDialog);
       await tester.pumpAndSettle();
     }
 
@@ -121,21 +129,14 @@ void main() {
     await tester.tapAt(const Offset(640, 600));
     await tester.pumpAndSettle();
     await menu('hello from the window', 'Edit message');
-    final field = find.descendant(
-      of: byId('edit-post'),
-      matching: find.byType(TextField),
-    );
-    await tester.enterText(field, 'hello again');
+    expect(find.text('Editing a message'), findsOneWidget);
+    await tester.enterText(composer(_general), 'hello again');
     await picture(tester, 'edit');
-    // A click beside the dialog keeps the text; Enter saves it.
-    await tester.tapAt(const Offset(5, 5));
-    await tester.pumpAndSettle();
-    expect(find.text('hello again'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await until(other, (s) => _post(s, 'hello again')?.edited ?? false);
-    await until(mine, (s) => s.dialog == null);
+    await until(mine, (s) => s.conv(_general).editing == null);
     await tester.pumpAndSettle();
-    expect(find.text(' (edited)'), findsOneWidget);
+    expect(find.text('(edited)'), findsOneWidget);
     expect(find.textContaining('hello from the window'), findsNothing);
     await type('a mistake');
     await until(other, (s) => _post(s, 'a mistake') != null);
@@ -250,15 +251,15 @@ void main() {
       await tester.tap(byId(ident('chat', tea)), buttons: kSecondaryButton);
       await tester.pumpAndSettle();
       await tester.tap(find.text(choice));
-      await until(mine, (s) => s.dialog is ChannelDialog);
+      await until(mine, (s) => s.dialog is ChannelDialog || s.title != null);
       await tester.pumpAndSettle();
     }
 
     await channelMenu('Rename channel');
     tester.testTextInput.enterText('tea room');
     await tester.pump();
-    await tester.tap(find.text('Rename'));
-    await until(mine, (s) => s.dialog == null);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await until(mine, (s) => s.title == null);
     await until(other, (s) => s.chat(tea)?.name == 'tea room');
     await tester.pumpAndSettle();
     await tester.enterText(composer(tea), 'half written');
@@ -345,7 +346,6 @@ void main() {
           tester,
           core: core,
           key: start,
-          preview: (_) async => null,
           disposeAtEnd: false,
         );
         await until(mine, (s) => s.activeChat == _general);
@@ -389,4 +389,43 @@ void main() {
     await other.core.close();
     other.dispose();
   });
+
+  testWidgets(
+    'an own message with a link asks nobody and complains of nothing',
+    (tester) async {
+      final before = HttpOverrides.current;
+      final asked = HttpOverrides.global = _Asked();
+      addTearDown(() => HttpOverrides.global = before);
+      final root = await Directory.systemTemp.createTemp('lalia-link-');
+      addTearDown(() => root.delete(recursive: true));
+      final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
+      final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+      final other = Store(bob, clientId: 'bob');
+      final mine = await pumpApp(tester, core: alice, disposeAtEnd: false);
+      await until(mine, (s) => s.activeChat == _general);
+      await tester.pumpAndSettle();
+      // The setting for pictures from outside is on, as in a new profile.
+      expect(mine.externalMedia, isTrue);
+      for (final text in [
+        'see https://link.invalid/page',
+        'and a second one',
+      ]) {
+        await tester.enterText(composer(_general), text);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await until(other, (s) => _post(s, text) != null);
+        await until(mine, (s) => _post(s, text)?.status == 'sent');
+        await tester.pumpAndSettle();
+        expect(mine.state.lastError, isNull, reason: text);
+      }
+      expect(
+        find.textContaining('link.invalid/page', findRichText: true),
+        findsOneWidget,
+      );
+      expect(asked.times, 0);
+      await closeWindow(alice, () async {});
+      mine.dispose();
+      await other.core.close();
+      other.dispose();
+    },
+  );
 }

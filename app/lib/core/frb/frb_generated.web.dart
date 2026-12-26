@@ -7,6 +7,10 @@
 // ignore_for_file: argument_type_not_assignable
 
 import 'api.dart';
+import 'api/files.dart';
+import 'api/folders.dart';
+import 'api/search.dart';
+import 'api/voice.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'frb_generated.dart';
@@ -63,16 +67,58 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto dco_decode_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
+  ChosenFolderDto dco_decode_box_autoadd_chosen_folder_dto(dynamic raw);
+
+  @protected
   DraftFileDto dco_decode_box_autoadd_draft_file_dto(dynamic raw);
+
+  @protected
+  FileChangeDto dco_decode_box_autoadd_file_change_dto(dynamic raw);
+
+  @protected
+  FileDto dco_decode_box_autoadd_file_dto(dynamic raw);
 
   @protected
   FileKeyDto dco_decode_box_autoadd_file_key_dto(dynamic raw);
 
   @protected
+  FileKindDto dco_decode_box_autoadd_file_kind_dto(dynamic raw);
+
+  @protected
   FileRefDto dco_decode_box_autoadd_file_ref_dto(dynamic raw);
 
   @protected
+  FileStateDto dco_decode_box_autoadd_file_state_dto(dynamic raw);
+
+  @protected
+  FilmDto dco_decode_box_autoadd_film_dto(dynamic raw);
+
+  @protected
+  FilmIdDto dco_decode_box_autoadd_film_id_dto(dynamic raw);
+
+  @protected
+  FilmSignDto dco_decode_box_autoadd_film_sign_dto(dynamic raw);
+
+  @protected
+  FilmWaitsDto dco_decode_box_autoadd_film_waits_dto(dynamic raw);
+
+  @protected
+  FolderAnswerDto dco_decode_box_autoadd_folder_answer_dto(dynamic raw);
+
+  @protected
+  FolderQuestionDto dco_decode_box_autoadd_folder_question_dto(dynamic raw);
+
+  @protected
+  FoldersDto dco_decode_box_autoadd_folders_dto(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_i_32(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_i_8(dynamic raw);
 
   @protected
   Join dco_decode_box_autoadd_join(dynamic raw);
@@ -81,10 +127,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinRequest dco_decode_box_autoadd_join_request(dynamic raw);
 
   @protected
+  MyFilmDto dco_decode_box_autoadd_my_film_dto(dynamic raw);
+
+  @protected
+  MyShareDto dco_decode_box_autoadd_my_share_dto(dynamic raw);
+
+  @protected
+  MySoundDto dco_decode_box_autoadd_my_sound_dto(dynamic raw);
+
+  @protected
+  MyVoiceDto dco_decode_box_autoadd_my_voice_dto(dynamic raw);
+
+  @protected
+  NoteActDto dco_decode_box_autoadd_note_act_dto(dynamic raw);
+
+  @protected
+  NoteBodyDto dco_decode_box_autoadd_note_body_dto(dynamic raw);
+
+  @protected
+  OutsideDto dco_decode_box_autoadd_outside_dto(dynamic raw);
+
+  @protected
+  OwnFolderDto dco_decode_box_autoadd_own_folder_dto(dynamic raw);
+
+  @protected
   PictureDto dco_decode_box_autoadd_picture_dto(dynamic raw);
 
   @protected
   PlaceDataDto dco_decode_box_autoadd_place_data_dto(dynamic raw);
+
+  @protected
+  PollBodyDto dco_decode_box_autoadd_poll_body_dto(dynamic raw);
 
   @protected
   RecoveryStopDto dco_decode_box_autoadd_recovery_stop_dto(dynamic raw);
@@ -96,6 +169,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SaveToDto dco_decode_box_autoadd_save_to_dto(dynamic raw);
 
   @protected
+  SearchDto dco_decode_box_autoadd_search_dto(dynamic raw);
+
+  @protected
+  SearchPageDto dco_decode_box_autoadd_search_page_dto(dynamic raw);
+
+  @protected
   SessionFrameDto dco_decode_box_autoadd_session_frame_dto(dynamic raw);
 
   @protected
@@ -105,13 +184,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SettingBodyDto dco_decode_box_autoadd_setting_body_dto(dynamic raw);
 
   @protected
+  SharedWindowDto dco_decode_box_autoadd_shared_window_dto(dynamic raw);
+
+  @protected
+  SoundAppDto dco_decode_box_autoadd_sound_app_dto(dynamic raw);
+
+  @protected
+  StreamDto dco_decode_box_autoadd_stream_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  VoiceFrameDto dco_decode_box_autoadd_voice_frame_dto(dynamic raw);
+
+  @protected
+  VoiceNoticeDto dco_decode_box_autoadd_voice_notice_dto(dynamic raw);
+
+  @protected
+  VoiceSocketsDto dco_decode_box_autoadd_voice_sockets_dto(dynamic raw);
+
+  @protected
+  VoiceUnheardDto dco_decode_box_autoadd_voice_unheard_dto(dynamic raw);
+
+  @protected
+  WideDto dco_decode_box_autoadd_wide_dto(dynamic raw);
+
+  @protected
   ChannelAskDto dco_decode_channel_ask_dto(dynamic raw);
+
+  @protected
+  ChannelSignDto dco_decode_channel_sign_dto(dynamic raw);
 
   @protected
   ChannelViewDto dco_decode_channel_view_dto(dynamic raw);
@@ -121,6 +230,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatBodyDto dco_decode_chat_body_dto(dynamic raw);
+
+  @protected
+  ChosenFolderDto dco_decode_chosen_folder_dto(dynamic raw);
+
+  @protected
+  ChosenStateDto dco_decode_chosen_state_dto(dynamic raw);
 
   @protected
   DmCreatedDto dco_decode_dm_created_dto(dynamic raw);
@@ -144,10 +259,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Fido2EnrolledDto dco_decode_fido_2_enrolled_dto(dynamic raw);
 
   @protected
+  FileChangeDto dco_decode_file_change_dto(dynamic raw);
+
+  @protected
   FileDto dco_decode_file_dto(dynamic raw);
 
   @protected
   FileKeyDto dco_decode_file_key_dto(dynamic raw);
+
+  @protected
+  FileKindDto dco_decode_file_kind_dto(dynamic raw);
 
   @protected
   FileRefDto dco_decode_file_ref_dto(dynamic raw);
@@ -159,10 +280,70 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FileStateDto dco_decode_file_state_dto(dynamic raw);
 
   @protected
+  FilmDto dco_decode_film_dto(dynamic raw);
+
+  @protected
+  FilmIdDto dco_decode_film_id_dto(dynamic raw);
+
+  @protected
+  FilmSignDto dco_decode_film_sign_dto(dynamic raw);
+
+  @protected
+  FilmStepDto dco_decode_film_step_dto(dynamic raw);
+
+  @protected
+  FilmWaitsDto dco_decode_film_waits_dto(dynamic raw);
+
+  @protected
+  FolderAnswerDto dco_decode_folder_answer_dto(dynamic raw);
+
+  @protected
+  FolderFileDto dco_decode_folder_file_dto(dynamic raw);
+
+  @protected
+  FolderInsideDto dco_decode_folder_inside_dto(dynamic raw);
+
+  @protected
+  FolderListDto dco_decode_folder_list_dto(dynamic raw);
+
+  @protected
+  FolderOrderDto dco_decode_folder_order_dto(dynamic raw);
+
+  @protected
+  FolderPickDto dco_decode_folder_pick_dto(dynamic raw);
+
+  @protected
+  FolderPickStateDto dco_decode_folder_pick_state_dto(dynamic raw);
+
+  @protected
+  FolderPlaceDto dco_decode_folder_place_dto(dynamic raw);
+
+  @protected
+  FolderQuestionDto dco_decode_folder_question_dto(dynamic raw);
+
+  @protected
+  FolderViewAskDto dco_decode_folder_view_ask_dto(dynamic raw);
+
+  @protected
+  FolderViewDto dco_decode_folder_view_dto(dynamic raw);
+
+  @protected
+  FoldersCanDto dco_decode_folders_can_dto(dynamic raw);
+
+  @protected
+  FoldersDto dco_decode_folders_dto(dynamic raw);
+
+  @protected
+  FollowDto dco_decode_follow_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  int dco_decode_i_8(dynamic raw);
 
   @protected
   ItemRowDto dco_decode_item_row_dto(dynamic raw);
@@ -174,6 +355,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinRequest dco_decode_join_request(dynamic raw);
 
   @protected
+  KindCountDto dco_decode_kind_count_dto(dynamic raw);
+
+  @protected
+  LeftOutDto dco_decode_left_out_dto(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -181,6 +368,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AudienceDeviceDto> dco_decode_list_audience_device_dto(dynamic raw);
+
+  @protected
+  List<ChannelSignDto> dco_decode_list_channel_sign_dto(dynamic raw);
 
   @protected
   List<ChannelViewDto> dco_decode_list_channel_view_dto(dynamic raw);
@@ -195,13 +385,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FileRefDto> dco_decode_list_file_ref_dto(dynamic raw);
 
   @protected
+  List<FolderFileDto> dco_decode_list_folder_file_dto(dynamic raw);
+
+  @protected
+  List<FolderInsideDto> dco_decode_list_folder_inside_dto(dynamic raw);
+
+  @protected
+  List<FolderPickDto> dco_decode_list_folder_pick_dto(dynamic raw);
+
+  @protected
+  List<FolderPickStateDto> dco_decode_list_folder_pick_state_dto(dynamic raw);
+
+  @protected
+  List<FolderViewAskDto> dco_decode_list_folder_view_ask_dto(dynamic raw);
+
+  @protected
+  List<FolderViewDto> dco_decode_list_folder_view_dto(dynamic raw);
+
+  @protected
+  List<FollowDto> dco_decode_list_follow_dto(dynamic raw);
+
+  @protected
   List<ItemRowDto> dco_decode_list_item_row_dto(dynamic raw);
+
+  @protected
+  List<KindCountDto> dco_decode_list_kind_count_dto(dynamic raw);
+
+  @protected
+  List<ListSeenDto> dco_decode_list_list_seen_dto(dynamic raw);
+
+  @protected
+  List<LookedFileDto> dco_decode_list_looked_file_dto(dynamic raw);
+
+  @protected
+  List<MarkDto> dco_decode_list_mark_dto(dynamic raw);
+
+  @protected
+  List<MissingListDto> dco_decode_list_missing_list_dto(dynamic raw);
 
   @protected
   List<NetworkNameDto> dco_decode_list_network_name_dto(dynamic raw);
 
   @protected
+  List<NotePieceDto> dco_decode_list_note_piece_dto(dynamic raw);
+
+  @protected
   List<PeerRouteDto> dco_decode_list_peer_route_dto(dynamic raw);
+
+  @protected
+  List<PollVoteDto> dco_decode_list_poll_vote_dto(dynamic raw);
+
+  @protected
+  List<int> dco_decode_list_prim_u_32_loose(dynamic raw);
+
+  @protected
+  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -216,16 +454,67 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<RecoveredDmDto> dco_decode_list_recovered_dm_dto(dynamic raw);
 
   @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw);
+
+  @protected
+  ListSeenDto dco_decode_list_seen_dto(dynamic raw);
+
+  @protected
+  List<SharedFolderDto> dco_decode_list_shared_folder_dto(dynamic raw);
+
+  @protected
+  List<StretchDto> dco_decode_list_stretch_dto(dynamic raw);
+
+  @protected
+  List<VoicePersonDto> dco_decode_list_voice_person_dto(dynamic raw);
+
+  @protected
+  List<VoicePlaceDto> dco_decode_list_voice_place_dto(dynamic raw);
+
+  @protected
   List<WindowDto> dco_decode_list_window_dto(dynamic raw);
 
   @protected
   List<WindowRequestDto> dco_decode_list_window_request_dto(dynamic raw);
 
   @protected
+  LookDto dco_decode_look_dto(dynamic raw);
+
+  @protected
+  LookedFileDto dco_decode_looked_file_dto(dynamic raw);
+
+  @protected
+  MarkDto dco_decode_mark_dto(dynamic raw);
+
+  @protected
+  MissingListDto dco_decode_missing_list_dto(dynamic raw);
+
+  @protected
+  MyFilmDto dco_decode_my_film_dto(dynamic raw);
+
+  @protected
+  MyShareDto dco_decode_my_share_dto(dynamic raw);
+
+  @protected
+  MySoundDto dco_decode_my_sound_dto(dynamic raw);
+
+  @protected
+  MyVoiceDto dco_decode_my_voice_dto(dynamic raw);
+
+  @protected
   NetworkAskDto dco_decode_network_ask_dto(dynamic raw);
 
   @protected
   NetworkNameDto dco_decode_network_name_dto(dynamic raw);
+
+  @protected
+  NoteActDto dco_decode_note_act_dto(dynamic raw);
+
+  @protected
+  NoteBodyDto dco_decode_note_body_dto(dynamic raw);
+
+  @protected
+  NotePieceDto dco_decode_note_piece_dto(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -240,16 +529,82 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatBodyDto? dco_decode_opt_box_autoadd_chat_body_dto(dynamic raw);
 
   @protected
+  ChosenFolderDto? dco_decode_opt_box_autoadd_chosen_folder_dto(dynamic raw);
+
+  @protected
   DraftFileDto? dco_decode_opt_box_autoadd_draft_file_dto(dynamic raw);
 
   @protected
+  FileChangeDto? dco_decode_opt_box_autoadd_file_change_dto(dynamic raw);
+
+  @protected
+  FileDto? dco_decode_opt_box_autoadd_file_dto(dynamic raw);
+
+  @protected
+  FileKindDto? dco_decode_opt_box_autoadd_file_kind_dto(dynamic raw);
+
+  @protected
+  FileStateDto? dco_decode_opt_box_autoadd_file_state_dto(dynamic raw);
+
+  @protected
+  FilmDto? dco_decode_opt_box_autoadd_film_dto(dynamic raw);
+
+  @protected
+  FilmIdDto? dco_decode_opt_box_autoadd_film_id_dto(dynamic raw);
+
+  @protected
+  FilmSignDto? dco_decode_opt_box_autoadd_film_sign_dto(dynamic raw);
+
+  @protected
+  FilmWaitsDto? dco_decode_opt_box_autoadd_film_waits_dto(dynamic raw);
+
+  @protected
+  FolderAnswerDto? dco_decode_opt_box_autoadd_folder_answer_dto(dynamic raw);
+
+  @protected
+  FoldersDto? dco_decode_opt_box_autoadd_folders_dto(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_i_8(dynamic raw);
+
+  @protected
+  MyFilmDto? dco_decode_opt_box_autoadd_my_film_dto(dynamic raw);
+
+  @protected
+  MyShareDto? dco_decode_opt_box_autoadd_my_share_dto(dynamic raw);
+
+  @protected
+  MySoundDto? dco_decode_opt_box_autoadd_my_sound_dto(dynamic raw);
+
+  @protected
+  MyVoiceDto? dco_decode_opt_box_autoadd_my_voice_dto(dynamic raw);
+
+  @protected
+  NoteActDto? dco_decode_opt_box_autoadd_note_act_dto(dynamic raw);
+
+  @protected
+  NoteBodyDto? dco_decode_opt_box_autoadd_note_body_dto(dynamic raw);
+
+  @protected
+  OutsideDto? dco_decode_opt_box_autoadd_outside_dto(dynamic raw);
+
+  @protected
+  OwnFolderDto? dco_decode_opt_box_autoadd_own_folder_dto(dynamic raw);
 
   @protected
   PictureDto? dco_decode_opt_box_autoadd_picture_dto(dynamic raw);
 
   @protected
   PlaceDataDto? dco_decode_opt_box_autoadd_place_data_dto(dynamic raw);
+
+  @protected
+  PollBodyDto? dco_decode_opt_box_autoadd_poll_body_dto(dynamic raw);
 
   @protected
   RecoveryStopDto? dco_decode_opt_box_autoadd_recovery_stop_dto(dynamic raw);
@@ -261,6 +616,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SaveToDto? dco_decode_opt_box_autoadd_save_to_dto(dynamic raw);
 
   @protected
+  SearchPageDto? dco_decode_opt_box_autoadd_search_page_dto(dynamic raw);
+
+  @protected
   SessionFrameDto? dco_decode_opt_box_autoadd_session_frame_dto(dynamic raw);
 
   @protected
@@ -270,10 +628,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SettingBodyDto? dco_decode_opt_box_autoadd_setting_body_dto(dynamic raw);
 
   @protected
+  SharedWindowDto? dco_decode_opt_box_autoadd_shared_window_dto(dynamic raw);
+
+  @protected
+  SoundAppDto? dco_decode_opt_box_autoadd_sound_app_dto(dynamic raw);
+
+  @protected
+  StreamDto? dco_decode_opt_box_autoadd_stream_dto(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  VoiceFrameDto? dco_decode_opt_box_autoadd_voice_frame_dto(dynamic raw);
+
+  @protected
+  VoiceNoticeDto? dco_decode_opt_box_autoadd_voice_notice_dto(dynamic raw);
+
+  @protected
+  VoiceSocketsDto? dco_decode_opt_box_autoadd_voice_sockets_dto(dynamic raw);
+
+  @protected
+  VoiceUnheardDto? dco_decode_opt_box_autoadd_voice_unheard_dto(dynamic raw);
+
+  @protected
+  WideDto? dco_decode_opt_box_autoadd_wide_dto(dynamic raw);
 
   @protected
   List<FileDto>? dco_decode_opt_list_file_dto(dynamic raw);
@@ -282,7 +667,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ItemRowDto>? dco_decode_opt_list_item_row_dto(dynamic raw);
 
   @protected
+  Uint32List? dco_decode_opt_list_prim_u_32_strict(dynamic raw);
+
+  @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  OutsideDto dco_decode_outside_dto(dynamic raw);
+
+  @protected
+  OwnFolderDto dco_decode_own_folder_dto(dynamic raw);
 
   @protected
   PeerRouteDto dco_decode_peer_route_dto(dynamic raw);
@@ -292,6 +686,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaceDataDto dco_decode_place_data_dto(dynamic raw);
+
+  @protected
+  PollBodyDto dco_decode_poll_body_dto(dynamic raw);
+
+  @protected
+  PollVoteDto dco_decode_poll_vote_dto(dynamic raw);
 
   @protected
   ReactionViewDto dco_decode_reaction_view_dto(dynamic raw);
@@ -315,6 +715,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SaveToDto dco_decode_save_to_dto(dynamic raw);
 
   @protected
+  SearchDto dco_decode_search_dto(dynamic raw);
+
+  @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw);
+
+  @protected
+  SearchPageDto dco_decode_search_page_dto(dynamic raw);
+
+  @protected
+  SearchStateDto dco_decode_search_state_dto(dynamic raw);
+
+  @protected
   SessionEndDto dco_decode_session_end_dto(dynamic raw);
 
   @protected
@@ -325,6 +737,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingBodyDto dco_decode_setting_body_dto(dynamic raw);
+
+  @protected
+  SharedFolderDto dco_decode_shared_folder_dto(dynamic raw);
+
+  @protected
+  SharedWindowDto dco_decode_shared_window_dto(dynamic raw);
+
+  @protected
+  SoundAppDto dco_decode_sound_app_dto(dynamic raw);
 
   @protected
   StartDto dco_decode_start_dto(dynamic raw);
@@ -339,6 +760,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatusDto dco_decode_status_dto(dynamic raw);
 
   @protected
+  StreamDto dco_decode_stream_dto(dynamic raw);
+
+  @protected
+  StreamStateDto dco_decode_stream_state_dto(dynamic raw);
+
+  @protected
+  StretchDto dco_decode_stretch_dto(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -349,6 +779,39 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  VoiceFrameDto dco_decode_voice_frame_dto(dynamic raw);
+
+  @protected
+  VoiceMicDto dco_decode_voice_mic_dto(dynamic raw);
+
+  @protected
+  VoiceNoticeDto dco_decode_voice_notice_dto(dynamic raw);
+
+  @protected
+  VoiceNoticeKindDto dco_decode_voice_notice_kind_dto(dynamic raw);
+
+  @protected
+  VoicePersonDto dco_decode_voice_person_dto(dynamic raw);
+
+  @protected
+  VoicePlaceDto dco_decode_voice_place_dto(dynamic raw);
+
+  @protected
+  VoiceSocketsDto dco_decode_voice_sockets_dto(dynamic raw);
+
+  @protected
+  VoiceSoundDto dco_decode_voice_sound_dto(dynamic raw);
+
+  @protected
+  VoiceUnheardDto dco_decode_voice_unheard_dto(dynamic raw);
+
+  @protected
+  VoiceWayDto dco_decode_voice_way_dto(dynamic raw);
+
+  @protected
+  WideDto dco_decode_wide_dto(dynamic raw);
 
   @protected
   WindowDto dco_decode_window_dto(dynamic raw);
@@ -405,18 +868,76 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChosenFolderDto sse_decode_box_autoadd_chosen_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DraftFileDto sse_decode_box_autoadd_draft_file_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  FileChangeDto sse_decode_box_autoadd_file_change_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FileDto sse_decode_box_autoadd_file_dto(SseDeserializer deserializer);
+
+  @protected
   FileKeyDto sse_decode_box_autoadd_file_key_dto(SseDeserializer deserializer);
+
+  @protected
+  FileKindDto sse_decode_box_autoadd_file_kind_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FileRefDto sse_decode_box_autoadd_file_ref_dto(SseDeserializer deserializer);
 
   @protected
+  FileStateDto sse_decode_box_autoadd_file_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmDto sse_decode_box_autoadd_film_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmIdDto sse_decode_box_autoadd_film_id_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmSignDto sse_decode_box_autoadd_film_sign_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmWaitsDto sse_decode_box_autoadd_film_waits_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderAnswerDto sse_decode_box_autoadd_folder_answer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderQuestionDto sse_decode_box_autoadd_folder_question_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FoldersDto sse_decode_box_autoadd_folders_dto(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_i_8(SseDeserializer deserializer);
 
   @protected
   Join sse_decode_box_autoadd_join(SseDeserializer deserializer);
@@ -425,10 +946,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinRequest sse_decode_box_autoadd_join_request(SseDeserializer deserializer);
 
   @protected
+  MyFilmDto sse_decode_box_autoadd_my_film_dto(SseDeserializer deserializer);
+
+  @protected
+  MyShareDto sse_decode_box_autoadd_my_share_dto(SseDeserializer deserializer);
+
+  @protected
+  MySoundDto sse_decode_box_autoadd_my_sound_dto(SseDeserializer deserializer);
+
+  @protected
+  MyVoiceDto sse_decode_box_autoadd_my_voice_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteActDto sse_decode_box_autoadd_note_act_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteBodyDto sse_decode_box_autoadd_note_body_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OutsideDto sse_decode_box_autoadd_outside_dto(SseDeserializer deserializer);
+
+  @protected
+  OwnFolderDto sse_decode_box_autoadd_own_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PictureDto sse_decode_box_autoadd_picture_dto(SseDeserializer deserializer);
 
   @protected
   PlaceDataDto sse_decode_box_autoadd_place_data_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PollBodyDto sse_decode_box_autoadd_poll_body_dto(
     SseDeserializer deserializer,
   );
 
@@ -446,6 +1000,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SaveToDto sse_decode_box_autoadd_save_to_dto(SseDeserializer deserializer);
 
   @protected
+  SearchDto sse_decode_box_autoadd_search_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchPageDto sse_decode_box_autoadd_search_page_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SessionFrameDto sse_decode_box_autoadd_session_frame_dto(
     SseDeserializer deserializer,
   );
@@ -461,13 +1023,55 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SharedWindowDto sse_decode_box_autoadd_shared_window_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SoundAppDto sse_decode_box_autoadd_sound_app_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StreamDto sse_decode_box_autoadd_stream_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  VoiceFrameDto sse_decode_box_autoadd_voice_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceNoticeDto sse_decode_box_autoadd_voice_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceSocketsDto sse_decode_box_autoadd_voice_sockets_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceUnheardDto sse_decode_box_autoadd_voice_unheard_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  WideDto sse_decode_box_autoadd_wide_dto(SseDeserializer deserializer);
+
+  @protected
   ChannelAskDto sse_decode_channel_ask_dto(SseDeserializer deserializer);
+
+  @protected
+  ChannelSignDto sse_decode_channel_sign_dto(SseDeserializer deserializer);
 
   @protected
   ChannelViewDto sse_decode_channel_view_dto(SseDeserializer deserializer);
@@ -477,6 +1081,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChatBodyDto sse_decode_chat_body_dto(SseDeserializer deserializer);
+
+  @protected
+  ChosenFolderDto sse_decode_chosen_folder_dto(SseDeserializer deserializer);
+
+  @protected
+  ChosenStateDto sse_decode_chosen_state_dto(SseDeserializer deserializer);
 
   @protected
   DmCreatedDto sse_decode_dm_created_dto(SseDeserializer deserializer);
@@ -502,10 +1112,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Fido2EnrolledDto sse_decode_fido_2_enrolled_dto(SseDeserializer deserializer);
 
   @protected
+  FileChangeDto sse_decode_file_change_dto(SseDeserializer deserializer);
+
+  @protected
   FileDto sse_decode_file_dto(SseDeserializer deserializer);
 
   @protected
   FileKeyDto sse_decode_file_key_dto(SseDeserializer deserializer);
+
+  @protected
+  FileKindDto sse_decode_file_kind_dto(SseDeserializer deserializer);
 
   @protected
   FileRefDto sse_decode_file_ref_dto(SseDeserializer deserializer);
@@ -517,10 +1133,74 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FileStateDto sse_decode_file_state_dto(SseDeserializer deserializer);
 
   @protected
+  FilmDto sse_decode_film_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmIdDto sse_decode_film_id_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmSignDto sse_decode_film_sign_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmStepDto sse_decode_film_step_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmWaitsDto sse_decode_film_waits_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderAnswerDto sse_decode_folder_answer_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderFileDto sse_decode_folder_file_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderInsideDto sse_decode_folder_inside_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderListDto sse_decode_folder_list_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderOrderDto sse_decode_folder_order_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderPickDto sse_decode_folder_pick_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderPickStateDto sse_decode_folder_pick_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderPlaceDto sse_decode_folder_place_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderQuestionDto sse_decode_folder_question_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderViewAskDto sse_decode_folder_view_ask_dto(SseDeserializer deserializer);
+
+  @protected
+  FolderViewDto sse_decode_folder_view_dto(SseDeserializer deserializer);
+
+  @protected
+  FoldersCanDto sse_decode_folders_can_dto(SseDeserializer deserializer);
+
+  @protected
+  FoldersDto sse_decode_folders_dto(SseDeserializer deserializer);
+
+  @protected
+  FollowDto sse_decode_follow_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_i_8(SseDeserializer deserializer);
 
   @protected
   ItemRowDto sse_decode_item_row_dto(SseDeserializer deserializer);
@@ -532,6 +1212,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinRequest sse_decode_join_request(SseDeserializer deserializer);
 
   @protected
+  KindCountDto sse_decode_kind_count_dto(SseDeserializer deserializer);
+
+  @protected
+  LeftOutDto sse_decode_left_out_dto(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -539,6 +1225,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AudienceDeviceDto> sse_decode_list_audience_device_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChannelSignDto> sse_decode_list_channel_sign_dto(
     SseDeserializer deserializer,
   );
 
@@ -557,7 +1248,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FileRefDto> sse_decode_list_file_ref_dto(SseDeserializer deserializer);
 
   @protected
+  List<FolderFileDto> sse_decode_list_folder_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderInsideDto> sse_decode_list_folder_inside_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderPickDto> sse_decode_list_folder_pick_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderPickStateDto> sse_decode_list_folder_pick_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderViewAskDto> sse_decode_list_folder_view_ask_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FolderViewDto> sse_decode_list_folder_view_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FollowDto> sse_decode_list_follow_dto(SseDeserializer deserializer);
+
+  @protected
   List<ItemRowDto> sse_decode_list_item_row_dto(SseDeserializer deserializer);
+
+  @protected
+  List<KindCountDto> sse_decode_list_kind_count_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ListSeenDto> sse_decode_list_list_seen_dto(SseDeserializer deserializer);
+
+  @protected
+  List<LookedFileDto> sse_decode_list_looked_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MarkDto> sse_decode_list_mark_dto(SseDeserializer deserializer);
+
+  @protected
+  List<MissingListDto> sse_decode_list_missing_list_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<NetworkNameDto> sse_decode_list_network_name_dto(
@@ -565,9 +1310,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<NotePieceDto> sse_decode_list_note_piece_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PeerRouteDto> sse_decode_list_peer_route_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<PollVoteDto> sse_decode_list_poll_vote_dto(SseDeserializer deserializer);
+
+  @protected
+  List<int> sse_decode_list_prim_u_32_loose(SseDeserializer deserializer);
+
+  @protected
+  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -586,6 +1345,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ListSeenDto sse_decode_list_seen_dto(SseDeserializer deserializer);
+
+  @protected
+  List<SharedFolderDto> sse_decode_list_shared_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<StretchDto> sse_decode_list_stretch_dto(SseDeserializer deserializer);
+
+  @protected
+  List<VoicePersonDto> sse_decode_list_voice_person_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<VoicePlaceDto> sse_decode_list_voice_place_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<WindowDto> sse_decode_list_window_dto(SseDeserializer deserializer);
 
   @protected
@@ -594,10 +1379,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LookDto sse_decode_look_dto(SseDeserializer deserializer);
+
+  @protected
+  LookedFileDto sse_decode_looked_file_dto(SseDeserializer deserializer);
+
+  @protected
+  MarkDto sse_decode_mark_dto(SseDeserializer deserializer);
+
+  @protected
+  MissingListDto sse_decode_missing_list_dto(SseDeserializer deserializer);
+
+  @protected
+  MyFilmDto sse_decode_my_film_dto(SseDeserializer deserializer);
+
+  @protected
+  MyShareDto sse_decode_my_share_dto(SseDeserializer deserializer);
+
+  @protected
+  MySoundDto sse_decode_my_sound_dto(SseDeserializer deserializer);
+
+  @protected
+  MyVoiceDto sse_decode_my_voice_dto(SseDeserializer deserializer);
+
+  @protected
   NetworkAskDto sse_decode_network_ask_dto(SseDeserializer deserializer);
 
   @protected
   NetworkNameDto sse_decode_network_name_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteActDto sse_decode_note_act_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteBodyDto sse_decode_note_body_dto(SseDeserializer deserializer);
+
+  @protected
+  NotePieceDto sse_decode_note_piece_dto(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -616,12 +1434,109 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChosenFolderDto? sse_decode_opt_box_autoadd_chosen_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DraftFileDto? sse_decode_opt_box_autoadd_draft_file_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  FileChangeDto? sse_decode_opt_box_autoadd_file_change_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FileDto? sse_decode_opt_box_autoadd_file_dto(SseDeserializer deserializer);
+
+  @protected
+  FileKindDto? sse_decode_opt_box_autoadd_file_kind_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FileStateDto? sse_decode_opt_box_autoadd_file_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmDto? sse_decode_opt_box_autoadd_film_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmIdDto? sse_decode_opt_box_autoadd_film_id_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmSignDto? sse_decode_opt_box_autoadd_film_sign_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FilmWaitsDto? sse_decode_opt_box_autoadd_film_waits_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FolderAnswerDto? sse_decode_opt_box_autoadd_folder_answer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FoldersDto? sse_decode_opt_box_autoadd_folders_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_i_8(SseDeserializer deserializer);
+
+  @protected
+  MyFilmDto? sse_decode_opt_box_autoadd_my_film_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MyShareDto? sse_decode_opt_box_autoadd_my_share_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MySoundDto? sse_decode_opt_box_autoadd_my_sound_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MyVoiceDto? sse_decode_opt_box_autoadd_my_voice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  NoteActDto? sse_decode_opt_box_autoadd_note_act_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  NoteBodyDto? sse_decode_opt_box_autoadd_note_body_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OutsideDto? sse_decode_opt_box_autoadd_outside_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  OwnFolderDto? sse_decode_opt_box_autoadd_own_folder_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PictureDto? sse_decode_opt_box_autoadd_picture_dto(
@@ -630,6 +1545,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaceDataDto? sse_decode_opt_box_autoadd_place_data_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PollBodyDto? sse_decode_opt_box_autoadd_poll_body_dto(
     SseDeserializer deserializer,
   );
 
@@ -649,6 +1569,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SearchPageDto? sse_decode_opt_box_autoadd_search_page_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SessionFrameDto? sse_decode_opt_box_autoadd_session_frame_dto(
     SseDeserializer deserializer,
   );
@@ -664,10 +1589,51 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SharedWindowDto? sse_decode_opt_box_autoadd_shared_window_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SoundAppDto? sse_decode_opt_box_autoadd_sound_app_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StreamDto? sse_decode_opt_box_autoadd_stream_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  VoiceFrameDto? sse_decode_opt_box_autoadd_voice_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceNoticeDto? sse_decode_opt_box_autoadd_voice_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceSocketsDto? sse_decode_opt_box_autoadd_voice_sockets_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoiceUnheardDto? sse_decode_opt_box_autoadd_voice_unheard_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  WideDto? sse_decode_opt_box_autoadd_wide_dto(SseDeserializer deserializer);
 
   @protected
   List<FileDto>? sse_decode_opt_list_file_dto(SseDeserializer deserializer);
@@ -678,7 +1644,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint32List? sse_decode_opt_list_prim_u_32_strict(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  OutsideDto sse_decode_outside_dto(SseDeserializer deserializer);
+
+  @protected
+  OwnFolderDto sse_decode_own_folder_dto(SseDeserializer deserializer);
 
   @protected
   PeerRouteDto sse_decode_peer_route_dto(SseDeserializer deserializer);
@@ -688,6 +1665,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaceDataDto sse_decode_place_data_dto(SseDeserializer deserializer);
+
+  @protected
+  PollBodyDto sse_decode_poll_body_dto(SseDeserializer deserializer);
+
+  @protected
+  PollVoteDto sse_decode_poll_vote_dto(SseDeserializer deserializer);
 
   @protected
   ReactionViewDto sse_decode_reaction_view_dto(SseDeserializer deserializer);
@@ -713,6 +1696,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SaveToDto sse_decode_save_to_dto(SseDeserializer deserializer);
 
   @protected
+  SearchDto sse_decode_search_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchPageDto sse_decode_search_page_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchStateDto sse_decode_search_state_dto(SseDeserializer deserializer);
+
+  @protected
   SessionEndDto sse_decode_session_end_dto(SseDeserializer deserializer);
 
   @protected
@@ -723,6 +1718,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SettingBodyDto sse_decode_setting_body_dto(SseDeserializer deserializer);
+
+  @protected
+  SharedFolderDto sse_decode_shared_folder_dto(SseDeserializer deserializer);
+
+  @protected
+  SharedWindowDto sse_decode_shared_window_dto(SseDeserializer deserializer);
+
+  @protected
+  SoundAppDto sse_decode_sound_app_dto(SseDeserializer deserializer);
 
   @protected
   StartDto sse_decode_start_dto(SseDeserializer deserializer);
@@ -737,6 +1741,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StatusDto sse_decode_status_dto(SseDeserializer deserializer);
 
   @protected
+  StreamDto sse_decode_stream_dto(SseDeserializer deserializer);
+
+  @protected
+  StreamStateDto sse_decode_stream_state_dto(SseDeserializer deserializer);
+
+  @protected
+  StretchDto sse_decode_stretch_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -747,6 +1760,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  VoiceFrameDto sse_decode_voice_frame_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceMicDto sse_decode_voice_mic_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceNoticeDto sse_decode_voice_notice_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceNoticeKindDto sse_decode_voice_notice_kind_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  VoicePersonDto sse_decode_voice_person_dto(SseDeserializer deserializer);
+
+  @protected
+  VoicePlaceDto sse_decode_voice_place_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceSocketsDto sse_decode_voice_sockets_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceSoundDto sse_decode_voice_sound_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceUnheardDto sse_decode_voice_unheard_dto(SseDeserializer deserializer);
+
+  @protected
+  VoiceWayDto sse_decode_voice_way_dto(SseDeserializer deserializer);
+
+  @protected
+  WideDto sse_decode_wide_dto(SseDeserializer deserializer);
 
   @protected
   WindowDto sse_decode_window_dto(SseDeserializer deserializer);
@@ -807,14 +1855,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_chosen_folder_dto(
+    ChosenFolderDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_draft_file_dto(
     DraftFileDto self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_box_autoadd_file_change_dto(
+    FileChangeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_file_dto(FileDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_file_key_dto(
     FileKeyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_file_kind_dto(
+    FileKindDto self,
     SseSerializer serializer,
   );
 
@@ -825,10 +1894,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_file_state_dto(
+    FileStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_film_dto(FilmDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_film_id_dto(
+    FilmIdDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_film_sign_dto(
+    FilmSignDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_film_waits_dto(
+    FilmWaitsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_folder_answer_dto(
+    FolderAnswerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_folder_question_dto(
+    FolderQuestionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_folders_dto(
+    FoldersDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_i_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_join(Join self, SseSerializer serializer);
@@ -836,6 +1956,54 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_join_request(
     JoinRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_my_film_dto(
+    MyFilmDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_my_share_dto(
+    MyShareDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_my_sound_dto(
+    MySoundDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_my_voice_dto(
+    MyVoiceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_note_act_dto(
+    NoteActDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_note_body_dto(
+    NoteBodyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_outside_dto(
+    OutsideDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_own_folder_dto(
+    OwnFolderDto self,
     SseSerializer serializer,
   );
 
@@ -848,6 +2016,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_place_data_dto(
     PlaceDataDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_poll_body_dto(
+    PollBodyDto self,
     SseSerializer serializer,
   );
 
@@ -870,6 +2044,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_search_dto(
+    SearchDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_search_page_dto(
+    SearchPageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_session_frame_dto(
     SessionFrameDto self,
     SseSerializer serializer,
@@ -888,13 +2074,67 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_shared_window_dto(
+    SharedWindowDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sound_app_dto(
+    SoundAppDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_stream_dto(
+    StreamDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_voice_frame_dto(
+    VoiceFrameDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_voice_notice_dto(
+    VoiceNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_voice_sockets_dto(
+    VoiceSocketsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_voice_unheard_dto(
+    VoiceUnheardDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_wide_dto(WideDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_channel_ask_dto(ChannelAskDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_channel_sign_dto(
+    ChannelSignDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_channel_view_dto(
@@ -910,6 +2150,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_chat_body_dto(ChatBodyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chosen_folder_dto(
+    ChosenFolderDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chosen_state_dto(
+    ChosenStateDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_dm_created_dto(DmCreatedDto self, SseSerializer serializer);
@@ -939,10 +2191,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_file_change_dto(FileChangeDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_file_dto(FileDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_file_key_dto(FileKeyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_kind_dto(FileKindDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_file_ref_dto(FileRefDto self, SseSerializer serializer);
@@ -954,10 +2212,91 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_file_state_dto(FileStateDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_film_dto(FilmDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_id_dto(FilmIdDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_sign_dto(FilmSignDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_step_dto(FilmStepDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_waits_dto(FilmWaitsDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folder_answer_dto(
+    FolderAnswerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_file_dto(FolderFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folder_inside_dto(
+    FolderInsideDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_list_dto(FolderListDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folder_order_dto(
+    FolderOrderDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_pick_dto(FolderPickDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folder_pick_state_dto(
+    FolderPickStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_place_dto(
+    FolderPlaceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_question_dto(
+    FolderQuestionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_view_ask_dto(
+    FolderViewAskDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_folder_view_dto(FolderViewDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folders_can_dto(FoldersCanDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_folders_dto(FoldersDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_follow_dto(FollowDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_i_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_item_row_dto(ItemRowDto self, SseSerializer serializer);
@@ -969,6 +2308,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_join_request(JoinRequest self, SseSerializer serializer);
 
   @protected
+  void sse_encode_kind_count_dto(KindCountDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_left_out_dto(LeftOutDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -977,6 +2322,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_audience_device_dto(
     List<AudienceDeviceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_channel_sign_dto(
+    List<ChannelSignDto> self,
     SseSerializer serializer,
   );
 
@@ -999,8 +2350,77 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_folder_file_dto(
+    List<FolderFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_inside_dto(
+    List<FolderInsideDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_pick_dto(
+    List<FolderPickDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_pick_state_dto(
+    List<FolderPickStateDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_view_ask_dto(
+    List<FolderViewAskDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_folder_view_dto(
+    List<FolderViewDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_follow_dto(
+    List<FollowDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_item_row_dto(
     List<ItemRowDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_kind_count_dto(
+    List<KindCountDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_seen_dto(
+    List<ListSeenDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_looked_file_dto(
+    List<LookedFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mark_dto(List<MarkDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_missing_list_dto(
+    List<MissingListDto> self,
     SseSerializer serializer,
   );
 
@@ -1011,8 +2431,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_note_piece_dto(
+    List<NotePieceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_peer_route_dto(
     List<PeerRouteDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_poll_vote_dto(
+    List<PollVoteDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_u_32_loose(
+    List<int> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_u_32_strict(
+    Uint32List self,
     SseSerializer serializer,
   );
 
@@ -1038,6 +2482,39 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_search_hit_dto(
+    List<SearchHitDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_seen_dto(ListSeenDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_shared_folder_dto(
+    List<SharedFolderDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_stretch_dto(
+    List<StretchDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_voice_person_dto(
+    List<VoicePersonDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_voice_place_dto(
+    List<VoicePlaceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_window_dto(
     List<WindowDto> self,
     SseSerializer serializer,
@@ -1050,6 +2527,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_look_dto(LookDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_looked_file_dto(LookedFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mark_dto(MarkDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_missing_list_dto(
+    MissingListDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_my_film_dto(MyFilmDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_my_share_dto(MyShareDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_my_sound_dto(MySoundDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_my_voice_dto(MyVoiceDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_network_ask_dto(NetworkAskDto self, SseSerializer serializer);
 
   @protected
@@ -1057,6 +2561,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     NetworkNameDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_note_act_dto(NoteActDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_note_body_dto(NoteBodyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_note_piece_dto(NotePieceDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
@@ -1077,14 +2590,134 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_chosen_folder_dto(
+    ChosenFolderDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_draft_file_dto(
     DraftFileDto? self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_file_change_dto(
+    FileChangeDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_file_dto(
+    FileDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_file_kind_dto(
+    FileKindDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_file_state_dto(
+    FileStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_dto(
+    FilmDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_id_dto(
+    FilmIdDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_sign_dto(
+    FilmSignDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_film_waits_dto(
+    FilmWaitsDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_folder_answer_dto(
+    FolderAnswerDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_folders_dto(
+    FoldersDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_my_film_dto(
+    MyFilmDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_my_share_dto(
+    MyShareDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_my_sound_dto(
+    MySoundDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_my_voice_dto(
+    MyVoiceDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_note_act_dto(
+    NoteActDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_note_body_dto(
+    NoteBodyDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_outside_dto(
+    OutsideDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_own_folder_dto(
+    OwnFolderDto? self,
     SseSerializer serializer,
   );
 
@@ -1097,6 +2730,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_place_data_dto(
     PlaceDataDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_poll_body_dto(
+    PollBodyDto? self,
     SseSerializer serializer,
   );
 
@@ -1119,6 +2758,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_search_page_dto(
+    SearchPageDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_session_frame_dto(
     SessionFrameDto? self,
     SseSerializer serializer,
@@ -1137,10 +2782,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_shared_window_dto(
+    SharedWindowDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_sound_app_dto(
+    SoundAppDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_stream_dto(
+    StreamDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_frame_dto(
+    VoiceFrameDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_notice_dto(
+    VoiceNoticeDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_sockets_dto(
+    VoiceSocketsDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_voice_unheard_dto(
+    VoiceUnheardDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_wide_dto(
+    WideDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_file_dto(
@@ -1155,10 +2851,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_32_strict(
+    Uint32List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_outside_dto(OutsideDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_own_folder_dto(OwnFolderDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_peer_route_dto(PeerRouteDto self, SseSerializer serializer);
@@ -1168,6 +2876,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_place_data_dto(PlaceDataDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_poll_body_dto(PollBodyDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_poll_vote_dto(PollVoteDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_reaction_view_dto(
@@ -1206,6 +2920,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_save_to_dto(SaveToDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_search_dto(SearchDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_page_dto(SearchPageDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_state_dto(
+    SearchStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_session_end_dto(SessionEndDto self, SseSerializer serializer);
 
   @protected
@@ -1227,6 +2956,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_shared_folder_dto(
+    SharedFolderDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_shared_window_dto(
+    SharedWindowDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sound_app_dto(SoundAppDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_start_dto(StartDto self, SseSerializer serializer);
 
   @protected
@@ -1239,6 +2983,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_status_dto(StatusDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_stream_dto(StreamDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_stream_state_dto(
+    StreamStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_stretch_dto(StretchDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -1249,6 +3005,54 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_frame_dto(VoiceFrameDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_mic_dto(VoiceMicDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_notice_dto(
+    VoiceNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_notice_kind_dto(
+    VoiceNoticeKindDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_person_dto(
+    VoicePersonDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_place_dto(VoicePlaceDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_sockets_dto(
+    VoiceSocketsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_sound_dto(VoiceSoundDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voice_unheard_dto(
+    VoiceUnheardDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_way_dto(VoiceWayDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_wide_dto(WideDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_window_dto(WindowDto self, SseSerializer serializer);

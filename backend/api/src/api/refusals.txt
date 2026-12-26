@@ -10,14 +10,24 @@ channel Feature: This channel cannot be changed.
 channel Feature: This network has no room for another channel.
 channel Feature: This network was changed by a newer Lalia. Update Lalia first.
 channel Feature: Use one line of up to 400 bytes for the name of the channel.
+message BaseChanged: The text that you changed is not here any more.
+message Changed: This message was edited in the meantime.
 message Conflict: This was already saved with other content.
 message Feature: A deleted message cannot be changed.
+message Feature: Only a bridge can write for others.
 message Feature: Only the author can change a message.
+message Feature: The beginning of this note has not arrived yet.
+message Feature: The text that you changed is not here any more.
 message Feature: This cannot be used as a reaction.
+message Feature: This change does not fit the text.
 message Feature: This message could not be saved.
 message Feature: This message is damaged or not on this device.
+message Feature: This note could not be saved.
 message Feature: This setting could not be saved.
+message Feature: Update Lalia to edit this message.
+message Later: Getting this chat ready…
 message Later: Not saved yet. Try again in a moment.
+message Later: Not saved: your disk is full. Free some space, then try again.
 message NoAccess: You do not have access to this chat.
 message NotFound: This message is not on this device.
 message Other: This could not be saved.

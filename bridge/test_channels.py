@@ -4,9 +4,29 @@ from itertools import product
 import unittest
 
 if __package__:
-    from .channels import ChannelTitles, valid_title
+    from .channels import ChannelTitles, fitted, shown_name, valid_title
 else:
-    from channels import ChannelTitles, valid_title
+    from channels import ChannelTitles, fitted, shown_name, valid_title
+
+
+class ShownNameTest(unittest.TestCase):
+    def test_a_name_is_kept_as_far_as_lalia_can_take_it(self):
+        family, flag = "👩\u200d👩\u200d👧", "🇩🇪"
+        for name, shown in (
+                ("general", "general"), ("#1 fans", "#1 fans"), ("@here", "@here"),
+                ("🎉", "🎉"), ("😀" * 32, "😀" * 32), ("👍🏽", "👍🏽"), (family, family),
+                ("a\u202eb\u200f\u2028\nc", "abc"), ("  two words ", "two words"),
+                ("", "discord 7"), ("\u202e\u200b", "discord 7"), ("\u3164 \u2800", "discord 7"),
+                ("\ud83d", "discord 7"), (None, "discord 7"), (7, "discord 7"),
+                ("e" + "\u0301" * 99, "discord 7"),  # One sign, and too long.
+                ("😀" * 33, "😀" * 31 + "…"), (family * 14, family * 6 + "…"),
+                (flag * 50, flag * 15 + "…"), ("é" * 100, "é" * 62 + "…")):
+            with self.subTest(name=name):
+                self.assertEqual(fitted(shown_name(name, "7"), "7", 128), shown)
+                self.assertLessEqual(len(shown.encode()), 128)
+                # The form is its own form, so it is never a new rename.
+                self.assertEqual(fitted(shown_name(shown, "7"), "7", 128), shown)
+        self.assertEqual(fitted("😀" * 100, "7", 400), "😀" * 100)
 
 
 class ChannelTitlesTest(unittest.TestCase):

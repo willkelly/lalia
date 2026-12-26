@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart' show Focus, Scrollable, ScrollableState;
+import 'package:flutter/material.dart'
+    show CustomPaint, Focus, Paint, Scrollable, ScrollableState;
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
@@ -13,6 +15,7 @@ import 'package:lalia/ui/calendar_time.dart'
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show Log, clock;
+import 'package:lalia/ui/theme.dart' show Lalia;
 
 import 'support/app.dart';
 import 'support/hegel.dart';
@@ -371,6 +374,144 @@ void main() {
   );
 
   testWidgets(
+    "a channel's sign reads as the name it has now and opens the channel",
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      const body = 'see <#12> or <#34> and <#56>';
+      say(store, chat, 'web', body);
+      say(store, chat, 'answer', 'yes', reply: 'web');
+      await t.pumpAndSettle();
+      Future<void> called(String name) async {
+        final core = store.state.core;
+        store.dispatch(
+          CoreSnapshot(
+            Snapshot.fromJson({
+              ...core.toJson(),
+              'rev': core.rev + 1,
+              'chats': [
+                for (final c in core.chats)
+                  {...c.toJson(), if (c.id == '#dev') 'name': name},
+              ],
+              'rows': [
+                for (final row in core.rows)
+                  {
+                    ...row.toJson(),
+                    if (row.id == 'web')
+                      'channels': {'<#12>': '#dev', '<#34>': '#gone'},
+                  },
+              ],
+            }),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      String read(String name) =>
+          'see #$name or a channel that is not here and <#56>';
+      await called('first');
+      expect(textIn('msg:$chat:web', '#first'), findsOneWidget);
+      await called('second');
+      // The row, the reply to it and the copied text have one name.
+      expect(textIn('msg:$chat:web', '#first'), findsNothing);
+      final link = glyph(t, textIn('msg:$chat:web', '#second'), 2);
+      expect(find.textContaining('↳ mira: ${read('second')}'), findsOneWidget);
+      for (final text in ['#second', read('second')]) {
+        await clickAt(t, link);
+        await clickAt(t, link);
+        if (text != '#second') await clickAt(t, link);
+        await copy(t);
+        expect(copied, text);
+        await t.pump(kDoubleTapTimeout);
+      }
+      expect(store.state.core.rows.first.text, body);
+
+      final gone = textIn('msg:$chat:web', 'a channel that is not here');
+      await clickAt(t, glyph(t, gone, 2));
+      await t.pump(kDoubleTapTimeout);
+      expect(store.state.activeChat, chat);
+      await clickAt(t, link);
+      await t.pump(kDoubleTapTimeout);
+      expect(store.state.activeChat, '#dev');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'a spoiler hides the channel in it, and no name makes or ends a spoiler',
+    (t) async {
+      final store = await pumpApp(t);
+      say(store, chat, 'both', 'see <#12> ||in <#34>||');
+      say(store, chat, 'answer', 'yes', reply: 'both');
+      final core = store.state.core;
+      const names = {chat: 'a||b', '#dev': 'c||d'};
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ...core.toJson(),
+            'rev': core.rev + 1,
+            'chats': [
+              for (final c in core.chats) {...c.toJson(), 'name': ?names[c.id]},
+            ],
+            'rows': [
+              for (final row in core.rows)
+                {
+                  ...row.toJson(),
+                  if (row.id == 'both')
+                    'channels': {'<#12>': chat, '<#34>': '#dev'},
+                },
+            ],
+          }),
+        ),
+      );
+      await t.pumpAndSettle();
+      final message = byId('msg:$chat:both');
+      // All that a screen reader finds in the message.
+      String labels() {
+        final found = <String>[];
+        bool collect(SemanticsNode node) {
+          found.addAll([node.label, node.value, node.tooltip]);
+          node.visitChildren(collect);
+          return true;
+        }
+
+        collect(t.getSemantics(message));
+        return found.join('\n');
+      }
+
+      final hidden = find.descendant(
+        of: message,
+        matching: find.textContaining('c||d'),
+      );
+      expect(textIn('msg:$chat:both', '#a||b'), findsOneWidget);
+      expect(hidden, findsNothing);
+      expect(labels(), allOf(contains('#a||b'), isNot(contains('c||d'))));
+      expect(
+        find.textContaining('↳ mira: see #a||b (spoiler)'),
+        findsOneWidget,
+      );
+
+      await t.tap(byId('spoiler:$chat:both:${'see <#12> '.length}'));
+      await t.pumpAndSettle();
+      expect(labels(), contains('#c||d'));
+      expect(store.state.activeChat, chat);
+      await clickAt(t, glyph(t, textIn('msg:$chat:both', '#c||d'), 2));
+      await t.pump(kDoubleTapTimeout);
+      expect(store.state.activeChat, '#dev');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
     'word and block selection follow Unicode clusters and drag direction',
     (t) async {
       final store = await pumpApp(t, size: const Size(610, 660));
@@ -637,6 +778,86 @@ void main() {
   );
 
   testWidgets(
+    'an open spoiler shows only its text and is copied as written',
+    (t) async {
+      final store = await pumpApp(t);
+      final writes = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            writes.add(call.arguments['text']);
+          }
+          return null;
+        },
+      );
+      const text = 'aa ||bb https://example.org/|| cc ||dd|| ee';
+      say(store, chat, 'secret', text);
+      await t.pumpAndSettle();
+      for (final start in [text.indexOf('||'), text.indexOf('||dd')]) {
+        await t.tap(byId('spoiler:$chat:secret:$start'));
+        await t.pumpAndSettle();
+      }
+      final body = find.descendant(
+        of: byId('msg:$chat:secret'),
+        matching: find.textContaining('aa ', findRichText: true),
+      );
+      final paragraph = t.renderObject<RenderParagraph>(body);
+      final shown = paragraph.text.toPlainText();
+      expect(shown, isNot(contains('|')));
+      Offset at(String word) => paragraph.localToGlobal(
+        paragraph
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: shown.indexOf(word),
+                extentOffset: shown.indexOf(word) + 1,
+              ),
+            )
+            .single
+            .toRect()
+            .centerLeft,
+      );
+      for (final (from, to, copied) in [
+        ('aa', 'ee', 'aa ||bb https://example.org/|| cc ||dd|| '),
+        ('bb', 'cc', 'bb https://example.org/|| '),
+        ('cc', 'ee', 'cc ||dd|| '),
+        ('dd', 'ee', 'dd|| '),
+      ]) {
+        await drag(t, at(from), at(to));
+        final row = find
+            .ancestor(
+              of: body,
+              matching: find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.foregroundPainter != null,
+              ),
+            )
+            .first;
+        final painted = <Rect>[];
+        expect(
+          t.renderObject(row),
+          paints..everything((method, args) {
+            if (args case [final Rect rect, Paint(:final color)]
+                when method == #drawRect &&
+                    color.toARGB32() ==
+                        Lalia.accent.withValues(alpha: .22).toARGB32()) {
+              painted.add(rect);
+            }
+            return true;
+          }),
+        );
+        final left = t.getTopLeft(row).dx;
+        final all = painted.reduce((a, b) => a.expandToInclude(b));
+        expect(all.left + left, moreOrLessEquals(at(from).dx, epsilon: 1));
+        expect(all.right + left, moreOrLessEquals(at(to).dx, epsilon: 1));
+        await copy(t);
+        expect(writes.single, copied);
+        writes.clear();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
     'desktop scrollbar drags scroll rather than selecting messages',
     (t) async {
       final store = await pumpApp(t, size: const Size(1000, 490));
@@ -868,12 +1089,12 @@ void main() {
     final log = find.byType(Log);
     final list = find.descendant(of: log, matching: find.byType(Scrollable));
     final scroll = t.state<ScrollableState>(list).position;
-    scroll.jumpTo(scroll.maxScrollExtent / 2);
+    scroll.jumpTo((scroll.minScrollExtent + scroll.maxScrollExtent) / 2);
     await t.pumpAndSettle();
     final first = List.generate(65, (i) => i).firstWhere((i) {
       final row = byId('msg:$chat:m$i');
       return row.evaluate().isNotEmpty &&
-          t.getBottomLeft(row).dy > t.getTopLeft(log).dy;
+          t.getTopLeft(row).dy >= t.getTopLeft(log).dy;
     });
     double offset() =>
         t.getTopLeft(byId('msg:$chat:m$first')).dy - t.getTopLeft(log).dy;
@@ -903,13 +1124,10 @@ void main() {
     }
     await t.pumpAndSettle();
     final log = find.byType(Log);
-    final list = find.descendant(of: log, matching: find.byType(Scrollable));
-    final scroll = t.state<ScrollableState>(list).position;
-    scroll.jumpTo(0);
-    await t.pumpAndSettle();
+    final scroll = await toFirstRow(t, log);
     final first = byId('msg:$chat:first');
     double remaining() => t.getBottomLeft(first).dy - t.getTopLeft(log).dy;
-    scroll.jumpTo(remaining() - 100);
+    scroll.jumpTo(scroll.pixels + remaining() - 100);
     await t.pumpAndSettle();
     expect(remaining(), 100);
     t.view.physicalSize = const Size(1400, 720);

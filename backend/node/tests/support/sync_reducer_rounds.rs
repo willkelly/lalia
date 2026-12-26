@@ -518,7 +518,7 @@ fn interrupt(s: &mut Side, t: &mut Trace) {
         trust: &s.trust,
         cut: s.start.cut,
         observed: s.start.observed,
-        ready: true,
+        ready: Ok(true),
     };
     assert_eq!(
         s.pair.step(&facts, Event::Lost(b.handle)),
@@ -557,7 +557,7 @@ fn finish(s: &mut Side, full: bool, complete: bool, refused: &BTreeSet<DeviceId>
         trust: &s.trust,
         cut: s.start.cut,
         observed: s.start.observed,
-        ready: true,
+        ready: Ok(true),
     };
     assert_eq!(s.pair.state(), State::Open(s.start, Stage::Walking));
     assert!(

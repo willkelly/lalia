@@ -3,14 +3,18 @@
 typedef Alerts = ({int rings, List<Alert> chats});
 
 /// All that is announced in one chat. [number] grows with every new call;
-/// [author] and [text] are those of the message [item].
+/// [author], [text] and its [channels] are those of the message [item], and
+/// [outside] is the name of a writer whose message a bridge brought here, empty
+/// if nobody could read it.
 typedef Alert = ({
   String chat,
   int number,
   int count,
   String item,
   String author,
+  String? outside,
   String text,
+  Map<String, String> channels,
 });
 
 /// What of a chat is announced.
@@ -38,7 +42,15 @@ Alerts? alertsFrom(Object? wire) => switch (wire) {
             count: count,
             item: item,
             author: author,
+            outside: switch (chat['outside']) {
+              final String name => name,
+              _ => null,
+            },
             text: text,
+            channels: switch (chat['channels']) {
+              final Map<String, String> channels => channels,
+              _ => const {},
+            },
           ),
     ],
   ),

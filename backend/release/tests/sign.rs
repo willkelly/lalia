@@ -49,7 +49,14 @@ impl Desk {
 
     /// An archive like that of the app, whose library holds `text`.
     fn app(&self, text: &str) {
-        let folder = self.at("lalia/lib");
+        // A text without a release has none.
+        let number = text.split(' ').nth(3).unwrap_or("0");
+        drop(fs::remove_dir_all(self.at("lalia")));
+        self.app_at(&format!("lalia/versions/{number}/lib"), text);
+    }
+
+    fn app_at(&self, folder: &str, text: &str) {
+        let folder = self.at(folder);
         fs::create_dir_all(&folder).unwrap();
         // The program that reads the text also holds its first words alone.
         let library = [
@@ -162,6 +169,16 @@ fn a_finished_app_becomes_a_release_that_apps_open() {
     let before = fs::read(desk.at("out/release.txt")).unwrap();
     assert!(!desk.sign("owner", "first", "out").status.success());
     assert_eq!(fs::read(desk.at("out/release.txt")).unwrap(), before);
+}
+
+#[test]
+fn the_folder_of_the_version_has_its_number() {
+    let desk = Desk::new();
+    let app = desk.build(&format!("7 0.3.0 {COMMIT}"), 1);
+    desk.app_at("lalia/versions/8/lib", &app);
+    desk.refuses("owner", "first", "release 7 lies at lalia/versions/8/lib");
+    desk.app_at("lalia/versions/7/lib", &app);
+    desk.refuses("owner", "first", "the archive does not hold exactly one");
 }
 
 #[test]

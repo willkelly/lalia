@@ -1,14 +1,135 @@
-//! A headless peer for the two-computer trial (tool/two-computer-trial.py).
+//! A headless peer for trials with two programs (tool/two-computer-trial.py).
 //! Tab-separated commands on stdin, JSON lines on stdout: one answer for
 //! each command and one line for each frame of the app's update stream.
 //! Closing stdin ends it, so losing the driver never leaves a process.
+use lalia_api::api::files::*;
 use lalia_api::api::*;
+use lalia_node::{
+    ChatCommand, FeatureLabel, NoteCommand, PersonalCommand, builtin_features, service,
+};
+use lalia_proto::trust::Control;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::BufRead;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, String>;
+
+/// The build that is handed out is kept and stands for its version for ever. What
+/// it cannot be told to write is never tried with a later version.
+enum Kind {
+    /// The command below that writes it. The driver must use it.
+    Written(&'static str),
+    /// What it is, and why no command writes it.
+    Not(&'static str, &'static str),
+}
+use Kind::{Not, Written};
+
+/// Lists for each way to change something what `run` can do. A new one, or a
+/// new field of a post, does not compile until it stands here.
+macro_rules! kinds {
+    ($($name:ident: $of:ty { $($pattern:pat => $kind:expr,)+ })+) => {$(
+        const $name: &[Kind] = &[$($kind),+];
+        const _: fn(&$of) = |change| match change { $($pattern => (),)+ };
+    )+};
+}
+
+const UNUSED: &str = "no command of the app writes it";
+const FILES: &str = "post-files writes them, but the trial has no step for files yet";
+const ONE_DEVICE: &str = "only for a member's other devices, and each has one here";
+const SERVICE: &str = "goes through the service; signer_props.rs tries the rosters";
+const BRIDGE: &str = "goes through the service; service_props.rs tries the rosters";
+
+kinds! {
+    CHAT: ChatCommand {
+        ChatCommand::Post { attachments: Some(_), .. } => Not("files at a post", FILES),
+        ChatCommand::Post { link_preview: Some(_), .. }
+        | ChatCommand::Edit { link_preview: Some(_), .. } => Not("link previews", UNUSED),
+        ChatCommand::Post { requested_ms: Some(_), .. } => Not("posts with an old time", UNUSED),
+        ChatCommand::Mirror { .. } | ChatCommand::Edit { origin: Some(_), .. } =>
+            Not("messages from outside", "only a bridge writes them"),
+        ChatCommand::Post { poll: Some(_), .. } => Written("poll"),
+        ChatCommand::Post {
+            text: _,
+            reply_to: _,
+            requested_ms: None,
+            attachments: None,
+            link_preview: None,
+            mentioned_member_ids: _,
+            poll: None,
+        } => Written("post"),
+        // The base is only asked before the edit is written.
+        ChatCommand::Edit { target: _, text: _, link_preview: None, origin: None, base: _ } =>
+            Written("edit"),
+        ChatCommand::Delete { target: _ } => Written("delete"),
+        ChatCommand::React { target: _, emoji: _, desired: _ } => Written("react"),
+        ChatCommand::Vote { target: _, choices: _ } => Written("vote"),
+        ChatCommand::Close { target: _, closed: _ } => Written("close-poll"),
+    }
+    PERSONAL: PersonalCommand {
+        PersonalCommand::SetAlert(..) => Not("alerts of a chat", ONE_DEVICE),
+        PersonalCommand::SetDim(..) => Not("dimmed chats", ONE_DEVICE),
+        PersonalCommand::MarkRead(..) => Not("read marks", ONE_DEVICE),
+    }
+    NOTES: NoteCommand {
+        NoteCommand::New { text: _ } => Written("note"),
+        NoteCommand::Edit { note: _, entries: _, at: _, out: _, text: _ } => Written("edit-note"),
+        NoteCommand::Delete { note: _ } => Written("delete-note"),
+        NoteCommand::Restore { note: _ } => Written("restore-note"),
+    }
+    NETWORK: service::Change {
+        service::Change::Create { .. } => Written("create-channel"),
+        service::Change::Rename { .. } => Written("rename-channel"),
+        service::Change::Archive { .. } => Written("archive-channel"),
+        service::Change::Remove { .. } => Not("removing a member", SERVICE),
+        service::Change::LetIn { .. } => Not("letting a member in again", SERVICE),
+        service::Change::SetAdmin { .. } => Not("making an admin", SERVICE),
+        service::Change::RemoveDevice { .. } => Not("removing a device", SERVICE),
+        service::Change::Approve { .. } => Not("approving a device", SERVICE),
+        service::Change::LetBridgeIn { .. } => Not("letting a bridge in", BRIDGE),
+        service::Change::Mirror { .. } => Not("a bridge's channels", BRIDGE),
+    }
+    MEMBERSHIP: Control {
+        Control::Attestation => Written("dm"),
+        Control::Left(_) => Written("leave"),
+        Control::Seal(_) | Control::Wrap(_) => Not("keys", "every post brings its own"),
+    }
+}
+
+fn feature(label: FeatureLabel) -> Option<&'static [Kind]> {
+    match label {
+        FeatureLabel::Chat => Some(CHAT),
+        FeatureLabel::Personal => Some(PERSONAL),
+        FeatureLabel::Notes => Some(NOTES),
+        FeatureLabel::Calendar
+        | FeatureLabel::Folders
+        | FeatureLabel::Bridge
+        | FeatureLabel::Page
+        | FeatureLabel::Unknown(_) => None,
+    }
+}
+
+/// The commands that write something, and what none of them writes.
+fn kinds() -> Result<String> {
+    let mut all: Vec<_> = NETWORK.iter().chain(MEMBERSHIP).collect();
+    for ops in builtin_features() {
+        let missing = || format!("no kinds are listed for {:?}", ops.label);
+        all.extend(feature(ops.label).ok_or_else(missing)?);
+    }
+    let written = all.iter().filter_map(|kind| match kind {
+        Written(command) => Some(text(command)),
+        Not(..) => None,
+    });
+    let not = all.iter().filter_map(|kind| match kind {
+        Written(_) => None,
+        Not(what, why) => Some(text(&format!("{what}: {why}"))),
+    });
+    Ok(format!(
+        "{{\"written\":{},\"not\":{}}}",
+        list(written),
+        list(not)
+    ))
+}
 
 fn now_ms() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -35,16 +156,74 @@ fn list(items: impl Iterator<Item = String>) -> String {
     format!("[{}]", items.collect::<Vec<_>>().join(","))
 }
 
+/// Absent at a row without one, as in a version that knows no polls.
+fn poll(poll: &PollBodyDto) -> String {
+    let numbers = |n: &[u32]| list(n.iter().map(u32::to_string));
+    format!(
+        ",\"poll\":{{\"choices\":{},\"most\":{},\"closed\":{},\"seen\":{},\"newer\":{},\"votes\":{}}}",
+        list(poll.choices.iter().map(|c| text(c))),
+        poll.most,
+        poll.closed,
+        opt(poll.seen.as_deref().map(numbers)),
+        poll.newer,
+        list(poll.votes.iter().map(|v| format!(
+            "[{},{}]",
+            text(&v.member_endpoint),
+            numbers(&v.choices)
+        ))),
+    )
+}
+
+/// Absent at a row without one, as polls are. The same on every device: how far
+/// this one has them stands in the frame and in the answer to `files`.
+fn named(files: &[FileRefDto]) -> String {
+    let files = files.iter().zip(0..).map(|(file, part)| {
+        let kind = match (file.width, file.height) {
+            (Some(width), Some(height)) => format!("picture {width}x{height}"),
+            _ => "file".to_owned(),
+        };
+        format!(
+            "{{\"part\":{part},\"name\":{},\"size\":{},\"kind\":{}}}",
+            text(&file.name),
+            file.size,
+            text(&kind),
+        )
+    });
+    format!(",\"files\":{}", list(files))
+}
+
+/// A file that is kept, wanted or not sent yet. Any other is not here.
+fn file(f: &FileDto) -> String {
+    format!(
+        "{{\"chat\":{},\"item\":{},\"part\":{},\"name\":{},\"state\":{},\"done\":{},\
+         \"size\":{},\"from\":{},\"reason\":{},\"saved\":{}}}",
+        text(&f.key.chat_id_hex),
+        text(&f.key.item),
+        f.key.part,
+        text(&f.file.name),
+        text(&format!("{:?}", f.state)),
+        f.done,
+        f.file.size,
+        opt(f.from.as_deref().map(text)),
+        opt(f.reason.as_deref().map(text)),
+        opt(f.saved_path.as_deref().map(text)),
+    )
+}
+
 /// A damaged row has only its place.
 fn row(r: &ItemRowDto) -> String {
     let damaged = ChatBodyDto {
         newer: false,
+        text_newer: false,
         files: Vec::new(),
         text: String::new(),
+        channels: Vec::new(),
         posted_ms: r.place,
         edited: false,
         reply_to: None,
         reactions: Vec::new(),
+        outside: None,
+        poll: None,
     };
     let body = r.body.chat.as_ref().unwrap_or(&damaged);
     let reactions = list(body.reactions.iter().map(|x| {
@@ -58,7 +237,7 @@ fn row(r: &ItemRowDto) -> String {
     format!(
         "{{\"id\":{},\"device\":{},\"author\":{},\"mine\":{},\"client\":{},\
          \"delivered\":{},\"text\":{},\"posted\":{},\"clamped\":{},\"arrival\":{},\
-         \"withdrawn\":{},\"edited\":{},\"reply\":{},\"reactions\":{reactions}}}",
+         \"withdrawn\":{},\"edited\":{},\"reply\":{},\"reactions\":{reactions}{}{}}}",
         text(&r.id),
         text(&r.author_device_hex),
         text(&r.author),
@@ -72,7 +251,31 @@ fn row(r: &ItemRowDto) -> String {
         r.status == RowStatusDto::Deleted,
         body.edited,
         opt(body.reply_to.as_deref().map(text)),
+        body.poll.as_ref().map(poll).unwrap_or_default(),
+        if body.files.is_empty() {
+            String::new()
+        } else {
+            named(&body.files)
+        },
     )
+}
+
+/// The id is the one that the commands take.
+fn note(r: &ItemRowDto) -> Result<String> {
+    let body = r.body.note.as_ref().ok_or("a note without a body")?;
+    Ok(format!(
+        "{{\"id\":{},\"text\":{},\"changed\":{},\"withdrawn\":{},\"mine\":{},\"delivered\":{},\
+         \"begun\":{},\"newer\":{},\"pieces\":{}}}",
+        text(&r.id),
+        text(&body.text),
+        r.changed,
+        r.status == RowStatusDto::Deleted,
+        r.mine,
+        opt(r.delivered),
+        body.begun.is_some(),
+        body.newer,
+        list(body.pieces.iter().map(|p| text(&p.text))),
+    ))
 }
 
 fn error(s: &StatusDto) -> Option<String> {
@@ -90,15 +293,27 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
     let c = &f.channels;
     let chats = list(c.channels.iter().map(|c| {
         format!(
-            "{{\"id\":{},\"name\":{},\"kind\":{},\"unread\":{},\"preparing\":{},\
-             \"unconfirmed\":{},\"unconfirmed_at_leave\":{}}}",
+            "{{\"id\":{},\"name\":{},\"kind\":{},\"archived\":{},\"unread\":{},\
+             \"preparing\":{},\"unconfirmed\":{},\"unconfirmed_at_leave\":{}}}",
             text(&c.id_hex),
             text(&c.name),
             text(&c.kind),
+            c.archived,
             opt(c.unread_count),
             opt(error(&c.status).as_deref().map(text)),
             c.unconfirmed,
             opt(c.unconfirmed_at_leave),
+        )
+    }));
+    let people = list(c.network_names.iter().map(|d| {
+        format!(
+            "[{},{},{},{},{},{}]",
+            text(&d.device_hex),
+            text(&d.member_id_hex),
+            opt(d.display_name.as_deref().map(text)),
+            d.active,
+            d.member_active,
+            d.founder,
         )
     }));
     let windows = list(f.windows.iter().map(|w| {
@@ -126,7 +341,7 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
     };
     format!(
         "{{\"t\":{},\"rev\":{},\"show\":{},\"online\":{},\"routes\":{},\"problem\":{},\
-         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"windows\":{windows}}}",
+         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"people\":{people},\"windows\":{windows}{}}}",
         now_ms(),
         f.state_rev,
         f.show_number,
@@ -139,6 +354,10 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
         opt(c.last_error.as_deref().map(text)),
         pairs(&c.waiting),
         pairs(&c.pending_readers),
+        // Absent if they are as in the frame before.
+        f.files.as_ref().map_or_else(String::new, |files| {
+            format!(",\"files\":{}", list(files.iter().map(file)))
+        }),
     )
 }
 
@@ -179,6 +398,8 @@ impl Peer {
         let AnswerDto {
             state_rev,
             item,
+            entry: _,
+            nr: _,
             refusal,
             reason,
         } = answer.map_err(err)?;
@@ -189,29 +410,89 @@ impl Peer {
         Ok(format!("{{\"id\":{id},\"rev\":{state_rev}}}"))
     }
 
-    fn post(&self, chat: &str, client: &str, body: &str, reply: &str) -> Result<String> {
+    /// Only the founder's own device signs. No service is asked here.
+    fn changed(ask: std::result::Result<ChannelAskDto, ApiError>) -> Result<String> {
+        Self::committed(ask.map(|ask| ask.answer))
+    }
+
+    fn post(
+        &self,
+        chat: &str,
+        client: &str,
+        body: &str,
+        reply: &str,
+        files: Vec<LookedFileDto>,
+    ) -> Result<String> {
         let reply = (!reply.is_empty()).then(|| reply.to_owned());
         let (chat, client) = (chat.to_owned(), client.to_owned());
         let body = body.to_owned();
-        Self::committed(do_send_post(
-            self.session,
-            chat,
-            client,
-            body,
-            reply,
-            Vec::new(),
-        ))
+        Self::committed(do_send_post(self.session, chat, client, body, reply, files))
+    }
+
+    /// As in the app: each file waits first, then all go with the message. A
+    /// picture whose place data cannot be removed is refused.
+    fn post_files(&self, post: [&str; 4], paths: &[&str]) -> Result<String> {
+        let [chat, client, body, reply] = post;
+        let mut waiting = Vec::new();
+        let added =
+            paths.iter().try_for_each(|path| {
+                let added = choose_file(self.session, chat.to_owned(), (*path).to_owned(), false);
+                waiting.push(added.map_err(err)?.ok_or_else(|| {
+                    format!("{path}: its place and camera data cannot be removed")
+                })?);
+                Ok(())
+            });
+        let files = waiting.iter().map(|draft| draft.file.clone()).collect();
+        let sent = added
+            .and_then(|()| looked(self.session, files).map_err(err))
+            .and_then(|files| self.post(chat, client, body, reply, files));
+        // A sent one waits no more. One of a refused or repeated message would.
+        for draft in waiting {
+            do_remove_draft_file(self.session, draft.number).map_err(err)?;
+        }
+        sent
+    }
+
+    /// The answer comes at once. How far it is, and under which name it was
+    /// saved, comes with the frames and with `files`.
+    fn want(&self, chat: &str, item: &str, part: &str, to: Option<&str>) -> Result<String> {
+        let key = FileKeyDto {
+            chat_id_hex: chat.to_owned(),
+            feature: FeatureDto::Chat,
+            item: item.to_owned(),
+            part: part.parse().map_err(err)?,
+        };
+        let to = to.map(|folder| SaveToDto {
+            folder: folder.to_owned(),
+            is_own: false,
+        });
+        match do_want_file(self.session, key, to).map_err(err)? {
+            true => Ok("null".to_owned()),
+            false => Err("the message is not here or has no such file".to_owned()),
+        }
+    }
+
+    fn window(&self, chat: &str, feature: FeatureDto) -> Result<WindowDto> {
+        let request = WindowRequestDto {
+            chat_id_hex: chat.to_owned(),
+            feature,
+            item: None,
+            limit: u32::MAX,
+            at: None,
+        };
+        let window = read_window(self.session, &request)?;
+        error(&window.status).map_or(Ok(window), Err)
     }
 
     fn dump(&self, chat: &str) -> Result<String> {
-        let request = WindowRequestDto {
-            chat_id_hex: chat.to_owned(),
-            feature: FeatureDto::Chat,
-            item: None,
-            limit: u32::MAX,
-        };
-        let window = read_window(self.session, &request)?;
-        error(&window.status).map_or_else(|| Ok(list(rows(&window).iter().map(row))), Err)
+        let window = self.window(chat, FeatureDto::Chat)?;
+        Ok(list(rows(&window).iter().map(row)))
+    }
+
+    fn dump_notes(&self, chat: &str) -> Result<String> {
+        let window = self.window(chat, FeatureDto::Notes)?;
+        let notes = rows(&window).iter().map(note).collect::<Result<Vec<_>>>()?;
+        Ok(list(notes.into_iter()))
     }
 
     fn run(&mut self, command: &[&str]) -> Result<String> {
@@ -219,6 +500,7 @@ impl Peer {
         let own = |s: &&str| (*s).to_owned();
         match command {
             ["ping"] => Ok("null".to_owned()),
+            ["kinds"] => kinds(),
             ["create", dir, name] => {
                 self.opened(create_profile(own(dir), own(name), local_only()).map_err(err)?)
             }
@@ -246,24 +528,53 @@ impl Peer {
                         feature: FeatureDto::Chat,
                         item: None,
                         limit,
+                        at: None,
                     })
                 });
                 self.shows += 1;
                 show_windows(id, self.shows, windows.collect::<Result<_>>()?, vec![])?;
                 Ok(self.shows.to_string())
             }
-            ["post", chat, client, body, reply] => self.post(chat, client, body, reply),
+            ["post", chat, client, body, reply] => self.post(chat, client, body, reply, vec![]),
+            ["post-files", chat, client, body, reply, paths @ ..] if !paths.is_empty() => {
+                self.post_files([chat, client, body, reply], paths)
+            }
+            ["get", chat, item, part] => self.want(chat, item, part, None),
+            // Into a folder, under the file's name, or with a number after it.
+            ["save", chat, item, part, folder] => self.want(chat, item, part, Some(folder)),
+            ["files", chat] => Ok(list(read_files(id, chat)?.iter().map(file))),
             ["bulk", chat, prefix, count] => {
                 let mut last = None;
                 for i in 0..count.parse::<u32>().map_err(err)? {
                     let name = format!("{prefix}-{i}");
-                    last = Some(self.post(chat, &name, &name, "")?);
+                    last = Some(self.post(chat, &name, &name, "", vec![])?);
                 }
                 Ok(opt(last))
             }
-            ["edit", chat, op, target, body] => {
-                Self::committed(do_edit_post(id, own(chat), own(op), own(target), own(body)))
+            ["poll", chat, client, question, several, choices @ ..] => {
+                let [chat, client, question] = [chat, client, question].map(own);
+                let choices = choices.iter().map(own).collect();
+                let several = flag(several)?;
+                Self::committed(do_send_poll(id, chat, client, question, choices, several))
             }
+            // No choices take the vote back.
+            ["vote", chat, op, target, choices @ ..] => {
+                let choices = choices.iter().map(|n| n.parse().map_err(err));
+                let choices = choices.collect::<Result<_>>()?;
+                Self::committed(do_vote(id, own(chat), own(op), own(target), choices))
+            }
+            ["close-poll", chat, op, target, closed] => {
+                let [chat, op, target] = [chat, op, target].map(own);
+                Self::committed(do_close_poll(id, chat, op, target, flag(closed)?))
+            }
+            ["edit", chat, op, target, body] => Self::committed(do_edit_post(
+                id,
+                own(chat),
+                own(op),
+                own(target),
+                own(body),
+                None,
+            )),
             ["delete", chat, op, target] => {
                 Self::committed(do_withdraw_post(id, own(chat), own(op), own(target)))
             }
@@ -272,13 +583,53 @@ impl Peer {
                 let present = flag(present)?;
                 Self::committed(do_set_reaction(id, chat, op, target, emoji, present))
             }
+            ["note", chat, op, body] => {
+                Self::committed(do_new_note(id, own(chat), own(op), own(body)))
+            }
+            // `base` is `changed` of the note in which the place was counted.
+            ["edit-note", chat, op, note, base, at, out, body] => {
+                let [chat, op, note, body] = [chat, op, note, body].map(own);
+                let base = base.parse().map_err(err)?;
+                let [at, out] = [at, out].map(|n| n.parse().map_err(err));
+                Self::committed(do_edit_note(
+                    id,
+                    chat,
+                    op,
+                    note,
+                    base,
+                    vec![],
+                    at?,
+                    out?,
+                    body,
+                ))
+            }
+            [kind @ ("delete-note" | "restore-note"), chat, op, note] => {
+                let [chat, op, note] = [chat, op, note].map(own);
+                Self::committed(do_set_note_deleted(
+                    id,
+                    chat,
+                    op,
+                    note,
+                    *kind == "delete-note",
+                ))
+            }
             ["dm", members @ ..] => do_create_dm(id, members.iter().map(own).collect())
                 .map(|d| text(&d.dm_id_hex))
                 .map_err(err),
+            ["create-channel", op, name] => {
+                Self::changed(do_create_channel(id, own(op), own(name)))
+            }
+            ["rename-channel", chat, from, to] => {
+                Self::changed(do_rename_channel(id, own(chat), own(from), own(to)))
+            }
+            ["archive-channel", chat, archived] => {
+                Self::changed(do_archive_channel(id, own(chat), flag(archived)?))
+            }
             ["leave", chat] => do_leave_dm(id, own(chat))
                 .map(|d| d.unconfirmed_at_leave.to_string())
                 .map_err(err),
             ["dump", chat] => self.dump(chat),
+            ["dump-notes", chat] => self.dump_notes(chat),
             ["close"] => close_session(id).map(|()| "null".to_owned()),
             _ => Err("unknown command".to_owned()),
         }

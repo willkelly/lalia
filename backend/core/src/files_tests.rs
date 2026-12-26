@@ -7,9 +7,11 @@ use lalia_contract::{
     ItemStatus, RawEntryRow, WriteWho,
 };
 use lalia_proto::chat::AuthorId;
+use lalia_proto::files::FolderFile;
 use lalia_proto::ids::{EventId, MemberId};
 
 use super::*;
+use crate::folders::{ReadFile, SharedFile};
 
 const CHATS: u8 = 3;
 /// This device may not read the last chat.
@@ -70,8 +72,9 @@ fn fill(store: &mut CoreStore, tc: &TestCase) -> (BTreeSet<u8>, Vec<u8>, BTreeSe
         let db = &store.conn;
         match number(tc, 13) {
             0 => {
+                let number = store.next_draft_file().unwrap();
                 store
-                    .add_draft_file(key.chat, key.feature, &file, None, None)
+                    .add_draft_file(number, key.chat, key.feature, &file, Chosen::default())
                     .unwrap();
                 own.insert(content);
                 continue;
@@ -263,12 +266,9 @@ fn name_strays(store: &CoreStore, tc: &TestCase, strays: &BTreeSet<u8>) -> BTree
         };
         let audience = AudienceId::from_bytes([chat; 32]);
         let new = number(tc, 4) > 0;
-        let noted = |c: u8| {
-            let hash = BlobHash::from_bytes([c; 32]);
-            store.file_reached(audience, hash).unwrap()
-        };
-        let before: Vec<_> = (0..CONTENTS).map(noted).collect();
-        find_strays(&store.conn, audience, Shared::LABEL, &[1], &shown, new).unwrap();
+        let all = shown.named_by.values().map(|by| by.nr);
+        let nrs = all.filter(|_| new).collect();
+        find_strays(&store.conn, audience, Shared::LABEL, &[1], &shown, &nrs).unwrap();
         let rows = store.files().unwrap().into_iter();
         let rows = rows.filter(|row| row.key.chat == audience && row.key.feature == Shared::LABEL);
         let rows: BTreeMap<_, _> = rows.map(|row| (content(&row), row.bytes)).collect();
@@ -287,12 +287,29 @@ fn name_strays(store: &CoreStore, tc: &TestCase, strays: &BTreeSet<u8>) -> BTree
         });
         assert_eq!(rows, expected.collect());
         for (&content, _) in rows.iter().filter(|row| *row.1 == Bytes::Wanted) {
-            let before = before[usize::from(content)];
-            assert_eq!(noted(content), before, "noted before it came");
+            let hash = BlobHash::from_bytes([content; 32]);
+            assert!(!is_stored(&store.conn, hash, size(content)).unwrap());
+            let noted = store.file_reached(audience, hash).unwrap();
+            assert_eq!(noted, size(content), "as after a loss");
         }
         own.extend(rows.into_iter().filter(|r| r.1 == Bytes::Here).map(|r| r.0));
     }
     own
+}
+
+/// A row whose chat had the whole file needs this note as long as no copy is
+/// saved, also without the right to read. An own file always needs it.
+fn notes(store: &CoreStore) -> BTreeSet<u8> {
+    let from_here = "SELECT 1 FROM file_bytes WHERE hash=?1 AND chat=x''";
+    let mut from_here = store.conn.prepare(from_here).unwrap();
+    let mut needs = |r: &FileRow| {
+        let own = from_here.exists([r.file.hash.as_bytes()]).unwrap();
+        let reached = store.file_reached(r.key.chat, r.file.hash).unwrap();
+        reached == r.file.size && (own || !matches!(r.save, Save::Done { .. }))
+    };
+    let mut rows = store.files().unwrap();
+    rows.retain(|r| needs(r));
+    rows.iter().map(content).collect()
 }
 
 /// Whether the bytes of this row are of any use to somebody.
@@ -305,8 +322,8 @@ fn names(row: &FileRow, whole: &BTreeSet<u8>) -> bool {
 }
 
 fn whole(store: &CoreStore) -> BTreeSet<u8> {
-    let is_held = |&c: &u8| is_held(&store.conn, BlobHash::from_bytes([c; 32]), size(c)).unwrap();
-    (0..CONTENTS).filter(is_held).collect()
+    let stored = |&c: &u8| is_stored(&store.conn, BlobHash::from_bytes([c; 32]), size(c)).unwrap();
+    (0..CONTENTS).filter(stored).collect()
 }
 
 #[test]
@@ -343,7 +360,21 @@ fn collect(tc: &TestCase) -> bool {
     if !caught_up {
         in_use.extend(&strays);
     }
-    let (before, held) = (store.files().unwrap(), whole(&store));
+    let (before, held, noted) = (store.files().unwrap(), whole(&store), notes(&store));
+    let used_now = in_use.iter().map(|&c| BlobHash::from_bytes([c; 32]));
+    let mut used_now: BTreeSet<_> = used_now.collect();
+    // Films are open here, some in chats that this device may not read now.
+    let watched = before.iter().filter(|_| number(tc, 5) == 0);
+    let watched: Vec<_> = watched.collect();
+    let keys: Vec<_> = watched.iter().map(|r| r.key.clone()).collect();
+    used_now.extend(store.watched_files(&keys).unwrap());
+    let readable = watched.iter().filter(|r| r.bytes != Bytes::Barred);
+    in_use.extend(readable.map(|r| content(r)));
+    let stay: BTreeSet<_> = used_now.iter().map(|h| h.as_bytes()[0]).collect();
+    assert_eq!(
+        stay, in_use,
+        "a film keeps what may not be read, or not enough"
+    );
     let of = |c: u8| before.iter().filter(move |r| content(r) == c);
     let is_named = |&c: &u8| of(c).any(|r| names(r, &held));
 
@@ -374,8 +405,6 @@ fn collect(tc: &TestCase) -> bool {
         (!barred, !saved, asked)
     };
 
-    let used_now = in_use.iter().map(|&c| BlobHash::from_bytes([c; 32]));
-    let used_now = used_now.collect();
     let collected = store.collect_files(chosen, missing, &used_now).unwrap();
     let (after, left) = (store.files().unwrap(), whole(&store));
     let sum = |of: &BTreeSet<u8>| of.iter().map(|&c| size(c)).sum::<u64>();
@@ -457,7 +486,8 @@ fn collect(tc: &TestCase) -> bool {
         store.cancel_file(&row.key).unwrap();
         assert_eq!(store.file(&row.key).unwrap().as_ref(), Some(row));
     }
-    // The table says so until the bytes are gone, and then forgets it.
+    // The table says so until the bytes are gone, and then forgets it, but for
+    // the note that a row still needs.
     let lines = |store: &CoreStore| -> BTreeSet<u8> {
         let mut stmt = store.conn.prepare("SELECT hash FROM file_bytes").unwrap();
         let hashes = stmt.query_map([], |r| r.get::<_, [u8; 32]>(0)).unwrap();
@@ -466,7 +496,13 @@ fn collect(tc: &TestCase) -> bool {
     let known = given_up.difference(&strays).copied().collect();
     assert!(lines(&store).is_superset(&known), "{known:?}");
     store.files_deleted(&collected.given_up).unwrap();
-    assert!(lines(&store).is_disjoint(&given_up));
+    let left: BTreeSet<_> = lines(&store).intersection(&given_up).copied().collect();
+    assert_eq!(
+        left,
+        given_up.intersection(&notes(&store)).copied().collect()
+    );
+    let stay: BTreeSet<_> = noted.difference(&gone).copied().collect();
+    assert!(notes(&store).is_superset(&stay), "forgot one of {stay:?}");
     let next = store.collect_files(chosen, 0, &used_now).unwrap();
     assert_eq!((next.keep, next.given_up.len()), (collected.keep, 0));
     room == 0 && of_own > limit && shown.is_some()
@@ -491,7 +527,7 @@ fn the_wish_and_its_own_folder_are_one_commit() {
     let ask = |store: &mut CoreStore, part, folder: &str, is_own| {
         let folder = folder.to_owned();
         let to = SaveTo { folder, is_own };
-        store.files_tx(|db| Ok((want(db, &key(part), &file, Some(&to))?, true)))
+        store.files_tx(|db| Ok((want(db, &key(part), &file, Some(&to), None)?, true)))
     };
     assert!(ask(&mut store, 0, "other", false).unwrap());
     assert_eq!(store.download_folders().unwrap(), [""; 0]);
@@ -512,4 +548,518 @@ fn the_wish_and_its_own_folder_are_one_commit() {
     assert!(ask(&mut store, 1, "own", true).unwrap());
     assert_eq!(store.download_folders().unwrap(), ["own"]);
     assert!(!ask(&mut store, 1, "own", true).unwrap(), "asked again");
+}
+
+/// The app offers Cancel also for a file in a chat that this device may not
+/// read any more. The right can come back, and then no copy is made.
+#[test]
+fn cancel_without_the_right_ends_the_copy_and_keeps_the_file() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let key = FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![1],
+        part: 0,
+    };
+    let file = FileRef {
+        hash: BlobHash::from_bytes([1; 32]),
+        size: 1,
+        name: "a".into(),
+        shape: None,
+    };
+    put(&store.conn, &key, &file).unwrap();
+    hold(&store.conn, file.hash, file.size, Some(chat)).unwrap();
+    set_save(&store.conn, &key, Some(("d", "n")), false).unwrap();
+    let now = |store: &CoreStore| {
+        let row = store.file(&key).unwrap().expect("the row stays");
+        (row.bytes, row.save)
+    };
+    let access = |store: &CoreStore, sql: &'static str| {
+        store.conn.execute(sql, [chat.as_bytes()]).unwrap();
+    };
+    let may_copy = |store: &mut CoreStore| store.name_saved_file(&key, "d", "d", "n").unwrap();
+    assert!(may_copy(&mut store));
+    access(&store, "DELETE FROM chat_access WHERE chat=?1");
+    assert!(matches!(now(&store), (Bytes::Barred, Save::Asked { .. })));
+    assert!(!may_copy(&mut store), "copied without the right");
+    store.cancel_file(&key).unwrap();
+    access(&store, "INSERT INTO chat_access(chat) VALUES(?1)");
+    assert_eq!(now(&store), (Bytes::Here, Save::No));
+    store.cancel_file(&key).unwrap();
+    assert_eq!(now(&store), (Bytes::Here, Save::No), "nothing to cancel");
+    let kept = store.collect_files(None, 0, &BTreeSet::new()).unwrap();
+    assert_eq!(kept.keep, [file.hash].into());
+}
+
+/// A device that may not read a chat for a time can lose the file meanwhile.
+/// It had it there, so it offers it there again, whatever way it comes back.
+#[test]
+fn a_loss_without_the_right_does_not_forget_that_the_chat_had_the_file() {
+    let mut store = store();
+    let [chat, other] = [0, 1].map(|n| AudienceId::from_bytes([n; 32]));
+    let [had, half] = [1, 2].map(|n| FileRef {
+        hash: BlobHash::from_bytes([n; 32]),
+        size: 8,
+        name: "a".into(),
+        shape: None,
+    });
+    let key = |part| FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![1],
+        part,
+    };
+    put(&store.conn, &key(0), &had).unwrap();
+    put(&store.conn, &key(1), &half).unwrap();
+    store.file_arrived(chat, had.hash, had.size).unwrap();
+    store.set_file_reached(chat, half.hash, 4).unwrap();
+    let access = |store: &CoreStore, sql: &'static str| {
+        store.conn.execute(sql, [chat.as_bytes()]).unwrap();
+    };
+    access(&store, "DELETE FROM chat_access WHERE chat=?1");
+    store.file_lost(had.hash).unwrap();
+    // The run after this one hears that the store has deleted what went.
+    for given_up in [BTreeSet::from([half.hash]), BTreeSet::new()] {
+        let run = store.collect_files(None, 0, &BTreeSet::new()).unwrap();
+        assert_eq!(run.given_up, given_up, "a part goes, a note stays");
+        store.files_deleted(&run.given_up).unwrap();
+    }
+    access(&store, "INSERT INTO chat_access(chat) VALUES(?1)");
+    let bytes = |store: &CoreStore| [0, 1].map(|n| store.file(&key(n)).unwrap().unwrap().bytes);
+    assert_eq!(bytes(&store), [Bytes::Wanted; 2]);
+    for file in [&had, &half] {
+        store.file_arrived(other, file.hash, file.size).unwrap();
+    }
+    assert_eq!(bytes(&store), [Bytes::Here, Bytes::Local]);
+}
+
+/// A saved copy needs no bytes after a loss. But when they are here again, this
+/// device offers its own file in its own chat. One of others it need not.
+#[test]
+fn a_saved_own_file_that_was_lost_is_offered_again_when_it_is_here() {
+    for (own, back) in [(true, Bytes::Here), (false, Bytes::Local)] {
+        let mut store = store();
+        let [chat, other] = [0, 1].map(|n| AudienceId::from_bytes([n; 32]));
+        let key = FileKey {
+            chat,
+            feature: FeatureLabel::Chat,
+            item: vec![1],
+            part: 0,
+        };
+        let file = FileRef {
+            hash: BlobHash::from_bytes([1; 32]),
+            size: 8,
+            name: "a".into(),
+            shape: None,
+        };
+        put(&store.conn, &key, &file).unwrap();
+        for from in [Some(chat)].into_iter().chain(own.then_some(None)) {
+            hold(&store.conn, file.hash, file.size, from).unwrap();
+        }
+        set_save(&store.conn, &key, Some(("d", "n")), true).unwrap();
+        store.file_lost(file.hash).unwrap();
+        for _ in 0..2 {
+            let run = store.collect_files(None, 0, &BTreeSet::new()).unwrap();
+            store.files_deleted(&run.given_up).unwrap();
+        }
+        let bytes = |store: &CoreStore| store.file(&key).unwrap().unwrap().bytes;
+        assert_eq!(bytes(&store), Bytes::Gone, "a copy is saved");
+        store.file_arrived(other, file.hash, file.size).unwrap();
+        assert_eq!(bytes(&store), back, "own: {own}");
+    }
+}
+
+/// The disk is not asked to save what changes nothing, so nobody takes that
+/// for a sign that it works.
+#[test]
+fn what_changes_nothing_is_no_commit() {
+    let mut store = store();
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    store.set_fault(crate::fault::StoreFault::CommitHook {
+        fail_at: None,
+        counter: counter.clone(),
+    });
+    let commits = || counter.load(std::sync::atomic::Ordering::SeqCst);
+    let (hash, chat) = (
+        BlobHash::from_bytes([1; 32]),
+        AudienceId::from_bytes([0; 32]),
+    );
+    store.file_arrived(chat, hash, 1).unwrap();
+    assert_eq!(commits(), 1, "a file that came");
+    let before = store.changes();
+    store.set_stored_files(&[(hash, 1)]).unwrap();
+    store
+        .files_deleted(&[BlobHash::from_bytes([2; 32])].into())
+        .unwrap();
+    assert_eq!(store.changes(), before);
+    assert_eq!(commits(), 1, "nothing changed");
+}
+
+/// A file that was sent without a copy (`doc/design/files.md` 6, "Files that
+/// stay where they are"), through the states of its place.
+#[test]
+fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
+    let mut store = store();
+    let [here, other] = [0, 1].map(|n| AudienceId::from_bytes([n; 32]));
+    let file = FileRef {
+        hash: BlobHash::from_bytes([1; 32]),
+        size: 8,
+        name: "a".into(),
+        shape: None,
+    };
+    let at = OwnPath {
+        path: "/home/a".into(),
+        disk: "/".into(),
+        size: 8,
+        time: 5,
+    };
+    let chat_feature = FeatureLabel::Chat;
+    let key = |chat, item| FileKey {
+        chat,
+        feature: chat_feature,
+        item: vec![item],
+        part: 0,
+    };
+    let now = |store: &CoreStore, key: &FileKey| {
+        let row = store.file(key).unwrap().expect("the row stays");
+        assert_eq!(row.save, Save::No);
+        (row.bytes, row.stored, row.lies.unwrap(), row.given)
+    };
+    // Nothing is given up for a limit or for room, whatever they are.
+    let collect = |store: &mut CoreStore| {
+        store.forget_paths().unwrap();
+        let given_up = store.collect_files(Some(0), 1, &BTreeSet::new()).unwrap();
+        store.files_deleted(&given_up.given_up).unwrap();
+        given_up.given_up
+    };
+    use PathState::{Away, Changed, There};
+    let number = store.next_draft_file().unwrap();
+    let chosen = Chosen {
+        at: Some(at.clone()),
+        ..Chosen::default()
+    };
+    store
+        .add_draft_file(number, here, chat_feature, &file, chosen)
+        .unwrap();
+    let draft = store.files().unwrap().remove(0);
+    assert_eq!((draft.bytes, draft.stored), (Bytes::Draft, false));
+    store
+        .files_tx(|db| {
+            let named = std::slice::from_ref(&file);
+            let sent = sent(db, here, chat_feature, &[1], None, named)?;
+            Ok((sent, true))
+        })
+        .unwrap();
+    let mine = key(here, 1);
+    assert_eq!(store.files().unwrap().len(), 1, "the draft is gone");
+    assert_eq!(now(&store, &mine), (Bytes::Here, false, There, false));
+
+    // The message of somebody else in another chat gives no right to it.
+    let theirs = key(other, 2);
+    put(&store.conn, &theirs, &file).unwrap();
+    assert_eq!(now(&store, &theirs), (Bytes::Local, false, There, false));
+    store.file_given(file.hash, &[here]).unwrap();
+    assert_eq!(now(&store, &mine), (Bytes::Here, false, There, true));
+    assert_eq!(now(&store, &theirs), (Bytes::Local, false, There, false));
+    remove(&store.conn, &theirs).unwrap();
+    assert_eq!(collect(&mut store), [].into());
+
+    for state in [Changed, Away] {
+        assert!(store.path_seen(file.hash, &at.path, state).unwrap());
+        assert!(!store.path_seen(file.hash, &at.path, state).unwrap());
+        assert_eq!(now(&store, &mine), (Bytes::Gone, false, state, true));
+        assert_eq!(store.missing_on("/").unwrap(), [file.hash].into());
+        // Its place and way stay known.
+        assert_eq!(collect(&mut store), [].into());
+        // A click fetches it, and Cancel ends that.
+        let asked = store.files_tx(|db| Ok((want(db, &mine, &file, None, None)?, true)));
+        assert!(asked.unwrap());
+        assert_eq!(now(&store, &mine).0, Bytes::Wanted);
+        store.cancel_file(&mine).unwrap();
+        assert_eq!(now(&store, &mine).0, Bytes::Gone);
+        assert!(store.path_seen(file.hash, &at.path, There).unwrap());
+        assert_eq!(now(&store, &mine).0, Bytes::Here);
+        assert_eq!(store.missing_on("/").unwrap(), [].into());
+    }
+
+    // What came from others instead is a copy like any other.
+    store.path_seen(file.hash, &at.path, Changed).unwrap();
+    store
+        .files_tx(|db| Ok((want(db, &mine, &file, None, None)?, true)))
+        .unwrap();
+    store.file_arrived(here, file.hash, file.size).unwrap();
+    assert_eq!(now(&store, &mine), (Bytes::Here, true, Changed, true));
+    assert_eq!(collect(&mut store), [file.hash].into());
+    assert_eq!(now(&store, &mine).0, Bytes::Gone);
+    store.path_seen(file.hash, &at.path, There).unwrap();
+    assert_eq!(now(&store, &mine).0, Bytes::Here);
+
+    // With the last use the place is forgotten.
+    remove(&store.conn, &mine).unwrap();
+    collect(&mut store);
+    assert_eq!(store.contents_with_paths().unwrap(), [].into());
+
+    // One that a message names only later is not on offer before.
+    store.add_own_path(&file, &at).unwrap();
+    assert_eq!(store.files().unwrap(), []);
+    // The other round of cleaning does not touch it.
+    store.collect_files(Some(0), 1, &BTreeSet::new()).unwrap();
+    let named = std::slice::from_ref(&file);
+    let post = |db: &_| Ok((sent(db, here, chat_feature, &[3], None, named)?, true));
+    store.files_tx(post).unwrap();
+    assert_eq!(
+        now(&store, &key(here, 3)),
+        (Bytes::Here, false, There, false)
+    );
+    remove(&store.conn, &key(here, 3)).unwrap();
+    collect(&mut store);
+    assert_eq!(store.file_reached(here, file.hash).unwrap(), 0);
+}
+
+/// The files of an old message are named later, one edit after the other, and
+/// bytes that an earlier edit needed may be gone by then.
+#[test]
+fn an_edit_registers_only_the_files_that_it_brings() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let file = |n| FileRef {
+        hash: BlobHash::from_bytes([n; 32]),
+        size: 8,
+        name: n.to_string(),
+        shape: None,
+    };
+    let [a, b, c] = [1, 2, 3].map(file);
+    let write = |store: &mut CoreStore, before: Option<&[FileRef]>, now: &[FileRef]| {
+        store.files_tx(|db| {
+            let found = sent(db, chat, FeatureLabel::Chat, &[1], before, now)?;
+            correct(db, chat, FeatureLabel::Chat, &[1], now)?;
+            Ok((found, true))
+        })
+    };
+    let rows = |store: &CoreStore| -> Vec<_> {
+        let rows = store.files().unwrap().into_iter();
+        let mut rows: Vec<_> = rows.map(|r| (r.key.part, r.file.hash, r.bytes)).collect();
+        rows.sort_by_key(|row| row.0);
+        rows
+    };
+    let all = |files: &[&FileRef]| files.iter().copied().cloned().collect::<Vec<_>>();
+    for held in [&a, &b] {
+        hold(&store.conn, held.hash, held.size, None).unwrap();
+    }
+    assert!(write(&mut store, None, &all(&[&a])).unwrap());
+    // The person cancelled it or it was given up: its row is gone, and an edit
+    // of the text does not bring it back or ask for its bytes.
+    let key = store.files().unwrap().remove(0).key;
+    remove(&store.conn, &key).unwrap();
+    store.file_lost(a.hash).unwrap();
+    assert!(!write(&mut store, Some(&all(&[&a])), &all(&[&a])).unwrap());
+    assert_eq!(rows(&store), []);
+    assert!(write(&mut store, Some(&all(&[&a])), &all(&[&a, &b])).unwrap());
+    assert_eq!(rows(&store), [(1, b.hash, Bytes::Here)]);
+    // What is new must be here, or nothing is written.
+    assert!(write(&mut store, Some(&all(&[&a, &b])), &all(&[&a, &b, &c])).is_err());
+    assert_eq!(rows(&store), [(1, b.hash, Bytes::Here)]);
+    // Others move when one goes. One that is not here any more gets no row.
+    assert!(write(&mut store, Some(&all(&[&a, &b])), &all(&[&b, &a])).unwrap());
+    assert_eq!(rows(&store), [(0, b.hash, Bytes::Here)]);
+    // Its bytes are still here, but the person has removed the row.
+    let key = store.files().unwrap().remove(0).key;
+    remove(&store.conn, &key).unwrap();
+    assert!(!write(&mut store, Some(&all(&[&b, &a])), &all(&[&b, &a])).unwrap());
+    assert_eq!(rows(&store), []);
+    // The same file waits in the message field. Only a new message takes it.
+    let field = FileKey {
+        item: Vec::new(),
+        ..key
+    };
+    put(&store.conn, &field, &a).unwrap();
+    hold(&store.conn, a.hash, a.size, None).unwrap();
+    assert!(write(&mut store, Some(&all(&[&b])), &all(&[&b, &a])).unwrap());
+    assert!(store.file(&field).unwrap().is_some());
+    assert!(write(&mut store, None, &all(&[&a])).unwrap());
+    assert!(store.file(&field).unwrap().is_none());
+}
+
+/// Whoever may read of an empty file has it, and there is nothing to fetch.
+#[test]
+fn an_empty_file_is_here_wherever_it_may_be_read() {
+    let mut store = store();
+    let empty = BlobHash::from_bytes(*blake3::hash(b"").as_bytes());
+    let claimed = BlobHash::from_bytes([1; 32]);
+    let key = |chat, item| FileKey {
+        chat: AudienceId::from_bytes([chat; 32]),
+        feature: FeatureLabel::Chat,
+        item: vec![item],
+        part: 0,
+    };
+    let now = |store: &CoreStore, key: &FileKey| {
+        let row = store.file(key).unwrap().unwrap();
+        (row.bytes, row.stored)
+    };
+    for (chat, hash, size, expected) in [
+        (0, empty, 0, (Bytes::Here, true)),
+        (BARRED, empty, 0, (Bytes::Barred, true)),
+        (0, claimed, 0, (Bytes::Wanted, false)),
+        (0, empty, 5, (Bytes::Wanted, false)),
+    ] {
+        let file = FileRef {
+            hash,
+            size,
+            name: "a".into(),
+            shape: None,
+        };
+        let key = key(chat, 1);
+        put(&store.conn, &key, &file).unwrap();
+        assert_eq!(now(&store, &key), expected, "{hash:?} of {size} in {chat}");
+        remove(&store.conn, &key).unwrap();
+    }
+
+    // It stays here whatever the table noted of it, saved or not.
+    let (key, file) = (
+        key(0, 2),
+        FileRef {
+            hash: empty,
+            size: 0,
+            name: "a".into(),
+            shape: None,
+        },
+    );
+    put(&store.conn, &key, &file).unwrap();
+    hold(&store.conn, empty, 0, Some(key.chat)).unwrap();
+    store.file_lost(empty).unwrap();
+    assert_eq!(now(&store, &key), (Bytes::Here, true));
+    set_save(&store.conn, &key, Some(("d", "n")), true).unwrap();
+    assert_eq!(now(&store, &key), (Bytes::Here, true));
+}
+
+#[test]
+fn only_the_refused_list_goes() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let [stays, refused] = [1, 2].map(|c| BlobHash::from_bytes([c; 32]));
+    for share in [b"one", b"two"] {
+        for list in [stays, refused] {
+            store.offer_list(chat, share, list, 1).unwrap();
+        }
+    }
+    store.withdraw_list(chat, b"one", refused).unwrap();
+    let left = |share| -> BTreeSet<_> {
+        let rows = store.folder_lists(chat, share).unwrap();
+        rows.iter().map(|row| row.file.hash).collect()
+    };
+    assert_eq!(left(b"one"), [stays].into());
+    assert_eq!(left(b"two"), [stays, refused].into());
+}
+
+/// A reading of the lists begins, the person clicks, and then the reading
+/// writes what it found.
+#[test]
+fn a_click_on_seen_outlasts_a_reading_that_began_before_it() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let share = [7; 48];
+    let [first, newer] = [1, 2].map(|c| BlobHash::from_bytes([c; 32]));
+    for list in [first, newer] {
+        store.offer_list(chat, &share, list, 1).unwrap();
+    }
+    let seen = |store: &CoreStore| store.seen_lists().unwrap().get(&share[..]).copied();
+    store.first_seen(chat, &share, first, None).unwrap();
+    let before = seen(&store);
+    assert_eq!(before, Some((first, true)));
+    store.list_seen(chat, &share, first, false).unwrap();
+    store.first_seen(chat, &share, newer, before).unwrap();
+    assert_eq!(seen(&store), Some((first, false)), "the click is lost");
+}
+
+/// No message names a shared file, so only its folder keeps its place.
+#[test]
+fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
+    let mut store = store();
+    let hash = BlobHash::from_bytes([7; 32]);
+    let at = OwnPath {
+        path: "/films/a".into(),
+        disk: "/".into(),
+        size: 5,
+        time: 9,
+    };
+    let mut file = SharedFile {
+        path: "a".into(),
+        size: at.size,
+        time: at.time,
+        hash: None,
+    };
+    let chat = AudienceId::from_bytes([0; 32]);
+    let files = std::slice::from_ref(&file);
+    store.await_share(chat, "/films", files, 1).unwrap();
+    file.hash = Some(hash);
+    let read = ReadFile { file, at: Some(at) };
+    store.files_read(b"", &[read]).unwrap();
+    assert!(store.files().unwrap().is_empty());
+    for _ in 0..2 {
+        assert_eq!(store.forget_paths().unwrap(), BTreeSet::from([hash]));
+    }
+    assert_eq!(store.contents_with_paths().unwrap(), BTreeSet::from([hash]));
+    store.drop_awaited_share().unwrap();
+    assert_eq!(store.forget_paths().unwrap(), BTreeSet::new());
+}
+
+/// What waits for a folder that is gone goes into the one that replaces it.
+#[test]
+fn a_new_folder_takes_what_waits_for_the_old_one() {
+    let mut store = store();
+    let (chat, share) = (AudienceId::from_bytes([0; 32]), [4; 48]);
+    let file = |path: &str, content| FolderFile {
+        path: path.into(),
+        size: 1,
+        hash: Some(BlobHash::from_bytes([content; 32])),
+        date_ms: None,
+    };
+    let files = [file("saved", 1), file("b/waits", 2)];
+    store.set_loaded_folder(chat, &share, "old").unwrap();
+    store.get_folder_files(chat, &share, &files).unwrap();
+    let key = |store: &CoreStore, content| {
+        let mut rows = store.files().unwrap().into_iter();
+        rows.find(|row| self::content(row) == content).unwrap()
+    };
+    let saved = key(&store, 1).key;
+    let hash = BlobHash::from_bytes([1; 32]);
+    store.file_arrived(chat, hash, 1).unwrap();
+    assert!(
+        store
+            .name_saved_file(&saved, "old", "old", "saved")
+            .unwrap()
+    );
+    assert!(store.file_saved(&saved, "old", "saved").unwrap());
+    store.set_loaded_folder(chat, &share, "new").unwrap();
+    let done = Save::Done {
+        folder: "old".into(),
+        name: "saved".into(),
+    };
+    assert_eq!(key(&store, 1).save, done);
+    let asked = Save::Asked {
+        folder: "new".into(),
+        name: None,
+    };
+    assert_eq!(key(&store, 2).save, asked);
+}
+
+/// Each follow is known by its path, so stopping one from a screen that is a
+/// step behind never meets another.
+#[test]
+fn two_follows_of_one_folder_are_told_apart_by_their_path() {
+    let mut store = store();
+    let (chat, share) = (AudienceId::from_bytes([0; 32]), [4; 48]);
+    store.follow(chat, &share, "", Some(&[])).unwrap();
+    store.follow(chat, &share, "b", None).unwrap();
+    store.follow(chat, &share, "b", Some(&[])).unwrap();
+    let paths = |store: &CoreStore| {
+        let follows = store.follows().unwrap().into_iter();
+        follows.map(|f| (f.path, f.only_later)).collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&store), [("".into(), true), ("b".into(), false)]);
+    for path in ["c", "", ""] {
+        store.stop_follow(&share, path).unwrap();
+    }
+    assert_eq!(paths(&store), [("b".into(), false)]);
 }

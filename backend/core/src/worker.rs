@@ -4,8 +4,8 @@
 //! - ONE backoff map (`backoff_ms`, 1 s doubling to 60 s, cleared on chunk success/finish/restart).
 //! - Catches BOTH store errors AND panicking feature folds (`catch_unwind`) -> transitions chat
 //!   to `STALLED` and keeps serving sibling chats (worker never exits).
-//! - Pinned fairness rule (`S5`): on-screen chat goes first while on screen & readable & preparing
-//!   (`set_priority_chat(Option<AudienceId>)`); otherwise fair round-robin 1 chunk/turn.
+//! - Pinned order (T1b): the first pages of the chats on a screen, the person's own chat, the
+//!   rest of the chats on a screen, then fair round-robin 1 chunk/turn.
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod observe;
@@ -15,19 +15,17 @@ use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use anyhow::Result;
-use lalia_contract::{ChatStatus, CommandRefusal};
+use lalia_contract::{ChatStatus, CommandRefusal, WindowCursor};
 use lalia_proto::ids::{AudienceId, DeviceId};
-use lalia_proto::personal::ItemRef;
 
-use crate::clock::Clock;
 use crate::rebuild::RebuildChunkOutcome;
 use crate::refold::Partial;
 use crate::store::CoreStore;
 
 /// Initial retry backoff for a stalled rebuild chunk (`core-tables.md` PINNED 14:50: 1 s).
-pub const REBUILD_BACKOFF_INITIAL_MS: i64 = 1_000;
+pub const REBUILD_BACKOFF_INITIAL_MS: u64 = 1_000;
 /// Maximum retry backoff for a stalled rebuild chunk (`core-tables.md` PINNED 14:50: 60 s).
-pub const REBUILD_BACKOFF_MAX_MS: i64 = 60_000;
+pub const REBUILD_BACKOFF_MAX_MS: u64 = 60_000;
 
 /// In-RAM stalled rebuild metadata (`core-tables.md` T1).
 /// Progress `(next_nr, done, total)` lives in ONE home only (`chats` table) and is always read
@@ -36,7 +34,8 @@ pub const REBUILD_BACKOFF_MAX_MS: i64 = 60_000;
 pub struct StalledRun {
     pub version: u32,
     pub run: u64,
-    pub due_ms: i64,
+    /// On the clock that `step_once` is given.
+    pub due_ms: u64,
     pub error: String,
 }
 
@@ -68,8 +67,12 @@ pub struct RebuildWorker {
     partial: BTreeMap<AudienceId, Partial>,
     queue: VecDeque<(AudienceId, u32, u64)>,
     stalled: BTreeMap<AudienceId, StalledRun>,
-    backoff_ms: BTreeMap<AudienceId, i64>,
-    priority_chat: Option<AudienceId>,
+    backoff_ms: BTreeMap<AudienceId, u64>,
+    priority: Vec<AudienceId>,
+    /// Each chat on a screen, and whether its first page is still to be prepared.
+    first_pages: BTreeMap<AudienceId, bool>,
+    /// False only if `CoreStore::next_unreadable` has nothing.
+    pub unreadable: bool,
     #[cfg(any(test, feature = "test-support"))]
     observed: observe::Counters,
 }
@@ -77,7 +80,10 @@ pub struct RebuildWorker {
 impl RebuildWorker {
     /// Initialize from persisted pending rebuilds on store open (`T1` open-app row).
     pub fn from_store(store: &CoreStore) -> Result<Self> {
-        let mut w = Self::default();
+        let mut w = Self {
+            unreadable: store.next_unreadable(0)?.is_some(),
+            ..Self::default()
+        };
         w.on_access_change(store, store.pending_rebuild_chats()?)?;
         Ok(w)
     }
@@ -94,7 +100,29 @@ impl RebuildWorker {
         self.record_queued();
     }
 
-    pub fn next_due_ms(&self) -> Option<i64> {
+    fn enqueue_new(&mut self, aud: AudienceId, ver: u32) {
+        let run = self.next_run_id();
+        if let Some(left) = self.first_pages.get_mut(&aud) {
+            *left = true;
+        }
+        self.enqueue(aud, ver, run);
+    }
+
+    fn next_job(&self, personal: Option<AudienceId>) -> usize {
+        let place = |chat| self.queue.iter().position(|&(a, _, _)| a == chat);
+        let first = |chat| self.first_pages.get(chat) == Some(&true);
+        let first_pages = self.priority.iter().filter(|&chat| first(chat));
+        // Without the person's own chat no count and no choice of what to
+        // announce is known, and it is small.
+        first_pages
+            .copied()
+            .chain(personal)
+            .chain(self.priority.iter().copied())
+            .find_map(place)
+            .unwrap_or(0)
+    }
+
+    pub fn next_due_ms(&self) -> Option<u64> {
         self.stalled.values().map(|s| s.due_ms).min()
     }
 
@@ -106,10 +134,17 @@ impl RebuildWorker {
         self.stalled.get(&aud).map(|s| s.error.clone())
     }
 
-    /// Set or clear the on-screen priority chat (`S5`, `core-tables.md` PINNED 16:35).
-    /// Passing `None` when leaving the screen clears priority cleanly.
-    pub fn set_priority_chat(&mut self, chat: Option<AudienceId>) {
-        self.priority_chat = chat;
+    /// The chats that run before all others, in this order (`core-tables.md`, T1b).
+    pub fn set_priority(&mut self, chats: Vec<AudienceId>) {
+        self.priority = chats;
+    }
+
+    /// The chats on a screen, the one opened last first. Their newest pages
+    /// come before the rest of any chat.
+    pub fn show(&mut self, chats: Vec<AudienceId>) {
+        let left = |&chat| (chat, self.first_pages.get(&chat) != Some(&false));
+        self.first_pages = chats.iter().map(left).collect();
+        self.set_priority(chats);
     }
 
     /// `CoreStore::seen` for a chat that a member can have on a screen.
@@ -117,10 +152,10 @@ impl RebuildWorker {
         &self,
         store: &CoreStore,
         chat: AudienceId,
-        item: &ItemRef,
+        end: &WindowCursor,
         arrival: i64,
     ) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>> {
-        let failed = |e: anyhow::Error| CommandRefusal::StoreError(format!("{e:#}"));
+        let failed = |e: anyhow::Error| crate::tx::refused(&e);
         match self.chat_status(store, chat).map_err(failed)? {
             ChatStatus::Ready { .. } => {}
             ChatStatus::Denied => return Err(CommandRefusal::NoAccess),
@@ -128,8 +163,7 @@ impl RebuildWorker {
                 return Err(CommandRefusal::NotOpenYet { done, total });
             }
         }
-        let risen = store.seen(chat, item, arrival).map_err(failed)?;
-        risen.ok_or(CommandRefusal::NotFound)
+        store.seen(chat, end, arrival).map_err(failed)
     }
 
     pub fn chat_summary(
@@ -138,7 +172,13 @@ impl RebuildWorker {
         aud: AudienceId,
     ) -> Result<(ChatStatus, crate::Summary)> {
         let status = self.chat_status(store, aud)?;
-        let summary = crate::Summary::read(&store.conn, aud, &status, store.unread_limit)?;
+        let summary = crate::Summary::read(
+            &store.conn,
+            &store.registry,
+            aud,
+            &status,
+            store.unread_limit,
+        )?;
         Ok((status, summary))
     }
 
@@ -162,12 +202,12 @@ impl RebuildWorker {
         let _work = store.meter.resume(aud);
         let readable = store.is_readable(aud)?;
         self.partial.remove(&aud);
-        let run = self.next_run_id();
         let _ = self.stalled.remove(&aud);
         let _ = self.backoff_ms.remove(&aud);
         if readable {
-            self.enqueue(aud, version, run);
+            self.enqueue_new(aud, version);
         } else {
+            let _ = self.next_run_id();
             self.queue.retain(|&(a, _, _)| a != aud);
         }
         Ok(())
@@ -207,8 +247,7 @@ impl RebuildWorker {
                 && let Some(rs) = store.chat_run_state(aud)?
                 && rs.next.is_some()
             {
-                let run = self.next_run_id();
-                self.enqueue(aud, rs.version, run);
+                self.enqueue_new(aud, rs.version);
                 changed.push(aud);
                 need_notify = true;
             }
@@ -218,7 +257,7 @@ impl RebuildWorker {
 
     /// Promote every stalled chat whose `due_ms <= now_ms` back to `PREPARING` (`T1`).
     /// Returns the chats that transitioned to PREPARING in this turn.
-    fn promote_due_stalled(&mut self, now_ms: i64) -> Vec<AudienceId> {
+    fn promote_due_stalled(&mut self, now_ms: u64) -> Vec<AudienceId> {
         let due: Vec<_> = self
             .stalled
             .extract_if(.., |_, st| st.due_ms <= now_ms)
@@ -233,24 +272,19 @@ impl RebuildWorker {
 
     /// Execute at most ONE chunk of the next due readable `PREPARING` chat (`T1`/`S4`/`S5`).
     /// Catches BOTH store errors AND panicking feature folds -> `STALLED` (never panics out!).
-    /// Returns `(outcome, promoted_from_stalled)`.
+    /// Returns `(outcome, promoted_from_stalled)`. Nobody may be able to set
+    /// the clock of `now_ms` back, or a stalled chat waits until then.
     pub fn step_once(
         &mut self,
         store: &mut CoreStore,
-        clock: &dyn Clock,
+        now_ms: u64,
     ) -> (StepWorkerOutcome, Vec<AudienceId>) {
-        let now_ms = clock.now_ms();
         let promoted = self.promote_due_stalled(now_ms);
         store.wakes.worker_transition(promoted.iter().copied());
 
         // Restart and cancellation remove the prior queued or stalled run.
         // Only this turn owns the job until it finishes, stalls or requeues.
-        let index = self
-            .priority_chat
-            .into_iter()
-            .chain(store.wakes.personal)
-            .find_map(|p| self.queue.iter().position(|&(a, _, _)| a == p))
-            .unwrap_or(0);
+        let index = self.next_job(store.wakes.personal);
         let Some((aud, job_ver, job_run)) = self.queue.remove(index) else {
             return (StepWorkerOutcome::Idle, promoted);
         };
@@ -258,12 +292,13 @@ impl RebuildWorker {
         // Reinstall the accumulator only after a successful commit. A panic
         // or rollback leaves the durable key at the head of its page.
         let mut partial = self.partial.remove(&aud);
+        let first = self.first_pages.get(&aud) == Some(&true);
         #[cfg(any(test, feature = "test-support"))]
         let before = store.meter.get(aud).total_vm_steps;
         // S4 (`#354`): catch panics inside feature folds so tx rolls back, chat stalls, and worker
         // continues serving sibling chats without ever dying.
         let chunk_res = match catch_unwind(AssertUnwindSafe(|| {
-            store.rebuild_chat_chunk(aud, job_ver, &mut partial)
+            store.rebuild_chat_chunk(aud, job_ver, first, &mut partial)
         })) {
             Ok(res) => res,
             Err(payload) => {
@@ -279,11 +314,14 @@ impl RebuildWorker {
         let outcome = match chunk_res {
             Ok(RebuildChunkOutcome::Page {
                 has_more,
+                first_page,
                 cleanup,
                 #[cfg(any(test, feature = "test-support"))]
                 work,
                 skipped_bad_entries,
+                unreadable,
             }) => {
+                self.unreadable |= unreadable;
                 #[cfg(any(test, feature = "test-support"))]
                 self.record_step(store.meter.get(aud).total_vm_steps - before, cleanup, work);
                 debug_assert!(
@@ -295,6 +333,9 @@ impl RebuildWorker {
                 );
                 let _ = self.backoff_ms.remove(&aud);
                 let _ = self.stalled.remove(&aud);
+                if let Some(left) = self.first_pages.get_mut(&aud) {
+                    *left = first_page;
+                }
                 if has_more {
                     if let Some(fold) = partial {
                         self.partial.insert(aud, fold);
@@ -325,7 +366,7 @@ impl RebuildWorker {
                         prev.saturating_mul(2).min(REBUILD_BACKOFF_MAX_MS)
                     });
                 let _ = self.backoff_ms.insert(aud, delay);
-                let due_ms = clock.now_ms().saturating_add(delay);
+                let due_ms = now_ms.saturating_add(delay);
                 let _ = self.stalled.insert(
                     aud,
                     StalledRun {

@@ -1,0 +1,1486 @@
+// Whole histories of the shared folders on the screen, against
+// test/support/files_model.dart. The real core cannot load or follow folders
+// yet, so a stand-in answers; then these gestures belong to
+// screens_history_test.dart.
+
+import 'dart:async';
+import 'dart:math' show max;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsProperties;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show HegelStopTest, TestCase, booleans, integers, sampled;
+import 'package:lalia/core/frb/api.dart' show FileStateDto;
+import 'package:lalia/core/frb/api/folders.dart';
+import 'package:lalia/core/protocol.dart' show Command;
+import 'package:lalia/core/reference_core.dart';
+import 'package:lalia/ui/calendar_time.dart' show deviceOffset, shortDay;
+import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
+import 'package:lalia/ui/files_pane.dart';
+import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
+
+import 'support/app.dart';
+import 'support/files_model.dart';
+import 'support/hegel.dart';
+import 'support/staged_folders.dart';
+
+class _Core extends ReferenceCore with StagedFolders {
+  /// The files whose loading was stopped.
+  final List<String> cancelled = [];
+
+  /// The core is still busy with the next call to get or follow.
+  Completer<void>? busy;
+
+  Future<void> _whenFree() {
+    final wait = busy;
+    busy = null;
+    return wait?.future ?? Future.value();
+  }
+
+  @override
+  Future<List<FolderPickStateDto>> getFiles(List<FolderPickDto> picks) async {
+    await _whenFree();
+    return super.getFiles(picks);
+  }
+
+  @override
+  Future<void> followFolder(
+    String share,
+    String path, {
+    required bool onlyLater,
+  }) async {
+    await _whenFree();
+    return super.followFolder(share, path, onlyLater: onlyLater);
+  }
+
+  @override
+  void send(Command command, int seq) {
+    if (command.op != 'cancel_file') return super.send(command, seq);
+    final item = '${command.args['item']}'.replaceFirst('folder:', '');
+    cancelled.add(item);
+    change(() {
+      for (final folder in shares) {
+        for (final file in folder.files) {
+          if ('${folder.share}:${file.path}' == item) file.use = null;
+        }
+      }
+    });
+  }
+}
+
+final _now = DateTime(2026, 12, 25, 18).millisecondsSinceEpoch;
+const _day = Duration.millisecondsPerDay;
+
+/// A line that is built, with the element that says it.
+typedef _Built = ({
+  String id,
+  Element at,
+  String label,
+  bool framed,
+  (bool?,)? tick,
+  List<String> buttons,
+});
+
+class _World {
+  _World(this.tc, this.tester, this.seen);
+  final TestCase tc;
+  final WidgetTester tester;
+
+  /// How often each deed was done, over all histories.
+  final Map<String, int> seen;
+  final core = _Core();
+  late final Store store;
+  late final FilesModel m = FilesModel(
+    core,
+    bytes: byteSize,
+    day: (ms) => shortDay(ms, deviceOffset, now: _now),
+  );
+  final List<String> history = [];
+  late final bool isWide;
+
+  /// The first folder has more files than one page of an answer.
+  late final bool isLong;
+
+  /// Hardly a line fits, so there the keys do everything.
+  late final bool isTiny;
+  int _made = 0;
+
+  T pick<T>(List<T> from) => tc.draw(sampled(from));
+  bool chance(double p) => tc.draw(booleans(p: p));
+
+  StagedFile file(String name) => StagedFile(
+    name,
+    size: 1000 * tc.draw(integers(min: 1, max: 5000)),
+    date: DateTime.fromMillisecondsSinceEpoch(
+      _now - _day * tc.draw(integers(min: 0, max: 40)),
+    ),
+    ready: !chance(0.2),
+    newer: chance(0.05),
+    change: chance(0.3) ? FileChangeDto.added : null,
+  );
+
+  OwnFolderDto _own() => OwnFolderDto(
+    place: '/files/Mine',
+    lookedMs: _now,
+    look: pick(LookDto.values),
+    found: BigInt.from(pick(const [0, 1, 1200])),
+    unread: BigInt.from(pick(const [0, 1, 2])),
+    written: [
+      for (var n = pick(const [0, 1, 3, 5]); n > 0; n--) 'In/log $n.txt',
+    ],
+    problem: chance(0.3) ? 'The folder is not there' : null,
+    silent: chance(0.5),
+  );
+
+  /// What the page of an own folder says about it.
+  static List<String> _ownWords(OwnFolderDto own) {
+    final found = '${own.found}'.replaceFirst('1200', '1,200');
+    final unread = own.unread.toInt(), written = own.written;
+    String files(Object n) => n == 1 || n == '1' ? '$n file' : '$n files';
+    return [
+      own.place,
+      switch (own.look) {
+        LookDto.looking when found == '0' => 'Waiting for the disk to answer…',
+        LookDto.looking => 'Looking through it… ${files(found)} so far',
+        LookDto.reading =>
+          '${files(unread)} still to read before others can get them',
+        LookDto.quiet || LookDto.away => 'Last look: Today, 25 Dec, 18:00',
+      },
+      if (own.look == LookDto.quiet && unread == 1)
+        '1 file could not be read. Look again tries it once more.',
+      if (own.look == LookDto.quiet && unread == 2)
+        '2 files could not be read. Look again tries them once more.',
+      if (written.length == 1)
+        '1 file is still being written, and is not offered: In/log 1.txt',
+      if (written.length == 3)
+        '3 files are still being written, and are not offered: '
+            'In/log 3.txt, In/log 2.txt, In/log 1.txt',
+      if (written.length == 5)
+        '5 files are still being written, and are not offered: '
+            'In/log 5.txt, In/log 4.txt, In/log 3.txt and 2 more',
+      if (own.silent)
+        'Lalia may not notice changes in this folder by itself. '
+            'Look again finds them.',
+      ?own.problem,
+    ];
+  }
+
+  Future<void> start() async {
+    isWide = chance(0.7);
+    final isMany = isWide && chance(0.15);
+    isLong = isWide && !isMany && chance(0.3);
+    for (var i = 0; i < (isMany ? 11 : 3); i++) {
+      core.shares.add(
+        StagedFolder(
+          's$i',
+          name: 'Share $i',
+          device: const ['Mira', 'Noah', 'Dana'][isMany ? i ~/ 5 : i],
+          member: const ['m', 'n', 'd'][isMany ? i ~/ 5 : i],
+          first: i == 2 && chance(0.3),
+          files: [
+            for (
+              var n = isMany ? 1 : tc.draw(integers(min: 0, max: 4));
+              n > 0;
+              n--
+            )
+              file(
+                '${pick(const ['', 'In/', 'In/Deep/'])}'
+                'f${_made++}.${pick(const ['mkv', 'flac', 'pdf', 'zip'])}',
+              ),
+            // More than one page of an answer.
+            if (isLong && i == 0)
+              for (var n = 0; n < 620; n++)
+                StagedFile('long $n.mkv', size: 1000 * (n + 1)),
+          ],
+        ),
+      );
+    }
+    if (chance(0.5)) {
+      core.shares.add(
+        StagedFolder(
+          'own',
+          name: 'Mine',
+          device: 'You',
+          mine: true,
+          files: [file('mine.md')..change = null],
+          own: _own(),
+        ),
+      );
+    }
+    if (isMany) {
+      await core.followFolder(pick(const ['s1', 's6']), '', onlyLater: true);
+    }
+    isTiny = !isWide && chance(0.4);
+    tester.platformDispatcher.textScaleFactorTestValue = isTiny ? 3 : 1;
+    store = await pumpApp(
+      tester,
+      core: core,
+      disposeAtEnd: false,
+      size: isWide
+          ? Size(pick(const [1800, 1200]), 900)
+          : isTiny
+          ? const Size(320, 480)
+          : const Size(420, 860),
+      wallClock: () => _now,
+    );
+    core.change(() {});
+    m.hear();
+    await settle();
+  }
+
+  /// Most begin in a view with files. In some a list comes while the core is
+  /// slow, which hardly ever happens freely.
+  Future<List<String>> begin() async {
+    const rare = {
+      'files:new': [
+        [
+          'a file is added',
+          'the core is slow',
+          'a file is added',
+          'mark as seen',
+        ],
+      ],
+      'files:s0': [
+        ['scroll', 'a file is added', 'a file is added', 'the next 500'],
+        ['tick', 'get the ticked, refused', 'get the ticked', 'the next 500'],
+        ['scroll', 'tick', 'a line while the ticked are out'],
+        ['the framed file leaves the list', 'a line beside a tick that waits'],
+      ],
+      'files:own': [
+        ['look again', 'the own folder tells more', 'stop sharing'],
+        ['the own folder tells more', 'look again'],
+      ],
+    };
+    final given = isLong && chance(0.9)
+        ? 'files:s0'
+        : isWide && chance(0.3)
+        ? pick([
+            'files:new',
+            if (core.shares.any((folder) => folder.mine)) 'files:own',
+          ])
+        : null;
+    if (given == null && chance(0.15)) return const [];
+    history.add('begin');
+    await openView(
+      beside: false,
+      given:
+          given ??
+          (chance(0.3)
+              ? 'files:all'
+              : 'files:s${tc.draw(integers(min: 0, max: 2))}'),
+    );
+    compare();
+    return switch (rare[given]) {
+      final ways? => pick(ways),
+      null => const [],
+    };
+  }
+
+  Future<void> settle() async {
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  // What is on the screen.
+
+  Finder pane(String key) => find.byWidgetPredicate(
+    (w) => w is FilesPane && w.id == key,
+    description: 'pane $key',
+  );
+
+  Iterable<SemanticsProperties> _said(Finder within, String kind) => tester
+      .widgetList<Semantics>(
+        find.descendant(
+          of: within,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Semantics &&
+                (w.properties.identifier?.startsWith('$kind:') ?? false),
+          ),
+        ),
+      )
+      .map((w) => w.properties);
+
+  Finder row(String key, Spot spot) => find.descendant(
+    of: pane(key),
+    matching: byId(ident('files-row', spot.$1, spot.$2)),
+  );
+
+  /// The lines of [key] that can be touched now.
+  List<LineModel> touchable(String key) {
+    if (isTiny) return const [];
+    final box = tester.getRect(pane(key));
+    final top = tester
+        .getRect(find.descendant(of: pane(key), matching: byId('files-search')))
+        .bottom;
+    final built = {for (final row in _rows(key)) row.id: row.at};
+    return [
+      for (final line in m.lines(key))
+        if (built[ident('files-row', line.spot.$1, line.spot.$2)]
+            case final at?)
+          if (_rect(at) case final r
+              when r.top > top + 50 && r.bottom < box.bottom - 100)
+            line,
+    ];
+  }
+
+  static Rect _rect(Element at) {
+    final box = at.findRenderObject()! as RenderBox;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  void compare() {
+    // The same answers again ask nothing of the core.
+    int checks() =>
+        core.calls.where((call) => call.startsWith('check ')).length;
+    final before = checks();
+    store.dispatch(FoldersAnswered(core.folderAnswers.value));
+    expect(checks(), before, reason: 'ticks, ${history.join('; ')}');
+    final after = history.join('; ');
+    expect(tester.takeException(), isNull, reason: after);
+    final open = [
+      for (final w in tester.widgetList<FilesPane>(find.byType(FilesPane)))
+        w.id,
+    ];
+    expect(
+      open,
+      isWide ? m.open : [if (m.at != FilesModel.chat) m.at],
+      reason: after,
+    );
+    expect(
+      {for (final view in core.views) view.key},
+      m.open.toSet(),
+      reason: 'asked for, $after',
+    );
+    for (final key in open) {
+      final view = m.views[key]!;
+      final lines = m.lines(key);
+      final rows = _rows(key);
+      final names = [for (final row in rows) row.label];
+      final expected = [
+        for (final line in lines)
+          line.label.replaceFirst(
+            'half',
+            byteProgress(_half(line.spot), 2 * _half(line.spot)),
+          ),
+      ];
+      final own = core.shares.where((f) => f.share == 'own').firstOrNull?.own;
+      if (key == 'files:own' && own != null) {
+        final said = [
+          for (final text in tester.widgetList<Text>(
+            find.descendant(of: pane(key), matching: find.byType(Text)),
+          ))
+            text.data?.replaceAll(RegExp('[\u2068\u2069]'), ''),
+        ];
+        final words = _ownWords(own);
+        final at = said.indexOf(own.place);
+        if (at < 0) {
+          // The top of the page scrolls away with the lines.
+          final list = tester.widget<CustomScrollView>(
+            find.descendant(
+              of: pane(key),
+              matching: find.byType(CustomScrollView),
+            ),
+          );
+          expect(
+            list.controller!.offset,
+            greaterThan(0),
+            reason: 'own folder, $after',
+          );
+        } else {
+          seen.update('own words', (n) => n + 1, ifAbsent: () => 1);
+          expect(
+            said.skip(at).take(words.length),
+            words,
+            reason: 'own folder, $after',
+          );
+        }
+        for (final phrase in const [
+          'could not be read',
+          'still being written',
+          'may not notice',
+        ]) {
+          expect(
+            said.where((text) => text?.contains(phrase) ?? false).length,
+            at < 0 ? 0 : words.where((text) => text.contains(phrase)).length,
+            reason: 'own folder, $after',
+          );
+        }
+      }
+      final from = names.isEmpty ? 0 : max(0, expected.indexOf(names.first));
+      expect(
+        names,
+        names.isEmpty
+            ? isEmpty
+            : expected.skip(from).take(names.length).toList(),
+        reason: '$key, $after',
+      );
+      for (final field in tester.widgetList<TextField>(
+        find.descendant(of: pane(key), matching: find.byType(TextField)),
+      )) {
+        expect(
+          field.focusNode!.hasPrimaryFocus,
+          view.isTyping && key == m.at,
+          reason: 'keyboard in the search of $key, $after',
+        );
+      }
+      final filters = [
+        for (final chip in _said(pane(key), 'files-filter')) chip.identifier!,
+      ];
+      if (filters.isNotEmpty) {
+        final share = m.question(key).share;
+        expect(
+          filters.any((chip) => chip.endsWith(':not-here')),
+          key != 'files:here' &&
+              !core.shares.any(
+                (folder) => folder.mine && folder.share == share,
+              ),
+          reason: '"Not here yet" of $key, $after',
+        );
+      }
+      if (names.isEmpty && !isTiny) {
+        expect(lines, isEmpty, reason: '$key, $after');
+      }
+      for (final (i, row) in rows.indexed) {
+        final line = lines[from + i], reason = '$key ${line.spot}, $after';
+        expect(row.framed, line.spot == view.frame, reason: 'frame $reason');
+        expect(row.tick, line.tick, reason: reason);
+        expect(row.buttons, line.buttons, reason: reason);
+      }
+      final said = find.descendant(
+        of: pane(key),
+        matching: find.textContaining('no longer shares this folder'),
+      );
+      expect(
+        said,
+        (view.shown?.gone ?? false) ? findsOneWidget : findsNothing,
+        reason: after,
+      );
+      if (m.emptyWords(key) case final words? when !isTiny) {
+        expect(
+          find.descendant(of: pane(key), matching: find.text(words)),
+          findsOneWidget,
+          reason: '$key, $after',
+        );
+      }
+      final details = find.descendant(
+        of: pane(key),
+        matching: byId('files-details'),
+      );
+      expect(
+        details,
+        view.isDetailed ? findsOneWidget : findsNothing,
+        reason: '$key, $after',
+      );
+      if (view.isDetailed) {
+        expect(
+          find.descendant(
+            of: details,
+            matching: find.text(view.frame!.$2.split('/').last),
+          ),
+          findsWidgets,
+          reason: after,
+        );
+      }
+      // Where there is no room beside the list the details cover the bar.
+      final bar = find.descendant(of: pane(key), matching: byId('files-bar'));
+      if (view.isDetailed && bar.evaluate().isEmpty) continue;
+      expect(texts(bar), m.bar, reason: 'bar of $key, $after');
+    }
+    if (isWide) {
+      expect(
+        [
+          for (final w in tester.widgetList<Semantics>(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is Semantics &&
+                  RegExp(
+                    '^files(-of)?:',
+                  ).hasMatch(w.properties.identifier ?? ''),
+              skipOffstage: false,
+            ),
+          ))
+            w.properties.label,
+        ],
+        m.sidebar,
+        reason: after,
+      );
+    }
+  }
+
+  int _half(Spot spot) {
+    for (final folder in core.shares) {
+      if (folder.share != spot.$1) continue;
+      for (final file in folder.files) {
+        if (file.path == spot.$2) return file.size ~/ 2;
+      }
+    }
+    return 0;
+  }
+
+  List<String> texts(Finder within) => [
+    for (final text in tester.widgetList<Text>(
+      find.descendant(of: within, matching: find.byType(Text)),
+    ))
+      text.data ?? text.textSpan!.toPlainText(),
+  ];
+
+  /// The built lines of [key], from the top.
+  List<_Built> _rows(String key) {
+    final rows = <_Built>[];
+    void visit(Element element, {bool inButton = false}) {
+      var inside = inButton;
+      switch (element.widget) {
+        case Semantics(
+              properties: SemanticsProperties(:final identifier?) && final said,
+            )
+            when identifier.startsWith('files-row:'):
+          rows.add((
+            id: identifier,
+            at: element,
+            label: said.label!,
+            framed: said.selected ?? false,
+            tick: null,
+            buttons: [],
+          ));
+        case Semantics(
+              properties: SemanticsProperties(:final identifier?) && final said,
+            )
+            when identifier.startsWith('files-tick:') && rows.isNotEmpty:
+          final (:id, :at, :label, :framed, tick: _, :buttons) = rows
+              .removeLast();
+          rows.add((
+            id: id,
+            at: at,
+            label: label,
+            framed: framed,
+            tick: (said.mixed ?? false ? null : said.checked!,),
+            buttons: buttons,
+          ));
+        case OutlinedButton():
+          inside = true;
+        case Text(:final semanticsLabel?) when inButton && rows.isNotEmpty:
+          rows.last.buttons.add(semanticsLabel);
+        case IconButton(:final tooltip?) when rows.isNotEmpty:
+          rows.last.buttons.add(tooltip);
+        case _:
+          break;
+      }
+      element.visitChildren((child) => visit(child, inButton: inside));
+    }
+
+    visit(
+      find
+          .descendant(of: pane(key), matching: find.byType(CustomScrollView))
+          .evaluate()
+          .single,
+    );
+    return rows;
+  }
+
+  // What people do, and what comes from others.
+
+  /// A click anywhere but in the search, which so loses the keyboard.
+  Future<void> press(Finder target) async {
+    if (m.at != FilesModel.chat) m.view.isTyping = false;
+    await click(tester, target);
+    await settle();
+  }
+
+  Future<void> key(LogicalKeyboardKey key, {bool shift = false}) async {
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(key);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await settle();
+  }
+
+  Future<void> shifted(Future<void> Function() deed) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await deed();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await settle();
+  }
+
+  /// Something happens in the core, and what is read stays where it is.
+  Future<void> happens(void Function() what) async {
+    final before = <(String, Spot), double>{};
+    for (final key in m.open) {
+      if (pane(key).evaluate().isEmpty) continue;
+      final list = find.descendant(
+        of: pane(key),
+        matching: find.byType(CustomScrollView),
+      );
+      final at = tester.widget<CustomScrollView>(list).controller!;
+      if (at.offset <= 0) continue;
+      for (final line in touchable(key).take(1)) {
+        before[(key, line.spot)] = tester.getRect(row(key, line.spot)).top;
+      }
+    }
+    core.change(what);
+    m.hear();
+    await settle();
+    for (final MapEntry(key: (key, spot), value: top) in before.entries) {
+      if (!m.lines(key).any((line) => line.spot == spot)) continue;
+      expect(row(key, spot), findsOneWidget, reason: history.join('; '));
+      final now = tester.getRect(row(key, spot)).top;
+      // At the end of a list that got shorter there is nothing below.
+      final list = tester
+          .widget<CustomScrollView>(
+            find.descendant(
+              of: pane(key),
+              matching: find.byType(CustomScrollView),
+            ),
+          )
+          .controller!
+          .position;
+      if (now > top + 1 && list.pixels >= list.maxScrollExtent - 1) continue;
+      expect(now, closeTo(top, 1), reason: '$spot, ${history.join('; ')}');
+      seen['the place stays'] = (seen['the place stays'] ?? 0) + 1;
+    }
+  }
+
+  List<(StagedFolder, StagedFile)> filesThat(bool Function(StagedFile f) are) =>
+      [
+        for (final folder in core.shares)
+          if (!folder.mine)
+            for (final file in folder.files)
+              if (are(file)) (folder, file),
+      ].take(40).toList();
+
+  Future<void> step([String? given]) async {
+    final at = m.at, isFiles = at != FilesModel.chat;
+    final view = isFiles ? m.view : null;
+    final gone = view?.shown?.gone ?? false;
+    final reachable = !isFiles || gone ? const <LineModel>[] : touchable(at);
+    final covers =
+        isFiles && view!.isDetailed && tester.getSize(pane(at)).width < 1000;
+    final list = covers ? const <LineModel>[] : reachable;
+    final ticked = [
+      for (final line in list)
+        if (line.tick != null) line,
+    ];
+    final works = isFiles && !gone && !covers;
+    final gettable = [
+      for (final line in list)
+        if (line.tick == (false,) &&
+            line.buttons.any((label) => label.startsWith('Get ')))
+          line,
+    ];
+    final free = filesThat(
+      (f) => f.use == null && f.change != FileChangeDto.gone,
+    );
+    final used = filesThat((f) => f.use != null);
+    final deeds = <String, Future<void> Function()>{
+      'open': () => openView(beside: false),
+      if (isWide && m.panes.length < 2)
+        'open beside': () => openView(beside: true),
+      if (isWide && m.panes.length == 2)
+        'the other pane': () async {
+          view?.isTyping = false;
+          m.active = 1 - m.active;
+          // Its title.
+          await tester.tapAt(
+            tester.getTopLeft(byId(ident('pane', m.at))) + const Offset(30, 24),
+          );
+          await settle();
+        },
+      if (m.panes.length == 2 && isFiles)
+        'close': () async {
+          store.dispatch(CloseItem(at));
+          await settle();
+          m.close();
+        },
+      if (works && !isTiny) ...{
+        'type': () async {
+          final words = pick(const ['', 'f1', 'long 3', 'xyzzy', 'share']);
+          final field = find.descendant(
+            of: find.descendant(of: pane(at), matching: byId('files-search')),
+            matching: find.byType(TextField),
+          );
+          await click(tester, field);
+          await tester.enterText(field, words);
+          view!
+            ..isTyping = true
+            ..words = words;
+          m.hear();
+          await settle();
+        },
+        'a kind or not here': () async {
+          final chips = [
+            for (final chip in _said(pane(at), 'files-filter'))
+              chip.identifier!.split(':').last,
+          ];
+          final chip = pick(chips);
+          final target = find.descendant(
+            of: pane(at),
+            matching: byId('files-filter:$chip'),
+          );
+          await tester.ensureVisible(target);
+          await press(target);
+          switch (chip) {
+            case 'all':
+              view!.kind = null;
+            case 'not-here':
+              view!.notHere = !view.notHere;
+            default:
+              final kind = FileKindDto.values.byName(chip);
+              view!.kind = view.kind == kind ? null : kind;
+          }
+          view.isTyping = false;
+          m.hear();
+        },
+        if (list.isNotEmpty && at != 'files:new')
+          'order': () async {
+            final by = pick(FolderOrderDto.values);
+            final target = find.descendant(
+              of: pane(at),
+              matching: byId('files-order:${by.name}'),
+            );
+            if (target.hitTestable().evaluate().isEmpty) return;
+            await press(target);
+            view!
+              ..isTyping = false
+              ..descending = view.order == by
+                  ? !view.descending
+                  : by != FolderOrderDto.name
+              ..order = by;
+            m.hear();
+          },
+      },
+      if (list.isNotEmpty) ...{
+        'press a line': () async {
+          final spot = pick(list).spot;
+          await click(tester, row(at, spot));
+          view!.isTyping = false;
+          m.openFrame(spot);
+          await settle();
+        },
+        'scroll': () async {
+          await tester.drag(
+            row(at, list.first.spot),
+            Offset(0, pick(const [-300, 200, -4000])),
+          );
+          await settle();
+        },
+      },
+      if (ticked.isNotEmpty && !core.holds)
+        for (final range in [false, true])
+          range ? 'tick with Shift' : 'tick': () async {
+            final spot = pick(ticked).spot;
+            final target = find.descendant(
+              of: row(at, spot),
+              matching: byId(ident('files-tick', '${spot.$1}/${spot.$2}')),
+            );
+            Future<void> deed() => press(target);
+            range ? await shifted(deed) : await deed();
+            view!.isTyping = false;
+            m.tick(spot, range: range);
+          },
+      if (works && !view!.isTyping && !core.holds) ...{
+        'Ctrl+A': () async {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await settle();
+          m.tickAll();
+        },
+        'arrow': () async {
+          final by = pick(const [1, 1, -1]), ticking = chance(0.4);
+          await key(
+            by > 0 ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.arrowUp,
+            shift: ticking,
+          );
+          m.moveFrame(by, ticking: ticking);
+          final framed = m.view.frame;
+          if (framed == null) return;
+          // The list follows, in the smallest window too.
+          final why = 'the frame at $framed, ${history.join('; ')}';
+          final line = row(at, framed);
+          expect(line, findsOneWidget, reason: why);
+          final shown = tester.getRect(
+            find.descendant(
+              of: pane(at),
+              matching: find.byType(CustomScrollView),
+            ),
+          );
+          final there = tester.getRect(line);
+          expect(there.top, greaterThanOrEqualTo(shown.top - 1), reason: why);
+          if (there.height <= shown.height) {
+            expect(
+              there.bottom,
+              lessThanOrEqualTo(shown.bottom + 1),
+              reason: why,
+            );
+          }
+        },
+        if (m.view.shown case final shown? when shown.rows.length >= 500)
+          'the next 500': () async {
+            // Each time to the last line that there is so far.
+            await key(LogicalKeyboardKey.end);
+            await key(LogicalKeyboardKey.end);
+            final last = m.lastOfAll;
+            m.hear();
+            expect(row(at, last), findsOneWidget, reason: history.join('; '));
+            m.view.frame = last;
+            // An arrow that cannot go on shows where it stands.
+            await tester.drag(row(at, last), const Offset(0, 4000));
+            await settle();
+            expect(row(at, last), findsNothing, reason: history.join('; '));
+            await key(LogicalKeyboardKey.arrowDown);
+            expect(row(at, last), findsOneWidget, reason: history.join('; '));
+            // Every kind is shown already: that takes nothing back.
+            final all = find.descendant(
+              of: pane(at),
+              matching: byId('files-filter:all'),
+            );
+            if (view.kind == null && all.evaluate().isNotEmpty) {
+              await press(all);
+              m.hear();
+              expect(row(at, last), findsOneWidget, reason: history.join('; '));
+            }
+          },
+        if (m.lines(at).where((line) => !line.spot.$3).length > 2)
+          'the framed file leaves the list': () async {
+            // Below the first line, or the next one is the first.
+            for (var n = 0; n < 2 || m.view.frame!.$3; n++) {
+              if (n > m.lines(at).length) return;
+              await key(LogicalKeyboardKey.arrowDown);
+              m.moveFrame(1);
+            }
+            compare();
+            final gone = m.view.frame!, file = m.fileAt(gone);
+            await happens(() {
+              core.shares.firstWhere((f) => f.share == gone.$1)
+                ..lists += 1
+                ..files.remove(file);
+            });
+          },
+        if (view.frame case final frame?
+            when m.lines(at).any((line) => line.spot == frame))
+          'Enter or Space': () async {
+            final isSpace = chance(0.5);
+            // The keyboard is in the list once a key has moved the frame.
+            await key(LogicalKeyboardKey.arrowDown);
+            m.moveFrame(1);
+            final spot = m.view.frame!;
+            final line = m.lines(at).firstWhere((l) => l.spot == spot);
+            await key(
+              isSpace ? LogicalKeyboardKey.space : LogicalKeyboardKey.enter,
+            );
+            if (!isSpace) {
+              m.openFrame(spot);
+            } else if (line.tick != null) {
+              m.tick(spot, range: false);
+            }
+          },
+      },
+      if (isFiles)
+        'Escape': () async {
+          await key(LogicalKeyboardKey.escape);
+          m.escape();
+        },
+      if (works && !isTiny && !core.holds) ...{
+        if (m.bar.any((word) => word.startsWith('Get')))
+          for (final refused in [false, true])
+            refused ? 'get the ticked, refused' : 'get the ticked': () async {
+              if (refused) core.refusal = 'The disk is busy';
+              await press(
+                find.descendant(
+                  of: find.descendant(
+                    of: pane(at),
+                    matching: byId('files-bar'),
+                  ),
+                  matching: find.text(m.bar.last),
+                ),
+              );
+              core.refusal = null;
+              m.lost = 0;
+              refused ? m.problem = 'The disk is busy' : m.got();
+            },
+        if (m.bar.isNotEmpty && m.bar.last.startsWith('Get'))
+          if (gettable.isNotEmpty)
+            'a line while the ticked are out': () async {
+              Future<void> bar(String word) => press(
+                find.descendant(
+                  of: find.descendant(
+                    of: pane(at),
+                    matching: byId('files-bar'),
+                  ),
+                  matching: find.text(word),
+                ),
+              );
+              final get = m.bar.last, answer = Completer<void>();
+              core.calls.clear();
+              core.busy = answer;
+              await bar(get);
+              final other = pick(gettable).spot;
+              await press(
+                find.descendant(
+                  of: row(at, other),
+                  matching: find.byType(OutlinedButton),
+                ),
+              );
+              expect(m.fileAt(other).use, FileStateDto.waiting);
+              // The bar still waits for its own answer.
+              await bar(get);
+              Iterable<String> gets() =>
+                  core.calls.where((call) => call.startsWith('get '));
+              expect(gets(), hasLength(1), reason: history.join('; '));
+              await bar('Clear');
+              m
+                ..problem = null
+                ..hear();
+              compare();
+              answer.complete();
+              await settle();
+              expect(gets(), hasLength(2), reason: history.join('; '));
+              m
+                ..lost = 0
+                ..got();
+            },
+        if (m.bar.isEmpty && gettable.length > 1)
+          'a line beside a tick that waits': () async {
+            final waits = gettable.first.spot, other = gettable.last.spot;
+            Future<void> ready(bool on) => happens(() {
+              core.shares.firstWhere((f) => f.share == waits.$1).lists++;
+              m.fileAt(waits).ready = on;
+            });
+            await ready(false);
+            final tick = find.descendant(
+              of: row(at, waits),
+              matching: byId(ident('files-tick', '${waits.$1}/${waits.$2}')),
+            );
+            await press(tick);
+            view!.isTyping = false;
+            m.tick(waits, range: false);
+            compare();
+            await press(
+              find.descendant(
+                of: row(at, other),
+                matching: find.byType(OutlinedButton),
+              ),
+            );
+            expect(m.fileAt(other).use, FileStateDto.waiting);
+            m.hear();
+            compare();
+            // It was never asked for, so it is no rest of anything.
+            await ready(true);
+            expect(m.bar.last, 'Get it');
+            // With Shift it stays as it was ticked, whatever is there now.
+            await shifted(() => press(tick));
+            m.tick(waits, range: true);
+            compare();
+            await happens(() {
+              core.shares.firstWhere((f) => f.share == waits.$1).lists++;
+              m.fileAt(waits).content = 'after Shift';
+            });
+            expect(m.ticks, hasLength(1));
+          },
+        if (m.bar.any((word) => word == 'Clear' || word == 'Close'))
+          'clear': () async {
+            await press(
+              find.descendant(
+                of: find.descendant(of: pane(at), matching: byId('files-bar')),
+                matching: find.text(m.ticks.isEmpty ? 'Close' : 'Clear'),
+              ),
+            );
+            m.clear();
+          },
+        if (list.any((line) => line.buttons.isNotEmpty))
+          'a button of a line': () async {
+            final line = pick([
+              for (final line in list)
+                if (line.buttons.isNotEmpty) line,
+            ]);
+            final label = line.buttons.single;
+            final isCancel = label.startsWith('Cancel');
+            final refused = !isCancel && chance(0.2);
+            if (refused) core.refusal = 'The disk is busy';
+            await press(
+              find.descendant(
+                of: row(at, line.spot),
+                matching: isCancel
+                    ? find.byType(IconButton)
+                    : find.byType(OutlinedButton),
+              ),
+            );
+            core.refusal = null;
+            if (refused) {
+              expect(m.fileAt(line.spot).use, isNull);
+              m.problem = 'The disk is busy';
+              return;
+            }
+            final file = m.fileAt(line.spot);
+            if (isCancel) {
+              expect(
+                core.cancelled.removeLast(),
+                '${line.spot.$1}:${line.spot.$2}',
+                reason: history.join('; '),
+              );
+            } else {
+              expect(
+                file.use,
+                FileStateDto.waiting,
+                reason: history.join('; '),
+              );
+              m.problem = null;
+            }
+            m.hear();
+          },
+      },
+      if (works && !isTiny && at == 'files:new' && m.lines(at).isNotEmpty)
+        'mark as seen': () async {
+          final shown = view!.shown!.lists;
+          final late = [
+            for (final now in core.answerTo(m.question(at), 1 << 30).lists)
+              if (!shown.contains(now)) now.share,
+          ];
+          await press(find.text('Mark all as seen'));
+          for (final folder in core.shares) {
+            if (folder.mine) continue;
+            expect(
+              folder.newFiles > 0,
+              late.contains(folder.share),
+              reason: 'news of ${folder.share}, ${history.join('; ')}',
+            );
+          }
+          if (late.isNotEmpty) count('a late list stays new');
+          m.hear();
+        },
+      if (works && !isTiny && m.question(at).share != null && at != 'files:own')
+        'follow': () async {
+          final q = m.question(at);
+          final folder = core.shares.firstWhere((f) => f.share == q.share);
+          final is0 = folder.follows.isEmpty;
+          final button = find.descendant(
+            of: pane(at),
+            matching: find.text(is0 ? 'Follow' : 'Following'),
+          );
+          await press(button);
+          if (chance(0.3)) {
+            await key(LogicalKeyboardKey.escape);
+            return;
+          }
+          if (is0 && chance(0.5)) {
+            await press(find.text('Only what comes later'));
+          }
+          await press(
+            is0 ? find.text('Follow').last : find.text('Stop following'),
+          );
+          expect(folder.follows.isEmpty, !is0, reason: history.join('; '));
+          m.hear();
+        },
+      if (core.shares.where((f) => !f.mine && f.follows.isEmpty).toList() case [
+        final one,
+        final two,
+        ...,
+      ] when !core.holds && !isTiny)
+        'a late answer of a dialog': () async {
+          final answer = Completer<void>();
+          core.busy = answer;
+          view?.isTyping = false;
+          store.dispatch(OpenFollow((share: one.share, path: '')));
+          await settle();
+          await press(find.text('Follow').last);
+          await key(LogicalKeyboardKey.escape);
+          store.dispatch(OpenFollow((share: two.share, path: '')));
+          await settle();
+          final refused = chance(0.5);
+          if (refused) core.refusal = 'It cannot be followed now';
+          answer.complete();
+          await settle();
+          core.refusal = null;
+          expect(
+            find.text('Follow ${two.name}'),
+            findsOneWidget,
+            reason: history.join('; '),
+          );
+          expect(find.text('It cannot be followed now'), findsNothing);
+          await key(LogicalKeyboardKey.escape);
+          expect(find.text('Follow ${two.name}'), findsNothing);
+          expect([one.follows.isEmpty, two.follows.isEmpty], [refused, true]);
+          m.hear();
+        },
+      if (works && !isTiny && at == 'files:all' && !core.holds)
+        'share a folder': () async {
+          await press(
+            find.descendant(
+              of: pane(at),
+              matching: find.text('Share a folder…'),
+            ),
+          );
+          await tester.enterText(
+            find.descendant(
+              of: byId('share-folder-path'),
+              matching: find.byType(TextField),
+            ),
+            '/mnt/films',
+          );
+          await settle();
+          if (chance(0.3)) {
+            core.refusal = 'This folder cannot be read';
+            await press(find.text('Look through it'));
+            core.refusal = null;
+            expect(find.text('This folder cannot be read'), findsOneWidget);
+            expect(find.text('/mnt/films'), findsOneWidget);
+          }
+          await press(find.text('Look through it'));
+          expect(core.calls, contains('choose /mnt/films'));
+          final state = pick(ChosenStateDto.values);
+          await happens(
+            () => core.chosen = ChosenFolderDto(
+              state: state,
+              name: 'films',
+              files: BigInt.two,
+              bytes: BigInt.from(3000),
+              leftOut: LeftOutDto(
+                own: 0,
+                hidden: 2,
+                links: 0,
+                disks: 0,
+                names: 0,
+                special: 0,
+                unfinished: 0,
+                unread: BigInt.zero,
+              ),
+              reason: state == ChosenStateDto.refused ? 'Not this one' : null,
+              warnings: const [],
+            ),
+          );
+          final shares = find.widgetWithText(FilledButton, 'Share');
+          final another = find.text('Choose another folder');
+          expect(
+            [shares.evaluate().length, another.evaluate().length],
+            switch (state) {
+              ChosenStateDto.reviewed => [1, 0],
+              ChosenStateDto.refused => [0, 1],
+              ChosenStateDto.looking => [0, 0],
+            },
+            reason: history.join('; '),
+          );
+          core.calls.clear();
+          if (state == ChosenStateDto.reviewed && chance(0.6)) {
+            expect(find.textContaining('2 hidden files'), findsOneWidget);
+            if (chance(0.3)) {
+              // It says so, and the folder stays chosen.
+              core.refusal = 'It cannot be shared now';
+              await press(shares);
+              core.refusal = null;
+              expect(find.text('It cannot be shared now'), findsOneWidget);
+              expect(core.calls, isNot(contains('cancel the choice')));
+              expect(shares, findsOneWidget);
+              core.calls.clear();
+            }
+            await press(shares);
+            expect(core.calls, contains('share'));
+          } else {
+            await press(find.text('Cancel'));
+            expect(core.calls, contains('cancel the choice'));
+          }
+          expect(find.text('Share a folder'), findsNothing);
+          await happens(() => core.chosen = null);
+        },
+      if (core.shares.any((folder) => folder.own != null))
+        'the own folder tells more': () async {
+          final own = core.shares.firstWhere((folder) => folder.own != null);
+          await happens(() => own.own = _own());
+        },
+      if (works &&
+          !isTiny &&
+          at == 'files:own' &&
+          core.shares.any(
+            (f) => f.own != null && f.own!.look != LookDto.looking,
+          ))
+        'look again': () async {
+          final refused = chance(0.5);
+          if (refused) core.refusal = 'The disk is busy';
+          core.calls.clear();
+          await press(find.text('Look again'));
+          core.refusal = null;
+          expect(core.calls, contains('look own'));
+          if (refused) m.problem = 'The disk is busy';
+        },
+      if (works && !isTiny && at == 'files:own' && !core.holds)
+        'stop sharing': () async {
+          final stops = chance(0.5);
+          await press(find.text('Stop sharing'));
+          expect(core.shares.any((f) => f.share == 'own'), isTrue);
+          await press(
+            stops ? find.text('Stop sharing').last : find.text('Cancel'),
+          );
+          expect(core.shares.any((f) => f.share == 'own'), !stops);
+          m.hear();
+        },
+      if (!core.holds)
+        'the core is slow': () async {
+          core.holds = true;
+        }
+      else ...{
+        'an old answer comes': () async {
+          final old = [
+            for (final view in core.views)
+              FolderViewAskDto(
+                key: view.key,
+                question: FolderQuestionDto(
+                  place: view.question.place,
+                  share: view.question.share,
+                  path: view.question.path,
+                  words: '${view.question.words}f',
+                  notHere: view.question.notHere,
+                  order: view.question.order,
+                  descending: view.question.descending,
+                ),
+                limit: view.limit,
+              ),
+          ];
+          core.answer(old);
+          await settle();
+        },
+        'the core answers': () async {
+          core.holds = false;
+          await happens(() {});
+        },
+      },
+      if (core.shares.isNotEmpty)
+        'a file is added': () async {
+          final folder = pick([
+            for (final folder in core.shares)
+              if (!folder.mine || core.shares.length == 1) folder,
+            // Above what somebody reads it matters most.
+            for (final folder in core.shares)
+              if (isFiles && m.question(at).share == folder.share) ...[
+                folder,
+                folder,
+                folder,
+              ],
+          ]);
+          await happens(() {
+            folder.lists++;
+            folder.files.insert(
+              0,
+              file('a${_made++}.mkv')..change = FileChangeDto.added,
+            );
+          });
+        },
+      if (!core.holds && free.isNotEmpty)
+        for (final (name, does) in <(String, void Function(StagedFile))>[
+          (
+            'a file changes',
+            (f) {
+              f
+                ..content = '${f.content}+'
+                ..change = FileChangeDto.changed;
+            },
+          ),
+          ('a file goes', (f) => f.change = FileChangeDto.gone),
+          ('a file is ready', (f) => f.ready = true),
+          ('a file is not ready', (f) => f.ready = false),
+          ('a file is got elsewhere', (f) => f.use = FileStateDto.saved),
+        ])
+          name: () async {
+            // Mostly one that is ticked, or framed: it matters there.
+            final chosen = [
+              for (final one in free)
+                if (m.ticks.containsKey((one.$1.share, one.$2.path)) ||
+                    view?.frame == (one.$1.share, one.$2.path, false))
+                  one,
+            ];
+            final (folder, file) = pick(
+              chosen.isNotEmpty && chance(0.7) ? chosen : free,
+            );
+            await happens(() {
+              folder.lists++;
+              does(file);
+            });
+          },
+      if (!core.holds && used.isNotEmpty)
+        'a file goes on': () async {
+          final (_, file) = pick(used);
+          final state = pick(const [
+            FileStateDto.fetching,
+            FileStateDto.nobodyOnline,
+            FileStateDto.noRoom,
+            FileStateDto.saved,
+          ]);
+          await happens(() {
+            file
+              ..use = state
+              ..done = file.size ~/ 2;
+          });
+        },
+      if (!core.holds && core.shares.length > 1)
+        'a folder is no longer shared': () async {
+          final share = pick(core.shares);
+          await happens(() => core.shares.remove(share));
+        },
+    };
+    // What others do is a third of it, and what was rare so far comes first.
+    final others = deeds.keys.where(_byOthers.hasMatch).toList();
+    final own = [
+      for (final name in deeds.keys)
+        if (!others.contains(name)) name,
+    ];
+    final from = chance(0.33) ? others : own;
+    final rare = [
+      for (final name in from)
+        if ((seen[name] ?? 0) < 25) name,
+    ];
+    final name =
+        // What was meant to begin with may not be possible here.
+        given != null && deeds.containsKey(given)
+        ? given
+        : pick<String>(rare.isNotEmpty && chance(0.6) ? rare : from);
+    history.add('$name in $at');
+    count(name);
+    await deeds[name]!();
+  }
+
+  static final _byOthers = RegExp('^a (file|folder) (is|goes|changes)');
+
+  void count(String name) => seen[name] = (seen[name] ?? 0) + 1;
+
+  Future<void> openView({required bool beside, String? given}) async {
+    final key =
+        given ??
+        pick<String>([
+          'files:new',
+          'files:all',
+          'files:here',
+          for (final folder in core.shares) 'files:${folder.share}',
+          for (final folder in core.shares)
+            if (folder.files.any((file) => file.path.startsWith('In/')))
+              'files:${folder.share}/In',
+        ]);
+    history.last += ' $key';
+    final line = byId(key);
+    final isClicked = isWide && line.evaluate().isNotEmpty;
+    if (isClicked) {
+      await tester.ensureVisible(line);
+      Future<void> deed() => press(line);
+      beside ? await shifted(deed) : await deed();
+    } else {
+      store.dispatch(OpenFiles(key, beside: beside));
+      await settle();
+    }
+    // Without a click, the keyboard stays where it is.
+    if (m.views[m.at] case final left?
+        when m.at != key && (isClicked || !beside)) {
+      left.isTyping = false;
+    }
+    m.show(key, beside: beside);
+  }
+}
+
+void main() {
+  testWidgets(
+    'the shared folders show what people did',
+    (tester) async {
+      final seen = <String, int>{};
+      final took = Stopwatch()..start();
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var runs = 0, shortest = 1 << 30;
+      await checkProperty(
+        (tc) async {
+          if (++runs % 50 == 0 && runs <= 300) {
+            debugPrint('$runs after ${took.elapsed}');
+          }
+          final world = _World(tc, tester, seen);
+          try {
+            await world.start();
+            world.compare();
+            for (final deed in await world.begin()) {
+              await world.step(deed);
+              world.compare();
+            }
+            for (var n = tc.draw(integers(min: 1, max: 16)); n > 0; n--) {
+              await world.step();
+              world.compare();
+            }
+          } on HegelStopTest {
+            rethrow;
+          } on Object catch (e, stack) {
+            // Each shorter one as it is found, should the run be ended.
+            if (world.history.length < shortest) {
+              shortest = world.history.length;
+              debugPrint('RED $e\nafter ${world.history.join('; ')}');
+              debugPrint(
+                '$stack'
+                    .split('\n')
+                    .where(
+                      (l) =>
+                          l.contains('files_history') ||
+                          l.contains('files_model'),
+                    )
+                    .take(4)
+                    .join('\n'),
+              );
+            }
+            rethrow;
+          } finally {
+            await tester.pumpWidget(const SizedBox());
+            world.store.dispose();
+          }
+        },
+        testCases: 100,
+        seed: 77,
+      );
+      debugPrint('$seen');
+      const deeds = [
+        'open',
+        'open beside',
+        'close',
+        'the other pane',
+        'the next 500',
+        'a line while the ticked are out',
+        'a line beside a tick that waits',
+        'a late answer of a dialog',
+        'type',
+        'a kind or not here',
+        'order',
+        'press a line',
+        'scroll',
+        'tick',
+        'tick with Shift',
+        'Ctrl+A',
+        'arrow',
+        'Enter or Space',
+        'Escape',
+        'get the ticked',
+        'clear',
+        'get the ticked, refused',
+        'a button of a line',
+        'mark as seen',
+        'a late list stays new',
+        'follow',
+        'an old answer comes',
+        'the core answers',
+        'share a folder',
+        'stop sharing',
+        'look again',
+        'the own folder tells more',
+        'own words',
+        'a file is added',
+        'a file changes',
+        'a file goes',
+        'the framed file leaves the list',
+        'a file is ready',
+        'a file is not ready',
+        'a file is got elsewhere',
+        'a file goes on',
+        'a folder is no longer shared',
+        'the place stays',
+      ];
+      expect([
+        for (final deed in deeds)
+          if (!seen.containsKey(deed)) deed,
+      ], isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+}

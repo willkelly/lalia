@@ -16,8 +16,12 @@ command for your system:
   openSUSE              sudo zypper install libgtk-3-0 Mesa-libGL1 Mesa-libEGL1 Mesa-libGLESv2-2 Mesa-dri
 
 A NEWER VERSION
-Close Lalia, delete the folder "lalia" and unpack the new archive in its place.
-Your messages and keys stay, because they are not in that folder.
+Close Lalia and unpack the new archive in the same place, over the folder "lalia".
+The version before stays in it, and opens by itself if the new one cannot start.
+Your messages and keys are not in that folder.
+If a new version hangs and cannot be closed: restart the computer, delete the
+file with its number that ends in ".chosen" in the folder "versions", for example
+"versions/8.chosen", and start Lalia. The version before opens.
 
 YOUR DATA
 Your messages and keys are in ~/.local/share/lalia-profiles. Never send the folders
@@ -27,5 +31,5 @@ If something does not work, send only the newest file there whose name ends in
 names, keys or addresses.
 
 Lalia is free software under the GNU AGPL, version 3 or later, without any
-warranty. See LICENSE.txt. The source code and all other parts are named in
-THIRD-PARTY.txt.
+warranty. See LICENSE.txt in the newest folder of "versions". The source code and
+all other parts are named in THIRD-PARTY.txt there.

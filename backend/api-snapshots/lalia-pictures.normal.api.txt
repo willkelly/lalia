@@ -1,0 +1,42 @@
+  pub field lalia_pictures::Pixels.rgba: Vec<u8>
+  pub field lalia_pictures::Pixels.shape: Shape
+  pub field lalia_pictures::Shape.height: u32
+  pub field lalia_pictures::Shape.width: u32
+  variant lalia_pictures::Place::Clean
+  variant lalia_pictures::Place::MayHold
+  variant lalia_pictures::Place::Removed(Vec<u8>)
+  variant lalia_pictures::Place::Unknown
+  variant lalia_pictures::Place::Unreadable
+impl Clone for lalia_pictures::Pixels
+impl Clone for lalia_pictures::Place
+impl Clone for lalia_pictures::Shape
+impl Copy for lalia_pictures::Shape
+impl Debug for lalia_pictures::Pixels
+impl Debug for lalia_pictures::Place
+impl Debug for lalia_pictures::Shape
+impl Eq for lalia_pictures::Pixels
+impl Eq for lalia_pictures::Place
+impl Eq for lalia_pictures::Shape
+impl PartialEq for lalia_pictures::Pixels
+impl PartialEq for lalia_pictures::Place
+impl PartialEq for lalia_pictures::Shape
+impl StructuralPartialEq for lalia_pictures::Pixels
+impl StructuralPartialEq for lalia_pictures::Place
+impl StructuralPartialEq for lalia_pictures::Shape
+pub const lalia_pictures::MAX_BYTES: u64
+pub enum lalia_pictures::Place
+pub fn lalia_pictures::decode(bytes: &[u8], side: u32) -> Option<Pixels>
+pub fn lalia_pictures::ending(bytes: &[u8]) -> Option<&'static str>
+pub fn lalia_pictures::is_whole(bytes: &[u8]) -> bool
+pub fn lalia_pictures::named_like_a_place(name: &str) -> bool
+pub fn lalia_pictures::pasted(bytes: Vec<u8>) -> Vec<u8>
+pub fn lalia_pictures::shape(bytes: &[u8]) -> Option<Shape>
+pub fn lalia_pictures::without_place(bytes: &[u8]) -> Place
+pub lalia_pictures::Shape::fn new(width: u32, height: u32) -> Option<Self>
+pub mod lalia_pictures
+pub struct lalia_pictures::Pixels
+pub struct lalia_pictures::Shape
+pub use lalia_pictures::Place (= place::Place)
+pub use lalia_pictures::is_whole (= place::is_whole)
+pub use lalia_pictures::named_like_a_place (= place::named_like_a_place)
+pub use lalia_pictures::without_place (= place::without_place)

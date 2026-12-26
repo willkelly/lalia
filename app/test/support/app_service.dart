@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/devices.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/service.dart';
 import 'package:lalia/core/service_io.dart';
@@ -39,6 +40,10 @@ class FaultyService extends ServiceIo {
 
   /// The last refusal. An old roster is none: the app asks again.
   String? refused;
+
+  /// The last answer was only that the app has an old roster, so nothing has
+  /// been changed.
+  bool old = false;
 
   /// The roster of an answer, until it is saved.
   Object? brought;
@@ -80,7 +85,8 @@ class FaultyService extends ServiceIo {
       return reply;
     }
     final word = reply['refused'] as String?;
-    refused = word == 'stale' ? null : word;
+    old = word == 'stale';
+    refused = old ? null : word;
     brought = reply['roster'];
     return reply;
   }
@@ -94,19 +100,46 @@ class FaultyService extends ServiceIo {
   }
 }
 
+/// Asks [service] for [core], as its list of devices does: for the newest
+/// roster, or for [act] on [target]. The word of a refusal, or null.
+Future<String?> askFor(
+  FrbCore core,
+  FaultyService service, [
+  DeviceAct? act,
+  String? target,
+]) {
+  final port = DevicesIo(core.opened.sessionId, service);
+  return askService(
+    service,
+    act == null ? 'read' : 'change',
+    ask: () => port.ask((act: act, target: target, seen: const [])),
+    take: port.take,
+    check: () {},
+  );
+}
+
 /// A new device of [person], with its profile in [folder].
-Future<FrbCore> joinAs(SignInService online, int person, String folder) async {
+Future<FrbCore> joinAs(
+  SignInService online,
+  int person,
+  String folder, {
+  String name = 'Åsa',
+  int limit = 200,
+}) async {
   final secret = 'secret'.padRight(43, 'x');
   final code = online.login(person, SignInService.challenge(secret));
   final login = {'code': code['code']!, 'secret': secret};
   final account = Account.of(online.post('ask', login));
   final io = SignInIo(environment: const {'LALIA_V2_LOCAL_ONLY': '1'});
-  final prepared = await io.prepare(folder, 'Åsa', account, (_) {});
+  final prepared = await io.prepare(folder, name, account, (_) {});
   final reply = online.post('join', {
     ...login,
     'request': base64Encode(prepared.request!),
   });
   expect(reply['refused'], isNull);
   final roster = base64Decode(reply['roster']! as String);
-  return await io.join(folder, account, roster, (_) {}) as FrbCore;
+  final core = await io.join(folder, account, roster, null, (_) {}) as FrbCore;
+  if (limit == 200) return core;
+  await core.close();
+  return FrbCore.openLocal(dataDir: folder, localOnly: true, limit: limit);
 }

@@ -20,15 +20,20 @@ impl Observer {
 
 impl Node {
     pub async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>> {
-        let node = Self::launch_with_writer(setup, None, Some(relays)).await?;
+        let node = Self::launch_with_writer(setup, None, Some(Arc::new(relays))).await?;
         node.start_worker();
         Ok(node)
+    }
+
+    /// Only while one stands. After a close another one takes its place.
+    pub fn endpoint(&self) -> iroh::Endpoint {
+        self.online().expect("an open endpoint").endpoint
     }
 
     /// Without relays there is nobody to ask where a peer is.
     pub fn add_address(&self, addr: iroh::EndpointAddr) -> Result<()> {
         let peer = DeviceId::from_bytes(*addr.id.as_bytes());
-        self.endpoint
+        self.endpoint()
             .address_lookup()?
             .add(MemoryLookup::from_endpoint_info([addr]));
         self.with_links(|links, _| links.keeper.news(peer))?;
@@ -40,36 +45,140 @@ impl Node {
         self.running().store.files()
     }
 
+    /// The next look through a shared folder gets no answer from the drive
+    /// until something is sent.
+    pub fn hold_next_look(&self) -> std::sync::mpsc::Sender<()> {
+        self.folders.hold_next_look()
+    }
+
+    pub async fn look_is_held(&self) {
+        let mut held = self.folders.probe.held.subscribe();
+        held.wait_for(|&held| held).await.expect("the node is open");
+    }
+
+    /// Wait until no look is left, also none that begins again, and every file
+    /// that they found is read.
+    pub async fn looks_end(&self) -> Result<()> {
+        let mut changed = self.watch_files();
+        while self.folders.is_looking(self.driver.clock.now()) {
+            changed.changed().await?;
+        }
+        Ok(())
+    }
+
+    /// When the next own folder is looked through by itself, a file in one is
+    /// asked again, or a list goes out.
+    pub fn folders_due(&self) -> Option<u64> {
+        self.folders.due()
+    }
+
+    /// From the next look on. None: as many as this computer has.
+    pub fn set_watches(&self, watches: Option<folders::observe::Watches>) {
+        *files::locked(&self.folders.probe.watches) = watches;
+    }
+
+    /// What the last looks have found is asked again now, not in a minute. For
+    /// a test that runs by the time of the computer.
+    pub fn end_folder_minute(&self) {
+        self.folders.end_minute();
+    }
+
+    /// Wait until the system has told of a change in an own folder.
+    pub async fn folder_noticed(&self) {
+        let mut heard = self.folders.probe.heard.subscribe();
+        while !self.folders.is_noticed() {
+            heard.changed().await.expect("the node is open");
+        }
+    }
+
+    /// Every path that the system has told of since the last call, up to this
+    /// one.
+    pub async fn folder_news(&self, last: &str) -> BTreeSet<String> {
+        let mut heard = self.folders.probe.heard.subscribe();
+        let done = heard.wait_for(|heard| heard.contains(last)).await;
+        drop(done.expect("the node is open"));
+        self.folders.probe.heard.send_replace(BTreeSet::new())
+    }
+
+    /// Wait until the lists of all folders are those that the chats name now,
+    /// and those that the person has seen.
+    pub async fn lists_read(&self) -> Result<()> {
+        let (state, files) = (*self.watch_state().borrow(), *self.watch_files().borrow());
+        let mut read = self.folders.probe.read.subscribe();
+        read.wait_for(|read| read.is_some_and(|read| read.0 >= state && read.1 >= files))
+            .await?;
+        // A list can be seen without another change of the table of files.
+        while !self.sees_as_saved()? {
+            read.changed().await?;
+        }
+        Ok(())
+    }
+
+    /// Wait until the open views of folders show all that is known now.
+    pub async fn views_answered(&self) -> Result<()> {
+        let mut answered = self.folders.probe.answered.subscribe();
+        let now = |answered: &(u64, u64)| {
+            *answered == (*self.folders.asks.borrow(), *self.watch_files().borrow())
+        };
+        answered.wait_for(now).await?;
+        Ok(())
+    }
+
     /// Wait until requests are judged by all that is saved now.
     pub async fn files_loaded(&self) -> Result<()> {
+        self.files_until(|| Ok(*self.files.rows() == self.file_table()?))
+            .await
+    }
+
+    /// Wait until the files say so. A closed node says nothing any more.
+    async fn files_until(&self, so: impl Fn() -> Result<bool>) -> Result<()> {
         let mut changed = self.watch_files();
-        while *self.files.rows() != self.file_table()? {
-            changed.changed().await?;
+        while !so()? {
+            tokio::select! {
+                news = changed.changed() => news?,
+                () = self.inputs.closed() => anyhow::bail!("the node is closed"),
+            }
         }
         Ok(())
     }
 
     /// Wait until this peer and this device can ask each other for files.
     pub async fn files_linked(&self, peer: DeviceId) -> Result<()> {
-        let mut changed = self.watch_files();
-        while !self.files.is_linked(peer) {
-            changed.changed().await?;
-        }
-        Ok(())
+        self.files_until(|| Ok(self.files.is_linked(peer))).await
+    }
+
+    /// What the files still do by themselves.
+    pub fn files_move(&self) -> Option<&'static str> {
+        let loaded = || *self.files.rows() == self.running().store.files().expect("the table");
+        self.files
+            .moves()
+            .or_else(|| (!loaded()).then_some("the table of files"))
+    }
+
+    /// What their store still has to let go, for the text of a failure.
+    pub fn files_leave(&self) -> String {
+        self.files.leaves()
+    }
+
+    /// Wait until they do nothing more, also in their store.
+    pub async fn files_rest(&self) -> Result<()> {
+        self.files.rests(self).await
     }
 
     /// Wait until no fetch runs over a Link that has ended.
     pub async fn fetches_ended(&self) -> Result<()> {
-        let mut changed = self.watch_files();
-        while self.files.has_outlived() {
-            changed.changed().await?;
-        }
-        Ok(())
+        self.files_until(|| Ok(!self.files.has_outlived())).await
     }
 
     /// The next device that asks for a file finds it unreadable, once.
     pub fn fail_next_file_read(&self) {
         self.files.fail_next_read();
+    }
+
+    /// The store refuses the next file that has been loaded, once. The
+    /// database still works.
+    pub fn fail_next_file_write(&self, reason: String) {
+        self.files.fail_next_write(reason);
     }
 
     /// Every content of the file store that is not empty, after it has let go
@@ -96,18 +205,48 @@ impl Node {
     }
 
     /// Files may take so much more on the disk. None: what the system says.
-    pub fn set_free_room(&self, over: Option<i64>) {
+    pub async fn set_free_room(&self, over: Option<i64>) -> Result<()> {
         self.files.set_free_room(over);
-        self.files.try_again();
+        self.try_files_again().await
     }
 
     /// The disk has so much beside the reserve, and the files lie on it.
-    pub fn set_disk_size(&self, size: u64) {
+    pub async fn set_disk_size(&self, size: u64) -> Result<()> {
         self.files.set_disk_size(size);
-        self.files.try_again();
+        self.try_files_again().await
     }
 
     /// Happens once, after the next file was judged and before it is copied.
+    /// Chosen files stay where they are, also in the folders of a test.
+    pub fn set_files_stay(&self, stay: bool) {
+        self.files.set_stays(stay);
+    }
+
+    /// Clear what no file needs, as after each change of the files.
+    pub async fn clear_check_values(self: &Arc<Self>) -> Result<()> {
+        self.files.clear_now(self).await
+    }
+
+    pub async fn look_at_files(&self) -> Result<()> {
+        self.files.look_at_all(self).await
+    }
+
+    /// While this is locked no disk answers, for files that are given from
+    /// where they lie.
+    pub fn disk_holds(&self) -> Arc<std::sync::Mutex<()>> {
+        self.files.disk_holds()
+    }
+
+    /// Only files under this path wait for `disk_holds`, and the first `pass`
+    /// reads there do not. The answer hears of each that begins to wait.
+    pub fn only_hung(
+        &self,
+        under: std::path::PathBuf,
+        pass: usize,
+    ) -> std::sync::mpsc::Receiver<()> {
+        self.files.set_hung(under, pass)
+    }
+
     pub fn before_next_copy(&self, change: impl FnOnce() + Send + 'static) {
         self.files.before_next_copy(Box::new(change));
     }
@@ -116,12 +255,65 @@ impl Node {
         self.files.set_room()
     }
 
-    /// When a waiting file is tried again.
-    pub fn files_due(&self) -> Option<u64> {
-        self.files.next_due(self.driver.clock.now())
+    /// How often the database refused a step of the files, which run whenever
+    /// they can.
+    pub fn files_refused(&self) -> u64 {
+        self.files.refused_steps()
     }
 
-    fn running(&self) -> shared::Held<'_> {
+    /// Whether a file was refused, since the last such question, while a step of
+    /// the files was under way. That step can still take the file once more.
+    pub fn missed_file_refusal(&self) -> bool {
+        self.files.missed_refusal()
+    }
+
+    /// The commits since the last such question that ended a refusal of files,
+    /// for the text of a failure.
+    pub fn file_proofs(&self) -> Vec<&'static std::panic::Location<'static>> {
+        self.files.proofs()
+    }
+
+    /// Commits that say nothing about the store: of files on their way, and of
+    /// sessions that still compare. The writer counts each before it goes on.
+    pub fn files_noted(&self) -> usize {
+        let _writer = self.running();
+        self.files.notes_kept()
+    }
+
+    /// When the one timer for faults is due.
+    pub fn retry_due(&self) -> Option<u64> {
+        self.running().retry.due()
+    }
+
+    /// When a chat whose preparation failed gets its next turn. It has a wait of
+    /// its own (`core-tables.md`, T1).
+    pub fn rebuild_due(&self) -> Option<u64> {
+        self.running().worker.next_due_ms()
+    }
+
+    /// The three waits in words, for the message of a test.
+    pub fn waits(&self) -> String {
+        format!("{:?}", self.running().retry)
+    }
+
+    /// The same without the folders of the files.
+    pub fn store_due(&self) -> Option<u64> {
+        self.running().retry.store_due()
+    }
+
+    /// When a file that waits for a folder or the database is tried again.
+    pub fn files_due(&self) -> Option<u64> {
+        let s = self.running();
+        let saved = s.work.stalled.contains_key(&WorkItem::Files);
+        let saved = saved.then(|| s.retry.own.due());
+        saved
+            .flatten()
+            .into_iter()
+            .chain(s.retry.folders.due())
+            .min()
+    }
+
+    pub(super) fn running(&self) -> shared::Held<'_> {
         self.state.lock().expect("a test looks into a running node")
     }
 
@@ -134,11 +326,6 @@ impl Node {
     pub fn while_locked(&self, wait: impl FnOnce()) {
         let _state = self.state.lock().unwrap();
         wait();
-    }
-
-    /// Announces every change of the jobs, of a pair and of its stream.
-    pub fn watch_progress(&self) -> watch::Receiver<()> {
-        self.running().progress.subscribe()
     }
 
     pub fn live_streams(&self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)> {
@@ -180,8 +367,9 @@ impl Node {
         self.input(move |s| {
             ensure!(s.store.is_readable(a)?, "rebuild denied");
             let version = s.store.view_version();
+            let before = s.store.changes();
             s.store.start_chat_rebuild_version(a, version)?;
-            s.work_ready();
+            s.saved(s.store.changes() > before, None);
             s.reconcile(WorkItem::Rebuild(a));
             s.work.notify.notify_one();
             s.progress.send_replace(());

@@ -52,8 +52,8 @@ impl Read<'_> {
         // each rejected sender is a listed device.
         let mut after = Vec::new();
         let mut stmt = self.db.prepare(
-            "SELECT sender,id FROM sync_records WHERE a=? AND signer=? AND recipient=?
-             AND sender>? AND kind=1 AND damage IS NULL ORDER BY sender,id LIMIT 1",
+            "SELECT (SELECT id FROM names WHERE short=sender),id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND recipient=(SELECT short FROM names WHERE id=?)
+             AND sender>ifnull((SELECT short FROM names WHERE id=?),0) AND kind=1 AND damage IS NULL ORDER BY sender,id LIMIT 1",
         )?;
         while let Some((s, id)) = stmt
             .query_row(
@@ -72,11 +72,11 @@ impl Read<'_> {
             // In a DM only listed member devices can supply the edge.
             // Skip arbitrarily many invented sender ids by exact seeks.
             let mut exact = self.db.prepare(
-                "SELECT id FROM sync_records WHERE a=? AND signer=? AND recipient=?
-                 AND sender=? AND kind=1 AND damage IS NULL ORDER BY id LIMIT 1",
+                "SELECT id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND recipient=(SELECT short FROM names WHERE id=?)
+                 AND sender=(SELECT short FROM names WHERE id=?) AND kind=1 AND damage IS NULL ORDER BY id LIMIT 1",
             )?;
             for sender in trust.roster().known_devices() {
-                if sender > s
+                if sender != s
                     && trust.wrap_roles(a, from, sender, to)
                     && let Some(id) = exact
                         .query_row(
@@ -131,7 +131,6 @@ impl Batch<'_, '_> {
             if was.reads && !now.reads {
                 self.pending.retire.insert(a);
                 changed = true;
-                break;
             }
             changed |= was.reads != now.reads
                 || was.writes != now.writes
@@ -139,9 +138,6 @@ impl Batch<'_, '_> {
                     && (old.device_enc_key(d) != new.device_enc_key(d)
                         || old.device_owner(d) != new.device_owner(d)
                         || old.device_provenance(d) != new.device_provenance(d)));
-            if changed {
-                continue;
-            }
             // A historical signer or key sender need not be a reader.
             // Test the two roles independently with the local writer as
             // the other endpoint; only saved facts can be affected.
@@ -156,18 +152,29 @@ impl Batch<'_, '_> {
                     t.covers(a, d, local, local),
                 )
             };
+            let signed = || {
+                exists(
+                    "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND kind=1 LIMIT 1",
+                )
+            };
+            // A full peer refuses these wraps now. Nothing that they open
+            // may go there before the wraps of this device.
+            if signs(before).1 && !signs(after).1 && signed()? {
+                self.pending.lost.insert(a);
+                changed = true;
+            }
+            if changed {
+                continue;
+            }
             let sender_changed =
                 before.wrap_roles(a, local, d, local) != after.wrap_roles(a, local, d, local);
             changed = ((sender_changed || old.is_known_device(d) != new.is_known_device(d))
                 && exists("SELECT 1 FROM sync_installed WHERE a=? AND sender=? LIMIT 1")?)
                 || (sender_changed
                     && exists(
-                        "SELECT 1 FROM sync_records WHERE a=? AND sender=? AND kind=1 LIMIT 1",
+                        "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND kind=1 LIMIT 1",
                     )?)
-                || (signs(before) != signs(after)
-                    && exists(
-                        "SELECT 1 FROM sync_records WHERE a=? AND signer=? AND kind=1 LIMIT 1",
-                    )?);
+                || (signs(before) != signs(after) && signed()?);
         }
         if changed {
             self.pending.share.insert(a);
@@ -235,6 +242,15 @@ impl Batch<'_, '_> {
                 [a.as_bytes()],
             )?;
         }
+        // A chat can wait for Share, but none waits for seals.
+        for (a, s) in std::mem::take(&mut self.pending.seals) {
+            self.queue(JobKind::Seals, Some(a), Some(s))?;
+        }
+        for a in std::mem::take(&mut self.pending.given) {
+            if self.given_away(a)? {
+                self.pending.retire.insert(a);
+            }
+        }
         let Policy(seen) = &*self.state.policy;
         if staged.is_none() && self.pending.retire.is_empty() && self.state.policy == before.policy
         {
@@ -260,6 +276,39 @@ impl Batch<'_, '_> {
         self.effects.key_book_changed = true;
         self.state.keys = KeyBase::of(&book);
         Ok(())
+    }
+
+    /// Whether somebody has the own sending key who may not read what comes
+    /// next. Everybody's wraps count. In a private chat a friend may have
+    /// confirmed a device that still waits here, so who is confirmed counts
+    /// for own wraps only. A damaged wrap still tells.
+    fn given_away(&self, a: AudienceId) -> Result<bool> {
+        let local = self.state.config.local;
+        let book = crate::store::key_book(self.tx)?;
+        let mut keys = book.keys.iter();
+        let Some(key) = keys.find(|k| k.audience_id == a && k.is_outbound) else {
+            return Ok(false);
+        };
+        let eligible = self.read().readers(a)?.eligible;
+        let mut stmt = self.tx.prepare(
+            "SELECT s.id,d.id FROM sync_records r INDEXED BY sync_wraps
+             JOIN names s ON s.short=r.signer JOIN names d ON d.short=r.recipient
+             WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?)
+             AND key_id=(SELECT short FROM names WHERE id=?) AND kind=1",
+        )?;
+        let mut rows = stmt.query(params![
+            a.as_bytes(),
+            local.as_bytes(),
+            key.key_id.as_bytes()
+        ])?;
+        while let Some(r) = rows.next()? {
+            let by = DeviceId::from_bytes(r.get(0)?);
+            let to = DeviceId::from_bytes(r.get(1)?);
+            if !self.state.trust.rights(to, a).reads || (by == local && !eligible.contains(&to)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -361,8 +410,9 @@ impl Read<'_> {
              ORDER BY sender,key_id LIMIT 1",
         )?;
         let mut coverage = self.db.prepare(
-            "SELECT signer FROM sync_records WHERE a=? AND recipient=? AND sender=? AND key_id=?
-             AND signer>? AND kind=1 AND damage IS NULL ORDER BY signer,id LIMIT 1",
+            "SELECT s.id FROM sync_records r INDEXED BY sync_coverage CROSS JOIN names s ON s.short=r.signer
+             WHERE a=(SELECT short FROM names WHERE id=?) AND recipient=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND key_id=(SELECT short FROM names WHERE id=?)
+             AND s.id>? AND kind=1 AND damage IS NULL ORDER BY s.id LIMIT 1",
         )?;
         // An empty seek ends a reader or tuple and consumes no row.
         for &d in readers.eligible.range(cursor.reader..) {
@@ -406,7 +456,7 @@ impl Read<'_> {
 
     fn coverage(
         &self,
-        stmt: &mut rusqlite::Statement<'_>,
+        stmt: &mut crate::db::Statement<'_>,
         a: AudienceId,
         need: Need,
         signer: &mut Option<DeviceId>,
@@ -479,7 +529,6 @@ impl Batch<'_, '_> {
         &mut self,
         page: &SharePage,
         wraps: &[SignedEnvelope],
-        received: i64,
     ) -> Result<()> {
         if !Arc::ptr_eq(&self.state.trust, &page.trust)
             || !Arc::ptr_eq(&self.state.keys.0, &page.keys.0)
@@ -496,7 +545,7 @@ impl Batch<'_, '_> {
         for (need, env) in missing.into_iter().zip(wraps) {
             ensure!(self.signed_need(a, env)? == need, "wrong share wrap");
             ensure!(
-                self.record(a, env, None, None, received)? == Outcome::Stored,
+                self.record(a, env, None, None)? == Outcome::Stored,
                 "share refused"
             );
         }
@@ -508,7 +557,6 @@ impl Batch<'_, '_> {
         a: AudienceId,
         env: &SignedEnvelope,
         plan: &TxPlan,
-        received: i64,
     ) -> Result<()> {
         let sender = self.state.config.local;
         let key = self.state.trust.entry(a, env).map_err(invalid)?.key_id();
@@ -544,7 +592,7 @@ impl Batch<'_, '_> {
                 return Err(CommitError::Stale.into());
             }
             ensure!(
-                self.record(a, &wrap, None, None, received)? == Outcome::Stored,
+                self.record(a, &wrap, None, None)? == Outcome::Stored,
                 "command wrap refused"
             );
         }

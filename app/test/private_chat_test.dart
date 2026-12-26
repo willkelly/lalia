@@ -171,7 +171,7 @@ void main() {
           ], seq: sent.seq),
         ),
       );
-      expect(answer.whereType<FetchPreview>(), isEmpty, reason: chat);
+      expect(answer.whereType<SendCommand>(), isEmpty, reason: chat);
       act(DraftChanged(chat, 'x' * (networkTextLimit + 1), 0, 0));
       expect(s.canPostDraft(chat), isFalse, reason: chat);
     }

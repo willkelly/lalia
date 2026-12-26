@@ -1,8 +1,0 @@
-{
-  "name": "lalia-ux",
-  "license": "AGPL-3.0-or-later",
-  "private": true,
-  "devDependencies": {
-    "@antithesishq/bombadil": "0.8.1"
-  }
-}

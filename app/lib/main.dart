@@ -3,28 +3,26 @@ import 'dart:math';
 import 'dart:ui' show AppExitType;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart' show ServicesBinding;
 
 import 'core/core.dart';
 import 'core/devices.dart';
-import 'core/open_web.dart' if (dart.library.io) 'core/open_io.dart';
-import 'core/preview_web.dart' if (dart.library.io) 'core/preview.dart';
+import 'core/locked.dart';
+import 'core/open_io.dart';
 import 'core/sign_in.dart';
-import 'core/sign_in_web.dart' if (dart.library.io) 'core/sign_in_io.dart';
+import 'core/sign_in_io.dart';
+import 'core/version_notice.dart';
 import 'ui/app.dart';
 import 'ui/devices.dart';
 import 'ui/key_fence.dart';
 import 'ui/licenses.dart';
+import 'ui/locked_screen.dart';
+import 'ui/model.dart' show Unsent;
 import 'ui/player_channel.dart';
 import 'ui/private_fonts.dart';
 import 'ui/sign_in_screen.dart';
 import 'ui/store.dart';
 import 'ui/theme.dart';
-
-/// Build with `--dart-define=LALIA_SEMANTICS=true` to keep the semantics
-/// tree on from the start, which browser-driven UI tests rely on.
-const bool forceSemantics = bool.fromEnvironment('LALIA_SEMANTICS');
 
 /// A fresh prefix for this run's message and operation ids.
 String newClientId() {
@@ -45,7 +43,6 @@ Future<void> main() async {
       ServicesBinding.instance.exitApplication(AppExitType.cancelable),
     ),
   );
-  if (forceSemantics) SemanticsBinding.instance.ensureSemantics();
   runApp(
     firstScreen(await openCore(onDraining: () => runApp(waitingScreen()))),
   );
@@ -62,6 +59,7 @@ class LaliaStart extends StatefulWidget {
     this.port = signInPort,
     this.devices = devicesPort,
     this.open = openCore,
+    this.goOn = goOnWithoutIt,
   });
 
   final Core? core;
@@ -71,6 +69,9 @@ class LaliaStart extends StatefulWidget {
   /// Opens the profile that a start opens.
   final Future<Core?> Function() open;
 
+  /// The same after the person gave up its damaged database.
+  final Future<Core?> Function() goOn;
+
   @override
   State<LaliaStart> createState() => _LaliaStartState();
 }
@@ -79,6 +80,20 @@ class _LaliaStartState extends State<LaliaStart> {
   Store? _store;
   Devices? _devices;
   SignIn? _signIn;
+  LockedCore? _locked;
+
+  /// What was in the text boxes when the chats went from the screen.
+  List<Unsent> _unsent = const [];
+
+  /// Why the question can lead nowhere now.
+  String? _notClosed;
+
+  /// The end of the core that had the chats open.
+  Future<void> _closed = Future.value();
+
+  /// About the version. It stays until the person closes it.
+  VersionNotice? _notice;
+  final _noticeScroll = ScrollController();
 
   /// Whether there were chats before this sign-in.
   bool _again = false;
@@ -90,17 +105,21 @@ class _LaliaStartState extends State<LaliaStart> {
   }
 
   void _show(Core? core) {
-    if (core is LostCore) {
+    _locked = null;
+    if (core is LockedCore) {
+      _signIn = null;
+      _locked = core;
+    } else if (core is LostCore) {
       _again = false;
       _signIn = SignIn(widget.port(), onJoined: _open, first: core.reason);
     } else if (core == null) {
       _signIn = SignIn(widget.port(), onJoined: _open);
     } else {
       _signIn = null;
+      _notice ??= noticeOfVersion(core);
       _store = Store(
         core,
         clientId: newClientId(),
-        preview: loadPreview,
         player: ChannelPlayerDevice(),
       )..addListener(_showDevices);
       _devices = switch (widget.devices(core)) {
@@ -111,8 +130,18 @@ class _LaliaStartState extends State<LaliaStart> {
   }
 
   void _showDevices() {
+    if (_store!.locked != null) {
+      // Not while the store still tells everybody else.
+      scheduleMicrotask(_lock);
+      return;
+    }
     final view = _store!.state.core;
-    _devices?.show(view.devices, view.localEndpoint, online: view.online);
+    _devices?.show(
+      view.devices,
+      view.localEndpoint,
+      online: view.online,
+      relayRefusals: view.relayRefusals,
+    );
   }
 
   Future<void> _closeDevices() async {
@@ -129,13 +158,59 @@ class _LaliaStartState extends State<LaliaStart> {
     setState(() => _show(core));
   }
 
+  /// The database turned out to be damaged. The question comes at once.
+  void _lock() {
+    final old = _store;
+    if (!mounted || old == null) return;
+    setState(() {
+      _store = null;
+      _locked = old.locked;
+      _unsent = old.unsent;
+    });
+    old.dispose();
+    _closed = () async {
+      await _closeDevices();
+      await old.core.close();
+    }()..ignore();
+  }
+
+  /// Goes on from the question, when nobody has the files open any more: only
+  /// then can they be moved.
+  Future<void> _decided(Future<Core?> Function() next) async {
+    final locked = _locked;
+    setState(() => _locked = null);
+    try {
+      await _closed;
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _locked = locked;
+        _notClosed =
+            'Lalia could not close the damaged database: $e\n\n'
+            'Nothing was changed. Close this window and open Lalia again to '
+            'choose once more.';
+      });
+      return;
+    }
+    await _open(await next());
+  }
+
   /// The profile closes first, since signing in may need its folder.
   Future<void> _signInAgain() async {
     final old = _store!;
+    await leaveChats(
+      old,
+      signInAgain,
+      () => unawaited(_toSignIn(old.core)),
+      restart: 'Restart Lalia to sign in again.',
+    );
+  }
+
+  Future<void> _toSignIn(Core left) async {
     setState(() => _store = null);
-    old.dispose();
     await _closeDevices();
-    await old.core.close();
+    // One that stopped by itself is not closed yet.
+    await left.close();
     _again = true;
     await _open(null);
   }
@@ -151,6 +226,7 @@ class _LaliaStartState extends State<LaliaStart> {
   void dispose() {
     if (_signIn case final signIn?) unawaited(signIn.close());
     unawaited(_closeDevices());
+    _noticeScroll.dispose();
     super.dispose();
   }
 
@@ -168,19 +244,66 @@ class _LaliaStartState extends State<LaliaStart> {
         SignInScreen(signIn: signIn, onBack: _again ? _back : null),
       );
     }
+    if (_locked case final locked?) {
+      return _plain(
+        LockedScreen(
+          core: locked,
+          unsent: _unsent,
+          problem: _notClosed,
+          onContinue: () => _decided(widget.goOn),
+          onSignIn: () => _decided(() async => null),
+        ),
+      );
+    }
     return _plain(const Scaffold(body: Center(child: Text('One moment…'))));
   }
 
-  /// What has to be said about the devices stands above the chats.
+  /// What has to be said about the devices and the version stands above the
+  /// chats. However much it is, half of the window stays theirs.
   Widget _around(BuildContext context, Widget? child) => ListenableBuilder(
     listenable: _store!,
     child: child,
-    builder: (context, child) => Column(
-      children: [
-        DevicesBar(store: _store!),
-        Expanded(child: child!),
-      ],
+    builder: (context, child) => LayoutBuilder(
+      builder: (context, window) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: window.maxHeight / 2),
+            // The bar tells that a button can be further down.
+            child: Scrollbar(
+              controller: _noticeScroll,
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: _noticeScroll,
+                child: _notices(),
+              ),
+            ),
+          ),
+          Expanded(child: child!),
+        ],
+      ),
     ),
+  );
+
+  Widget _notices() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      DevicesBar(store: _store!),
+      if (_notice case final notice?)
+        noticeBar([
+          Text(notice.text),
+          if (notice.choose case final choose?)
+            FilledButton(
+              onPressed: () =>
+                  setState(() => _notice = VersionNotice(choose())),
+              child: Text(notice.choice!),
+            ),
+          TextButton(
+            onPressed: () => setState(() => _notice = null),
+            child: const Text('Close'),
+          ),
+        ]),
+    ],
   );
 }
 

@@ -19,10 +19,11 @@ mod test_common;
 use evidence::Trace;
 use hegel::{TestCase, generators as gs};
 use history::History;
+use lalia_core::STORE_FORM;
 use lalia_core::sync::{Confirmation, JobKind, Need, Position};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, KeyId, NetworkId};
 use lalia_proto::seal::entry_envelope_hash;
-use lalia_proto::sender_keys::PersistedKeyBook;
+use lalia_proto::sender_keys::{PersistedKeyBook, PersistedSenderKey};
 use lalia_proto::sync::Session;
 use lalia_proto::trust::{self, Event, Readers, Trust};
 use lalia_proto::wire::SignedEnvelope;
@@ -37,8 +38,9 @@ fn incompatible_layouts_are_refused_without_writing() {
     use lalia_core::{CoreConfig, CoreStore};
     use lalia_node::builtin_features;
 
-    // Closed stores from 84a4729c: open or open_sync with these same ids,
-    // drain_checkpoints, drop. No DDL, marker edits or file conversion.
+    // Closed stores from 84a4729c, before-numbers from 0264c7482: open or
+    // open_sync with these same ids, drain_checkpoints, drop. No DDL, marker
+    // edits or file conversion.
     let mut trace = Trace::default();
     let dir = tempfile::tempdir().unwrap();
     let open = |path| {
@@ -53,6 +55,8 @@ fn incompatible_layouts_are_refused_without_writing() {
         )
     };
     drop(open(dir.path().join("current")).unwrap());
+    let older =
+        format!("the store has the form 0 and not {STORE_FORM}: its conversion did not finish");
     for (name, original, reason) in [
         (
             "legacy",
@@ -62,7 +66,12 @@ fn incompatible_layouts_are_refused_without_writing() {
         (
             "pre-recipient",
             include_bytes!("fixtures/pre-recipient.sqlite3").as_slice(),
-            "incompatible sync store: missing sync_records.recipient",
+            &older,
+        ),
+        (
+            "before-numbers",
+            include_bytes!("fixtures/before-numbers.sqlite3").as_slice(),
+            &older,
         ),
     ] {
         let path = dir.path().join(name);
@@ -1000,12 +1009,140 @@ fn a_member_who_leaves_one_channel_ends_its_key_only() {
     h.drain();
 }
 
+/// A copy of the store from before a removal still sends with a key that the
+/// removed device has. Nothing here says so until a wrap for it is back.
+#[test]
+fn a_wrap_for_somebody_who_may_not_read_gives_the_key_up() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Other {
+        Unlisted,
+        Removed,
+        /// Removed, back, and nobody here has confirmed it again.
+        Back,
+        /// Its person left the group and is still in the network.
+        Left,
+    }
+    let owned = [["S", "share.outbound", "current", "wrapOfOther", "retired"]];
+    evidence::owning("share-given", 32, &owned, |tc, trace| {
+        let mut h = History::new(trace);
+        let other = choose(
+            &tc,
+            &[Other::Unlisted, Other::Removed, Other::Back, Other::Left],
+        );
+        let r = if other == Other::Left {
+            Group
+        } else {
+            choose(&tc, &[Channel, Direct, Group, Personal])
+        };
+        h.step(Roster(Head::new().with(7, Member(1)).with(8, Member(4))));
+        if r.dm() {
+            h.step(Join(r, 2));
+        }
+        let person = if r == Personal { 1 } else { 2 };
+        let there = h.m.head.next().with(4, Member(person));
+        let removed = there.next().revoke(4);
+        if matches!(other, Other::Removed | Other::Back) {
+            h.step(Roster(there));
+            h.step(Roster(removed.clone()));
+        }
+        if other == Other::Back {
+            h.step(Roster(removed.next().with(4, Member(person))));
+        }
+        let mut to = 4;
+        if other == Other::Left {
+            to = 2;
+            h.step(Depart(to));
+        }
+        // The older key was given up at the removal. It says nothing.
+        let (key, older) = (Key(W, 11), Key(W, 12));
+        h.step(Install(vec![(r, key, true), (r, older, false)]));
+        h.drain();
+        // Anybody may have wrapped it, and nothing own need come back.
+        let by = choose(&tc, &[W, if to == 2 { 3 } else { 2 }, 7]);
+        let peer = 7;
+        h.step(Receive(r, vec![Wrap::new(by, to, older, 1)], peer));
+        h.step(Receive(r, vec![Wrap::new(by, 7, key, 2)], peer));
+        assert!(h.m.keys[&(r, key)], "given up without need");
+        let wrap = |by| Receive(r, vec![Wrap::new(by, to, key, 4)], peer);
+        if tc.draw(gs::booleans()) {
+            h.fail(wrap(by));
+        }
+        h.step(wrap(by));
+        let mut told = true;
+        if other == Other::Back {
+            // It reads a channel again. In a private chat a friend may have
+            // confirmed it, but whoever wraps it here must have done so here.
+            told = r.private() && by == W;
+            assert_eq!(h.m.keys[&(r, key)], !told);
+            if by != W {
+                // An own wrap for a right reader comes back, and with it a look
+                // at all of them. That of the friend still says nothing.
+                h.step(Receive(r, vec![Wrap::new(W, 7, key, 5)], peer));
+                assert!(h.m.keys[&(r, key)], "given up for a friend's click");
+            }
+            h.step(wrap(W));
+            told = r.private();
+        }
+        assert_eq!(h.m.keys[&(r, key)], !told);
+        if other == Other::Unlisted {
+            h.step(Roster(removed));
+        }
+        h.step(Reopen);
+        h.metadata();
+        h.drain();
+    });
+}
+
+/// In a roster that never came here a device can have come and gone, or a
+/// person can have been in one channel for a while. The second leaves no trace.
+#[test]
+fn a_missed_roster_gives_every_own_key_up() {
+    let owned = [["S", "share.outbound", "current", "missedRoster", "retired"]];
+    evidence::owning("share-missed", 32, &owned, |tc, trace| {
+        let mut h = History::new(trace);
+        let first = tc.draw(gs::integers::<u64>().min_value(1).max_value(3));
+        let mut head = Head::new().with(7, Member(1)).with(8, Member(4));
+        // The first roster of all follows on nothing.
+        head.version = first;
+        h.step(Roster(head));
+        let dm = choose(&tc, &[Direct, Group]);
+        h.step(Join(dm, 2));
+        let rooms = [Channel, Bridged, Personal, dm];
+        let keys = |from: u8| rooms.into_iter().zip(from..).map(|(r, k)| (r, Key(W, k)));
+        for (from, missed) in [
+            (11, tc.draw(gs::integers::<u64>().max_value(2))),
+            (21, tc.draw(gs::integers::<u64>().max_value(2))),
+        ] {
+            h.step(Install(keys(from).map(|(r, k)| (r, k, true)).collect()));
+            h.drain();
+            let mut next = h.m.head.next();
+            next.version += missed;
+            if from == 11 && tc.draw(gs::booleans()) {
+                next = next.with(4, Member(4)).revoke(4);
+            }
+            if tc.draw(gs::booleans()) {
+                h.fail(Roster(next.clone()));
+                assert!(keys(from).all(|key| h.m.keys[&key]));
+            }
+            h.step(Roster(next));
+            assert!(keys(from).all(|key| h.m.keys[&key] == (missed == 0)));
+            h.step(Reopen);
+            // Only one key of a chat sends at a time.
+            let mut last = h.m.head.next();
+            last.version += 1;
+            h.step(Roster(last));
+        }
+        h.metadata();
+        h.drain();
+    });
+}
+
 #[test]
 fn mixed_signed_histories() {
     let owned = [
-        ["N", "recount", "pending", "newWrap", "refused"],
-        ["N", "recount", "pending", "counted", "asksAgain"],
-        ["N", "recount", "counted", "offeredAgain", "saved"],
+        ["S", "recount", "pending", "newWrap", "refused"],
+        ["S", "recount", "pending", "counted", "asksAgain"],
+        ["S", "recount", "counted", "offeredAgain", "saved"],
     ];
     evidence::owning("share-mixed", 64, &owned, |tc, trace| {
         let mut h = History::new(trace);

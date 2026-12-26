@@ -1,6 +1,6 @@
 import 'dart:ui' show Size;
 
-import 'package:flutter/material.dart' show Focus, ListView, Scrollable;
+import 'package:flutter/material.dart' show Focus, Scrollable;
 import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -421,13 +421,8 @@ void main() {
         ]);
         store.dispatch(SelectChat(chat));
         await t.pumpAndSettle();
-        final list = find.descendant(
-          of: find.byType(Log),
-          matching: find.byType(ListView),
-        );
-        final scroll = t.widget<ListView>(list).controller!;
-        scroll.jumpTo(0);
-        await t.pumpAndSettle();
+        final list = find.byType(Log);
+        await toFirstRow(t, list);
         const plural = '2 earlier messages from this device not received';
         await t.scrollUntilVisible(
           find.text(plural),

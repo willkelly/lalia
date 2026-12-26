@@ -1,7 +1,9 @@
 //! Per-run SQLite statement accounting. A statement can be reset and reused
 //! many times within one chunk; SQLite's VM counter spans all those executions.
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Result, ensure};
 use lalia_proto::ids::AudienceId;
@@ -125,6 +127,7 @@ impl Meter {
                 | TraceEventCodes::SQLITE_TRACE_ROW
                 | TraceEventCodes::SQLITE_TRACE_PROFILE,
             Some(move |event: TraceEvent<'_>| {
+                note(&event);
                 sink.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .record(event, history_floor);
@@ -163,5 +166,51 @@ pub(crate) struct Scope(Arc<Mutex<Runs>>);
 impl Drop for Scope {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).active = None;
+    }
+}
+
+/// Every text that ran, and whether it ever gave a row. A wrong comparison
+/// only ever says "nothing", which no history notices. The processes of a
+/// landing add to one file, and `landing_tests.py selects` reads it.
+type Texts = Mutex<(File, HashMap<String, bool>)>;
+#[allow(clippy::expect_used, reason = "no text may be lost")]
+static TEXTS: LazyLock<Option<Texts>> = LazyLock::new(|| {
+    let path = std::env::var_os("LALIA_SELECTS")?;
+    let file = File::options().append(true).create(true).open(path);
+    let file = file.expect("the file that LALIA_SELECTS names");
+    Some(Mutex::new((file, HashMap::new())))
+});
+
+/// A store installs its meter over this one, and the meter notes as well.
+#[allow(clippy::expect_used, reason = "no text may be lost")]
+pub(crate) fn note_texts(mut db: rusqlite::Connection) -> rusqlite::Connection {
+    if TEXTS.is_some() {
+        db.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_ROW,
+            Some(|event: TraceEvent<'_>| note(&event)),
+        )
+        .expect("a connection that can be traced");
+    }
+    db
+}
+
+#[allow(clippy::expect_used, reason = "no text may be lost")]
+fn note(event: &TraceEvent<'_>) {
+    let Some(texts) = &*TEXTS else { return };
+    #[allow(
+        clippy::wildcard_enum_match_arm,
+        reason = "rusqlite TraceEvent is non-exhaustive; the end of a statement says nothing here"
+    )]
+    let (sql, row) = match event {
+        TraceEvent::Stmt(stmt, _) => (stmt.sql(), false),
+        TraceEvent::Row(stmt) => (stmt.sql(), true),
+        _ => return,
+    };
+    let (file, seen) = &mut *texts.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.get(&*sql).is_none_or(|had| row && !had) {
+        let words: Vec<_> = sql.split_whitespace().collect();
+        let line = format!("{}\t{}\n", u8::from(row), words.join(" "));
+        file.write_all(line.as_bytes()).expect("one more text");
+        seen.insert(sql.to_string(), row);
     }
 }

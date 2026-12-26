@@ -16,6 +16,7 @@ pub(super) struct Ledger {
 }
 
 /// What the ledger knows about one writer when its store is copied.
+#[derive(Default)]
 pub(super) struct Saved {
     earned: Vec<(Entry, usize)>,
     damaged: Option<(u8, Room)>,
@@ -71,7 +72,8 @@ pub(super) struct Entry {
 
 impl Entry {
     pub(super) fn own(self, p: &Peer) -> Record {
-        assert_eq!(usize::from(p.seed), self.writer + 1);
+        let [sibling, outside] = bridge::THIRD;
+        assert!([&[1][..], &[2], &[sibling, outside]][self.writer].contains(&p.seed));
         let row = p.node.record(self.room.a(), self.hash).unwrap().unwrap();
         assert_eq!(
             (row.kind, row.signer, row.status),
@@ -91,6 +93,7 @@ impl Entry {
         self,
         p: &Peer,
         delivered: bool,
+        event: EventId,
         item: impl Fn() -> Option<features::Key>,
     ) -> Option<bool> {
         let row = self.own(p);
@@ -115,7 +118,7 @@ impl Entry {
             .node
             .observe_snapshot()
             .unwrap()
-            .accepted_envelope(self.room.a(), row.signer, row.event.unwrap())
+            .accepted_envelope(self.room.a(), row.signer, event)
             .unwrap()
             .unwrap();
         assert_eq!(winner, row.raw);
@@ -140,6 +143,7 @@ impl Entry {
 }
 
 impl Peer {
+    #[warn(clippy::wildcard_enum_match_arm)]
     pub(super) fn reader(&self, remote: DeviceId, room: Room) -> Option<Start> {
         let a = room.a();
         self.node.inspect_sync(|keeper, trust, _, pairs| {
@@ -152,7 +156,7 @@ impl Peer {
                 {
                     Some(start)
                 }
-                _ => None,
+                PairState::Idle(_) | PairState::Open(..) => None,
             }
         })
     }
@@ -162,11 +166,11 @@ impl History {
     /// The tick of the item that an own entry of any feature stands for.
     pub(super) fn tick(&self, entry: Entry, delivered: bool) -> Option<bool> {
         let p = &self.peers[entry.writer];
-        entry.tick(p, delivered, || {
-            let row = entry.own(p);
+        let event_id = self.features.first(entry.own(p).event.unwrap());
+        entry.tick(p, delivered, event_id, || {
             let id = MessageRef {
-                device: row.signer,
-                event_id: row.event.unwrap(),
+                device: id(p.seed),
+                event_id,
             };
             let counting = self.counting(p, entry.room);
             self.features.stands_for(p, (entry.room.a(), id), &counting)
@@ -400,9 +404,11 @@ impl Page {
         {
             return;
         }
-        assert_eq!(
-            p.reader(self.start.binding.id.peer, self.room),
-            Some(self.start)
+        // A failed commit on either side can end the session right after
+        // the page. The delivery itself stays.
+        assert!(
+            p.reader(self.start.binding.id.peer, self.room) == Some(self.start)
+                || h.broke(i, self.reader, self.start.binding.id)
         );
         // The peer can push more own posts back at any moment. They wait for
         // a later proof, like those that were there before the step.

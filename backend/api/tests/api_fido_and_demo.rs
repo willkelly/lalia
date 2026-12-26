@@ -1,6 +1,7 @@
 //! Integration tests for F1..F9 (`lalia-api` FIDO2 enroll/recover, total device loss re-admission,
 //! second-launch README demo, and 0700/0600 file permissions).
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use lalia_api::api::*;
 use lalia_node::HmacSecretOutput;
 use lalia_node::fido2::{Fido2Provider, ProviderError};
+use lalia_proto::sender_keys::PersistedKeyBook;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -261,7 +263,21 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
     }
     let recover =
         || do_recover_dms_with_provider(will_new.session_id, None, "1234".into(), &key).unwrap();
+    // This device has a key of its own by then, which recovery must keep.
+    let post = do_send_post(
+        will_new.session_id,
+        will_new.default_chat_id_hex.clone(),
+        "own".into(),
+        "from the new device".into(),
+        None,
+        Vec::new(),
+    );
+    assert_eq!(post.unwrap().refusal, None);
+    let before = saved_keys(&r.path("will_replacement/lalia.sqlite3"));
+    assert!(!before.is_empty());
     let rec = recover();
+    let after = saved_keys(&r.path("will_replacement/lalia.sqlite3"));
+    assert!(before.is_subset(&after) && before.len() < after.len());
     assert!(rec.installed >= 1, "rec={rec:?}");
     assert_eq!(rec.unavailable, 0, "rec={rec:?}");
 
@@ -272,6 +288,7 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
         feature: FeatureDto::Chat,
         item: None,
         limit: 50,
+        at: None,
     };
     show_windows(will_new.session_id, 1, vec![window], vec![]).unwrap();
     loop {
@@ -292,6 +309,19 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
     close_session(will.session_id).unwrap();
 }
 
+fn saved_keys(database: &Path) -> BTreeSet<Vec<u8>> {
+    let book: PersistedKeyBook = rusqlite::Connection::open(database)
+        .unwrap()
+        .query_row("SELECT payload FROM sender_keys_store", [], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map(|raw| lalia_node::decode_cbor(&raw).unwrap())
+        .unwrap();
+    (book.keys.iter())
+        .map(|k| [&k.key_id.as_bytes()[..], &k.key_bytes[..]].concat())
+        .collect()
+}
+
 fn body(row: &ItemRowDto) -> &ChatBodyDto {
     row.body.chat.as_ref().unwrap()
 }
@@ -301,7 +331,7 @@ fn body(row: &ItemRowDto) -> &ChatBodyDto {
 /// - Older `show(5)` arriving AFTER `show(10)` is ignored.
 /// - Leaving/hiding a chat drops it from the visible map and its `R9` signature cache.
 /// - Closing the session ends the reading loop.
-/// - `do_mark_read` refuses client aliases and unknown messages.
+/// - `do_mark_read` takes the place of a row and nothing else.
 #[test]
 fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the_loop() {
     let r = TempDir::new("v1_one_task");
@@ -326,6 +356,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: (n as u32) * 10,
+                at: None,
             }],
             vec![],
         )
@@ -355,6 +386,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             feature: FeatureDto::Chat,
             item: None,
             limit: 50,
+            at: None,
         }],
         vec![],
     )
@@ -368,8 +400,8 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         Vec::new(),
     )
     .unwrap();
-    let mut saw_commit = false;
-    while !saw_commit {
+    let mut place = None;
+    while place.is_none() {
         let f = rx.next().unwrap();
         assert_eq!(
             f.show_number, 10,
@@ -379,11 +411,13 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         if f.state_rev >= post.state_rev {
             assert_eq!(rows(&f.windows[0]).len(), 1);
             assert_eq!(Some(&rows(&f.windows[0])[0].id), post.item.as_ref());
-            saw_commit = true;
+            place = Some(rows(&f.windows[0])[0].at.clone());
         }
     }
 
-    // V3: `do_mark_read` refuses an alias and an unknown message.
+    let place = place.unwrap();
+
+    // V3: `do_mark_read` takes the place of a row and nothing else.
     assert!(
         do_mark_read(
             will.session_id,
@@ -395,34 +429,23 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         )
         .is_err()
     );
-    // An ID has one spelling.
     assert!(
         do_mark_read(
             will.session_id,
             init.channels.personal_chat_id_hex.clone(),
             will.default_chat_id_hex.clone(),
-            "read-upper".into(),
-            post.item.as_ref().unwrap().to_uppercase(),
+            "read-id".into(),
+            post.item.unwrap(),
             i64::MAX,
         )
         .is_err()
     );
-    let unknown = do_mark_read(
-        will.session_id,
-        init.channels.personal_chat_id_hex.clone(),
-        will.default_chat_id_hex.clone(),
-        "read-unknown".into(),
-        "ff".repeat(48),
-        i64::MAX,
-    )
-    .unwrap();
-    assert_eq!(unknown.refusal, Some(RefusalKindDto::NotFound));
     let read = do_mark_read(
         will.session_id,
         init.channels.personal_chat_id_hex.clone(),
         will.default_chat_id_hex.clone(),
         "read-post".into(),
-        post.item.unwrap(),
+        place,
         i64::MAX,
     )
     .unwrap();
@@ -439,12 +462,14 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 100,
+                at: None,
             },
             WindowRequestDto {
                 chat_id_hex: dm.dm_id_hex.clone(),
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
+                at: None,
             },
         ],
         vec![],
@@ -467,6 +492,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
             feature: FeatureDto::Chat,
             item: None,
             limit: 100,
+            at: None,
         }],
         vec![],
     )
@@ -529,6 +555,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
             feature: FeatureDto::Chat,
             item: None,
             limit: 50,
+            at: None,
         }],
         vec![],
     )
@@ -598,18 +625,21 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
+                at: None,
             },
             WindowRequestDto {
                 chat_id_hex: "#old-channel".into(),
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
+                at: None,
             },
             WindowRequestDto {
                 chat_id_hex: "x".into(),
                 feature: FeatureDto::Chat,
                 item: None,
                 limit: 50,
+                at: None,
             },
         ],
         vec![],
@@ -681,6 +711,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
             feature: FeatureDto::Chat,
             item: None,
             limit: 50,
+            at: None,
         }],
         vec![],
     )
@@ -739,6 +770,7 @@ fn a_read_covers_the_page_that_was_shown() {
         feature: FeatureDto::Chat,
         item: None,
         limit: 10,
+        at: None,
     };
     show_windows(will.session_id, 1, vec![window], vec![]).unwrap();
     let mut unread = |n: u32| loop {
@@ -755,7 +787,7 @@ fn a_read_covers_the_page_that_was_shown() {
         assert_eq!(sent.refusal, None);
     };
     let read = |personal: &str, page: &WindowDto, row: &ItemRowDto| {
-        let (id, target) = (will.session_id, row.id.clone());
+        let (id, target) = (will.session_id, row.at.clone());
         let action = format!("read-{}-{}", page.arrival, row.id);
         do_mark_read(
             id,

@@ -2,20 +2,29 @@
 //! successful join binds a prepared device. No signed roster is cached here.
 use super::observe::clock;
 use super::*;
-use lalia_node::roster::{MAX_NAME_BYTES, RosterError};
+use lalia_node::roster::{MAX_NAME_BYTES, RosterBody, RosterError};
+use lalia_node::service::{DOMAIN_READ, ReadRequest};
 use lalia_node::sync::profile::{
-    Admin, Ask, ChannelChange, ChannelRefusal, Member, Reach, Refusal, Relays, StoreInUse, Writer,
+    Admin, Ask, ChannelChange, ChannelRefusal, Member, Offer, Reach, Refusal, Relays, StoreInUse,
+    Writer,
 };
 use lalia_node::{
-    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, ServiceJoin, SigningKey,
-    X25519Secret, blake3_hash, create_initial_roster, decode_cbor as decode, derive_channel_id,
-    encode_cbor as encode, sign_device_enrollment, sign_roster,
+    AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, FIRST_FORM, IncompatibleStore,
+    STORE_FORM, ServiceJoin, SigningKey, Unreadable, X25519Secret, blake3_hash,
+    create_initial_roster, decode_cbor as decode, derive_channel_id, encode_cbor as encode,
+    sign_device_enrollment, sign_roster,
 };
-use minicbor::{Decode, Encode, bytes::ByteVec};
+use lalia_screen::Program;
+use minicbor::{Decode, Decoder, Encode, Encoder, bytes::ByteVec};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
+
+#[cfg(feature = "convert")]
+pub(crate) mod check;
+#[cfg(feature = "convert")]
+pub(crate) mod convert;
 
 impl From<Ended> for ApiError {
     fn from(ended: Ended) -> Self {
@@ -28,6 +37,7 @@ impl From<Refusal> for ApiError {
         match reason {
             Refusal::NoSigner => Self::NoRosterSigner,
             Refusal::MissingRoster => Self::RosterUnavailable,
+            Refusal::OtherDevices => Self::Other("other confirmed devices".to_owned()),
             Refusal::Wire(error) => error.into(),
             Refusal::Rejected(error) => error.into(),
             Refusal::Ignored(reason) => Self::Ignored(reason),
@@ -49,6 +59,8 @@ struct Binding {
     general: Option<AudienceId>,
 }
 
+/// A later version that changes how a profile is saved first adds a key here,
+/// so that this one stops before it touches the database.
 #[derive(Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub(super) struct Identity {
@@ -67,10 +79,29 @@ pub(super) struct Identity {
     /// The store has had a roster. If it has none now, it was lost.
     #[n(6)]
     opened: Option<bool>,
+    /// The form of all that the profile saves, 1 without it. It is written
+    /// before the database is changed, so an older version keeps out.
+    #[n(7)]
+    form: Option<u32>,
 }
 
 fn io(error: impl std::fmt::Display) -> ApiError {
     ApiError::Other(error.to_string())
+}
+
+/// The start and the sign-in say themselves what did not work. The app knows a
+/// full disk by three of these words (`codeOf` in `version_mark.dart`).
+const DISK_FULL: &str = "Your disk is full. Free some space, then try again.";
+
+/// The database does not open.
+fn not_opened(
+    error: &(dyn std::error::Error + 'static),
+    other: fn(String) -> ApiError,
+) -> ApiError {
+    if lalia_node::is_disk_full(error) {
+        return ApiError::Other(DISK_FULL.into());
+    }
+    other(error.to_string())
 }
 
 /// The name, or with a number if there is something of that name already.
@@ -84,12 +115,49 @@ fn free(dir: &Path, name: &str) -> String {
     free
 }
 
+/// Only what stands in the place of the keys means that they are gone.
 fn exists(path: &Path) -> Result<bool, ApiError> {
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        _ => Err(ApiError::InvalidIdentity),
+        Ok(_) if path.ends_with(IDENTITY) => Err(ApiError::InvalidIdentity),
+        Err(error) => Err(ApiError::Unreadable(format!("{}: {error}", path.display()))),
+        Ok(_) => Err(ApiError::Unreadable(format!(
+            "{} is not an ordinary file",
+            path.display()
+        ))),
     }
+}
+
+/// The highest key of `Identity`.
+const LAST_KEY: u32 = 7;
+
+/// The saved identity without the keys above `LAST_KEY`, and whether it had
+/// any. Nothing if it is no such map from its first to its last byte.
+fn known_keys(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let mut from = Decoder::new(bytes);
+    let keys = from.map().ok()??;
+    let (mut known, mut count) = (Vec::<u8>::new(), 0);
+    for _ in 0..keys {
+        let start = from.position();
+        let key = from.u32().ok()?;
+        from.skip().ok()?;
+        if key <= LAST_KEY {
+            known.extend(&bytes[start..from.position()]);
+            count += 1;
+        }
+    }
+    if from.position() != bytes.len() {
+        return None;
+    }
+    let mut map = Encoder::new(Vec::new());
+    map.map(count).ok()?;
+    map.writer_mut().extend(known);
+    Some((map.into_writer(), count < keys))
+}
+
+fn unreadable(error: std::io::Error) -> ApiError {
+    ApiError::Unreadable(error.to_string())
 }
 
 impl Identity {
@@ -105,6 +173,7 @@ impl Identity {
             binding: None,
             dev_signer: None,
             opened: None,
+            form: Some(STORE_FORM),
         })
     }
 
@@ -137,9 +206,7 @@ impl Identity {
 
     fn read(file: &File) -> Result<Self, ApiError> {
         let mut raw = Vec::new();
-        file.take(4097)
-            .read_to_end(&mut raw)
-            .map_err(|_| ApiError::InvalidIdentity)?;
+        file.take(4097).read_to_end(&mut raw).map_err(unreadable)?;
         if raw.len() > 4096 {
             return Err(ApiError::InvalidIdentity);
         }
@@ -149,8 +216,10 @@ impl Identity {
             return Err(ApiError::InvalidIdentity);
         }
         let id: Identity = decode(bytes).map_err(|_| ApiError::InvalidIdentity)?;
+        let (known, newer) = known_keys(bytes).ok_or(ApiError::InvalidIdentity)?;
         // A rewrite must round-trip the complete file, including optionals.
-        if encode(&id).map_err(io)? != bytes.as_slice()
+        let whole = if newer { &known } else { bytes.as_slice() };
+        if encode(&id).map_err(io)? != whole
             || id.name.len() > MAX_NAME_BYTES
             || id
                 .binding
@@ -164,12 +233,20 @@ impl Identity {
         {
             return Err(ApiError::InvalidIdentity);
         }
+        // Only now, so that nothing damaged is taken for something newer.
+        if newer || id.form > Some(STORE_FORM) {
+            return Err(ApiError::NewerProfile);
+        }
         Ok(id)
     }
 
     /// The writer sidecar remains locked across atomic replacement.
     fn save(&self, dir: &Path, replace: bool) -> Result<(), ApiError> {
-        let path = dir.join("identity.cbor");
+        if self.form.is_some() {
+            // The version before this one can open the profile no more.
+            lalia_release::no_way_back().map_err(io)?;
+        }
+        let path = dir.join(IDENTITY);
         let bytes = encode(self).map_err(io)?;
         let checksum = blake3_hash(&bytes);
         let file = encode(&(ByteVec::from(bytes), checksum)).map_err(io)?;
@@ -240,12 +317,13 @@ impl Identity {
         }
     }
 
+    /// Whether the roster has this device as a bridge, which belongs to nobody.
     fn check_offer(
         &self,
         binding: Binding,
         offer: &SignedEnvelope,
         first: bool,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let state = RosterState::new(binding.network, binding.service);
         let (next, effects) = roster_step(state, RosterEvent::IncomingRoster(offer.clone()));
         for effect in effects {
@@ -253,19 +331,18 @@ impl Identity {
                 return Err(reason.into());
             }
         }
-        if first {
-            let member = self.member(binding);
-            let local = DeviceId::from_bytes(member.signing.verifying_key().to_bytes());
-            if !next.is_device_active(local)
-                // Only a bridge's device has a key and no owner.
-                || next.device_owner(local).is_some_and(|owner| owner != self.member)
-                || next.pinned_fido2_reader(local).is_some()
-                || next.device_enc_key(local) != Some(member.encryption.public_key())
-            {
-                return Err(ApiError::ProfileNotJoined);
-            }
+        let member = self.member(binding);
+        let local = DeviceId::from_bytes(member.signing.verifying_key().to_bytes());
+        // Only a bridge's device has a key and no owner.
+        let owner = next.device_owner(local);
+        let ours = next.is_device_active(local)
+            && owner.is_none_or(|owner| owner == self.member)
+            && next.pinned_fido2_reader(local).is_none()
+            && next.device_enc_key(local) == Some(member.encryption.public_key());
+        if first && !ours {
+            return Err(ApiError::ProfileNotJoined);
         }
-        Ok(())
+        Ok(owner.is_none())
     }
 }
 
@@ -336,6 +413,7 @@ pub(super) fn check_name(name: &str) -> Result<(), ApiError> {
 }
 
 const DATABASE: &str = "lalia.sqlite3";
+const IDENTITY: &str = "identity.cbor";
 /// What SQLite can leave beside a lost database. It may hold saved data.
 const REMAINS: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// A profile held under its writer lock. Inspecting it writes nothing else.
@@ -355,6 +433,38 @@ impl Profile {
     }
 
     pub(super) fn inspect(dir: PathBuf) -> Result<Self, ApiError> {
+        match Self::find(dir)? {
+            (profile, true) => Err(ApiError::Damaged {
+                way_back: !profile.is_founder(),
+            }),
+            (profile, false) => Ok(profile),
+        }
+    }
+
+    /// The person chose to go on without the database, whatever a new look at
+    /// it would find.
+    pub(super) fn go_on(dir: PathBuf) -> Result<SessionOpenDto, ApiError> {
+        let (mut profile, _) = Self::find(dir)?;
+        if profile.is_founder() {
+            return Err(ApiError::Damaged { way_back: false });
+        }
+        if profile.saved.is_none() {
+            return Err(ApiError::ProfileNotJoined);
+        }
+        profile.set_aside()?;
+        Err(ApiError::DatabaseLost)
+    }
+
+    /// Its network was made here with `create_profile`, which no app calls. A
+    /// profile that signed in is bound to the key of the service, and nobody
+    /// has that one. No sign-in gives a founder the newest roster, and no other
+    /// device hands one to a device that has none.
+    fn is_founder(&self) -> bool {
+        (self.saved.as_ref()).is_some_and(|id| id.dev_signer.is_some())
+    }
+
+    /// The profile, and whether its database is there and cannot be trusted.
+    fn find(dir: PathBuf) -> Result<(Self, bool), ApiError> {
         let db = dir.join(DATABASE);
         let writer = Writer::acquire(&db).map_err(|e| {
             if e.is::<StoreInUse>() {
@@ -363,9 +473,9 @@ impl Profile {
                 io(e)
             }
         })?;
-        let path = dir.join("identity.cbor");
+        let path = dir.join(IDENTITY);
         let saved = if exists(&path)? {
-            let file = File::open(&path).map_err(|_| ApiError::InvalidIdentity)?;
+            let file = File::open(&path).map_err(unreadable)?;
             Some(Identity::read(&file)?)
         } else {
             None
@@ -380,23 +490,54 @@ impl Profile {
             remains |= exists(&dir.join(format!("{DATABASE}{suffix}")))?;
         }
         let present = exists(&db)?;
+        if present {
+            // SQLite would read a file that it cannot write, and leave others beside it with the
+            // same rights. With those it stays closed when the person has repaired the first.
+            File::options().write(true).open(&db).map_err(unreadable)?;
+        }
         let empty = present && db.metadata().map_err(io)?.len() == 0;
-        if saved.is_none() && (present || remains) {
+        // No table is asked for, so nothing of it changes. From the first form
+        // on a store changes by itself when it opens.
+        if present && !empty && saved.as_ref().is_some_and(|id| id.form < Some(FIRST_FORM)) {
             return Err(ApiError::IncompatibleStore(
-                "store without an identity".into(),
+                "this store has to be converted".into(),
             ));
         }
-        let has_roster = if let Some(id) = saved.as_ref().filter(|_| present) {
+        if saved.is_none() && (present || remains) {
+            return Err(ApiError::InvalidIdentity);
+        }
+        // After a loss only the database of a join counts. Any other may be
+        // older than what the network has seen of this device. A founder has
+        // no sign-in that gives it the newest roster, so its copy counts.
+        let founder = saved.as_ref().is_some_and(|id| id.dev_signer.is_some());
+        let counts = present && (backup.is_none() || founder);
+        let mut damaged = false;
+        let has_roster = if let Some(id) = saved.as_ref().filter(|_| counts) {
             let binding = id.binding.ok_or_else(|| {
                 ApiError::IncompatibleStore("store without a network binding".into())
             })?;
             // SQLite deletes the WAL of an empty database even when it only
             // reads, and that WAL may be all that is left.
             !empty
-                && id
-                    .member(binding)
-                    .has_roster(&writer)
-                    .map_err(|e| ApiError::IncompatibleStore(e.to_string()))?
+                && match id.member(binding).has_roster(&writer) {
+                    Ok(has) => {
+                        damaged = !has && id.opened == Some(true);
+                        has
+                    }
+                    // The one-time conversion raises the number of the profile
+                    // first, and goes on from its new store.
+                    Err(e)
+                        if matches!(e.downcast_ref(), Some(IncompatibleStore::Form(_)))
+                            && exists(&dir.join("lalia.new"))? =>
+                    {
+                        return Err(ApiError::IncompatibleStore(e.root_cause().to_string()));
+                    }
+                    Err(e) if Unreadable::is_in(&e) => {
+                        damaged = true;
+                        false
+                    }
+                    Err(e) => return Err(not_opened(&*e, ApiError::IncompatibleStore)),
+                }
         } else {
             false
         };
@@ -406,34 +547,20 @@ impl Profile {
         let wal = dir.join(format!("{DATABASE}-wal"));
         let cut = empty && exists(&wal)? && wal.metadata().map_err(io)?.len() > 0;
         let lost = !has_roster && (opened || backup.is_some() || !present && remains || cut);
-        Ok(Self {
+        let profile = Self {
             dir,
             writer,
             saved,
             has_roster,
             lost,
             backup,
-        })
+        };
+        Ok((profile, damaged))
     }
 
-    /// Move what is left of the lost database out of SQLite's way. It would
-    /// replay that into any other one in its place, new or put back from a
-    /// copy. Nothing here is ever deleted.
+    /// Move all that is in the place of the lost database away. SQLite would
+    /// replay a WAL into any other one there. Nothing here is ever deleted.
     fn set_aside(&mut self) -> Result<(), ApiError> {
-        let db = self.dir.join(DATABASE);
-        let mut left = Vec::new();
-        // One with tables but no roster still owns what is beside it.
-        if !exists(&db)? || db.metadata().map_err(io)?.len() == 0 {
-            for suffix in REMAINS {
-                let name = format!("{DATABASE}{suffix}");
-                if exists(&self.dir.join(&name))? {
-                    left.push(name);
-                }
-            }
-        }
-        if left.is_empty() {
-            return Ok(());
-        }
         // First the name, in a file of its own: it says from here on that a
         // database was lost, and a stop at any point goes on in this folder.
         let backup = match &self.backup {
@@ -446,6 +573,18 @@ impl Profile {
                 name
             }
         };
+        // The database goes first: without its WAL it could look like a whole
+        // one.
+        let mut left = Vec::new();
+        for suffix in [""].into_iter().chain(REMAINS) {
+            let name = format!("{DATABASE}{suffix}");
+            if exists(&self.dir.join(&name))? {
+                left.push(name);
+            }
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
         let backup = self.dir.join(backup);
         create_private_dir(&backup)?;
         for name in left {
@@ -455,6 +594,62 @@ impl Profile {
         // Both, before anything takes the old place.
         lalia_node::flush(&backup).map_err(io)?;
         lalia_node::flush(&self.dir).map_err(io)
+    }
+
+    /// The keys are here, and what this device had saved is not.
+    pub(super) fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    pub(super) fn is_prepared(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// The network that it joined, and whose signature it believes.
+    pub(super) fn network(&self) -> Option<(NetworkId, DeviceId)> {
+        let binding = self.saved.as_ref()?.binding?;
+        Some((binding.network, binding.service))
+    }
+
+    /// The public part of a bridge's keys, which are made once.
+    pub(super) fn bridge(self) -> Result<(DeviceId, X25519Public), ApiError> {
+        let id = match self.saved {
+            Some(id) => id,
+            None => {
+                let id = Identity::new("Discord".into(), None)?;
+                id.save(&self.dir, false)?;
+                id
+            }
+        };
+        let device = SigningKey::from_bytes(&id.signing).verifying_key();
+        let key = X25519Secret::from_bytes(id.encryption).public_key();
+        Ok((DeviceId::from_bytes(device.to_bytes()), key))
+    }
+
+    /// Whether this roster, whose signature is checked elsewhere, lists the keys
+    /// of this profile as a bridge.
+    pub(super) fn is_bridge_in(&self, roster: &SignedEnvelope) -> bool {
+        let Some(id) = &self.saved else { return false };
+        let own = SigningKey::from_bytes(&id.signing).verifying_key();
+        let body: Result<RosterBody, _> = decode(&roster.payload);
+        body.is_ok_and(|body| {
+            let mut bridges = body.devices.iter();
+            bridges.any(|d| {
+                d.device_id.as_bytes() == own.as_bytes()
+                    && matches!(d.kind, DeviceKind::BridgeDevice { .. })
+            })
+        })
+    }
+
+    /// Asks the service for its roster, before this device has one.
+    pub(super) fn asks(&self, network: NetworkId) -> Result<Vec<u8>, ApiError> {
+        let id = self.saved.as_ref().ok_or(ApiError::ProfileNotPrepared)?;
+        let read = ReadRequest {
+            network,
+            roster: None,
+        };
+        let asked = SignedEnvelope::sign(&SigningKey::from_bytes(&id.signing), DOMAIN_READ, &read);
+        Ok(asked?.as_bytes().to_vec())
     }
 
     /// Belongs to this device alone, and stays the same with its key.
@@ -488,7 +683,10 @@ impl Profile {
                 self.set_aside()?;
                 return Err(ApiError::DatabaseLost);
             }
-            (false, Some(_)) => Some(id.initial(binding)?),
+            (false, Some(_)) => Some(Offer {
+                roster: id.initial(binding)?,
+                own_after: None,
+            }),
             (false, None) => return Err(ApiError::ProfileNotJoined),
         };
         self.open(id, binding, offer, reach)
@@ -503,7 +701,10 @@ impl Profile {
         let reach = reach(local_only)?;
         let id = Identity::founder(name)?;
         let binding = id.binding.ok_or(ApiError::InvalidIdentity)?;
-        let offer = id.initial(binding)?;
+        let offer = Offer {
+            roster: id.initial(binding)?,
+            own_after: None,
+        };
         id.save(&self.dir, false)?;
         self.open(id, binding, Some(offer), reach)
     }
@@ -572,13 +773,21 @@ impl Profile {
     pub(super) fn join(
         mut self,
         join: &Join,
+        service_time_ms: Option<u64>,
         local_only: bool,
     ) -> Result<SessionOpenDto, ApiError> {
         let reach = reach(local_only)?;
         let mut id = self.saved.clone().ok_or(ApiError::ProfileNotPrepared)?;
-        let (binding, offer) = join.parse()?;
+        let (binding, roster) = join.parse()?;
         id.check_network(binding)?;
-        id.check_offer(binding, &offer, !self.has_roster)?;
+        let is_bridge = id.check_offer(binding, &roster, !self.has_roster)?;
+        // A bridge waits for its own messages and counts on without a gap.
+        let own_after = if self.lost && !is_bridge {
+            Some(service_time_ms.ok_or(ApiError::NoServiceTime)?)
+        } else {
+            None
+        };
+        let offer = Offer { roster, own_after };
         let binding = match id.binding {
             Some(saved) => saved,
             None => {
@@ -597,20 +806,43 @@ impl Profile {
         self,
         mut id: Identity,
         binding: Binding,
-        offer: Option<SignedEnvelope>,
+        offer: Option<Offer>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
+        // Beside the app. Without it only sharing fails, and says so. That
+        // also goes for an app that cannot tell where it is: the bare name
+        // finds nothing.
+        let program = std::env::current_exe().unwrap_or_default();
+        let program = program.with_file_name("lalia-share");
+        let screen = Program::new(runtime().handle().clone(), program, Vec::new());
         let mark = self.writer.mark_path().map_err(io)?;
-        let node = runtime()
-            .block_on(id.member(binding).open(self.writer, reach, offer, clock()))
-            .map_err(io)?;
+        if id.form < Some(STORE_FORM) {
+            // Its database has today's form after this start. The number comes
+            // first, so that no older version opens it from here on.
+            id.form = Some(STORE_FORM);
+            id.save(&self.dir, true)?;
+        }
+        let member = id.member(binding);
+        let open = member.open(self.writer, reach, offer, clock(), Arc::new(screen));
+        let way_back = id.dev_signer.is_none();
+        let node = runtime().block_on(open).map_err(|e| {
+            let ended = e.downcast_ref() == Some(&Ended::Unreadable);
+            if ended || Unreadable::is_in(&e) {
+                return ApiError::Damaged { way_back };
+            }
+            not_opened(&*e, ApiError::Other)
+        })?;
         let mut marked = Ok(());
         if id.opened != Some(true) {
             id.opened = Some(true);
             marked = id.save(&self.dir, true);
         }
         if self.backup.is_some() {
-            marked = marked.and_then(|()| std::fs::remove_file(mark).map_err(io));
+            // If a power cut brought it back, the next start would give up
+            // this database with all that is written from now on.
+            marked = marked
+                .and_then(|()| std::fs::remove_file(mark).map_err(io))
+                .and_then(|()| lalia_node::flush(&self.dir).map_err(io));
         }
         if let Err(error) = marked {
             runtime().block_on(node.shutdown()).map_err(io)?;
@@ -626,19 +858,35 @@ impl Profile {
             preferred_channel: binding.general,
             dev_roster_signer: id.signer(),
             closed_tx,
+            leaves_films: Mutex::default(),
             show_tx,
             reader: Mutex::default(),
             calls: tokio::sync::watch::Sender::default(),
+            searches: tokio::sync::watch::Sender::default(),
+            asked: Mutex::default(),
+            #[cfg(unix)]
+            films: Default::default(),
         });
+        // Its worker is at work already, and can have met damage.
+        let directory = rt.node.directory().map_err(|ended| match ended {
+            Ended::Unreadable => ApiError::Damaged { way_back },
+            Ended::Fault => ended.into(),
+        });
+        if directory.is_err() {
+            // It has ended, so closing has no more to say.
+            runtime().block_on(rt.node.shutdown()).ok();
+        }
         let dto = SessionOpenDto {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
-            local_endpoint: rt.node.endpoint().id().to_string(),
+            local_endpoint: hex::encode(rt.node.device_id().as_bytes()),
             member_id_hex: hex::encode(id.member.as_bytes()),
             device_id_hex: hex::encode(rt.node.device_id().as_bytes()),
             network_id_hex: hex::encode(binding.network.as_bytes()),
             service_signer_hex: hex::encode(binding.service.as_bytes()),
-            default_chat_id_hex: rt.default_chat_id_hex(&rt.node.directory()?),
+            default_chat_id_hex: rt.default_chat_id_hex(&directory?),
         };
+        let leaves = runtime().spawn(voice::leave_deleted_films(rt.clone()));
+        *rt.leaves_films.lock().unwrap() = Some(leaves);
         sessions().lock().unwrap().insert(dto.session_id, rt);
         Ok(dto)
     }
@@ -674,25 +922,25 @@ impl SessionRuntime {
     /// the key of the roster itself.
     pub(super) fn ask(&self, ask: Ask) -> Result<AskedDto, ApiError> {
         runtime().block_on(async {
-            Ok(match &self.dev_roster_signer {
+            let answer = match &self.dev_roster_signer {
                 Some(signer) if !matches!(ask, Ask::Read) => {
-                    let answer = self.node.answer(signer.clone(), ask).await?;
-                    AskedDto {
-                        request: None,
-                        refused: answer.err().map(|refusal| refusal.word().to_owned()),
-                    }
+                    let answer = self.node.answer(signer.clone(), ask).await;
+                    answer.map(|answer| (None, answer.err().map(|refusal| refusal.word())))
                 }
-                Some(_) | None => match self.node.ask(ask).await {
-                    Ok(request) => AskedDto {
-                        request: Some(request),
-                        refused: None,
-                    },
-                    Err(Refusal::NoSigner) => AskedDto {
-                        request: None,
-                        refused: Some("no_service".to_owned()),
-                    },
-                    Err(refusal) => return Err(refusal.into()),
-                },
+                Some(_) | None => {
+                    let request = self.node.ask(ask).await;
+                    request.map(|request| (Some(request), None))
+                }
+            };
+            let (request, refused) = match answer {
+                Ok(answer) => answer,
+                Err(Refusal::NoSigner) => (None, Some("no_service")),
+                Err(Refusal::OtherDevices) => (None, Some("other_devices")),
+                Err(refusal) => return Err(refusal.into()),
+            };
+            Ok(AskedDto {
+                request,
+                refused: refused.map(str::to_owned),
             })
         })
     }
@@ -764,6 +1012,9 @@ impl SessionRuntime {
         Ok(AnswerDto {
             state_rev: *self.node.watch_state().borrow(),
             item: item.then(|| hex::encode(channel.as_bytes())),
+            // It changes the list of the network and writes no entry.
+            entry: None,
+            nr: None,
             refusal,
             reason,
         })
@@ -784,6 +1035,36 @@ impl SessionRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_disk_is_called_one() {
+        use rusqlite::ffi;
+        let sqlite = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        for code in [ffi::SQLITE_FULL, ffi::SQLITE_IOERR_SHMSIZE] {
+            let refused = not_opened(&sqlite(code), ApiError::IncompatibleStore);
+            let words = "Your disk is full. Free some space, then try again.";
+            assert_eq!(refused, ApiError::Other(words.into()));
+        }
+        for code in [
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_SHMOPEN,
+            ffi::SQLITE_NOTADB,
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_BUSY,
+        ] {
+            let words = sqlite(code).to_string();
+            let refused = not_opened(&sqlite(code), ApiError::IncompatibleStore);
+            assert_eq!(refused, ApiError::IncompatibleStore(words));
+        }
+        let refused = not_opened(
+            &std::io::Error::from(ErrorKind::PermissionDenied),
+            ApiError::Other,
+        );
+        assert_eq!(refused, ApiError::Other("permission denied".into()));
+    }
 
     #[test]
     fn ports_are_only_for_copies_without_relays() {

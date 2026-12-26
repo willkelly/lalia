@@ -11,6 +11,8 @@ mod pairs;
 mod peers;
 #[path = "support/sync_reducer_register.rs"]
 mod register;
+#[path = "support/sync_reducer_retry.rs"]
+mod retry;
 #[path = "support/sync_reducer_walk.rs"]
 mod walk;
 #[path = "support/sync_reducer_writer.rs"]

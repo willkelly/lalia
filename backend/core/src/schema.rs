@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::db::{Connection, Transaction};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use lalia_contract::FeatureOps;
 use lalia_proto::ids::AudienceId;
 use rusqlite::{TransactionBehavior, params};
@@ -16,7 +16,7 @@ use crate::rebuild::start_chat_rebuild_tx;
 /// The core's own view tables and fold rules (`chats.version`), as a digest of
 /// what fixed entries become. A test works it out (`view_version.rs`), so nobody
 /// chooses it. A feature has its own `FeatureDef::VIEW_VERSION`.
-pub const CURRENT_VIEW_VERSION: u32 = 0xd68fafaf;
+pub const CURRENT_VIEW_VERSION: u32 = 0x22175c4d;
 
 /// Production default arrival-order rebuild chunk size (`core-tables.md` PINNED 14:50: `K = 1,000`).
 pub const REBUILD_CHUNK_SIZE: usize = 1_000;
@@ -70,11 +70,88 @@ impl CoreConfig {
 // Use SQLite's stored CREATE TABLE spelling (no IF NOT EXISTS or semicolon).
 const VIEWS: [&str; 5] = [
     "CREATE TABLE ranks (chat BLOB NOT NULL, nr INTEGER NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, role INTEGER, bucket BLOB, stamp INTEGER, device BLOB, event BLOB, PRIMARY KEY(chat,nr)) WITHOUT ROWID",
-    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item BLOB NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, place INTEGER NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, count INTEGER, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device BLOB, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item), CHECK ((unread>0) = (count IS NOT NULL)))",
+    "CREATE TABLE items (row INTEGER PRIMARY KEY, chat INTEGER NOT NULL, feature INTEGER NOT NULL, is_damage INTEGER NOT NULL DEFAULT 0, item INTEGER NOT NULL, status INTEGER NOT NULL, stamp INTEGER NOT NULL, place INTEGER NOT NULL, tie BLOB NOT NULL, time INTEGER NOT NULL, after BLOB, unread INTEGER NOT NULL, count INTEGER, changed INTEGER NOT NULL, data BLOB NOT NULL, primary_device INTEGER, primary_event BLOB, create_nr INTEGER, effect_chat BLOB, effect BLOB, generation INTEGER NOT NULL DEFAULT 0, UNIQUE (chat, feature, is_damage, item), CHECK ((unread>0) = (count IS NOT NULL)))",
     "CREATE TABLE item_texts (row INTEGER PRIMARY KEY, text TEXT NOT NULL)",
     "CREATE TABLE chats (chat BLOB PRIMARY KEY, version INTEGER NOT NULL, cap INTEGER NOT NULL DEFAULT 0, next INTEGER, done_rows INTEGER NOT NULL DEFAULT 0, total_rows INTEGER NOT NULL DEFAULT 0, entry_rows INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, folding INTEGER NOT NULL DEFAULT 0, sweeping INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE refold_keys (chat BLOB NOT NULL, generation INTEGER NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, tail INTEGER NOT NULL, credits INTEGER NOT NULL, PRIMARY KEY(chat,generation,feature,item)) WITHOUT ROWID",
 ];
+
+/// The form of all that a profile saves. It grows with every change that an
+/// older version cannot read, or would lose (long-history.md, 7). It stands in
+/// `identity.cbor` first and then in the database.
+pub const STORE_FORM: u32 = FIRST_FORM + CHANGES.len() as u32;
+/// The first form that changes by itself. A store before it is converted.
+pub const FIRST_FORM: u32 = 2;
+/// What makes the next form out of each one, from the first on. Whoever changes
+/// a table adds the SQL at the end, and never changes what has landed. A step
+/// that brings a new table holds its CREATE TABLE as of that form, though the
+/// text below makes it too: a later step may alter it, and it runs before that
+/// text. Both may share one constant until the table changes; then the step
+/// keeps the old text as its own. No step rewrites a message.
+const CHANGES: [&str; 5] = [
+    // 3: files of messages have tables of their own.
+    FILES_AT_FIRST,
+    // 4: a page holds many messages, and this says which one an entry is.
+    "ALTER TABLE entries ADD COLUMN number INTEGER",
+    // 5: files are given from where they lie, and who has got one is known.
+    // What was sent before stays given from its copy.
+    "ALTER TABLE file_bytes ADD COLUMN given INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE own_paths (hash BLOB, path TEXT, disk TEXT NOT NULL, size INTEGER NOT NULL,
+        time INTEGER NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(hash, path)) WITHOUT ROWID;",
+    // 6: shared folders.
+    crate::folders::TABLES,
+    // 7: where the disk of a folder began when the person chose it.
+    "CREATE TABLE chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;",
+];
+
+/// The tables of files as form 3 had them.
+const FILES_AT_FIRST: &str = "CREATE TABLE IF NOT EXISTS files (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, part INTEGER NOT NULL, hash BLOB NOT NULL, size INTEGER NOT NULL, name TEXT NOT NULL, folder TEXT, target TEXT, saved INTEGER NOT NULL DEFAULT 0, width INTEGER, height INTEGER, place INTEGER, asked INTEGER NOT NULL DEFAULT 0, UNIQUE(chat, feature, item, part));
+         CREATE INDEX IF NOT EXISTS idx_files_hash ON files(hash);
+         CREATE TABLE IF NOT EXISTS file_bytes (hash BLOB, chat BLOB, reached INTEGER NOT NULL,
+            whole INTEGER NOT NULL, PRIMARY KEY(hash, chat)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS found_messages (chat BLOB, nr INTEGER, PRIMARY KEY(chat, nr)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS download_folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS this_device (id BLOB NOT NULL);";
+
+/// All changes that a store of this form lacks, in their order. The caller's
+/// one transaction also saves the number, so a crash leaves all or none.
+fn change(db: &rusqlite::Connection, form: u32, changes: &[&str]) -> Result<()> {
+    for sql in lacks(form, changes)? {
+        db.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+fn lacks<'a>(form: u32, changes: &'a [&'a str]) -> Result<&'a [&'a str]> {
+    let done = form.checked_sub(FIRST_FORM).context("an older form")?;
+    let rest = changes.get(usize::try_from(done)?..);
+    rest.context("a newer form")
+}
+
+/// The form that the header names, and each step from there on that SQLite
+/// cannot run, with its reason: the store already has what the step adds, for
+/// example. A start takes such a store for damaged. Nothing stays changed, but
+/// this writes for a while, so only a copy may come here.
+#[cfg(feature = "convert")]
+pub fn unfit_steps(copy: &std::path::Path) -> Result<(u32, Vec<(u32, String)>)> {
+    let mut db = rusqlite::Connection::open(copy)?;
+    // A start after this has to find the same bytes.
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    let tx = db.transaction()?;
+    let form = tx.pragma_query_value(Some("main"), "user_version", |r| r.get(0))?;
+    let mut unfit = Vec::new();
+    for (to, sql) in (form + 1..).zip(lacks(form, &CHANGES)?) {
+        if let Err(error) = tx.execute_batch(sql) {
+            let why = crate::unreadable::does_not_fit(&error).ok_or(error)?;
+            unfit.push((to, why));
+        }
+    }
+    Ok((form, unfit))
+}
 
 pub(crate) fn current_views(conn: &Connection) -> Result<bool> {
     let mut tables = conn.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND sql=?1")?;
@@ -95,6 +172,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     if replace {
         tx.raw().execute_batch(
             "DROP TABLE IF EXISTS ranks;
+             DROP TABLE IF EXISTS unreadable;
              DROP TABLE IF EXISTS refold_keys;
              DROP TABLE IF EXISTS item_texts;
              DROP TABLE IF EXISTS items;
@@ -104,21 +182,39 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
             tx.raw().execute(ddl, [])?;
         }
     }
+    // `check_mode` lets no other form come here. A new store has the form 0.
+    let form = tx
+        .raw()
+        .pragma_query_value(Some("main"), "user_version", |r| r.get(0))?;
+    if form != 0 {
+        // A step that does not fit finds tables of another form than the header
+        // names. Every step ran on a kept store of its form (`upgrade.rs`).
+        change(tx.raw(), form, &CHANGES).map_err(crate::Unreadable::at_first_look)?;
+    }
+    tx.raw()
+        .pragma_update(Some("main"), "user_version", STORE_FORM)?;
+    tx.raw().execute_batch(crate::names::TABLES)?;
     crate::refold::init(&tx)?;
+    // Records that a walk could not open, until somebody has looked at them.
+    // It goes with the view, but no view is made again because it is new.
+    tx.raw().execute_batch(
+        "CREATE TABLE IF NOT EXISTS unreadable (record INTEGER PRIMARY KEY, chat BLOB NOT NULL)",
+    )?;
     tx.raw().execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);
           CREATE TABLE IF NOT EXISTS chat_access (chat BLOB PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS listed_chats (chat BLOB PRIMARY KEY);
-         CREATE TABLE IF NOT EXISTS entries (chat BLOB NOT NULL, device BLOB NOT NULL, event BLOB NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, mark INTEGER NOT NULL DEFAULT 0, nr INTEGER NOT NULL, first INTEGER NOT NULL, author BLOB NOT NULL, stamp INTEGER, received INTEGER NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (chat, device, event, feature, item));
-         CREATE INDEX IF NOT EXISTS idx_entries_item ON entries(chat, feature, item, nr);
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_chat_nr ON entries(chat, nr);
-         CREATE INDEX IF NOT EXISTS idx_entries_invalid_location ON entries(nr,chat)
-              WHERE length(chat) != 32 OR nr < 1;
-         CREATE INDEX IF NOT EXISTS idx_items_window ON items(chat, feature, place, is_damage, item);
-          CREATE INDEX IF NOT EXISTS idx_items_count ON items(chat, primary_device, count, place, item, unread) WHERE unread>0;
-          CREATE INDEX IF NOT EXISTS idx_items_unread ON items(chat, unread) WHERE unread>0;
+         CREATE TABLE IF NOT EXISTS entries (chat INTEGER NOT NULL, device INTEGER NOT NULL, event BLOB NOT NULL, feature INTEGER NOT NULL, item INTEGER, mark INTEGER NOT NULL DEFAULT 0, nr INTEGER NOT NULL, first INTEGER, author INTEGER NOT NULL, stamp INTEGER, count INTEGER, record INTEGER, number INTEGER, PRIMARY KEY (chat, nr)) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_entries_event ON entries(chat, device, substr(event,4,5));
+         CREATE INDEX IF NOT EXISTS idx_entries_item ON entries(chat, feature, item, nr) WHERE item IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_entries_ordinary ON entries(chat, feature, stamp) WHERE item IS NULL AND nr>=1;
+         CREATE INDEX IF NOT EXISTS idx_entries_unread ON entries(chat, device, ifnull(count,stamp)) WHERE item IS NULL AND nr>=1 AND ifnull(count,1)<>0;
+         CREATE INDEX IF NOT EXISTS idx_entries_invalid_location ON entries(nr,chat) WHERE nr < 1;
+         CREATE INDEX IF NOT EXISTS idx_items_window ON items(chat, feature, place, is_damage, tie);
+          CREATE INDEX IF NOT EXISTS idx_items_count ON items(chat, primary_device, count) WHERE unread>0;
           CREATE INDEX IF NOT EXISTS idx_items_effect ON items(chat,effect_chat) WHERE effect_chat IS NOT NULL;
          CREATE INDEX IF NOT EXISTS idx_items_generation ON items(chat,generation);
+         CREATE INDEX IF NOT EXISTS idx_items_unshown ON items(chat) WHERE status IN (3,4,5);
          CREATE INDEX IF NOT EXISTS idx_rank_changed ON ranks(chat,generation,feature,item,nr);
          CREATE INDEX IF NOT EXISTS idx_rank_order ON ranks(chat,generation,feature,item,role,bucket,stamp,device,event) WHERE role IS NOT NULL;
          CREATE TABLE IF NOT EXISTS sent (chat BLOB NOT NULL, operation TEXT NOT NULL, action_id TEXT NOT NULL, device BLOB NOT NULL, event BLOB NOT NULL, nr INTEGER NOT NULL DEFAULT 0, fingerprint BLOB NOT NULL, PRIMARY KEY (chat, operation, action_id));
@@ -134,6 +230,8 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
         "INSERT INTO this_device(id) VALUES(?1)",
         [store.sync.local().as_bytes()],
     )?;
+    tx.raw().execute_batch(crate::folders::TABLES)?;
+    tx.raw().execute_batch(crate::folders::CLEAR)?;
     store.sync.init(&tx)?;
     let features = store.registry.view_versions();
     let same_features = crate::meta::read::<Vec<u8>>(&tx, "feature_views")?
@@ -148,7 +246,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
         // Nobody here knows what they meant to the version that wrote them.
         tx.execute(
             "UPDATE items SET effect=NULL, effect_chat=NULL
-             WHERE chat=?1 AND effect_chat IS NOT NULL",
+             WHERE chat=(SELECT short FROM names WHERE id=?1) AND effect_chat IS NOT NULL",
             [aud.as_bytes()],
         )?;
     }
@@ -166,23 +264,23 @@ fn outdated_chats(
     // Purge any disposable view/chat-status rows with invalid chat widths (`length != 32`)
     // in O(distinct chats) index seeks (NEVER a full table scan over 1M `items` rows!),
     // while keeping permanent `entries` rows visible in `store_damage_rows` (`T3`).
-    let bad_item_chats: Vec<Vec<u8>> = tx
+    let bad_item_chats: Vec<i64> = tx
         .prepare(
             "WITH RECURSIVE dc(c) AS (
                  SELECT MIN(chat) FROM items
                  UNION ALL
                  SELECT (SELECT MIN(chat) FROM items WHERE chat > c) FROM dc WHERE c IS NOT NULL
              )
-             SELECT c FROM dc WHERE c IS NOT NULL AND length(c) != 32",
+             SELECT c FROM dc JOIN names ON short=c WHERE length(id) != 32",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for bad in &bad_item_chats {
         let _ = tx.execute(
-            "DELETE FROM item_texts WHERE row IN (SELECT row FROM items WHERE chat = ?1)",
-            params![bad.as_slice()],
+            "DELETE FROM item_texts WHERE row IN (SELECT row FROM items WHERE chat=?1)",
+            [bad],
         )?;
-        let _ = tx.execute("DELETE FROM items WHERE chat = ?1", params![bad.as_slice()])?;
+        let _ = tx.execute("DELETE FROM items WHERE chat=?1", [bad])?;
     }
     if tx
         .prepare("SELECT 1 FROM chats WHERE length(chat) != 32 LIMIT 1")?
@@ -211,8 +309,8 @@ fn outdated_chats(
                  UNION ALL
                  SELECT (SELECT MIN(chat) FROM entries WHERE chat > c) FROM dc WHERE c IS NOT NULL
              )
-             SELECT c FROM dc WHERE c IS NOT NULL AND length(c) = 32
-               AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.chat = c)",
+             SELECT id FROM dc JOIN names ON short=c WHERE length(id) = 32
+               AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.chat = id)",
     )?;
     for chat in chats.query_map([], read_chat)? {
         missing.insert(chat?);
@@ -221,10 +319,39 @@ fn outdated_chats(
     for chat in &missing {
         tx.execute(
             "INSERT INTO chats(chat, version, entry_rows)
-                SELECT ?1, ?2, count(*) FROM entries WHERE chat=?1 AND nr>=1",
+                SELECT ?1, ?2, count(*) FROM entries
+                WHERE chat=(SELECT short FROM names WHERE id=?1) AND nr>=1",
             params![chat.as_bytes(), ver],
         )?;
     }
 
     Ok(outdated.into_iter().chain(missing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store from any form gets just what it lacks, in order.
+    #[test]
+    fn a_store_gets_the_changes_that_it_lacks() {
+        const MADE_UP: [&str; 3] = [
+            "CREATE TABLE steps (n INTEGER); INSERT INTO steps VALUES (3)",
+            "ALTER TABLE steps ADD COLUMN more INTEGER",
+            "INSERT INTO steps (n, more) VALUES (5, 1)",
+        ];
+        for landed in 0..=MADE_UP.len() {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            change(&db, FIRST_FORM, &MADE_UP[..landed]).unwrap();
+            let form = FIRST_FORM + u32::try_from(landed).unwrap();
+            change(&db, form, &MADE_UP).unwrap();
+            change(&db, form, &MADE_UP[..landed]).unwrap();
+            assert!(change(&db, form + 1, &MADE_UP[..landed]).is_err());
+            assert!(change(&db, FIRST_FORM - 1, &MADE_UP).is_err());
+            let mut steps = db.prepare("SELECT n FROM steps ORDER BY rowid").unwrap();
+            let steps = steps.query_map([], |r| r.get(0)).unwrap();
+            let steps: Vec<i64> = steps.map(Result::unwrap).collect();
+            assert_eq!(steps, [3, 5], "from form {form}");
+        }
+    }
 }

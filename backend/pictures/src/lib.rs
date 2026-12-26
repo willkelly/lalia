@@ -9,7 +9,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 mod place;
 
-pub use place::{Place, named_like_a_place, without_place};
+pub use place::{Place, is_whole, named_like_a_place, without_place};
 
 /// Larger files are never read into memory as pictures.
 pub const MAX_BYTES: u64 = 64 << 20;

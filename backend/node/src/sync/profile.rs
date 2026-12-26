@@ -1,11 +1,13 @@
 //! Persistent member profiles. The writer owns every roster decision,
 //! including idempotence and the bytes sent to a joiner.
 use super::*;
-use crate::link_io::{IoFuture, Socket, Transport};
+use crate::link_io::{IoFuture, Opener, Socket, Transport};
 use crate::link_timer;
 use ed25519_dalek::Signer;
 use iroh::endpoint::{Builder, NetReportConfig, QuicTransportConfig, VarInt, presets};
 use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
+#[cfg(feature = "convert")]
+pub use lalia_core::convert;
 pub use lalia_core::{StoreInUse, Writer};
 use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::{MemberId, X25519Public};
@@ -19,9 +21,11 @@ use lalia_proto::service::{
 };
 pub use lalia_proto::service::{Change as NetworkChange, Refusal as ServiceRefusal};
 use lalia_proto::signer;
-pub use lalia_proto::signer::{ChannelChange, ChannelRefusal, Newcomer, Wish};
+pub use lalia_proto::signer::{ChannelChange, ChannelRefusal, Mirror, Newcomer, Wish};
 use lalia_proto::wire::WireError;
+use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::pin::Pin;
 
 pub struct Relays {
     pub(crate) operators: [RelayUrl; 2],
@@ -36,6 +40,16 @@ impl Relays {
             map: RelayMap::from_iter(operators.clone()),
             operators,
             public,
+        }
+    }
+
+    /// The map of an endpoint that is not open yet: our own relays alone.
+    pub(super) fn start_over(&self) {
+        for url in &self.public {
+            self.map.remove(url);
+        }
+        for url in &self.operators {
+            self.map.insert(url.clone(), Arc::new(url.clone().into()));
         }
     }
 }
@@ -69,6 +83,8 @@ pub fn endpoint_builder(relays: Option<&Relays>) -> Builder {
         // that carries files has the same limits for itself.
         .max_concurrent_uni_streams(VarInt::from_u32(16))
         .receive_window(VarInt::from_u32(8 << 20))
+        // Under a second of one voice. More would only come too late.
+        .datagram_send_buffer_size(crate::link_io::DATAGRAMS)
         .build();
     let builder = Endpoint::builder(presets::Minimal).transport_config(transport);
     let Some(relays) = relays else { return builder };
@@ -78,6 +94,22 @@ pub fn endpoint_builder(relays: Option<&Relays>) -> Builder {
     builder
         .relay_mode(RelayMode::Custom(relays.map.clone()))
         .net_report_config(report)
+}
+
+/// The roster that a start brings along.
+pub struct Offer {
+    pub roster: SignedEnvelope,
+    /// After a lost database, the time of the service in milliseconds.
+    pub own_after: Option<u64>,
+}
+
+impl From<SignedEnvelope> for Offer {
+    fn from(roster: SignedEnvelope) -> Self {
+        Self {
+            roster,
+            own_after: None,
+        }
+    }
 }
 
 /// How the devices of a profile find each other.
@@ -92,15 +124,52 @@ pub enum Reach {
     },
 }
 
-/// Which copy has which address is unknown, so a dial tries every one. Only
-/// the wanted device has the key that iroh asks for.
-struct Local(Endpoint, Vec<SocketAddrV4>);
+/// What it takes to open the endpoint of a profile.
+struct Recipe {
+    key: SecretKey,
+    relays: Option<Arc<Relays>>,
+    port: Option<SocketAddrV4>,
+    /// Which copy has which address is unknown, so a dial tries every one.
+    /// Only the wanted device has the key that iroh asks for.
+    peers: Vec<SocketAddrV4>,
+}
 
-impl Transport for Local {
+impl Opener for Recipe {
+    fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)> {
+        Box::pin(async move {
+            if let Some(relays) = &self.relays {
+                relays.start_over();
+            }
+            let mut builder = endpoint_builder(self.relays.as_deref()).secret_key(self.key.clone());
+            if let Some(port) = self.port {
+                builder = builder.clear_ip_transports().bind_addr(port)?;
+            }
+            let endpoint = builder.bind().await?;
+            let transport: Arc<dyn Transport> = Arc::new(Opened(endpoint.clone(), self));
+            Ok((endpoint, transport))
+        })
+    }
+}
+
+struct Opened(Endpoint, Arc<Recipe>);
+
+impl Transport for Opened {
     fn dial(&self, handle: Handle, mut addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
-        let peers = self.1.iter();
+        let peers = self.1.peers.iter();
         addrs.extend(peers.map(|&peer| TransportAddr::Ip(peer.into())));
         self.0.dial(handle, addrs)
+    }
+
+    fn check(&self, relay: RelayUrl) -> IoFuture<'_, ()> {
+        self.0.check(relay)
+    }
+
+    fn closed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.0.closed())
+    }
+
+    fn opener(&self) -> Arc<dyn Opener> {
+        self.1.clone()
     }
 
     fn files(&self, peer: DeviceId) -> IoFuture<'_, iroh::endpoint::Connection> {
@@ -118,42 +187,54 @@ pub struct Member {
 impl Member {
     /// Existing databases only. SQLite may recover its own WAL and sidecars.
     pub fn has_roster(&self, writer: &Writer) -> Result<bool> {
-        writer.inspect_sync(Config {
+        writer.inspect_sync(self.config())
+    }
+
+    /// Write the store at `from` into a new one, in today's form.
+    #[cfg(feature = "convert")]
+    pub fn convert(
+        &self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        step: &mut dyn FnMut(&'static str) -> Result<()>,
+    ) -> Result<i64> {
+        lalia_core::convert::convert(from, to, self.config(), step)
+    }
+
+    fn config(&self) -> Config {
+        Config {
             local: DeviceId::from_bytes(self.signing.verifying_key().to_bytes()),
             network: self.network,
             service: self.service,
             limits: Limits::default(),
-        })
+        }
     }
 
     pub async fn open(
         self,
         writer: Writer,
         reach: Reach,
-        offer: Option<SignedEnvelope>,
+        offer: Option<Offer>,
         clock: Arc<dyn Clock>,
+        screen: Arc<dyn lalia_screen::Screen>,
     ) -> Result<Arc<Node>> {
         let (relays, port, peers) = match reach {
-            Reach::Relays(relays) => (Some(relays), None, Vec::new()),
+            Reach::Relays(relays) => (Some(Arc::new(relays)), None, Vec::new()),
             Reach::Local { port, peers } => (None, port, peers),
         };
-        let mut builder = endpoint_builder(relays.as_ref())
-            .secret_key(SecretKey::from_bytes(&self.signing.to_bytes()));
-        if let Some(port) = port {
-            let ours = if peers.iter().all(|peer| peer.ip().is_loopback()) {
-                Ipv4Addr::LOCALHOST
-            } else {
-                Ipv4Addr::UNSPECIFIED
-            };
-            builder = builder.clear_ip_transports().bind_addr((ours, port))?;
-        }
-        // It receives every packet, so it must not run where calls wait.
-        let endpoint = crate::tasks::network().spawn(builder.bind()).await??;
-        let transport: Arc<dyn Transport> = if peers.is_empty() {
-            Arc::new(endpoint.clone())
+        let ours = if peers.iter().all(|peer| peer.ip().is_loopback()) {
+            Ipv4Addr::LOCALHOST
         } else {
-            Arc::new(Local(endpoint.clone(), peers))
+            Ipv4Addr::UNSPECIFIED
         };
+        let recipe = Arc::new(Recipe {
+            key: SecretKey::from_bytes(&self.signing.to_bytes()),
+            relays: relays.clone(),
+            port: port.map(|port| SocketAddrV4::new(ours, port)),
+            peers,
+        });
+        // It receives every packet, so it must not run where calls wait.
+        let (endpoint, transport) = crate::tasks::network().spawn(recipe.open()).await??;
         let setup = Setup {
             store: CoreConfig::persistent(writer.path(), builtin_features()),
             limits: Limits::default(),
@@ -165,12 +246,14 @@ impl Member {
             endpoint,
             deadlines: Arc::new(link_timer::System::new()?),
             clock,
+            screen,
+            entropy: Entropy::system(),
         };
         let node = Node::launch_with_writer(setup, Some(writer), relays).await?;
         let result = async {
-            if let Some(envelope) = offer {
+            if let Some(offer) = offer {
                 // A duplicate, stale or losing head is harmless on rejoin.
-                node.apply_roster(envelope).await?;
+                node.apply_offer(offer.roster, offer.own_after).await?;
             }
             node.input(move |s| {
                 ensure!(
@@ -194,21 +277,31 @@ impl Member {
 pub enum Admin {
     Reader(MemberId, X25519Public),
     Wish(Box<Wish>),
+    /// Let a bridge in, by the key itself.
+    Bridge(DeviceId, X25519Public),
+    /// What this bridge wishes, in a network whose key is here.
+    Mirror(DeviceId, Vec<Mirror>),
 }
 
 /// What a device asks of the holder of the roster's key.
+#[derive(Clone)]
 pub enum Ask {
     /// The newest roster. The answer covers what this device brings.
     Read,
     Change(NetworkChange),
     /// "Yes, this new device is mine."
     Approve(DeviceId),
+    /// Whoever asks has seen these confirmed devices of the person, and spoke
+    /// to them. The rights of an admin go to no others.
+    MakeAdmin(MemberId, BTreeSet<DeviceId>),
 }
 
 #[derive(Debug)]
 pub enum Refusal {
     MissingRoster,
     NoSigner,
+    /// The confirmed devices of the person are not those that were shown.
+    OtherDevices,
     Wire(WireError),
     Rejected(RosterError),
     Ignored(RosterIgnoreReason),
@@ -266,7 +359,7 @@ impl Node {
     ) -> Result<(), Refusal> {
         let signer = signer.ok_or(Refusal::NoSigner)?;
         self.input(move |s| {
-            let key = X25519Secret::from_bytes(os_bytes()?).public_key();
+            let key = X25519Secret::from_bytes(s.entropy.bytes()?).public_key();
             Ok(s.prepare(&signer, Admin::Reader(member, key)).map(drop))
         })
         .await?
@@ -347,6 +440,19 @@ impl State {
             }
             Ask::Change(change) => change,
             Ask::Approve(device) => self.approval(&body, device)?,
+            // The service takes the request only on this roster.
+            Ask::MakeAdmin(member, seen) => {
+                let sync = self.store.sync()?;
+                let roster = sync.trust().roster();
+                let confirmed: BTreeSet<_> = roster.confirmed_devices(member).collect();
+                if roster.is_member_active(member) && confirmed != seen {
+                    return Err(Refusal::OtherDevices);
+                }
+                NetworkChange::SetAdmin {
+                    member,
+                    admin: true,
+                }
+            }
         };
         let request = ChangeRequest {
             network: self.network,
@@ -412,7 +518,7 @@ impl State {
     /// between choosing the base and applying its successor.
     fn save(&mut self, envelope: SignedEnvelope) -> Result<(), Refusal> {
         let event = trust::Event::Roster(envelope);
-        let change = self.authority(event, None, self.clock.now_ms())?;
+        let change = self.authority(event, None)?;
         let saved = matches!(&change, Change::Roster { effects, .. }
             if effects.iter().any(|e| matches!(e, RosterEffect::Applied { .. })));
         if saved {
@@ -448,11 +554,14 @@ impl State {
             return Err(RosterError::WrongSigner.into());
         }
         let (saved, body) = self.saved_roster()?;
-        let wish = match request {
-            Admin::Wish(wish) => *wish,
-            Admin::Reader(member, key) => self.reader(actor, member, key)?,
+        let by_device = |wish| signer::propose(&saved, &body, self.local, wish);
+        let next = match request {
+            Admin::Wish(wish) => by_device(*wish)?,
+            Admin::Reader(member, key) => by_device(self.reader(actor, member, key)?)?,
+            Admin::Bridge(device, key) => signer::let_bridge_in(&saved, &body, device, key)?,
+            Admin::Mirror(bridge, wishes) => signer::mirror(&saved, &body, bridge, wishes)?,
         };
-        let Some(next) = signer::propose(&saved, &body, self.local, wish)? else {
+        let Some(next) = next else {
             return Ok((saved, false));
         };
         let env = roster::sign_roster(signing, &next)?;

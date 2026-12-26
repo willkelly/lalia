@@ -404,6 +404,18 @@ impl Lists {
         }
     }
 
+    /// A later commit shows that the store works again. Offers that failed
+    /// validation stay suppressed for their generation.
+    pub fn retry_local(&mut self) -> bool {
+        let mut any = false;
+        for offers in self.peers.values_mut().filter_map(|c| c.incoming.as_mut()) {
+            let before = offers.suppressed.len();
+            offers.suppressed.retain(|_, why| *why != Reason::Local);
+            any |= offers.suppressed.len() != before;
+        }
+        any
+    }
+
     pub fn requested(
         &mut self,
         keeper: &Keeper,

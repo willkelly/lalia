@@ -1,12 +1,13 @@
 import 'dart:ui' show SemanticsHitTestBehavior, Tristate;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderParagraph;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
-import 'package:lalia/core/links.dart';
+import 'package:lalia/core/player_device.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
@@ -34,9 +35,6 @@ bool unpainted(WidgetTester tester, Finder text) {
 Future<bool> _unexpectedLaunch(Uri uri) async =>
     fail('Unexpected launch: $uri');
 
-Future<LinkPreview?> _unexpectedPreview(String url) async =>
-    fail('Unexpected preview request: $url');
-
 /// The app in a window of [size]. Defaults to the reference core with
 /// the wireframe's directory unless given [chats] or another [core].
 Future<Store> pumpApp(
@@ -46,7 +44,6 @@ Future<Store> pumpApp(
   Core? core,
   List<Chat>? chats,
   Future<bool> Function(Uri) launch = _unexpectedLaunch,
-  Future<LinkPreview?> Function(String) preview = _unexpectedPreview,
   Klipy? klipy,
   String clientId = 't',
   bool disposeAtEnd = true,
@@ -54,6 +51,7 @@ Future<Store> pumpApp(
   int Function()? clock,
   int Function()? wallClock,
   CalendarOffset calendarOffset = deviceOffset,
+  PlayerDevice? player,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -84,11 +82,11 @@ Future<Store> pumpApp(
     core ?? ReferenceCore(chats: chats),
     clientId: clientId,
     launch: launch,
-    preview: preview,
     klipy: klipy ?? Klipy(''),
     clock: clock ?? () => 0,
     wallClock: wallClock ?? () => DateTime.now().millisecondsSinceEpoch,
     calendarOffset: calendarOffset,
+    player: player,
   );
   if (disposeAtEnd) addTearDown(store.dispose);
   await tester.pumpWidget(
@@ -99,6 +97,12 @@ Future<Store> pumpApp(
 }
 
 Finder byId(String identifier) => find.bySemanticsIdentifier(identifier);
+
+/// [text], if the place where it begins is in sight and nothing covers it.
+/// Just inside: rounding can put the corner itself beside the text, and at the
+/// edge of a list it belongs to the row above.
+Finder beginningOf(Finder text) =>
+    text.hitTestable(at: const Alignment(-.99, -.99));
 
 /// Finds a header command, opening the pane's menu if it didn't fit.
 Future<Finder> headerAction(
@@ -276,15 +280,14 @@ Future<void> chooseAttachment(
   await tester.pumpAndSettle();
 }
 
-/// Whether the keyboard is in [chat]'s composer or note editor.
+/// Whether the keyboard is in [chat]'s composer.
 bool typingGoesTo(WidgetTester tester, String chat) => tester
     .widgetList<TextField>(composer(chat))
     .any((field) => field.focusNode!.hasPrimaryFocus);
 
 /// A chat has a field only while the composer is addressed to it.
-/// A note keeps its own editor in its pane.
 Finder composer(String chat) => find.descendant(
-  of: noteAt(chat) == null ? byId(ident('compose', chat)) : pane(chat),
+  of: byId(ident('compose', chat)),
   matching: find.byType(TextField),
 );
 
@@ -335,7 +338,7 @@ Future<void> openBeside(WidgetTester tester, String chat) async {
 /// The pane of [chat].
 Finder pane(String chat) => find.byKey(ValueKey(ident('pane', chat)));
 
-/// The items whose composer, note editor or note preview has the keyboard.
+/// The items whose composer has the keyboard.
 List<String> typingIn(WidgetTester tester) => [
   for (final p in tester.widgetList<PaneView>(find.byType(PaneView)))
     if (p.focusNode.hasFocus) p.chat,
@@ -357,8 +360,8 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
       s.drawerOpen ||
       ModalRoute.of(tester.element(find.byType(Shell)))?.isCurrent == false;
   // All visible panes, but only the active chat's address, field, send
-  // button and reply target. A note has no chat composer.
-  final address = s.notes.containsKey(s.activeChat) ? null : s.activeChat;
+  // button and reply target.
+  final address = s.activeChat;
   for (final kind in ['pane', 'destination', 'compose', 'send', 'quote']) {
     expect(
       [
@@ -375,22 +378,6 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
       ]),
       reason: '$kind: $why',
     );
-  }
-  for (final kind in ['note-status', 'note', 'note-preview']) {
-    final shown = [
-      for (final id in ids)
-        if (id.startsWith('$kind:')) id,
-    ];
-    final notes = [
-      if (!covered)
-        for (final key in visible)
-          if (s.notes[key] case final n?) ident(kind, n.chat, n.id),
-    ];
-    if (kind == 'note-status') {
-      expect(shown, unorderedEquals(notes), reason: '$kind: $why');
-    } else {
-      expect(notes, containsAll(shown), reason: '$kind: $why');
-    }
   }
   expect(
     [
@@ -459,13 +446,6 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
       reason: 'selection in $address: $why',
     );
   }
-  for (final key in visible) {
-    if (s.notes[key] case final note?) {
-      for (final field in tester.widgetList<TextField>(composer(key))) {
-        expect(field.controller!.text, note.text, reason: '$key: $why');
-      }
-    }
-  }
   expect(
     byId('dialog').evaluate().isNotEmpty,
     s.dialog != null,
@@ -515,6 +495,22 @@ void checkScreen(WidgetTester tester, UiState s, String why) {
 Finder textIn(String identifier, String text) =>
     find.descendant(of: byId(identifier), matching: find.text(text));
 
+/// Scrolls a log to its first row. How far away that is, is a guess until
+/// it has been laid out.
+Future<ScrollPosition> toFirstRow(WidgetTester tester, Finder log) async {
+  final scroll = Scrollable.of(
+    tester.element(
+      find.descendant(of: log, matching: find.bySubtype<SliverList>()).first,
+    ),
+  ).position;
+  for (var at = double.nan; at != scroll.pixels;) {
+    at = scroll.pixels;
+    scroll.jumpTo(scroll.minScrollExtent);
+    await tester.pumpAndSettle();
+  }
+  return scroll;
+}
+
 /// A message from someone else arriving in [chat].
 void say(
   Store store,
@@ -543,9 +539,20 @@ List<String> coveredByReactions(WidgetTester tester) {
   final letters = <(String, Rect)>[];
   void read(Element e) {
     final widget = e.widget;
+    // The button to the newest line lies over the lines, and over what is on
+    // them. It is there only while the reader is away from the end, and going
+    // there removes it. Nothing else that floats may be left out unless it goes
+    // away as easily.
+    if (widget is Semantics &&
+        (widget.properties.identifier ?? '').startsWith('latest:')) {
+      return;
+    }
     if (widget is Semantics &&
         (widget.properties.identifier ?? '').startsWith('reaction:')) {
-      chips.add((widget.properties.identifier!, _onScreen(e)));
+      chips.add((
+        widget.properties.identifier!,
+        _seen(e.renderObject!, _onScreen(e)),
+      ));
       return;
     }
     if (e.renderObject case final RenderParagraph p when widget is RichText) {
@@ -561,16 +568,16 @@ List<String> coveredByReactions(WidgetTester tester) {
             box.toRect(),
           );
           // The place of a widget in the text is a box too, not a letter.
-          if (!_places(p, rect)) letters.add((text, rect));
+          if (!_places(p, rect)) letters.add((text, _seen(p, rect)));
         }
       }
     }
     e.visitChildren(read);
   }
 
-  for (final e in find.byType(Semantics).evaluate()) {
-    final id = (e.widget as Semantics).properties.identifier ?? '';
-    if (id.startsWith('msg:')) e.visitChildren(read);
+  // All that the chat shows: dates, the line above new messages, the box too.
+  for (final e in find.byType(PaneView).evaluate()) {
+    e.visitChildren(read);
   }
   return [
     for (final (i, (chip, rect)) in chips.indexed)
@@ -579,6 +586,17 @@ List<String> coveredByReactions(WidgetTester tester) {
             when both.width > .5 && both.height > .5)
           '$chip covers "$what" by $both',
   ];
+}
+
+/// The part of [rect] that the list around it does not cut off.
+Rect _seen(RenderObject of, Rect rect) {
+  final view = RenderAbstractViewport.maybeOf(of);
+  if (view == null) return rect;
+  final cut = MatrixUtils.transformRect(
+    view.getTransformTo(null),
+    Offset.zero & (view as RenderBox).size,
+  );
+  return rect.intersect(cut);
 }
 
 Rect _onScreen(Element e) {

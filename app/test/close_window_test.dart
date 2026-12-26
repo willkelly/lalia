@@ -51,12 +51,6 @@ Future<(String, List<String>)> _close(WidgetTester tester, Staged core) async {
 }
 
 void main() {
-  test('macOS asks with the words of Windows', () {
-    final mac = File('macos/Runner/AppDelegate.swift').readAsStringSync();
-    expect(mac, contains('#"${_words('kCloseQuestion')}"#'));
-    expect(mac, contains('#"${_words('kCloseAnswer')}"#'));
-  });
-
   testWidgets(
     'a close that saved everything lets the window go',
     (tester) async {

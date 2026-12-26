@@ -1,14 +1,19 @@
 """Synthetic Discord protocol transcripts. No sockets, files, or credentials."""
 
+import ast
 import asyncio
 from contextlib import nullcontext
+from http.client import HTTPSConnection, InvalidURL
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import threading
 import time
 import traceback
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from websockets.exceptions import ConnectionClosedError, WebSocketException
 from websockets.frames import Close
@@ -85,6 +90,8 @@ class Transcript:
         self.paths.append(path)
         response = self.responses[path]
         return await response() if callable(response) else response
+
+    messages = get
 
     def client(self, channels=None, *, channel_titles=False, full_history=False):
         return gateway._Gateway("fake", "1", channels or {"2": "9"}, self, self.connect, self.sleep,
@@ -854,6 +861,45 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 if during == "forward":
                     self.assertEqual(spool.cursor("2"), "10")
 
+    async def test_an_edit_that_leaves_things_out_takes_nothing_away_in_lalia(self):
+        # It has all that says who wrote it, and nothing says that a part is missing.
+        script = Transcript()
+        whole = {**message(10), "content": "changed",
+                 "sticker_items": [{"id": "6", "name": "Wave", "format_type": 4}]}
+        script.responses["/channels/2/messages/10"] = whole
+        client = script.client()
+        client.places = SimpleNamespace(heard=lambda: False)  # Otherwise only that there are some counts.
+        spool = Spool()
+        client.dispatch(dispatch(2, "MESSAGE_UPDATE", {
+            **SOURCE, **message(10), "content": "changed"}))
+        written = asyncio.Event()
+        collector = gateway._Collector(client, spool, written.set, asyncio.get_running_loop())
+        async with asyncio.TaskGroup() as group:
+            writer = group.create_task(collector.live())
+            await written.wait()
+            writer.cancel()
+        self.assertEqual(spool.messages["2", "10"], whole)
+
+    async def test_a_refusal_after_an_edit_deletes_nothing_in_lalia(self):
+        async def refuse():
+            raise gateway._Closed("no right to read")
+
+        script = Transcript()
+        script.responses.update({"/channels/2/messages/10": refuse, "/channels/2/messages/11": message(11)})
+        client = script.client()
+        client.places = SimpleNamespace(heard=lambda: False)  # Otherwise only that there are some counts.
+        spool = Spool()
+        spool.ingest("2", message(10))
+        written = asyncio.Event()
+        for sequence, mid in ((2, 10), (3, 11)):
+            client.dispatch(dispatch(sequence, "MESSAGE_UPDATE", {**SOURCE, "id": str(mid)}))
+        collector = gateway._Collector(client, spool, written.set, asyncio.get_running_loop())
+        async with asyncio.TaskGroup() as group:
+            writer = group.create_task(collector.live())
+            await written.wait()
+            writer.cancel()
+        self.assertEqual([*spool.messages], [("2", "10"), ("2", "11")])
+
     async def test_queued_live_update_supersedes_partial_event_lookup(self):
         script = Transcript()
         client = script.client()
@@ -1155,6 +1201,63 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
 
 
 class RestTest(unittest.IsolatedAsyncioTestCase):
+    async def test_an_empty_message_counts_only_with_the_right_to_read(self):
+        # A sticker's name comes without the right, so it says nothing here.
+        empty = {"content": "", "attachments": [], "sticker_items": [{"name": "Wave"}]}
+        text = {**empty, "content": "synthetic"}
+        on, small, off = {"flags": 1 << 18}, {"flags": 1 << 19 | 1}, {"flags": 1 << 17}
+        for answers, result in (
+                ([text], text),
+                ([None], None),
+                ([empty, on, empty, small], empty),
+                ([empty, on, text], text),  # The right came back after the first.
+                ([empty, on, None], None),
+                ([empty, off], gateway._NO_CONTENT),
+                ([empty, {}], "Discord did not name the rights of the bot"),
+                ([empty, {"flags": None}], "Discord did not name the rights of the bot"),
+                ([empty, "flags"], "Discord did not name the rights of the bot"),
+                ([empty, on, empty, off], gateway._NO_CONTENT),
+                ([empty, 403], "Discord did not name the rights of the bot"),
+                ([empty, 401], gateway.rights.REFUSED[401])):
+            for page in (False, True):
+                left, paths = list(answers), []
+
+                def request(token, path):
+                    paths.append(path)
+                    answer = left.pop(0)
+                    if type(answer) is int:
+                        return answer, {}, b"{}"
+                    if answer is None and not page:
+                        return 404, {}, b'{"code": 10008}'
+                    if page and "flags" not in (answer or {}) and answer != {}:
+                        answer = [text, answer] if answer else []
+                    return 200, {}, json.dumps(answer).encode()
+
+                rest = gateway._Rest("fake", request, AsyncMock())
+                with self.subTest(answers=answers, page=page):
+                    if isinstance(result, str):
+                        with self.assertRaisesRegex(gateway.GatewayError, re.escape(result)) as told:
+                            await rest.messages("/m", message=not page)
+                        # That would pass for a channel that the bot may not read.
+                        self.assertNotIsInstance(told.exception, gateway._Closed)
+                    else:
+                        want = result if not page else [text, result] if result else []
+                        self.assertEqual(await rest.messages("/m", message=not page), want)
+                    self.assertEqual(left, [])
+                    self.assertEqual(paths, (["/m", "/applications/@me"] * 2)[:len(answers)])
+
+    async def test_a_message_that_is_empty_only_once_does_not_count(self):
+        # The first is really empty. So the page is read twice in any case.
+        full = [{"id": "1", "content": ""}, {"id": "2", "content": "synthetic"}]
+        blind = [full[0], {"id": "2", "content": ""}]
+        on = {"flags": 1 << 18}
+        for readings in ([blind, full], [full, full], [full, blind, full], [blind, full, blind, full]):
+            answers = [answer for page in readings for answer in (page, on)]
+            rest = gateway._Rest("fake", lambda *_: (200, {}, json.dumps(answers.pop(0)).encode()),
+                                 AsyncMock())
+            with self.subTest(readings=readings):
+                self.assertEqual(await rest.messages("/m"), full)
+
     async def test_get_only_fixed_origin_no_redirect_and_no_error_body_disclosure(self):
         calls = []
 
@@ -1178,12 +1281,113 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                 pass
 
         def request(token, path):
-            return gateway._request(token, path, Connection)
+            return gateway.rights.request(token, path, connection=Connection)
 
         with self.assertRaises(gateway.GatewayError) as error:
             await gateway._Rest("fake", request).get("/gateway/bot")
         self.assertNotIn("private", str(error.exception))
         self.assertEqual(calls, ["discord.com", ("GET", "/api/v10/gateway/bot", "Bot fake")])
+
+    def test_nothing_but_a_read_reaches_discord(self):
+        wire = []
+
+        class Connection(HTTPSConnection):
+            def connect(self):
+                self.sock = self
+
+            def sendall(self, data):
+                wire.append(data)
+
+            def getresponse(self):
+                raise ConnectionResetError
+
+            def close(self):
+                pass
+
+        def ask(path, *more, **named):
+            return gateway.rights.request("fake", path, *more, **named, connection=Connection)
+
+        with self.assertRaises(ConnectionResetError):
+            ask("/channels/2/messages?limit=100")
+        head, end, body = b"".join(wire).partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"GET /api/v10/channels/2/messages?limit=100 HTTP/1.1\r\n"))
+        self.assertEqual((end, body), (b"\r\n\r\n", b""))
+        wire.clear()
+        for more, named in ((("POST",), {}), ((), {"method": "POST"}), ((), {"body": b"{}"}),
+                            ((), {"data": b"{}"})):
+            with self.subTest(more=more, named=named), self.assertRaises(TypeError):
+                ask("/channels/2/messages", *more, **named)
+        for path in ("/x HTTP/1.1\r\n\r\nPOST /api/v10/channels/2/messages", "/x\nDELETE /y"):
+            with self.subTest(path=path), self.assertRaises(InvalidURL):
+                ask(path)
+        self.assertEqual(wire, [])
+
+    def test_no_other_part_of_the_bridge_can_reach_a_server(self):
+        """`rights.py` asks, `gateway.py` listens. A second way out must fail here,
+        also one through asyncio or another program."""
+        folder = Path(gateway.__file__).parent
+        ways = {"aiohttp", "ftplib", "http", "httpx", "requests", "smtplib", "socket", "ssl",
+                "multiprocessing", "pty", "subprocess", "urllib", "urllib3", "websockets"}
+        allowed = {
+            "rights.py": {"http.client"},
+            # Of http.client only the name of its error, of urllib only the quoting.
+            "gateway.py": {"http.client", "urllib.parse", "websockets.exceptions",
+                           "websockets.legacy.client"},
+            # The same two. It asks through `rights.py` as well.
+            "count.py": {"http.client", "urllib.parse"},
+            "saved.py": {"urllib.parse"},  # Only to take a question apart.
+            # Sockets of this computer, of the old network layer.
+            "collector.py": {"socket"},
+            "writer.py": {"socket"},
+        }
+        # The name of each call that opens a connection or starts a program.
+        opens = re.compile(r"(\w+_connection|start_\w*server|create_\w*(server|endpoint)|sock_\w+"
+                           r"|connect_\w+_pipe|create_subprocess_\w+|subprocess_\w+|system|popen"
+                           r"|exec[lv]\w*|spawn\w+|posix_spawnp?|fork(pty)?|import_module"
+                           r"|__import__)")
+        program, own = "asyncio.create_subprocess_exec", "asyncio.start_unix_server"
+        opened = {
+            "delivery.py": [program],
+            "mirror.py": [program],
+            # A file of this computer, never an address.
+            "collector.py": [own],
+            "writer.py": sorted([program, program, own, "asyncio.open_unix_connection"]),
+        }
+        checked = set()
+        for file in folder.glob("*.py"):
+            if file.name.startswith("test_"):
+                continue
+            checked.add(file.name)
+            tree = ast.parse(file.read_text())
+            found = {name for node in ast.walk(tree) for name in (
+                [alias.name for alias in node.names] if isinstance(node, ast.Import)
+                else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+                if name.split(".")[0] in ways}
+            with self.subTest(file=file.name):
+                self.assertEqual(found, allowed.get(file.name, set()))
+                names = [ast.unparse(node) for node in ast.walk(tree)
+                         if isinstance(node, (ast.Attribute, ast.Name))]
+                self.assertEqual(sorted(name for name in names
+                                        if opens.fullmatch(name.split(".")[-1])),
+                                 opened.get(file.name, []))
+                calls = {ast.unparse(node) for node in ast.walk(tree)
+                         if isinstance(node, ast.Attribute)
+                         and ast.unparse(node).startswith("http.client.")}
+                self.assertLessEqual(calls, {"http.client.HTTPException"} | (
+                    {"http.client.HTTPSConnection"} if file.name == "rights.py" else set()))
+                sends = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                         and ast.unparse(node.func) == "client.request"]
+                self.assertEqual([node.args[0].value for node in sends],
+                                 ["GET"] if file.name == "rights.py" else [])
+        self.assertLessEqual(set(allowed) | {"mirror.py", "places.py"}, checked)
+
+    async def test_the_live_connection_says_only_that_it_listens(self):
+        socket = Socket(READY)
+        with patch.object(gateway, "_SAID", frozenset({1, 6})):
+            with self.assertRaisesRegex(gateway.GatewayError, "only reads"):
+                await Transcript(socket).client().listen(socket)
+        self.assertEqual(socket.sent, [])
+        self.assertEqual(gateway._SAID, {1, 2, 6})
 
     async def test_an_empty_page_of_a_used_channel_is_reported(self):
         for newest, page, said in (("20", [], 1), ("20", [message(19)], 0), (None, [], 0)):

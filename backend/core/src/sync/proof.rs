@@ -1,6 +1,8 @@
 //! Credit belongs to an exact local id, even after a change of winner.
 use super::*;
+use crate::original::{self, Kept};
 use crate::schema::read_u64;
+use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::trust::SyncScope;
 use lalia_proto::wire::encode;
 
@@ -15,6 +17,16 @@ impl Read<'_> {
             )
             .optional()?
             .unwrap_or(0))
+    }
+
+    /// Private chats whose description was damaged here. They are not in the
+    /// list of chats until a peer sends it again.
+    pub fn damaged_chats(&self) -> Result<u64> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM sync_bodies WHERE body IS NULL",
+            [],
+            |r| read_u64(r, 0),
+        )?)
     }
 
     pub fn receipt(&self, a: AudienceId, request: &Leave) -> Result<Option<Receipt>> {
@@ -92,13 +104,17 @@ impl Batch<'_, '_> {
     }
 
     pub(super) fn credit(&self, a: AudienceId, id: EntryHash, changes: &mut Changes) -> Result<()> {
+        let Some(n) = records::find(self.tx, a, id)? else {
+            return Ok(());
+        };
         if self.tx.execute(
-            "UPDATE sync_records SET delivered=1 WHERE a=? AND id=? AND own=1 AND delivered=0",
-            params![a.as_bytes(), id.as_bytes()],
+            "UPDATE sync_records SET delivered=1 WHERE record_no=? AND own=1 AND delivered=0",
+            [n],
         )? == 0
         {
             return Ok(());
         }
+        self.take_apart(n)?;
         ensure!(
             self.tx.execute(
                 "UPDATE sync_audiences SET unconfirmed=unconfirmed-1 WHERE a=? AND unconfirmed>0",
@@ -118,15 +134,49 @@ impl Batch<'_, '_> {
         Ok(())
     }
 
+    /// Its content is needed only once from now on. What cannot be opened or
+    /// made again stays whole: the credit has to go on.
+    fn take_apart(&self, n: i64) -> Result<()> {
+        let row = Record::read(self.tx, n)?.context("missing credited record")?;
+        let Ok(envelope) = SignedEnvelope::from_bytes(&row.raw) else {
+            return Ok(());
+        };
+        // A read has yet to find out that these bytes are damaged.
+        if row.damage.is_some()
+            || row.unavailable
+            || row.status != Status::Admitted
+            || entry_envelope_hash(&envelope) != row.id
+        {
+            return Ok(());
+        }
+        let Ok(payload) = original::open(self.tx, &row.raw) else {
+            return Ok(());
+        };
+        self.keep(n, &Kept::parts(self.tx, &envelope, &payload)?)
+    }
+
+    pub(super) fn keep(&self, n: i64, kept: &Kept<'_>) -> Result<()> {
+        self.tx.execute(
+            "UPDATE sync_records SET proof=?,body=?,raw=? WHERE record_no=?",
+            params![kept.proof, kept.body, kept.raw, n],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a message on the screen stands for this very record.
     pub(super) fn visible(&self, a: AudienceId, id: EntryHash) -> Result<bool> {
-        Ok(self
-            .tx
-            .prepare(
-                "SELECT 1 FROM sync_records r
-            JOIN sync_winners w ON w.a=r.a AND w.signer=r.signer AND w.event=r.event AND w.id=r.id
-            JOIN items i ON i.chat=w.a AND i.primary_device=w.signer AND i.primary_event=w.event
-            WHERE r.a=? AND r.id=? AND i.is_damage=0 LIMIT 1",
-            )?
-            .exists(params![a.as_bytes(), id.as_bytes()])?)
+        let Some(row) = self.read().record(a, id)? else {
+            return Ok(false);
+        };
+        let Some(event) = row.event else {
+            return Ok(false);
+        };
+        Ok(match records::winner(self.tx, a, row.signer, event)? {
+            Some(n) => {
+                n == row.n && crate::effective::stands_for_item(self.tx, a, row.signer, event)?
+            }
+            // Only a page has no entry of its own. Its messages have.
+            None => row.status == Status::Admitted,
+        })
     }
 }

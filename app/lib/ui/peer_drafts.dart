@@ -24,31 +24,18 @@ class PeerDraftStorage implements DraftWriter {
     return token;
   }
 
-  // Reuse the exact chat and Notes codecs. Keep the key inside the body
-  // too: a misplaced copy must never settle a different editor.
+  // Reuse the exact chat codec. Keep the key inside the body too: a
+  // misplaced copy must never settle a different editor.
   static _Fields _decodeEntry(
-    _Target target,
+    String chat,
     _Fields fields,
-    Map<String, _ChatDrafts> chats,
-    Map<String, _Draft> notes, {
+    Map<String, _ChatDrafts> chats, {
     bool linked = false,
   }) {
-    final (chat, document) = target;
-    if (fields['chat'] != chat) throw const FormatException();
-    if (document.isEmpty) {
-      fields.remove('chat');
-      final drafts = NetworkDraftStorage._readChat(
-        chat,
-        fields,
-        linked: linked,
-      );
-      chats[chat] = drafts;
-      return _chatEntries({chat: drafts}).single;
-    }
-    if (fields['id'] != document) throw const FormatException();
-    final draft = _readDraft(fields);
-    notes[noteLink(chat, document)] = draft;
-    return draft.encode();
+    if (fields.remove('chat') != chat) throw const FormatException();
+    final drafts = NetworkDraftStorage._readChat(chat, fields, linked: linked);
+    chats[chat] = drafts;
+    return _chatEntries({chat: drafts}).single;
   }
 
   @override
@@ -64,7 +51,6 @@ class PeerDraftStorage implements DraftWriter {
     final generation = _token(reply);
     final seen = <_Target>{};
     final chats = <String, _ChatDrafts>{};
-    final notes = <String, _Draft>{};
     final damaged = <_Target>{};
     for (final entry in _take<List<Object?>>(reply, 'entries')) {
       if (entry case [
@@ -74,16 +60,23 @@ class PeerDraftStorage implements DraftWriter {
       ]) {
         final target = (chat, document);
         if (chat.isEmpty || !seen.add(target)) throw DraftFailure.invalid;
+        // Drafts of the old notes stay as they are. They count as protected,
+        // so [Store.draftWarning] says that a newer Lalia saved them: only the
+        // old line core gets here, and that goes.
+        if (document.isNotEmpty) {
+          _protected.add(target);
+          continue;
+        }
         // Malformed transport fails the read. A bad body in a valid batch
         // is local to that target and is never implicitly removed.
         final bytes = base64Decode(body);
         try {
           var fields = _require<_Fields>(_json(utf8.decode(bytes)));
           var linked = false;
-          if (fields case {'required': [String kind], 'copy': String copy}
-              when fields.length == 2 &&
-                  (kind == 'linkedDraft' ||
-                      kind == 'linkedNote' && document.isNotEmpty)) {
+          if (fields case {
+            'required': [String kind],
+            'copy': String copy,
+          } when fields.length == 2 && kind == 'linkedDraft') {
             fields = _require<_Fields>(_json(utf8.decode(base64Decode(copy))));
             linked = true;
           }
@@ -93,23 +86,7 @@ class PeerDraftStorage implements DraftWriter {
             _protected.add(target);
             continue;
           }
-          final restored = _decodeEntry(
-            target,
-            fields,
-            chats,
-            notes,
-            linked: linked,
-          );
-          if (linked && document.isNotEmpty) {
-            final key = noteLink(chat, document);
-            final original = notes[key]!;
-            final local = original.apart();
-            if (original.note.sent case final pending?
-                when !local.note.kept.contains(pending.text)) {
-              local.note.kept.insert(0, pending.text);
-            }
-            notes[key] = local;
-          }
+          final restored = _decodeEntry(chat, fields, chats, linked: linked);
           _saved[target] = linked ? utf8.decode(bytes) : jsonEncode(restored);
         } on FormatException {
           damaged.add(target);
@@ -119,7 +96,7 @@ class PeerDraftStorage implements DraftWriter {
       }
     }
     _generation = generation;
-    return DraftBook._(notes, chats, damaged, _protected);
+    return DraftBook._(chats, damaged, _protected);
   }
 
   @override
@@ -128,9 +105,9 @@ class PeerDraftStorage implements DraftWriter {
     if (generation == null) throw DraftFailure.identity;
     final next = <_Target, String>{};
     final changes = <List<String?>>[];
-    void put(_Fields entry, String document) {
+    void put(_Fields entry) {
       final chat = _text(entry['chat']);
-      final target = (chat, document);
+      final target = (chat, '');
       if (_protected.contains(target)) return;
       if (next.containsKey(target)) {
         throw DraftFailure.invalid;
@@ -140,12 +117,7 @@ class PeerDraftStorage implements DraftWriter {
         next[target] = body;
         return;
       }
-      final check = _decodeEntry(
-        target,
-        _require<_Fields>(_json(body)),
-        {},
-        {},
-      );
+      final check = _decodeEntry(chat, _require<_Fields>(_json(body)), {});
       // The codec places extension keys first. Compare every value before
       // normalising that order, including the distinction between absent
       // fields and explicit nulls.
@@ -156,19 +128,12 @@ class PeerDraftStorage implements DraftWriter {
       }
       final encoded = next[target] = jsonEncode(check);
       if (_uncertain.contains(target) || _saved[target] != encoded) {
-        changes.add([chat, document, base64Encode(utf8.encode(encoded))]);
+        changes.add([chat, '', base64Encode(utf8.encode(encoded))]);
       }
     }
 
     try {
-      for (final chat in checkpoint.chats) {
-        put(chat, '');
-      }
-      for (final note in checkpoint.notes) {
-        final document = _text(note['id']);
-        if (document.isEmpty) throw DraftFailure.invalid;
-        put(note, document);
-      }
+      checkpoint.chats.forEach(put);
     } on Object {
       throw DraftFailure.invalid;
     }

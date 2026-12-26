@@ -4,11 +4,49 @@ use super::*;
 use lalia_core::sync::Record;
 use lalia_node::CommandRefusal;
 
-fn connected(prefix: &[Change]) -> bool {
+pub(super) fn connected(prefix: &[Change]) -> bool {
     prefix.iter().fold(false, |up, change| match change {
         Change::Link => !up,
+        Change::Full(_) => true,
         Change::Restart(0 | 1) | Change::Interrupt(..) | Change::WrapCut(..) => false,
-        _ => up,
+        Change::SkippedTail(_)
+        | Change::AddPeer(..)
+        | Change::Roster(..)
+        | Change::RemoveWriter(..)
+        | Change::RestoreWriter(_)
+        | Change::AwaitKey(..)
+        | Change::Resume(..)
+        | Change::RefreshRoster
+        | Change::DamageWrap(..)
+        | Change::RepairWrap(..)
+        | Change::Private(..)
+        | Change::Text(..)
+        | Change::Confirm(..)
+        | Change::Post(..)
+        | Change::Clock(..)
+        | Change::Restart(_)
+        | Change::Work(_)
+        | Change::Drain
+        | Change::Fail(_)
+        | Change::Outage(_)
+        | Change::Idle
+        | Change::Credit(_)
+        | Change::Restore(_)
+        | Change::Only(_)
+        | Change::Tie(_)
+        | Change::File(..)
+        | Change::Play(..)
+        | Change::TakeFiles(..)
+        | Change::FileFault(..)
+        | Change::UnreadFile(_)
+        | Change::FileLimit(..)
+        | Change::FreeRoom(..)
+        | Change::OwnFile(..)
+        | Change::LoseFiles(_)
+        | Change::Overtake(_)
+        | Change::Later(_)
+        | Change::Closing(_)
+        | Change::Voice(..) => up,
     })
 }
 
@@ -49,7 +87,14 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
     // A new key while absent must not reach the returning device until
     // someone actually confirms it. Keep the original schedule's Link state.
     let private = PRIVATE[coin()];
-    changes.push(Change::Private(0, private));
+    // A search that is asked before the key comes has to find this message with
+    // its next answer. The group is always the first chat that it looks into, so
+    // there the message can be anything else too.
+    changes.push(if private == Direct {
+        Change::Text(0, private)
+    } else {
+        Change::Private(0, private)
+    });
     changes.push(Change::Drain);
     if tc.draw(gs::booleans()) {
         changes.push(Change::Restart(i));
@@ -99,15 +144,14 @@ impl History {
     // Link. Deliver the signed service heads to every disconnected node.
     pub(super) async fn service(&mut self, head: Head) {
         assert!(self.connected.is_none() && self.secondary.is_none());
-        let signed = head.signed();
         for p in &mut self.peers {
             if p.model.head.version != head.version {
-                p.node.apply_roster(signed.clone()).await.unwrap();
-                p.see_head(&head);
+                p.hear(&head).await;
             }
             assert_eq!(p.node.trust().unwrap().roster().body_hash(), p.model.hash);
         }
         self.head = head;
+        self.finish(&[]).await;
     }
 
     pub(super) fn last_post(&self, i: usize, r: Room) -> (EntryHash, EventId, Key) {
@@ -117,11 +161,12 @@ impl History {
         assert_eq!(post, (r, id(p.seed), event));
         let key = self.posts[&post].1;
         let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
+        let record = self.features.record_of(p.message(event));
         let row = rows
             .iter()
             .find(|row| {
                 row.signer == id(p.seed)
-                    && p.node.record(r.a(), row.key.id()).unwrap().unwrap().event == Some(event)
+                    && p.node.record(r.a(), row.key.id()).unwrap().unwrap().event == Some(record)
             })
             .unwrap();
         (row.key.id(), event, key)
@@ -141,7 +186,11 @@ impl History {
                 let fresh = fresh.unwrap();
                 assert_eq!(
                     (fresh.status, fresh.event, fresh.delivered),
-                    (Status::Admitted, Some(event), false)
+                    (
+                        Status::Admitted,
+                        Some(self.features.record_of(p.message(event))),
+                        false
+                    )
                 );
                 assert!(p.node.unconfirmed(r.a()).unwrap() > 0);
             } else {
@@ -262,13 +311,14 @@ impl History {
             let row = p.node.record(r.a(), h).unwrap().unwrap();
             self.original(r, h, &row);
             assert_eq!(
-                (row.received_ms, row.event, row.author_seq, row.key_id),
-                (old.received_ms, old.event, old.author_seq, old.key_id)
+                (row.event, row.author_seq, row.key_id),
+                (old.event, old.author_seq, old.key_id)
             );
             assert!(!old.delivered || row.delivered);
             if old.status == Status::Admitted {
                 assert_eq!(row.status, Status::Admitted);
-                assert!(accepted.contains(&(old.signer, old.event.unwrap())));
+                let all = self.features.messages(old.event.unwrap());
+                assert!(all.iter().all(|&e| accepted.contains(&(old.signer, e))));
             }
             let listed = p.model.head.listed(share::device(old.signer));
             if !listed && old.kind == Kind::Entry {
@@ -302,7 +352,7 @@ impl History {
             }
         }
         for (&(local, r, h), old) in &self.removed {
-            let p = &self.peers[usize::from(local - 1)];
+            let p = &self.peers[self.index(local)];
             let row = p.node.record(r.a(), h).unwrap().unwrap();
             assert_eq!(
                 (row.sequence, row.origin, row.status),
@@ -312,7 +362,12 @@ impl History {
                 assert!(row.charge > 0);
             }
         }
-        let kind = if d == 2 { Member(2) } else { Approved(1, 1) };
+        // It has records in this room, which must be listed again first.
+        let (kind, waits) = match d {
+            2 => (Member(2), Direct),
+            profile::BRIDGE => (Bridge, Bridged),
+            _ => (Approved(1, 1), Direct),
+        };
         self.service(self.head.next().with(d, kind)).await;
         for p in &self.peers {
             let trust = p.node.trust().unwrap();
@@ -327,7 +382,7 @@ impl History {
         assert!(
             !self.peers[i]
                 .node
-                .inclusion_page(Direct.a(), 0, 1)
+                .inclusion_page(waits.a(), 0, 1)
                 .unwrap()
                 .1
         );
@@ -420,12 +475,14 @@ impl History {
         let d = self.peers[i].seed;
         let key = self.keys[&(r, k)];
         let before = self.waiting_entry(i, r, h, e, k, false);
+        let nodes = [i, 0].map(|i| &self.peers[i].node);
+        let late = search::Late::ask(nodes[0], nodes[1], r.a(), (id(k.0), e));
         let need = (id(d), id(k.0), key);
         assert!(
             self.owed(&self.view(&self.peers[0], r, i64::MAX), r)
                 .contains(&need)
         );
-        while self.step(0).await {}
+        self.finish(&[0]).await;
         let mut matches = self.originals.iter().filter_map(|(&(room, hash), o)| {
             (room == r && o.wrap.is_some_and(|w| w.by == 1 && w.to == d && w.key == k))
                 .then_some(hash)
@@ -490,6 +547,9 @@ impl History {
                 .unwrap()
                 .contains(&(id(k.0), e))
         );
+        if let Some(late) = late {
+            late.go_on(&p.node, &self.features.seen);
+        }
         let witness = damage::Witness {
             local: d,
             room: r,

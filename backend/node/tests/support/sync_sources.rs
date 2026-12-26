@@ -141,10 +141,13 @@ impl History {
             }
             14 => {
                 roles.sealer = match roles.sealer {
-                    Sealer::Active if tc.draw(gs::booleans()) => Sealer::Inactive,
-                    Sealer::Active => Sealer::Unlisted,
+                    Sealer::Active => lost_sealer(tc),
                     _ => Sealer::Active,
                 };
+                return roster(roles, false);
+            }
+            19 => {
+                roles.founder = other_first(tc, roles.founder);
                 return roster(roles, false);
             }
             15 if !roles.blind => {
@@ -250,11 +253,7 @@ impl History {
                     }
                 }
                 4 if original.env.signer == seed_dev(4) => {
-                    roles.sealer = if tc.draw(gs::booleans()) {
-                        Sealer::Inactive
-                    } else {
-                        Sealer::Unlisted
-                    };
+                    roles.sealer = lost_sealer(tc);
                     return roster(roles, false);
                 }
                 _ => {
@@ -292,7 +291,10 @@ impl History {
         let mut choices = Vec::new();
         for &due in self.seen.jobs.keys() {
             match due {
-                Due::Seals(chat, signer) if signer == d && (chat == dm() || roles.blind) => {
+                Due::Seals(chat, signer)
+                    if signer == d
+                        && (chat == dm() || roles.blind || roles.founder == First::Other) =>
+                {
                     choices.push(Step::Page(due));
                 }
                 Due::Recount(chat, _) if !self.seen.full.contains(&chat) => {
@@ -396,20 +398,21 @@ impl History {
                     let source = sources[pick(tc, &sources)];
                     choices.push(Step::Damage(source));
                     if m.controls[&source].env.signer == seed_dev(4) {
-                        let sealer = if tc.draw(gs::booleans()) {
-                            Sealer::Inactive
-                        } else {
-                            Sealer::Unlisted
-                        };
+                        let sealer = lost_sealer(tc);
                         choices.push(roster(Roles { sealer, ..roles }, false));
                     }
                 } else {
                     if r.inclusion.is_some() {
                         choices.push(Step::Damage(id));
                     }
+                    // Two ways to lose the ability to seal: a blind holder,
+                    // or a login beside the confirmed device.
+                    let blind = tc.draw(gs::booleans());
+                    let founder = if blind { roles.founder } else { First::Other };
                     choices.push(roster(
                         Roles {
-                            blind: true,
+                            blind,
+                            founder,
                             ..roles
                         },
                         false,
@@ -527,7 +530,8 @@ impl History {
             {
                 Due::Seals(s.audience, d)
             }
-            Step::Authority { roster: true, roles, .. } if roles.blind && !roles.unlisted
+            Step::Authority { roster: true, roles, .. } if !roles.unlisted
+                && (roles.blind || roles.founder == First::Other)
                 && !roles.granted && !self.seen.required.is_empty() =>
             {
                 Due::Seals(rooms()[1], d)
@@ -555,7 +559,7 @@ impl History {
         let Some(Action::Page { opened, seal, .. }) = &plan.sync else {
             unreachable!()
         };
-        let targets: Vec<_> = if let Some((env, _)) = seal {
+        let targets: Vec<_> = if let Some(env) = seal {
             let body: HistorySealBody = decode(&env.payload).unwrap();
             body.sealed_entries.into_iter().map(|(_, id)| id).collect()
         } else {
@@ -709,7 +713,37 @@ fn evidence(
             && cs.iter().zip(answers).any(|(c, answer)| *answer == Outcome::Stored
                 && record_id(&c.env) == original))
     };
+    // A login writes here, but its seals for others do not count.
+    let login = |s: &Observed, k: &EntryHash| {
+        let signer = (r.audience, after.rows[k].signer);
+        s.writers.contains(&signer) && !s.sealers.contains(&signer)
+    };
     let event = match (old.len(), new.len()) {
+        (0, 0) => {
+            // Saved, and without effect: from a login, or from a device that
+            // was removed before its seal came here.
+            let Step::Controls(_, cs) = step else {
+                return;
+            };
+            let about = |c: &&Control| {
+                matches!(&c.fact, ControlFact::Seal(pairs) if pairs.iter().any(|p| p.1 == id))
+                    && received(record_id(&c.env))
+            };
+            let Some(c) = cs.iter().find(about) else {
+                return;
+            };
+            assert_eq!(before.rows[&id].status, after.rows[&id].status);
+            if login(after, &record_id(&c.env)) {
+                "sealByLogin"
+            } else if !after.writers.contains(&(r.audience, c.env.signer)) {
+                "sealAfterRemoval"
+            } else {
+                return;
+            }
+        }
+        (0, 1..) if before.head != after.head && new.iter().all(|k| login(before, k)) => {
+            "sealerConfirmed"
+        }
         (0, 1) if received(*new.first().unwrap()) => "firstSource",
         (1, 2)
             if old.is_subset(new)
@@ -775,7 +809,7 @@ fn seal_need(t: &mut Trace, before: &Observed, after: &Observed, step: &Step, id
     let local = (a, seed_dev(1));
     let due = Due::Seals(a, d);
     let page = matches!(step, Step::Page(key) if *key == due)
-        && before.jobs[&due].position.cursor.as_slice() < id.as_bytes().as_slice()
+        && before.jobs[&due].position.cursor[..] < old.n.to_be_bytes()[..]
         && !after.jobs.contains_key(&due);
     let from = need(before, id);
     let to = need(after, id);

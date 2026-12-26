@@ -13,6 +13,7 @@ import 'package:lalia/core/core.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/service.dart';
+import 'package:lalia/core/service_io.dart' show timeOf;
 import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/ui/sign_in_screen.dart';
@@ -137,6 +138,10 @@ class _Outside implements SignInPort {
   String get service => real.service;
 
   @override
+  Future<TimedReply> timedPost(String what, Map<String, String> body) async =>
+      (reply: await post(what, body), time: DateTime.utc(2026, 12, 24));
+
+  @override
   Future<BrowserAnswer> listen(String state) =>
       _step(const SocketException('synthetic: no port'), () async {
         return browser = _Browser(await real.listen(state), _wait);
@@ -216,12 +221,13 @@ class _Outside implements SignInPort {
     String folder,
     Account account,
     Uint8List roster,
+    DateTime? time,
     void Function(bool) waiting,
   ) => _step(_disk, () async {
     expect(folder, _folder);
     final core = await _whenFree(
       waiting,
-      (waiting) => real.join(folder, account, roster, waiting),
+      (waiting) => real.join(folder, account, roster, time, waiting),
     );
     joined = folder;
     return _core = core;
@@ -349,12 +355,6 @@ class _Device {
   /// What each folder has set aside. Only a loss adds to it.
   final Map<String, List<String>> _aside;
   String? _first;
-
-  /// Lost profiles that a sign-in brought back, in all histories.
-  static int found = 0;
-
-  /// Sign-ins on a lost profile that another window had brought back.
-  static int second = 0;
 
   final Map<String, List<String>> _foreign;
 
@@ -513,7 +513,6 @@ class _Device {
     if (outside.joined case final folder?) {
       joined[folder] = _owner(folder);
       _kept(folder);
-      if (lost.containsKey(folder)) found++;
       lost.remove(folder);
       outside.joined = null;
     }
@@ -575,6 +574,9 @@ class _Device {
     final state = signIn!.state.value;
     expect(state.text.trim(), isNotEmpty);
     expect(state.step.actions.isEmpty, state.step == SignInStep.joined);
+    if (state.text.contains('could not finish this')) {
+      expect('Nothing is lost.'.allMatches(state.text), hasLength(1));
+    }
     expect(core != null, state.step == SignInStep.joined);
     for (final MapEntry(key: folder, value: files) in _foreign.entries) {
       expect(_files(folder), files, reason: 'it is not ours');
@@ -665,7 +667,6 @@ class _Device {
     // One that stands on a lost profile has nothing open.
     if (other is FrbCore) {
       expect(signIn?.state.value.text, waitsForOther);
-      if (beside) second++;
       if (silent) outside.plan = (_Fault.silent, 0);
       await otherCloses();
       // It goes on, and must not say any more that it waits for the other.
@@ -917,12 +918,54 @@ void main() {
     }
   }, testCases: 100);
 
-  test('the histories brought lost profiles back', () {
-    printOnFailure('${_Device.found}');
-    expect(_Device.found, greaterThan(5));
-    printOnFailure('${_Device.second}');
-    expect(_Device.second, greaterThan(0));
-  });
+  for (final (name, :beside, :silent) in const [
+    ('a lost profile opens again', beside: false, silent: false),
+    (
+      'a lost profile that a second window brought back opens here too',
+      beside: true,
+      silent: false,
+    ),
+    (
+      'a lost profile that a second window brought back, after no answer',
+      beside: true,
+      silent: true,
+    ),
+  ]) {
+    test(name, () async {
+      HttpOverrides.global = null;
+      final tmp = await Directory.systemTemp.createTemp('lalia_sign_in_');
+      final device = _Device(tmp.path);
+      try {
+        device.online
+          ..found()
+          ..role.addAll([1, 2]);
+        await device.start();
+        await device.signInAs(1);
+        final own = (device.core! as FrbCore).opened.deviceIdHex;
+        await device.end();
+        device.lose(wal: true);
+        await device.start();
+        expect(device.core, isNull);
+        if (beside) {
+          // Both windows stand on the lost profile. The other one is faster.
+          await device.otherOpens();
+          expect(device.other, isA<LostCore>());
+          await device.otherSignsIn(1);
+          expect(device.other, isA<FrbCore>());
+        }
+        await device.signInAs(1, beside: beside, silent: silent);
+        expect((device.core! as FrbCore).opened.deviceIdHex, own);
+        expect(device.other, isNull);
+        await device.end();
+        await device.start();
+        expect((device.core! as FrbCore).opened.deviceIdHex, own);
+      } finally {
+        await device.end();
+        await device.other?.close();
+        await tmp.delete(recursive: true);
+      }
+    });
+  }
 
   testWidgets('every state shows its sentence and a button for each way out', (
     t,
@@ -995,6 +1038,7 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final address = 'http://127.0.0.1:${server.port}';
     (int, String)? answer;
+    var dates = <String>[];
     final asked = Completer<void>();
     server.listen((request) async {
       expect(request.method, 'POST');
@@ -1005,20 +1049,40 @@ void main() {
       if (answer case (final status, final body)) {
         request.response
           ..statusCode = status
-          ..write(body);
+          ..headers.removeAll('date');
+        for (final line in dates) {
+          request.response.headers.add('date', line);
+        }
+        request.response.write(body);
         await request.response.close();
       } else {
         asked.complete();
       }
     });
     final port = SignInIo(environment: const {}, service: address);
-    Future<Map<String, Object?>> ask() => port.post('ask', {'code': 'x'});
+    Future<TimedReply> ask() => port.timedPost('ask', {'code': 'x'});
     Matcher says(String text) => throwsA(
       isA<Unanswered>().having((e) => e.reason, 'reason', contains(text)),
     );
 
     answer = (200, '{"refused":"needs_role"}');
-    expect(await ask(), {'refused': 'needs_role'});
+    final untimed = await ask();
+    expect(untimed.reply, {'refused': 'needs_role'});
+    expect(untimed.time, isNull, reason: 'it said none');
+    const said = 'Thu, 24 Dec 2026 10:20:30 GMT';
+    for (final (lines, time) in [
+      (const [said], DateTime.utc(2026, 12, 24, 10, 20, 30)),
+      (const ['Fri, 24 Dec 2026 10:20:30 GMT'], null),
+      (const ['Thu, 24 Dec 2026 10:20:30'], null),
+      (const ['Thursday, 24-Dec-26 10:20:30 GMT'], null),
+      (const ['Wed, 24 Dec 1969 10:20:30 GMT'], null),
+      (const ['1798107630'], null),
+    ]) {
+      dates = lines;
+      expect((await ask()).time, time, reason: '$lines');
+    }
+    expect(timeOf(const [said, said]), isNull);
+    dates = const [said];
     for (final (status, body, text) in [
       (429, '{}', 'busy'),
       (503, '{}', 'cannot answer now'),
@@ -1030,6 +1094,7 @@ void main() {
       answer = (status, body);
       await expectLater(ask(), says(text), reason: '$status');
     }
+    dates = const [];
     // It waits as long as nobody answers, until the person has enough.
     answer = null;
     final waiting = expectLater(

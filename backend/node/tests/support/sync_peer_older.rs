@@ -17,7 +17,11 @@ use lalia_proto::sync::Session;
 use lalia_proto::trust::{Event, SyncScope};
 use lalia_proto::wire::SignedEnvelope;
 
-type Record = (Id, EntryHash, Vec<u8>);
+pub(super) const NOTE_WHOLE: &str = "later change of a note read after an update";
+pub(super) const NOTE_BEGUN: &str = "later beginning of a note read after an update";
+
+/// With the author's number of it.
+type Record = (Id, EntryHash, Vec<u8>, u64);
 
 fn open(core: &CoreConfig) -> CoreStore {
     let config = Config {
@@ -48,7 +52,7 @@ fn listed(
                 device: r.signer,
                 event_id: r.event.unwrap(),
             };
-            ((a, message), hash, r.raw)
+            ((a, message), hash, r.raw, r.author_seq.unwrap())
         })
     })
     .collect()
@@ -74,7 +78,6 @@ fn trust(store: &CoreStore, event: Event) -> Action {
     Action::Trust {
         staged: store.sync().unwrap().stage(event).unwrap(),
         origin: None,
-        received_ms: 1,
     }
 }
 
@@ -116,12 +119,19 @@ fn drain(store: &mut CoreStore) {
 }
 
 impl Kit {
-    fn receive(&self, store: &mut CoreStore, record: &Record, now: i64) {
-        let (key, hash, raw) = record;
+    /// The messages in this record.
+    fn brings(&self, (a, record): Id) -> impl Iterator<Item = Id> {
+        let all = self.messages(record.event_id).into_iter();
+        all.map(move |event_id| (a, MessageRef { event_id, ..record }))
+    }
+
+    fn receive(&self, store: &mut CoreStore, record: &Record) {
+        let (key, hash, raw, number) = record;
         let a = key.0;
+        let envelope = SignedEnvelope::from_bytes(raw).unwrap();
         let value = match self.losers.get(hash) {
-            Some(w) => &w.fact.value,
-            None => &self.facts[key].value,
+            Some(w) => w.fact.value.clone(),
+            None => self.body(*key, *number, |own| own),
         };
         // With no other reader, the entries can only be the device's own.
         let full = |&d: &u8| {
@@ -131,8 +141,8 @@ impl Kit {
         let action = Action::Record {
             audience: a,
             records: vec![Incoming {
-                envelope: SignedEnvelope::from_bytes(raw).unwrap(),
-                plaintext: Some(Plaintext::Opened(value.clone())),
+                envelope,
+                plaintext: Some(Plaintext::Opened(value)),
             }],
             origin: [2, 3].iter().find(|d| full(d)).map(|&d| Session {
                 peer: id(d),
@@ -140,7 +150,6 @@ impl Kit {
                 start: [7; 16],
                 counter: 1,
             }),
-            received_ms: now,
         };
         sync(store, action);
     }
@@ -158,7 +167,8 @@ impl Kit {
         assert!(kept == wanted, "{label:?}: records changed or not listed");
         let cursor = lalia_core::snapshot(store, None).unwrap();
         let saved = sql::read(sql::pages(cursor, 1000, None));
-        assert_eq!(saved.entries.len(), records.len() - self.losers.len());
+        let messages = records.iter().flat_map(|r| self.brings(r.0)).count();
+        assert_eq!(saved.entries.len(), messages - self.losers.len());
         assert!(saved.items.iter().all(|i| i.feature != label));
         for e in saved.entries.iter().filter(|e| e.feature == label) {
             assert!(e.payload == self.facts[&(e.chat, e.id)].value);
@@ -185,7 +195,7 @@ impl Kit {
         core.features.retain(|f| f.label != label);
         let mut store = begin(&core, head.clone(), keys);
         for record in &records {
-            self.receive(&mut store, record, source.now);
+            self.receive(&mut store, record);
         }
         drain(&mut store);
         let saved = sql::read(sql::pages(
@@ -200,8 +210,10 @@ impl Kit {
         let chunk = core.chunk_size;
         let mut part = Self {
             facts: (records.iter())
-                .map(|(id, ..)| (*id, self.facts[id].clone()))
+                .flat_map(|r| self.brings(r.0))
+                .map(|id| (id, self.facts[&id].clone()))
                 .collect(),
+            pages: self.pages.clone(),
             before: BTreeMap::from([(id(1), Before::of(&saved, |e| e.feature != label))]),
             ..Self::default()
         };
@@ -209,7 +221,7 @@ impl Kit {
         let p = Peer::open(1, core, source.now).await;
         while p.node.step_due(None).await.unwrap() {}
         let rooms = ROOMS.map(Room::a);
-        part.check(&p, Personal.a(), &rooms);
+        part.check(&p, Personal.a(), &rooms, &BTreeSet::new());
         let mut asked = 0;
         for f in (self.features.iter()).filter(|f| f.ops().shows_without_create) {
             let mut items = BTreeMap::<&Key, Vec<_>>::new();
@@ -230,7 +242,7 @@ impl Kit {
             }
             part.seen.many(orphan(f.name(), PAGED), paged);
         }
-        part.check(&p, Personal.a(), &rooms);
+        part.check(&p, Personal.a(), &rooms, &BTreeSet::new());
         p.node.shutdown().await.unwrap();
         self.seen.add_of(&part.seen, ORPHAN);
     }
@@ -255,7 +267,8 @@ impl Kit {
             |a| node.inclusion_page(a, 0, 1000).unwrap().2,
             |a, hash| node.record(a, hash).unwrap().unwrap(),
         );
-        assert_eq!(records.len(), self.facts.len() + self.losers.len());
+        let messages = records.iter().flat_map(|r| self.brings(r.0)).count();
+        assert_eq!(messages, self.facts.len() + self.losers.len());
         let turn = |i: usize| self.picks[i % self.picks.len()].0;
         let mut order: Vec<_> = (0..records.len()).collect();
         order.sort_by_key(|&i| (turn(i), i));
@@ -270,7 +283,7 @@ impl Kit {
                 drop(older);
                 older = open(&core);
             }
-            self.receive(&mut older, record, source.now);
+            self.receive(&mut older, record);
         }
         drain(&mut older);
         let saved = self.check_older(&older, label, &records);
@@ -284,7 +297,7 @@ impl Kit {
         let current = CoreConfig::persistent(dir.join("current.sqlite"), ops());
         let mut store = begin(&current, head, &keys);
         for record in stored(&older) {
-            self.receive(&mut store, &record, source.now);
+            self.receive(&mut store, &record);
         }
         drop((older, store));
         core.features = ops();
@@ -293,19 +306,57 @@ impl Kit {
         let rooms = ROOMS.map(Room::a);
         let mut fresh = Self {
             facts: self.facts.clone(),
+            pages: self.pages.clone(),
             losers: self.losers.clone(),
             contests: self.contests.clone(),
             before: BTreeMap::from([(id(1), before)]),
             ..Self::default()
         };
         fresh.begin_anew();
-        for core in [core, current] {
+        for core in [core, current.clone()] {
             let p = Peer::open(1, core, source.now).await;
             while p.node.step_due(None).await.unwrap() {}
-            fresh.check(&p, Personal.a(), &rooms);
+            fresh.check(&p, Personal.a(), &rooms, &BTreeSet::new());
             p.node.shutdown().await.unwrap();
             // The second device had every feature from the start.
             fresh.before.clear();
         }
+        self.updated(current, fresh, source.now).await;
+    }
+
+    /// The device gets the version that knows what this one only keeps. Then
+    /// each note must be whole.
+    async fn updated(&self, mut core: CoreConfig, mut kit: Self, now: i64) {
+        let new = |f: &Fact<Payload>| (later::updated(f) != *f).then_some(f.id);
+        let new: BTreeSet<_> = kit.facts.values().filter_map(new).collect();
+        if new.is_empty() {
+            return;
+        }
+        let begins = |id: &&Id| kit.facts[*id].item.as_ref().is_some_and(|k| k.2.is_empty());
+        let begun = new.iter().filter(begins).count();
+        self.seen.many(NOTE_BEGUN, begun);
+        self.seen.many(NOTE_WHOLE, new.len() - begun);
+        let store = open(&core);
+        let cursor = lalia_core::snapshot(&store, None).unwrap();
+        let saved = sql::read(sql::pages(cursor, 1000, None));
+        drop(store);
+        // What had a row of its own is read again and gets a new number.
+        let known = |e: &sql::Entry| !e.item.is_empty() || !new.contains(&(e.chat, e.id));
+        kit.before = BTreeMap::from([(id(1), Before::of(&saved, known))]);
+        kit.updated = true;
+        for fact in kit.facts.values_mut() {
+            *fact = later::updated(fact);
+        }
+        for w in kit.losers.values_mut() {
+            w.fact = later::updated(&w.fact);
+        }
+        core.features.retain(|f| f.label != FeatureLabel::Notes);
+        core.features.push(later::note_rules());
+        core.view_version += 1;
+        core.chunk_size = self.chunk();
+        let p = Peer::open(1, core, now).await;
+        while p.node.step_due(None).await.unwrap() {}
+        kit.check(&p, Personal.a(), &ROOMS.map(Room::a), &BTreeSet::new());
+        p.node.shutdown().await.unwrap();
     }
 }

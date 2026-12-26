@@ -18,19 +18,20 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+use hegel::generators as gs;
 use lalia_contract::{
     AcceptedInput, ChatStatus, CommandActor, CommandOutcome, CommandRefusal, CommandRequest,
     CommandTarget, DecideResult, DraftRecord, EventKey, FeatureDef, FeatureOps, ItemAim, ItemEntry,
-    ItemRowView, ItemStatus, NotShown, UnreadCount, WindowRow, WriteWho,
+    ItemRowView, ItemStatus, NotShown, UnreadCount, WindowCursor, WindowPart, WindowRow, WriteWho,
 };
 use lalia_core::{
     AcceptedEntryWrite, CURRENT_VIEW_VERSION, CommitPlanResult, CoreConfig, CoreStore,
-    DEFAULT_SNAPSHOT_ROW_LIMIT, ManualClock, REBUILD_CHUNK_SIZE, RebuildWorker, SentCommandWrite,
+    DEFAULT_SNAPSHOT_ROW_LIMIT, REBUILD_CHUNK_SIZE, RebuildWorker, SentCommandWrite,
     StepWorkerOutcome, StoreFault, TxPlan,
 };
 use lalia_features::{ChatCommand, ChatFeature, ChatItemData, builtin_features, chat_item_key};
 use lalia_proto::chat::{AuthorId, ChatPayload, MAX_ORDER_TIMESTAMP_MS, MessageRef};
-use lalia_proto::ids::AudienceId;
+use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
 use tempfile::tempdir;
@@ -136,9 +137,10 @@ fn r_post(n: u64, at: i64, parent: Option<u64>) -> AcceptedInput {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         sent_ms: None,
         count: Some(lalia_proto::chat::Count { now: 1, prev: 0 }),
+        poll: None,
     })
     .unwrap();
     AcceptedInput {
@@ -146,7 +148,6 @@ fn r_post(n: u64, at: i64, parent: Option<u64>) -> AcceptedInput {
         device: id.device,
         event_id: id.event_id,
         author: AuthorId::Member(seed_member(1)),
-        received_ms: at,
         signed_time_ms: None,
         payload: bytes,
     }
@@ -175,14 +176,21 @@ fn accept(store: &mut CoreStore, events: Vec<AcceptedInput>) -> CommitPlanResult
     results.last().unwrap()
 }
 
+/// Numbered by the signed time, so that a repeated entry is the same again.
 fn staged(input: &AcceptedInput) -> AcceptedEntryWrite {
+    let at = match lalia_proto::wire::decode(&input.payload) {
+        Ok(ChatPayload::Post { posted_time_ms, .. } | ChatPayload::Edit { posted_time_ms, .. }) => {
+            posted_time_ms
+        }
+        _ => 1,
+    };
     saved::stage(
         input.chat,
         input.device,
         input.event_id,
         FeatureLabel::Chat,
         &input.payload,
-        u64::try_from(input.received_ms).unwrap(),
+        u64::try_from(at).unwrap(),
     )
     .unwrap()
 }
@@ -224,6 +232,21 @@ fn r_order(store: &CoreStore, n: u64) -> i64 {
 // Migrated pure-CoreStore invariants
 // ============================================================================
 
+/// The number of an id in the large tables.
+fn number(db: &rusqlite::Connection, id: &[u8]) -> i64 {
+    lalia_test_fixtures::number(db, id).unwrap()
+}
+
+fn item_number(db: &rusqlite::Connection, key: &[u8]) -> i64 {
+    lalia_test_fixtures::item(db, key).unwrap()
+}
+
+/// A record that says this, for an entry that a test writes itself.
+fn saying(db: &rusqlite::Connection, chat: &[u8], device: DeviceId, payload: &[u8]) -> i64 {
+    let (chat, device) = (number(db, chat), number(db, device.as_bytes()));
+    lalia_test_fixtures::saying(db, chat, device, payload).unwrap()
+}
+
 #[test]
 fn r1_rebuild_scales_linearly_not_quadratically() {
     let dir = tempdir().unwrap();
@@ -240,7 +263,7 @@ fn r1_rebuild_scales_linearly_not_quadratically() {
         let mut total = 0usize;
         let mut worker = RebuildWorker::from_store(&store).unwrap();
         loop {
-            let (step, _) = worker.step_once(&mut store, &lalia_core::SystemClock);
+            let (step, _) = worker.step_once(&mut store, 0);
             let processed_entries = worker
                 .observation(&store)
                 .unwrap()
@@ -251,7 +274,9 @@ fn r1_rebuild_scales_linearly_not_quadratically() {
             match step {
                 StepWorkerOutcome::Progressed { .. } => {}
                 StepWorkerOutcome::Finished { .. } => break,
-                other => panic!("{other:?}"),
+                other @ (StepWorkerOutcome::Idle
+                | StepWorkerOutcome::Stalled { .. }
+                | StepWorkerOutcome::AlreadyDone { .. }) => panic!("{other:?}"),
             }
         }
         assert_eq!(total, n as usize);
@@ -277,6 +302,7 @@ fn r2_upgrade_regroups_a_formerly_opaque_edit_with_its_post() {
             target: r_message(1),
             text: "edited".into(),
             link_preview: None,
+            origin: None,
         })
         .unwrap();
         r_accept(
@@ -286,7 +312,6 @@ fn r2_upgrade_regroups_a_formerly_opaque_edit_with_its_post() {
                 device: id.device,
                 event_id: id.event_id,
                 author: AuthorId::Member(seed_member(1)),
-                received_ms: 250,
                 signed_time_ms: None,
                 payload: bytes,
             },
@@ -295,9 +320,9 @@ fn r2_upgrade_regroups_a_formerly_opaque_edit_with_its_post() {
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute(
-            "UPDATE entries SET item = ?1, stamp = NULL WHERE chat = ?2 AND event = ?3",
+            "UPDATE entries SET item=?1, stamp = NULL WHERE chat=(SELECT short FROM names WHERE id=?2) AND event = ?3",
             rusqlite::params![
-                opaque_item_key.as_slice(),
+                item_number(&conn, &opaque_item_key),
                 aud.as_bytes().as_slice(),
                 id.event_id.as_bytes().as_slice(),
             ],
@@ -335,7 +360,6 @@ fn r2_upgrade_regroups_a_formerly_opaque_edit_with_its_post() {
         decode::<AuthorId>(&moved.author).unwrap(),
         AuthorId::Member(seed_member(1))
     );
-    assert_eq!(moved.received, 250);
     assert_eq!(moved.stamp, Some(200));
     assert_eq!(moved.nr, 4);
     assert_eq!(moved.first, 4);
@@ -361,10 +385,8 @@ fn r4_late_and_replaced_parents_agree_across_arrival_orders() {
         if let Some(stamp) = original {
             r_accept(&mut store, r_post(2, stamp, None));
         }
-        let mut child = r_post(1, reply, Some(2));
-        child.received_ms = 110;
-        let mut replacement = r_post(2, parent, None);
-        replacement.received_ms = 210;
+        let child = r_post(1, reply, Some(2));
+        let replacement = r_post(2, parent, None);
         r_accept(&mut second, replacement.clone());
         r_accept(&mut second, child.clone());
         r_accept(&mut store, child);
@@ -423,27 +445,25 @@ fn r4_random_parents_and_cycles_agree_across_orders_and_rebuild() {
                 1 => MAX_ORDER_TIMESTAMP_MS - 1,
                 _ => 100 + (next_u64() % 5) as i64 * 10,
             };
-            let received = 100 + (next_u64() % 5) as i64 * 15;
             let parent = match next_u64() % 10 {
                 0 => None,
                 9 => Some(99),
                 _ => Some(1 + (next_u64() % count)),
             };
-            let mut ev = r_post(n, posted, parent);
-            ev.received_ms = received;
-            specs.push((n, posted, received, parent, ev));
+            let ev = r_post(n, posted, parent);
+            specs.push((n, posted, parent, ev));
         }
 
         let proto_in: BTreeMap<MessageRef, (i64, Option<MessageRef>)> = specs
             .iter()
-            .map(|&(n, p, _, par, _)| (r_message(n), (p, par.map(r_message))))
+            .map(|&(n, p, par, _)| (r_message(n), (p, par.map(r_message))))
             .collect();
         let want = compute_reply_orders_model(&proto_in);
 
         let p1 = dir.path().join(format!("r4_{trial}.sqlite3"));
         let mut s1 = open_disk_store(&p1, REBUILD_CHUNK_SIZE);
         let mut s2 = open_mem_store();
-        for (_, _, _, _, ev) in &specs {
+        for (_, _, _, ev) in &specs {
             r_accept(&mut s1, ev.clone());
         }
         let mut order: Vec<usize> = (0..specs.len()).collect();
@@ -452,7 +472,7 @@ fn r4_random_parents_and_cycles_agree_across_orders_and_rebuild() {
             order.swap(i, j);
         }
         for idx in order {
-            r_accept(&mut s2, specs[idx].4.clone());
+            r_accept(&mut s2, specs[idx].3.clone());
         }
         let read_all = |db: &CoreStore| -> BTreeMap<MessageRef, i64> {
             (1..=count)
@@ -499,6 +519,7 @@ fn r5_accepted_event_readers_and_local_tables_survive_view_drop() {
         target: r_message(1),
         text: "edited".into(),
         link_preview: None,
+        origin: None,
     })
     .unwrap();
     let edit_ev = AcceptedInput {
@@ -506,7 +527,6 @@ fn r5_accepted_event_readers_and_local_tables_survive_view_drop() {
         device: edit_id.device,
         event_id: edit_id.event_id,
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 200,
         signed_time_ms: None,
         payload: edit_bytes,
     };
@@ -586,7 +606,6 @@ fn v4_r11_damaged_parent_never_pushes_reply_down_and_repair_refolds() {
         device: r_message(1).device,
         event_id: r_message(1).event_id,
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 1,
         signed_time_ms: None,
         payload: vec![0xff, 0xfe, 0xfd],
     };
@@ -614,8 +633,7 @@ fn v4_r11_damaged_parent_never_pushes_reply_down_and_repair_refolds() {
         saved::rebuild(&mut store, aud).unwrap();
         assert_eq!(r_order(&store, 2), 1);
 
-        let mut repaired = r_post(1, 1, None);
-        repaired.received_ms = 1;
+        let repaired = r_post(1, 1, None);
         r_accept(&mut store, repaired);
         let item1 = snap_chat_item(&store, aud, r_message(1)).unwrap();
         assert_eq!(
@@ -651,11 +669,11 @@ fn v5_a_store_with_another_view_version_is_rebuilt_at_the_start() {
             )
             .unwrap();
             conn.execute(
-                "UPDATE items SET place = 201 WHERE chat = ?1 AND feature = ?2 AND item = ?3",
+                "UPDATE items SET place = 201 WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature = ?2 AND item=?3",
                 rusqlite::params![
                     aud.as_bytes().as_slice(),
                     i64::from(FeatureLabel::Chat.to_tag()),
-                    chat_item_key(r_message(2)).as_slice(),
+                    item_number(&conn, &chat_item_key(r_message(2))),
                 ],
             )
             .unwrap();
@@ -685,8 +703,7 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
         r_accept(&mut store, r_post(2, 0, Some(1)));
         assert_eq!([r_order(&store, 1), r_order(&store, 2)], [0, 0]);
 
-        let mut repl = r_post(1, 1, Some(2));
-        repl.received_ms = 0;
+        let repl = r_post(1, 1, Some(2));
         r_accept(&mut store, repl);
         let live = [r_order(&store, 1), r_order(&store, 2)];
         store = wipe_views(store, &p, aud);
@@ -697,14 +714,11 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
     {
         let p = dir.path().join("v8_2.sqlite3");
         let mut store = open_disk_store(&p, REBUILD_CHUNK_SIZE);
-        let mut p1 = r_post(1, 0, None);
-        p1.received_ms = 0;
-        let mut p2 = r_post(2, 1, Some(1));
-        p2.received_ms = 0;
+        let p1 = r_post(1, 0, None);
+        let p2 = r_post(2, 1, Some(1));
         r_accept(&mut store, p1);
         r_accept(&mut store, p2);
-        let mut p1_repl = r_post(1, 5, None);
-        p1_repl.received_ms = 0;
+        let p1_repl = r_post(1, 5, None);
         r_accept(&mut store, p1_repl);
         let live = [r_order(&store, 1), r_order(&store, 2)];
         store = wipe_views(store, &p, aud);
@@ -728,13 +742,11 @@ fn v8_replaced_post_dependency_reversal_and_random_replacements_match_rebuild() 
         for step in 0..18u64 {
             let n = 1 + (next_u64() % 5);
             let posted = (next_u64() % 4) as i64;
-            let received = (next_u64() % 4) as i64;
             let parent = match next_u64() % 6 {
                 0 => None,
                 k => Some(k),
             };
-            let mut ev = r_post(n, posted, parent);
-            ev.received_ms = received;
+            let ev = r_post(n, posted, parent);
             let same_payload = model
                 .get(&r_message(n))
                 .is_some_and(|&(op, opar)| op == posted && opar == parent.map(r_message));
@@ -783,6 +795,16 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
     r_accept(&mut store, r_post(20, 5_000, None));
     let m20 = r_message(20);
     let m20_key = chat_item_key(m20);
+    // Only a message with a second entry has a row.
+    let mut reaction = r_post(19, 5_050, None);
+    reaction.payload = encode(&ChatPayload::Reaction {
+        posted_time_ms: 5_050,
+        target: m20,
+        emoji: "x".into(),
+        desired: lalia_proto::chat::ReactionState::Present,
+    })
+    .unwrap();
+    r_accept(&mut store, reaction);
 
     drop(store);
     let id_before: i64 = {
@@ -798,11 +820,11 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
         )
         .unwrap();
         db.query_row(
-            "SELECT row FROM items WHERE chat = ?1 AND feature = ?2 AND item = ?3",
+            "SELECT row FROM items WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature = ?2 AND item=?3",
             rusqlite::params![
                 aud.as_bytes().as_slice(),
                 i64::from(FeatureLabel::Chat.to_tag()),
-                m20_key.as_slice(),
+                item_number(&db, &m20_key),
             ],
             |r| r.get(0),
         )
@@ -815,6 +837,7 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
         target: m20,
         text: "v2".into(),
         link_preview: None,
+        origin: None,
     })
     .unwrap();
     r_accept(
@@ -824,7 +847,6 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
             device: seed_dev(1),
             event_id: seed_event(21),
             author: AuthorId::Member(seed_member(1)),
-            received_ms: 5_100,
             signed_time_ms: None,
             payload: edit_bytes,
         },
@@ -841,7 +863,6 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
             device: seed_dev(1),
             event_id: seed_event(22),
             author: AuthorId::Member(seed_member(1)),
-            received_ms: 5_200,
             signed_time_ms: None,
             payload: withdraw_bytes,
         },
@@ -851,11 +872,11 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
     let db = rusqlite::Connection::open(&db_path).unwrap();
     let id_after: i64 = db
         .query_row(
-            "SELECT row FROM items WHERE chat = ?1 AND feature = ?2 AND item = ?3",
+            "SELECT row FROM items WHERE chat=(SELECT short FROM names WHERE id=?1) AND feature = ?2 AND item=?3",
             rusqlite::params![
                 aud.as_bytes().as_slice(),
                 i64::from(FeatureLabel::Chat.to_tag()),
-                m20_key.as_slice(),
+                item_number(&db, &m20_key),
             ],
             |r| r.get(0),
         )
@@ -896,6 +917,7 @@ fn part_b_7d_nr_monotonic_marks_5step_return_upgrade_and_draft_base() {
             target,
             text: text.to_owned(),
             link_preview: None,
+            origin: None,
         })
         .unwrap();
         AcceptedInput {
@@ -903,7 +925,6 @@ fn part_b_7d_nr_monotonic_marks_5step_return_upgrade_and_draft_base() {
             device: seed_dev(1),
             event_id: seed_event(ev_n),
             author: AuthorId::Member(seed_member(1)),
-            received_ms: ts,
             signed_time_ms: None,
             payload: bytes,
         }
@@ -1037,21 +1058,23 @@ fn part_b_7d_nr_monotonic_marks_5step_return_upgrade_and_draft_base() {
         target: m_a,
         text: "upgraded-text".into(),
         link_preview: None,
+        origin: None,
     })
     .unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         let author_b = encode(&AuthorId::Member(seed_member(1))).unwrap();
         conn.execute(
-            "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, received, payload)
-             VALUES (?1, ?2, ?3, ?4, X'', 0, 10, 10, ?5, NULL, 200, ?6)",
+            "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, record)
+             VALUES (?1, ?2, ?3, ?4, ?7, 0, 10, 10, ?5, NULL, ?6)",
             rusqlite::params![
-                aud.as_bytes().as_slice(),
-                seed_dev(1).as_bytes().as_slice(),
+                number(&conn, aud.as_bytes()),
+                number(&conn, seed_dev(1).as_bytes()),
                 seed_event(20).as_bytes().as_slice(),
                 i64::from(FeatureLabel::Chat.to_tag()),
-                author_b,
-                upg_bytes,
+                number(&conn, &author_b),
+                saying(&conn, aud.as_bytes(), seed_dev(1), &upg_bytes),
+                item_number(&conn, b""),
             ],
         )
         .unwrap();
@@ -1100,6 +1123,7 @@ fn part_b_0705_core_edge_cases() {
             target: m3,
             text: "moved-onto-3".into(),
             link_preview: None,
+            origin: None,
         })
         .unwrap();
         {
@@ -1112,7 +1136,6 @@ fn part_b_0705_core_edge_cases() {
                         device: seed_dev(1),
                         event_id: seed_event(1),
                         author: AuthorId::Member(seed_member(1)),
-                        received_ms: 100,
                         signed_time_ms: None,
                         payload: edit1_bytes,
                     },
@@ -1124,9 +1147,9 @@ fn part_b_0705_core_edge_cases() {
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             conn.execute(
-                "UPDATE entries SET item = ?1, stamp = NULL WHERE chat = ?2 AND event = ?3",
+                "UPDATE entries SET item=?1, stamp = NULL WHERE chat=(SELECT short FROM names WHERE id=?2) AND event = ?3",
                 rusqlite::params![
-                    chat_item_key(m1).as_slice(),
+                    item_number(&conn, &chat_item_key(m1)),
                     aud.as_bytes().as_slice(),
                     seed_event(1).as_bytes().as_slice(),
                 ],
@@ -1138,7 +1161,7 @@ fn part_b_0705_core_edge_cases() {
             .start_chat_rebuild_version(aud, CURRENT_VIEW_VERSION)
             .unwrap();
         let mut worker = RebuildWorker::from_store(&store).unwrap();
-        let (out1, _) = worker.step_once(&mut store, &lalia_core::SystemClock);
+        let (out1, _) = worker.step_once(&mut store, 0);
         let run = store.chat_run_state(aud).unwrap().unwrap();
         assert_eq!((run.next, run.cap), (Some(3), 3));
         assert_eq!(
@@ -1155,12 +1178,12 @@ fn part_b_0705_core_edge_cases() {
                 ..
             }
         ));
-        let (out2, _) = worker.step_once(&mut store, &lalia_core::SystemClock);
+        let (out2, _) = worker.step_once(&mut store, 0);
         assert!(matches!(out2, StepWorkerOutcome::Progressed { .. }));
         // After two arrival pages, fold the mark and singleton, then the target pair.
-        let (out3, _) = worker.step_once(&mut store, &lalia_core::SystemClock);
+        let (out3, _) = worker.step_once(&mut store, 0);
         assert!(matches!(out3, StepWorkerOutcome::Progressed { .. }));
-        let (out4, _) = worker.step_once(&mut store, &lalia_core::SystemClock);
+        let (out4, _) = worker.step_once(&mut store, 0);
         assert!(matches!(out4, StepWorkerOutcome::Finished { .. }));
         assert!(snap_chat_item(&store, aud, m1).is_none());
         let item_m3 = snap_chat_item(&store, aud, m3).unwrap();
@@ -1180,8 +1203,11 @@ fn part_b_0705_core_edge_cases() {
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
             conn.execute(
-                "UPDATE entries SET mark = 1, author = X'', payload = X'' WHERE chat = ?1",
-                [aud.as_bytes().as_slice()],
+                "UPDATE entries SET mark = 1, author = 0, record = NULL, item = ?2 WHERE chat=(SELECT short FROM names WHERE id=?1)",
+                rusqlite::params![
+                    aud.as_bytes().as_slice(),
+                    item_number(&conn, &chat_item_key(r_message(1)))
+                ],
             )
             .unwrap();
         }
@@ -1260,7 +1286,7 @@ fn part_b_7f_crash_at_every_chunk_write_across_multiple_chats() {
         });
         let mut worker = RebuildWorker::from_store(&store).unwrap();
         let stalled = loop {
-            match worker.step_once(&mut store, &lalia_core::SystemClock).0 {
+            match worker.step_once(&mut store, 0).0 {
                 StepWorkerOutcome::Idle => break None,
                 StepWorkerOutcome::Stalled { error, .. } => break Some(error),
                 StepWorkerOutcome::Progressed { .. } | StepWorkerOutcome::Finished { .. } => {}
@@ -1293,10 +1319,11 @@ fn part_b_7f_crash_at_every_chunk_write_across_multiple_chats() {
         assert!(!pending.is_empty());
         let mut worker = RebuildWorker::from_store(&recovered).unwrap();
         loop {
-            match worker.step_once(&mut recovered, &lalia_core::SystemClock).0 {
+            match worker.step_once(&mut recovered, 0).0 {
                 StepWorkerOutcome::Idle => break,
                 StepWorkerOutcome::Progressed { .. } | StepWorkerOutcome::Finished { .. } => {}
-                other => panic!("{other:?}"),
+                other @ (StepWorkerOutcome::Stalled { .. }
+                | StepWorkerOutcome::AlreadyDone { .. }) => panic!("{other:?}"),
             }
         }
         assert!(recovered.pending_rebuild_chats().unwrap().is_empty());
@@ -1345,9 +1372,10 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: None,
+            poll: None,
         })
         .unwrap();
         let edit_pl = encode(&ChatPayload::Edit {
@@ -1355,29 +1383,31 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
             target: root,
             text: "edited-latest".into(),
             link_preview: None,
+            origin: None,
         })
         .unwrap();
         {
             let mut ins = tx
                 .prepare(
-                    "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, received, payload)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, record, count)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7, ?8, ?9, 0)",
                 )
                 .unwrap();
-            let ab = aud.as_bytes().as_slice();
-            let db = root.device.as_bytes().as_slice();
+            let ab = number(&tx, aud.as_bytes());
+            let db = number(&tx, root.device.as_bytes());
+            let author = number(&tx, &author_b);
+            let item = item_number(&tx, &item_k);
             let ft = i64::from(FeatureLabel::Chat.to_tag());
             ins.execute(rusqlite::params![
                 ab,
                 db,
                 root.event_id.as_bytes().as_slice(),
                 ft,
-                item_k.as_slice(),
+                item,
                 1i64,
-                author_b.as_slice(),
+                author,
                 1_000i64,
-                1_000i64,
-                root_pl.as_slice(),
+                saying(&tx, aud.as_bytes(), root.device, &root_pl),
             ])
             .unwrap();
             for i in 1..=N_EDITS {
@@ -1387,12 +1417,11 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
                     db,
                     seed_event(i + 1).as_bytes().as_slice(),
                     ft,
-                    item_k.as_slice(),
+                    item,
                     nr,
-                    author_b.as_slice(),
+                    author,
                     2_000i64,
-                    2_000i64 + i as i64,
-                    edit_pl.as_slice(),
+                    saying(&tx, aud.as_bytes(), root.device, &edit_pl),
                 ])
                 .unwrap();
             }
@@ -1407,10 +1436,10 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
 
     let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let clock = ManualClock::new(10_000);
+    let now = 10_000;
     let mut chunks = 0usize;
     loop {
-        let (out, _) = worker.step_once(&mut store, &clock);
+        let (out, _) = worker.step_once(&mut store, now);
         let cost = worker.observation(&store).unwrap().check_turn_cost();
         eprintln!("rebuild turn used {cost}% of its steps");
         match out {
@@ -1497,7 +1526,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,
-                bridge_author: None,
+                poll: None,
             },
         },
         &actor,
@@ -1540,6 +1569,8 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
             target: m1,
             text: "v2".to_owned(),
             link_preview: None,
+            origin: None,
+            base: None,
         },
     };
     let edit_out = command(&mut store, &edit_req, &edit_actor, 1_100);
@@ -1561,6 +1592,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
         target: m2,
         text: "moved".to_owned(),
         link_preview: None,
+        origin: None,
     })
     .unwrap();
     r_accept(
@@ -1570,7 +1602,6 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
             device: seed_dev(1),
             event_id: seed_event(2),
             author: AuthorId::Member(seed_member(1)),
-            received_ms: 1_200,
             signed_time_ms: None,
             payload: moved_bytes,
         },
@@ -1618,6 +1649,8 @@ fn t2_repeated_edit_finds_its_entry_when_the_base_has_another_number() {
             target: r_message(1),
             text: text.to_owned(),
             link_preview: None,
+            origin: None,
+            base: None,
         },
     };
     let done = |out| match out {
@@ -1651,12 +1684,12 @@ fn t2_repeated_edit_finds_its_entry_when_the_base_has_another_number() {
             r_accept(&mut old, r_post(1, 1_000, None));
             let returned = |event_id, at, text: &str| AcceptedInput {
                 event_id,
-                received_ms: 5_000,
                 payload: encode(&ChatPayload::Edit {
                     posted_time_ms: at,
                     target: r_message(1),
                     text: text.to_owned(),
                     link_preview: None,
+                    origin: None,
                 })
                 .unwrap(),
                 ..r_post(1, at, None)
@@ -1687,7 +1720,6 @@ fn t3_damage_place_ignores_the_receipt_and_survives_rebuild() {
         device: seed_dev(1),
         event_id: seed_event(1),
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 50_000,
         signed_time_ms: Some(saved::DAMAGED_MS),
         payload: vec![0xff, 0xfe],
     };
@@ -1696,7 +1728,6 @@ fn t3_damage_place_ignores_the_receipt_and_survives_rebuild() {
         device: seed_dev(1),
         event_id: seed_event(2),
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 60_000,
         signed_time_ms: None,
         payload: vec![0xff, 0xfd],
     };
@@ -1757,13 +1788,13 @@ fn p3_history_at_base_includes_valid_departure_marks_in_changed() {
         device: seed_dev(1),
         event_id: seed_event(ev),
         author: AuthorId::Member(seed_member(1)),
-        received_ms: ts,
         signed_time_ms: None,
         payload: encode(&ChatPayload::Edit {
             posted_time_ms: ts,
             target,
             text: text.to_owned(),
             link_preview: None,
+            origin: None,
         })
         .unwrap(),
     };
@@ -1792,8 +1823,10 @@ fn p3_history_at_base_includes_valid_departure_marks_in_changed() {
     );
 }
 
-/// Custom panicking feature for `S4` isolation test.
+/// Custom panicking feature for the `S4` isolation tests.
 struct PanicFeature;
+/// The length of an item's key: a device and an event.
+const KEY: usize = 48;
 
 impl FeatureDef for PanicFeature {
     type State = bool;
@@ -1803,8 +1836,11 @@ impl FeatureDef for PanicFeature {
     const VIEW_VERSION: u32 = 1;
 
     type Decoded = ();
-    fn aim(_: &[u8]) -> (ItemAim, i64, ()) {
-        (ItemAim::Create, 100, ())
+    fn aim(payload: &[u8]) -> (ItemAim, i64, ()) {
+        // Either a new item, or the key of one and what follows it.
+        let on = payload.strip_prefix(b"ON").map(|rest| &rest[..KEY]);
+        let aim = on.map_or(ItemAim::Create, |key| ItemAim::On(key.to_vec()));
+        (aim, 100, ())
     }
 
     fn who(_: &ItemEntry<'_>) -> WriteWho {
@@ -1820,7 +1856,7 @@ impl FeatureDef for PanicFeature {
     }
 
     fn add(_: &mut Self::State, entry: &ItemEntry<'_>) {
-        if entry.payload == b"BOOM" {
+        if entry.payload.ends_with(b"BOOM") {
             panic!("intentional test panic inside PanicFeature::add");
         }
     }
@@ -1875,37 +1911,48 @@ fn s4_panicking_feature_costs_one_item_and_serves_sibling() {
     let mut store = open_disk_store(&db_path, 2);
 
     // Seed good_chat with one Chat post, and bad_chat with one PanicFeature BOOM row.
+    // The post has a reaction, because a message that is alone owes no fold.
     let mut good_post = r_post(1, 100, None);
     good_post.chat = good_chat;
     r_accept(&mut store, good_post);
+    let mut reaction = r_post(3, 110, None);
+    reaction.chat = good_chat;
+    reaction.payload = encode(&ChatPayload::Reaction {
+        posted_time_ms: 110,
+        target: r_message(1),
+        emoji: "x".into(),
+        desired: lalia_proto::chat::ReactionState::Present,
+    })
+    .unwrap();
+    r_accept(&mut store, reaction);
     drop(store);
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         let author_b = encode(&AuthorId::Member(seed_member(1))).unwrap();
         conn.execute(
-            "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, received, payload)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, 2, 2, ?6, 100, 100, ?7)",
+            "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, record)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 3, 3, ?6, 100, ?7)",
             rusqlite::params![
-                bad_chat.as_bytes().as_slice(),
-                seed_dev(1).as_bytes().as_slice(),
+                number(&conn, bad_chat.as_bytes()),
+                number(&conn, seed_dev(1).as_bytes()),
                 seed_event(2).as_bytes().as_slice(),
                 i64::from(PanicFeature::LABEL.to_tag()),
-                seed_event(2).as_bytes().as_slice(),
-                author_b.as_slice(),
-                b"BOOM".as_slice(),
+                item_number(&conn, seed_event(2).as_bytes()),
+                number(&conn, &author_b),
+                saying(&conn, bad_chat.as_bytes(), seed_dev(1), b"BOOM"),
             ],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO meta(k, v) VALUES ('next_nr', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-            [2i64.to_be_bytes().as_slice()],
+            [3i64.to_be_bytes().as_slice()],
         )
         .unwrap();
     }
     let mut ops = builtin_features();
     ops.push(FeatureOps::of::<PanicFeature>());
     let mut cfg = CoreConfig::persistent(&db_path, ops);
-    cfg.chunk_size = 2;
+    cfg.chunk_size = 3;
     let mut store = open_readable(cfg);
     store
         .start_chat_rebuild_version(bad_chat, CURRENT_VIEW_VERSION)
@@ -1915,15 +1962,15 @@ fn s4_panicking_feature_costs_one_item_and_serves_sibling() {
         .unwrap();
 
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let clock = ManualClock::new(10_000);
+    let now = 10_000;
 
     // Both chats finish classification before either feature starts folding.
     for expected in [bad_chat, good_chat] {
-        let (step, _) = worker.step_once(&mut store, &clock);
+        let (step, _) = worker.step_once(&mut store, now);
         assert!(matches!(step, StepWorkerOutcome::Progressed { chat, .. } if chat == expected));
     }
     for expected in [bad_chat, good_chat] {
-        let (step, _) = worker.step_once(&mut store, &clock);
+        let (step, _) = worker.step_once(&mut store, now);
         assert!(
             matches!(step, StepWorkerOutcome::Finished { chat, .. } if chat == expected),
             "a panic must cost no chat, got {step:?}"
@@ -1957,8 +2004,92 @@ fn s4_panicking_feature_costs_one_item_and_serves_sibling() {
     );
 }
 
+/// S4: a long item that fails on a later page leaves room in its turn. The next
+/// long item begins there and must not meet what the failed one had staged:
+/// every try would end the same way, and the chat would never be ready.
+#[hegel::test(test_cases = 200)]
+fn s4_a_failed_long_item_costs_no_other_long_item(tc: hegel::TestCase) {
+    let mut ops = builtin_features();
+    ops.push(FeatureOps::of::<PanicFeature>());
+    let mut cfg = CoreConfig::memory(ops);
+    cfg.chunk_size = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let mut store = open_readable(cfg);
+    let chat = seed_aud(1);
+    let mut event = 0;
+    let mut write = |store: &mut CoreStore, payload: Vec<u8>| {
+        event += 1;
+        let at = r_message(event);
+        let input = AcceptedInput {
+            chat,
+            device: at.device,
+            event_id: at.event_id,
+            author: AuthorId::Member(seed_member(1)),
+            signed_time_ms: None,
+            payload,
+        };
+        let entry = saved::stage(
+            chat,
+            input.device,
+            input.event_id,
+            PanicFeature::LABEL,
+            &input.payload,
+            event,
+        );
+        saved::receive(store, input, entry.unwrap());
+        at
+    };
+    let mut good = std::collections::BTreeSet::new();
+    let items = tc.draw(gs::integers::<usize>().min_value(2).max_value(4));
+    for _ in 0..items {
+        let key = chat_item_key(write(&mut store, b"new".to_vec()));
+        assert_eq!(key.len(), KEY);
+        let more = tc.draw(gs::integers::<usize>().max_value(8));
+        // One past the end leaves the item whole.
+        let bad = tc.draw(gs::integers::<usize>().max_value(more));
+        for n in 0..more {
+            let end: &[u8] = if n == bad { b"BOOM" } else { b"" };
+            write(&mut store, [b"ON", &key[..], end].concat());
+        }
+        if bad == more {
+            good.insert(key);
+        }
+    }
+    let check = |store: &CoreStore| {
+        let rows = store.window::<PanicFeature>(chat, None, 10).unwrap().rows;
+        assert_eq!(rows.len(), items);
+        let mut shown = std::collections::BTreeSet::new();
+        for row in rows {
+            match row {
+                WindowRow::Item { item_key, .. } => assert!(shown.insert(item_key)),
+                WindowRow::NotShown { why, .. } => assert_eq!(why, NotShown::Failed),
+            }
+        }
+        assert_eq!(shown, good);
+    };
+    check(&store);
+
+    store
+        .start_chat_rebuild_version(chat, CURRENT_VIEW_VERSION)
+        .unwrap();
+    let mut worker = RebuildWorker::from_store(&store).unwrap();
+    // At most 36 entries, and a turn takes at least one of them.
+    for turn in 0.. {
+        assert!(turn < 200, "the rebuild goes on for ever");
+        match worker.step_once(&mut store, 10_000).0 {
+            StepWorkerOutcome::Progressed { .. } => {}
+            StepWorkerOutcome::Finished { .. } => break,
+            other @ (StepWorkerOutcome::Idle
+            | StepWorkerOutcome::Stalled { .. }
+            | StepWorkerOutcome::AlreadyDone { .. }) => {
+                panic!("a failed item stopped the chat: {other:?}")
+            }
+        }
+    }
+    check(&store);
+}
+
 /// S5 (`partb-structure.md`): Setting priority chat runs that chat FIRST; clearing priority
-/// (`set_priority_chat(None)`) resumes strict fair round-robin (1 chunk per chat per turn).
+/// (`set_priority(vec![])`) resumes strict fair round-robin (1 chunk per chat per turn).
 #[test]
 fn s5_priority_chat_goes_first_and_deselect_resumes_round_robin() {
     let dir = tempdir().unwrap();
@@ -1979,13 +2110,13 @@ fn s5_priority_chat_goes_first_and_deselect_resumes_round_robin() {
     }
 
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let clock = ManualClock::new(10_000);
+    let now = 10_000;
 
     // Prioritize chat_b -> first two chunks MUST both run chat_b!
-    worker.set_priority_chat(Some(chat_b));
+    worker.set_priority(vec![chat_b]);
     let mut order = Vec::new();
     for _ in 0..2 {
-        let (out, _) = worker.step_once(&mut store, &clock);
+        let (out, _) = worker.step_once(&mut store, now);
         match out {
             StepWorkerOutcome::Progressed { chat, .. }
             | StepWorkerOutcome::Finished { chat, .. } => order.push(chat),
@@ -1997,10 +2128,10 @@ fn s5_priority_chat_goes_first_and_deselect_resumes_round_robin() {
     assert_eq!(order, vec![chat_b, chat_b]);
 
     // Clear priority -> MUST alternate fairly between chat_a and chat_b!
-    worker.set_priority_chat(None);
+    worker.set_priority(vec![]);
     let mut rr = Vec::new();
     for _ in 0..4 {
-        let (out, _) = worker.step_once(&mut store, &clock);
+        let (out, _) = worker.step_once(&mut store, now);
         match out {
             StepWorkerOutcome::Progressed { chat, .. }
             | StepWorkerOutcome::Finished { chat, .. } => rr.push(chat),
@@ -2031,10 +2162,10 @@ fn pinned_1640_live_replacement_advances_done_rows_inside_pending_walk() {
     store
         .start_chat_rebuild_version(aud, CURRENT_VIEW_VERSION)
         .unwrap();
-    // Classifying nr=1 earns one credit and holds its projection credit.
+    // Reading nr=1 earns both of its credits, because nothing else is in its item.
     RebuildWorker::from_store(&store)
         .unwrap()
-        .step_once(&mut store, &lalia_core::SystemClock);
+        .step_once(&mut store, 0);
     let rs_before = store.chat_run_state(aud).unwrap().unwrap();
     assert_eq!(
         (
@@ -2043,17 +2174,16 @@ fn pinned_1640_live_replacement_advances_done_rows_inside_pending_walk() {
             rs_before.done_rows,
             rs_before.total_rows
         ),
-        (Some(2), 3, 1, 6)
+        (Some(2), 3, 2, 6)
     );
 
     // Live replacement of entry 2 (which sits inside [next=2 ..= cap=3]!) moves its nr past cap.
-    let mut repl = r_post(2, 999, None);
-    repl.received_ms = 999;
+    let repl = r_post(2, 999, None);
     r_accept(&mut store, repl);
     let rs_after = store.chat_run_state(aud).unwrap().unwrap();
     assert_eq!(
         (rs_after.done_rows, rs_after.total_rows),
-        (3, 6),
+        (4, 6),
         "live replacement of unwalked nr=2 must release both credits"
     );
 }
@@ -2077,14 +2207,16 @@ fn t3_invalid_chat_widths_purged_from_chats_and_items_stay_in_store_damage() {
         for (idx, bad) in bad_chats.iter().enumerate() {
             let nr = 10 + idx as i64;
             conn.execute(
-                "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, received, payload)
-                 VALUES (?1, ?2, ?3, 1, X'01', 0, ?4, ?4, ?5, 100, 100, X'00')",
+                "INSERT INTO entries(chat, device, event, feature, item, mark, nr, first, author, stamp, record)
+                 VALUES (?1, ?2, ?3, 1, ?6, 0, ?4, ?4, ?5, 100, ?7)",
                 rusqlite::params![
-                    *bad,
-                    seed_dev(1).as_bytes().as_slice(),
+                    number(&conn, bad),
+                    number(&conn, seed_dev(1).as_bytes()),
                     seed_event(10 + idx as u64).as_bytes().as_slice(),
                     nr,
-                    author_b.as_slice(),
+                    number(&conn, &author_b),
+                    item_number(&conn, b"\x01"),
+                    saying(&conn, bad, seed_dev(1), &[0]),
                 ],
             )
             .unwrap();
@@ -2095,9 +2227,9 @@ fn t3_invalid_chat_widths_purged_from_chats_and_items_stay_in_store_damage() {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, count, changed, data)
-                 VALUES (?1, 1, X'01', 0, 100, 100, 100, 1, 1, ?2, X'a0')",
-                rusqlite::params![*bad, nr],
+                "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, count, changed, data, tie)
+                 VALUES (?1, 1, ?3, 0, 100, 100, 100, 1, 1, ?2, X'a0', X'01')",
+                rusqlite::params![number(&conn, bad), nr, item_number(&conn, b"\x01")],
             )
             .unwrap();
         }
@@ -2120,6 +2252,42 @@ fn t3_invalid_chat_widths_purged_from_chats_and_items_stay_in_store_damage() {
         "all 4 invalid-width entries must remain in entries and appear in store_damage_rows"
     );
     assert!(snap_chat_item(&store, good_aud, r_message(1)).is_some());
+}
+
+/// The words for the person go by this answer (`refusal.rs` of the api).
+#[test]
+fn a_command_on_a_full_disk_says_so_and_saves_nothing() {
+    let mut store = open_mem_store();
+    let actor = CommandActor {
+        author: AuthorId::Member(seed_member(1)),
+        device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
+        action_id: "full".to_owned(),
+    };
+    let request = CommandRequest {
+        chat: seed_aud(1),
+        action_id: "full".to_owned(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: Some(seed_event(1)),
+        command: ChatCommand::Post {
+            requested_ms: Some(1_100),
+            // More than the free part of any page.
+            text: "x".repeat(20_000),
+            reply_to: None,
+            attachments: None,
+            link_preview: None,
+            mentioned_member_ids: None,
+            poll: None,
+        },
+    };
+    store.set_fault(StoreFault::DiskFull);
+    let full = command(&mut store, &request, &actor, 1_100);
+    assert_eq!(full, CommandOutcome::Refused(CommandRefusal::DiskFull));
+    assert!(small_snapshot(&store).entries.is_empty());
+    store.set_fault(StoreFault::None);
+    let saved = command(&mut store, &request, &actor, 1_100);
+    assert!(matches!(saved, CommandOutcome::Done { .. }), "{saved:?}");
 }
 
 /// S7 (`partb-structure.md`): `StoreFault::FailNextCommit` fails a REAL `T2` command transaction
@@ -2149,7 +2317,7 @@ fn s7_real_t2_store_fault_rolls_back_entry_sent_and_draft_and_empty_finish_chunk
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            poll: None,
         },
     };
 
@@ -2210,15 +2378,15 @@ fn s7_real_t2_store_fault_rolls_back_entry_sent_and_draft_and_empty_finish_chunk
         "injected empty-finish".to_owned(),
     ));
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let clock = ManualClock::new(0);
-    let StepWorkerOutcome::Stalled { error, .. } = worker.step_once(&mut store, &clock).0 else {
+    let now = 0;
+    let StepWorkerOutcome::Stalled { error, .. } = worker.step_once(&mut store, now).0 else {
         panic!("FailNextRebuildChunk MUST fire on empty-finish path");
     };
     assert!(error.contains("injected empty-finish"));
     // Chat must still be pending and finish cleanly on next call!
     assert!(store.pending_rebuild_chats().unwrap().contains(&empty_aud));
-    let clock = ManualClock::new(worker.next_due_ms().unwrap());
-    let (fin, _) = worker.step_once(&mut store, &clock);
+    let now = worker.next_due_ms().unwrap();
+    let (fin, _) = worker.step_once(&mut store, now);
     assert!(matches!(fin, StepWorkerOutcome::Finished { .. }));
 }
 
@@ -2251,7 +2419,7 @@ fn observe_snapshot_paged_bounds_rows_and_reports_exact_totals() {
     assert!(!full.items_truncated);
 }
 
-/// Bounded window pagination uses SQLite row-value seek `(place, is_damage, item) < (?3, ?4, ?5)`
+/// Bounded window pagination uses SQLite row-value seek `(place, is_damage, tie) < (?3, ?4, ?5)`
 /// on `idx_items_window` and paginates 120 equal-place items with zero drops or duplicates.
 #[test]
 fn window_row_value_seek_equal_place_uses_index_and_paginates_exact() {
@@ -2268,9 +2436,9 @@ fn window_row_value_seek_equal_place_uses_index_and_paginates_exact() {
         .query_row(
             "EXPLAIN QUERY PLAN
              SELECT i.is_damage, i.item FROM items i
-             WHERE i.chat = ?1 AND i.feature = ?2
-               AND (i.place, i.is_damage, i.item) < (?3, ?4, ?5)
-             ORDER BY i.place DESC, i.is_damage DESC, i.item DESC LIMIT 50",
+             WHERE i.chat=(SELECT short FROM names WHERE id=?1) AND i.feature = ?2
+               AND (i.place, i.is_damage, i.tie) < (?3, ?4, ?5)
+             ORDER BY i.place DESC, i.is_damage DESC, i.tie DESC LIMIT 50",
             rusqlite::params![
                 aud.as_bytes().as_slice(),
                 i64::from(FeatureLabel::Chat.to_tag()),
@@ -2310,6 +2478,66 @@ fn window_row_value_seek_equal_place_uses_index_and_paginates_exact() {
     assert_eq!(unique.len(), 120);
 }
 
+/// Reading far back costs what reading the newest rows costs, and a long chat
+/// costs what a short one does. The app reads its window after each change.
+#[test]
+fn a_change_with_its_window_costs_the_same_everywhere() {
+    let aud = seed_aud(1);
+    let mut costs = Vec::new();
+    // The directory for sync splits once in a thousand records, wherever they
+    // stand. No split falls into these changes.
+    for posts in [200u64, 1_900] {
+        let mut store = open_mem_store();
+        accept(
+            &mut store,
+            (1..=posts)
+                .map(|n| r_post(n, n as i64 * 1_000, None))
+                .collect(),
+        );
+        for middle in [posts / 10, posts / 2] {
+            for (deleted, far_back) in [(middle, true), (middle + 1, false)] {
+                let mut withdraw = r_post(posts + deleted, posts as i64 * 1_000 + 1, None);
+                withdraw.payload = encode(&ChatPayload::Withdraw {
+                    posted_time_ms: posts as i64 * 1_000 + 1,
+                    target: r_message(deleted),
+                })
+                .unwrap();
+                let at = WindowCursor {
+                    place: middle as i64 * 1_000,
+                    damage: false,
+                    tie: Vec::new(),
+                };
+                let newest = store.window::<ChatFeature>(aud, None, 50).unwrap();
+                let older = newest.older_cursor.unwrap();
+                let parts = if far_back {
+                    [WindowPart::Before(&at), WindowPart::From(&at)]
+                } else {
+                    [WindowPart::Newest, WindowPart::Before(&older)]
+                };
+                store.start_live_measurement().unwrap();
+                accept(&mut store, vec![withdraw]);
+                for part in parts {
+                    let worker = RebuildWorker::default();
+                    let page = store
+                        .window_with_worker::<ChatFeature>(aud, &worker, None, part, 15, None)
+                        .unwrap();
+                    assert_eq!(page.rows.len(), 15);
+                }
+                let work = store.finish_live_measurement().unwrap();
+                costs.push((work.total_vm_steps, work.rows));
+            }
+        }
+    }
+    let steps = costs.iter().map(|(steps, _)| *steps);
+    let (least, most) = (steps.clone().min().unwrap(), steps.max().unwrap());
+    assert!(most * 100 <= least * 105, "{costs:?}");
+    // A page also reads the messages near it that were taken back, which are
+    // more each time. So a place is compared with the same one of the long chat.
+    let (short, long) = costs.split_at(costs.len() / 2);
+    let rows = |costs: &[(u64, u64)]| costs.iter().map(|(_, rows)| *rows).collect::<Vec<_>>();
+    assert_eq!(rows(short), rows(long), "{costs:?}");
+}
+
 /// `#367` Pin #1: ONE home for progress (`chats` table):
 /// - `StalledRun` does NOT freeze `(done, total)`: `chat_state` reads live `(done_rows, total_rows)`
 ///   even while `STALLED`.
@@ -2328,7 +2556,6 @@ fn pin1_stalled_chat_reads_live_progress_and_emits_wake_on_done_rows_advance() {
         device: seed_dev(1),
         event_id: seed_event(1),
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 100,
         signed_time_ms: None,
         payload: vec![0xa1, 0x00, 0x18, 0x63], // CBOR map {0: 99} -> ChatPayload::Unknown (forward-unknown)
     };
@@ -2339,9 +2566,9 @@ fn pin1_stalled_chat_reads_live_progress_and_emits_wake_on_done_rows_advance() {
 
     // Stall the chat at `0 / 2` via `StoreFault::FailNextRebuildChunk`.
     let mut worker = RebuildWorker::from_store(&store).unwrap();
-    let clock = ManualClock::new(10_000);
+    let now = 10_000;
     store.set_fault(StoreFault::FailNextRebuildChunk("disk busy".to_owned()));
-    let (st_out, _) = worker.step_once(&mut store, &clock);
+    let (st_out, _) = worker.step_once(&mut store, now);
     assert!(matches!(st_out, StepWorkerOutcome::Stalled { chat, .. } if chat == aud));
     let (st0, _) = worker.chat_state(&store, aud).unwrap();
     assert!(
@@ -2363,13 +2590,13 @@ fn pin1_stalled_chat_reads_live_progress_and_emits_wake_on_done_rows_advance() {
         device: seed_dev(1),
         event_id: seed_event(1),
         author: AuthorId::Member(seed_member(1)),
-        received_ms: 200,
         signed_time_ms: None,
         payload: encode(&ChatPayload::Edit {
             posted_time_ms: 200,
             target: r_message(99),
             text: "orphan-edit".to_owned(),
             link_preview: None,
+            origin: None,
         })
         .unwrap(),
     };
@@ -2402,7 +2629,6 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
     use lalia_contract::WindowReadError;
     use lalia_core::WindowVerifyCtx;
     use lalia_proto::ids::NetworkId;
-    use lalia_proto::sender_keys::SenderKeyState;
     use lalia_proto::wire::{EnvelopeFields, SignedEnvelope};
 
     let dir = tempdir().unwrap();
@@ -2410,24 +2636,21 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
     let aud = seed_aud(1);
     let mut store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
     r_accept(&mut store, r_post(1, 1_000, None));
-    let mut keys = SenderKeyState::new_device(test_common::seed_sk(1), test_common::seed_enc(1));
-    keys.restore_persisted_key_book(store.load_key_book().unwrap());
-    let read = |store: &CoreStore, keys: Option<&SenderKeyState>| {
+    let read = |store: &CoreStore| {
         store.window_with_worker::<ChatFeature>(
             aud,
             &RebuildWorker::default(),
             None,
-            None,
+            WindowPart::Newest,
             10,
             Some(WindowVerifyCtx {
                 network_id: NetworkId::from_bytes([7; 32]),
-                keys,
                 show_damaged: false,
             }),
         )
     };
-    let refused = |store: &CoreStore, keys, reason: &str| {
-        let err = read(store, keys).expect_err(reason);
+    let refused = |store: &CoreStore, reason: &str| {
+        let err = read(store).expect_err(reason);
         assert!(
             matches!(err, WindowReadError::StoreIntegrity(ref rows) if rows.len() == 1),
             "expected StoreIntegrity(1 row), got {err:?}"
@@ -2437,8 +2660,7 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
         assert_eq!(global[0].chat_raw.as_slice(), aud.as_bytes());
         assert_eq!(global[0].reason, reason);
     };
-    assert_eq!(read(&store, Some(&keys)).unwrap().rows.len(), 1);
-    refused(&store, None, "missing sender key");
+    assert_eq!(read(&store).unwrap().rows.len(), 1);
 
     // Another signature under the old id is noticed. Under an id that goes
     // with it, nothing notices: reading trusts what arrival has checked.
@@ -2457,22 +2679,21 @@ fn pin2_window_r9_integrity_failure_returns_typed_error_and_records_store_damage
     let hash = lalia_proto::seal::entry_envelope_hash(&bad);
     let change = |sql, hash: &[u8], raw: &[u8]| {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        let place = (aud.as_bytes(), id.event_id.as_bytes());
+        let place = (number(&conn, aud.as_bytes()), id.event_id.as_bytes());
         let rows = conn.execute(sql, rusqlite::params![hash, raw, place.0, place.1]);
         assert_eq!(rows.unwrap(), 1);
     };
     let old = lalia_proto::seal::entry_envelope_hash(&good);
-    const RECORD: &str = "UPDATE sync_records SET id=?1, raw=?2 WHERE a=?3 AND event=?4";
-    const WINNER: &str = "UPDATE sync_winners SET id=?1 WHERE ?2 IS NOT NULL AND a=?3 AND event=?4";
+    const RECORD: &str =
+        "UPDATE sync_records SET id=?1, raw=?2, proof=NULL, body=NULL WHERE a=?3 AND event=?4";
     drop(store);
     change(RECORD, old.as_bytes(), bad.as_bytes());
     let store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
-    refused(&store, Some(&keys), "missing or invalid signed envelope");
+    refused(&store, "missing or invalid signed envelope");
     drop(store);
     change(RECORD, hash.as_bytes(), bad.as_bytes());
-    change(WINNER, hash.as_bytes(), &[]);
     let store = open_disk_store(&path, REBUILD_CHUNK_SIZE);
-    assert_eq!(read(&store, Some(&keys)).unwrap().rows.len(), 1);
+    assert_eq!(read(&store).unwrap().rows.len(), 1);
 }
 
 /// Settings that the app cannot read stay when it saves others.
@@ -2514,14 +2735,21 @@ fn unread_items_are_read_one_feature_at_a_time() {
     let chat = seed_aud(1);
     r_accept(&mut open_disk_store(&path, 1000), r_post(2, 100, None));
     let conn = rusqlite::Connection::open(&path).unwrap();
+    let item = item_number(&conn, &chat_item_key(r_message(2)));
     let copied = conn.execute(
         "INSERT INTO items(chat, feature, item, status, stamp, place, time, unread, count,
-                           changed, data, primary_device, primary_event, create_nr)
-         SELECT chat, ?1, item, status, stamp, place, time, unread, count,
-                changed, X'ff', primary_device, primary_event, create_nr FROM items WHERE unread>0",
-        [FeatureLabel::Calendar.to_tag()],
+                           changed, data, primary_device, primary_event, create_nr, tie)
+         SELECT chat, ?1, ?2, 0, stamp, stamp, stamp, nr+1, ifnull(count,stamp),
+                nr, X'ff', device, event, nr, X'01' FROM entries",
+        rusqlite::params![FeatureLabel::Calendar.to_tag(), item],
     );
     assert_eq!(copied.unwrap(), 1);
+    let entry = conn.execute(
+        "INSERT INTO entries(chat, device, event, feature, item, nr, first, author, stamp, record)
+         SELECT chat, device, event, ?1, ?2, nr+1, nr+1, author, stamp, record FROM entries",
+        rusqlite::params![FeatureLabel::Calendar.to_tag(), item],
+    );
+    assert_eq!(entry.unwrap(), 1);
     drop(conn);
 
     let store = open_disk_store(&path, 1000);

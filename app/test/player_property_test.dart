@@ -144,6 +144,7 @@ const _reports = {
   'aligned': PlayerAligned,
   'position': PlayerPosition,
   'stalled': PlayerStalled,
+  'slow': PlayerSlow,
   'resumed': PlayerResumed,
   'ended': PlayerEnded,
 };

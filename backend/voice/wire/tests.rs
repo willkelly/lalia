@@ -31,8 +31,8 @@ fn one(out: &mut Outbox<bool>, lane: Lane) -> Frame {
 fn streams_share_no_indices_credit_or_permissions_and_controls_go_first() {
     let mut out = Outbox::to_runner();
     let g = id(1);
-    let a = out.bind(g, [1; 32]).unwrap();
-    let b = out.bind(g, [2; 32]).unwrap();
+    let a = out.bind(g, [1; 32], Kind::Voice).unwrap();
+    let b = out.bind(g, [2; 32], Kind::Voice).unwrap();
     assert_ne!(a, b);
     for stream in [a, b] {
         assert!(!out.received(id(2), stream, 0, packet(1), true));
@@ -42,7 +42,14 @@ fn streams_share_no_indices_credit_or_permissions_and_controls_go_first() {
         assert!(out.received(g, stream, 0, packet(8), true));
     }
     for (stream, account) in [(a, [1; 32]), (b, [2; 32])] {
-        assert!(one(&mut out, Lane::ToRunner).message == Message::Bind { stream, account });
+        assert!(
+            one(&mut out, Lane::ToRunner).message
+                == Message::Bind {
+                    stream,
+                    account,
+                    kind: Kind::Voice
+                }
+        );
     }
     for (stream, n) in [(a, 2), (b, 1), (a, 3), (b, 2)] {
         assert!(
@@ -69,8 +76,8 @@ fn streams_share_no_indices_credit_or_permissions_and_controls_go_first() {
     }
     assert!(out.pending().is_none());
     out.purge();
-    assert!(out.bind(id(2), [1; 32]).unwrap() > b);
-    assert!(out.bind(g, [3; 32]).is_err());
+    assert!(out.bind(id(2), [1; 32], Kind::Voice).unwrap() > b);
+    assert!(out.bind(g, [3; 32], Kind::Voice).is_err());
 }
 
 #[test]
@@ -90,7 +97,7 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
         generation: g,
         message: Message::Mic {
             request,
-            success: false,
+            state: Microphone::Failed,
         },
     })
     .unwrap();
@@ -98,7 +105,7 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
         one(&mut out, Lane::ToPeer).message
             == Message::Mic {
                 request,
-                success: false
+                state: Microphone::Failed
             }
     );
     assert!(out.pending().is_none());
@@ -110,7 +117,10 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
     for _ in 0..32 {
         out.control(Frame {
             generation: g,
-            message: Message::OutputLost(id(1)),
+            message: Message::OutputLost {
+                loss: id(1),
+                chosen: false,
+            },
         })
         .unwrap();
     }
@@ -135,8 +145,8 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
 fn partial_packet_counts_against_capacity_and_finishes_across_a_flush() {
     let g = id(1);
     let mut out = Outbox::to_runner();
-    let a = out.bind(g, [1; 32]).unwrap();
-    let b = out.bind(g, [2; 32]).unwrap();
+    let a = out.bind(g, [1; 32], Kind::Voice).unwrap();
+    let b = out.bind(g, [2; 32], Kind::Voice).unwrap();
     one(&mut out, Lane::ToRunner);
     one(&mut out, Lane::ToRunner);
     let mut media = Vec::new();
@@ -182,31 +192,46 @@ fn messages() -> Vec<Message> {
         request,
     };
     let mut messages = vec![
-        Message::Open {
-            genesis: [0xa1; 32],
-            call: [0xb2; 32],
-        },
-        Message::Prepare(request),
+        Message::Open,
         Message::Bind {
             stream,
             account: [0xc3; 32],
+            kind: Kind::Voice,
         },
+        Message::Bind {
+            stream,
+            account: [0xc3; 32],
+            kind: Kind::App,
+        },
+        Message::Shared(Packet::shared(u32::MAX - 1, &[0xa5; SHARED]).unwrap()),
         Message::Flush(stream),
         Message::Revalidate(token),
         Message::Close,
-        Message::OutputLost(token.loss),
         Message::Closed,
+        Message::Second,
     ];
     for value in [false, true] {
         messages.push(Message::Gate {
             request,
             open: value,
         });
-        messages.push(Message::Mic {
-            request,
-            success: value,
+        messages.push(Message::OutputLost {
+            loss: token.loss,
+            chosen: value,
         });
-        messages.push(Message::Deafen(value));
+        messages.push(Message::Plays(value));
+    }
+    for way in [Way::Speak, Way::Hold, Way::Open] {
+        messages.push(Message::Prepare { request, way });
+    }
+    for state in [
+        Microphone::Ready,
+        Microphone::Runs,
+        Microphone::Missing,
+        Microphone::Refused,
+        Microphone::Failed,
+    ] {
+        messages.push(Message::Mic { request, state });
     }
     for (rate, loss) in [(Rate::High, 0), (Rate::Medium, 5), (Rate::Low, 100)] {
         messages.push(Message::Rate {
@@ -215,11 +240,13 @@ fn messages() -> Vec<Message> {
             loss,
         });
     }
-    for route in [
-        Route::ListenOnly,
-        Route::Headphones,
-        Route::MonoEchoControlled,
-    ] {
+    for percent in [0, 100, 200] {
+        messages.push(Message::Volume { stream, percent });
+    }
+    for degrees in [-90, 0, 90] {
+        messages.push(Message::Place { stream, degrees });
+    }
+    for route in [Route::ListenOnly, Route::Duplex] {
         for recovery in [None, Some(token)] {
             messages.push(Message::Ready { recovery, route });
         }
@@ -266,7 +293,13 @@ fn every_fragment_size_preserves_boundaries_and_rejects_wrong_lane_or_truncation
             let mut partial = &bytes[..chunk - 1];
             assert!(read(&mut reader, &mut partial, chunk).is_err());
         }
-        for lane in [Lane::ToRunner, Lane::ToPeer, Lane::Received, Lane::Encoded] {
+        for lane in [
+            Lane::ToRunner,
+            Lane::ToPeer,
+            Lane::Received,
+            Lane::Encoded,
+            Lane::Shared,
+        ] {
             if lane != frame.lane() {
                 assert!(read(&mut Reader::new(lane), &mut &bytes[..], MAX).is_err());
             }
@@ -311,7 +344,7 @@ fn fixed_vectors_and_corrupt_lengths_fields_and_discriminants() {
         let mut bytes = frame.encode().unwrap().as_ref().to_vec();
         let lane = frame.lane();
         match bytes[2] {
-            3 | 4 | 7 | 16 | 17 => *bytes.last_mut().unwrap() = 3,
+            2 | 3 | 4 | 16 | 17 | 18 => *bytes.last_mut().unwrap() = 9,
             6 => {
                 bytes[19] = 20;
                 fail(lane, &bytes);

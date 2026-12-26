@@ -11,6 +11,8 @@ use core::fmt;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Decoder, Encode};
+#[cfg(feature = "keys")]
+use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -72,6 +74,36 @@ pub fn decode<'a, T: Decode<'a, ()>>(bytes: &'a [u8]) -> Result<T, WireError> {
     minicbor::decode(bytes).map_err(|e| WireError::Decode(e.to_string()))
 }
 
+#[cfg(feature = "keys")]
+struct Skip;
+
+#[cfg(feature = "keys")]
+impl<'a> Decode<'a, ()> for Skip {
+    fn decode(input: &mut Decoder<'a>, _: &mut ()) -> Result<Self, minicbor::decode::Error> {
+        input.skip()?;
+        Ok(Self)
+    }
+}
+
+/// The keys of the one map that fills `raw`, each there once.
+#[cfg(feature = "keys")]
+pub(crate) fn single_map(raw: &[u8]) -> Result<BTreeSet<u64>, WireError> {
+    let read = || {
+        let mut input = Decoder::new(raw);
+        let mut keys = BTreeSet::new();
+        for pair in input.map_iter::<u64, Skip>()? {
+            if !keys.insert(pair?.0) {
+                return Err(minicbor::decode::Error::message("duplicate field"));
+            }
+        }
+        if input.position() != raw.len() {
+            return Err(minicbor::decode::Error::message("trailing bytes"));
+        }
+        Ok(keys)
+    };
+    read().map_err(|e| WireError::Decode(e.to_string()))
+}
+
 /// Keys of a payload map from this number up may be ignored by a version that
 /// does not know them. A lower one must be understood. Never change this: old
 /// versions apply it for ever.
@@ -128,8 +160,13 @@ fn same_keys(
     }
 }
 
+/// One field of a map, if it is there and has this type.
+pub fn field<'a, T: Decode<'a, ()>>(map: &'a [u8], key: i64) -> Option<T> {
+    decode(fields(&mut Decoder::new(map)).ok()?.get(&key)?).ok()
+}
+
 /// The number and the bytes of every field of a map.
-fn fields<'a>(d: &mut Decoder<'a>) -> Result<BTreeMap<i64, &'a [u8]>, minicbor::decode::Error> {
+pub fn fields<'a>(d: &mut Decoder<'a>) -> Result<BTreeMap<i64, &'a [u8]>, minicbor::decode::Error> {
     let mut fields = BTreeMap::new();
     let mut left = d.map()?;
     while more(d, &mut left)? {

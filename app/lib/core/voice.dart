@@ -1,191 +1,242 @@
-part of 'protocol.dart';
+import 'core.dart';
+import 'frb/api/voice.dart';
+import 'share.dart';
 
-enum VoicePhase {
-  idle,
-  ringing,
-  connecting,
-  listening,
-  preparing,
-  talking,
-  deafened,
-  suspended,
+export 'frb/api/voice.dart'
+    show
+        FilmIdDto,
+        FilmSignDto,
+        FilmStepDto,
+        FilmWaitsDto,
+        MyFilmDto,
+        MyShareDto,
+        MySoundDto,
+        SharedWindowDto,
+        SoundAppDto,
+        MyVoiceDto,
+        StreamDto,
+        StreamStateDto,
+        VoiceMicDto,
+        VoiceNoticeDto,
+        VoiceNoticeKindDto,
+        VoicePersonDto,
+        VoiceSoundDto,
+        VoiceUnheardDto,
+        VoiceWayDto;
+
+/// A posted film: its chat, its message, and the number of its file there. For
+/// one in a shared folder see `FolderStore.filmOf`.
+typedef PostedFilm = (String chat, String item, int part);
+
+/// All of voice, as the core last told it. The next one replaces it. The
+/// chats have the names that the screens use.
+typedef VoiceView = ({
+  MyVoiceDto? mine,
+
+  /// The chat of [mine]. Null in the room of a film.
+  String? place,
+
+  /// The film of [mine], in a room of its own.
+  PostedFilm? film,
+
+  /// The others, by chat. A chat with nobody else in it is left out.
+  Map<String, List<VoicePersonDto>> places,
+
+  /// The same for the rooms of films.
+  Map<PostedFilm, List<VoicePersonDto>> films,
+
+  /// How their senders named the films of these rooms. One that has not
+  /// arrived here is left out.
+  Map<PostedFilm, String> filmNames,
+  VoiceNoticeDto? notice,
+
+  /// How the next join starts, and what opens my microphone in this one.
+  VoiceWayDto way,
+
+  /// I closed my microphone myself, which the next join keeps.
+  bool muted,
+
+  /// False once a join has shown that this build has no sound worker.
+  bool hasWorker,
+});
+
+extension VoicePeople on VoiceView {
+  /// The others where I am.
+  List<VoicePersonDto> get together =>
+      (film == null ? places[place] : films[film]) ?? const [];
+
+  Iterable<VoicePersonDto> get everybody =>
+      places.values.followedBy(films.values).expand((there) => there);
 }
 
-enum VoiceRoute { mono, headphones, listenOnly, unknown }
+/// What the sound worker can do to the sound, in its order. Each has a switch
+/// of its own, which this device keeps under [key].
+enum VoiceEffect {
+  echo('echoControl'),
+  noise('suppressNoise'),
+  level('automaticVolume'),
+  positional('positionalAudio');
 
-typedef VoiceSeat = ({String account, String endpoint, bool ready});
+  const VoiceEffect(this.key);
+  final String key;
 
-class VoiceRoom {
-  const VoiceRoom._(
-    this.root,
-    this.target,
-    this.members,
-    this.limit,
-    this.movable,
-  );
-
-  final String root;
-  final String target;
-  final List<VoiceSeat> members;
-  final int limit;
-  final String? movable;
-  bool get general => target == generalChannel.id;
-  bool get full => members.length >= limit;
-
-  static VoiceRoom? _read(
-    Snapshot s,
-    String own,
-    String root,
-    Map<String, Object?> row,
-  ) {
-    if (row case {
-      'general': bool general,
-      'target': String target,
-      'limit': int limit,
-      'members': List<Object?> members,
-    }) {
-      if (!isEndpointId(root) || members.isEmpty || limit < 2) return null;
-      if (general) {
-        if (target != generalChannel.id) return null;
-      } else if (!isDirectChat(target) || limit != 2) {
-        return null;
-      }
-      final other = general ? null : target.substring(1);
-      if (other != null &&
-          (other == own ||
-              s.dmBlocked(other) ||
-              !s.networkMembers!.containsValue(other))) {
-        return null;
-      }
-      final seats = <String, VoiceSeat>{};
-      for (final item in members) {
-        if (item case {
-          'endpoint': String endpoint,
-          'account': String account,
-          'ready': bool ready,
-        }) {
-          if (s.networkMembers?[endpoint] != account ||
-              seats.containsKey(account) ||
-              !general && account != own && account != other) {
-            return null;
-          }
-          seats[account] = (account: account, endpoint: endpoint, ready: ready);
-        } else {
-          return null;
-        }
-      }
-      final movable = row['movable'];
-      if (movable != null &&
-          (movable is! String ||
-              !isEndpointId(movable) ||
-              !seats.containsKey(own) ||
-              seats[own]?.endpoint == s.localEndpoint)) {
-        return null;
-      }
-      return VoiceRoom._(
-        root,
-        target,
-        List.unmodifiable(seats.values),
-        limit,
-        movable is String ? movable : null,
-      );
-    }
-    return null;
-  }
+  /// What is off until somebody switches it on.
+  static const offAtFirst = {echo};
 }
 
-/// Bad or ambiguous room data must not take away Mute or Leave.
-class VoiceCall {
-  const VoiceCall._(
-    this.generation,
-    this.phase,
-    this.root,
-    this.rooms,
-    this.dialing,
-    this.output,
-    this.route,
-    this.interval,
-    this.ended,
-    this.movedTo,
-    this.rejoin,
-  );
-  final int generation;
-  final VoicePhase phase;
-  final String? root, ended, movedTo, rejoin;
-  final Map<String, VoiceRoom> rooms;
-  final bool dialing, output;
-  final VoiceRoute route;
-  final int? interval;
-  VoiceRoom? get room => rooms[root];
+/// What a person can do. The next view says what came of it.
+sealed class VoiceDeed {
+  const VoiceDeed();
+}
 
-  static VoiceCall? read(Snapshot s) {
-    final own = s.networkMembers?[s.localEndpoint];
-    if (s.networkId == null) return null;
-    final call = s._extensions['voice_call'];
-    if (call is! Map<String, Object?>) return null;
-    final phase = VoicePhase.values
-        .where((p) => p.name == call['phase'])
-        .firstOrNull;
-    final generation = call['generation'];
-    if (phase == null || generation is! int || generation < 0) return null;
-    // A mixed view can report a live gate while authority or the local
-    // link is changing. Keep its phase, but don't offer any new consent.
-    final eligible =
-        own != null &&
-        s.voiceLink == VoiceLink.connected &&
-        !s.textOnly &&
-        !s.checkingBlocks &&
-        s.networkReadOnly == null;
-    if (!eligible && phase == VoicePhase.idle) return null;
-    String? id(String field) => switch (call[field]) {
-      String value when isEndpointId(value) => value,
-      _ => null,
-    };
-    final rooms = <String, VoiceRoom>{};
-    final seen = <String>{};
-    if (s._extensions['voice_rooms'] case List<Object?> rows when eligible) {
-      for (final row in rows) {
-        if (row is! Map<String, Object?>) continue;
-        final key = row['root'];
-        if (key is! String) continue;
-        if (!seen.add(key)) {
-          rooms.remove(key);
-        } else if (VoiceRoom._read(s, own, key, row) case final room?) {
-          rooms[key] = room;
-        }
-      }
-    }
-    final root = id('root');
-    if (phase == VoicePhase.idle && call['root'] != null) return null;
-    final moved = id('moved_to');
-    final displaced =
-        moved != null &&
-        moved != s.localEndpoint &&
-        s.networkMembers?[moved] == own &&
-        phase == VoicePhase.idle;
-    return VoiceCall._(
-      generation,
-      phase,
-      root,
-      Map.unmodifiable(rooms),
-      call['dialing'] == true,
-      call['output'] == true,
-      switch (call['route']) {
-        'mono_aec' => VoiceRoute.mono,
-        'headphones' => VoiceRoute.headphones,
-        'listen_only' => VoiceRoute.listenOnly,
-        _ => VoiceRoute.unknown,
-      },
-      switch (call['interval']) {
-        int value when value >= 0 => value,
-        _ => null,
-      },
-      switch (call['ended']) {
-        String reason => reason,
-        _ => null,
-      },
-      displaced ? moved : null,
-      displaced ? id('rejoin') : null,
-    );
-  }
+/// As [VoiceView.way] and [VoiceView.muted] say. Leaves any other place.
+final class JoinVoice extends VoiceDeed {
+  const JoinVoice(this.chat);
+  final String chat;
+}
+
+/// As [JoinVoice], but into the room of a film.
+final class JoinFilm extends VoiceDeed {
+  const JoinFilm(this.film);
+  final PostedFilm film;
+}
+
+/// The film goes on, or stands, from [positionMs] at [atUs], for everybody in
+/// the room of [join]. [atUs] is on the clock [VoiceCore.filmClock].
+final class PressFilm extends VoiceDeed {
+  const PressFilm(
+    this.join, {
+    required this.playing,
+    required this.positionMs,
+    required this.atUs,
+    required this.speed,
+  });
+  final BigInt join;
+  final bool playing;
+  final int positionMs, atUs, speed;
+}
+
+/// What the others see beside my name. [loaded] is in percent.
+final class SignFilm extends VoiceDeed {
+  const SignFilm(this.join, this.sign, {this.loaded = 0});
+  final BigInt join;
+  final FilmSignDto? sign;
+  final int loaded;
+}
+
+final class LeaveVoice extends VoiceDeed {
+  const LeaveVoice();
+}
+
+/// A press begins in [join], and in no later one. Only in the way "hold", as
+/// [Hush].
+final class Talk extends VoiceDeed {
+  const Talk(this.join);
+  final BigInt join;
+}
+
+/// Close my microphone, or open it again, in the other two ways.
+final class MuteMic extends VoiceDeed {
+  const MuteMic(this.join, {required this.on});
+  final BigInt join;
+  final bool on;
+}
+
+/// It never opens a microphone that is muted.
+final class ChooseWay extends VoiceDeed {
+  const ChooseWay(this.way);
+  final VoiceWayDto way;
+}
+
+/// The press ends.
+final class Hush extends VoiceDeed {
+  const Hush();
+}
+
+/// How loud I hear all devices of a person, 0 to 200, 100 as sent.
+final class SetVolume extends VoiceDeed {
+  const SetVolume(this.member, this.percent);
+  final String member;
+  final int percent;
+}
+
+/// Hear a person from -90 (left) to 90 degrees (right). Null: where there
+/// is room.
+final class PlacePerson extends VoiceDeed {
+  const PlacePerson(this.member, this.degrees);
+  final String member;
+  final int? degrees;
+}
+
+/// Forget every place that I chose, also of people who are not here.
+final class ResetPlaces extends VoiceDeed {
+  const ResetPlaces();
+}
+
+/// Lets the person pick a screen in the dialog of their desktop.
+final class ShareScreen extends VoiceDeed {
+  const ShareScreen();
+}
+
+final class StopShare extends VoiceDeed {
+  const StopShare();
+}
+
+/// Let the viewers of my screen hear this app as well, instead of any other.
+/// Null: no sound.
+final class ShareSound extends VoiceDeed {
+  const ShareSound(this.app);
+  final SoundAppDto? app;
+}
+
+/// How loud I hear the app that comes with the screen of [device], 0 to 200.
+final class SetAppVolume extends VoiceDeed {
+  const SetAppVolume(this.device, this.percent);
+  final String device;
+  final int percent;
+}
+
+/// Watch the screen of somebody in my place, instead of any other.
+final class WatchStream extends VoiceDeed {
+  const WatchStream(this.device, this.stream);
+  final String device;
+  final BigInt stream;
+}
+
+final class StopWatching extends VoiceDeed {
+  const StopWatching();
+}
+
+/// Tell again what voice is, after an error.
+final class ReadVoiceAgain extends VoiceDeed {
+  const ReadVoiceAgain();
+}
+
+/// An app with a stream. [plays]: it is not paused, so this is what one hears.
+/// [window]: surely the app of the window that was asked for.
+typedef ListedApp = ({SoundAppDto app, bool plays, bool window});
+
+/// Every app of this computer but Lalia. None is listed without a name.
+const allApps = SoundAppDto(name: '', program: '');
+
+/// A core with voice.
+abstract interface class VoiceCore implements Core {
+  /// For one listener. After an error I am in no place, and nothing comes
+  /// before [ReadVoiceAgain]. Ends with the session.
+  Stream<VoiceView> get voice;
+
+  /// Null if this version of the app cannot show shared screens, and until
+  /// that is known. [voice] tells again then.
+  PictureDevice? get pictures;
+
+  /// The apps of this computer that have a stream now. Null if this version
+  /// of the app cannot share their sound. A PlatformException: the sound
+  /// server is not there. [window] is the process that has a window.
+  Future<List<ListedApp>?> soundApps({int? window});
+
+  /// Done in the order of the calls.
+  void doVoice(VoiceDeed deed);
+
+  /// The clock of all steps, in microseconds. The player has the same one.
+  int filmClock();
 }

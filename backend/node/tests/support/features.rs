@@ -4,7 +4,7 @@ use super::model::{self as saved, Entry, History, Membership};
 use super::personal;
 use super::sql::{self, Action};
 use super::submit::{self, common::*, profile::fixture_author};
-use lalia_node::{ChatFeature, CommandRequest, FeatureDef, ItemStatus, PersonalFeature};
+use lalia_node::{ChatFeature, CommandRequest, FeatureDef, ItemStatus, NotShown, PersonalFeature};
 use lalia_proto::chat::{AttachmentRef, AuthorId, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -13,10 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "feature_chat.rs"]
 pub mod chat;
+#[path = "feature_notes.rs"]
+pub mod notes;
 #[path = "saved_probe.rs"]
 pub mod probe;
 #[path = "feature_personal.rs"]
 pub mod settings;
+#[path = "feature_folders.rs"]
+pub mod shared;
 
 pub type Payload = Vec<u8>;
 pub type Inputs = History<Id, Key, Payload>;
@@ -103,7 +107,8 @@ pub struct Proposal {
     pub content: Payload,
     pub write: Fact<Payload>,
     pub stamp: i64,
-    /// The core or the feature takes no such write.
+    /// Why the core or the feature takes no such write: the last possible time
+    /// is already taken, or the writer may not write this.
     pub write_error: Option<saved::Refusal>,
 }
 
@@ -244,12 +249,18 @@ pub trait Exchange: DecodeRow {
     // the start of one, and the reason. For a transition it is the start of
     // either state. All else must be reached.
     const NEVER: &'static [(&'static str, &'static str)];
+    // Whether a command names the version of the item that the person saw.
+    const NAMES_VERSION: bool = false;
     // Every kind of command. The history must send and deliver each one.
     const COMMANDS: &'static [&'static str];
     fn command(command: &Self::Command) -> &'static str;
     // Personal settings live in a room of their own. All else is shared.
     fn lives(personal: bool) -> bool {
         !personal
+    }
+    // Whether devices of these two authors can ever change one item together.
+    fn has_item_for(_authors: [AuthorId; 2]) -> bool {
+        true
     }
     // A write that this device may make now. Zero must always be allowed.
     // `rooms` are the chats that a private setting can name.
@@ -267,16 +278,24 @@ pub trait Exchange: DecodeRow {
     // The request that wrote this entry. With `changed` it may ask for
     // something else under the same name.
     fn again(fact: &Fact<Payload>, changed: bool) -> Self::Request;
-    /// The same command with other content, once for each part of it that it
-    /// has. A repeat must notice every one, except those that are marked as
-    /// still the same command.
-    const DIFFERS: bool = false;
-    fn others(_: &Self::Request) -> Vec<(Self::Request, bool)> {
+    /// Every part of each command. The histories must repeat a command with
+    /// another value in each. None: this feature leaves it out.
+    const PARTS: &'static [(&'static str, &'static [&'static str])] = &[];
+    /// The same command with other content, once for each of these parts. A
+    /// repeat must notice every one, except those that are marked as still the
+    /// same command.
+    fn others(_: &Self::Request) -> Vec<(&'static str, Self::Request, bool)> {
         Vec::new()
     }
     fn propose_by(tape: &Inputs, request: &Self::Request, by: Writer) -> Proposal;
-    // A case of this write that the histories must reach, by its name.
-    fn case(_: &Inputs, _: &Fact<Payload>) -> Option<&'static str> {
+    // The cases of this write that the histories must reach, by their names.
+    fn cases(_: &Inputs, _: &Fact<Payload>) -> Vec<&'static str> {
+        Vec::new()
+    }
+    /// Reasons of its own for which the histories must see a refusal.
+    const REASONS: &'static [&'static str] = &[];
+    /// The one of them that also tells what this refused request asked.
+    fn refused_as(_: &Inputs, _: &Self::Request) -> Option<&'static str> {
         None
     }
     fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Self::Row>;
@@ -294,17 +313,22 @@ pub trait Exchange: DecodeRow {
         let key = fact.item.as_ref()?;
         Some((key.0, personal::message(&key.2).unwrap()))
     }
-    // The files that a new item brings along. The device must have them.
-    fn brings(_: &Self::Request) -> Vec<AttachmentRef> {
+    // The files that an item names with this for the first time. The device
+    // must have them.
+    fn brings(_: &Inputs, _: &Self::Request) -> Vec<AttachmentRef> {
         Vec::new()
     }
     // The files that each shown item names, in their order.
     fn names(_: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
         BTreeMap::new()
     }
-    // The place of an entry that the feature cannot read.
-    fn damage(_: &[u8]) -> Option<i64> {
+    // Why an entry has a row of its own instead of an item, and its place.
+    fn own_row(_: &[u8]) -> Option<(NotShown, i64)> {
         None
+    }
+    // Only a later version of the app can write it.
+    fn later(_: &[u8]) -> bool {
+        false
     }
 }
 
@@ -419,8 +443,8 @@ impl<F: Generate> Exchange for F {
             base: None,
         }
     }
-    fn damage(payload: &[u8]) -> Option<i64> {
-        F::damaged_at(payload)
+    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
+        F::damaged_at(payload).map(|at| (NotShown::Damaged, at))
     }
     fn propose_by(tape: &Inputs, req: &GeneratedRequest, by: Writer) -> Proposal {
         use saved::{Aim, Target, Who};
@@ -538,8 +562,8 @@ macro_rules! probes {
 // Check the type list against the composition root on every run.
 macro_rules! builtin {
     ($each:ident) => {{
-        assert_eq!(lalia_node::builtin_features().iter().map(|f|f.label).collect::<Vec<_>>(),[FeatureLabel::Chat,FeatureLabel::Personal]);
-        $each!(Chat => ChatFeature, Personal => lalia_node::PersonalFeature,);
+        assert_eq!(lalia_node::builtin_features().iter().map(|f|f.label).collect::<Vec<_>>(),[FeatureLabel::Chat,FeatureLabel::Folders,FeatureLabel::Notes,FeatureLabel::Personal]);
+        $each!(Chat => ChatFeature, Folders => lalia_node::FoldersFeature, Notes => lalia_node::NotesFeature, Personal => lalia_node::PersonalFeature,);
     }};
 }
 pub(crate) use {builtin, probes};

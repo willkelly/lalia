@@ -19,10 +19,10 @@ const NOTE_EACH: u64 = 16 << 20;
 /// The attempt ended without the file.
 enum End {
     Source(Outcome),
-    Own(anyhow::Error),
+    Own(Fault),
 }
 
-impl<E: Into<anyhow::Error>> From<E> for End {
+impl<E: Into<Fault>> From<E> for End {
     fn from(error: E) -> Self {
         Self::Own(error.into())
     }
@@ -64,7 +64,6 @@ impl Files {
     pub(super) fn start_fetch(self: &Arc<Self>, node: &Arc<Node>, fetch: Fetch) {
         let files = self.clone();
         let weak = Arc::downgrade(node);
-        let clock = node.driver.clock.clone();
         node.tasks.spawn(async move {
             let result = tokio::select! {
                 result = files.fetch(&weak, fetch) => result,
@@ -73,9 +72,15 @@ impl Files {
             let outcome = match result {
                 Ok(()) => Outcome::Done,
                 Err(End::Source(outcome)) => outcome,
-                Err(End::Own(error)) => {
+                Err(End::Own(Fault::Folder(error))) => {
                     tracing::error!(?error, "store a file");
-                    files.store_failed(clock.now(), format!("{error:#}"));
+                    if let Some(node) = weak.upgrade() {
+                        files.store_failed(&node, format!("{error:#}")).await;
+                    }
+                    Outcome::OwnFault
+                }
+                Err(End::Own(Fault::Database(error))) => {
+                    tracing::error!(?error, "note a file");
                     Outcome::OwnFault
                 }
             };
@@ -85,13 +90,16 @@ impl Files {
             {
                 files.remember(&weak, fetch, reached).await;
             }
-            files.exchange().finished(fetch.link.peer, outcome);
-            let mut view = locked(&files.view);
             if outcome == Outcome::Done {
-                view.faults.store = None;
-                view.faults.over();
+                locked(&files.view).faults.store = None;
+                if let Some(node) = weak.upgrade() {
+                    node.folder_worked(1).await;
+                }
             }
-            drop(view);
+            // Whoever sees that it has ended also sees that the driver has to
+            // look.
+            let mut exchange = files.exchange();
+            exchange.finished(fetch.link.peer, outcome);
             files.exchange_changed();
         });
     }
@@ -103,7 +111,8 @@ impl Files {
         let mut shown = self.changed.subscribe();
         let mut noted = 0;
         let goes_on = || {
-            let starts = locked(&self.view).faults.store.is_none();
+            let starts = locked(&self.view).faults.store.is_none()
+                && self.stopped.borrow().database.is_none();
             self.exchange().goes_on(fetch, starts)
         };
         while goes_on() {
@@ -138,9 +147,9 @@ impl Files {
             return;
         };
         let FileId { chat, hash } = fetch.file;
-        let noted = node.input(move |s| s.store.set_file_reached(chat, hash, reached));
-        if let Err(error) = noted.await {
-            tracing::error!(?error, "note the pieces of a file");
+        let noted = node.file_note(move |s| s.store.set_file_reached(chat, hash, reached));
+        if let Err(fault) = noted.await {
+            tracing::error!(error = ?fault.error(), "note the pieces of a file");
         }
     }
 
@@ -150,9 +159,13 @@ impl Files {
         let load = {
             let node = node.upgrade().context("closing")?;
             let reached = node
-                .input(move |s| s.store.file_reached(chat, hash))
+                .file_input(move |s| s.store.file_reached(chat, hash))
                 .await?;
-            let (files, transport) = (self.clone(), node.driver.transport.clone());
+            // Without an endpoint there is no Link, so this fetch ends too.
+            let Some(online) = node.online() else {
+                return Err(End::Source(Outcome::Cancelled));
+            };
+            let (files, transport) = (self.clone(), online.transport);
             // The bytes take the network's threads, the row the node's. The
             // load ends when this future is dropped.
             node.tasks
@@ -164,6 +177,8 @@ impl Files {
             loaded = load => loaded??,
             () = self.ended(fetch.link) => return Err(End::Source(Outcome::Cancelled)),
         }
+        self.exchange().saves(fetch.link.peer);
+        self.take_bytes()?;
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
         self.remember(node, fetch, fetch.size).await;
@@ -176,7 +191,7 @@ impl Files {
             return Err(anyhow::anyhow!("the file store lost a file").into());
         }
         let node = node.upgrade().context("closing")?;
-        node.input(move |s| s.store.file_arrived(chat, hash, fetch.size))
+        node.file_input(move |s| s.store.file_arrived(chat, hash, fetch.size))
             .await?;
         Ok(())
     }

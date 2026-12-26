@@ -4,6 +4,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use lalia_proto::ids::*;
 use lalia_proto::roster::*;
 use lalia_proto::service::*;
+use lalia_proto::signer::Mirror;
 use lalia_proto::wire::{self, SignedEnvelope};
 use std::cell::RefCell;
 
@@ -52,14 +53,17 @@ fn message(op: u32, input: &[u8]) -> Vec<u8> {
                 .as_bytes()
                 .to_vec()
         }
-        // Number of the roster, 0 remove or 1 let in, member.
+        // Number of the roster, what to do, member.
         2 => {
             let base = u64::from_le_bytes(rest[..8].try_into().unwrap());
             let member = MemberId::from_bytes(id(rest, 9));
-            let change = if rest[8] == 0 {
-                Change::Remove { member }
-            } else {
-                Change::LetIn { member }
+            let change = match rest[8] {
+                0 => Change::Remove { member },
+                1 => Change::LetIn { member },
+                n => Change::SetAdmin {
+                    member,
+                    admin: n == 2,
+                },
             };
             ask(
                 DOMAIN_CHANGE,
@@ -131,6 +135,32 @@ fn message(op: u32, input: &[u8]) -> Vec<u8> {
             .sign(rest)
             .to_bytes()
             .to_vec(),
+        // The line that a bridge prints.
+        10 => {
+            let point = curve25519_dalek::MontgomeryPoint::mul_base_clamped([input[0] + 1; 32]);
+            let key = X25519Public::from_bytes(point.to_bytes());
+            BridgeLine::Bridge(device, key).to_string().into_bytes()
+        }
+        // Number of the roster, Discord's number, whether it has a name
+        // already, then the two names with a line end between them.
+        11 => {
+            let number = |at: usize| u64::from_le_bytes(rest[at..at + 8].try_into().unwrap());
+            let names = std::str::from_utf8(&rest[17..]).unwrap();
+            let (from, to) = names.split_once('\n').unwrap();
+            let channels = vec![Mirror {
+                discord: number(8),
+                from: (rest[16] == 1).then(|| from.into()),
+                to: to.into(),
+            }];
+            ask(
+                DOMAIN_CHANGE,
+                &ChangeRequest {
+                    network,
+                    base: number(0),
+                    change: Change::Mirror { channels },
+                },
+            )
+        }
         8 => device_code(device).into_bytes(),
         // The key alone.
         _ => device.as_bytes().to_vec(),
@@ -161,21 +191,31 @@ fn describe(input: &[u8]) -> Vec<u8> {
     for m in &body.members {
         let name = m.display_name.as_deref().unwrap_or("");
         lines.push(format!(
-            "member {} {} {name}",
+            "member {} {} {:?} {name}",
             hex(m.member_id.as_bytes()),
-            m.active
+            m.active,
+            m.role
         ));
     }
     for d in &body.devices {
         if let DeviceKind::MemberDevice { member_id, .. } = d.kind {
             let (device, owner) = (hex(d.device_id.as_bytes()), hex(member_id.as_bytes()));
             lines.push(format!("device {device} {} {owner}", d.active));
+        } else {
+            lines.push(format!(
+                "bridge {} {}",
+                hex(d.device_id.as_bytes()),
+                d.active
+            ));
         }
     }
     for a in &body.audiences {
         let name = a.initial_name.as_deref().unwrap_or("");
         let id = hex(a.audience_id.as_bytes());
         lines.push(format!("channel {id} {} {name}", a.is_archived()));
+        if a.is_bridged() {
+            lines.push(format!("mirrored {name}"));
+        }
         for m in &a.members {
             lines.push(format!("reader {}", hex(m.as_bytes())));
         }

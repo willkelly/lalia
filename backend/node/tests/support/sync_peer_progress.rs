@@ -5,6 +5,7 @@ use lalia_node::sync::Observation;
 use lalia_proto::sync::Network;
 use lalia_proto::sync::pair::{Demand, Pair};
 use std::fmt::Write;
+use std::sync::Weak;
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::watch::Receiver;
@@ -116,11 +117,12 @@ impl End<'_> {
     }
 }
 
-pub(super) struct Moves(Vec<(Arc<Node>, Receiver<()>)>);
+/// It keeps no device open. Waiting for one that has closed panics.
+pub(super) struct Moves(Vec<(Weak<Node>, Receiver<()>)>);
 
 impl Moves {
     pub(super) fn new<'a>(nodes: impl IntoIterator<Item = &'a Arc<Node>>) -> Self {
-        let watch = |n: &Arc<Node>| (n.clone(), n.watch_progress());
+        let watch = |n: &Arc<Node>| (Arc::downgrade(n), n.watch_progress().unwrap());
         Self(nodes.into_iter().map(watch).collect())
     }
 
@@ -163,7 +165,7 @@ impl Moves {
 
     pub(super) fn state(&self) -> String {
         let mut out = String::new();
-        for (n, watch) in &self.0 {
+        for (n, watch) in self.0.iter().filter_map(|(n, w)| Some((n.upgrade()?, w))) {
             let moved = watch.has_changed().unwrap();
             let streams = n.live_streams();
             let (device, jobs) = (n.device_id(), n.jobs(0).unwrap());

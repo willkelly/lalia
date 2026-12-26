@@ -24,6 +24,13 @@ struct Post {
     deleted: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Way {
+    Plain,
+    Answer(usize),
+    Poll,
+}
+
 /// What a device has of the member's settings. The other one can be closed
 /// before it has told.
 #[derive(Clone, Default)]
@@ -42,7 +49,8 @@ struct Device {
     looking: Option<usize>,
     /// The posts of the last frame, and the numbers of its pages.
     seen: usize,
-    pages: [i64; 2],
+    /// The arrival of each window, and where its last row stands.
+    pages: [(i64, Option<String>); 2],
     // Of this run:
     decided: usize,
     open: BTreeSet<usize>,
@@ -85,6 +93,7 @@ fn request(chat: &str, feature: FeatureDto) -> WindowRequestDto {
         feature,
         item: None,
         limit: LIMIT,
+        at: None,
     }
 }
 
@@ -147,7 +156,7 @@ impl World {
         // Whoever has read one post of each device can read all.
         for from in ids {
             for chat in 0..2 {
-                world.post(from, chat, ("", false), None);
+                world.post(from, chat, ("", false), Way::Plain);
             }
         }
         world.settle();
@@ -163,7 +172,7 @@ impl World {
             shows: 0,
             looking: None,
             seen: 0,
-            pages: [0; 2],
+            pages: [(0, None), (0, None)],
             decided: self.held[at],
             open: BTreeSet::new(),
             numbers: [0; 2],
@@ -192,28 +201,44 @@ impl World {
         format!("action-{}", self.actions)
     }
 
-    fn post(
-        &mut self,
-        from: u64,
-        chat: usize,
-        (text, names): (&str, bool),
-        reply_to: Option<usize>,
-    ) {
+    fn post(&mut self, from: u64, chat: usize, (text, names): (&str, bool), way: Way) {
         let action = self.action();
         let text = format!("{text} {action}");
-        let reply = reply_to.map(|n| self.posts[n].id.clone());
         let to = self.chats[chat].clone();
-        let answer = do_send_post(from, to, action, text.clone(), reply, vec![]).unwrap();
+        let mut answers_us = false;
+        let answer = match way {
+            Way::Plain => do_send_post(from, to, action, text.clone(), None, vec![]),
+            Way::Answer(n) => {
+                answers_us = !self.posts[n].foreign;
+                let reply = Some(self.posts[n].id.clone());
+                do_send_post(from, to, action, text.clone(), reply, vec![])
+            }
+            Way::Poll => {
+                let choices = ["yes", "no"].map(String::from).into();
+                do_send_poll(from, to, action, text.clone(), choices, false)
+            }
+        }
+        .unwrap();
         assert_eq!(answer.refusal, None);
         let foreign = from == self.mira;
         self.posts.push(Post {
             id: answer.item.unwrap(),
             chat,
             foreign,
-            mentions: names || reply_to.is_some_and(|n| !self.posts[n].foreign),
+            mentions: names || answers_us,
             text,
             deleted: false,
         });
+    }
+
+    /// The person chooses a level: for a chat, or for all channels.
+    fn choose(&mut self, at: usize, of: usize, level: Option<AlertLevelDto>) {
+        eprintln!("alerts level {level:?} of {of}");
+        let (id, action) = (self.mine[at].as_ref().unwrap().id, self.action());
+        let (personal, chat_id) = (self.personal.clone(), self.chats.get(of).cloned());
+        let answer = do_set_alert(id, personal, chat_id, action, level).unwrap();
+        assert_eq!(answer.refusal, None);
+        self.known[at].levels[of] = (self.actions, level);
     }
 
     /// A channel begins with mentions, a private chat with everything.
@@ -352,6 +377,15 @@ impl World {
             // Nobody writes at the same time here, so the last one is last.
             let last = open.last().unwrap();
             assert_eq!((&alert.item, &alert.text), (&last.id, &last.text));
+            // The app puts the names of channels in, as in a row.
+            let signs: Vec<_> = alert.channels.iter().map(|c| c.sign.as_str()).collect();
+            let sign = "<#7>";
+            let expected: &[&str] = if last.text.contains(sign) {
+                &[sign]
+            } else {
+                &[]
+            };
+            assert_eq!(signs, expected, "{context}");
             assert!(last.id.starts_with(&alert.author_device_hex));
             assert_eq!(alert.author_device_hex.len(), 64);
             let before = std::mem::replace(&mut device.numbers[chat], alert.number);
@@ -367,7 +401,8 @@ impl World {
         device.pages = [0, 1].map(|chat| {
             let windows = frame.windows.iter();
             let mut page = windows.filter(|w| w.chat_id_hex == self.chats[chat]);
-            page.next().unwrap().arrival
+            let page = page.next().unwrap();
+            (page.arrival, rows(page).last().map(|r| r.at.clone()))
         });
         self.mine[at] = Ok(device);
     }
@@ -376,17 +411,48 @@ impl World {
     fn read(&mut self, at: usize, chat: usize) {
         let action = self.action();
         let device = self.mine[at].as_ref().unwrap();
-        let mut shown = self.posts[..device.seen].iter();
-        let Some(last) = shown.rfind(|p| p.chat == chat) else {
+        let (page, Some(last)) = device.pages[chat].clone() else {
             return;
         };
         let (personal, chat_id) = (self.personal.clone(), self.chats[chat].clone());
-        let page = device.pages[chat];
-        let answer = do_mark_read(device.id, personal, chat_id, action, last.id.clone(), page);
+        let answer = do_mark_read(device.id, personal, chat_id, action, last, page);
         assert_eq!(answer.unwrap().refusal, None);
         let seen = device.seen;
         let read = (0..seen).filter(|&n| self.posts[n].chat == chat);
         self.known[at].read.extend(read);
+    }
+
+    /// The settings or a chat are prepared again, as after an update, with a
+    /// new post in that chat. As long as that lasts nobody knows whether it is
+    /// muted or already read, so the post waits for the next look.
+    fn prepare_again(&mut self, at: usize, chat: usize, text: (&str, bool), settings: bool) {
+        self.look(at);
+        self.post(self.mira, chat, text, Way::Plain);
+        self.settle();
+        let mut device = std::mem::replace(&mut self.mine[at], Err(PathBuf::new())).unwrap();
+        let node = session_node(device.id).unwrap();
+        let prepared = if settings {
+            &self.personal
+        } else {
+            &self.chats[chat]
+        };
+        let quiet = self.calls.block_on(node.pause_work());
+        self.calls
+            .block_on(node.rebuild(audience(prepared)))
+            .unwrap();
+        let frame = device.app.paused();
+        let listed = frame.channels.channels.iter();
+        let mut listed = listed.filter(|c| c.id_hex == self.chats[chat]);
+        assert_eq!(listed.next().unwrap().unread_count, None);
+        let mut alerts = frame.alerts.chats.iter();
+        let alert = alerts.find(|a| a.chat_id_hex == self.chats[chat]);
+        let number = device.numbers[chat];
+        assert!(alert.is_none_or(|a| a.number == number), "{alert:?}");
+        assert_eq!(frame.alerts.rings, device.rings, "rang before it is known");
+        drop(quiet);
+        let prepared = request(prepared, FeatureDto::Chat);
+        self.until(device.id, &prepared, |_| true);
+        self.mine[at] = Ok(device);
     }
 
     /// Whoever is open catches up with the other member once more.
@@ -394,7 +460,7 @@ impl World {
         close_session(self.mira).unwrap();
         let dir = self.mira_dir.to_str().unwrap().to_owned();
         self.mira = open_local_session(dir, true).unwrap().session_id;
-        self.post(self.mira, chat, text, None);
+        self.post(self.mira, chat, text, Way::Plain);
         for id in self.mine.iter().flatten().map(|d| d.id) {
             connect_sessions(self.mira, id).unwrap();
         }
@@ -447,7 +513,7 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
     for _ in 0..pick(&tc, 24) + 4 {
         let (at, chat) = (pick(&tc, 2), pick(&tc, 2));
         let open = w.mine[at].is_ok();
-        let what = pick(&tc, 13);
+        let what = pick(&tc, 14);
         eprintln!("alerts {what} device {at} open {open} chat {chat}");
         match what {
             0..=3 => {
@@ -458,18 +524,22 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                     ("Hi @will TEST, come", true),
                     ("@will testing", false),
                     ("a@will test b", false),
+                    ("see <#7>", false),
                 ];
                 let text = text[pick(&tc, text.len())];
-                let reply = (pick(&tc, 3) == 0).then(|| of_chat[pick(&tc, of_chat.len())]);
-                w.post(w.mira, chat, text, reply);
+                let way = match pick(&tc, 4) {
+                    0 => Way::Answer(of_chat[pick(&tc, of_chat.len())]),
+                    1 => Way::Poll,
+                    _ => Way::Plain,
+                };
+                w.post(w.mira, chat, text, way);
             }
             4 if open => {
                 let id = w.mine[at].as_ref().unwrap().id;
-                w.post(id, chat, ("@will test ", true), None);
+                w.post(id, chat, ("@will test ", true), Way::Plain);
             }
             5 | 6 if open => w.read(at, chat),
             7 if open => {
-                let (id, action) = (w.mine[at].as_ref().unwrap().id, w.action());
                 let of = pick(&tc, 3);
                 let level = [
                     None,
@@ -477,11 +547,15 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                     Some(AlertLevelDto::Mentions),
                     Some(AlertLevelDto::Everything),
                 ][pick(&tc, 4)];
-                eprintln!("alerts level {level:?} of {of}");
-                let (personal, chat_id) = (w.personal.clone(), w.chats.get(of).cloned());
-                let answer = do_set_alert(id, personal, chat_id, action, level).unwrap();
-                assert_eq!(answer.refusal, None);
-                w.known[at].levels[of] = (w.actions, level);
+                w.choose(at, of, level);
+            }
+            // A quiet time: what comes in it is decided, and stays so.
+            13 if open => {
+                w.choose(at, chat, Some(AlertLevelDto::Nothing));
+                w.post(w.mira, chat, ("@will test", true), Way::Plain);
+                w.settle();
+                w.look(at);
+                w.choose(at, chat, Some(AlertLevelDto::Everything));
             }
             8 => {
                 let mira: Vec<_> = (0..w.posts.len())
@@ -494,7 +568,7 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                     if tc.draw(gs::booleans()) {
                         w.posts[n].text = format!("edited {action}");
                         let text = w.posts[n].text.clone();
-                        do_edit_post(w.mira, chat_id, action, item, text).unwrap();
+                        do_edit_post(w.mira, chat_id, action, item, text, None).unwrap();
                     } else {
                         do_withdraw_post(w.mira, chat_id, action, item).unwrap();
                         w.posts[n].deleted = true;
@@ -508,6 +582,10 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
             10 if open => w.close(at),
             10 | 11 if !open => w.reopen(at),
             12 => w.mira_was_alone(chat, ("@will test", true)),
+            13 if open => {
+                let text = [("hello", false), ("@will test", true)][pick(&tc, 2)];
+                w.prepare_again(at, chat, text, tc.draw(gs::booleans()));
+            }
             _ => {}
         }
         w.settle();
@@ -524,7 +602,8 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
         }
     }
     w.settle();
-    for at in [0, 1, 0, 1] {
+    for (n, at) in [0, 1, 0, 1].into_iter().enumerate() {
+        w.prepare_again(at, n / 2, ("@will test", true), n % 3 == 0);
         w.look(at);
         w.read(at, 0);
         w.read(at, 1);

@@ -1,8 +1,6 @@
 part of 'model.dart';
 
-/// One open conversation with its visit history: what a pane is.  A
-/// shared note is open in an item as a conversation is, under its
-/// [noteLink] in place of a chat's id.
+/// One open conversation with its visit history: what a pane is.
 class Item {
   Item(String chat) : visits = [chat], cursor = 0;
   Item._(this.visits, this.cursor, this.last, this.weight);
@@ -39,6 +37,12 @@ class Item {
     'weight': weight,
   };
 }
+
+/// What an item shows under a key of its own if it is no conversation.  Only
+/// [UiState.page] and [PaneView] tell the kinds apart, by what stands before
+/// the first colon of the key: nothing else in the layout knows them.
+/// [stays] is whether it comes back after a restart.
+typedef PanePage = ({String name, String kind, bool stays});
 
 /// The width to use when this column has focus. Automatic shares the
 /// available space evenly; a narrow screen always shows one whole pane.
@@ -107,11 +111,17 @@ class Space {
 typedef Place = ({int space, int column, int item});
 
 extension RestartPanes on UiState {
+  /// Whether the core has still to say if [pane] can be shown.
+  bool mayComeBack(String pane) =>
+      isDiscord(pane) && core.discordPreparing ||
+      isDirect(pane) && core.checkingBlocks ||
+      isFilesPane(pane) && files.isOn && !files.told.known;
+
   String? get initialPane {
     final layout = core.paneLayout;
     if (layout == null) return null;
-    if (listed(layout.focus)) return layout.focus;
-    return layout.panes.map((p) => p.chat).where(listed).firstOrNull;
+    if (comesBack(layout.focus)) return layout.focus;
+    return layout.panes.map((p) => p.chat).where(comesBack).firstOrNull;
   }
 
   PaneLayout? checkpointPanes(Map<String, PaneAnchor> anchors) {
@@ -121,18 +131,23 @@ extension RestartPanes on UiState {
       return null;
     }
     final visible = visibleItems.toSet();
-    final panes = <SavedPane>[];
+    final panes = <SavedPane>[], saved = <String>{};
     var column = 0;
     for (final col in visibleColumns) {
       final items = col.items
-          .where((i) => visible.contains(i) && listed(i.chat))
+          .where(
+            (i) =>
+                visible.contains(i) &&
+                comesBack(i.chat) &&
+                saved.add(_savedPane(i.chat)),
+          )
           .toList();
       if (items.isEmpty) continue;
       final selected = items.contains(col.item) ? col.item : items.first;
       for (final item in items) {
         final chat = item.chat;
         panes.add((
-          chat: chat,
+          chat: _savedPane(chat),
           column: column,
           weight: item.weight,
           selected: item == selected,
@@ -144,7 +159,7 @@ extension RestartPanes on UiState {
       column++;
     }
     if (panes.isEmpty || panes.length > 32) return null;
-    final active = activeChat;
+    final active = activeChat == null ? null : _savedPane(activeChat!);
     return PaneLayout(
       active != null && panes.any((p) => p.chat == active)
           ? active
@@ -156,7 +171,7 @@ extension RestartPanes on UiState {
 
 void _restorePanes(UiState s, {String? keepFocus}) {
   final layout = s.core.paneLayout;
-  final focus = keepFocus != null && s.listed(keepFocus)
+  final focus = keepFocus != null && s.comesBack(keepFocus)
       ? keepFocus
       : s.initialPane;
   if (layout == null || focus == null) return;
@@ -164,11 +179,8 @@ void _restorePanes(UiState s, {String? keepFocus}) {
   int? previous;
   final waiting = <String>{};
   for (final pane in layout.panes) {
-    if (!s.listed(pane.chat)) {
-      if ((s.isDiscord(pane.chat) && s.core.discordPreparing) ||
-          (s.isDirect(pane.chat) && s.core.checkingBlocks)) {
-        waiting.add(pane.chat);
-      }
+    if (!s.comesBack(pane.chat)) {
+      if (s.mayComeBack(pane.chat)) waiting.add(pane.chat);
       continue;
     }
     final item = Item(pane.chat)..weight = pane.weight;
@@ -240,6 +252,31 @@ void _select(UiState s, String id, {required bool beside}) {
     // What was just opened is shown, beside the column it was opened
     // from, wherever a strip of two or more had been scrolled to.
     sp.first = max(sp.first, sp.focus + 2 - sp.capacity(s.fit));
+  }
+}
+
+/// Shows [page] right of the active item, which keeps the keyboard where both
+/// are on the screen.
+void _showPage(UiState s, String page) {
+  if (s.visible(page)) return;
+  _select(s, page, beside: true);
+  if (s.narrow) _focus(s, page);
+}
+
+/// Closes the item that shows [id].  The last one stays, or gives its place to
+/// a conversation if it shows a page.
+void _close(UiState s, String id) {
+  final at = s.place(id);
+  if (at == null) return;
+  if (s.items.length > 1) {
+    _takeItem(s, at);
+  } else if (s.page(id) != null) {
+    final item = s.activeItem!;
+    final chat = item.visits.lastWhere(
+      (each) => s.chat(each) != null,
+      orElse: () => s.sidebarOrder.firstOrNull?.id ?? id,
+    );
+    chat == id ? _takeItem(s, at) : item.visit(chat);
   }
 }
 
@@ -405,7 +442,8 @@ class FocusItem extends LayoutEvent {
   final String chat;
 }
 
-/// Closes the item showing [chat].  The last item in the window stays.
+/// Closes the item showing [chat].  The last item in the window stays, unless
+/// it shows a page: then a conversation comes in its place.
 class CloseItem extends LayoutEvent {
   const CloseItem(this.chat);
   final String chat;
@@ -422,6 +460,15 @@ class FocusInStack extends LayoutEvent {
 class FocusColumn extends LayoutEvent {
   const FocusColumn(this.delta);
   final int delta;
+}
+
+/// Brings [page] to the screen.  Somebody who [asked] for it finds it the
+/// active one with nothing over it, as after a click on a notification; else
+/// what has the keyboard keeps it, if both fit.
+class ShowPage extends LayoutEvent {
+  const ShowPage(this.page, {this.asked = true});
+  final String page;
+  final bool asked;
 }
 
 class CycleWidth extends LayoutEvent {
@@ -524,8 +571,7 @@ void _layoutEvent(UiState s, LayoutEvent event) {
     case FocusItem(:final chat):
       _focus(s, chat);
     case CloseItem(:final chat):
-      final at = s.place(chat);
-      if (at != null && s.items.length > 1) _takeItem(s, at);
+      _close(s, chat);
     case FocusInStack(:final delta):
       final column = s.activeSpace.column;
       if (column == null) return;
@@ -535,6 +581,14 @@ void _layoutEvent(UiState s, LayoutEvent event) {
       final sp = s.activeSpace;
       final to = sp.focus + delta;
       if (to >= 0 && to < sp.columns.length) sp.focus = to;
+    case ShowPage(:final page, :final asked):
+      if (s.page(page) == null) return;
+      if (asked) {
+        _toChats(s);
+        s.drawerOpen = false;
+      }
+      _showPage(s, page);
+      if (asked) _focus(s, page);
     case CycleWidth(:final chat):
       if (s.dialog != null || chat != s.activeChat || s.narrow) return;
       final column = s.activeSpace.column!;

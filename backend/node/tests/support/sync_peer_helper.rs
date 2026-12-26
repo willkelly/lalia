@@ -28,7 +28,9 @@ impl Part {
             Network::Request(..) => Self::Request,
             Network::Body(..) => Self::Body,
             Network::Witness(..) => Self::Witness,
-            _ => return None,
+            Network::Link(_) | Network::Roster(_) | Network::List(_) | Network::Want(..) => {
+                return None;
+            }
         })
     }
 }
@@ -112,8 +114,12 @@ pub(super) enum Step {
     Link(usize, Option<Cut>),
     Restart(usize),
     Work(usize),
+    Fail(auto::Fault),
     Drain,
     Restore(restore::Step),
+    /// The helper finds the wraps of a new post damaged: only the one for
+    /// the other person, or all of them. The last flag asks for a page.
+    Damage(usize, Room, bool, bool),
 }
 
 // Reuse the drawn schedule of the reading hub. Only the people can write.
@@ -145,7 +151,42 @@ pub(super) fn draw(base: &[Change], tc: &hegel::TestCase) -> Option<Vec<Step>> {
             Change::Work(_) => Step::Work(any()),
             Change::Interrupt(i, r, at) => Step::Interrupt(1 + i, r, at, tc.draw(gs::booleans())),
             Change::WrapCut(_, r, _) => Step::Post(1 + side(), r),
-            _ => Step::Drain,
+            Change::SkippedTail(_)
+            | Change::AddPeer(..)
+            | Change::Roster(..)
+            | Change::RemoveWriter(..)
+            | Change::RestoreWriter(_)
+            | Change::AwaitKey(..)
+            | Change::Resume(..)
+            | Change::RefreshRoster
+            | Change::DamageWrap(..)
+            | Change::RepairWrap(..)
+            | Change::Private(..)
+            | Change::Text(..)
+            | Change::Confirm(..)
+            | Change::Clock(..)
+            | Change::Drain
+            | Change::Fail(_)
+            | Change::Outage(_)
+            | Change::Full(_)
+            | Change::Idle
+            | Change::Credit(_)
+            | Change::Restore(_)
+            | Change::Only(_)
+            | Change::Tie(_)
+            | Change::File(..)
+            | Change::Play(..)
+            | Change::TakeFiles(..)
+            | Change::FileFault(..)
+            | Change::UnreadFile(_)
+            | Change::FileLimit(..)
+            | Change::FreeRoom(..)
+            | Change::OwnFile(..)
+            | Change::LoseFiles(_)
+            | Change::Overtake(_)
+            | Change::Later(_)
+            | Change::Closing(_)
+            | Change::Voice(..) => Step::Drain,
         });
         let sibling = || [4, 5][side()];
         match tc.draw(gs::integers::<u8>().max_value(9)) {
@@ -154,8 +195,22 @@ pub(super) fn draw(base: &[Change], tc: &hegel::TestCase) -> Option<Vec<Step>> {
             4 => steps.push(Step::Confirm(1 + side(), PRIVATE[side()], sibling())),
             _ => {}
         }
+        if tc.draw(gs::integers::<u8>().max_value(9)) == 0 {
+            steps.push(Step::Fail(auto::fault(3, tc)));
+        }
     }
     restore::draw(&mut steps, 0, 3, 1..=2, Step::Restore, tc);
+    let coin = || tc.draw(gs::booleans());
+    if coin() {
+        let i = 1 + side();
+        let mut round = vec![Step::Damage(i, SHARED[2 * side() + side()], coin(), coin())];
+        if coin() {
+            round.insert(0, Step::Restore(restore::Step::Copy(i)));
+            round.push(Step::Restore(restore::Step::PutBack(i)));
+        }
+        let at = tc.draw(gs::integers::<usize>().max_value(steps.len()));
+        steps.splice(at..at, round);
+    }
     Some(steps)
 }
 
@@ -190,11 +245,20 @@ pub(super) async fn run(
     for (index, &step) in steps.iter().enumerate() {
         progress.1 = index;
         run.step(step, t).await;
+        if run.failures().iter().any(|&n| n > 0) {
+            // A later commit can release an offer that a fault stopped.
+            run.h.quiet().await;
+            run.h.learn_chats();
+        }
         run.h.check(false);
     }
     progress.1 = steps.len();
     run.finish(t).await;
     totals.count("helpers");
+    h.count_pages(0, None, totals);
+    totals.many("introduced", h.run.introduced);
+    h.count_workers(totals);
+    h.emit_released(t);
     for p in &h.peers {
         h.features.count(p, h.posts.values().map(|(w, _)| w));
     }
@@ -213,7 +277,7 @@ impl Drop for Progress<'_> {
     }
 }
 
-fn gone(p: &Peer, remote: DeviceId) -> bool {
+pub(super) fn gone(p: &Peer, remote: DeviceId) -> bool {
     p.node.inspect_sync(|keeper, _, _, _| {
         keeper
             .snapshot(remote, 0)
@@ -223,6 +287,13 @@ fn gone(p: &Peer, remote: DeviceId) -> bool {
 
 impl Run<'_> {
     async fn step(&mut self, step: Step, t: &mut Trace) {
+        // These check exact states.
+        if matches!(
+            step,
+            Step::Interrupt(..) | Step::Damage(..) | Step::Restore(_)
+        ) {
+            self.h.heal().await;
+        }
         match step {
             Step::Post(i, r) => self.post(i, r).await,
             Step::Confirm(i, r, d) => {
@@ -241,6 +312,11 @@ impl Run<'_> {
             Step::Work(i) => {
                 self.h.work(i).await;
             }
+            Step::Damage(i, r, all, page) => self.damage(i, r, (all, page), t).await,
+            Step::Fail(f) => {
+                self.h.peers[f.peer].fail(f.after, f.n);
+                self.totals.count("faults");
+            }
             Step::Restore(restore::Step::Apart) => self.unlink(t).await,
             Step::Restore(restore::Step::Meet(leaf)) => {
                 self.unlink(t).await;
@@ -257,7 +333,10 @@ impl Run<'_> {
                 self.check_edge(i);
             }
             Step::Restore(step) => {
-                if matches!(step, restore::Step::Copy(_) | restore::Step::PutBack(_)) {
+                if matches!(
+                    step,
+                    restore::Step::Copy(_) | restore::Step::PutBack(_) | restore::Step::Lose(..)
+                ) {
                     self.unlink(t).await;
                 }
                 self.h.restore(step, t, self.totals).await;
@@ -270,10 +349,81 @@ impl Run<'_> {
                     self.h.settle_edges(&[leaf], &[]).await;
                     self.check_edge(leaf);
                 }
-                for i in 0..3 {
-                    while self.h.work(i).await {}
-                }
+                self.h.finish(&[0, 1, 2]).await;
             }
+        }
+    }
+
+    /// The helper cannot sign the wraps again. It still gives the post to the
+    /// other person, whose copy waits until somebody returns the wrap.
+    async fn damage(&mut self, i: usize, r: Room, (all, page): (bool, bool), t: &mut Trace) {
+        self.unlink(t).await;
+        // The first post begins a private chat.
+        self.post(i, r).await;
+        if page {
+            self.h.page(i, r, usize::from(all), self.totals).await;
+        }
+        self.link(i, None).await;
+        self.h.settle_edges(&[i], &[]).await;
+        self.check_edge(i);
+        self.unlink(t).await;
+        let j = 3 - i;
+        let seed = self.h.peers[j].seed;
+        let (post, event, key) = self.h.last_post(i, r);
+        let wraps = self.h.originals.iter().filter_map(|(&(room, hash), o)| {
+            let to = o.wrap.filter(|w| room == r && w.key == key)?.to;
+            (all || to == seed).then_some((to, hash))
+        });
+        let wraps: Vec<_> = wraps.filter(|&(_, w)| self.h.held(0, r, w)).collect();
+        // A wrap that the other person already has is not read again.
+        if !wraps.iter().any(|&(to, _)| to == seed)
+            || wraps.iter().any(|&(_, w)| self.h.held(j, r, w))
+        {
+            return;
+        }
+        for &(_, hash) in &wraps {
+            self.h.peers[0].node.shutdown().await.unwrap();
+            let fault = DiskCorruption::CorruptSyncRecord {
+                audience_id: r.a(),
+                id: hash,
+                bytes: vec![0xff],
+            };
+            self.h.reopen(0, Some(fault)).await;
+            self.h.quiet.unread.insert((1, r, hash));
+        }
+        // With the wrap of the writer left, the key can always come back.
+        if all {
+            self.h.quiet.unsigned.insert((r, key));
+        }
+        self.link(j, None).await;
+        while self.h.unread_at(1) > 0 {
+            // A session closes the chat when it finds one or more of them.
+            self.h.settle_edges(&[j], &[0]).await;
+            let unread = &self.h.quiet.unread;
+            let found = wraps.iter().map(|&(_, hash)| hash);
+            let found = found.filter(|&w| unread.contains(&(1, r, w)) && !self.h.held(0, r, w));
+            let found: Vec<_> = found.collect();
+            assert!(!found.is_empty());
+            for hash in found {
+                self.h.quiet.unread.remove(&(1, r, hash));
+                self.h.peers[0].model.saved.remove(&(r, hash));
+                self.h.hole(1, r, hash);
+            }
+            while self.h.shares(0, r) {
+                assert!(self.h.step(0).await);
+            }
+        }
+        self.h.settle_edges(&[j], &[]).await;
+        self.check_edge(j);
+        let row = self.h.peers[j].node.record(r.a(), post).unwrap().unwrap();
+        assert_eq!(row.status, Status::Key);
+        self.totals.count(UNSIGNED);
+        if page {
+            self.totals.count(PAGE_KEYLESS);
+            let nodes = [j, i].map(|p| &self.h.peers[p].node);
+            let entry = (id(self.h.peers[i].seed), event);
+            let late = search::Late::ask(nodes[0], nodes[1], r.a(), entry);
+            self.h.late_page.set(late.map(|late| (seed, late)));
         }
     }
 
@@ -283,8 +433,8 @@ impl Run<'_> {
         if r.dm() && !self.h.peers[i].model.established(r) {
             let p = &mut self.h.peers[i];
             let join = Join(r, p.seed);
-            p.node.create_dm(r.body()).await.unwrap();
-            p.model.apply(&join, join.event().as_ref(), &[], p.now);
+            p.act("commit", || p.node.create_dm(r.body())).await;
+            p.learn(&join, join.event().as_ref());
             self.h.attested(i, r);
             self.totals.count("created");
             if self.linked == Some(i) {
@@ -305,20 +455,28 @@ impl Run<'_> {
         };
         self.h.head = self.h.head.next().with(d, kind);
         self.heads.push(self.h.head.clone());
-        let p = &mut self.h.peers[i];
-        p.node.apply_roster(self.h.head.signed()).await.unwrap();
-        p.see_head(&self.h.head);
+        let before = self.failures();
+        self.h.peers[i].hear(&self.h.head).await;
         self.totals.count("rosters");
         if let Some(leaf) = self.linked
             && (i == 0 || i == leaf)
         {
-            assert!(self.introduced(leaf).await);
-            self.learn(leaf);
+            if self.introduced(leaf).await {
+                self.learn(leaf);
+            } else {
+                // The other end could not save the head.
+                assert!(self.failures()[leaf - i] > before[leaf - i]);
+                self.lost(leaf, None).await;
+            }
         }
     }
 
+    fn failures(&self) -> Vec<usize> {
+        self.h.peers.iter().map(Peer::failures).collect()
+    }
+
     // Wait until both ends share one head and know the same private chats,
-    // or until the drawn cut loses the Link.
+    // or until the Link is lost. One that a fault stopped comes later.
     async fn introduced(&self, leaf: usize) -> bool {
         let (hub, person) = (&self.h.peers[0], &self.h.peers[leaf]);
         let version = hub.model.head.version.max(person.model.head.version);
@@ -337,6 +495,12 @@ impl Run<'_> {
                 (agreed, PRIVATE.map(|r| trust.body(r.a()).is_some()))
             })
         };
+        let stopped = |r: Room| {
+            let blockers = [hub, person].into_iter().flat_map(Peer::blockers);
+            blockers
+                .into_iter()
+                .any(|b| b.kind == "offer" && b.room == Some(r))
+        };
         let mut progress = Moves::new([&hub.node, &person.node]);
         loop {
             progress.seen();
@@ -344,7 +508,9 @@ impl Run<'_> {
                 return false;
             }
             let ours = known(hub, id(person.seed));
-            if ours.0 && ours == known(person, id(1)) {
+            let theirs = known(person, id(1));
+            let mut rooms = PRIVATE.into_iter().zip(ours.1.into_iter().zip(theirs.1));
+            if ours.0 && theirs.0 && rooms.all(|(r, (a, b))| a == b || stopped(r)) {
                 return true;
             }
             tokio::select! {
@@ -354,28 +520,14 @@ impl Run<'_> {
         }
     }
 
-    // Only an introduction or a Hello can teach these two facts, and both
-    // are over. The expected rights still come from the signed inputs.
+    // Only an introduction or a Hello can teach these two facts.
     fn learn(&mut self, leaf: usize) {
         for i in [0, leaf] {
             let trust = self.h.peers[i].node.trust().unwrap();
             let version = usize::try_from(trust.roster().version()).unwrap();
             self.h.peers[i].see_head(&self.heads[version - 1]);
-            for r in PRIVATE {
-                if trust.body(r.a()).is_none() || self.h.peers[i].model.established(r) {
-                    continue;
-                }
-                let witness = trust.witness(r.a()).unwrap();
-                let signer = share::device(self.h.originals[&(r, witness)].env.signer);
-                // Only a restored device can have forgotten its own word.
-                let seed = self.h.peers[i].seed;
-                assert!(signer != seed || self.h.restored.lost(seed, r, witness));
-                let p = &mut self.h.peers[i];
-                let join = Join(r, signer);
-                p.model.apply(&join, join.event().as_ref(), &[], p.now);
-                self.totals.count("introduced");
-            }
         }
+        self.h.learn_chats();
     }
 
     async fn link(&mut self, leaf: usize, cut: Option<Cut>) {
@@ -393,6 +545,8 @@ impl Run<'_> {
         if self.h.early && !self.h.hold {
             release.cancel();
         }
+        let marks = [hub, person].map(Peer::mark);
+        let before = self.failures();
         let lost = from
             .route
             .connect(&from.node, &to.node, traffic.clone(), release.clone());
@@ -409,14 +563,24 @@ impl Run<'_> {
             self.totals
                 .count(format!("introduction cut {:?}", cut.part));
         } else if up {
+            for (i, mark) in [0, leaf].into_iter().zip(marks) {
+                self.h.peers[i].released("contact", mark);
+            }
             self.h.pass(release);
             self.learn(leaf);
             return;
         } else {
             // A record cut can beat this task when streams open early.
-            assert!(traffic.lock().unwrap().prefix.is_some());
+            // A newer head can also meet a disk that cannot save it.
+            assert!(traffic.lock().unwrap().prefix.is_some() || self.failures() != before);
         }
         self.lost(leaf, None).await;
+    }
+
+    async fn up(&mut self, leaf: usize) {
+        while self.linked.is_none() {
+            self.link(leaf, None).await;
+        }
     }
 
     // The transport is gone. Learn what reached either device before that.
@@ -470,9 +634,7 @@ impl Run<'_> {
     // the helper, then also from the helper to the other person.
     async fn interrupt(&mut self, i: usize, r: Room, at: usize, forward: bool, t: &mut Trace) {
         self.unlink(t).await;
-        for j in 0..3 {
-            while self.h.work(j).await {}
-        }
+        self.h.finish(&[0, 1, 2]).await;
         self.post(i, r).await;
         let (hash, event, _) = self.h.last_post(i, r);
         for (leaf, receiver) in [(i, 0), (3 - i, 3 - i)] {
@@ -480,21 +642,23 @@ impl Run<'_> {
                 if !forward {
                     break;
                 }
-                self.link(i, None).await;
+                self.up(i).await;
                 self.h.settle_edges(&[i], &[]).await;
                 self.check_edge(i);
                 self.unlink(t).await;
             }
+            let saved = |h: &History| h.peers[receiver].node.record(r.a(), hash).unwrap();
             let traffic = self.h.wire_of(leaf).clone();
-            traffic.lock().unwrap().arm(link::Target::Post(event), at);
-            assert!(!self.h.held(receiver, r, hash));
+            let target = link::Target::Post(id(self.h.peers[i].seed), event);
+            traffic.lock().unwrap().arm(target, at);
+            assert!(saved(self.h).is_none());
             self.link(leaf, None).await;
             if self.linked.is_some() {
                 self.lost(leaf, None).await;
             }
             let prefix = traffic.lock().unwrap().prefix.take().unwrap();
             assert_eq!((prefix.hash, prefix.push), (hash, false));
-            assert!(!self.h.held(receiver, r, hash));
+            assert!(saved(self.h).is_none());
             let side = if leaf == i { "same" } else { "other" };
             self.totals.count(format!("helper cut {side}"));
         }
@@ -520,7 +684,7 @@ impl Run<'_> {
             assert!(turn < 6, "the helper keeps finding new work");
             if self.linked != Some(leaf) {
                 self.unlink(t).await;
-                self.link(leaf, None).await;
+                self.up(leaf).await;
             }
             self.h.settle_edges(&[leaf], &[]).await;
             self.check_edge(leaf);
@@ -537,6 +701,7 @@ impl Run<'_> {
         for p in &self.h.peers {
             p.node.barrier().await.unwrap();
         }
+        self.h.look_anew();
         self.h.check(true);
         self.check_origins();
         // The helper is linked and knows every record, but it may not read

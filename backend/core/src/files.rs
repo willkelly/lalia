@@ -6,6 +6,10 @@
 //! got them. What a use may do with them follows from that alone, so it holds
 //! for every use, whenever it was made.
 //!
+//! `own_paths` says where files of this person lie that were sent without a
+//! copy. The person can change them at any time, so its state is only what the
+//! last look found, and whoever reads such a file compares it first.
+//!
 //! One row of `files` is one use of a file. A person or a sent command makes
 //! it, and it goes when its item no longer names the file. An item that is
 //! not there says nothing: it may still arrive again.
@@ -19,14 +23,21 @@ use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::CoreStore;
+use crate::folders::FolderUse;
+
 use crate::db::Connection;
+use crate::ordinary::ItemPlace;
 use crate::schema::read_u64;
 
 pub(crate) const TABLE: &str = "CREATE TABLE IF NOT EXISTS files (row INTEGER PRIMARY KEY, chat BLOB NOT NULL, feature INTEGER NOT NULL, item BLOB NOT NULL, part INTEGER NOT NULL, hash BLOB NOT NULL, size INTEGER NOT NULL, name TEXT NOT NULL, folder TEXT, target TEXT, saved INTEGER NOT NULL DEFAULT 0, width INTEGER, height INTEGER, place INTEGER, asked INTEGER NOT NULL DEFAULT 0, UNIQUE(chat, feature, item, part));
          CREATE INDEX IF NOT EXISTS idx_files_hash ON files(hash);
          CREATE TABLE IF NOT EXISTS file_bytes (hash BLOB, chat BLOB, reached INTEGER NOT NULL,
-            whole INTEGER NOT NULL, PRIMARY KEY(hash, chat)) WITHOUT ROWID;
+            whole INTEGER NOT NULL, given INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(hash, chat)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS own_paths (hash BLOB, path TEXT, disk TEXT NOT NULL, size INTEGER NOT NULL,
+            time INTEGER NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(hash, path)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS found_messages (chat BLOB, nr INTEGER, PRIMARY KEY(chat, nr)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS download_folders (path TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS this_device (id BLOB NOT NULL);";
 
@@ -130,6 +141,7 @@ pub enum Save {
 pub struct SaveTo {
     pub folder: String,
     /// The usual folder, where Lalia saves without being asked for a place.
+    /// Lalia makes no other.
     pub is_own: bool,
 }
 
@@ -138,11 +150,54 @@ pub struct FileRow {
     pub key: FileKey,
     pub file: FileRef,
     pub bytes: Bytes,
+    /// The file store has all of it.
+    pub stored: bool,
+    /// It was sent or chosen without a copy: the best of its places.
+    pub lies: Option<PathState>,
+    /// Another device of this chat has got all of it from here.
+    pub given: bool,
     pub save: Save,
     /// Only while it waits. None if there is nothing to say.
     pub place: Option<PlaceData>,
     /// It waits, and it can still change places with its original.
     pub original_known: bool,
+}
+
+/// What the last look at a file found that stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PathState {
+    There,
+    /// Another file by now, or none.
+    Changed,
+    /// Its disk is not there or does not answer.
+    Away,
+}
+
+impl PathState {
+    fn tag(self) -> i64 {
+        match self {
+            Self::There => 1,
+            Self::Changed => 2,
+            Self::Away => 3,
+        }
+    }
+
+    pub(crate) fn from_tag(tag: i64) -> Option<Self> {
+        [Self::There, Self::Changed, Self::Away]
+            .into_iter()
+            .find(|s| s.tag() == tag)
+    }
+}
+
+/// A file of this person outside Lalia, as it was when its hash was taken.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OwnPath {
+    pub path: String,
+    /// The folder where its disk begins.
+    pub disk: String,
+    pub size: u64,
+    /// When it was last changed, in the units of the reader.
+    pub time: i64,
 }
 
 /// Where the original of a cleaned picture was, and what it contained. It is
@@ -152,6 +207,15 @@ pub struct Original {
     pub path: std::path::PathBuf,
     pub hash: BlobHash,
     pub size: u64,
+}
+
+/// What is known of a chosen file beside its content.
+#[derive(Clone, Default)]
+pub struct Chosen {
+    pub place: Option<PlaceData>,
+    pub original: Option<Original>,
+    /// It stays there. None: the store has a copy.
+    pub at: Option<OwnPath>,
 }
 
 /// What the file store has to keep, and what it may delete.
@@ -170,16 +234,33 @@ pub enum Asked {
     NotFound,
 }
 
+/// Everybody has the content of an empty file: the store always gives it, and
+/// it neither comes nor goes. A size of 0 with another hash is a wrong claim.
+macro_rules! empty {
+    () => {
+        "files.size=0 AND files.hash=x'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262'"
+    };
+}
+
 macro_rules! rows {
     ($which:literal) => {
         concat!(
             "SELECT chat,feature,item,part,hash,size,name,
                 CASE WHEN item=x'' THEN 0
-                    WHEN NOT EXISTS(SELECT 1 FROM chat_access a WHERE a.chat=files.chat) THEN 4 ELSE
-                    (SELECT CASE max(b.whole) WHEN 1 THEN 3-max(b.chat=files.chat)
-                        ELSE CASE saved WHEN 1 THEN 5 ELSE 1 END END
-                     FROM file_bytes b WHERE b.hash=files.hash AND b.reached=files.size) END,
-                folder,target,saved,width,height,place FROM files ",
+                    WHEN NOT EXISTS(SELECT 1 FROM chat_access a WHERE a.chat=files.chat) THEN 4
+                    WHEN ",
+            empty!(),
+            " THEN 2
+                    WHEN EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=files.hash AND b.reached=files.size AND b.whole)
+                        OR EXISTS(SELECT 1 FROM own_paths p WHERE p.hash=files.hash AND p.size=files.size AND p.state=1)
+                    THEN 3-EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=files.hash AND b.chat=files.chat AND b.reached=files.size)
+                    ELSE CASE saved WHEN 1 THEN 5 ELSE 1 END END,
+                folder,target,saved,width,height,place,
+                ",
+            empty!(),
+            " OR EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=files.hash AND b.reached=files.size AND b.whole),
+                (SELECT min(state) FROM own_paths p WHERE p.hash=files.hash AND p.size=files.size),
+                EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=files.hash AND b.chat=files.chat AND b.given) FROM files ",
             $which
         )
     };
@@ -188,13 +269,18 @@ macro_rules! rows {
 // a fact of its chat: only a chat that reached the end is `Here`.
 const ALL: &str = rows!("ORDER BY row");
 const ONE: &str = rows!("WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4");
+const BELOW: &str =
+    rows!("WHERE chat=?1 AND feature=?2 AND substr(item,1,length(?3))=?3 ORDER BY row");
 const OF: &str = rows!("WHERE hash=?1 ORDER BY row");
 
 /// The start of the setting, 10 GB.
 pub const FILE_LIMIT: u64 = 10_000_000_000;
 const FILE_LIMIT_KEY: &str = "file_limit";
 
-/// `saved`: the copy is there, and the person has asked for the bytes again.
+/// `saved`: the person has the file outside Lalia, as a copy or where it was
+/// sent from. Without its bytes it is not wanted by itself.
+const SAVED: i64 = 1;
+/// The same, and the person has asked for the bytes again.
 const SAVED_AND_ASKED: i64 = 2;
 
 /// The chat of bytes that came through no chat, but from this disk.
@@ -226,13 +312,16 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
             shape: r.get::<_, Option<u32>>(11)?.zip(r.get(12)?),
         },
         bytes: Bytes::from_tag(bytes).ok_or(rusqlite::Error::IntegralValueOutOfRange(7, bytes))?,
+        stored: r.get(14)?,
+        lies: r.get::<_, Option<i64>>(15)?.and_then(PathState::from_tag),
+        given: r.get(16)?,
         save,
         place: r.get::<_, Option<i64>>(13)?.and_then(PlaceData::from_tag),
         original_known: false,
     })
 }
 
-fn get(db: &Connection, key: &FileKey) -> Result<Option<FileRow>> {
+pub(crate) fn get(db: &Connection, key: &FileKey) -> Result<Option<FileRow>> {
     Ok(db
         .query_row(
             ONE,
@@ -247,8 +336,20 @@ fn get(db: &Connection, key: &FileKey) -> Result<Option<FileRow>> {
         .optional()?)
 }
 
+/// Every use of an item whose key begins like this, the oldest first.
+pub(crate) fn uses_of_item(
+    db: &Connection,
+    chat: AudienceId,
+    feature: FeatureLabel,
+    start: &[u8],
+) -> Result<Vec<FileRow>> {
+    let mut stmt = db.prepare(BELOW)?;
+    let rows = stmt.query_map(params![chat.as_bytes(), feature.to_tag(), start], file_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Replaces a row of the same use.
-fn put(db: &Connection, key: &FileKey, file: &FileRef) -> Result<()> {
+pub(crate) fn put(db: &Connection, key: &FileKey, file: &FileRef) -> Result<()> {
     db.execute(
         "INSERT INTO files(chat,feature,item,part,hash,size,name,width,height) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
          ON CONFLICT(chat,feature,item,part) DO UPDATE SET
@@ -270,7 +371,7 @@ fn put(db: &Connection, key: &FileKey, file: &FileRef) -> Result<()> {
     Ok(())
 }
 
-fn remove(db: &Connection, key: &FileKey) -> Result<bool> {
+pub(crate) fn remove(db: &Connection, key: &FileKey) -> Result<bool> {
     let removed = db.execute(
         "DELETE FROM files WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4",
         params![
@@ -299,7 +400,12 @@ fn may_go(contents: &BTreeMap<BlobHash, Content>) -> Vec<(BlobHash, u64)> {
 
 /// This device holds all of these bytes. `from` is the chat in which they were
 /// received or sent.
-fn hold(db: &Connection, hash: BlobHash, size: u64, from: Option<AudienceId>) -> Result<()> {
+pub(crate) fn hold(
+    db: &Connection,
+    hash: BlobHash,
+    size: u64,
+    from: Option<AudienceId>,
+) -> Result<()> {
     let from = from.as_ref().map_or(NO_CHAT, |chat| chat.as_bytes());
     db.execute(
         "INSERT INTO file_bytes(hash,chat,reached,whole) VALUES(?1,?2,?3,1)
@@ -309,11 +415,24 @@ fn hold(db: &Connection, hash: BlobHash, size: u64, from: Option<AudienceId>) ->
     Ok(())
 }
 
+// Whether the row `f` needs the note that its chat had the whole file. If the
+// bytes come back in any way, it is offered there again. A saved file of others
+// is not, but an own one is.
+macro_rules! needs_note {
+    () => {
+        "((f.saved=0 OR EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=f.hash AND b.chat=x''))
+            AND EXISTS(SELECT 1 FROM file_bytes b
+                WHERE b.hash=f.hash AND b.chat=f.chat AND b.reached=f.size))"
+    };
+}
+
 /// What all rows together say of one content.
 #[derive(Default)]
 struct Content {
     /// Some row needs its bytes, or the part of them that has come.
     named: bool,
+    /// Some row needs the note that its chat had them all.
+    noted: bool,
     /// Its size, if all of it is here.
     held: Option<u64>,
     stays: bool,
@@ -336,12 +455,13 @@ fn contents(db: &Connection, in_use: &BTreeSet<BlobHash>) -> Result<BTreeMap<Blo
         // A file in the message field is own, and one that waits is not held.
         content.stays |= row.bytes != Bytes::Barred && matches!(row.save, Save::Asked { .. });
     }
-    let mut stmt = db.prepare(
+    let mut stmt = db.prepare(concat!(
         "SELECT f.hash,max(f.asked),
             (SELECT max(b.reached) FROM file_bytes b WHERE b.hash=f.hash AND b.whole),
-            EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=f.hash AND b.chat=?1)
-         FROM files f GROUP BY f.hash",
-    )?;
+            EXISTS(SELECT 1 FROM file_bytes b WHERE b.hash=f.hash AND b.chat=?1),max(",
+        needs_note!(),
+        ") FROM files f GROUP BY f.hash"
+    ))?;
     let mut rows = stmt.query([NO_CHAT])?;
     while let Some(r) = rows.next()? {
         let hash = BlobHash::from_bytes(r.get(0)?);
@@ -349,6 +469,7 @@ fn contents(db: &Connection, in_use: &BTreeSet<BlobHash>) -> Result<BTreeMap<Blo
         content.asked = r.get(1)?;
         content.held = r.get::<_, Option<i64>>(2)?.map(u64::try_from).transpose()?;
         content.named |= content.held.is_some();
+        content.noted = r.get(4)?;
         // What this device chose itself is never given up.
         content.own = r.get(3)?;
         content.stays |= content.own || in_use.contains(&hash);
@@ -374,7 +495,81 @@ fn hashes(db: &Connection, sql: &'static str) -> Result<BTreeSet<BlobHash>> {
     Ok(hashes.collect::<rusqlite::Result<_>>()?)
 }
 
-fn is_held(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
+/// The bytes have come through this chat, or were sent in it. They may lie
+/// outside the store.
+fn note_way(db: &Connection, hash: BlobHash, size: u64, chat: AudienceId) -> Result<()> {
+    db.execute(
+        "INSERT INTO file_bytes(hash,chat,reached,whole) VALUES(?1,?2,?3,0)
+         ON CONFLICT(hash,chat) DO UPDATE SET reached=excluded.reached",
+        params![hash.as_bytes(), chat.as_bytes(), i64::try_from(size)?],
+    )?;
+    Ok(())
+}
+
+fn lies_there(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
+    let mut stmt = db.prepare("SELECT 1 FROM own_paths WHERE hash=?1 AND size=?2 AND state=1")?;
+    Ok(stmt.exists(params![hash.as_bytes(), i64::try_from(size)?])?)
+}
+
+fn has_path(db: &Connection, hash: BlobHash) -> Result<bool> {
+    let mut stmt = db.prepare("SELECT 1 FROM own_paths WHERE hash=?1")?;
+    Ok(stmt.exists([hash.as_bytes()])?)
+}
+
+/// This content was just read there.
+pub(crate) fn put_path(db: &Connection, hash: BlobHash, at: &OwnPath) -> Result<()> {
+    db.execute(
+        "INSERT INTO own_paths(hash,path,disk,size,time,state) VALUES(?1,?2,?3,?4,?5,1)
+         ON CONFLICT(hash,path) DO UPDATE SET
+            disk=excluded.disk,size=excluded.size,time=excluded.time,state=1",
+        params![
+            hash.as_bytes(),
+            at.path,
+            at.disk,
+            i64::try_from(at.size)?,
+            at.time
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn path_state(db: &Connection, hash: BlobHash, path: &str) -> Result<Option<PathState>> {
+    let mut stmt = db.prepare("SELECT state FROM own_paths WHERE hash=?1 AND path=?2")?;
+    let state = stmt.query_row(params![hash.as_bytes(), path], |r| r.get(0));
+    Ok(state.optional()?.and_then(PathState::from_tag))
+}
+
+/// True if that is news.
+pub(crate) fn set_path_state(
+    db: &Connection,
+    hash: BlobHash,
+    path: &str,
+    state: PathState,
+) -> Result<bool> {
+    let mut stmt =
+        db.prepare("UPDATE own_paths SET state=?3 WHERE hash=?1 AND path=?2 AND state<>?3")?;
+    Ok(stmt.execute(params![hash.as_bytes(), path, state.tag()])? > 0)
+}
+
+/// A chosen file is on this disk: as a copy in the store, or `at` its place.
+/// The messages in which this device `sent` it have it again, if they had lost
+/// it.
+fn take(db: &Connection, file: &FileRef, at: Option<&OwnPath>, sent: &[FileKey]) -> Result<()> {
+    if let Some(at) = at {
+        put_path(db, file.hash, at)?;
+    } else {
+        hold(db, file.hash, file.size, None)?;
+    }
+    for key in sent {
+        note_way(db, file.hash, file.size, key.chat)?;
+        if at.is_some() && get(db, key)?.is_some_and(|row| row.save == Save::No) {
+            set_saved(db, key, SAVED)?;
+        }
+    }
+    Ok(())
+}
+
+fn is_stored(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
     Ok(db.query_row(
         "SELECT count(*)>0 FROM file_bytes WHERE hash=?1 AND whole AND reached=?2",
         params![hash.as_bytes(), i64::try_from(size)?],
@@ -420,25 +615,56 @@ pub(crate) fn correct(
     Ok(!gone.is_empty())
 }
 
+/// A rebuild has understood an entry of this device that no version here could
+/// read before: a message, or an edit, which may name files too. What names
+/// the files is folded later, perhaps only after a
+/// restart or by another run. Until then this says that nobody has seen them.
+/// It is no view, so a rebuild of those does not empty it.
+pub(crate) fn found_message(
+    db: &Connection,
+    chat: AudienceId,
+    device: DeviceId,
+    nr: i64,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO found_messages(chat,nr) SELECT ?1,?2
+         WHERE EXISTS(SELECT 1 FROM this_device WHERE id=?3)",
+        params![chat.as_bytes(), nr, device.as_bytes()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn has_found(db: &Connection, chat: AudienceId) -> Result<bool> {
+    let mut stmt = db.prepare("SELECT 1 FROM found_messages WHERE chat=?1")?;
+    Ok(stmt.exists([chat.as_bytes()])?)
+}
+
+/// Whether nobody has seen the files that this entry names, which is true only once.
+pub(crate) fn take_found(db: &Connection, chat: AudienceId, nr: i64) -> Result<bool> {
+    let sql = "DELETE FROM found_messages WHERE chat=?1 AND nr=?2";
+    Ok(db.execute(sql, params![chat.as_bytes(), nr])? > 0)
+}
+
 /// The store has bytes that this table does not know. An item that names them
 /// gets them back. Only if this device named them there itself may it offer them
 /// in this chat: anybody can name a hash. A file that this device named itself
 /// always gets its row back. If the bytes are gone or leaving, it is wanted, as
-/// after every loss. That holds only when the item is `new` here: later the
-/// person may have stopped it.
+/// after every loss. That holds only when the entry that names it is `new`
+/// here: later the person may have stopped it.
 pub(crate) fn find_strays(
     db: &Connection,
     chat: AudienceId,
     feature: FeatureLabel,
     item: &[u8],
     shown: &Projection,
-    new: bool,
+    new: &BTreeSet<i64>,
 ) -> Result<bool> {
     let mut found = false;
     for (part, file) in (0..).zip(&shown.files) {
         let size = i64::try_from(file.size)?;
-        let by = shown.named_by.get(&file.hash);
-        let by = by.map(DeviceId::as_bytes);
+        let named = shown.named_by.get(&file.hash);
+        let by = named.map(|by| by.device.as_bytes());
+        let new = named.is_some_and(|by| new.contains(&by.nr));
         let (own, stray): (bool, bool) = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM this_device WHERE id=?3),
                 EXISTS(SELECT 1 FROM strays WHERE hash=?1 AND size=?2)",
@@ -448,10 +674,10 @@ pub(crate) fn find_strays(
         if !stray && !(own && new) {
             continue;
         }
-        // Nothing is noted in advance. An own file that is not here only has
-        // the line that says whose it is, and that it never goes.
-        let whole = stray || is_held(db, file.hash, file.size)?;
-        let reached = if whole { size } else { 0 };
+        // An own file that is not here is noted as after a loss: this chat had
+        // it to the end. So it is `Here` through whatever chat the bytes come.
+        let whole = stray || is_stored(db, file.hash, file.size)?;
+        let lies = !whole && lies_there(db, file.hash, file.size)?;
         let item = item.to_vec();
         let key = FileKey {
             chat,
@@ -461,7 +687,16 @@ pub(crate) fn find_strays(
         };
         if get(db, &key)?.is_none() {
             put(db, &key, file)?;
+            if lies {
+                set_saved(db, &key, SAVED)?;
+            }
             found = true;
+        }
+        if lies {
+            if own {
+                note_way(db, file.hash, file.size, chat)?;
+            }
+            continue;
         }
         let ways: &[&[u8]] = if own {
             &[NO_CHAT, chat.as_bytes()]
@@ -472,40 +707,64 @@ pub(crate) fn find_strays(
             found |= db.execute(
                 "INSERT INTO file_bytes(hash,chat,reached,whole) VALUES(?1,?2,?3,?4)
                  ON CONFLICT DO UPDATE SET reached=excluded.reached,whole=excluded.whole
-                 WHERE excluded.whole AND (reached<>excluded.reached OR NOT whole)",
-                params![file.hash.as_bytes(), way, reached, whole],
+                 WHERE NOT whole AND (reached<>excluded.reached OR excluded.whole)",
+                params![file.hash.as_bytes(), way, size, whole],
             )? > 0;
         }
     }
     Ok(found)
 }
 
-/// This device sends a new item. It must have what it names. Files that
-/// waited in the message field for it stop waiting.
+/// This device writes an item that named the files `before` until now, or none
+/// if it is new. It must have what it names for the first time. Files that
+/// waited in the message field for a new one stop waiting.
 pub(crate) fn sent(
     db: &Connection,
     chat: AudienceId,
     feature: FeatureLabel,
     item: &[u8],
+    before: Option<&[FileRef]>,
     named: &[FileRef],
 ) -> Result<bool> {
+    let (new, before) = (before.is_none(), before.unwrap_or_default());
+    let same = |a: &FileRef, b: &FileRef| (a.hash, a.size) == (b.hash, b.size);
+    let mut found = false;
     for (part, file) in (0..).zip(named) {
-        ensure!(
-            is_held(db, file.hash, file.size)?,
-            "a file of this message is not on this device"
-        );
+        let part: u32 = part;
+        if (before.get(part as usize)).is_some_and(|b| same(b, file)) {
+            continue;
+        }
+        let stored = is_stored(db, file.hash, file.size)?;
+        let lies = lies_there(db, file.hash, file.size)?;
+        if !stored && !lies {
+            // One that only changes its place may have gone long ago.
+            ensure!(
+                before.iter().any(|b| same(b, file)),
+                "a file of this message is not on this device"
+            );
+            continue;
+        }
+        found = true;
         let item = item.to_vec();
-        put(
-            db,
-            &FileKey {
-                chat,
-                feature,
-                item,
-                part,
-            },
-            file,
-        )?;
-        hold(db, file.hash, file.size, Some(chat))?;
+        let key = FileKey {
+            chat,
+            feature,
+            item,
+            part,
+        };
+        put(db, &key, file)?;
+        if stored {
+            hold(db, file.hash, file.size, Some(chat))?;
+        } else {
+            note_way(db, file.hash, file.size, chat)?;
+        }
+        if lies {
+            // Whoever moves a film must not find it copied into Lalia.
+            set_saved(db, &key, SAVED)?;
+        }
+        if !new {
+            continue;
+        }
         db.execute(
             "DELETE FROM files WHERE row=(SELECT min(row) FROM files
              WHERE chat=?1 AND feature=?2 AND item=x'' AND hash=?3 AND size=?4)",
@@ -517,21 +776,25 @@ pub(crate) fn sent(
             ],
         )?;
     }
-    Ok(!named.is_empty())
+    Ok(found)
 }
 
 impl CoreStore {
-    /// Every use of a file, the oldest first.
+    /// Every use of a file, the oldest first. At the end those that wait for a
+    /// message, in the order in which they were chosen.
     pub fn files(&self) -> Result<Vec<FileRow>> {
         let mut stmt = self.conn.prepare(ALL)?;
         let rows = stmt.query_map([], file_row)?;
-        rows.map(|row| {
-            let mut row = row?;
-            row.original_known =
-                row.bytes == Bytes::Draft && self.originals.contains_key(&row.key.part);
-            Ok(row)
-        })
-        .collect()
+        let mut rows = rows
+            .map(|row| {
+                let mut row = row?;
+                row.original_known =
+                    row.bytes == Bytes::Draft && self.originals.contains_key(&row.key.part);
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort_by_key(|row| (row.bytes == Bytes::Draft).then_some(row.key.part));
+        Ok(rows)
     }
 
     /// This use of a file, if there is one. `may_be_read` says whether its
@@ -553,34 +816,58 @@ impl CoreStore {
         self.wakes.files.subscribe()
     }
 
-    fn files_tx<T>(&mut self, run: impl FnOnce(&Connection) -> Result<(T, bool)>) -> Result<T> {
+    /// What writes nothing is not committed. The disk could refuse that
+    /// although there is nothing to save, or it would look as if it worked.
+    pub(crate) fn files_tx<T>(
+        &mut self,
+        run: impl FnOnce(&Connection) -> Result<(T, bool)>,
+    ) -> Result<T> {
         let tx = self.conn.transaction()?;
         let (result, changed) = run(&tx)?;
-        self.wakes.commit(tx)?;
+        if tx.wrote() {
+            self.wakes.commit(tx)?;
+        }
         if changed {
             self.wakes.files_changed();
         }
         Ok(result)
     }
 
-    /// A chosen file waits for its message. Call this once its bytes are durable.
-    /// The person removes it by its number, so none is given out twice while
-    /// the app runs.
-    pub fn add_draft_file(
-        &mut self,
-        chat: AudienceId,
-        feature: FeatureLabel,
-        file: &FileRef,
-        place: Option<PlaceData>,
-        original: Option<Original>,
-    ) -> Result<u32> {
+    /// The number of a file that a person has just chosen. They wait in this
+    /// order, however long each takes to read. The person removes it by its
+    /// number, so none is given out twice while the app runs.
+    pub fn next_draft_file(&mut self) -> Result<u32> {
         let free: u32 = self.conn.query_row(
             "SELECT coalesce(max(part)+1,0) FROM files WHERE item=x''",
             [],
             |r| r.get(0),
         )?;
-        let part = free.max(self.next_draft_file);
-        self.next_draft_file = part.checked_add(1).context("too many files")?;
+        let number = free.max(self.next_draft_file);
+        self.next_draft_file = number.checked_add(1).context("too many files")?;
+        self.chosen_files.insert(number);
+        Ok(number)
+    }
+
+    /// A chosen file waits for its message, at its own place or in the store.
+    /// Call this once its bytes, or the check values for them, are durable.
+    /// False if the person has left it out meanwhile.
+    pub fn add_draft_file(
+        &mut self,
+        part: u32,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        file: &FileRef,
+        chosen: Chosen,
+    ) -> Result<bool> {
+        if !self.chosen_files.remove(&part) {
+            return Ok(false);
+        }
+        let Chosen {
+            place,
+            original,
+            at,
+        } = chosen;
+        let sent = self.sent_uses(file.hash)?;
         let waits = self.files_tx(|db| {
             let mut stmt = db.prepare("SELECT part FROM files WHERE item=x''")?;
             let waits = stmt.query_map([], |r| r.get(0))?;
@@ -592,7 +879,7 @@ impl CoreStore {
                 part,
             };
             put(db, &key, file)?;
-            hold(db, file.hash, file.size, None)?;
+            take(db, file, at.as_ref(), &sent)?;
             if let Some(place) = place {
                 db.execute(
                     "UPDATE files SET place=?2 WHERE item=x'' AND part=?1",
@@ -605,7 +892,36 @@ impl CoreStore {
         if let Some(original) = original {
             self.originals.insert(part, original);
         }
-        Ok(part)
+        Ok(true)
+    }
+
+    /// The uses of this content in which this device named it itself. Only
+    /// there may it be given: anybody can name a hash.
+    fn sent_uses(&self, hash: BlobHash) -> Result<Vec<FileKey>> {
+        let id = self
+            .conn
+            .query_row("SELECT id FROM this_device", [], |r| r.get(0));
+        let Some(local) = id.optional()?.map(DeviceId::from_bytes) else {
+            return Ok(Vec::new());
+        };
+        let mut reader = crate::effective::Statements::new(&self.conn);
+        let mut sent = Vec::new();
+        for FileRow { key, .. } in self.uses_of_file(hash)? {
+            if key.item.is_empty() {
+                continue;
+            }
+            let history = reader.load(&self.registry, key.chat, key.feature, &key.item, None)?;
+            let shown =
+                history.project(&self.registry, key.feature, &key.item, self.local_author());
+            let shown = shown.ok().flatten();
+            if shown
+                .and_then(|shown| shown.named_by.get(&hash).copied())
+                .is_some_and(|by| by.device == local)
+            {
+                sent.push(key);
+            }
+        }
+        Ok(sent)
     }
 
     /// A waiting file and what is remembered of its original.
@@ -632,7 +948,9 @@ impl CoreStore {
         old: BlobHash,
         file: &FileRef,
         place: PlaceData,
+        at: Option<&OwnPath>,
     ) -> Result<bool> {
+        let sent = self.sent_uses(file.hash)?;
         self.files_tx(|db| {
             let changed = db.execute(
                 "UPDATE files SET hash=?3,size=?4,width=?5,height=?6,place=?7
@@ -648,13 +966,15 @@ impl CoreStore {
                 ],
             )? > 0;
             if changed {
-                hold(db, file.hash, file.size, None)?;
+                take(db, file, at, &sent)?;
             }
             Ok((changed, changed))
         })
     }
 
+    /// Also one that is still being read.
     pub fn remove_draft_file(&mut self, number: u32) -> Result<()> {
+        self.chosen_files.remove(&number);
         self.files_tx(|db| {
             let removed = db.execute("DELETE FROM files WHERE item=x'' AND part=?1", [number])?;
             Ok(((), removed > 0))
@@ -663,12 +983,18 @@ impl CoreStore {
         Ok(())
     }
 
-    /// The person wants to see this file, or to save it.
-    pub fn want_file(&mut self, key: &FileKey, to: Option<&SaveTo>) -> Result<Asked> {
+    /// The person wants to see this file, or to save it. `disk` is where the
+    /// disk of a chosen folder begins now, or None if nothing is there.
+    pub fn want_file(
+        &mut self,
+        key: &FileKey,
+        to: Option<&SaveTo>,
+        disk: Option<&str>,
+    ) -> Result<Asked> {
         let Some(file) = self.named_file(key)? else {
             return Ok(Asked::NotFound);
         };
-        self.files_tx(|db| Ok((Asked::Done, want(db, key, &file, to)?)))
+        self.files_tx(|db| Ok((Asked::Done, want(db, key, &file, to, disk)?)))
     }
 
     /// Where Lalia saves files by itself, now or earlier. Nothing in there is
@@ -677,6 +1003,13 @@ impl CoreStore {
         let mut stmt = self.conn.prepare("SELECT path FROM download_folders")?;
         let paths = stmt.query_map([], |r| r.get(0))?;
         Ok(paths.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Where the disk of a folder began when the person chose it.
+    pub fn chosen_disk(&self, path: &str) -> Result<Option<String>> {
+        let sql = "SELECT disk FROM chosen_folders WHERE path=?1";
+        let disk = self.conn.query_row(sql, [path], |r| r.get(0)).optional()?;
+        Ok(disk.flatten())
     }
 
     pub fn add_download_folder(&mut self, path: &str) -> Result<()> {
@@ -726,6 +1059,15 @@ impl CoreStore {
             .sum())
     }
 
+    /// What must stay for a person who watches or waits for these. A chat that
+    /// this device may not read any more keeps nothing, whoever watches.
+    pub fn watched_files(&self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>> {
+        let rows = keys.iter().map(|key| get(&self.conn, key));
+        let rows = rows.filter_map(Result::transpose);
+        let kept = rows.filter(|row| !matches!(row, Ok(r) if r.bytes == Bytes::Barred));
+        kept.map(|row| Ok(row?.file.hash)).collect()
+    }
+
     /// Decide what the file store keeps. `limit` is for all contents together
     /// that may go; without one nothing that is here is given up. `missing` is the room that
     /// a wanted file still needs: if it cannot be made, nothing goes for it.
@@ -766,10 +1108,19 @@ impl CoreStore {
             goes
         });
         let goes: Vec<_> = goes.map(|(hash, _)| hash).collect();
+        // The store need not keep anything for a mere note, and it stays.
+        let notes = contents.iter().filter(|(_, c)| c.noted && c.held.is_none());
+        let notes: BTreeSet<_> = notes.map(|(&hash, _)| hash).collect();
         contents.retain(|hash, c| c.named && !goes.contains(hash));
         let mut keep: BTreeSet<_> = contents.into_keys().collect();
         keep.extend(in_use);
-        let mut given_up = hashes(&self.conn, "SELECT DISTINCT hash FROM file_bytes")?;
+        // What lies elsewhere keeps its lines: it can come back there.
+        let mut given_up = hashes(
+            &self.conn,
+            "SELECT DISTINCT hash FROM file_bytes b
+             WHERE whole OR NOT EXISTS(SELECT 1 FROM own_paths p WHERE p.hash=b.hash)",
+        )?;
+        given_up.retain(|hash| !notes.contains(hash));
         let forgotten: Vec<_> = self.strays()?.difference(in_use).copied().collect();
         given_up.extend(&forgotten);
         given_up.retain(|hash| !keep.contains(hash));
@@ -779,8 +1130,12 @@ impl CoreStore {
                 for hash in &goes {
                     let id = [hash.as_bytes()];
                     // A copy that waits for a right is made when that comes back.
-                    db.execute("DELETE FROM files WHERE hash=?1 AND folder IS NULL", id)?;
-                    db.execute("UPDATE files SET saved=1 WHERE hash=?1 AND saved", id)?;
+                    if !has_path(db, *hash)? {
+                        db.execute("DELETE FROM files WHERE hash=?1 AND folder IS NULL", id)?;
+                    }
+                    let sql =
+                        "UPDATE files SET saved=1 WHERE hash=?1 AND (saved OR folder IS NULL)";
+                    db.execute(sql, id)?;
                 }
                 for hash in &given_up {
                     // The lines say until the bytes are gone that this table
@@ -797,7 +1152,8 @@ impl CoreStore {
         Ok(Collected { keep, given_up })
     }
 
-    /// The store has deleted these, so it is forgotten how they came.
+    /// The store has deleted these, so it is forgotten how they came, unless a
+    /// row needs the note. An own message can have come back meanwhile.
     pub fn files_deleted(&mut self, gone: &BTreeSet<BlobHash>) -> Result<()> {
         if gone.is_empty() {
             return Ok(());
@@ -805,14 +1161,24 @@ impl CoreStore {
         self.files_tx(|db| {
             for hash in gone {
                 let id = [hash.as_bytes()];
-                db.execute("DELETE FROM file_bytes WHERE hash=?1 AND NOT whole", id)?;
+                if has_path(db, *hash)? {
+                    continue;
+                }
+                let sql = concat!(
+                    "DELETE FROM file_bytes WHERE hash=?1 AND NOT whole
+                        AND NOT EXISTS(SELECT 1 FROM files f WHERE f.hash=?1 AND ",
+                    needs_note!(),
+                    ")"
+                );
+                db.execute(sql, id)?;
             }
             Ok(((), false))
         })
     }
 
     /// The store has these in full. Those that this table never knew in full
-    /// are strays until the app ends. True if there are any.
+    /// are strays until everything has caught up, or the app ends. True if there
+    /// are any.
     pub fn set_stored_files(&mut self, stored: &[(BlobHash, u64)]) -> Result<bool> {
         self.files_tx(|db| {
             for (hash, size) in stored {
@@ -827,44 +1193,40 @@ impl CoreStore {
         })
     }
 
-    /// Look for items that name a stray, from the item after `after` on. The
-    /// answer is where the next page begins. Later items are looked at when
-    /// they are saved.
-    pub fn find_stray_files(&mut self, after: i64) -> Result<Option<i64>> {
+    /// Look for items that name a stray, from `after` on. The answer is where
+    /// the next page begins. Later items are looked at when they are saved.
+    pub fn find_stray_files(&mut self, after: ItemPlace) -> Result<Option<ItemPlace>> {
         let local_author = self.local_author();
         let tx = self.conn.transaction()?;
-        let mut stmt = tx.prepare(
-            "SELECT row,chat,feature,item FROM items WHERE row>?1 AND is_damage=0
-             ORDER BY row LIMIT ?2",
-        )?;
-        let page = stmt.query_map(params![after, i64::try_from(STRAY_PAGE)?], |r| {
-            let chat = AudienceId::from_bytes(r.get(1)?);
-            let feature = FeatureLabel::from_tag(r.get(2)?);
-            Ok((r.get::<_, i64>(0)?, chat, feature, r.get::<_, Vec<u8>>(3)?))
-        })?;
-        let page: Vec<_> = page.collect::<rusqlite::Result<_>>()?;
-        drop(stmt);
+        let (page, next) = crate::ordinary::all_items(&tx, after, STRAY_PAGE)?;
         let mut reader = crate::effective::Statements::new(&tx);
         let mut found = false;
-        for (_, chat, feature, item) in &page {
+        for (chat, feature, item) in &page {
             let history = reader.load(&self.registry, *chat, *feature, item, None)?;
             let shown = history.project(&self.registry, *feature, item, local_author);
             if let Ok(Some(shown)) = shown {
-                found |= find_strays(&tx, *chat, *feature, item, &shown, false)?;
+                found |= find_strays(&tx, *chat, *feature, item, &shown, &BTreeSet::new())?;
             }
         }
         drop(reader);
-        self.wakes.commit(tx)?;
+        if tx.wrote() {
+            self.wakes.commit(tx)?;
+        }
         if found {
             self.wakes.files_changed();
         }
-        let last = page.last().map(|item| item.0);
-        Ok(last.filter(|_| page.len() == STRAY_PAGE))
+        Ok(next)
     }
 
-    fn named_file(&self, key: &FileKey) -> Result<Option<FileRef>> {
+    /// The file as its item names it, whether or not it was ever asked for.
+    /// None if the item is not here, or this device may not read it.
+    pub fn named_file(&self, key: &FileKey) -> Result<Option<FileRef>> {
         if key.item.is_empty() || !self.is_readable(key.chat)? {
             return Ok(None);
+        }
+        if key.feature == FeatureLabel::Folders {
+            // Only a list names it, and whoever reads that keeps the row right.
+            return Ok(self.file(key)?.map(|row| row.file));
         }
         let mut reader = crate::effective::Statements::new(&self.conn);
         let history = reader.load(&self.registry, key.chat, key.feature, &key.item, None)?;
@@ -877,22 +1239,23 @@ impl CoreStore {
     /// Stop fetching and saving. Bytes that are here stay.
     pub fn cancel_file(&mut self, key: &FileKey) -> Result<()> {
         self.files_tx(|db| {
-            let changed = match get(db, key)? {
+            let Some(row) = get(db, key)? else {
+                return Ok(((), false));
+            };
+            if let Some(file) = FolderUse::of(key) {
+                if matches!(row.save, Save::Done { .. }) {
+                    return Ok(((), false));
+                }
+                crate::folders::skip(db, &file)?;
+                return Ok(((), remove(db, key)?));
+            }
+            let lies = has_path(db, row.file.hash)?;
+            let changed = match (row.bytes, &row.save) {
                 // The copy outside is not touched, so its place stays known.
-                Some(FileRow {
-                    bytes: Bytes::Wanted,
-                    save: Save::Done { .. },
-                    ..
-                }) => set_saved(db, key, 1)?,
-                Some(FileRow {
-                    bytes: Bytes::Wanted,
-                    ..
-                }) => remove(db, key)?,
-                Some(FileRow {
-                    save: Save::Asked { .. },
-                    ..
-                }) => set_save(db, key, None, false)?,
-                Some(_) | None => false,
+                (Bytes::Wanted, Save::Done { .. }) => set_saved(db, key, SAVED)?,
+                (Bytes::Wanted, _) if !lies => remove(db, key)?,
+                (Bytes::Wanted, _) | (_, Save::Asked { .. }) => set_save(db, key, None, lies)?,
+                _ => false,
             };
             Ok(((), changed))
         })
@@ -963,28 +1326,126 @@ impl CoreStore {
             let hash = [hash.as_bytes()];
             db.execute("UPDATE file_bytes SET whole=0 WHERE hash=?1", hash)?;
             db.execute("DELETE FROM strays WHERE hash=?1", hash)?;
-            db.execute("DELETE FROM files WHERE hash=?1 AND item=x''", hash)?;
+            let sql = "DELETE FROM files WHERE hash=?1 AND item=x''
+                 AND NOT EXISTS(SELECT 1 FROM own_paths p WHERE p.hash=files.hash AND p.size=files.size)";
+            db.execute(sql, hash)?;
             Ok(((), true))
         })
     }
 
+    /// Where files of the person with this content lie or lay, the best first.
+    pub fn own_paths(&self, hash: BlobHash) -> Result<Vec<(OwnPath, PathState)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path,disk,size,time,state FROM own_paths WHERE hash=?1 ORDER BY state,path",
+        )?;
+        let rows = stmt.query_map([hash.as_bytes()], |r| {
+            let state = r.get(4)?;
+            let at = OwnPath {
+                path: r.get(0)?,
+                disk: r.get(1)?,
+                size: read_u64(r, 2)?,
+                time: r.get(3)?,
+            };
+            let state = PathState::from_tag(state)
+                .ok_or(rusqlite::Error::IntegralValueOutOfRange(4, state))?;
+            Ok((at, state))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A file outside Lalia that a message of this device names next. Call
+    /// this once its check values are durable.
+    pub fn add_own_path(&mut self, file: &FileRef, at: &OwnPath) -> Result<()> {
+        let sent = self.sent_uses(file.hash)?;
+        self.files_tx(|db| Ok((take(db, file, Some(at), &sent)?, true)))
+    }
+
+    /// Forget where files lie that neither a message nor an own shared folder
+    /// names any more. The others still need
+    /// their check values.
+    pub fn forget_paths(&mut self) -> Result<BTreeSet<BlobHash>> {
+        let mut named = hashes(&self.conn, "SELECT DISTINCT hash FROM files")?;
+        let shared = "SELECT DISTINCT hash FROM shared_files WHERE hash IS NOT NULL";
+        named.extend(hashes(&self.conn, shared)?);
+        let gone: Vec<_> = self
+            .contents_with_paths()?
+            .difference(&named)
+            .copied()
+            .collect();
+        if !gone.is_empty() {
+            self.files_tx(|db| {
+                for hash in &gone {
+                    db.execute("DELETE FROM own_paths WHERE hash=?1", [hash.as_bytes()])?;
+                }
+                Ok(((), false))
+            })?;
+        }
+        self.contents_with_paths()
+    }
+
+    pub fn contents_with_paths(&self) -> Result<BTreeSet<BlobHash>> {
+        hashes(&self.conn, "SELECT DISTINCT hash FROM own_paths")
+    }
+
+    /// Contents that lay on this disk and were not there at the last look.
+    pub fn missing_on(&self, disk: &str) -> Result<BTreeSet<BlobHash>> {
+        let sql = "SELECT DISTINCT hash FROM own_paths WHERE disk=?1 AND state<>1";
+        let mut stmt = self.conn.prepare(sql)?;
+        let found = stmt.query_map([disk], |r| Ok(BlobHash::from_bytes(r.get(0)?)))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What a look has found. True if that is news.
+    pub fn path_seen(&mut self, hash: BlobHash, path: &str, state: PathState) -> Result<bool> {
+        self.files_tx(|db| {
+            let changed = set_path_state(db, hash, path, state)?;
+            Ok((changed, changed))
+        })
+    }
+
+    /// Other devices of these chats have got all of it from here.
+    pub fn file_given(&mut self, hash: BlobHash, chats: &[AudienceId]) -> Result<()> {
+        self.files_tx(|db| {
+            let sql = "UPDATE file_bytes SET given=1 WHERE hash=?1 AND chat=?2 AND NOT given";
+            let mut changed = 0;
+            for chat in chats {
+                changed += db.execute(sql, [hash.as_bytes().as_slice(), chat.as_bytes()])?;
+            }
+            Ok(((), changed > 0))
+        })
+    }
+
     /// Commit the name before the file gets it. False if the person has
-    /// changed their mind, or may not read the chat any more.
-    pub fn name_saved_file(&mut self, key: &FileKey, folder: &str, name: &str) -> Result<bool> {
-        self.save_step(key, folder, name, false)
+    /// changed their mind, or may not read the chat any more. They asked for it
+    /// in `asked`, and it goes to `folder`, which may lie deeper.
+    pub fn name_saved_file(
+        &mut self,
+        key: &FileKey,
+        asked: &str,
+        folder: &str,
+        name: &str,
+    ) -> Result<bool> {
+        self.save_step(key, asked, folder, name, false)
     }
 
     /// The copy is durable under this name.
     pub fn file_saved(&mut self, key: &FileKey, folder: &str, name: &str) -> Result<bool> {
-        self.save_step(key, folder, name, true)
+        self.save_step(key, folder, folder, name, true)
     }
 
-    fn save_step(&mut self, key: &FileKey, folder: &str, name: &str, done: bool) -> Result<bool> {
+    fn save_step(
+        &mut self,
+        key: &FileKey,
+        from: &str,
+        folder: &str,
+        name: &str,
+        done: bool,
+    ) -> Result<bool> {
         self.files_tx(|db| {
             let asked = get(db, key)?.is_some_and(|row| {
                 (done || row.bytes.may_be_read())
                     && matches!(&row.save, Save::Asked { folder: f, name: n }
-                        if f == folder && (!done || n.as_deref() == Some(name)))
+                        if f == from && (!done || n.as_deref() == Some(name)))
             });
             if asked {
                 set_save(db, key, Some((folder, name)), done)?;
@@ -1002,7 +1463,13 @@ fn add_download_folder(db: &Connection, path: &str) -> Result<()> {
 
 /// Whether this changes a row. An own folder is known from the same commit
 /// on, so that its first save finds it, also after a restart.
-fn want(db: &Connection, key: &FileKey, file: &FileRef, to: Option<&SaveTo>) -> Result<bool> {
+fn want(
+    db: &Connection,
+    key: &FileKey,
+    file: &FileRef,
+    to: Option<&SaveTo>,
+    disk: Option<&str>,
+) -> Result<bool> {
     let new = get(db, key)?.is_none();
     if new {
         put(db, key, file)?;
@@ -1011,6 +1478,12 @@ fn want(db: &Connection, key: &FileKey, file: &FileRef, to: Option<&SaveTo>) -> 
         Some(SaveTo { folder, is_own }) => {
             if *is_own {
                 add_download_folder(db, folder)?;
+            } else {
+                db.execute(
+                    "INSERT INTO chosen_folders(path,disk) VALUES(?1,?2)
+                     ON CONFLICT DO UPDATE SET disk=excluded.disk",
+                    params![folder, disk],
+                )?;
             }
             db.execute(
                 "UPDATE files SET folder=?5,target=NULL,saved=0
@@ -1032,6 +1505,22 @@ fn want(db: &Connection, key: &FileKey, file: &FileRef, to: Option<&SaveTo>) -> 
     };
     touch(db, file.hash)?;
     Ok(new || changed)
+}
+
+/// The person wants a copy in this folder.
+pub(crate) fn ask_save(db: &Connection, key: &FileKey, folder: &str) -> Result<()> {
+    db.execute(
+        "UPDATE files SET folder=?5,target=NULL,saved=0
+         WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4",
+        params![
+            key.chat.as_bytes(),
+            key.feature.to_tag(),
+            key.item,
+            key.part,
+            folder
+        ],
+    )?;
+    Ok(())
 }
 
 fn set_saved(db: &Connection, key: &FileKey, saved: i64) -> Result<bool> {

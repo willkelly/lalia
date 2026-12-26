@@ -36,7 +36,7 @@ impl Star {
         for &seed in seeds {
             let path = dir.join(format!("{seed}.sqlite"));
             let core = CoreConfig::persistent(path, features::ops());
-            let mut p = Peer::open_with(seed, core, 3_600_000, limits).await;
+            let mut p = Peer::open_with(seed, core, 3_600_000, limits, false).await;
             p.node.apply_roster(head.signed()).await.unwrap();
             p.see_head(&head);
             while p.node.step_due(None).await.unwrap() {}
@@ -322,43 +322,45 @@ impl Star {
         self.head = head;
     }
 
-    /// Run every job except the proof until the room is ready. The queue
-    /// goes by generation and wraps, so the proof gets turns of its own.
-    /// Its commit fails each time, as on a full disk. `last` is the
-    /// generation of the job that ran last.
     async fn hold_proof(&self, i: usize, last: &mut i64) {
-        let (n, a) = (&self.peers[i].node, self.room.a());
         let held = self.proof(i).unwrap();
-        let generation = held.position.generation;
-        while !n.inclusion_page(a, 0, 1).unwrap().1 {
-            let stalled = !n.stalled_work().is_empty();
-            let due: Vec<_> = n
-                .jobs(0)
-                .unwrap()
-                .iter()
-                .map(|j| j.position.generation)
-                .filter(|&g| !stalled || g != generation)
-                .collect();
-            let next = due.iter().find(|&g| g > last).or(due.first());
-            *last = *next.unwrap();
-            if *last == generation {
-                n.set_store_fault(StoreFault::FailNextCommit("proof page".into()));
-                assert!(n.step_due(Some(Class::Job)).await.is_err());
-                assert_eq!(n.stalled_work().len(), 1);
-            } else {
-                assert!(n.step_due(Some(Class::Job)).await.unwrap());
-            }
-            assert_eq!(self.proof(i).as_ref(), Some(&held));
-        }
+        hold(&self.peers[i].node, self.room.a(), &held.position, last).await;
+        assert_eq!(self.proof(i).as_ref(), Some(&held));
     }
 
     async fn restart(&mut self, i: usize) {
         let p = &self.peers[i];
         p.node.shutdown().await.unwrap();
-        let mut reopened = Peer::open_with(p.seed, p.core.clone(), p.now, p.limits).await;
+        let mut reopened = Peer::open_with(p.seed, p.core.clone(), p.now, p.limits, false).await;
         reopened.model = p.model.clone();
-        reopened.clocks = p.clocks.clone();
         self.peers[i] = reopened;
+    }
+}
+
+/// Run every job except this one until the chat is open. The queue goes by
+/// generation and wraps, so this job gets turns of its own. Its commit fails
+/// each time, as on a full disk. `last` is the generation of the job that ran
+/// last.
+pub(super) async fn hold(n: &Node, a: AudienceId, held: &Position, last: &mut i64) {
+    while !n.inclusion_page(a, 0, 1).unwrap().1 {
+        let stalled = !n.stalled_work().is_empty();
+        let due: Vec<_> = n
+            .jobs(0)
+            .unwrap()
+            .iter()
+            .map(|j| j.position.generation)
+            .filter(|&g| !stalled || g != held.generation)
+            .collect();
+        let next = due.iter().find(|&g| g > last).or(due.first());
+        *last = *next.unwrap();
+        if *last == held.generation {
+            n.set_store_fault(StoreFault::FailNextCommit("held page".into()));
+            assert!(n.step_due(Some(Class::Job)).await.is_err());
+            assert_eq!(n.stalled_work().len(), 1);
+        } else {
+            assert!(n.step_due(Some(Class::Job)).await.unwrap());
+        }
+        assert!(n.jobs(0).unwrap().iter().any(|j| j.position == *held));
     }
 }
 
@@ -465,7 +467,8 @@ fn relisted_before_its_proof() {
 }
 
 fn tick(star: &Star, e: credit::Entry, on: bool, item: &Option<features::Key>) -> Option<bool> {
-    e.tick(&star.peers[e.writer], on, || item.clone())
+    let p = &star.peers[e.writer];
+    e.tick(p, on, e.own(p).event.unwrap(), || item.clone())
 }
 
 /// The author posts offline and then becomes a blind holder. The reader

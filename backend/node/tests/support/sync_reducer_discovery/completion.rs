@@ -85,7 +85,7 @@ pub(super) fn finish(
         let facts = Facts {
             keeper: &r.keeper,
             trust: &controls,
-            ready: true,
+            ready: Ok(true),
             cut: 0,
             observed: 0,
         };

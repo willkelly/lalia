@@ -6,18 +6,63 @@
   pub field lalia_core::ChatRunState.next: Option<i64>
   pub field lalia_core::ChatRunState.total_rows: u64
   pub field lalia_core::ChatRunState.version: u32
+  pub field lalia_core::Chosen.at: Option<OwnPath>
+  pub field lalia_core::Chosen.original: Option<Original>
+  pub field lalia_core::Chosen.place: Option<PlaceData>
+  pub field lalia_core::Collected.given_up: std::collections::BTreeSet<lalia_proto::ids::BlobHash>
+  pub field lalia_core::Collected.keep: std::collections::BTreeSet<lalia_proto::ids::BlobHash>
   pub field lalia_core::CommitPlanResult.applied: bool
   pub field lalia_core::CommitPlanResult.assigned_nrs: Vec<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, lalia_proto::ids::EventId, i64)>
   pub field lalia_core::CommitPlanResult.sync: crate::sync::Effects
   pub field lalia_core::CommitPlanResult.visible_changed_chats: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::CommitPlanResult.wrote: bool
   pub field lalia_core::CoreConfig.chunk_size: usize
   pub field lalia_core::CoreConfig.features: Vec<lalia_contract::FeatureOps>
   pub field lalia_core::CoreConfig.path: Option<std::path::PathBuf>
   pub field lalia_core::CoreConfig.unread_limit: u32
   pub field lalia_core::CoreConfig.view_version: u32
+  pub field lalia_core::FileKey.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::FileKey.feature: lalia_proto::sync_gate::FeatureLabel
+  pub field lalia_core::FileKey.item: Vec<u8>
+  pub field lalia_core::FileKey.part: u32
+  pub field lalia_core::FileRow.bytes: Bytes
+  pub field lalia_core::FileRow.file: lalia_contract::FileRef
+  pub field lalia_core::FileRow.given: bool
+  pub field lalia_core::FileRow.key: FileKey
+  pub field lalia_core::FileRow.lies: Option<PathState>
+  pub field lalia_core::FileRow.original_known: bool
+  pub field lalia_core::FileRow.place: Option<PlaceData>
+  pub field lalia_core::FileRow.save: Save
+  pub field lalia_core::FileRow.stored: bool
+  pub field lalia_core::FolderUse.followed: bool
+  pub field lalia_core::FolderUse.path: String
+  pub field lalia_core::FolderUse.share: Vec<u8>
+  pub field lalia_core::Follow.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::Follow.only_later: bool
+  pub field lalia_core::Follow.path: String
+  pub field lalia_core::Follow.share: Vec<u8>
   pub field lalia_core::IncompatibleSqlite.actual: String
   pub field lalia_core::IncompatibleSqlite.expected: String
   pub field lalia_core::IncompatibleSqlite.setting: &'static str
+  pub field lalia_core::Original.hash: lalia_proto::ids::BlobHash
+  pub field lalia_core::Original.path: std::path::PathBuf
+  pub field lalia_core::Original.size: u64
+  pub field lalia_core::OwnPath.disk: String
+  pub field lalia_core::OwnPath.path: String
+  pub field lalia_core::OwnPath.size: u64
+  pub field lalia_core::OwnPath.time: i64
+  pub field lalia_core::OwnShare.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::OwnShare.looked_ms: i64
+  pub field lalia_core::OwnShare.root: String
+  pub field lalia_core::OwnShare.share: Vec<u8>
+  pub field lalia_core::ReadFile.at: Option<crate::files::OwnPath>
+  pub field lalia_core::ReadFile.file: SharedFile
+  pub field lalia_core::ReadyPage.hour: lalia_proto::sync::Hour
+  pub field lalia_core::ReadyPage.packed: Vec<u8>
+  pub field lalia_core::ReadyPage.sequence: u64
+  pub field lalia_core::RebuildWorker.unreadable: bool
+  pub field lalia_core::SaveTo.folder: String
+  pub field lalia_core::SaveTo.is_own: bool
   pub field lalia_core::SentCommandWrite.action_id: String
   pub field lalia_core::SentCommandWrite.chat: lalia_proto::ids::AudienceId
   pub field lalia_core::SentCommandWrite.device: lalia_proto::ids::DeviceId
@@ -25,34 +70,95 @@
   pub field lalia_core::SentCommandWrite.fingerprint: Vec<u8>
   pub field lalia_core::SentCommandWrite.nr: i64
   pub field lalia_core::SentCommandWrite.operation: String
+  pub field lalia_core::SharedContent.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::SharedContent.hash: lalia_proto::ids::BlobHash
+  pub field lalia_core::SharedContent.lies: Option<crate::files::PathState>
+  pub field lalia_core::SharedContent.size: u64
+  pub field lalia_core::SharedFile.hash: Option<lalia_proto::ids::BlobHash>
+  pub field lalia_core::SharedFile.path: String
+  pub field lalia_core::SharedFile.size: u64
+  pub field lalia_core::SharedFile.time: i64
   pub field lalia_core::StagedEnvelopeWrite.entry: AcceptedEntryWrite
   pub field lalia_core::StagedEnvelopeWrite.extra: R
   pub field lalia_core::StagedEnvelopeWrite.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::StagedEnvelopeWrite.wraps: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
-  pub field lalia_core::StalledRun.due_ms: i64
+  pub field lalia_core::StalledRun.due_ms: u64
   pub field lalia_core::StalledRun.error: String
   pub field lalia_core::StalledRun.run: u64
   pub field lalia_core::StalledRun.version: u32
   pub field lalia_core::StoreInUse.path: std::path::PathBuf
   pub field lalia_core::Summary.alert: Option<lalia_proto::personal::AlertLevel>
   pub field lalia_core::Summary.dimmed: bool
+  pub field lalia_core::Summary.needs_newer: bool
   pub field lalia_core::Summary.unread: lalia_contract::UnreadCount
   pub field lalia_core::TxPlan.accepted: Vec<(lalia_proto::sync_gate::FeatureLabel, lalia_contract::AcceptedInput, AcceptedEntryWrite)>
   pub field lalia_core::TxPlan.clear_draft: Option<(lalia_proto::sync_gate::FeatureLabel, lalia_proto::ids::AudienceId, Vec<u8>, String)>
   pub field lalia_core::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
+  pub field lalia_core::TxPlan.own_after: Option<u64>
   pub field lalia_core::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
   pub field lalia_core::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::TxPlan.sync: Option<crate::sync::Action>
+  pub field lalia_core::TxPlan.written: Option<(Vec<u8>, Option<Vec<lalia_contract::FileRef>>)>
   pub field lalia_core::UnreadRow.after: Option<&'a [u8]>
   pub field lalia_core::UnreadRow.at: Place
   pub field lalia_core::UnreadRow.data: &'a [u8]
   pub field lalia_core::UnreadRow.nr: i64
-  pub field lalia_core::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
+  pub field lalia_core::UnreadableRecord.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::UnreadableRecord.id: Option<lalia_proto::ids::EntryHash>
+  pub field lalia_core::UnreadableRecord.record: i64
   pub field lalia_core::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
   pub field lalia_core::WindowVerifyCtx.show_damaged: bool
+  pub field lalia_core::files::Chosen.at: Option<OwnPath>
+  pub field lalia_core::files::Chosen.original: Option<Original>
+  pub field lalia_core::files::Chosen.place: Option<PlaceData>
+  pub field lalia_core::files::Collected.given_up: std::collections::BTreeSet<lalia_proto::ids::BlobHash>
+  pub field lalia_core::files::Collected.keep: std::collections::BTreeSet<lalia_proto::ids::BlobHash>
+  pub field lalia_core::files::FileKey.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::files::FileKey.feature: lalia_proto::sync_gate::FeatureLabel
+  pub field lalia_core::files::FileKey.item: Vec<u8>
+  pub field lalia_core::files::FileKey.part: u32
+  pub field lalia_core::files::FileRow.bytes: Bytes
+  pub field lalia_core::files::FileRow.file: lalia_contract::FileRef
+  pub field lalia_core::files::FileRow.given: bool
+  pub field lalia_core::files::FileRow.key: FileKey
+  pub field lalia_core::files::FileRow.lies: Option<PathState>
+  pub field lalia_core::files::FileRow.original_known: bool
+  pub field lalia_core::files::FileRow.place: Option<PlaceData>
+  pub field lalia_core::files::FileRow.save: Save
+  pub field lalia_core::files::FileRow.stored: bool
+  pub field lalia_core::files::Original.hash: lalia_proto::ids::BlobHash
+  pub field lalia_core::files::Original.path: std::path::PathBuf
+  pub field lalia_core::files::Original.size: u64
+  pub field lalia_core::files::OwnPath.disk: String
+  pub field lalia_core::files::OwnPath.path: String
+  pub field lalia_core::files::OwnPath.size: u64
+  pub field lalia_core::files::OwnPath.time: i64
+  pub field lalia_core::files::SaveTo.folder: String
+  pub field lalia_core::files::SaveTo.is_own: bool
+  pub field lalia_core::folders::FolderUse.followed: bool
+  pub field lalia_core::folders::FolderUse.path: String
+  pub field lalia_core::folders::FolderUse.share: Vec<u8>
+  pub field lalia_core::folders::Follow.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::folders::Follow.only_later: bool
+  pub field lalia_core::folders::Follow.path: String
+  pub field lalia_core::folders::Follow.share: Vec<u8>
+  pub field lalia_core::folders::OwnShare.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::folders::OwnShare.looked_ms: i64
+  pub field lalia_core::folders::OwnShare.root: String
+  pub field lalia_core::folders::OwnShare.share: Vec<u8>
+  pub field lalia_core::folders::ReadFile.at: Option<crate::files::OwnPath>
+  pub field lalia_core::folders::ReadFile.file: SharedFile
+  pub field lalia_core::folders::SharedContent.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::folders::SharedContent.hash: lalia_proto::ids::BlobHash
+  pub field lalia_core::folders::SharedContent.lies: Option<crate::files::PathState>
+  pub field lalia_core::folders::SharedContent.size: u64
+  pub field lalia_core::folders::SharedFile.hash: Option<lalia_proto::ids::BlobHash>
+  pub field lalia_core::folders::SharedFile.path: String
+  pub field lalia_core::folders::SharedFile.size: u64
+  pub field lalia_core::folders::SharedFile.time: i64
   pub field lalia_core::rebuild::ChatRunState.cap: i64
   pub field lalia_core::rebuild::ChatRunState.done_rows: u64
   pub field lalia_core::rebuild::ChatRunState.next: Option<i64>
@@ -63,6 +169,18 @@
   pub field lalia_core::schema::CoreConfig.path: Option<std::path::PathBuf>
   pub field lalia_core::schema::CoreConfig.unread_limit: u32
   pub field lalia_core::schema::CoreConfig.view_version: u32
+  pub field lalia_core::search::Hit.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::search::Hit.page: lalia_contract::WindowPage
+  pub field lalia_core::search::Pace.hits: usize
+  pub field lalia_core::search::Pace.none: u64
+  pub field lalia_core::search::Pace.some: u64
+  pub field lalia_core::search::Pace.turn: usize
+  pub field lalia_core::search::Search.checked: u64
+  pub field lalia_core::search::Search.preparing: u64
+  pub field lalia_core::search::Search.unreadable: u64
+  pub field lalia_core::store::UnreadableRecord.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::store::UnreadableRecord.id: Option<lalia_proto::ids::EntryHash>
+  pub field lalia_core::store::UnreadableRecord.record: i64
   pub field lalia_core::sync::Charge.bytes: u64
   pub field lalia_core::sync::Charge.records: u64
   pub field lalia_core::sync::Chunk.count: u64
@@ -124,11 +242,12 @@
   pub field lalia_core::sync::Record.delivered: bool
   pub field lalia_core::sync::Record.event: Option<lalia_proto::ids::EventId>
   pub field lalia_core::sync::Record.hour: Option<lalia_proto::sync::Hour>
+  pub field lalia_core::sync::Record.id: lalia_proto::ids::EntryHash
   pub field lalia_core::sync::Record.key_id: Option<lalia_proto::ids::KeyId>
   pub field lalia_core::sync::Record.kind: Kind
+  pub field lalia_core::sync::Record.n: i64
   pub field lalia_core::sync::Record.origin: Option<lalia_proto::sync::Session>
   pub field lalia_core::sync::Record.raw: Vec<u8>
-  pub field lalia_core::sync::Record.received_ms: i64
   pub field lalia_core::sync::Record.recipient: Option<lalia_proto::ids::DeviceId>
   pub field lalia_core::sync::Record.sender: Option<lalia_proto::ids::DeviceId>
   pub field lalia_core::sync::Record.sequence: Option<i64>
@@ -154,6 +273,7 @@
   pub field lalia_core::tx::CommitPlanResult.assigned_nrs: Vec<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId, lalia_proto::ids::EventId, i64)>
   pub field lalia_core::tx::CommitPlanResult.sync: crate::sync::Effects
   pub field lalia_core::tx::CommitPlanResult.visible_changed_chats: std::collections::BTreeSet<lalia_proto::ids::AudienceId>
+  pub field lalia_core::tx::CommitPlanResult.wrote: bool
   pub field lalia_core::tx::SentCommandWrite.action_id: String
   pub field lalia_core::tx::SentCommandWrite.chat: lalia_proto::ids::AudienceId
   pub field lalia_core::tx::SentCommandWrite.device: lalia_proto::ids::DeviceId
@@ -170,28 +290,77 @@
   pub field lalia_core::tx::TxPlan.key_base: Option<crate::sync::KeyBase>
   pub field lalia_core::tx::TxPlan.key_book: Option<lalia_proto::sender_keys::PersistedKeyBook>
   pub field lalia_core::tx::TxPlan.listed: Option<Vec<lalia_proto::ids::AudienceId>>
+  pub field lalia_core::tx::TxPlan.own_after: Option<u64>
   pub field lalia_core::tx::TxPlan.personal: Option<lalia_proto::ids::AudienceId>
   pub field lalia_core::tx::TxPlan.sent_command: Option<SentCommandWrite>
   pub field lalia_core::tx::TxPlan.shared_records: Vec<(lalia_proto::ids::AudienceId, Vec<u8>)>
   pub field lalia_core::tx::TxPlan.sync: Option<crate::sync::Action>
-  pub field lalia_core::window::WindowVerifyCtx.keys: Option<&'a lalia_proto::sender_keys::SenderKeyState>
+  pub field lalia_core::tx::TxPlan.written: Option<(Vec<u8>, Option<Vec<lalia_contract::FileRef>>)>
+  pub field lalia_core::window::VoiceChoices.muted: bool
+  pub field lalia_core::window::VoiceChoices.places: std::collections::BTreeMap<lalia_proto::ids::MemberId, i8>
+  pub field lalia_core::window::VoiceChoices.volumes: std::collections::BTreeMap<lalia_proto::ids::MemberId, u8>
+  pub field lalia_core::window::VoiceChoices.way: lalia_proto::live::Way
   pub field lalia_core::window::WindowVerifyCtx.network_id: lalia_proto::ids::NetworkId
   pub field lalia_core::window::WindowVerifyCtx.show_damaged: bool
-  pub field lalia_core::worker::StalledRun.due_ms: i64
+  pub field lalia_core::worker::RebuildWorker.unreadable: bool
+  pub field lalia_core::worker::StalledRun.due_ms: u64
   pub field lalia_core::worker::StalledRun.error: String
   pub field lalia_core::worker::StalledRun.run: u64
   pub field lalia_core::worker::StalledRun.version: u32
+  variant lalia_core::Asked::Done
+  variant lalia_core::Asked::NotFound
+  variant lalia_core::Bytes::Barred
+  variant lalia_core::Bytes::Draft
+  variant lalia_core::Bytes::Gone
+  variant lalia_core::Bytes::Here
+  variant lalia_core::Bytes::Local
+  variant lalia_core::Bytes::Wanted
   variant lalia_core::CommitError::Conflict
   variant lalia_core::CommitError::Damaged(crate::sync::Damaged)
   variant lalia_core::CommitError::Record(lalia_proto::wire::WireError)
   variant lalia_core::CommitError::Stale
   variant lalia_core::CommitError::Storage(anyhow::Error)
+  variant lalia_core::IncompatibleStore::Form(i64)
+  variant lalia_core::IncompatibleStore::ModeOrIdentity
+  variant lalia_core::ItemPlace::AfterEntry(i64, i64)
+  variant lalia_core::ItemPlace::AfterRow(i64)
+  variant lalia_core::ItemPlace::Start
   variant lalia_core::MaintenanceProblem::Checkpoint(String)
+  variant lalia_core::PathState::Away
+  variant lalia_core::PathState::Changed
+  variant lalia_core::PathState::There
+  variant lalia_core::PlaceData::Kept
+  variant lalia_core::PlaceData::Removed
+  variant lalia_core::PlaceData::Unknown
+  variant lalia_core::Save::Asked { folder: String, name: Option<String> }
+  variant lalia_core::Save::Done { folder: String, name: String }
+  variant lalia_core::Save::No
   variant lalia_core::StepWorkerOutcome::AlreadyDone { chat: lalia_proto::ids::AudienceId }
   variant lalia_core::StepWorkerOutcome::Finished { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
   variant lalia_core::StepWorkerOutcome::Idle
   variant lalia_core::StepWorkerOutcome::Progressed { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
   variant lalia_core::StepWorkerOutcome::Stalled { chat: lalia_proto::ids::AudienceId, error: String }
+  variant lalia_core::files::Asked::Done
+  variant lalia_core::files::Asked::NotFound
+  variant lalia_core::files::Bytes::Barred
+  variant lalia_core::files::Bytes::Draft
+  variant lalia_core::files::Bytes::Gone
+  variant lalia_core::files::Bytes::Here
+  variant lalia_core::files::Bytes::Local
+  variant lalia_core::files::Bytes::Wanted
+  variant lalia_core::files::PathState::Away
+  variant lalia_core::files::PathState::Changed
+  variant lalia_core::files::PathState::There
+  variant lalia_core::files::PlaceData::Kept
+  variant lalia_core::files::PlaceData::Removed
+  variant lalia_core::files::PlaceData::Unknown
+  variant lalia_core::files::Save::Asked { folder: String, name: Option<String> }
+  variant lalia_core::files::Save::Done { folder: String, name: String }
+  variant lalia_core::files::Save::No
+  variant lalia_core::search::End::Done
+  variant lalia_core::search::End::Dropped
+  variant lalia_core::search::End::Failed(anyhow::Error)
+  variant lalia_core::search::End::More
   variant lalia_core::store::CommitError::Conflict
   variant lalia_core::store::CommitError::Damaged(crate::sync::Damaged)
   variant lalia_core::store::CommitError::Record(lalia_proto::wire::WireError)
@@ -201,16 +370,16 @@
   variant lalia_core::sync::Action::Confirm { audience: lalia_proto::ids::AudienceId, reader: lalia_proto::ids::DeviceId }
   variant lalia_core::sync::Action::Credit { session: lalia_proto::sync::Session, ids: Vec<lalia_proto::ids::EntryHash> }
   variant lalia_core::sync::Action::Damage(Damaged)
-  variant lalia_core::sync::Action::Leave { staged: Staged, request: Leave, received_ms: i64 }
-  variant lalia_core::sync::Action::Page { position: Position, opened: Vec<Opened>, seal: Option<(lalia_proto::wire::SignedEnvelope, i64)> }
-  variant lalia_core::sync::Action::Record { audience: lalia_proto::ids::AudienceId, records: Vec<Incoming>, origin: Option<lalia_proto::sync::Session>, received_ms: i64 }
+  variant lalia_core::sync::Action::Leave { staged: Staged, request: Leave }
+  variant lalia_core::sync::Action::Page { position: Position, opened: Vec<Opened>, seal: Option<lalia_proto::wire::SignedEnvelope> }
+  variant lalia_core::sync::Action::Record { audience: lalia_proto::ids::AudienceId, records: Vec<Incoming>, origin: Option<lalia_proto::sync::Session> }
   variant lalia_core::sync::Action::Restarted { audience: lalia_proto::ids::AudienceId, peer: lalia_proto::ids::DeviceId, through: i64 }
-  variant lalia_core::sync::Action::Share { page: SharePage, wraps: Vec<lalia_proto::wire::SignedEnvelope>, received_ms: i64 }
-  variant lalia_core::sync::Action::Trust { staged: Staged, origin: Option<lalia_proto::sync::Session>, received_ms: i64 }
+  variant lalia_core::sync::Action::Share { page: SharePage, wraps: Vec<lalia_proto::wire::SignedEnvelope> }
+  variant lalia_core::sync::Action::Trust { staged: Staged, origin: Option<lalia_proto::sync::Session> }
   variant lalia_core::sync::Confirmation::AlreadyReached
   variant lalia_core::sync::Confirmation::Refused
   variant lalia_core::sync::Confirmation::Saved
-  variant lalia_core::sync::IncompatibleStore::MissingRecipient
+  variant lalia_core::sync::IncompatibleStore::Form(i64)
   variant lalia_core::sync::IncompatibleStore::ModeOrIdentity
   variant lalia_core::sync::JobKind::Enumerate
   variant lalia_core::sync::JobKind::Inclusion
@@ -244,18 +413,60 @@
 impl Clock for lalia_core::SystemClock
 impl Clock for lalia_core::clock::SystemClock
 impl Clone for lalia_core::AcceptedEntryWrite
+impl Clone for lalia_core::Asked
+impl Clone for lalia_core::Bytes
 impl Clone for lalia_core::ChatRunState
+impl Clone for lalia_core::Chosen
 impl Clone for lalia_core::CoreConfig
 impl Clone for lalia_core::FeatureRegistry
+impl Clone for lalia_core::FileKey
+impl Clone for lalia_core::FileRow
+impl Clone for lalia_core::FolderUse
+impl Clone for lalia_core::Follow
+impl Clone for lalia_core::IncompatibleStore
+impl Clone for lalia_core::ItemPlace
 impl Clone for lalia_core::MaintenanceProblem
+impl Clone for lalia_core::Original
+impl Clone for lalia_core::OwnPath
+impl Clone for lalia_core::OwnShare
+impl Clone for lalia_core::PathState
+impl Clone for lalia_core::PlaceData
+impl Clone for lalia_core::ReadFile
+impl Clone for lalia_core::Save
+impl Clone for lalia_core::SaveTo
 impl Clone for lalia_core::SentCommandWrite
+impl Clone for lalia_core::SharedContent
+impl Clone for lalia_core::SharedFile
 impl Clone for lalia_core::StalledRun
 impl Clone for lalia_core::StepWorkerOutcome
 impl Clone for lalia_core::SystemClock
+impl Clone for lalia_core::Unreadable
+impl Clone for lalia_core::UnreadableRecord
 impl Clone for lalia_core::clock::SystemClock
+impl Clone for lalia_core::files::Asked
+impl Clone for lalia_core::files::Bytes
+impl Clone for lalia_core::files::Chosen
+impl Clone for lalia_core::files::FileKey
+impl Clone for lalia_core::files::FileRow
+impl Clone for lalia_core::files::Original
+impl Clone for lalia_core::files::OwnPath
+impl Clone for lalia_core::files::PathState
+impl Clone for lalia_core::files::PlaceData
+impl Clone for lalia_core::files::Save
+impl Clone for lalia_core::files::SaveTo
+impl Clone for lalia_core::folders::FolderUse
+impl Clone for lalia_core::folders::Follow
+impl Clone for lalia_core::folders::OwnShare
+impl Clone for lalia_core::folders::ReadFile
+impl Clone for lalia_core::folders::SharedContent
+impl Clone for lalia_core::folders::SharedFile
 impl Clone for lalia_core::rebuild::ChatRunState
 impl Clone for lalia_core::registry::FeatureRegistry
 impl Clone for lalia_core::schema::CoreConfig
+impl Clone for lalia_core::search::Pace
+impl Clone for lalia_core::search::Search
+impl Clone for lalia_core::search::Words
+impl Clone for lalia_core::store::UnreadableRecord
 impl Clone for lalia_core::sync::Charge
 impl Clone for lalia_core::sync::Chunk
 impl Clone for lalia_core::sync::Config
@@ -279,12 +490,29 @@ impl Clone for lalia_core::sync::Target
 impl Clone for lalia_core::sync::Waiting
 impl Clone for lalia_core::tx::AcceptedEntryWrite
 impl Clone for lalia_core::tx::SentCommandWrite
+impl Clone for lalia_core::window::VoiceChoices
 impl Clone for lalia_core::worker::StalledRun
 impl Clone for lalia_core::worker::StepWorkerOutcome
+impl Copy for lalia_core::Asked
+impl Copy for lalia_core::Bytes
 impl Copy for lalia_core::ChatRunState
+impl Copy for lalia_core::IncompatibleStore
+impl Copy for lalia_core::ItemPlace
+impl Copy for lalia_core::PathState
+impl Copy for lalia_core::PlaceData
+impl Copy for lalia_core::SharedContent
 impl Copy for lalia_core::SystemClock
+impl Copy for lalia_core::Unreadable
+impl Copy for lalia_core::UnreadableRecord
 impl Copy for lalia_core::clock::SystemClock
+impl Copy for lalia_core::files::Asked
+impl Copy for lalia_core::files::Bytes
+impl Copy for lalia_core::files::PathState
+impl Copy for lalia_core::files::PlaceData
+impl Copy for lalia_core::folders::SharedContent
 impl Copy for lalia_core::rebuild::ChatRunState
+impl Copy for lalia_core::search::Pace
+impl Copy for lalia_core::store::UnreadableRecord
 impl Copy for lalia_core::sync::Charge
 impl Copy for lalia_core::sync::Config
 impl Copy for lalia_core::sync::Confirmation
@@ -301,13 +529,31 @@ impl Copy for lalia_core::sync::Status
 impl Copy for lalia_core::sync::Target
 impl Copy for lalia_core::sync::Waiting
 impl Debug for lalia_core::AcceptedEntryWrite
+impl Debug for lalia_core::Asked
+impl Debug for lalia_core::Bytes
 impl Debug for lalia_core::ChatRunState
+impl Debug for lalia_core::Collected
 impl Debug for lalia_core::CommitError
 impl Debug for lalia_core::CommitPlanResult
 impl Debug for lalia_core::Failed
+impl Debug for lalia_core::FileKey
+impl Debug for lalia_core::FileRow
+impl Debug for lalia_core::FolderUse
+impl Debug for lalia_core::Follow
 impl Debug for lalia_core::IncompatibleSqlite
+impl Debug for lalia_core::IncompatibleStore
+impl Debug for lalia_core::ItemPlace
 impl Debug for lalia_core::MaintenanceProblem
+impl Debug for lalia_core::OwnPath
+impl Debug for lalia_core::OwnShare
+impl Debug for lalia_core::PathState
+impl Debug for lalia_core::PlaceData
+impl Debug for lalia_core::ReadFile
+impl Debug for lalia_core::Save
+impl Debug for lalia_core::SaveTo
 impl Debug for lalia_core::SentCommandWrite
+impl Debug for lalia_core::SharedContent
+impl Debug for lalia_core::SharedFile
 impl Debug for lalia_core::StagedEnvelopeWrite
 impl Debug for lalia_core::StalledRun
 impl Debug for lalia_core::StepWorkerOutcome
@@ -315,10 +561,34 @@ impl Debug for lalia_core::StoreInUse
 impl Debug for lalia_core::Summary
 impl Debug for lalia_core::SystemClock
 impl Debug for lalia_core::TxPlan
+impl Debug for lalia_core::Unreadable
+impl Debug for lalia_core::UnreadableRecord
 impl Debug for lalia_core::clock::SystemClock
+impl Debug for lalia_core::files::Asked
+impl Debug for lalia_core::files::Bytes
+impl Debug for lalia_core::files::Collected
+impl Debug for lalia_core::files::FileKey
+impl Debug for lalia_core::files::FileRow
+impl Debug for lalia_core::files::OwnPath
+impl Debug for lalia_core::files::PathState
+impl Debug for lalia_core::files::PlaceData
+impl Debug for lalia_core::files::Save
+impl Debug for lalia_core::files::SaveTo
+impl Debug for lalia_core::folders::FolderUse
+impl Debug for lalia_core::folders::Follow
+impl Debug for lalia_core::folders::OwnShare
+impl Debug for lalia_core::folders::ReadFile
+impl Debug for lalia_core::folders::SharedContent
+impl Debug for lalia_core::folders::SharedFile
 impl Debug for lalia_core::rebuild::ChatRunState
 impl Debug for lalia_core::registry::Failed
+impl Debug for lalia_core::search::End
+impl Debug for lalia_core::search::Hit
+impl Debug for lalia_core::search::Pace
+impl Debug for lalia_core::search::Search
+impl Debug for lalia_core::search::Words
 impl Debug for lalia_core::store::CommitError
+impl Debug for lalia_core::store::UnreadableRecord
 impl Debug for lalia_core::sync::Action
 impl Debug for lalia_core::sync::Charge
 impl Debug for lalia_core::sync::Chunk
@@ -352,41 +622,90 @@ impl Debug for lalia_core::tx::CommitPlanResult
 impl Debug for lalia_core::tx::SentCommandWrite
 impl Debug for lalia_core::tx::StagedEnvelopeWrite
 impl Debug for lalia_core::tx::TxPlan
+impl Debug for lalia_core::window::VoiceChoices
 impl Debug for lalia_core::worker::StalledRun
 impl Debug for lalia_core::worker::StepWorkerOutcome
 impl Decode<'bytes, Ctx> for lalia_core::sync::Proof
+impl Default for lalia_core::Chosen
+impl Default for lalia_core::Collected
 impl Default for lalia_core::CommitPlanResult
 impl Default for lalia_core::CoreConfig
 impl Default for lalia_core::FeatureRegistry
+impl Default for lalia_core::ItemPlace
 impl Default for lalia_core::RebuildWorker
 impl Default for lalia_core::SystemClock
 impl Default for lalia_core::TxPlan
 impl Default for lalia_core::clock::SystemClock
+impl Default for lalia_core::files::Chosen
+impl Default for lalia_core::files::Collected
 impl Default for lalia_core::registry::FeatureRegistry
 impl Default for lalia_core::schema::CoreConfig
+impl Default for lalia_core::search::Pace
 impl Default for lalia_core::sync::Charge
 impl Default for lalia_core::sync::Effects
 impl Default for lalia_core::sync::Limits
+impl Default for lalia_core::sync::Marked
 impl Default for lalia_core::sync::RecoveryCursor
 impl Default for lalia_core::sync::Work
 impl Default for lalia_core::tx::CommitPlanResult
 impl Default for lalia_core::tx::TxPlan
+impl Default for lalia_core::window::VoiceChoices
 impl Default for lalia_core::worker::RebuildWorker
 impl Display for lalia_core::CommitError
 impl Display for lalia_core::IncompatibleSqlite
+impl Display for lalia_core::IncompatibleStore
 impl Display for lalia_core::MaintenanceProblem
 impl Display for lalia_core::StoreInUse
+impl Display for lalia_core::Unreadable
 impl Display for lalia_core::store::CommitError
 impl Display for lalia_core::sync::Damaged
 impl Display for lalia_core::sync::IncompatibleStore
 impl Encode<Ctx> for lalia_core::sync::Proof
+impl Eq for lalia_core::Asked
+impl Eq for lalia_core::Bytes
 impl Eq for lalia_core::ChatRunState
+impl Eq for lalia_core::Collected
+impl Eq for lalia_core::FileKey
+impl Eq for lalia_core::FileRow
+impl Eq for lalia_core::FolderUse
+impl Eq for lalia_core::Follow
 impl Eq for lalia_core::IncompatibleSqlite
+impl Eq for lalia_core::IncompatibleStore
+impl Eq for lalia_core::ItemPlace
 impl Eq for lalia_core::MaintenanceProblem
+impl Eq for lalia_core::OwnPath
+impl Eq for lalia_core::OwnShare
+impl Eq for lalia_core::PathState
+impl Eq for lalia_core::PlaceData
+impl Eq for lalia_core::ReadFile
+impl Eq for lalia_core::Save
+impl Eq for lalia_core::SaveTo
+impl Eq for lalia_core::SharedContent
+impl Eq for lalia_core::SharedFile
 impl Eq for lalia_core::StalledRun
 impl Eq for lalia_core::StepWorkerOutcome
 impl Eq for lalia_core::Summary
+impl Eq for lalia_core::Unreadable
+impl Eq for lalia_core::UnreadableRecord
+impl Eq for lalia_core::files::Asked
+impl Eq for lalia_core::files::Bytes
+impl Eq for lalia_core::files::Collected
+impl Eq for lalia_core::files::FileKey
+impl Eq for lalia_core::files::FileRow
+impl Eq for lalia_core::files::OwnPath
+impl Eq for lalia_core::files::PathState
+impl Eq for lalia_core::files::PlaceData
+impl Eq for lalia_core::files::Save
+impl Eq for lalia_core::files::SaveTo
+impl Eq for lalia_core::folders::FolderUse
+impl Eq for lalia_core::folders::Follow
+impl Eq for lalia_core::folders::OwnShare
+impl Eq for lalia_core::folders::ReadFile
+impl Eq for lalia_core::folders::SharedContent
+impl Eq for lalia_core::folders::SharedFile
 impl Eq for lalia_core::rebuild::ChatRunState
+impl Eq for lalia_core::search::Words
+impl Eq for lalia_core::store::UnreadableRecord
 impl Eq for lalia_core::sync::Charge
 impl Eq for lalia_core::sync::Chunk
 impl Eq for lalia_core::sync::Confirmation
@@ -404,24 +723,77 @@ impl Eq for lalia_core::sync::Receipt
 impl Eq for lalia_core::sync::Status
 impl Eq for lalia_core::sync::Target
 impl Eq for lalia_core::sync::Waiting
+impl Eq for lalia_core::window::VoiceChoices
 impl Eq for lalia_core::worker::StalledRun
 impl Eq for lalia_core::worker::StepWorkerOutcome
 impl Error for lalia_core::CommitError
 impl Error for lalia_core::IncompatibleSqlite
+impl Error for lalia_core::IncompatibleStore
 impl Error for lalia_core::StoreInUse
+impl Error for lalia_core::Unreadable
 impl Error for lalia_core::store::CommitError
 impl Error for lalia_core::sync::Damaged
 impl Error for lalia_core::sync::IncompatibleStore
 impl FromSql for lalia_core::sync::JobKind
 impl FromSql for lalia_core::sync::Kind
 impl FromSql for lalia_core::sync::Status
+impl Hash for lalia_core::Bytes
+impl Hash for lalia_core::FileKey
+impl Hash for lalia_core::files::Bytes
+impl Hash for lalia_core::files::FileKey
+impl Ord for lalia_core::Bytes
+impl Ord for lalia_core::FileKey
+impl Ord for lalia_core::OwnPath
+impl Ord for lalia_core::PathState
+impl Ord for lalia_core::files::Bytes
+impl Ord for lalia_core::files::FileKey
+impl Ord for lalia_core::files::OwnPath
+impl Ord for lalia_core::files::PathState
+impl PartialEq for lalia_core::Asked
+impl PartialEq for lalia_core::Bytes
 impl PartialEq for lalia_core::ChatRunState
+impl PartialEq for lalia_core::Collected
+impl PartialEq for lalia_core::FileKey
+impl PartialEq for lalia_core::FileRow
+impl PartialEq for lalia_core::FolderUse
+impl PartialEq for lalia_core::Follow
 impl PartialEq for lalia_core::IncompatibleSqlite
+impl PartialEq for lalia_core::IncompatibleStore
+impl PartialEq for lalia_core::ItemPlace
 impl PartialEq for lalia_core::MaintenanceProblem
+impl PartialEq for lalia_core::OwnPath
+impl PartialEq for lalia_core::OwnShare
+impl PartialEq for lalia_core::PathState
+impl PartialEq for lalia_core::PlaceData
+impl PartialEq for lalia_core::ReadFile
+impl PartialEq for lalia_core::Save
+impl PartialEq for lalia_core::SaveTo
+impl PartialEq for lalia_core::SharedContent
+impl PartialEq for lalia_core::SharedFile
 impl PartialEq for lalia_core::StalledRun
 impl PartialEq for lalia_core::StepWorkerOutcome
 impl PartialEq for lalia_core::Summary
+impl PartialEq for lalia_core::Unreadable
+impl PartialEq for lalia_core::UnreadableRecord
+impl PartialEq for lalia_core::files::Asked
+impl PartialEq for lalia_core::files::Bytes
+impl PartialEq for lalia_core::files::Collected
+impl PartialEq for lalia_core::files::FileKey
+impl PartialEq for lalia_core::files::FileRow
+impl PartialEq for lalia_core::files::OwnPath
+impl PartialEq for lalia_core::files::PathState
+impl PartialEq for lalia_core::files::PlaceData
+impl PartialEq for lalia_core::files::Save
+impl PartialEq for lalia_core::files::SaveTo
+impl PartialEq for lalia_core::folders::FolderUse
+impl PartialEq for lalia_core::folders::Follow
+impl PartialEq for lalia_core::folders::OwnShare
+impl PartialEq for lalia_core::folders::ReadFile
+impl PartialEq for lalia_core::folders::SharedContent
+impl PartialEq for lalia_core::folders::SharedFile
 impl PartialEq for lalia_core::rebuild::ChatRunState
+impl PartialEq for lalia_core::search::Words
+impl PartialEq for lalia_core::store::UnreadableRecord
 impl PartialEq for lalia_core::sync::Charge
 impl PartialEq for lalia_core::sync::Chunk
 impl PartialEq for lalia_core::sync::Confirmation
@@ -439,15 +811,62 @@ impl PartialEq for lalia_core::sync::Receipt
 impl PartialEq for lalia_core::sync::Status
 impl PartialEq for lalia_core::sync::Target
 impl PartialEq for lalia_core::sync::Waiting
+impl PartialEq for lalia_core::window::VoiceChoices
 impl PartialEq for lalia_core::worker::StalledRun
 impl PartialEq for lalia_core::worker::StepWorkerOutcome
+impl PartialOrd for lalia_core::Bytes
+impl PartialOrd for lalia_core::FileKey
+impl PartialOrd for lalia_core::OwnPath
+impl PartialOrd for lalia_core::PathState
+impl PartialOrd for lalia_core::files::Bytes
+impl PartialOrd for lalia_core::files::FileKey
+impl PartialOrd for lalia_core::files::OwnPath
+impl PartialOrd for lalia_core::files::PathState
+impl StructuralPartialEq for lalia_core::Asked
+impl StructuralPartialEq for lalia_core::Bytes
 impl StructuralPartialEq for lalia_core::ChatRunState
+impl StructuralPartialEq for lalia_core::Collected
+impl StructuralPartialEq for lalia_core::FileKey
+impl StructuralPartialEq for lalia_core::FileRow
+impl StructuralPartialEq for lalia_core::FolderUse
+impl StructuralPartialEq for lalia_core::Follow
 impl StructuralPartialEq for lalia_core::IncompatibleSqlite
+impl StructuralPartialEq for lalia_core::IncompatibleStore
+impl StructuralPartialEq for lalia_core::ItemPlace
 impl StructuralPartialEq for lalia_core::MaintenanceProblem
+impl StructuralPartialEq for lalia_core::OwnPath
+impl StructuralPartialEq for lalia_core::OwnShare
+impl StructuralPartialEq for lalia_core::PathState
+impl StructuralPartialEq for lalia_core::PlaceData
+impl StructuralPartialEq for lalia_core::ReadFile
+impl StructuralPartialEq for lalia_core::Save
+impl StructuralPartialEq for lalia_core::SaveTo
+impl StructuralPartialEq for lalia_core::SharedContent
+impl StructuralPartialEq for lalia_core::SharedFile
 impl StructuralPartialEq for lalia_core::StalledRun
 impl StructuralPartialEq for lalia_core::StepWorkerOutcome
 impl StructuralPartialEq for lalia_core::Summary
+impl StructuralPartialEq for lalia_core::Unreadable
+impl StructuralPartialEq for lalia_core::UnreadableRecord
+impl StructuralPartialEq for lalia_core::files::Asked
+impl StructuralPartialEq for lalia_core::files::Bytes
+impl StructuralPartialEq for lalia_core::files::Collected
+impl StructuralPartialEq for lalia_core::files::FileKey
+impl StructuralPartialEq for lalia_core::files::FileRow
+impl StructuralPartialEq for lalia_core::files::OwnPath
+impl StructuralPartialEq for lalia_core::files::PathState
+impl StructuralPartialEq for lalia_core::files::PlaceData
+impl StructuralPartialEq for lalia_core::files::Save
+impl StructuralPartialEq for lalia_core::files::SaveTo
+impl StructuralPartialEq for lalia_core::folders::FolderUse
+impl StructuralPartialEq for lalia_core::folders::Follow
+impl StructuralPartialEq for lalia_core::folders::OwnShare
+impl StructuralPartialEq for lalia_core::folders::ReadFile
+impl StructuralPartialEq for lalia_core::folders::SharedContent
+impl StructuralPartialEq for lalia_core::folders::SharedFile
 impl StructuralPartialEq for lalia_core::rebuild::ChatRunState
+impl StructuralPartialEq for lalia_core::search::Words
+impl StructuralPartialEq for lalia_core::store::UnreadableRecord
 impl StructuralPartialEq for lalia_core::sync::Charge
 impl StructuralPartialEq for lalia_core::sync::Chunk
 impl StructuralPartialEq for lalia_core::sync::Confirmation
@@ -465,22 +884,43 @@ impl StructuralPartialEq for lalia_core::sync::Receipt
 impl StructuralPartialEq for lalia_core::sync::Status
 impl StructuralPartialEq for lalia_core::sync::Target
 impl StructuralPartialEq for lalia_core::sync::Waiting
+impl StructuralPartialEq for lalia_core::window::VoiceChoices
 impl StructuralPartialEq for lalia_core::worker::StalledRun
 impl StructuralPartialEq for lalia_core::worker::StepWorkerOutcome
-pub async fn lalia_core::timer::wait_until_due_or_notified(notify: &tokio::sync::Notify, clock: &dyn Clock, due_ms: Option<i64>)
 pub const lalia_core::CURRENT_VIEW_VERSION: u32
+pub const lalia_core::FILE_LIMIT: u64
+pub const lalia_core::FIRST_FORM: u32
+pub const lalia_core::LISTS_BY_THEMSELVES: u64
 pub const lalia_core::MAX_WINDOW_PAGE_SIZE: usize
-pub const lalia_core::REBUILD_BACKOFF_INITIAL_MS: i64
-pub const lalia_core::REBUILD_BACKOFF_MAX_MS: i64
+pub const lalia_core::REBUILD_BACKOFF_INITIAL_MS: u64
+pub const lalia_core::REBUILD_BACKOFF_MAX_MS: u64
 pub const lalia_core::REBUILD_CHUNK_SIZE: usize
+pub const lalia_core::STORE_FORM: u32
+pub const lalia_core::files::FILE_LIMIT: u64
+pub const lalia_core::folders::LISTS_BY_THEMSELVES: u64
 pub const lalia_core::schema::CURRENT_VIEW_VERSION: u32
+pub const lalia_core::schema::FIRST_FORM: u32
 pub const lalia_core::schema::MAX_WINDOW_PAGE_SIZE: usize
 pub const lalia_core::schema::REBUILD_CHUNK_SIZE: usize
-pub const lalia_core::worker::REBUILD_BACKOFF_INITIAL_MS: i64
-pub const lalia_core::worker::REBUILD_BACKOFF_MAX_MS: i64
+pub const lalia_core::schema::STORE_FORM: u32
+pub const lalia_core::worker::REBUILD_BACKOFF_INITIAL_MS: u64
+pub const lalia_core::worker::REBUILD_BACKOFF_MAX_MS: u64
+pub enum lalia_core::Asked
+pub enum lalia_core::Bytes
 pub enum lalia_core::CommitError
+pub enum lalia_core::IncompatibleStore
+pub enum lalia_core::ItemPlace
 pub enum lalia_core::MaintenanceProblem
+pub enum lalia_core::PathState
+pub enum lalia_core::PlaceData
+pub enum lalia_core::Save
 pub enum lalia_core::StepWorkerOutcome
+pub enum lalia_core::files::Asked
+pub enum lalia_core::files::Bytes
+pub enum lalia_core::files::PathState
+pub enum lalia_core::files::PlaceData
+pub enum lalia_core::files::Save
+pub enum lalia_core::search::End
 pub enum lalia_core::store::CommitError
 pub enum lalia_core::sync::Action
 pub enum lalia_core::sync::Confirmation
@@ -492,52 +932,149 @@ pub enum lalia_core::sync::Status
 pub enum lalia_core::sync::Target
 pub enum lalia_core::worker::StepWorkerOutcome
 pub fn lalia_core::clock::unix_now_ms() -> i64
+pub fn lalia_core::film_of(key: &crate::files::FileKey) -> Option<(&[u8], lalia_proto::ids::BlobHash)>
+pub fn lalia_core::fitting(draft: &[(lalia_proto::ids::EventId, Vec<u8>)]) -> usize
 pub fn lalia_core::flush(folder: &std::path::Path) -> anyhow::Result<()>
+pub fn lalia_core::folder_film(chat: lalia_proto::ids::AudienceId, share: &[u8], hash: lalia_proto::ids::BlobHash) -> crate::files::FileKey
+pub fn lalia_core::folders::film_of(key: &crate::files::FileKey) -> Option<(&[u8], lalia_proto::ids::BlobHash)>
+pub fn lalia_core::folders::folder_film(chat: lalia_proto::ids::AudienceId, share: &[u8], hash: lalia_proto::ids::BlobHash) -> crate::files::FileKey
+pub fn lalia_core::folders::is_below(path: &str, folder: &str) -> bool
 pub fn lalia_core::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
+pub fn lalia_core::is_below(path: &str, folder: &str) -> bool
+pub fn lalia_core::is_disk_full(error: &dyn std::error::Error + 'static) -> bool
 pub fn lalia_core::registry::guarded<T>(label: lalia_proto::sync_gate::FeatureLabel, item: &[u8], rules: impl FnOnce() -> T) -> Result<T, Failed>
 pub fn lalia_core::unix_now_ms() -> i64
+pub lalia_core::Bytes::fn may_be_read(self: Self) -> bool
+pub lalia_core::Bytes::fn should_be_here(self: Self) -> bool
 pub lalia_core::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::CoreStore::fn add_download_folder(self: &mut Self, path: &str) -> Result<()>
+pub lalia_core::CoreStore::fn add_draft_file(self: &mut Self, part: u32, chat: AudienceId, feature: FeatureLabel, file: &FileRef, chosen: Chosen) -> Result<bool>
+pub lalia_core::CoreStore::fn add_own_path(self: &mut Self, file: &FileRef, at: &OwnPath) -> Result<()>
 pub lalia_core::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
 pub lalia_core::CoreStore::fn arrival(self: &Self) -> Result<i64>
+pub lalia_core::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, files: &[SharedFile], looked_ms: i64) -> Result<()>
 pub lalia_core::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
+pub lalia_core::CoreStore::fn cancel_file(self: &mut Self, key: &FileKey) -> Result<()>
+pub lalia_core::CoreStore::fn changes(self: &Self) -> u64
 pub lalia_core::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
 pub lalia_core::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
+pub lalia_core::CoreStore::fn chosen_disk(self: &Self, path: &str) -> Result<Option<String>>
 pub lalia_core::CoreStore::fn chunk_size(self: &Self) -> usize
+pub lalia_core::CoreStore::fn collect_files(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>) -> Result<Collected>
 pub lalia_core::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
+pub lalia_core::CoreStore::fn contents_with_paths(self: &Self) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::CoreStore::fn distrust(self: &Self)
+pub lalia_core::CoreStore::fn download_folders(self: &Self) -> Result<Vec<String>>
+pub lalia_core::CoreStore::fn draft_original(self: &Self, number: u32) -> Result<Option<(FileRef, Original)>>
 pub lalia_core::CoreStore::fn drain_checkpoints(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn drop_awaited_share(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn drop_films(self: &mut Self, films: &[FileKey]) -> Result<()>
+pub lalia_core::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
+pub lalia_core::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
 pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
+pub lalia_core::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
+pub lalia_core::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>
+pub lalia_core::CoreStore::fn file_given(self: &mut Self, hash: BlobHash, chats: &[AudienceId]) -> Result<()>
+pub lalia_core::CoreStore::fn file_limit(self: &Self) -> Result<Option<u64>>
+pub lalia_core::CoreStore::fn file_lost(self: &mut Self, hash: BlobHash) -> Result<()>
+pub lalia_core::CoreStore::fn file_reached(self: &Self, chat: AudienceId, hash: BlobHash) -> Result<u64>
+pub lalia_core::CoreStore::fn file_saved(self: &mut Self, key: &FileKey, folder: &str, name: &str) -> Result<bool>
+pub lalia_core::CoreStore::fn file_shown(self: &mut Self, hash: BlobHash) -> Result<()>
+pub lalia_core::CoreStore::fn files(self: &Self) -> Result<Vec<FileRow>>
+pub lalia_core::CoreStore::fn files_deleted(self: &mut Self, gone: &BTreeSet<BlobHash>) -> Result<()>
+pub lalia_core::CoreStore::fn files_may_go(self: &Self, in_use: &BTreeSet<BlobHash>) -> Result<u64>
+pub lalia_core::CoreStore::fn files_read(self: &mut Self, share: &[u8], files: &[ReadFile]) -> Result<()>
+pub lalia_core::CoreStore::fn find_stray_files(self: &mut Self, after: ItemPlace) -> Result<Option<ItemPlace>>
 pub lalia_core::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
+pub lalia_core::CoreStore::fn first_counted(self: &Self, chat: AudienceId, label: FeatureLabel, device: DeviceId, after: i64) -> Result<(Option<i64>, Option<i64>)>
+pub lalia_core::CoreStore::fn first_seen(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, before: Option<(BlobHash, bool)>) -> Result<()>
+pub lalia_core::CoreStore::fn folder(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Option<FolderState>>
+pub lalia_core::CoreStore::fn folder_films(self: &Self) -> Result<Vec<FileKey>>
+pub lalia_core::CoreStore::fn folder_lists(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Vec<FileRow>>
+pub lalia_core::CoreStore::fn follow(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, only_later: Option<&[ListedFile]>) -> Result<()>
+pub lalia_core::CoreStore::fn follow_list(self: &mut Self, chat: AudienceId, share: &[u8], list: BlobHash, files: &[ListedFile], is_there: bool) -> Result<()>
+pub lalia_core::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
+pub lalia_core::CoreStore::fn forget_original(self: &mut Self, number: u32)
+pub lalia_core::CoreStore::fn forget_paths(self: &mut Self) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::CoreStore::fn get_folder_files(self: &mut Self, chat: AudienceId, share: &[u8], chosen: &[FolderFile]) -> Result<()>
+pub lalia_core::CoreStore::fn holds_unshown(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::CoreStore::fn imported<F: FeatureDef>(self: &Self, actor: &CommandActor, event_id: EventId, now_ms: i64, command: &<F>::Command) -> Result<Vec<u8>, CommandRefusal<<F>::Refuse>>
 pub lalia_core::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::CoreStore::fn is_shared(self: &Self, root: &str) -> Result<bool>
+pub lalia_core::CoreStore::fn is_unreadable(self: &Self) -> bool
 pub lalia_core::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
+pub lalia_core::CoreStore::fn leave_share(self: &mut Self, chat: AudienceId, share: &[u8]) -> Result<()>
+pub lalia_core::CoreStore::fn list_seen(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, first: bool) -> Result<()>
+pub lalia_core::CoreStore::fn list_sent(self: &mut Self, share: &[u8], files: &[SharedFile]) -> Result<()>
 pub lalia_core::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
+pub lalia_core::CoreStore::fn lists_in_use(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::CoreStore::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_core::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
 pub lalia_core::CoreStore::fn load_latest_roster(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::CoreStore::fn load_or_create_stream_id(self: &mut Self, generate: impl FnOnce() -> Result<[u8; 16]>) -> Result<[u8; 16]>
+pub lalia_core::CoreStore::fn load_voice_choices(self: &Self) -> Result<VoiceChoices>
+pub lalia_core::CoreStore::fn loaded_folder(self: &Self, share: &[u8]) -> Result<Option<String>>
 pub lalia_core::CoreStore::fn local_author(self: &Self) -> Option<AuthorId>
+pub lalia_core::CoreStore::fn looked_at(self: &mut Self, record: i64) -> Result<()>
 pub lalia_core::CoreStore::fn maintenance_problem(self: &Self) -> Option<MaintenanceProblem>
+pub lalia_core::CoreStore::fn mark_files(self: &mut Self, share: &[u8], files: &[SharedFile]) -> Result<()>
+pub lalia_core::CoreStore::fn missing_on(self: &Self, disk: &str) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::CoreStore::fn name_folder_film(self: &mut Self, film: &FileKey, file: &FolderFile) -> Result<()>
+pub lalia_core::CoreStore::fn name_saved_file(self: &mut Self, key: &FileKey, asked: &str, folder: &str, name: &str) -> Result<bool>
+pub lalia_core::CoreStore::fn named_file(self: &Self, key: &FileKey) -> Result<Option<FileRef>>
+pub lalia_core::CoreStore::fn next_draft_file(self: &mut Self) -> Result<u32>
+pub lalia_core::CoreStore::fn next_unreadable(self: &Self, after: i64) -> Result<Option<UnreadableRecord>>
 pub lalia_core::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T) -> StateObservation<T>
+pub lalia_core::CoreStore::fn offer_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
 pub lalia_core::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::CoreStore::fn own_files(self: &Self) -> Result<u64>
+pub lalia_core::CoreStore::fn own_paths(self: &Self, hash: BlobHash) -> Result<Vec<(OwnPath, PathState)>>
+pub lalia_core::CoreStore::fn own_shares(self: &Self) -> Result<Vec<OwnShare>>
+pub lalia_core::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, path: &str, state: PathState) -> Result<bool>
 pub lalia_core::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
 pub lalia_core::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
 pub lalia_core::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
 pub lalia_core::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::CoreStore::fn remove_draft_file(self: &mut Self, number: u32) -> Result<()>
 pub lalia_core::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
-pub lalia_core::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
+pub lalia_core::CoreStore::fn save_look(self: &mut Self, share: &[u8], files: &[SharedFile], unread: &[String], looked_ms: i64) -> Result<bool>
+pub lalia_core::CoreStore::fn save_voice_choices(self: &mut Self, choices: &VoiceChoices) -> Result<()>
+pub lalia_core::CoreStore::fn search_source(self: &Self, network: NetworkId) -> Result<SearchSource>
+pub lalia_core::CoreStore::fn seen(self: &Self, chat: AudienceId, end: &WindowCursor, arrival: i64) -> Result<Vec<(DeviceId, i64)>>
+pub lalia_core::CoreStore::fn seen_lists(self: &Self) -> Result<BTreeMap<Vec<u8>, (BlobHash, bool)>>
+pub lalia_core::CoreStore::fn set_file_limit(self: &mut Self, limit: Option<u64>) -> Result<()>
+pub lalia_core::CoreStore::fn set_file_reached(self: &mut Self, chat: AudienceId, hash: BlobHash, to: u64) -> Result<()>
+pub lalia_core::CoreStore::fn set_loaded_folder(self: &mut Self, chat: AudienceId, share: &[u8], folder: &str) -> Result<()>
 pub lalia_core::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
+pub lalia_core::CoreStore::fn set_stored_files(self: &mut Self, stored: &[(BlobHash, u64)]) -> Result<bool>
+pub lalia_core::CoreStore::fn shared_contents(self: &Self) -> Result<Vec<SharedContent>>
+pub lalia_core::CoreStore::fn shared_files(self: &Self, share: &[u8]) -> Result<Vec<SharedFile>>
+pub lalia_core::CoreStore::fn shares(self: &Self) -> Result<Vec<(AudienceId, Vec<u8>, FolderState)>>
 pub lalia_core::CoreStore::fn state_rev(self: &Self) -> u64
 pub lalia_core::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
+pub lalia_core::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
+pub lalia_core::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
 pub lalia_core::CoreStore::fn unread_above(self: &Self, chat: AudienceId, feature: FeatureLabel, above: i64, each: impl FnMut(UnreadRow<'_>) -> Result<()>) -> Result<()>
+pub lalia_core::CoreStore::fn unread_files(self: &Self, share: &[u8]) -> Result<Vec<SharedFile>>
+pub lalia_core::CoreStore::fn used_shares(self: &Self) -> Result<BTreeSet<(AudienceId, Vec<u8>)>>
+pub lalia_core::CoreStore::fn uses_of_file(self: &Self, hash: BlobHash) -> Result<Vec<FileRow>>
 pub lalia_core::CoreStore::fn view_version(self: &Self) -> u32
+pub lalia_core::CoreStore::fn want_file(self: &mut Self, key: &FileKey, to: Option<&SaveTo>, disk: Option<&str>) -> Result<Asked>
+pub lalia_core::CoreStore::fn want_lists(self: &mut Self, chat: AudienceId, lists: Vec<(Vec<u8>, FolderList)>, opened: &BTreeSet<Vec<u8>>) -> Result<()>
+pub lalia_core::CoreStore::fn watch_files(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
-pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
+pub lalia_core::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
 pub lalia_core::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
 pub lalia_core::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Result<Option<Projection>, Failed>
 pub lalia_core::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
@@ -546,17 +1083,22 @@ pub lalia_core::FeatureRegistry::fn readable_signed_time(self: &Self, label: Fea
 pub lalia_core::FeatureRegistry::fn register<F: FeatureDef>(self: &mut Self)
 pub lalia_core::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
 pub lalia_core::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
+pub lalia_core::FolderUse::fn name(self: &Self) -> &str
+pub lalia_core::FolderUse::fn of(key: &FileKey) -> Option<Self>
+pub lalia_core::OwnShare::fn place(self: &Self, path: &str) -> PathBuf
 pub lalia_core::RebuildWorker::fn chat_status(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<ChatStatus>
 pub lalia_core::RebuildWorker::fn chat_summary(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, crate::Summary)>
 pub lalia_core::RebuildWorker::fn from_store(store: &CoreStore) -> Result<Self>
-pub lalia_core::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64>
+pub lalia_core::RebuildWorker::fn next_due_ms(self: &Self) -> Option<u64>
 pub lalia_core::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
 pub lalia_core::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
-pub lalia_core::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
-pub lalia_core::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
+pub lalia_core::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, end: &WindowCursor, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
+pub lalia_core::RebuildWorker::fn set_priority(self: &mut Self, chats: Vec<AudienceId>)
+pub lalia_core::RebuildWorker::fn show(self: &mut Self, chats: Vec<AudienceId>)
 pub lalia_core::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
 pub lalia_core::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
-pub lalia_core::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, clock: &dyn Clock) -> (StepWorkerOutcome, Vec<AudienceId>)
+pub lalia_core::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, now_ms: u64) -> (StepWorkerOutcome, Vec<AudienceId>)
+pub lalia_core::Unreadable::fn is_in(error: &anyhow::Error) -> bool
 pub lalia_core::Writer::fn acquire(path: &Path) -> Result<Self>
 pub lalia_core::Writer::fn inspect_sync(self: &Self, config: Config) -> Result<bool>
 pub lalia_core::Writer::fn lost(self: &Self) -> Result<Option<String>>
@@ -564,6 +1106,11 @@ pub lalia_core::Writer::fn mark_lost(self: &Self, folder: &str) -> Result<()>
 pub lalia_core::Writer::fn mark_path(self: &Self) -> Result<PathBuf>
 pub lalia_core::Writer::fn path(self: &Self) -> &Path
 pub lalia_core::Writer::fn wait_until_free(path: &Path) -> Result<()>
+pub lalia_core::files::Bytes::fn may_be_read(self: Self) -> bool
+pub lalia_core::files::Bytes::fn should_be_here(self: Self) -> bool
+pub lalia_core::folders::FolderUse::fn name(self: &Self) -> &str
+pub lalia_core::folders::FolderUse::fn of(key: &FileKey) -> Option<Self>
+pub lalia_core::folders::OwnShare::fn place(self: &Self, path: &str) -> PathBuf
 pub lalia_core::registry::FeatureRegistry::fn aim_entry(self: &Self, label: FeatureLabel, device: DeviceId, event_id: EventId, payload: &[u8]) -> (AimOutcome, i64)
 pub lalia_core::registry::FeatureRegistry::fn fold_item(self: &Self, label: FeatureLabel, item_key: &[u8], rows: &[RawEntryRow<'_>], local_author: Option<AuthorId>) -> Result<Option<Projection>, Failed>
 pub lalia_core::registry::FeatureRegistry::fn from_features(features: impl IntoIterator<Item = FeatureOps>) -> Self
@@ -573,59 +1120,158 @@ pub lalia_core::registry::FeatureRegistry::fn register<F: FeatureDef>(self: &mut
 pub lalia_core::registry::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
 pub lalia_core::registry::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
 pub lalia_core::schema::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::search::Search::fn new(words: Words, chats: impl IntoIterator<Item = AudienceId>) -> Self
+pub lalia_core::search::Search::fn reached(self: &Self) -> Option<i64>
+pub lalia_core::search::SearchReader::fn answer<F: FeatureDef>(self: &mut Self, search: &mut Search, pace: Pace, go_on: impl FnMut() -> bool) -> (Vec<Hit>, End)
+pub lalia_core::search::SearchReader::fn is_unreadable(self: &Self) -> bool
+pub lalia_core::search::SearchSource::fn open(self: Self) -> Result<SearchReader>
+pub lalia_core::search::Words::fn are_in(self: &Self, text: &str) -> bool
+pub lalia_core::search::Words::fn is_empty(self: &Self) -> bool
+pub lalia_core::search::Words::fn marks(self: &Self, text: &str) -> Vec<Range<u32>>
+pub lalia_core::search::Words::fn new(question: &str) -> Self
+pub lalia_core::store::CoreStore::fn add_download_folder(self: &mut Self, path: &str) -> Result<()>
+pub lalia_core::store::CoreStore::fn add_draft_file(self: &mut Self, part: u32, chat: AudienceId, feature: FeatureLabel, file: &FileRef, chosen: Chosen) -> Result<bool>
+pub lalia_core::store::CoreStore::fn add_own_path(self: &mut Self, file: &FileRef, at: &OwnPath) -> Result<()>
 pub lalia_core::store::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
 pub lalia_core::store::CoreStore::fn arrival(self: &Self) -> Result<i64>
+pub lalia_core::store::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, files: &[SharedFile], looked_ms: i64) -> Result<()>
 pub lalia_core::store::CoreStore::fn can_reconstruct_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64) -> Result<bool>
+pub lalia_core::store::CoreStore::fn cancel_file(self: &mut Self, key: &FileKey) -> Result<()>
+pub lalia_core::store::CoreStore::fn changes(self: &Self) -> u64
 pub lalia_core::store::CoreStore::fn chat_run_state(self: &Self, aud: AudienceId) -> Result<Option<ChatRunState>>
 pub lalia_core::store::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
+pub lalia_core::store::CoreStore::fn chosen_disk(self: &Self, path: &str) -> Result<Option<String>>
 pub lalia_core::store::CoreStore::fn chunk_size(self: &Self) -> usize
+pub lalia_core::store::CoreStore::fn collect_files(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>) -> Result<Collected>
 pub lalia_core::store::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
+pub lalia_core::store::CoreStore::fn contents_with_paths(self: &Self) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::store::CoreStore::fn distrust(self: &Self)
+pub lalia_core::store::CoreStore::fn download_folders(self: &Self) -> Result<Vec<String>>
+pub lalia_core::store::CoreStore::fn draft_original(self: &Self, number: u32) -> Result<Option<(FileRef, Original)>>
 pub lalia_core::store::CoreStore::fn drain_checkpoints(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn drop_awaited_share(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn drop_films(self: &mut Self, films: &[FileKey]) -> Result<()>
+pub lalia_core::store::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId, share: &[u8], newest: BlobHash) -> Result<()>
+pub lalia_core::store::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
 pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::store::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
+pub lalia_core::store::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
+pub lalia_core::store::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>
+pub lalia_core::store::CoreStore::fn file_given(self: &mut Self, hash: BlobHash, chats: &[AudienceId]) -> Result<()>
+pub lalia_core::store::CoreStore::fn file_limit(self: &Self) -> Result<Option<u64>>
+pub lalia_core::store::CoreStore::fn file_lost(self: &mut Self, hash: BlobHash) -> Result<()>
+pub lalia_core::store::CoreStore::fn file_reached(self: &Self, chat: AudienceId, hash: BlobHash) -> Result<u64>
+pub lalia_core::store::CoreStore::fn file_saved(self: &mut Self, key: &FileKey, folder: &str, name: &str) -> Result<bool>
+pub lalia_core::store::CoreStore::fn file_shown(self: &mut Self, hash: BlobHash) -> Result<()>
+pub lalia_core::store::CoreStore::fn files(self: &Self) -> Result<Vec<FileRow>>
+pub lalia_core::store::CoreStore::fn files_deleted(self: &mut Self, gone: &BTreeSet<BlobHash>) -> Result<()>
+pub lalia_core::store::CoreStore::fn files_may_go(self: &Self, in_use: &BTreeSet<BlobHash>) -> Result<u64>
+pub lalia_core::store::CoreStore::fn files_read(self: &mut Self, share: &[u8], files: &[ReadFile]) -> Result<()>
+pub lalia_core::store::CoreStore::fn find_stray_files(self: &mut Self, after: ItemPlace) -> Result<Option<ItemPlace>>
 pub lalia_core::store::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
+pub lalia_core::store::CoreStore::fn first_counted(self: &Self, chat: AudienceId, label: FeatureLabel, device: DeviceId, after: i64) -> Result<(Option<i64>, Option<i64>)>
+pub lalia_core::store::CoreStore::fn first_seen(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, before: Option<(BlobHash, bool)>) -> Result<()>
+pub lalia_core::store::CoreStore::fn folder(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Option<FolderState>>
+pub lalia_core::store::CoreStore::fn folder_films(self: &Self) -> Result<Vec<FileKey>>
+pub lalia_core::store::CoreStore::fn folder_lists(self: &Self, chat: AudienceId, share: &[u8]) -> Result<Vec<FileRow>>
+pub lalia_core::store::CoreStore::fn follow(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, only_later: Option<&[ListedFile]>) -> Result<()>
+pub lalia_core::store::CoreStore::fn follow_list(self: &mut Self, chat: AudienceId, share: &[u8], list: BlobHash, files: &[ListedFile], is_there: bool) -> Result<()>
+pub lalia_core::store::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
+pub lalia_core::store::CoreStore::fn forget_original(self: &mut Self, number: u32)
+pub lalia_core::store::CoreStore::fn forget_paths(self: &mut Self) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::store::CoreStore::fn get_folder_files(self: &mut Self, chat: AudienceId, share: &[u8], chosen: &[FolderFile]) -> Result<()>
+pub lalia_core::store::CoreStore::fn holds_unshown(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::store::CoreStore::fn imported<F: FeatureDef>(self: &Self, actor: &CommandActor, event_id: EventId, now_ms: i64, command: &<F>::Command) -> Result<Vec<u8>, CommandRefusal<<F>::Refuse>>
 pub lalia_core::store::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
+pub lalia_core::store::CoreStore::fn is_shared(self: &Self, root: &str) -> Result<bool>
+pub lalia_core::store::CoreStore::fn is_unreadable(self: &Self) -> bool
 pub lalia_core::store::CoreStore::fn item_changed_nr(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8]) -> Result<Option<i64>>
+pub lalia_core::store::CoreStore::fn leave_share(self: &mut Self, chat: AudienceId, share: &[u8]) -> Result<()>
+pub lalia_core::store::CoreStore::fn list_seen(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, first: bool) -> Result<()>
+pub lalia_core::store::CoreStore::fn list_sent(self: &mut Self, share: &[u8], files: &[SharedFile]) -> Result<()>
 pub lalia_core::store::CoreStore::fn listed_chats(self: &Self) -> &std::collections::BTreeSet<AudienceId>
+pub lalia_core::store::CoreStore::fn lists_in_use(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::store::CoreStore::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
 pub lalia_core::store::CoreStore::fn load_key_book(self: &Self) -> Result<PersistedKeyBook>
 pub lalia_core::store::CoreStore::fn load_latest_roster(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_core::store::CoreStore::fn load_or_create_stream_id(self: &mut Self, generate: impl FnOnce() -> Result<[u8; 16]>) -> Result<[u8; 16]>
+pub lalia_core::store::CoreStore::fn load_voice_choices(self: &Self) -> Result<VoiceChoices>
+pub lalia_core::store::CoreStore::fn loaded_folder(self: &Self, share: &[u8]) -> Result<Option<String>>
 pub lalia_core::store::CoreStore::fn local_author(self: &Self) -> Option<AuthorId>
+pub lalia_core::store::CoreStore::fn looked_at(self: &mut Self, record: i64) -> Result<()>
 pub lalia_core::store::CoreStore::fn maintenance_problem(self: &Self) -> Option<MaintenanceProblem>
+pub lalia_core::store::CoreStore::fn mark_files(self: &mut Self, share: &[u8], files: &[SharedFile]) -> Result<()>
+pub lalia_core::store::CoreStore::fn missing_on(self: &Self, disk: &str) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::store::CoreStore::fn name_folder_film(self: &mut Self, film: &FileKey, file: &FolderFile) -> Result<()>
+pub lalia_core::store::CoreStore::fn name_saved_file(self: &mut Self, key: &FileKey, asked: &str, folder: &str, name: &str) -> Result<bool>
+pub lalia_core::store::CoreStore::fn named_file(self: &Self, key: &FileKey) -> Result<Option<FileRef>>
+pub lalia_core::store::CoreStore::fn next_draft_file(self: &mut Self) -> Result<u32>
+pub lalia_core::store::CoreStore::fn next_unreadable(self: &Self, after: i64) -> Result<Option<UnreadableRecord>>
 pub lalia_core::store::CoreStore::fn observe_state<T: Eq>(self: &Self, before: T) -> StateObservation<T>
+pub lalia_core::store::CoreStore::fn offer_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::store::CoreStore::fn open(config: CoreConfig, sync: crate::sync::Config) -> Result<Self>
 pub lalia_core::store::CoreStore::fn open_locked(config: CoreConfig, sync: crate::sync::Config, writer: crate::Writer) -> Result<Self>
+pub lalia_core::store::CoreStore::fn own_files(self: &Self) -> Result<u64>
+pub lalia_core::store::CoreStore::fn own_paths(self: &Self, hash: BlobHash) -> Result<Vec<(OwnPath, PathState)>>
+pub lalia_core::store::CoreStore::fn own_shares(self: &Self) -> Result<Vec<OwnShare>>
+pub lalia_core::store::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, path: &str, state: PathState) -> Result<bool>
 pub lalia_core::store::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::store::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
 pub lalia_core::store::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::store::CoreStore::fn reconstruct_item_at_base(self: &Self, chat: AudienceId, feature: FeatureLabel, item: &[u8], base_nr: i64, expected_fp: Option<&[u8; 32]>) -> Result<Option<ItemRowView>>
 pub lalia_core::store::CoreStore::fn register_feature<F: FeatureDef>(self: &mut Self)
 pub lalia_core::store::CoreStore::fn release_writer(self: &mut Self) -> Result<()>
+pub lalia_core::store::CoreStore::fn remove_draft_file(self: &mut Self, number: u32) -> Result<()>
 pub lalia_core::store::CoreStore::fn save_app_settings(self: &mut Self, settings: &[u8], keep_old: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn save_drafts<F: FeatureDef>(self: &mut Self, chat: AudienceId, drafts: &[(DraftRecord, CommandRequest<<F>::Command>)]) -> Result<()>
-pub lalia_core::store::CoreStore::fn seen(self: &Self, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Option<Vec<(DeviceId, i64)>>>
+pub lalia_core::store::CoreStore::fn save_look(self: &mut Self, share: &[u8], files: &[SharedFile], unread: &[String], looked_ms: i64) -> Result<bool>
+pub lalia_core::store::CoreStore::fn save_voice_choices(self: &mut Self, choices: &VoiceChoices) -> Result<()>
+pub lalia_core::store::CoreStore::fn search_source(self: &Self, network: NetworkId) -> Result<SearchSource>
+pub lalia_core::store::CoreStore::fn seen(self: &Self, chat: AudienceId, end: &WindowCursor, arrival: i64) -> Result<Vec<(DeviceId, i64)>>
+pub lalia_core::store::CoreStore::fn seen_lists(self: &Self) -> Result<BTreeMap<Vec<u8>, (BlobHash, bool)>>
+pub lalia_core::store::CoreStore::fn set_file_limit(self: &mut Self, limit: Option<u64>) -> Result<()>
+pub lalia_core::store::CoreStore::fn set_file_reached(self: &mut Self, chat: AudienceId, hash: BlobHash, to: u64) -> Result<()>
+pub lalia_core::store::CoreStore::fn set_loaded_folder(self: &mut Self, chat: AudienceId, share: &[u8], folder: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn set_local_author(self: &mut Self, author: Option<AuthorId>)
+pub lalia_core::store::CoreStore::fn set_stored_files(self: &mut Self, stored: &[(BlobHash, u64)]) -> Result<bool>
+pub lalia_core::store::CoreStore::fn shared_contents(self: &Self) -> Result<Vec<SharedContent>>
+pub lalia_core::store::CoreStore::fn shared_files(self: &Self, share: &[u8]) -> Result<Vec<SharedFile>>
+pub lalia_core::store::CoreStore::fn shares(self: &Self) -> Result<Vec<(AudienceId, Vec<u8>, FolderState)>>
 pub lalia_core::store::CoreStore::fn state_rev(self: &Self) -> u64
 pub lalia_core::store::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>) -> Result<BTreeMap<i64, Place>>
+pub lalia_core::store::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
+pub lalia_core::store::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
 pub lalia_core::store::CoreStore::fn unread_above(self: &Self, chat: AudienceId, feature: FeatureLabel, above: i64, each: impl FnMut(UnreadRow<'_>) -> Result<()>) -> Result<()>
+pub lalia_core::store::CoreStore::fn unread_files(self: &Self, share: &[u8]) -> Result<Vec<SharedFile>>
+pub lalia_core::store::CoreStore::fn used_shares(self: &Self) -> Result<BTreeSet<(AudienceId, Vec<u8>)>>
+pub lalia_core::store::CoreStore::fn uses_of_file(self: &Self, hash: BlobHash) -> Result<Vec<FileRow>>
 pub lalia_core::store::CoreStore::fn view_version(self: &Self) -> u32
+pub lalia_core::store::CoreStore::fn want_file(self: &mut Self, key: &FileKey, to: Option<&SaveTo>, disk: Option<&str>) -> Result<Asked>
+pub lalia_core::store::CoreStore::fn want_lists(self: &mut Self, chat: AudienceId, lists: Vec<(Vec<u8>, FolderList)>, opened: &BTreeSet<Vec<u8>>) -> Result<()>
+pub lalia_core::store::CoreStore::fn watch_files(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_core::store::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Receiver<u64>
-pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, before: Option<&WindowCursor>, limit: usize, verify_ctx: Option<WindowVerifyCtx<'_>>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::store::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
+pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::store::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
+pub lalia_core::store::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
 pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
+pub lalia_core::sync::Read::fn damaged_chats(self: &Self) -> Result<u64>
 pub lalia_core::sync::Read::fn fingerprint(self: &Self, a: AudienceId, range: Range) -> Result<Fingerprint>
 pub lalia_core::sync::Read::fn generation(self: &Self) -> Result<i64>
 pub lalia_core::sync::Read::fn high_water(self: &Self, a: AudienceId) -> Result<i64>
+pub lalia_core::sync::Read::fn holds_unread(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn inclusions(self: &Self, a: AudienceId, after: i64, limit: usize) -> Result<Vec<Inclusion>>
 pub lalia_core::sync::Read::fn installed(self: &Self, a: AudienceId, sender: DeviceId, key: KeyId) -> Result<bool>
 pub lalia_core::sync::Read::fn installed_count(self: &Self, a: AudienceId) -> usize
+pub lalia_core::sync::Read::fn is_new(self: &Self, a: AudienceId, signer: DeviceId, id: EntryHash, nr: u64) -> Result<bool>
 pub lalia_core::sync::Read::fn job(self: &Self, kind: JobKind, a: Option<AudienceId>, s: Option<DeviceId>) -> Result<Option<Job>>
 pub lalia_core::sync::Read::fn key_base(self: &Self) -> KeyBase
 pub lalia_core::sync::Read::fn keys(self: &Self, a: AudienceId, range: Range, before: Option<Key>, limit: usize) -> Result<Vec<(Key, i64)>>
+pub lalia_core::sync::Read::fn last_without_hole(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Option<u64>>
 pub lalia_core::sync::Read::fn next_job(self: &Self, after: i64) -> Result<Option<Job>>
-pub lalia_core::sync::Read::fn projected(self: &Self, a: AudienceId, device: DeviceId, event: EventId, id: EntryHash) -> Result<Option<(lalia_proto::chat::AuthorId, Vec<u8>)>>
 pub lalia_core::sync::Read::fn readers(self: &Self, a: AudienceId) -> Result<Readers>
 pub lalia_core::sync::Read::fn ready(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn receipt(self: &Self, a: AudienceId, request: &Leave) -> Result<Option<Receipt>>
@@ -638,6 +1284,7 @@ pub lalia_core::sync::Read::fn trust(self: &Self) -> &Trust
 pub lalia_core::sync::Read::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
 pub lalia_core::sync::Read::fn verified(self: &Self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>>
 pub lalia_core::sync::Read::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_core::sync::Read::fn whole_again(self: &Self, at: &mut Marked) -> Result<Option<(AudienceId, SignedEnvelope)>>
 pub lalia_core::sync::Read::fn winner(self: &Self, a: AudienceId, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
 pub lalia_core::sync::Read::fn work(self: &Self, position: &Position) -> Result<Work>
 pub lalia_core::sync::Staged::fn change(self: &Self) -> &trust::Change
@@ -645,36 +1292,53 @@ pub lalia_core::sync::Staged::fn trust(self: &Self) -> &Trust
 pub lalia_core::worker::RebuildWorker::fn chat_status(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<ChatStatus>
 pub lalia_core::worker::RebuildWorker::fn chat_summary(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, crate::Summary)>
 pub lalia_core::worker::RebuildWorker::fn from_store(store: &CoreStore) -> Result<Self>
-pub lalia_core::worker::RebuildWorker::fn next_due_ms(self: &Self) -> Option<i64>
+pub lalia_core::worker::RebuildWorker::fn next_due_ms(self: &Self) -> Option<u64>
 pub lalia_core::worker::RebuildWorker::fn on_access_change(self: &mut Self, store: &CoreStore, audiences: impl IntoIterator<Item = AudienceId>) -> Result<(Vec<AudienceId>, bool)>
 pub lalia_core::worker::RebuildWorker::fn on_start_rebuild(self: &mut Self, store: &CoreStore, aud: AudienceId, version: u32) -> Result<()>
-pub lalia_core::worker::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, item: &ItemRef, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
-pub lalia_core::worker::RebuildWorker::fn set_priority_chat(self: &mut Self, chat: Option<AudienceId>)
+pub lalia_core::worker::RebuildWorker::fn read_marks(self: &Self, store: &CoreStore, chat: AudienceId, end: &WindowCursor, arrival: i64) -> Result<Vec<(DeviceId, i64)>, CommandRefusal<Infallible>>
+pub lalia_core::worker::RebuildWorker::fn set_priority(self: &mut Self, chats: Vec<AudienceId>)
+pub lalia_core::worker::RebuildWorker::fn show(self: &mut Self, chats: Vec<AudienceId>)
 pub lalia_core::worker::RebuildWorker::fn stalled_chats(self: &Self) -> impl Iterator<Item = AudienceId> + '_
 pub lalia_core::worker::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) -> Option<String>
-pub lalia_core::worker::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, clock: &dyn Clock) -> (StepWorkerOutcome, Vec<AudienceId>)
+pub lalia_core::worker::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, now_ms: u64) -> (StepWorkerOutcome, Vec<AudienceId>)
 pub mod lalia_core
 pub mod lalia_core::clock
 pub mod lalia_core::fault
+pub mod lalia_core::files
+pub mod lalia_core::folders
 pub mod lalia_core::rebuild
 pub mod lalia_core::registry
 pub mod lalia_core::schema
+pub mod lalia_core::search
 pub mod lalia_core::store
 pub mod lalia_core::sync
-pub mod lalia_core::timer
 pub mod lalia_core::tx
 pub mod lalia_core::window
 pub mod lalia_core::worker
 pub struct lalia_core::AcceptedEntryWrite
 pub struct lalia_core::ChatRunState
+pub struct lalia_core::Chosen
+pub struct lalia_core::Collected
 pub struct lalia_core::CommitPlanResult
 pub struct lalia_core::CoreConfig
 pub struct lalia_core::CoreStore
 pub struct lalia_core::Failed
 pub struct lalia_core::FeatureRegistry
+pub struct lalia_core::FileKey
+pub struct lalia_core::FileRow
+pub struct lalia_core::FolderUse
+pub struct lalia_core::Follow
 pub struct lalia_core::IncompatibleSqlite
+pub struct lalia_core::Original
+pub struct lalia_core::OwnPath
+pub struct lalia_core::OwnShare
+pub struct lalia_core::ReadFile
+pub struct lalia_core::ReadyPage
 pub struct lalia_core::RebuildWorker
+pub struct lalia_core::SaveTo
 pub struct lalia_core::SentCommandWrite
+pub struct lalia_core::SharedContent
+pub struct lalia_core::SharedFile
 pub struct lalia_core::StagedEnvelopeWrite<R>
 pub struct lalia_core::StalledRun
 pub struct lalia_core::StateObservation<T>
@@ -683,14 +1347,36 @@ pub struct lalia_core::Summary
 pub struct lalia_core::SystemClock
 pub struct lalia_core::TxPlan
 pub struct lalia_core::UnreadRow<'a>
-pub struct lalia_core::WindowVerifyCtx<'a>
+pub struct lalia_core::Unreadable
+pub struct lalia_core::UnreadableRecord
+pub struct lalia_core::WindowVerifyCtx
 pub struct lalia_core::Writer
 pub struct lalia_core::clock::SystemClock
+pub struct lalia_core::files::Chosen
+pub struct lalia_core::files::Collected
+pub struct lalia_core::files::FileKey
+pub struct lalia_core::files::FileRow
+pub struct lalia_core::files::Original
+pub struct lalia_core::files::OwnPath
+pub struct lalia_core::files::SaveTo
+pub struct lalia_core::folders::FolderUse
+pub struct lalia_core::folders::Follow
+pub struct lalia_core::folders::OwnShare
+pub struct lalia_core::folders::ReadFile
+pub struct lalia_core::folders::SharedContent
+pub struct lalia_core::folders::SharedFile
 pub struct lalia_core::rebuild::ChatRunState
 pub struct lalia_core::registry::Failed
 pub struct lalia_core::registry::FeatureRegistry
 pub struct lalia_core::schema::CoreConfig
+pub struct lalia_core::search::Hit
+pub struct lalia_core::search::Pace
+pub struct lalia_core::search::Search
+pub struct lalia_core::search::SearchReader
+pub struct lalia_core::search::SearchSource
+pub struct lalia_core::search::Words
 pub struct lalia_core::store::CoreStore
+pub struct lalia_core::store::UnreadableRecord
 pub struct lalia_core::sync::Charge
 pub struct lalia_core::sync::Chunk
 pub struct lalia_core::sync::Config
@@ -702,6 +1388,7 @@ pub struct lalia_core::sync::Job
 pub struct lalia_core::sync::KeyBase
 pub struct lalia_core::sync::Leave
 pub struct lalia_core::sync::Limits
+pub struct lalia_core::sync::Marked
 pub struct lalia_core::sync::Opened
 pub struct lalia_core::sync::Position
 pub struct lalia_core::sync::Proof
@@ -719,7 +1406,8 @@ pub struct lalia_core::tx::CommitPlanResult
 pub struct lalia_core::tx::SentCommandWrite
 pub struct lalia_core::tx::StagedEnvelopeWrite<R>
 pub struct lalia_core::tx::TxPlan
-pub struct lalia_core::window::WindowVerifyCtx<'a>
+pub struct lalia_core::window::VoiceChoices
+pub struct lalia_core::window::WindowVerifyCtx
 pub struct lalia_core::worker::RebuildWorker
 pub struct lalia_core::worker::StalledRun
 pub trait lalia_core::Clock
@@ -727,24 +1415,49 @@ pub trait lalia_core::clock::Clock
 pub type lalia_core::Place = (i64, Vec<u8>)
 pub type lalia_core::sync::Need = (lalia_proto::ids::DeviceId, lalia_proto::ids::DeviceId, lalia_proto::ids::KeyId)
 pub use lalia_core::AcceptedEntryWrite (= tx::AcceptedEntryWrite)
+pub use lalia_core::Asked (= files::Asked)
+pub use lalia_core::Bytes (= files::Bytes)
 pub use lalia_core::CURRENT_VIEW_VERSION (= schema::CURRENT_VIEW_VERSION)
 pub use lalia_core::ChatRunState (= rebuild::ChatRunState)
+pub use lalia_core::Chosen (= files::Chosen)
 pub use lalia_core::Clock (= clock::Clock)
+pub use lalia_core::Collected (= files::Collected)
 pub use lalia_core::CommitError (= store::CommitError)
 pub use lalia_core::CommitPlanResult (= tx::CommitPlanResult)
 pub use lalia_core::CoreConfig (= schema::CoreConfig)
 pub use lalia_core::CoreStore (= store::CoreStore)
+pub use lalia_core::FILE_LIMIT (= files::FILE_LIMIT)
+pub use lalia_core::FIRST_FORM (= schema::FIRST_FORM)
 pub use lalia_core::Failed (= registry::Failed)
 pub use lalia_core::FeatureRegistry (= registry::FeatureRegistry)
+pub use lalia_core::FileKey (= files::FileKey)
+pub use lalia_core::FileRow (= files::FileRow)
+pub use lalia_core::FolderUse (= folders::FolderUse)
+pub use lalia_core::Follow (= folders::Follow)
 pub use lalia_core::IncompatibleSqlite (= sqlite::IncompatibleSqlite)
+pub use lalia_core::IncompatibleStore (= sync::IncompatibleStore)
+pub use lalia_core::ItemPlace (= ordinary::ItemPlace)
+pub use lalia_core::LISTS_BY_THEMSELVES (= folders::LISTS_BY_THEMSELVES)
 pub use lalia_core::MAX_WINDOW_PAGE_SIZE (= schema::MAX_WINDOW_PAGE_SIZE)
 pub use lalia_core::MaintenanceProblem (= checkpoint::MaintenanceProblem)
+pub use lalia_core::Original (= files::Original)
+pub use lalia_core::OwnPath (= files::OwnPath)
+pub use lalia_core::OwnShare (= folders::OwnShare)
+pub use lalia_core::PathState (= files::PathState)
 pub use lalia_core::Place (= summary::Place)
+pub use lalia_core::PlaceData (= files::PlaceData)
 pub use lalia_core::REBUILD_BACKOFF_INITIAL_MS (= worker::REBUILD_BACKOFF_INITIAL_MS)
 pub use lalia_core::REBUILD_BACKOFF_MAX_MS (= worker::REBUILD_BACKOFF_MAX_MS)
 pub use lalia_core::REBUILD_CHUNK_SIZE (= schema::REBUILD_CHUNK_SIZE)
+pub use lalia_core::ReadFile (= folders::ReadFile)
+pub use lalia_core::ReadyPage (= page::Ready)
 pub use lalia_core::RebuildWorker (= worker::RebuildWorker)
+pub use lalia_core::STORE_FORM (= schema::STORE_FORM)
+pub use lalia_core::Save (= files::Save)
+pub use lalia_core::SaveTo (= files::SaveTo)
 pub use lalia_core::SentCommandWrite (= tx::SentCommandWrite)
+pub use lalia_core::SharedContent (= folders::SharedContent)
+pub use lalia_core::SharedFile (= folders::SharedFile)
 pub use lalia_core::StagedEnvelopeWrite (= tx::StagedEnvelopeWrite)
 pub use lalia_core::StalledRun (= worker::StalledRun)
 pub use lalia_core::StateObservation (= changes::StateObservation)
@@ -754,12 +1467,21 @@ pub use lalia_core::Summary (= summary::Summary)
 pub use lalia_core::SystemClock (= clock::SystemClock)
 pub use lalia_core::TxPlan (= tx::TxPlan)
 pub use lalia_core::UnreadRow (= summary::UnreadRow)
+pub use lalia_core::Unreadable (= unreadable::Unreadable)
+pub use lalia_core::UnreadableRecord (= store::UnreadableRecord)
 pub use lalia_core::WindowVerifyCtx (= window::WindowVerifyCtx)
 pub use lalia_core::Writer (= writer::Writer)
+pub use lalia_core::film_of (= folders::film_of)
+pub use lalia_core::fitting (= page::fitting)
 pub use lalia_core::flush (= lost::flush)
+pub use lalia_core::folder_film (= folders::folder_film)
 pub use lalia_core::guarded (= registry::guarded)
+pub use lalia_core::is_below (= folders::is_below)
+pub use lalia_core::is_disk_full (= sqlite::is_disk_full)
+pub use lalia_core::search::Words (= words::Words)
 pub use lalia_core::sync::Chunk (= directory::Chunk)
 pub use lalia_core::sync::Confirmation (= share::Confirmation)
+pub use lalia_core::sync::Marked (= records::Marked)
 pub use lalia_core::sync::Need (= share::Need)
 pub use lalia_core::sync::Record (= records::Record)
 pub use lalia_core::sync::RecoveryCursor (= recovery::RecoveryCursor)

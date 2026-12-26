@@ -17,16 +17,25 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod changes;
+#[cfg(feature = "convert")]
+mod check;
 mod checkpoint;
 mod classify;
 pub mod clock;
+#[cfg(feature = "convert")]
+pub mod convert;
 mod db;
 mod effective;
 pub mod fault;
 pub mod files;
 mod fold;
+pub mod folders;
 mod lost;
 mod meta;
+mod names;
+mod ordinary;
+mod original;
+mod page;
 #[cfg(any(test, feature = "test-support"))]
 mod work;
 #[cfg(any(test, feature = "test-support"))]
@@ -37,23 +46,31 @@ pub mod rebuild;
 mod refold;
 pub mod registry;
 pub mod schema;
+pub mod search;
 mod sqlite;
 pub mod store;
 mod summary;
 pub mod sync;
-pub mod timer;
 pub mod tx;
+mod unreadable;
 pub mod window;
 pub mod worker;
 mod writer;
 
 pub use changes::StateObservation;
+#[cfg(feature = "convert")]
+pub use check::Checked;
 pub use checkpoint::MaintenanceProblem;
 pub use clock::{Clock, SystemClock, unix_now_ms};
 #[cfg(any(test, feature = "test-support"))]
 pub use fault::StoreFault;
 pub use files::{
-    Asked, Bytes, Collected, FILE_LIMIT, FileKey, FileRow, Original, PlaceData, Save, SaveTo,
+    Asked, Bytes, Chosen, Collected, FILE_LIMIT, FileKey, FileRow, Original, OwnPath, PathState,
+    PlaceData, Save, SaveTo,
+};
+pub use folders::{
+    FolderUse, Follow, LISTS_BY_THEMSELVES, OwnShare, ReadFile, SharedContent, SharedFile, film_of,
+    folder_film, is_below,
 };
 pub use lost::flush;
 #[cfg(any(test, feature = "test-support"))]
@@ -62,15 +79,24 @@ pub use observe::{
     SnapshotCursor, SnapshotEntry, SnapshotItem, SnapshotSent, SnapshotVersion, WorkerObservation,
     snapshot,
 };
+pub use ordinary::ItemPlace;
+pub use page::{Ready as ReadyPage, fitting};
 pub use rebuild::ChatRunState;
 #[cfg(any(test, feature = "test-support"))]
 pub use refold::EntryVisits;
 pub use registry::{Failed, FeatureRegistry, guarded};
-pub use schema::{CURRENT_VIEW_VERSION, CoreConfig, MAX_WINDOW_PAGE_SIZE, REBUILD_CHUNK_SIZE};
-pub use sqlite::IncompatibleSqlite;
-pub use store::{CommitError, CoreStore};
+#[cfg(feature = "convert")]
+pub use schema::unfit_steps;
+pub use schema::{
+    CURRENT_VIEW_VERSION, CoreConfig, FIRST_FORM, MAX_WINDOW_PAGE_SIZE, REBUILD_CHUNK_SIZE,
+    STORE_FORM,
+};
+pub use sqlite::{IncompatibleSqlite, is_disk_full};
+pub use store::{CommitError, CoreStore, UnreadableRecord};
 pub use summary::{Place, Summary, UnreadRow};
+pub use sync::IncompatibleStore;
 pub use tx::{AcceptedEntryWrite, CommitPlanResult, SentCommandWrite, StagedEnvelopeWrite, TxPlan};
+pub use unreadable::Unreadable;
 pub use window::WindowVerifyCtx;
 pub use worker::{
     REBUILD_BACKOFF_INITIAL_MS, REBUILD_BACKOFF_MAX_MS, RebuildWorker, StalledRun,

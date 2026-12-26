@@ -55,6 +55,10 @@ fn two_withdrawals_then_the_same_recheck_commits() {
             let posts = rechecks(&core, &[(a, seed_dev(2))], 5);
             // Intact candidates surround both failures in page order.
             let broken = [posts[1].id, posts[3].id];
+            let db = store(&core);
+            let raw = |id| db.sync().unwrap().record(a, id).unwrap().unwrap().raw;
+            let originals = BTreeMap::from(broken.map(|id| (id, raw(id))));
+            drop(db);
             for id in broken {
                 damage(&core, a, id);
             }
@@ -105,6 +109,26 @@ fn two_withdrawals_then_the_same_recheck_commits() {
             let reopened = launch(&core).await;
             check(&reopened);
             reopened.shutdown().await.unwrap();
+            drop(reopened);
+            if stop.is_some() {
+                continue;
+            }
+            // The right originals come out again. The next start finds them.
+            for id in broken {
+                let fault = DiskCorruption::CorruptSyncRecord {
+                    audience_id: a,
+                    id,
+                    bytes: originals[&id].clone(),
+                };
+                let path = core.path.as_ref().unwrap();
+                assert_eq!(apply_disk_corruption(path, fault).unwrap(), 1);
+            }
+            let mended = launch(&core).await;
+            projections(&mended, &posts, &posts.iter().map(|p| p.id).collect());
+            let (_, entries) = included(&mended, a, true);
+            let listed: BTreeSet<_> = entries.iter().map(|i| i.key.id()).collect();
+            assert!(posts.iter().all(|p| listed.contains(&p.id)));
+            mended.shutdown().await.unwrap();
         }
     });
     trace.observed("N", "restage", "pending", "pageDamage", "committed");

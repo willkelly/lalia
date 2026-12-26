@@ -21,7 +21,6 @@ final Uint8List _key = base64.decode(
 
 /// Call this before anything reads a style of [Lalia].
 Future<void> loadPrivateFonts({AssetBundle? bundle}) async {
-  if (kIsWeb) return;
   final ByteData data;
   try {
     data = await (bundle ?? rootBundle).load(privatePack);

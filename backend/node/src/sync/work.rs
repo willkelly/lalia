@@ -1,5 +1,6 @@
 //! A dispatch runs at most one page. Only a committed cursor makes a
 //! durable page complete; ordering hints are process-local.
+use super::pairs::Key;
 use super::*;
 
 use lalia_contract::StoreDamageRow;
@@ -7,19 +8,14 @@ use lalia_core::StepWorkerOutcome;
 use lalia_core::sync::{JobKind, Opened, Position};
 use lalia_proto::seal::{HistorySealBody, sign_history_seal};
 use lalia_proto::sender_keys::SenderKeyEffect;
+use lalia_proto::sync::pair::Reason;
+use lalia_proto::sync::retry::Retry;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
     Attest,
     Job,
     Rebuild,
-}
-
-/// How a read that met damage reads again.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(super) enum Again {
-    Whole,
-    ShowDamaged,
 }
 
 const CLASSES: [Class; 3] = [Class::Attest, Class::Job, Class::Rebuild];
@@ -34,6 +30,10 @@ pub enum WorkItem {
     SeekAfter(i64),
     Access(AudienceId),
     Rebuild(AudienceId),
+    /// Something that the files could not save or read in the table.
+    Files,
+    /// A record that a walk could not open, or 0 while they cannot be read.
+    Unreadable(i64),
 }
 
 #[derive(Default)]
@@ -42,9 +42,9 @@ pub(crate) struct Work {
     pub(super) attest: BTreeSet<AudienceId>,
     next: usize,
     generation: i64,
-    stalled: BTreeMap<WorkItem, String>,
-    /// The app reads all its failed windows again in its next frame.
-    pub(super) window_failed: bool,
+    pub(super) stalled: BTreeMap<WorkItem, String>,
+    /// The app reads its failed windows and drafts again in its next frame.
+    pub(super) read_failed: bool,
     /// Chats whose view a failed read has rebuilt since the start. A second
     /// failure is not the view's, so it must not start another rebuild.
     pub(super) rebuilt: BTreeSet<AudienceId>,
@@ -58,22 +58,144 @@ impl Work {
     }
 }
 
+/// Wakes the device when only a working store is missing. A fault here must
+/// not wait for the store of a peer, so each kind has its own wait. The one
+/// timer takes the earlier.
+pub(super) struct Timer {
+    pub(super) own: Retry,
+    peers: Retry,
+    /// The folders of the files, which can lie on another disk.
+    pub(super) folders: Retry,
+    clock: Arc<dyn LinkClock>,
+    wake: Arc<Notify>,
+}
+
+impl std::fmt::Debug for Timer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (own, peers, folders) = (&self.own, &self.peers, &self.folders);
+        write!(f, "own {own:?}, peers {peers:?}, folders {folders:?}")
+    }
+}
+
+impl Timer {
+    pub(super) fn new(clock: Arc<dyn LinkClock>) -> Self {
+        Self {
+            own: Retry::default(),
+            peers: Retry::default(),
+            folders: Retry::default(),
+            clock,
+            wake: Arc::default(),
+        }
+    }
+
+    /// Call for each item that a fault of this device stops.
+    pub(super) fn fault(&mut self) {
+        if self.own.fault(self.clock.now(), self.clock.jitter()) {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Call for each pair that a fault of the peer stops.
+    pub(super) fn peer_fault(&mut self) {
+        if self.peers.fault(self.clock.now(), self.clock.jitter()) {
+            self.wake.notify_one();
+        }
+    }
+
+    /// This device's store works. That says nothing about a peer's.
+    fn works(&mut self) {
+        let before = self.due();
+        self.own.reset();
+        if self.due() != before {
+            self.wake.notify_one();
+        }
+    }
+
+    pub(super) fn folder_fault(&mut self) {
+        if self.folders.fault(self.clock.now(), self.clock.jitter()) {
+            self.wake.notify_one();
+        }
+    }
+
+    /// They took something, or a person did what could help.
+    pub(super) fn folders_work(&mut self) {
+        if self.folders.due().is_some() {
+            self.wake.notify_one();
+        }
+        self.folders.reset();
+    }
+
+    pub(super) fn due(&self) -> Option<u64> {
+        let folders = self.folders.due();
+        self.store_due().into_iter().chain(folders).min()
+    }
+
+    pub(super) fn store_due(&self) -> Option<u64> {
+        let kinds = [&self.own, &self.peers];
+        kinds.into_iter().filter_map(Retry::due).min()
+    }
+}
+
 impl Node {
+    pub(super) fn start_timer(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let Ok(state) = self.state.lock() else { return };
+        let wake = state.retry.wake.clone();
+        drop(state);
+        let clock = self.driver.clock.clone();
+        self.tasks.spawn(async move {
+            loop {
+                let Some(node) = weak.upgrade() else { return };
+                let Ok(due) = node.state.lock().map(|s| s.retry.due()) else {
+                    return;
+                };
+                drop(node);
+                let Some(at) = due else {
+                    wake.notified().await;
+                    continue;
+                };
+                tokio::select! {
+                    () = wake.notified() => continue,
+                    () = clock.until(at) => {}
+                }
+                let Some(node) = weak.upgrade() else { return };
+                let retried = node.input(|s| {
+                    s.retry_due();
+                    Ok(())
+                });
+                if retried.await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
     pub(super) fn start_worker(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let Ok(state) = self.state.lock() else { return };
         let notify = state.work.notify.clone();
         drop(state);
-        let clock = self.clock.clone();
+        let clock = self.driver.clock.clone();
         self.tasks.spawn(async move {
             loop {
                 let Some(node) = weak.upgrade() else { return };
-                let turn = node.dispatch(None).await;
+                let turn = {
+                    let _piece = node.pause_work().await;
+                    node.dispatch(None).await
+                };
                 drop(node);
                 match turn {
                     Ok((None, due)) => {
-                        lalia_core::timer::wait_until_due_or_notified(&notify, clock.as_ref(), due)
-                            .await;
+                        let due = async {
+                            match due {
+                                Some(at) => clock.until(at).await,
+                                None => std::future::pending().await,
+                            }
+                        };
+                        tokio::select! {
+                            () = notify.notified() => {}
+                            () = due => {}
+                        }
                     }
                     // The next turn waits for the writer, which runs elsewhere.
                     Ok((Some(_), _)) => {}
@@ -94,11 +216,17 @@ impl Node {
         });
     }
 
+    /// One piece of saved work runs at a time, and none while somebody else
+    /// holds this. Whoever asks first gets it first.
+    pub async fn pause_work(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.piece.lock().await
+    }
+
     /// The class that had the turn, and when more work is due.
     pub(crate) async fn dispatch(
         &self,
         class: Option<Class>,
-    ) -> Result<(Option<Class>, Option<i64>)> {
+    ) -> Result<(Option<Class>, Option<u64>)> {
         self.input(move |s| {
             let ran = s.step(class)?;
             Ok((ran, s.worker.next_due_ms()))
@@ -113,34 +241,78 @@ impl Node {
 }
 
 impl State {
-    /// Under the writer on a successful commit (including authority)
-    /// or a new contact. Restart reconstructs all due work from storage.
-    pub(super) fn work_ready(&mut self) {
-        let window_failed = std::mem::take(&mut self.work.window_failed);
-        if self.work.stalled.is_empty() && !window_failed {
-            return;
+    /// Under the writer after every commit. One that wrote nothing proves
+    /// nothing about the store. Nor does one of a session that has not
+    /// completed: each new session can save the same small thing again, as
+    /// a refused record is, and then fail on a large one.
+    #[track_caller]
+    pub(super) fn saved(&mut self, wrote: bool, by: Option<Key>) {
+        if wrote && by.is_some_and(|pair| self.walks(&pair)) {
+            self.files.has_noted();
+        } else if wrote {
+            self.files.has_committed(std::panic::Location::caller());
+            self.work_ready();
         }
-        let before = self
-            .store
-            .observe_state((self.work.problem(), window_failed));
-        for item in std::mem::take(&mut self.work.stalled).into_keys() {
-            self.reconcile(item);
-        }
-        self.store
-            .finish_observation(before, (self.work.problem(), false));
-        self.work.notify.notify_one();
     }
 
-    /// Signed entries that a read found different from the view. The read has
-    /// to be repeated if this repaired one, or, showing what is damaged, if
-    /// they are intact although the view was already rebuilt.
+    /// The store works again, or a contact is new. So try everything that a
+    /// fault of this device stopped: saved work, attestations, offers and
+    /// pairs. Restart reconstructs all due work from storage.
+    pub(super) fn work_ready(&mut self) {
+        self.retry.works();
+        self.resume();
+    }
+
+    /// No other cause came. The store may work again, so just try.
+    fn retry_due(&mut self) {
+        let now = self.retry.clock.now();
+        let own = self.retry.own.expire(now);
+        let peers = self.retry.peers.expire(now);
+        if self.retry.folders.expire(now) {
+            self.files.try_folders();
+        }
+        // The peer can have started everything again before.
+        if own && !self.resume() {
+            self.retry.own.reset();
+        }
+        if peers {
+            self.retry_pairs(Reason::PeerFailed);
+        }
+        if own || peers {
+            self.progress.send_replace(());
+        }
+    }
+
+    /// Everything that a fault of this device stopped. True if anything was.
+    fn resume(&mut self) -> bool {
+        let read_failed = std::mem::take(&mut self.work.read_failed);
+        let work = !self.work.stalled.is_empty() || read_failed;
+        if work {
+            let before = self.store.observe_state((self.work.problem(), read_failed));
+            for item in std::mem::take(&mut self.work.stalled).into_keys() {
+                self.reconcile(item);
+            }
+            self.store
+                .finish_observation(before, (self.work.problem(), false));
+            self.work.notify.notify_one();
+        }
+        let offers = self.lists.retry_local();
+        if offers {
+            self.wake_network();
+        }
+        let pairs = self.retry_pairs(Reason::Local);
+        work || offers || pairs
+    }
+
+    /// Signed entries that a read found different from the view. True if they
+    /// are intact although the view was already rebuilt: the read is then
+    /// repeated, showing what is damaged.
     pub(super) fn view_damaged(
         &mut self,
         chat: AudienceId,
         rows: &[StoreDamageRow],
-    ) -> Result<Option<Again>> {
+    ) -> Result<bool> {
         let mut intact = true;
-        let mut repaired = false;
         for row in rows {
             if let (Ok(d), Ok(e)) = (
                 row.device_raw.as_slice().try_into(),
@@ -148,32 +320,53 @@ impl State {
             ) {
                 let (device, event) = (DeviceId::from_bytes(d), EventId::from_bytes(e));
                 let mut passes = 0;
-                let original = self.restage(|s| {
+                self.restage(|s| {
                     passes += 1;
                     s.check_winner(chat, device, event)
                 })?;
                 // A second pass follows only on a withdrawal, which also
                 // folds the item again.
                 intact &= passes == 1;
-                if let Some(original) = original {
-                    repaired |= self.repair_payload(chat, event, original)?;
-                }
             }
         }
-        if repaired {
-            return Ok(Some(Again::Whole));
-        }
         if !intact {
-            return Ok(None);
+            return Ok(false);
         }
         if self.work.rebuilt.contains(&chat) {
-            return Ok(Some(Again::ShowDamaged));
+            return Ok(true);
         }
         self.store.rebuild_view(chat, self.store.view_version())?;
         self.work.rebuilt.insert(chat);
         self.reconcile(WorkItem::Rebuild(chat));
         self.work.notify.notify_one();
-        Ok(None)
+        Ok(false)
+    }
+
+    /// Hold one record that a walk could not open against its id, as a read
+    /// does. A damaged one is marked, so that a peer gives a good copy.
+    fn look_at_unreadable(&mut self) -> Result<bool> {
+        let (mut after, mut waits) = (0, false);
+        while self.worker.unreadable && !self.work.stalled.contains_key(&WorkItem::Unreadable(0)) {
+            let next = self.store.next_unreadable(after);
+            let Some(found) = next.inspect_err(|e| self.stall(WorkItem::Unreadable(0), e))? else {
+                self.worker.unreadable = waits;
+                break;
+            };
+            after = found.record;
+            let item = WorkItem::Unreadable(found.record);
+            if self.work.stalled.contains_key(&item) {
+                waits = true;
+                continue;
+            }
+            self.restage(|s| {
+                let Some(id) = found.id else { return Ok(None) };
+                s.store.sync()?.verified(found.chat, id)
+            })
+            .and_then(|_| self.store.looked_at(found.record))
+            .inspect_err(|e| self.stall(item, e))?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     // Failure here cannot undo the committed access change or rebuild.
@@ -189,17 +382,28 @@ impl State {
                 self.worker
                     .on_start_rebuild(&self.store, a, self.store.view_version())
             }
+            WorkItem::Files => {
+                self.files.go_on();
+                return;
+            }
             // The dispatcher picks these up again from their queues.
-            WorkItem::Attest(_) | WorkItem::Job(_) | WorkItem::SeekAfter(_) => return,
+            WorkItem::Attest(_)
+            | WorkItem::Job(_)
+            | WorkItem::SeekAfter(_)
+            | WorkItem::Unreadable(_) => return,
         };
         if let Err(error) = result {
             self.stall(item, &error);
         }
     }
 
-    fn stall(&mut self, item: WorkItem, error: &anyhow::Error) {
+    pub(super) fn stall(&mut self, item: WorkItem, error: &anyhow::Error) {
         let before = self.store.observe_state(self.work.problem());
+        if item == WorkItem::Files {
+            self.files.stop(&format!("{error:#}"));
+        }
         self.work.stalled.insert(item, format!("{error:#}"));
+        self.retry.fault();
         self.store.finish_observation(before, self.work.problem());
         self.progress.send_replace(());
     }
@@ -256,12 +460,17 @@ impl State {
                     .inspect_err(|e| self.stall(WorkItem::Job(position.generation), e))?;
             }
             Class::Rebuild => {
-                let (result, _) = self.worker.step_once(&mut self.store, self.clock.as_ref());
+                if self.look_at_unreadable()? {
+                    return Ok(true);
+                }
+                let before = self.store.changes();
+                let now = self.retry.clock.now();
+                let (result, _) = self.worker.step_once(&mut self.store, now);
                 if matches!(
                     result,
                     StepWorkerOutcome::Progressed { .. } | StepWorkerOutcome::Finished { .. }
                 ) {
-                    self.work_ready();
+                    self.saved(self.store.changes() > before, None);
                 }
                 return Ok(!matches!(result, StepWorkerOutcome::Idle));
             }
@@ -323,16 +532,12 @@ impl State {
             let keys = self.keys()?.context("missing signing key book")?;
             for &need in &page.missing {
                 wraps.push(
-                    keys.share_wrap(read.trust(), a, need, os_bytes()?)
+                    keys.share_wrap(read.trust(), a, need, self.entropy.bytes()?)
                         .map_err(|error| anyhow::anyhow!("share wrap: {error:?}"))?,
                 );
             }
         }
-        self.apply(Action::Share {
-            page,
-            wraps,
-            received_ms: self.clock.now_ms(),
-        })?;
+        self.apply(Action::Share { page, wraps })?;
         Ok(())
     }
 
@@ -400,10 +605,7 @@ impl State {
                 chunk_index: None,
                 sealed_entries: work.seal,
             };
-            Some((
-                sign_history_seal(&self.signing, &body)?,
-                self.clock.now_ms(),
-            ))
+            Some(sign_history_seal(&self.signing, &body)?)
         };
         plan.sync = Some(Action::Page {
             position: position.clone(),

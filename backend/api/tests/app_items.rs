@@ -13,6 +13,7 @@ use lalia_node::{
     EventId, FeatureDef, FeatureLabel, ItemAim, ItemRowView, MemberId, NetworkId,
     TypedRosterRequest, derive_personal_replica_id,
 };
+use ring::digest::{SHA256, digest};
 use tokio::runtime::Runtime;
 
 const LIMIT: u32 = 200;
@@ -20,7 +21,8 @@ const REBUILD: &str = "UPDATE chats SET version=1";
 /// Saving fails, as on a full disk.
 const FAULT: &str = "CREATE TRIGGER fault BEFORE INSERT ON sent
     BEGIN SELECT RAISE(ABORT, 'fault'); END";
-/// The chat stays unprepared, which only a setting does not mind.
+/// The chat stays unprepared. Settings and new polls, which refer to nothing
+/// in it, do not mind.
 const STUCK: &str = "UPDATE chats SET version=1 WHERE chat IN (SELECT chat FROM listed_chats);
     CREATE TRIGGER fault BEFORE UPDATE OF next ON chats WHEN OLD.next IS NOT NULL
     BEGIN SELECT RAISE(ABORT, 'fault'); END";
@@ -82,6 +84,7 @@ enum Shown {
         edited: bool,
         withdrawn: bool,
         reactions: BTreeSet<String>,
+        poll: Option<Poll>,
     },
     Damaged,
 }
@@ -96,12 +99,31 @@ const LEVELS: [Option<AlertLevelDto>; 4] = [
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Post(String, Option<String>),
-    Edit(String, String),
+    /// The message, its new text and the fingerprint of the one that was seen.
+    Edit(String, String, String),
     Withdraw(String),
     React(String, bool),
+    Poll(String, bool),
+    Vote(String, Vec<u32>),
+    Close(String, bool),
     Read(String),
     Alert(Option<AlertLevelDto>),
     Dim(bool),
+}
+
+/// Both devices are one member, so there is one vote.
+#[derive(Clone, Debug, PartialEq)]
+struct Poll {
+    several: bool,
+    vote: BTreeSet<u32>,
+    closed: bool,
+    seen: Option<Vec<u32>>,
+}
+
+impl Poll {
+    fn counts(&self) -> Vec<u32> {
+        (0..3).map(|n| u32::from(self.vote.contains(&n))).collect()
+    }
 }
 
 /// A command that was saved, to be sent again later.
@@ -145,6 +167,7 @@ fn watch(id: u64, general: &str, personal: &str) -> (App, SessionFrameDto) {
         feature,
         item: None,
         limit: LIMIT,
+        at: None,
     };
     show_windows(id, 1, windows.map(window).to_vec(), vec![]).unwrap();
     let mut frames = App::open(id);
@@ -306,6 +329,7 @@ impl World {
             feature: list.feature,
             item: Some(row.id.clone()),
             limit: 1,
+            at: None,
         };
         let alone = read_window(self.devices[at].id, &request);
         let damaged = row.status == RowStatusDto::Damaged;
@@ -376,14 +400,27 @@ impl World {
             settings.status.state
         };
         let (id, chat) = (self.devices[at].id, self.general.clone());
-        let commit = || do_save_drafts(id, chat.clone(), Vec::new()).unwrap();
+        let commit = |text: &str| {
+            let draft = DraftDto {
+                chat_id_hex: chat.clone(),
+                item_hex: String::new(),
+                action_id: text.to_owned(),
+                text: text.to_owned(),
+                base_fp_hex: String::new(),
+                files: Vec::new(),
+            };
+            do_save_drafts(id, chat.clone(), vec![draft]).unwrap();
+        };
         let failed = settings(self) == StateDto::Failed;
-        for (broken, state) in [(true, StateDto::Failed), (false, StateDto::Ready)] {
+        for (broken, state, text) in [
+            (true, StateDto::Failed, "first"),
+            (false, StateDto::Ready, "second"),
+        ] {
             if !broken {
                 self.sql(at, MENDED);
             }
             let frames = &mut self.devices[at].frames;
-            let answer = frames.during(commit).flatten();
+            let answer = frames.during(|| commit(text)).flatten();
             if failed {
                 // The node may commit work of its own, and that heals it too.
                 assert!(answer.is_some() || !broken, "not read again");
@@ -411,17 +448,27 @@ impl World {
         let (id, chat, action) = (self.devices[at].id, self.general.clone(), action.to_owned());
         let personal = self.personal.clone();
         // A read names the page that is on the screen when it is asked for.
-        let page = match ask {
-            Ask::Read(_) => window(&self.devices[at].latest, FeatureDto::Chat).arrival,
-            _ => 0,
+        let (page, place) = match ask {
+            Ask::Read(item) => {
+                let page = window(&self.devices[at].latest, FeatureDto::Chat);
+                let row = rows(page).iter().find(|r| r.id == *item).unwrap();
+                (page.arrival, row.at.clone())
+            }
+            _ => (0, String::new()),
         };
         let ask = ask.clone();
         move || match ask {
             Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, Vec::new()),
-            Ask::Edit(item, text) => do_edit_post(id, chat, action, item, text),
+            Ask::Edit(item, text, seen) => do_edit_post(id, chat, action, item, text, Some(seen)),
             Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
-            Ask::Read(item) => do_mark_read(id, personal, chat, action, item, page),
+            Ask::Poll(text, several) => {
+                let choices = ["a", "b", "c"].map(String::from).into();
+                do_send_poll(id, chat, action, text, choices, several)
+            }
+            Ask::Vote(item, choices) => do_vote(id, chat, action, item, choices),
+            Ask::Close(item, on) => do_close_poll(id, chat, action, item, on),
+            Ask::Read(_) => do_mark_read(id, personal, chat, action, place, page),
             Ask::Alert(level) => do_set_alert(id, personal, Some(chat), action, level),
             Ask::Dim(on) => do_set_dim(id, personal, chat, action, on),
         }
@@ -429,7 +476,12 @@ impl World {
 
     /// Both devices are of one member, who has nothing unread and so writes
     /// no mark.
-    fn read(&self, at: usize, action: &str, ask: &Ask) {
+    fn read(&mut self, at: usize, action: &str, ask: &Ask) {
+        let Ask::Read(item) = ask else {
+            unreachable!("only a read has a place")
+        };
+        // Nobody can see a row before the window has it.
+        self.wait(at, |_, rows| rows.iter().any(|r| r.id == *item));
         let answer = self.send(at, action, ask).unwrap();
         assert_eq!((answer.refusal, answer.item), (None, None), "{ask:?}");
     }
@@ -441,39 +493,67 @@ impl World {
         let item = answer.item.unwrap();
         let slot = |name| format!("{}{}", hex::encode(name), self.general);
         match &ask {
-            Ask::Post(text, reply_to) => {
+            Ask::Post(text, _) | Ask::Poll(text, _) => {
                 // The whole key, so that nothing has to be looked up to use it.
                 assert!(item.starts_with(&self.devices[at].key), "{item}");
                 assert_eq!(item.len(), 96, "{item}");
                 let message = Shown::Message {
                     text: text.clone(),
-                    reply_to: reply_to.clone(),
+                    reply_to: if let Ask::Post(_, reply_to) = &ask {
+                        reply_to.clone()
+                    } else {
+                        None
+                    },
                     edited: false,
                     withdrawn: false,
                     reactions: BTreeSet::new(),
+                    poll: if let Ask::Poll(_, several) = ask {
+                        Some(Poll {
+                            several,
+                            vote: BTreeSet::new(),
+                            closed: false,
+                            seen: None,
+                        })
+                    } else {
+                        None
+                    },
                 };
                 assert!(self.rows.insert(item.clone(), message).is_none());
             }
-            Ask::Edit(target, _) | Ask::Withdraw(target) | Ask::React(target, _) => {
+            Ask::Edit(target, ..)
+            | Ask::Withdraw(target)
+            | Ask::React(target, _)
+            | Ask::Vote(target, _)
+            | Ask::Close(target, _) => {
                 assert_eq!(&item, target);
                 let Some(Shown::Message {
                     text,
                     edited,
                     withdrawn,
                     reactions,
+                    poll,
                     ..
                 }) = self.rows.get_mut(target)
                 else {
                     panic!("{ask:?} changed no message");
                 };
                 match &ask {
-                    Ask::Edit(_, new) => (*text, *edited) = (new.clone(), true),
+                    Ask::Edit(_, new, _) => (*text, *edited) = (new.clone(), true),
                     Ask::React(_, true) => drop(reactions.insert("🔥".into())),
                     Ask::React(_, false) => reactions.clear(),
+                    Ask::Vote(_, new) => {
+                        poll.as_mut().unwrap().vote = new.iter().copied().collect();
+                    }
+                    Ask::Close(_, on) => {
+                        let poll = poll.as_mut().unwrap();
+                        poll.closed = *on;
+                        poll.seen = on.then(|| poll.counts());
+                    }
                     _ => {
                         *withdrawn = true;
                         text.clear();
                         reactions.clear();
+                        *poll = None;
                     }
                 }
             }
@@ -561,9 +641,32 @@ impl World {
         let ids: Vec<_> = self.rows.keys().collect();
         let id = ids[pick(tc, ids.len())].clone();
         let text = format!("text-{}", self.actions);
-        match pick(tc, 7) {
+        let vote = [vec![], vec![0], vec![2], vec![0, 1], vec![1, 3]];
+        match pick(tc, 13) {
+            7 | 8 => Ask::Poll(text, tc.draw(gs::booleans())),
+            // Mostly a poll, if there is one.
+            n @ 9..=12 => {
+                let polls: Vec<_> = (self.rows.iter())
+                    .filter(|(_, row)| matches!(row, Shown::Message { poll: Some(_), .. }))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let id = match polls.len() {
+                    0 => id,
+                    len => polls[pick(tc, len)].clone(),
+                };
+                match n {
+                    12 => Ask::Close(id, tc.draw(gs::booleans())),
+                    _ => Ask::Vote(id, vote[pick(tc, vote.len())].clone()),
+                }
+            }
             0 => Ask::Post(text, Some(id)),
-            1 => Ask::Edit(id, text),
+            1 => {
+                let seen = match &self.rows[&id] {
+                    Shown::Message { text, .. } => hex::encode(digest(&SHA256, text.as_bytes())),
+                    Shown::Damaged => String::new(),
+                };
+                Ask::Edit(id, text, seen)
+            }
             2 => Ask::Withdraw(id),
             3 => Ask::React(id, tc.draw(gs::booleans())),
             4 => Ask::Read(id),
@@ -575,18 +678,37 @@ impl World {
     /// An ID that is no message is refused before anything is asked.
     fn damaged(&self, ask: &Ask) -> bool {
         let (Ask::Post(_, Some(id))
-        | Ask::Edit(id, _)
+        | Ask::Edit(id, ..)
         | Ask::Withdraw(id)
         | Ask::React(id, _)
-        | Ask::Read(id)) = ask
+        | Ask::Vote(id, _)
+        | Ask::Close(id, _)) = ask
         else {
             return false;
         };
         self.rows.get(id) == Some(&Shown::Damaged)
     }
 
+    /// Chat itself refuses it, whenever it is asked now.
+    fn forbidden(&self, ask: &Ask) -> bool {
+        let (Ask::Vote(id, _) | Ask::Close(id, _)) = ask else {
+            return self.deleted(ask);
+        };
+        let Shown::Message {
+            poll: Some(poll), ..
+        } = &self.rows[id]
+        else {
+            return true;
+        };
+        let Ask::Vote(_, choices) = ask else {
+            return false;
+        };
+        let known = choices.iter().all(|&n| n < 3);
+        poll.closed || !known || (choices.len() > 1 && !poll.several)
+    }
+
     fn deleted(&self, ask: &Ask) -> bool {
-        let (Ask::Edit(id, _) | Ask::React(id, true)) = ask else {
+        let (Ask::Edit(id, ..) | Ask::React(id, true)) = ask else {
             return false;
         };
         matches!(
@@ -603,12 +725,22 @@ impl World {
         if self.damaged(&ask) {
             tc.event("damaged target");
             assert!(self.send(at, &action, &ask).is_err());
-        } else if self.deleted(&ask) {
+        } else if self.forbidden(&ask) {
             self.refused(at, &action, &ask, RefusalKindDto::Feature);
         } else if let Ask::Read(_) = ask {
             self.read(at, &action, &ask);
         } else {
+            self.over_newer(at, &action, &ask);
             self.ask(at, action, ask);
+        }
+    }
+
+    /// The person saw another text than the message has now. That writes
+    /// nothing, and the same action can be done once they have seen it.
+    fn over_newer(&self, at: usize, action: &str, ask: &Ask) {
+        if let Ask::Edit(id, text, _) = ask {
+            let ask = Ask::Edit(id.clone(), text.clone(), "0".repeat(64));
+            self.refused(at, action, &ask, RefusalKindDto::Changed);
         }
     }
 }
@@ -636,6 +768,18 @@ fn shown(row: &ItemRowDto) -> Shown {
         edited: body.edited,
         withdrawn: row.status == RowStatusDto::Deleted,
         reactions: body.reactions.iter().map(|r| r.emoji.clone()).collect(),
+        poll: body.poll.as_ref().map(|poll| {
+            assert_eq!(poll.choices, ["a", "b", "c"]);
+            assert!(!poll.newer && poll.votes.iter().all(|vote| vote.mine));
+            assert!(poll.votes.len() <= 1 && [1, 3].contains(&poll.most));
+            let mine = poll.votes.first();
+            Poll {
+                several: poll.most == 3,
+                vote: mine.iter().flat_map(|v| v.choices.clone()).collect(),
+                closed: poll.closed,
+                seen: poll.seen.clone(),
+            }
+        }),
     }
 }
 
@@ -680,9 +824,12 @@ fn altered(ask: &Ask, other: &str) -> Ask {
     let other = other.to_owned();
     match ask.clone() {
         Ask::Post(text, reply) => Ask::Post(text + "!", reply),
-        Ask::Edit(id, text) => Ask::Edit(id, text + "!"),
+        Ask::Edit(id, text, seen) => Ask::Edit(id, text + "!", seen),
         Ask::Withdraw(_) => Ask::Withdraw(other),
         Ask::React(id, on) => Ask::React(id, !on),
+        Ask::Poll(text, several) => Ask::Poll(text, !several),
+        Ask::Vote(id, choices) => Ask::Vote(id, if choices.is_empty() { vec![0] } else { vec![] }),
+        Ask::Close(id, on) => Ask::Close(id, !on),
         Ask::Read(_) => unreachable!("a read is not saved as a command"),
         Ask::Alert(level) => Ask::Alert(match level {
             None => Some(AlertLevelDto::Nothing),
@@ -738,17 +885,18 @@ fn one_answer(tc: TestCase, at_once: &mut u32) {
             continue;
         }
         let setting = matches!(ask, Ask::Alert(_) | Ask::Dim(_));
-        let deleted = w.deleted(&ask);
+        let deleted = w.forbidden(&ask);
         match pick(&tc, 8) {
             0 => {
-                let unknown = Ask::Edit("ff".repeat(48), "x".into());
+                let unknown = Ask::Edit("ff".repeat(48), "x".into(), "0".repeat(64));
                 w.refused(0, &action, &unknown, RefusalKindDto::NotFound);
                 let large = Ask::Post("x".repeat(300_000), None);
                 w.refused(0, &action, &large, RefusalKindDto::TooLarge);
             }
             1 => w.restart(0, ""),
             fault @ 2..=3 if !deleted => {
-                let stuck = fault == 2 && !setting;
+                let free = setting || matches!(ask, Ask::Poll(..));
+                let stuck = fault == 2 && !free;
                 tc.event(if stuck { "unprepared" } else { "disk error" });
                 w.restart(0, if stuck { STUCK } else { FAULT });
                 w.refused(0, &action, &ask, RefusalKindDto::Later);
@@ -756,6 +904,13 @@ fn one_answer(tc: TestCase, at_once: &mut u32) {
                 w.restart(0, "DROP TRIGGER fault");
                 w.compare_at(0);
                 saved.push(w.ask(0, action, ask));
+            }
+            5 if matches!(ask, Ask::Poll(..)) => {
+                tc.event("new poll, unprepared");
+                w.restart(0, STUCK);
+                saved.push(w.ask(0, action, ask));
+                answer_again(&tc, &w, &saved);
+                w.restart(0, "DROP TRIGGER fault");
             }
             4 if !setting && !deleted => {
                 tc.event("access lost");
@@ -790,7 +945,10 @@ fn one_answer(tc: TestCase, at_once: &mut u32) {
                 assert_eq!(one.item.as_ref(), Some(&saved[saved.len() - 2].item));
             }
             _ if deleted => drop(w.refused(0, &action, &ask, RefusalKindDto::Feature)),
-            _ => saved.push(w.ask(0, action, ask)),
+            _ => {
+                w.over_newer(0, &action, &ask);
+                saved.push(w.ask(0, action, ask));
+            }
         }
         answer_again(&tc, &w, &saved);
         w.compare_at(0);

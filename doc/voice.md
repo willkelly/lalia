@@ -6,69 +6,295 @@ native client speaks the same protocol and uses the same mixing rules.
 
 ## Joining and leaving
 
-Start a one-to-one call from Friends or a DM. Join a group from **Voice**
-in the sidebar, attached to General or a native network channel. Show the
-audience before joining: the two accounts for a call, or all current
-members eligible for that channel for a room. Watching a stream never
-joins voice. A call stays visible while moving between chats. The footer
-shows the room, mic state, mute, deafen and leave. Open the participant
-count to message someone, or **Audio** to change devices on Linux.
-**Hold to talk** uses the same permission as Unmute. Hold the button
-or focus it and hold Space; release, Escape or loss of window focus
-requests mute even while permission is pending.
+Voice belongs to a chat: General, a channel or a private chat. Join it in
+the chat's header or under **Voice** in the sidebar, which shows who is
+there before I join. Nobody is rung. Beside **Join** stands what my
+microphone does then, and I am in one place at a time. The bar at the
+bottom stays while I move between chats. It shows the place, my
+microphone, the sound, mute and leave, the people with a volume for each,
+and **Audio** to change devices on Linux.
 
-Planned: local volume per person and noise control.
-Show who is speaking from locally decoded audio, never from a peer's
-claim. Don't use colour or hover as the only indication.
+There is no automatic unmute: not on a route change nor on a press that
+began before. Nothing brings me back into voice by itself, neither a
+restart nor waking up. No sound, transcription or notice of voice goes
+into history, archives, logs or diagnostics.
 
-One call per installation. A pure reducer in `backend/core/src/voice.rs`,
-driven by the peer, owns a local generation. Every
-permission result, stream, device callback and UI action carries it.
+### The screens on the new core
 
-| State | Event | Result |
+The core decides and tells everything in one frame: my part, the people of
+each place and the newest notice. The app keeps only what no core can
+know: which press is down, and which notice was shown. In particular it
+shows my microphone only from the frame, never from what was pressed.
+`app/lib/ui/voice_model.dart` holds the rules, `app/test/voice_test.dart`
+draws histories of them. This table is the screen's part of table 2.5 of
+the design of live sessions.
+
+| State or event | On the screen | What the app does |
 | --- | --- | --- |
-| Idle | eligible invitation | Ringing; no capture or playback of remote media |
-| Idle | dial or join | Connecting; ask for a seat, muted |
-| Ringing | accept | Connecting |
-| Ringing | decline, cancellation, expiry, block or link loss | Idle; invalidate offer |
-| Connecting | seat confirmed | Listening; show missing pairs as disconnected |
-| Connecting | refused, full, cancelled or expired | Idle; show why |
-| Listening | explicit unmute, current interval and eligible route, no unanswered outgoing invitation | Permission pending; request mic and start the selected input with transmission gated |
-| Listening | unmute on gated route | Listening; explain route limitation |
-| Talking or permission pending | route gated | Listening; close gate and invalidate request before changing device |
-| Permission pending | permission and input ready for this generation and request | Talking; open the capture gate |
-| Permission pending | cancel, denial or input failure | Listening; invalidate the request |
-| Permission pending | permission timer expires (30 seconds) | Listening; invalidate the request, show how to try again |
-| Talking | mute, input lost, permission revoked or interruption | Close the capture gate immediately, drop queued input and return to Listening |
-| Joined | deafen | Deafened; mute, cancel pending capture, silence incoming voice, keep media controls independent |
-| Deafened | undeafen | Listening, still muted |
-| Deafened | unmute | Deafened; require undeafen first |
-| Any non-idle | invite | Same phase; decline busy, do not ring |
-| Joined | output or audio focus lost | Suspended; close capture and flush |
-| Suspended | newer output loss | Stay suspended; revalidate the new loss under the same suspension request and original deadline |
-| Suspended | route and authority revalidated / failure or 30 seconds elapsed | Listening or Deafened / Idle |
-| Suspended | deafen or unmute | Suspended; remember deafen, refuse unmute |
-| Joined or suspended | peer endpoint replaced | Same phase; deliver replacement to the pair reducer, keeping suspended media gated |
-| Any | runnerClosed | Idle; close all gates, invalidate generation and notify peers |
-| Any | leave, replaced locally, local removal, invalid authority, profile change or shutdown | Invalidate generation, stop devices, flush queues, close bindings, return to Idle |
+| Not in voice | Join in the header and in each place in the sidebar | |
+| The channel is archived | No Join, also into the room of a film there. Whoever is in it stays, and can leave | Nothing: a device that does not know of it yet may still join |
+| Join pressed, no frame yet | Nothing changes | Asks once per press. The core takes a second one for the same place as nothing |
+| Join asked for a device that is no member's, as a bridge | It has no screen. The others do not see or hear it, also if it says that it joined | The core refuses it like a chat that I may not write in: "no access" |
+| Joined, sound starting | The bar with the state of the microphone (see "Three ways to talk") and "Starting sound…" | Fetches the two sockets of this join once and gives them to the runner |
+| Joining a second place while in one | The old place until the frame says otherwise | The core leaves the first. A key held down is let go: a press belongs to the join it was made in |
+| Microphone closed | "You are muted", a crossed microphone on **Unmute** | |
+| Microphone starting: its stream is asked for or open, and no sound has come yet, or its source sleeps | "Mic starting", three dots on **Mute** | Nothing. There is no limit in time. Mute closes it |
+| Microphone open: sound has arrived | "Listening, not sending", or "Sending" while sound leaves (see "Three ways to talk") | |
+| Nobody hears me, and I did not choose it | What is wrong, instead of "You are muted" (see "Three ways to talk") | The button stays in reach and tries again |
+| Listen only | "Listen only" | The same |
+| No sound device, or the sound worker ends | Not in voice, and a notice | The runner closes both sockets when the worker returns. That is how the core learns of it |
+| The node's network connection closes by itself | Not in voice, and "The connection was lost, so you left voice." | The core leaves at once, with this reason. The node opens another endpoint by itself, and until I join again I am in no place |
+| Sound lost and back (speaker unplugged) | "Starting sound…" in the same place. The microphone is closed for as long | Nothing. The join and its sockets stay, a held key stays held, and the microphone opens again with the sound |
+| Sound lost, and the system has no speaker that opens | "No speaker right now. You can choose one under Audio." instead of "Starting sound…". It goes when a speaker plays | Nothing. The worker opens the next speaker that the system names, or the one that I choose |
+| Every link lost | "Waiting for others" in the same place | Nothing. The people come back with the links |
+| Leave pressed | The bar until the frame says I am out | Asks once per press |
+| Volume of a person moved | The slider follows the hand, then the frame | Asks for each step. The core keeps the newest one |
+| **Apply and mute** in Audio | The list of devices closes. "Hold F9 to talk" and "Starting sound…" when the frame says so | Asks the worker, bound to the join and the list. It ends the sound of this join for a moment, which mutes me. See "Local audio route" |
+| Talk key or button down | Whatever the frame says of the microphone | `do_talk` with the number of the join on the screen, once. The core opens the microphone only in that join: right after a click on another place the bar still shows the old one, and others would hear me than those I see. Repeats and a second press do nothing |
+| Talk key down in another window, then this one gets the focus | "Hold F9 to talk" | Nothing. It takes a new press here |
+| Talk key still down, but the microphone is closed: it failed, or somebody muted me | "Hold F9 to talk" or what is wrong, and the button offers "Hold to talk" again | Nothing. Talking again takes a new press |
+| Key or button up, Escape, window loses focus, another join, voice ends | Whatever the frame says of the microphone | `do_hush`, always and once per press |
+| Notice | Its words until dismissed or until I do something else in voice | Shown once by its number, also if a later frame repeats it |
+| Chats stopped, voice goes on | The bar as before, no joining | An open microphone must stay visible and closable |
+| A call to the core failed | The bar as the last frame says, and "That did not reach voice. Try again." | Everything else of the same step still happens. Closing goes on |
+| The core dies of a fault, also while I hold the key | No voice bar, and "Lalia has to be started again." from the app. No "Try again" | The sockets of the sound worker close, and the microphone with them. Every later call is refused |
+| Reading voice failed | "Voice has stopped working. You are not in voice." and **Try again** | Lets go of the key, leaves, and reads again when asked |
+| No sound worker for this system (all but Linux) | Who is there, and "This version of Lalia cannot do voice yet." No joining | |
+| A Linux build without the sound worker | Joining is offered until it is tried. Then the same as above, with the sentence as the notice too, instead of "The sound stopped" | The runner has no voice channel, so the app closes both sockets and the core ends the join |
+| Session closed | No bar | Lets go of the key |
+| App closing | The bar until the drafts are saved, then closes | Waits for the drafts first, since saving can fail and keep the window. Then leaves. The runner ends the worker |
+| Computer slept | Not in voice after waking, also if I had just clicked to join | Nothing. The core ends the call when Linux tells it of the waking, and compares two clocks before any sound goes out or in |
 
-Joined means Listening, Permission pending, Talking or Deafened. Suspended
-remembers the deafen setting. A join or invitation has a 30-second lifetime
-from local issuance or first receipt, never extended by duplication; each
-side cancels its own pending operation on expiry. Accept once only while
-both are live. Admit at most one ring per account per minute and three
-total per minute per listener; collapse simultaneous devices, and don't
-queue a ring while busy. The shell delivers `timer(kind, generation,
-operation)` events from a monotonic clock. Ignore superseded timers,
-including those for earlier requests within the same generation.
+A click can wait in the core while the computer goes to sleep. After
+waking, what would open something is dropped, because nobody expects it
+any more. What only makes things quieter, or is a setting, still counts.
 
-Cancel also works while permission is pending. A denied mic leaves
-listen-only usable. No automatic unmute on reconnect, route change,
-foregrounding or permission grant after cancellation. No call restoration
-on restart. Ignore stale events, including late accepts. A local block
-suppresses invitations and bidirectional media with that account, not
-other participants. No call audio, transcriptions or invitations in
-history, archives, logs or diagnostics.
+| Click | From before a sleep |
+| --- | --- |
+| Join | Dropped |
+| Talk | Dropped |
+| Unmute | Dropped |
+| Share a screen | Dropped |
+| Watch | Dropped |
+| Hush | Counts |
+| Mute | Counts |
+| Leave | Counts |
+| Stop sharing | Counts |
+| Stop watching | Counts |
+| Volume | Counts, it is a setting |
+
+A screen chosen in the desktop's dialog before a sleep is not shown after
+it either, as the sleep ends the call and the share with it.
+### Removing and moving others
+
+Designed, not built. The owner decided on 2026-12-23 that anybody may
+remove anybody from voice or drag them to another voice chat. The core's
+part is the table "Removing and moving others" in 2.3 of
+`design/live-sessions.md`. What a person sees and does:
+
+| State or event | On the screen | What the app does |
+| --- | --- | --- |
+| Right click, long press or the menu key on somebody in a list of voice, also of a call that I am not in | A menu: **Remove from voice chat**, then **Move to** with every chat where I may join, without the one they are in and without rooms of films | Nothing yet |
+| My own line | No menu. I have **Leave** and **Join** | |
+| Two devices of one person | Each line has its own menu | The request names the join of that line |
+| A chat that they cannot see | It stands in the menu, cannot be chosen, and says "Ada cannot see Games" | The core says for each person where they may join. The app never guesses |
+| **Remove from voice chat** or a chat chosen | The menu closes. The list as before, until the frame shows them elsewhere | Asks once, with their join. Never says that it worked |
+| Somebody dragged over a chat in the sidebar or its box under **Voice** | The chat is marked when it takes them. Else the pointer says no, and beside it stands why | Nothing |
+| Dropped there | As when chosen in the menu | The same |
+| Dropped anywhere else, Escape, or they leave voice during the drag | As before the drag | Nothing |
+| They join another place while the menu is open or during the drag | The menu closes, the drag ends | Nothing. A request for the old join would find nobody anyway |
+| No answer: an older version, no link, their right has just changed | They still stand where they are | Nothing. There is no waiting, so nothing can hang |
+| Voice failed, the chats stopped, or no sound worker | No menu and no drag | |
+| Somebody removes me | Not in voice, "Ada removed you from voice." until dismissed | As with leaving: lets go of the key |
+| Somebody moves me | The bar with the new place, "Ada moved you to Games." until dismissed, and a sound | As with joining: a held key is let go. The way to talk and a mute stay |
+| I am moved a second time before I dismissed that | The newest notice | |
+| I am moved while another window has the focus | The same. The sound is the sign | |
+
+Each deed and each notice is a gesture of the shared history of the
+screens, on both devices, beside joining and leaving. Always true there:
+the list, the bar and the core name the same place, and nobody is said to
+have been moved before the core says so.
+
+### Voice settings and places
+
+The engine's part is in 3.8 of `design/live-sessions.md`.
+
+The owner decided this on 2026-12-23: echo cancellation, every other
+effect and positional audio each have a switch of their own, and the
+places can be tuned. None of it is in the bar, which only gets the button
+**Voice settings**. **Audio** keeps the devices alone. No switch changes
+another, and neither a switch nor a drag touches the microphone: a press
+goes on through all of it. Only another device still mutes first.
+
+On 2026-12-24 the owner decided that echo removal is experimental and off
+until somebody switches it on. A choice already saved stays. The bar no
+longer warns whoever uses loudspeakers: it would say so in every call.
+
+| State or event | On the screen | What the app does |
+| --- | --- | --- |
+| In voice, panel closed | **Voice settings** in the bar | |
+| Not in voice | No button. The settings are kept | |
+| Panel opened | Switches for echo removal (experimental), noise suppression, automatic volume and positional audio, each as the sound worker says it is. Under the first: "Turn this on if others hear themselves. With headphones you don't need it. While it is on, others sound softer when you talk." Below, while positional audio is on: **Places** | Nothing. A key held down stays held |
+| The worker has said nothing yet (sound starting) | The switches as they are saved | |
+| Switch pressed | What the worker says is in force, so it moves once the worker has done it | Saves it on this device and sends all four together. It works in the middle of a word |
+| Two switches pressed before an answer | Each moves with the answer | A press turns what was last asked for, not what is drawn. The later message holds both |
+| The worker cannot switch | The switch stays, "Microphone not working" and a notice | The core closes the microphone with a reason |
+| The output has one channel | Positional audio stays as it is, with "This output has one channel." | |
+| The computer is too slow for the strong noise suppression, and the light one is heard | Under its switch, while it is on: "Your computer is too busy for the strong noise suppression. Switch it off and on to try again." | Nothing. The worker says it once in each join |
+| The strong noise suppression does not work, and the light one is heard | In the same place: "The strong noise suppression does not work. Switch it off and on to try again." | Nothing |
+| The strong one loads, or runs again | No word of it | Nothing |
+| Joined again, or the app started again | The switches as they were left | Sends all four at each join, before the first sound. If the saved ones are read only later, as a press |
+| Sound lost and back | As before | The worker keeps them for the join |
+| **Places** in the panel | In the same panel, with **Back**: me in the middle, everybody else in this place of voice at theirs, from 90 degrees left to 90 right. Below, each by name with their place in words. An own place says so, and its letters are underlined | Nothing |
+| Nobody else here | "Nobody else is here." | |
+| Positional audio off | No **Places** in the panel. If the places are open already: the people at theirs, greyed, and "Positional audio is off." They can still be moved | Places are kept and count once it is on |
+| Person dragged | They follow the hand, and stay where it left them. The core's answer comes later | Sends each new whole degree. The core keeps the newest |
+| Person moved by keys | The same. Arrows 5 degrees, with Shift 1, Home and End to the sides. A press counts from what I asked for last, also before the core has answered | The same |
+| The core has not told a place or a volume that I asked for, and tells something else | What I asked for, until a frame has it. If the call failed: as the last frame says | |
+| Somebody joins, leaves, or is moved on by the core during a drag | The hand keeps the person it holds | A person who left is let go, and nothing more is sent for them |
+| Two people at one place | The second by name stands further in, while there is room. Then the last by name is on top. Each can be reached by keys | |
+| **Reset to automatic** on a person | Offered only for an own place | Sends no degrees for that person |
+| **Reset all to automatic** | Offered while anybody here has an own place | Also forgets the own places of people who are not here |
+| Escape with the panel open | During a press: it ends, and the panel stays. Otherwise the panel closes | |
+| A click beside the panel | It closes | Does not end a press |
+| **Cancel**, a close button or a click beside any dialog, while I hold the key | It closes, as always | Does not end the press |
+| Escape with a dialog open while I hold the key | The dialog stays. The next Escape closes it | Ends the press |
+| Window loses the focus | The panel stays | Ends the press and a drag, as everywhere |
+| Somebody taken while another window has the focus | As in a window with the focus: they follow the hand until it lets go | The same as with it |
+| Voice ends, or I join elsewhere | The panel closes | A drag ends |
+| Anything of the bar is open, in any window | It stands above the bar and covers nothing of it, also when a notice makes the bar higher | |
+
+### Three ways to talk
+
+The engine's part is in 3.10 of `design/live-sessions.md`.
+
+The owner decided on 2026-12-23 that holding a key is one way of three
+and not required, and that a new person starts with "When I speak". The
+choice "Hold a key", "When I speak" or "Always on" is in **Voice
+settings**, above the switches. On the same day the owner decided how a
+call begins: one click and I am in, with the microphone as the way to talk
+says. The way is one choice for all chats, wherever it was changed. The
+core keeps it on this device like a volume, and with it whether I muted
+myself. It names both in every frame, also outside a call, because they
+say what the next join does.
+
+For the core and for the others my microphone is closed, starting or open.
+Whether an open one sends right now is said by the sound worker, which
+counts the packets that really go out. It says "sending" before the first
+one leaves. The bar has a word and a sign of its own for each state, so
+that none is told by colour alone.
+
+| Microphone in the frame | The worker says | Word | Sign | The one button for it |
+| --- | --- | --- | --- | --- |
+| Closed, by me or by somebody else | | "You are muted" | A crossed microphone | **Unmute** |
+| Closed, "Hold a key" without a press | | "Hold F9 to talk" | A crossed microphone | None, see below |
+| Closed, and the worker's list has no microphone | | "No microphone" | A crossed microphone | The same words. It tries again |
+| Closed, the desktop refused it | | "Microphone not allowed" | A crossed microphone | The same words. It tries again |
+| Closed, it failed for another reason | | "Microphone not working" | A crossed microphone | The same words. It tries again |
+| Starting | | "Mic starting, not sending" | Three dots | **Mute** |
+| Open | Nothing yet, or not sending | "Listening, not sending" | An ear | **Mute** |
+| Open | Sending | "Sending" | A microphone, filled | **Mute** |
+
+With "Hold a key" the talk button is the only one for the microphone, in
+every state, and the sign beside it is none: nothing but holding opens the
+microphone. A button that opens it with one click would leave it open with
+nobody holding it, also in another window. A new press tries a microphone
+that failed again.
+
+A report for an earlier opening of the microphone counts for nothing. The
+rule that every test checks: when sound leaves, the screen says "Sending".
+The worker tells its signs only when they change, so the bar asks for the
+present ones when it appears.
+
+#### The icons at a name
+
+The owner decided this on 2026-12-23. In every list of people in voice,
+mine included, icons say who talks, is muted, streams and is heard over a
+relay. Each has a place of its own at the end of the line, so a name never
+moves. They differ in shape, and each has its name as a tooltip and for
+screen readers.
+`voiceSigns` in `app/lib/ui/voice_model.dart` gives the set. The list draws
+what is in it and knows no rule. There is no Deafen: the owner dropped it.
+
+| Fact | True when | Icon |
+| --- | --- | --- |
+| Talking | Packets of theirs arrive. For me: the worker sends | Sound waves |
+| Muted | Nobody hears them until they do something about it: they or somebody else muted them, or their microphone is missing, not allowed or broken. A mute does not count in "Hold a key", where a press opens the microphone in spite of it | A crossed microphone |
+| Over a relay | Their sound does not come directly. Never at my own name | A radio mast |
+| Streaming | They offer pictures. Always false until screen sharing is merged | A screen with an arrow |
+
+| Together | |
+| --- | --- |
+| None | They listen, or hold a key to talk and do not press it |
+| My own line, when I did not choose it | No icon but words: "No microphone", "Microphone not allowed", "Microphone not working" |
+| Streaming, or over a relay, with any of the others | Yes |
+| Talking and muted, another person | Never. Their word counts, although the last packets may still arrive |
+| Talking and muted, I | Never. What the worker sends counts, since sound leaves |
+
+My own line in the list also has words when something is wrong with my
+microphone.
+
+A join can open the microphone, so it is said before the click what it will
+do. The click is the consent. The words are the same for every chat, so the
+list has them once, under "Voice", and each **Join** as a tooltip and for
+screen readers. They do not come and go with the pointer, because the list
+would move under it. In a call only the tooltip is left: above the list the
+words would seem to be about the call I am in. The button at the top of a
+chat has them as its tooltip.
+
+| The next join | Words |
+| --- | --- |
+| When I speak | "You join with your microphone on. It sends when you speak." |
+| Always on | "You join with your microphone on. It sends all the time." |
+| Hold a key | "Your microphone is on only while you hold F9." |
+| I muted myself before, in the other two ways | "You join muted." |
+
+| State or event | On the screen | What the app does |
+| --- | --- | --- |
+| New person, first join | "Mic starting, not sending", then "Listening, not sending" | Nothing. The core opens the microphone with the join |
+| Hold a key | The bar has the talk button, and no **Mute** or **Unmute** | As in the first table |
+| When I speak, or always on | No talk button. **Mute** or **Unmute** beside the state | |
+| Another way chosen, in a call or not | The choice moves with the frame, and so do the words about joining | Asks once. A press ends first |
+| Another way chosen while muted | "You are muted" | The core keeps me muted, and only **Unmute** opens the microphone |
+| "Hold a key" chosen while muted, or a join with it after a mute | "Hold F9 to talk", and no word of the mute | Nothing. The core keeps the mute quietly. Holding the key talks all the same and does not end it |
+| Back from "Hold a key" to another way after that | "You are muted" again | Nothing. The mute counts again until **Unmute** |
+| Talk key pressed in the two new ways | Nothing changes | Nothing. The core takes a press only in "Hold a key" |
+| The place in the settings where the way is chosen | "Hold F9 to talk." while "Hold a key" is chosen, otherwise nothing of a key | |
+| Way changed while the key is held | As the new way says, and the key does nothing more | Lets go first, so no press is left in the core |
+| Key goes up after the way was changed | Nothing changes | Its press ended with the change, so there is nothing to end |
+| **Mute** | "You are muted" once the frame says so | `do_mute`, on, with the join on the screen. The device is closed |
+| **Unmute** | "Mic starting, not sending", then as the way says | `do_mute`, off, with that join, so a late click opens nothing in another call. |
+| A join in any chat after I changed the way in another one, also after a restart | As the way chosen last says | Nothing. The core has kept it |
+| Next join after I muted myself, also after a restart | At once "You are muted" in the bar and the crossed microphone at my name | Nothing. The core has kept it, and nothing is sent before **Unmute** |
+| Moving to another place while muted by me or by somebody else, or with a failed microphone | "You are muted" there too, with the reason | Nothing. A move is no way around a mute |
+| Left, then a new join, after somebody muted me or the microphone failed | As the way says | Nothing. That was not my choice for later |
+| Window loses the focus, Escape | Hold a key: the press ends. Otherwise nothing changes | The microphone stays as I chose it, and the bar says so |
+| Another microphone or speaker | Hold a key: **Apply and mute**. Otherwise **Apply**, and "Mic starting" when the frame says so | As before |
+| The system changes the microphone in a call, as when a headset goes away | "Now using *name*" until dismissed or until the next change, and the state of the microphone as the frame and the worker say | Nothing. It takes the name from the worker's list |
+| Somebody mutes me | "You are muted" and the notice, in every way | Nothing. Only my own click opens it again |
+| The microphone that I chose is gone | "No microphone", and above it "The microphone *name* is not connected. You hear the others, but they cannot hear you. You can choose another one under Audio." | Nothing. The worker's list names it |
+| It comes back | Those words go, and the microphone is as the way to talk says | Nothing. It was there when I chose it, so no click is needed |
+| A sentence above the state has no room, as with large letters in a small window | The end of the bar: the state, which says it in short, and the buttons. The one about my microphone stands last above them | Scrolling the bar brings the sentence |
+| No microphone in this computer | In the call. "No microphone", and above it "No microphone found. You hear the others, but they cannot hear you." Also if I had muted myself | Nothing. The worker's list says whether there is one. Before the list has come, the core's reason counts |
+| A microphone comes after that | "You are muted". If I had not muted myself: "There is a microphone now. Unmute to be heard." With "Hold a key" only the first sentence | Nothing. Only my click opens it, since it was not there when I joined |
+| The desktop refuses the microphone | The same, with "Your system does not let Lalia use the microphone." | The same. **Unmute** asks again |
+| The desktop refuses without saying so | "Mic starting, not sending", for as long as no sound comes | Nothing. Nobody can tell it from a device that sleeps, so the words only say what is true |
+| The microphone fails for another reason | The same, with "Your microphone does not work right now." No cause is named, as none is known | The same |
+| Computer slept | Not in voice | Nothing. The next join does what its words say |
+| Settings open, when I speak, microphone open | One track from 0 to 100: it fills as far as the detector is sure that it hears speech, and the mark on it is where sending starts | Asks the worker for levels while this is on the screen, and stops when it is not |
+| The same, microphone closed | The mark, and "The microphone is off." | Nothing. The bar never opens a microphone |
+| Mark moved by the hand or by keys | It follows the hand | Saves it with the switches and sends each new step |
+| Mark never moved | "Mark: automatic", where the worker says that it stands | Sends no number |
+| Mark moved before | "Mark: your own" and **Reset to automatic** | |
+| **Reset to automatic** pressed | The mark goes where the worker says | Forgets the number |
+
+Beside every event above, the history of the main screens draws these
+three on purpose: mute and then move, a change of way with the key held,
+and the headset going away while listening.
+
+The bridge functions run in the caller's order (`#[frb(sync)]`). On the
+thread pool a key up could overtake its key down, and the microphone
+would stay open.
 
 ## Membership and transport
 
@@ -78,9 +304,9 @@ The local `voice` operation takes `seq`, `action`, and the current
 `generation` from `voice_call`. Use `dial` with `target` (`#general` or
 a verified `@` account), `join` with `root` from `voice_rooms`, `move_here`
 with `root` and `target` set to the exact `movable` tenure, or one
-of `accept`, `decline`, `mute`, `unmute`, `deafen`, `undeafen`, `leave`.
+of `accept`, `decline`, `mute`, `unmute`, `leave`.
 Only `unmute` must also echo the displayed `interval`: the call's
-existing listening interval changes on interruption or deafen even
+existing listening interval changes on interruption even
 when the generation and route name stay the same. Reject a stale press
 both in the UI and at the peer before requesting a microphone.
 Reject stale generations, unknown actions and unexpected fields before
@@ -179,58 +405,6 @@ Each transition rechecks the local roster. Unlisted inputs are ignored.
 | Ready | proposed topology unsupported or missing reciprocal consent | Same path; relay signed record only |
 | Ready (future negotiated topology) | both endpoints consent and new path ready | Switch this pair's path; keep both seats and discard old path buffers |
 
-Flutter projects the peer phase, never infers it from a local click.
-Track the latest peer revision and at most one outstanding action ID.
-
-| UI state | Event | Next state and effect |
-| --- | --- | --- |
-| Any local link | absent or unknown status, read-only, restricted or stopped profile | Hide local voice controls and reconnection |
-| Any local link | incomplete replay of the local block list | Disable voice, including discovery and invitations, and explain the pause in the journal warning. Optional details that do not affect blocking are safe to skip. |
-| Local link connecting | pending peer launch | Show connecting in Devices & recovery; no restart |
-| Local link connected | both lanes authenticated | Show connected; no automatic join or unmute |
-| Local link unavailable | eligible profile, launch or link failed | Show notice and offer Reconnect voice in Devices & recovery |
-| Unavailable | explicit Reconnect voice | Reconnecting; stop accepting actions, save drafts, close chat and release the profile |
-| Reconnecting | draft save blocked | Keep chat open for draft review, require another explicit attempt |
-| Reconnecting | profile released | Open fresh child and link with capture closed; restore drafts |
-| Reconnecting | open failed | Show setup with open-chat error and manual retry |
-| Idle or ringing | dial, join or accept | Pending; send once, display muted |
-| Listening | unmute | Pending; send once, display muted |
-| Pending | repeat action | Pending; no effect |
-| Pending | matching completion or refusal | Project confirmed phase and any refusal reason |
-| Pending or joined | cancel, mute, deafen or leave | Close gate first, supersede pending action, show muted until confirmed |
-| Any | newer authoritative state | Update phase and participants; retain an outstanding cancellation until acknowledged |
-| Joined | component reaches or exceeds join limit | Same phase and controls; indicate room full, keep existing participants audible |
-| Any | stale generation, revision or superseded completion | No change |
-| Any | session closed | Idle; clear controls and participants |
-
-Only a current `Talking` plus an open gate and no pending cancellation
-displays an active mic. The sidebar
-projects a recessed room tile with the confirmed participants, including
-disconnected peers marked as such; changing chats cannot change the call.
-
-### Addressing the Linux call controls
-
-The peer supplies `voice_rooms[].target` from the signed root: `#general`
-or `@` followed by the **other** stable account. The two participants
-are the original caller's account and the signed recipient, even before
-answer, while moving devices or while only one seat is visible. Never
-infer the caller from a display name, current chat, first seat or live
-link. Include the exact `rejoin` room for the displaced device, without
-advertising it to others. Report the audience's `limit` and distinguish
-an outgoing `dialing` invitation from an established call waiting for a
-replacement seat. These are local snapshot fields only.
-
-| Screen and input | Check and effect |
-| --- | --- |
-| Idle → Call from a DM or Friends | Address the displayed account in this profile. Explain the two-account audience and muted start before dialing. Never create a DM or move its draft. |
-| Idle → Voice in sidebar | Show General's network audience, current rooms and participants. Start a new room or join the selected root explicitly. A full room refuses new joins, not moves. |
-| Incoming call | Show the verified caller above Chat and Friends with Answer and Decline. Keep the keyboard where it is. Answer starts muted. |
-| Move here or rejoin | Name the verified audience. Require the reviewed root and exact sibling tenure for a move, or the current explicit rejoin offer. Never dial a substitute. |
-| Live call | Show the target independently of focus. Distinguish calling, connecting, listening muted, preparing the mic, mic on, deafened and interrupted. Keep Mute available during preparation and Leave during connection. |
-| Pending command | Match profile, generation, action and command sequence. Never replay an uncertain command. Safety actions can supersede pending consent. A late answer cannot restore old controls or change a newer call. |
-| Cancel before the peer reports a start | Retain cancellation against that request. Leave once on the first confirmed non-ringing call in the immediate successor generation with matching scope and no conflicting root or audience. Never guess a generation, decline a crossing invitation or carry cancellation to a later call. |
-| Missing or inconsistent room | Never offer consent against a guessed audience. Retain safe controls for a known live generation. A disconnected runner follows the recovery flow above. |
-
 ### Local audio route
 
 `voice_call.route` describes the confirmed output of this installation.
@@ -241,44 +415,123 @@ signalling, history or another participant's snapshot.
 | --- | --- |
 | Waiting for output, interrupted or ended | Clear the route and `output`. Keep interruption and mute status visible. No Unmute. |
 | Current Ready or matching recovery Ready | Set `output` and the route together. Ignore stale generations and recovery tokens. A ready output never grants mic consent. |
-| `mono_aec` | Show “Mono (echo control)”. Allow explicit Unmute when the call permits. Suggest headphones for spatial audio only once the adapter can select them. |
-| `headphones` | Show “Spatial audio”. Same consent checks as mono. |
-| `listen_only` | Show “Listen only”. No Unmute. Keep Deafen and Leave. |
+| `duplex` | A speaker and a microphone. Allow explicit Unmute when the call permits. |
+| `listen_only` | Show “Listen only”. No Unmute. Keep Leave. |
 | Output present but missing or unfamiliar route | Show “Audio route unknown”. Withhold new Unmute. Never hide an already confirmed mic or take away Mute and Leave on a mixed snapshot. |
 
 For Linux device selection, keep the default path automatic. **Audio**
 opens a local list of outputs and microphones, with the current route
 marked. Use the existing Pulse context; listing must not open a recording
 stream. Bind a selection to the displayed device and call, not a row index.
-Show **Use headphones for spatial audio** only on a stereo output.
 
 | Device event | Transition |
 | --- | --- |
-| Choose another output or change the headphones override | Warn before leaving headphones. Cancel keeps the current route. On confirmation close capture first, discard old timings and reset processing through the existing loss/revalidation path. Keep seats and resume muted. |
-| Choose a microphone | Close any old gate and cancel pending preparation. Wait for explicit Unmute before opening the chosen source. Never silently substitute another source. |
-| Stream move, active port change, unplug or server loss | Invalidate the selection and override, interrupt the old route, and recheck devices. Never reuse old consent or auto-enable spatial output on a new port. |
-| Selected device fails before Ready, including while awaiting revalidation | Keep the existing interruption. Try the system default once on the same recovery token, without spatial audio. Resume muted and show **Selected device unavailable, using system default**. If the default also fails, close the call. |
-| Device enumeration or subscription fails | Close the affected streams and show **Can't read audio devices** for this call, including on establishment failure. Recheck the list before reporting any replacement ready. Never use a stale list. |
+| Choose another output | Close capture first, discard old timings and reset processing through the existing loss/revalidation path. Keep places and switches, and resume muted. |
+| Choose a microphone | Close any old gate and cancel pending preparation. Open the chosen source when the way to talk asks for a microphone. Never use another one in its place without saying so, and never the microphone of a headset that was not chosen. |
+| Stream move, active port change, unplug or server loss | Interrupt the old route and recheck devices. Both choices and the switches stay as they are. What is opened next, the table below says. |
+| Device enumeration fails during a choice | Keep the existing interruption and look once more on the same recovery token. If that fails too, close the call. |
+| Device enumeration or subscription fails | Close the affected streams and show **Can't read audio devices** until a list has been read again, also when the call could not begin. Recheck the list before reporting any replacement ready. Never use a stale list. |
 | List changes while open, call changes or stale completion | Discard invalid choices; refresh the live list or close it with the call. Mute and Leave remain reachable. |
 
 On Linux the existing `lalia/voice` channel connects the call bar to
 the audio worker. The peer only needs the resulting loss and Ready
 events. The **Audio** panel is inline below the call controls. Use
 the worker's current output and selected input (initially system default)
-as the initial choices. Keep an edit local until **Apply and mute**;
-show the headphones warning beside that action. No saved preference
-survives Leave. Never offer a sink's monitor as a microphone.
+as the initial choices. Keep an edit local until **Apply and mute**. Never
+offer a sink's monitor as a microphone.
+
+**The two choices.** Which speaker and which microphone I want are two
+choices. Each is a name that the system has for a device, or none, which
+means the system's default. Only I change them, one without the other, and
+they hold until I do, on this computer, also over a restart of the app. What
+becomes of a device changes only what is open now. The main case: the
+speaker is a Bluetooth headset with its music sound, the microphone is that
+of the laptop. Opening the headset's microphone would turn its sound into
+that of a phone call.
+
+| Event | Speaker | Microphone |
+| --- | --- | --- |
+| I choose only a microphone | Opened again, still the one chosen before or the system's | The chosen one |
+| I choose only a speaker | The chosen one | Still the one chosen before or the system's |
+| Nothing chosen, and the system's default changes | Follows it | Follows it at the next opening, and at once if it is open. That may be a headset's: nothing else was asked for |
+| The chosen device comes with another number, port or form (mono, stereo) under the same name | The same choice, opened again | The same choice, opened again |
+| A chosen speaker is gone, or the system refuses to open it | The system's default, with **Selected device unavailable, using system default** | Stays chosen |
+| It comes back, or comes in another form after a refusal | Opened again without a click, and the words go | Stays chosen |
+| A chosen microphone that is no headset's is gone | Plays on without a break | None is opened. The bar says which one is missing and that another can be chosen under **Audio**, where it stands as "Not connected" |
+| A chosen microphone of a headset is gone, as when it runs empty | As the first rows say | The system's default takes over, if that is no other headset's: **Now using** *name*, and the menu says that the chosen one is unavailable. Otherwise none, as in the row above. If the system names no default at all, the first microphone that is no headset's: PipeWire can go on saying `@DEFAULT_SOURCE@` to a program that runs, though it has a default again. While it is in use it is not changed again |
+| The chosen microphone comes back | Opened again if the microphone was open or missed | Used again without a click |
+| The chosen microphone is there, but the system refuses it or it breaks | Plays on | None is opened, and the bar gives the reason |
+| The system's speaker fails while it is opened, and the list of devices has changed since | Tried again on the same recovery token | |
+| The same, and the list is the same, at the start of a call | The call closes | |
+| The same after a speaker was lost in the call: a headset that changes its form can leave none for a moment | "No speaker right now" until the system's list changes or I choose another one. Then the next one | Closed, or kept as below |
+
+**The speaker goes while the microphone is open.** With the microphone of a
+Bluetooth headset this is the normal case: opening it takes the speaker for
+music away, and another one for calls comes. So the open microphone stays open
+until the core has said whether it still wants one. Nothing that it hears then
+is sent or kept, not even the last of it, which the system still has on the way
+when the gate opens again.
+
+| Event | Speaker | Microphone |
+| --- | --- | --- |
+| The speaker in use is lost, changes its form, or gives way to the chosen or next one | Lost to the core, which answers with a recovery | Stays open, the same stream for the system. The press ends inside the worker: gate shut, sound thrown away |
+| The core hears of the loss | "Starting sound…" | A held key stays held, "When I speak" and "Always on" stay as they are. The next request comes before the recovery, or none if the key came up meanwhile |
+| Recovery with a request | Opened | The open one takes the new number, and says ready again once the speaker runs |
+| Recovery without a request | Opened | Closed. The headset may change back then, which is a loss once more, now without a microphone, and rests |
+| The speaker is lost again before that | Tried again | Stays open |
+| No speaker opens for now | "No speaker right now" | Stays open for the system as long as a held key, "When I speak" or "Always on" wants it, and a headset stays in its form for calls. Nobody hears it |
+| The microphone is lost, or another one is to be used, at the same time | Lost to the core | Closed and opened anew after the recovery |
+| The connection to the sound server is lost | Lost to the core | The same |
+| I choose a device under **Audio** | Lost, chosen | The same. A headset changes twice then, and rests |
+| The core opens the gate again | Plays | The sound starts afresh, with new times of both streams. What the microphone gives until the system has answered is thrown away |
+
+**The choices are remembered** on this computer, for all windows and accounts
+of this user. They are never synced: another computer has other devices.
+
+| Event | Transition |
+| --- | --- |
+| I choose a device | Saved at once, so that a crash does not lose it: its name, the words for it in the menu, and whether it is a headset's |
+| I choose **System default**, at the speaker or at the microphone | What was saved of that one goes. From now on the call follows the system. This is the way back, also from a chosen device that is gone for good |
+| **Audio** opened | The chosen device is marked, not the one in use: a chosen one that is not there stands as "*name* · Not connected". **System default** is marked if nothing was chosen, for the speaker as for the microphone. So the device that the system uses anyway can be chosen too, and is then kept |
+| The next call, in any window, also after a restart | Begins with what was chosen last on this computer. A headset's microphone that was not chosen is not opened, not even for the first press |
+| Another window chooses during my call | My call stays as it is. My next one begins with it |
+| The chosen device is not there when the call begins | As if it had gone during the call, with its saved name in the words |
+| Nothing saved, or the file cannot be read or has something else in it | Nothing is chosen. The other choice and the gains count all the same |
+| The file cannot be written | The choice holds in this window until the app is closed, and the log says why |
+
+It comes to rest because every new opening needs a change in the system's
+list or a click, and what we open or close for a chosen microphone that is no
+headset's changes nothing at a headset. Whoever uses the headset for both has
+one change of its form when the microphone opens and one when it closes.
+A PulseAudio of its own, without PipeWire, names the speaker of a Bluetooth
+headset differently in its two forms. There the other form counts as another
+device, and the system's default is used.
+
+**The four switches** (echo control, noise suppression, automatic volume,
+positional audio) are not part of that choice. They belong to no device, so
+they need no Apply, no interruption and no list revision:
+
+| Event | Transition |
+| --- | --- |
+| Join | Tell the worker the saved switches. All are on unless this device has turned them off. |
+| Echo control, noise suppression or automatic volume, microphone closed | Save it with the other choices of this device. The next opening uses it. |
+| The same during a press | Save it. Blend the stage in or out during the next 40 ms; keep the stream, the gate, the join and all that the stages have learned. |
+| Noise suppression off | The automatic volume raises the room together with a quiet voice, by as much as the voice needs. |
+| Positional audio | Everyone glides to their place, or to the middle, in at most 250 ms. Places are kept while it is off. |
+| Another output or microphone | The switches stay. An output with one channel puts everyone in the middle. |
+| The worker follows | It reports the switches in force. The screen shows those, not the click. |
+| Settings read from disk after the join | As a switch, if they differ. |
 
 Subscribe on the worker's Pulse context before inspecting devices.
 Identify a device by server index, name and active port within that
-context; require front left and right for the stereo option. Volume,
+context; it has two channels if it has front left and right. Volume,
 mute and idle notifications alone do not change that identity. Keep
 the list current by event, invalidate it on disconnect and check the
-chosen device against the actual stream before reporting Ready or
-opening capture. A change of either selection uses one output
-interruption, so even an Unmute already in transit cannot move to the
-new microphone. Retain the Pulse connection across an intentional
-switch; never apply a previous server's choice on a new connection.
+device of the actual stream against it before reporting Ready or
+opening capture. A choice is only the name, and it holds across
+connections. A change of either selection uses one output interruption, so
+even an Unmute already in transit cannot move to the new microphone.
+Retain the Pulse connection across an intentional switch.
 
 ### Signalling and media
 
@@ -582,7 +835,7 @@ and ignore optional additions. No retrying a ring on reconnect.
   index after a pause. A mismatched commitment pauses the pair for roster
   reconciliation.
   A queued render references the binding and the local
-  listening interval: neither a rebind nor an undeafen can replay it.
+  listening interval: a rebind cannot replay it.
 * Check authority on each send and receive and before rendering queued
   frames. On removal, revocation, block or critical roster pause, revoke
   affected bindings immediately, clear pending packets and PCM, and
@@ -1016,7 +1269,7 @@ audio callback. Use preallocated rings and discard stale frames under
 load. A stalled UI cannot sustain capture after its session closes.
 
 UI → reducer: `dial(scope)`, `join(call)`, `accept`, `decline`, `mute`,
-`unmute`, `deafen(bool)`, `leave`, `replace(endpoint)`. Reducer → UI:
+`unmute`, `leave`, `replace(endpoint)`. Reducer → UI:
 `state(phase, call, participants, links, reason)`. Peer → runner:
 `openOutput`, `prepareMic(request)`, `gate(request, open)`,
 `bind(index, account, codec)`, `flush(index)`, `close`. Runner → peer:
@@ -1028,49 +1281,13 @@ Data queues carry `encoded(sequence, packet)` and
 
 ### Native runner link
 
-Dart's `Process.start` owns stdin, stdout and stderr and cannot pass an
-extra socket pair. On Linux the runner prepares two nonblocking abstract
-Unix stream listeners under a fresh random 128-bit rendezvous name, one
-each for controls and packets. Pass the name only in the network child's
-environment, never on the command line. Dart hands the runner the
-actual child PID and signals `Process.exitCode` for this launch, then leaves the
-data path. Check kernel peer credentials in both directions: same UID
-and exact child / parent PID. Never send audio or enable a subscription
-based on knowing a name. Close the listeners once paired. The simulator,
-setup tool, restricted profiles and a standalone peer get no link.
-
-| Link | Event | Action |
-| --- | --- | --- |
-| Absent | launch network profile | Prepare listeners; capture closed |
-| Pending | both sockets and child identity match | Connected, await output open; no automatic join |
-| Pending | wrong UID or PID on accept | Reject only that connection, keep the original deadline and any matched lane |
-| Pending | spawn failure, cancellation, child exit or 30-second monotonic deadline | Drop listeners and partial links, stay text-only |
-| Connected | new generation opens output | Flush previous generation, listen muted |
-| Connected | control for old generation or stale mic request | Ignore without opening a gate |
-| Connected | bind on a live pair | Assign a fresh runner-local stream ID, keyed to link and index |
-| Connected | flush, rebind or permission loss | Retire that stream ID and discard queued audio before rendering |
-| Connected | stale packet | Drop it; no backfill |
-| Connected | full transmit queue for a stream | Replace the oldest unstarted packet with the newest arrival |
-| Connected | malformed frame, control overflow, EOF on either stream, child exit or UI teardown | Close capture locally, shut down both streams, end any call |
-
-Drain accepts immediately and reject all arrivals until Dart reports
-the PID. The child waits for its first ordinary stdin request before
-connecting; Dart sends that only after the runner has acknowledged
-the PID. This avoids holding unverified sockets or rejecting an early
-child when the backlog fills. Scope launch and exit events
-to the rendezvous name so late notifications cannot affect a replacement.
-Use `pidfd_open` (Linux 5.3+) at identification and check it on each
-matched accept. The PID comes from Dart; a PID recycled between spawn
-and identification is not distinguishable by number alone. Both sockets
-must also match the UID and fresh launch name. If pidfds are unavailable
-or the listener exhausts descriptors, drop the link and keep chat open.
-On link loss offer a user-driven **Reconnect voice** action: cleanly
-reopen the profile with a fresh child and rendezvous, retaining drafts.
-Never restart capture or rejoin automatically. A pending child that
-sees the wrong parent credentials closes its own link immediately.
-Exercise wrong-UID, wrong-PID and backlog floods before the child, child exit
-during pairing and actual peer credentials in both userns and PRoot
-pack smoke tests.
+The core and the runner share one process. For each join the core makes
+two socket pairs, one for controls and one for packets, and the app hands
+its ends to the runner on `lalia/voice` (`joined`). From then on they
+belong to the runner: `VoiceRunner` runs the worker over them, one join
+after the other on a thread of its own, and closes each once when the
+worker returns, after an error too. The worker ends when the core closes
+its ends. Only the closing of the window ends it from the runner's side.
 
 Use a big-endian u16 byte count followed by a message type byte and a
 big-endian u64 generation, at most 1,280 bytes including framing. Use
@@ -1102,29 +1319,30 @@ capture or playout permit from one.
 
 | Lane and direction | Tag (decimal) | Fields after generation |
 | --- | --- | --- |
-| Control to runner | 1 open | genesis and call ID, 32 bytes each |
-| | 2 prepare | mic serial |
+| Control to runner | 1 open | none |
+| | 2 prepare | mic serial, way to talk byte (0 when I speak, 1 hold a key, 2 always on) |
 | | 3 gate | mic serial, open boolean |
 | | 4 bind | stream ID, 32-byte account, codec byte (1 = mono 48 kHz Opus, 20 ms) |
 | | 5 flush | stream ID |
-| | 6 rate | mic serial, kbit/s byte (16, 24, 32), loss percent byte (0–100) |
-| | 7 deafen | deafened boolean |
+| | 6 rate | mic serial, kbit/s byte (16, 24, 32), loss percent byte (0–100). 7 is free |
 | | 8 revalidate | recovery token |
 | | 9 close | none |
-| Control to peer | 16 ready | recovery token or initial zeros, route byte (0 listen only, 1 headphones, 2 mono echo controlled) |
-| | 17 mic result | mic serial, success boolean |
-| | 18 output lost | loss number |
+| | 10 volume | stream ID, percent byte (0–200). A new stream starts at 100 |
+| | 11 place | stream ID, degrees as one signed byte (−90 is left, 90 is right). A new stream starts at 0 |
+| Control to peer | 16 ready | recovery token or initial zeros, route byte (0 listen only, 1 speaker and microphone) |
+| | 17 mic state | mic serial, state byte (0 failed, 1 ready for its gate, 2 its first block has come, 3 there is none, 4 refused) |
+| | 18 output lost | loss number, boolean (the person chose another device) |
 | | 19 closed | none |
 | Media to runner | 32 received | stream ID, monotonic µs since bind, sequence, Opus bytes |
 | Media to peer | 33 encoded | mic serial, sequence, Opus bytes |
 
-An open must strictly increase generation. Never replace the call or
-genesis of a live generation. Close is terminal for that generation:
+An open must strictly increase generation. Close is terminal for that generation:
 discard its queued media, acknowledge once with `closed`, and ignore
 late frames. Bad framing, malformed private controls or a wrong lane
-close the whole link; drop stale or unbound media. Anchor the first
-arrival of each stream to the runner's local sample clock and preserve
-relative times thereafter; the two monotonic epochs need not match.
+close the whole link; drop stale or unbound media. A packet arrives at
+the sample where the speaker is at that moment. Never match a second clock
+to the speaker's: they drift apart, and every pause of the speaker adds to
+the distance, until all packets lie in the future and nobody is heard.
 Only forward negotiated 40, 60 or 80 byte packets below sequence
 `0xffffffff`. Drop other network payloads before local framing. Media
 can overtake control; discard anything not yet bound. Once a frame has
@@ -1137,33 +1355,108 @@ only the latest loss number, once; recheck it at device completion.
 The peer accepts `ready` only for its latest outstanding token, once,
 after rechecking authority; rebind with fresh stream IDs. A second
 loss supersedes both outstanding operations without extending the
-suspension deadline. An input-only failure reports a negative mic
-result even after a successful one, once per request, without
+suspension deadline. An input-only failure reports why there is no
+microphone, also after a good answer, once per request, without
 interrupting playback.
-Only send an open mic gate after the positive result for that request.
+Only send an open mic gate after the microphone is ready for that request.
 The device drops an early gate; a later grant never replays it.
 An output device that fails to open (including during revalidation)
 ends the generation with `closed`; the link can accept a fresh join.
 The initial output must be ready within the original join deadline.
-The peer reports `voice_runner` in network snapshots for installed Linux
-launches: `connecting`, `connected` or `unavailable`. Connected describes
-the private link only, not a joined call, working output or mic permission.
 
 Process 10 ms blocks at 48 kHz in floating point. Resample at device
 boundaries, accounting for independent capture and render clocks.
 Start a fresh input FIFO only after the capture gate opens. Prime with
-30 ms of new samples without sending silence. Fail the mic if no
-capture block is ready after one second of render progress. Follow the render clock
+30 ms of new samples (50 ms with "When I speak") without sending silence.
+However long
+the first block takes, that is no failure: a source may be waking up, and only
+the sound system's own state of the stream says that it failed. A speaker can
+wake up late as well; until it asks for its first block, keep only the newest
+input. Follow the render clock
 with at most ±0.5% rate correction driven by smoothed FIFO depth.
 Run the echo processor on contiguous 10 ms blocks *before* this correction:
 each completed capture block on the input clock, each final output block
 on the render clock. Resampling first can turn a change in fragment timing
 into a changing acoustic path even on a shared clock. Count only input
-queued ahead of the processor in the echo delay. An overflow, hole or underrun
-after priming retires this request, its FIFO, APM and encoder.
-Keep the input corked through preparation. Create APM on the open gate
-and feed it only post-gate samples. Never warm it with pre-gate
-audio or share its internal history between requests.
+queued ahead of the processor in the echo delay. A press ends by letting go,
+by leaving, or by the sound system saying that the stream is over, never by an
+amount of time or a full queue. Every other break (an overflow, a hole, an
+underrun, ten blocks without times, clocks too far apart) takes one path:
+throw away what waits, start FIFO and codec prediction anew with fresh
+times, and go on under the same permission. The worker counts the breaks by
+their reason and logs them with the lost time when the press ends.
+Before the first packet of a press there is nothing to break off. What a
+speaker that starts late costs there is counted apart, and the call's sum in
+the log names it.
+Ask the sound system to keep 60 ms ready for the speaker. With 40 ms, a busy
+computer made it run dry: on PipeWire in 14 of 25 rounds, and with 60 ms in 3
+of 25. On PulseAudio it changed nothing (6 of 16, then 8 of 16). The price is
+that everybody is heard 20 ms later.
+Keep the input corked through preparation. Create the processor on the
+first open gate and keep it for as long as microphone and speaker are the
+same devices, over closed gates and breaks: a new one needs seconds to
+learn the echo, the noise and the level, and takes words away until then.
+In recorded speech, half of the first second of a press lost more than 6 dB
+to noise suppression alone with a new processor, and 5% with a kept one.
+It remembers levels, never sound: when the gate closes or the sound breaks,
+run silence through it and throw the result away. Feed it only post-gate
+samples of the microphone. The speaker's last 50 ms are kept while the gate
+is closed and shown to the canceller when it opens, because their echo is
+still in the room. No more than that: a canceller that hears the speaker
+beside a silent microphone learns that there is no echo.
+After that it needs a few steps to turn down, and 10 to 15 ms of echo came
+through at each opening: a click. So with echo control on, the first 20 ms
+behind it are silent and the next 10 ms rise.
+A low cut, echo control, noise suppression and gain are separate stages in a
+chain, in this order. The low cut always runs. One WebRTC processor for all
+would start every effect anew when one of them is switched. A switched stage
+runs unheard for 30 ms and is then blended in over 10 ms, so a switch makes no
+step and ends no press.
+Noise suppression is RNNoise 0.2, whose trained model is part of its source.
+`noise.h` is the only place that knows it: blocks in, blocks out, 20 ms later.
+It learns only from this microphone and only during the call. Of 34 computed
+mixtures with recorded speech it kept nearly every word where WebRTC's
+suppressor took away up to half (doc/design/live-sessions.md, 3.11).
+It also says how sure it is that a block holds a voice, so it runs even while
+its switch is off.
+The strong one reads its model in the first call and keeps it until the app
+ends, so the next call has it from the first word. All calls share the model,
+and what it learns of a room stays with each call. A model that could not be
+read is not kept: the next call, or the switch, tries again.
+**When I speak.** With this way to talk the microphone stays open, the encoder
+hears everything, and a packet only goes out while the ear says that I speak:
+from the first block that is sure enough until 400 ms after the last one. The
+ear hears a block before the suppressor and the queue of the microphone let it
+through, and that queue is 20 ms longer in this way to talk, so the start of a
+word still waits there. The numbers of the packets go on in silence. In the
+other two ways everything goes out. The worker tells the node when the
+microphone gave its first block, silence included, because a silent person
+sends no packet that could show it.
+Gain is WebRTC's slow controller with a quick compressor of ours behind it,
+for the first loud words after quiet ones: above -15 dBFS, 10 dB more come out
+as 1 dB more. It notices more within 10 ms and lets go within 400 ms. No
+sample reaches full scale. At drawn levels the first loud second is at most
+3 dB above what it settles at. A steady voice moves the compressor by 4 dB.
+The slow gain climbs by 6 dB in a second of speech, so a quiet microphone
+needs up to six seconds to be heard well. It keeps what it learned while the
+microphone is closed, and the next call begins with it:
+
+| What is known of the microphone | The gain begins at |
+| --- | --- |
+| Nothing, or what was kept cannot be read or is no gain from 0 to 30 dB | 15 dB |
+| It was used in an earlier call, also before the app was started again | What it had when it closed last, at most 30 dB |
+| Echo control is on, an experiment | 0 dB. More would raise what is left of the echo |
+| Another microphone is chosen | What is known of that one |
+| The automatic volume is off | None. Nothing is learned, and what was learned stays |
+| A call or a press without 200 ms of voice, also with echo control on | Nothing is learned, and what was learned stays |
+| The microphone changes and the next press ends before the new one records | Nothing is learned of the new one, and what was learned stays with the old one |
+
+The gains are kept by the name that the system has for the microphone, in
+`lalia/microphones` in the folder for state of this user. They never leave the
+device. That is the one file of the runner on this device; the two choices of
+devices are in it too. The gains are written when a call ends, and quitting the
+app waits for that, but a crash forgets the gains of its call. Only blocks that surely hold a voice count: in a pause the controller
+turns itself down when the room is loud.
 Encode two blocks per Opus packet, initially 32 kbit/s mono in voice
 mode. The three negotiated tiers produce exactly 80, 60 or 40 bytes;
 reject other lengths in the native decoder. Use libopus 1.5 or later
@@ -1186,14 +1479,26 @@ request. Missed sample windows never count as consecutive successes.
 Schedule control and voice ahead of bulk streams, with bounded bulk
 writes and a reserved voice budget; never queue old speech to catch up.
 Per stream, adapt playout from 40 ms towards 20–120 ms using
-arrival variation, with a hard queue limit of target plus two packets
-(eight at most). Sequence advances with the capture clock through mute;
+arrival variation. The queue holds 16 packets, 320 ms, so that a network
+that stood still for up to 200 ms loses no word when all of it comes at
+once. Sequence advances with the capture clock through mute;
 do not send empty packets. Grow and
 shrink with bounded fractional resampling. Conceal short
 loss using Opus FEC when the next packet is already available, otherwise
-PLC, then fade to silence. Never use concealed frames to start ducking.
-Bound drift correction; flush and re-prime on discontinuities. These
-values are tuning proposals, not measured performance.
+PLC, then fade to silence. With an empty queue nothing shows that the next
+packet is lost, so conceal and go on waiting for it: no word is thrown away
+for being late, and the delay grows by what was too short. It shrinks
+again in silence: while more than the target waits, quiet frames are left
+out. Speech is never cut for it. Only a speaker that stood still for more
+than 100 ms lets old sound go, and starts again from the newest packets.
+Time that goes by between packets while the speaker does not move tells it
+from a late network, whose packets come all at once. The bound on the
+delay counts from the arrival of a packet, not from when it was spoken.
+Never use concealed frames to start ducking.
+Bound drift correction; flush and re-prime on discontinuities. NetEq,
+WebRTC's own queue, works by the same rules, but we link only WebRTC's
+audio processing. The crate `neteq` is a port of it to Rust. It is not
+tried yet; the test of a long call would judge it. These values are tuning proposals, not measured performance.
 
 1. **Capture.** High-pass rumble, cancel echo, suppress residual noise,
    then estimate speech activity before gain changes. For software echo
@@ -1202,38 +1507,49 @@ values are tuning proposals, not measured performance.
    and capture with measured output/input latency and sample positions.
    Reset delay and adaptive state on route changes; protect near-end speech
    during double talk. Use one echo canceller and one suppressor per path.
-   With unverified stereo AEC on any non-headphone or uncertain route, render
-   mono (including media) and use that single reference. Apply the same
-   rule to platform AEC without verified stereo support. Label this mode
-   “Mono (echo control)” and suggest headphones for spatial audio. Provide a
-   headphones override for ambiguous routes; clear it on device change.
+   There is one reference: the mean of both channels. With recorded speech
+   it serves two different channels as well as it serves one, and a second
+   reference made it worse (54% of my voice survived with one, 45% with two,
+   at a strong echo). So positional audio and a film stay as they are on
+   loudspeakers. Without an echo the canceller only takes words away. The
+   app cannot know what somebody wears, so it never switches by itself.
+   **While echo control is on, everything I hear is 6 dB softer as long as
+   I speak, or for a whole press of the talk key**: 50 ms down, 200 ms up. An
+   open microphone alone makes nothing softer. It leaves the
+   canceller less to take, so it takes less of my voice. Recorded speech,
+   both talking, 0.3 to 2 s of a press, an echo as loud as I am: 30% of my
+   voice survived without it and 77% with it; what is left of the echo went
+   from 14 to 21 dB below my voice. The canceller's reference is the sound
+   after it, as really played. Each block of my sound asks for it anew, so
+   nothing that ends a press can leave the others soft. Sound that is on its
+   way to the speaker cannot be called back: in the first 0.3 s the echo is
+   only about 11 dB below. My own voice then dips no film a second time.
    Never run a second gain controller over an active platform AGC or
    AGC2. Measure active speech level and gain on noise, echo and silence
    before tuning the controller.
 2. **Voice dynamics.** After decode, each real talker has an independent
    soft-knee downward compressor before personal gain and pan. Start at
    −18 dBFS RMS (unit amplitude DC is 0 dBFS), 3:1, 6 dB knee,
-   8 ms attack and 120 ms release. No
+   8 ms attack and 120 ms release. Behind it each voice is raised by 6 dB,
+   because it comes at about −24 dBFS and a voice in the middle loses 3 dB in
+   each ear. Three voices with a film then lose over 1 dB to the limiter in
+   5 % of the time, and one at 200 % still becomes 5 dB louder. No
    automatic gain on silence. Smooth user gain changes. Protect the
    encoder against input peaks separately. Don't compress a movie as
    though it were another microphone.
-3. **Stable spatial audio.** Assign a seat once per listener, keyed by
-   `(genesis, call ID, stable account)`. Keep a live seat across silence, rename,
-   device handoff and rejoining the same call. First reserved remote
-   account at centre, irrespective of who speaks first;
-   then choose the free position furthest from occupied positions in a
-   shallow front arc (start at 0° and ±36°, then bisect the widest
-   interval, deterministic account tie-break; verify separation on
-   headphones). Keep subdividing on overflow. Never renormalize existing
-   angles as people join or leave. Reserve vacated angles for returning
-   people until the call ends. Use equal-power stereo
-   panning, with a small interaural delay on headphones only. Mono and
-   accessibility downmix use the original un-delayed signal at matched
-   loudness. A route change changes rendering, not seats.
+3. **Places.** The node gives everybody a place, and the engine only plays
+   them there. Who comes first sits in the middle, then −36° and 36°, then the
+   middle of the widest gap. Nobody moves because somebody else comes, goes
+   or is moved, and who returns to the same call sits where they sat. I can
+   choose a place for a person, from −90° to 90°. It is kept on this device
+   and never sent. Equal-power panning, and the farther ear hears up to
+   30 samples later (half a sample for each degree). A move glides, 50 ms for
+   the smallest and 250 ms for the widest way, and so does the switch.
+   Whoever is silent is moved at once.
 4. **Make space for speech.** Combine local unmuted speech activity
    and audible remote speech into one sidechain. Exclude muted sources,
-   background noise and the media itself. Deafening clears the sidechain;
-   a locally silenced talker contributes nothing. Require speech-band
+   background noise and the media itself. A
+   locally silenced talker contributes nothing. Require speech-band
    energy above an adaptive noise floor, spectral variation and sustained
    voiced or syllabic modulation across frames; test steady fans, tones,
    music leakage and broadband noise for false triggers. Apply a broad, smooth dip to
@@ -1249,7 +1565,7 @@ values are tuning proposals, not measured performance.
    Guard against non-finite samples. No independent clipping of channels.
    On revocation discard the entire 5 ms mixed delay line and re-prime
    from shaped local media and the isolated contributions of surviving
-   streams. On deafen only local media remains. Never subtract a retired
+   streams. Never subtract a retired
    voice from the rounded sum or allow retired audio to drain.
 
 ### Audio state machines
@@ -1262,16 +1578,19 @@ always discards its queue, decoder and activity before another render.
 | Jitter: empty or re-priming | valid packet | Priming; buffer in sequence order, output silence |
 | Priming | target reached | Playing from earliest usable sample, never regress |
 | Priming | target duration elapsed without enough audio | Play available frames, conceal bounded gaps, then re-prime |
-| Any jitter phase | late or duplicate packet | Ignore; never rewind |
-| Any jitter phase | overflow | Drop furthest future packet; retain nearest playable frames |
-| Playing | missing packet due | Concealing; use FEC or PLC for that position only |
-| Concealing | next valid frame due | Playing, never render late originals |
+| Any jitter phase | duplicate packet, or one older than what was played or given up | Ignore; never rewind |
+| Any jitter phase | overflow | Drop the oldest packet and go on from the next one, so that the queue cannot stay full |
+| Any jitter phase | the speaker stood still for more than 100 ms | Keep the newest packets, up to the target |
+| Playing | a quiet frame, and more waits than the target | Leave it out |
+| Playing | missing packet due, a later one is there | Concealing; use FEC or PLC for that position only |
+| Playing | missing packet due, queue empty | Concealing; keep the position and wait for the packet |
+| Concealing | next valid frame due | Playing; a packet whose place was given up is never heard later |
 | Concealing | target duration exhausted without audio | Remote silent; stop PLC, fade to zero |
 | Remote silent | next valid frame | Priming from that frame; no gap replay |
-| Playing or concealing | missed target or forward sequence jump beyond target | Re-priming; flush, fade and seed with the new packet if present |
+| Playing or concealing | a packet far ahead of the next one, beyond what the queue holds | Re-priming; fade out and start again from that packet |
 | Capture closed | current unmute request on eligible route | Preparing; no outbound samples |
 | Preparing | matching permission and input ready | Open; notify Talking only with gate open |
-| Open | playback underrun on unchanged devices | Discard queued input, APM, partial frame and codec prediction. Re-prime under the same permission, without sending until fresh timing and input arrive. A second underrun cannot extend priming. |
+| Open | playback underrun on unchanged devices | Discard queued input, partial frame, codec prediction and all sound inside the processor, but not what it has learned; any other break of the input does the same. Re-prime under the same permission, without sending until fresh timing and input arrive. |
 | Any capture phase | mute, cancellation, failure, interruption or invalidation | Closed; discard old capture and notify call reducer |
 | Rate tier | two bad windows on worst active path | Lower one tier if possible, reset counters |
 | Rate tier | ten good windows on all active paths | Raise one tier if possible, reset counters |
@@ -1281,10 +1600,8 @@ always discards its queue, decoder and activity before another render.
 | Attacking or dipped | last speech ends | Holding at current gain |
 | Holding | speech resumes / hold expires | Attacking / releasing |
 | Releasing | unity reached | Unity; no overshoot |
-| Any duck phase | deafen or leave | Release to unity, clear activity |
 | Route: any | interruption, device change or uncertain reference | Gated; stop capture, reset AEC and invalidate prior permission request |
-| Gated | verified headphones or tested stereo AEC | Stereo; listen muted until explicit unmute |
-| Gated | tested mono AEC only | Mono; one matched render reference, same stored seats |
+| Gated | speaker and microphone ready | Open; one matched render reference |
 | Gated | no tested echo path on speakers | Remain gated; listen only |
 
 ### Platform boundary
@@ -1293,28 +1610,26 @@ Each adapter reports actual route, channel layout, latency, timestamps,
 permission, interruptions and which processing is active. Never infer
 echo cancellation from the OS name. Enumerate devices locally; don't
 broadcast device labels. Request a microphone only on explicit use.
-Warn before changing from headphones to speakers. Gate transmission if
-the new route lacks a tested echo path; offer headphones or listen-only.
 
 * **Linux:** use asynchronous libpulse capture and playback with the
-  desktop PulseAudio or PipeWire Pulse server, no autospawn. Keep the
-  existing ALSA fallback for [standalone playback](linux-playback.md).
+  desktop PulseAudio or PipeWire Pulse server, no autospawn. So does
+  [standalone playback](linux-playback.md).
   Idle devices may be suspended during preparation. Wait for output
   resume and allow a corked mic to wake on unmute. Suspension of a
-  running stream is an interruption. On an ordinary playback underrun
+  running stream is an interruption. On any other break
   rebuffer output, flush the input stream and require fresh timing on both
   streams before feeding a new echo processor. Preserve the sample clock,
-  bitrate and capture permission, with the same 100-block priming bound.
+  bitrate and capture permission.
   Dispatch ready Pulse events between render blocks even during refill.
   Discard untimed input during priming. Bridge at most ten missing timing
   blocks with the last valid estimate from this gate.
-  When removing a remote stream, flush the sink queue and refill its
-  outstanding target with silence in chunks. Support negotiated queues
-  up to the echo processor's 500 ms delay limit. Reset the echo processor
-  to discard the replaced reference, but keep the device clocks and the
-  same bounded timing bridge. Test echo on both sides of a rebind,
-  including the first second after the flush. Refilling by
-  mixing extra blocks would consume microphone samples twice as fast.
+  When another person leaves or is silenced, drop their stream before mixing
+  and let what is mixed already play out: 30 ms as measured with the buffer
+  that we ask for, 280 ms with one of 500 ms. When I leave, close the app or
+  choose another output, the stream is closed and the speaker stops at once
+  (at most 10 ms, measured for leaving). Emptying the sink for a person who leaves would
+  cut off everybody else, and can cost the microphone two packets.
+  Test echo on both sides of a rebind.
   [Standalone playback](linux-playback.md#sharing-the-render-clock-with-a-call)
   ends at `autoaudiosink`. During a call, route decoded, timestamped
   audio through a `GstAudioSink` backed by the mixer render clock.
@@ -1346,16 +1661,64 @@ itself no longer depends on SpeexDSP. Voice does not use SpeexDSP.
 The Linux software path uses freedesktop `webrtc-audio-processing` 2.1
 and Abseil 20250814.1. Run the processor on a dedicated processing
 worker, never on the device callback: APM can lock internally. Configure
-AEC3 explicitly (mobile mode off), `NoiseSuppression::Level::kModerate`
-and AGC2 adaptive digital gain starting at unity; disable AGC1 and AGC2 input-volume
+AEC3 explicitly (mobile mode off) and AGC2 adaptive digital gain, which begins where it was for this microphone; disable AGC1 and AGC2 input-volume
 control. Disable each corresponding software
 stage when platform processing owns it. Start mono on speakers until
 stereo convergence is verified. Compare residual echo, speech distortion,
-delay, CPU and power against native processing. Evaluate a local denoiser
-such as DeepFilterNet separately if needed. A denoiser cannot replace
+delay, CPU and power against native processing. A denoiser cannot replace
 an echo reference. New libraries or weights require approval, provenance,
 model and code licensing, size and offline rebuild checks before bundling.
 No cloud audio processing or automatic downloads.
+
+### Sound on Windows and Mac
+
+Designed on 2026-12-23, not built and not tried. A step of its own after
+the Linux voice has landed; first Windows, then Mac. Until then a person
+there sees who is in voice and "This version of Lalia cannot do voice
+yet.", and no button to join.
+
+The core and the sound worker are two threads of one process. What joins
+them is a pair of sockets inside the app and no pipe between programs.
+
+| Part | Where | On Windows and Mac |
+| --- | --- | --- |
+| Mixer, positions, limiter, jitter, late packets, rate, "is it speech" | `backend/voice`: `mix`, `jitter`, `rate`, `capture`, `engine.rs` | Portable. Plain Rust over blocks of 10 ms |
+| Notes between core and worker | `wire.rs` | Portable. It knows bytes and no socket |
+| Opus | `codec.rs`, libopus | The code is portable. The library must be built for each system |
+| Echo, automatic volume | `apm.cc`, WebRTC and Abseil | The same. This is the largest build, and the first thing to try |
+| Noise suppression | `noise.cc` with RNNoise (light, also the fallback), and `noise.rs` with DeepFilterNet 3 low delay (strong, the default) | RNNoise is C and must be built. The strong one is Rust with the tract crates and needs no C library, but its model file alone adds 36 MB to the download |
+| Worker side of the notes | `engine/device.rs` | All but its two Unix sockets. Mac has those. Windows needs another pair |
+| Core side of the notes | `node/src/voice/worker.rs` | The same: only `voice/socket.rs` changes |
+| Order of joins | `app/linux/runner/voice_runner.cc` | Portable but for closing the sockets |
+| Sound input and output, delay, devices that come and go | `voice_worker.cc`, `voice_devices.cc` | **Not portable.** libpulse, about 1000 lines, in which the rules of the worker and the calls of libpulse are mixed |
+| Between the worker and the screens | `voice_channel.cc` | Not portable. GLib and GTK, about 240 lines. The messages stay the same |
+| Permission for the microphone | | New. Mac asks the person and needs a text in the app's `Info.plist`. Windows has a switch in its settings. Both must end in "Microphone not allowed" |
+| Screens | `hasSound` in `voice_model.dart` | One condition |
+| Sound of a video through the mixer | `media_bus.cc` | Later, with the player of each system |
+
+The smallest way, for both systems at once:
+
+| Step | What | Proof |
+| --- | --- | --- |
+| 1 | Build libopus, WebRTC, Abseil and the noise suppression for Windows and Mac in the GitHub run, and run `apm_test`, `engine_test` and the Rust tests with the feature `strong` there. WebRTC first. It also needs our echo settings from the library's inner header, the same file as on Linux | All green on both systems, with the test that the echo setting is in force, and a measurement whether a block is ready in time on those machines. If WebRTC does not build, everything after this needs another plan |
+| 2 | On Linux, part `voice_worker.cc` in two: the rules of the worker, and a port: open and close; a block in, a block out; the delay between the speaker's block and the microphone's, or "unknown"; a break with its reason (speaker ran dry, computer too busy, hole in the recording); asleep and awake; the devices, the chosen one, and what changed. libpulse stays behind that port | What the worker tests and `tool/linux-voice.py` check stays as it is. Only the planted breaks move behind the port. And the owner's ears |
+| 3 | On Windows a pair of byte queues in memory instead of the sockets, with a wake for each side. Not a TCP socket on this computer: other programs could reach it | The tests of `engine/device` and of the core's worker over both kinds |
+| 4 | A second port for WASAPI and Core Audio. To decide: a library that has both (miniaudio or cpal), or each system's own calls. The library is smaller; it must tell the delay of input and output well enough for the echo canceller | Echo measured with a real speaker and microphone on each system, in a steady call and after the sound was broken off, where the delay is looked at too |
+| 5 | The channel to the screens for each system, the permission, `hasSound` | The same screen tests, and one call between Linux and each system |
+
+The delay must come from the sound system's own numbers. On Linux the
+smoothed delay of libpulse was 0 ms right after a break and climbed to
+260 ms, where 30 ms was steady before. The cause is still being checked
+(2026-12-23).
+
+This takes our own echo canceller everywhere, unlike the list above, which
+prefers the system's on Mac. Its setting was chosen by the owner's ears,
+the tests hold for it, and the noise suppression comes after it in a fixed
+order. The price: it knows only the sound that Lalia plays and not that of
+other programs, as on Linux. If step 4 shows echo on a Mac, its
+voice-processing unit replaces the canceller there. What nobody knows yet:
+whether the WebRTC package builds with MSVC, how large it gets, and how
+exact the delay is that a library reports.
 
 ## Evidence required before release
 
@@ -1431,6 +1794,10 @@ No cloud audio processing or automatic downloads.
   narrow windows, keyboard and screen-reader controls, chat switching
   and simultaneous Watch Together. Use synthetic audio and a private
   Linux null sink/source; verify real packet flow and rendered samples.
+  On PulseAudio the very first sound of a new null sink waits for up to two
+  seconds, that of `pacat` as well (1.7 to 2.0 s, with any buffer). From then
+  on a call is heard after 60 to 300 ms, also from a suspended sink. So this is
+  the made-up speaker, and a scene that needs sound at once wakes it first.
   Require per-platform hardware results for speaker, headset, Bluetooth,
   permissions and interruptions before claiming support on that platform.
   Include these flows in our visual review before a release.

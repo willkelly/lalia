@@ -98,7 +98,7 @@ extension Downloads on UiState {
   }
 }
 
-void _downloads(UiState s, UiEvent event, _Wiring w) {
+void _downloads(UiState s, UiEvent event, List<Effect> effects) {
   final q = s.downloads;
   if (q == null) return;
   if (event is! CoreSnapshot &&
@@ -147,12 +147,12 @@ void _downloads(UiState s, UiEvent event, _Wiring w) {
     if (q.sent != null && s.filing.containsKey(q.sent)) {
       if (s.core.filePending case final pending?
           when pending.seq == q.sent && s.fileStoppable(pending)) {
-        _apply(s, StopFileWork(q.sent!), w);
+        _apply(s, StopFileWork(q.sent!), effects);
       } else {
         return;
       }
     } else if (q.fetching && file.controls.contains('cancel')) {
-      _apply(s, FileAct(key, 'cancel'), w);
+      _apply(s, FileAct(key, 'cancel'), effects);
     }
     s.downloads = null;
     return;
@@ -180,7 +180,7 @@ void _downloads(UiState s, UiEvent event, _Wiring w) {
         return;
       }
       q.path = null;
-      _downloads(s, event, w);
+      _downloads(s, event, effects);
       return;
     }
   }
@@ -203,16 +203,14 @@ void _downloads(UiState s, UiEvent event, _Wiring w) {
     }
     q.fetching = true;
     q.sent = s.nextSeq;
-    _askFile(s, w.effects, key, 'download');
+    _askFile(s, effects, key, 'download');
     return;
   }
   q.fetching = false;
   final path = q.path;
   if (path == null) {
     if (q.preparing == null) {
-      w.effects.add(
-        q.preparing = PrepareDownload(q.destination, file.filename),
-      );
+      effects.add(q.preparing = PrepareDownload(q.destination, file.filename));
     }
     return;
   }
@@ -222,5 +220,5 @@ void _downloads(UiState s, UiEvent event, _Wiring w) {
     return;
   }
   q.sent = s.nextSeq;
-  _askFile(s, w.effects, key, 'export', path: path);
+  _askFile(s, effects, key, 'export', path: path);
 }

@@ -5,6 +5,7 @@ use crate::{ChatAuthorId, CommandActor, CommandOutcome, CommandRequest, StageErr
 use lalia_contract::EventKey;
 use lalia_proto::ids::Nonce;
 use lalia_proto::sync::Hour;
+use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::WireError;
 
 impl Node {
@@ -21,6 +22,36 @@ impl Node {
     }
 }
 
+impl Node {
+    /// Write many messages of this device as one signed record, for the import.
+    /// The answer names those that were not here yet.
+    pub async fn write_page(
+        &self,
+        chat: AudienceId,
+        draft: Vec<(EventId, Vec<u8>)>,
+    ) -> Result<Vec<EventId>> {
+        self.input(move |s| s.restage(|s| s.write_page(chat, &draft)))
+            .await
+    }
+
+    /// Write what these commands make as one signed record: new items of an
+    /// earlier time, the oldest first. The answer says how many of them are here
+    /// now, from the first on. The next ones belong into another page, and one
+    /// that is too large for any goes alone: then the answer is 0.
+    pub async fn import<F: FeatureDef>(
+        &self,
+        chat: AudienceId,
+        items: Vec<(EventId, F::Command)>,
+    ) -> Result<Result<usize, CommandRefusal<F::Refuse>>>
+    where
+        F::Command: Send + 'static,
+        F::Refuse: Send + 'static,
+    {
+        self.input(move |s| s.restage(|s| s.import::<F>(chat, &items)))
+            .await
+    }
+}
+
 impl State {
     pub(super) fn command<F: FeatureDef>(
         &mut self,
@@ -29,15 +60,7 @@ impl State {
         let a = request.chat;
         let read = self.store.sync()?;
         let trust = read.trust().clone();
-        let actor = CommandActor {
-            author: self
-                .store
-                .local_author()
-                .unwrap_or(ChatAuthorId::Device(self.local)),
-            device: self.local,
-            event_key: EventKey::of(self.signing.as_bytes()),
-            action_id: request.action_id.clone(),
-        };
+        let actor = self.actor(request.action_id.clone());
         // T2 checks the receipt before access. Only consult these inputs
         // inside its staging callback, so even a revoked author can replay.
         let inputs = read
@@ -69,15 +92,20 @@ impl State {
                     author_seq,
                     stream_id: self.stream_id,
                     plaintext,
-                    entropy: os_bytes().map_err(|_| StageError::EntropyUnavailable)?,
+                    entropy: self
+                        .entropy
+                        .bytes()
+                        .map_err(|_| StageError::EntropyUnavailable)?,
                     nonce: Nonce::from_bytes(
-                        os_bytes().map_err(|_| StageError::EntropyUnavailable)?,
+                        self.entropy
+                            .bytes()
+                            .map_err(|_| StageError::EntropyUnavailable)?,
                     ),
                 })
             },
         );
         if let Some(committed) = committed {
-            self.after_commit(&result, Some(committed));
+            self.after_commit(&result, Some(committed), None);
         } else if let CommandOutcome::Done {
             device,
             event_id,
@@ -90,5 +118,67 @@ impl State {
             return Err(error);
         }
         Ok(outcome)
+    }
+
+    fn actor(&self, action_id: String) -> CommandActor {
+        CommandActor {
+            author: self
+                .store
+                .local_author()
+                .unwrap_or(ChatAuthorId::Device(self.local)),
+            device: self.local,
+            event_key: EventKey::of(self.signing.as_bytes()),
+            action_id,
+        }
+    }
+
+    fn import<F: FeatureDef>(
+        &mut self,
+        a: AudienceId,
+        items: &[(EventId, F::Command)],
+    ) -> Result<Result<usize, CommandRefusal<F::Refuse>>> {
+        let (now, actor) = (self.clock.now_ms(), self.actor(String::new()));
+        let mut draft = Vec::new();
+        for (event, command) in items {
+            match self.store.imported::<F>(&actor, *event, now, command) {
+                Ok(payload) => draft.push((*event, payload)),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        draft.truncate(lalia_core::fitting(&draft));
+        self.write_page(a, &draft)?;
+        Ok(Ok(draft.len()))
+    }
+
+    fn write_page(&mut self, a: AudienceId, draft: &[(EventId, Vec<u8>)]) -> Result<Vec<EventId>> {
+        let read = self.store.sync()?;
+        let (trust, readers) = (read.trust().clone(), read.readers(a)?);
+        let keys = self.keys()?;
+        let author = self
+            .store
+            .local_author()
+            .unwrap_or(ChatAuthorId::Device(self.local));
+        let event_id = EventId::from_bytes(self.entropy.bytes()?);
+        let (entropy, nonce) = (self.entropy.bytes()?, self.entropy.bytes()?);
+        let writer = (a, self.local, author);
+        let (written, keys, result) = self.store.write_page(writer, event_id, draft, |page| {
+            publish::stage(StageEntryParams {
+                trust: &trust,
+                readers: &readers,
+                hour: page.hour,
+                keys: keys.as_deref(),
+                signing_key: &self.signing,
+                audience_id: a,
+                event_id,
+                feature: FeatureLabel::Page,
+                author_seq: page.sequence,
+                stream_id: self.stream_id,
+                plaintext: &page.packed,
+                entropy,
+                nonce: Nonce::from_bytes(nonce),
+            })
+        })?;
+        self.after_commit(&result, keys, None);
+        Ok(written)
     }
 }

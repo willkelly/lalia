@@ -3,7 +3,6 @@
 //! both sides of it.
 use super::*;
 use credit::{Entry, Push};
-use lalia_core::StoreFault;
 use lalia_core::sync::{Job, Record};
 use lalia_node::WindowRow;
 use lalia_proto::sync::pair::{Reason, Start};
@@ -30,6 +29,17 @@ pub(super) enum Act {
     Damage(Edge, bool, bool),
 }
 
+impl Act {
+    /// The writer whose saved proof must wait for a test turn.
+    pub(super) fn paged(self) -> Option<usize> {
+        if let Self::Damage(edge, ..) = self {
+            Some(edge.writer)
+        } else {
+            None
+        }
+    }
+}
+
 /// A fixed block of steps must stay whole. A returning writer also needs
 /// every confirmation in that block before anything can drain.
 pub(super) fn after_blocks(changes: &[Change]) -> usize {
@@ -47,7 +57,7 @@ pub(super) fn after_blocks(changes: &[Change]) -> usize {
         .map_or(0, |i| i + 1);
     while matches!(
         changes.get(from),
-        Some(Change::Post(..) | Change::Confirm(..))
+        Some(Change::Post(..) | Change::Confirm(..) | Change::Clock(..))
     ) {
         from += 1;
     }
@@ -137,6 +147,18 @@ pub(super) fn proof_job(node: &Node, r: Room) -> Option<Job> {
     let jobs = node.jobs(0).unwrap();
     jobs.into_iter()
         .find(|j| (j.position.kind, j.position.audience) == (JobKind::Proof, Some(r.a())))
+}
+
+impl Act {
+    pub(super) fn within(mut self, r: Room) -> Self {
+        let (Act::LostAck(edge)
+        | Act::Duplicate(edge)
+        | Act::Rollback(edge)
+        | Act::Large(edge, _)
+        | Act::Damage(edge, ..)) = &mut self;
+        edge.room = r;
+        self
+    }
 }
 
 impl Edge {
@@ -262,9 +284,7 @@ impl History {
     async fn rollback(&mut self, e: Edge, t: &mut Trace, totals: &mut Seen) {
         let (writer, reader) = (self.peers[e.writer].seed, self.peers[e.reader].seed);
         let mut reads = e.traffic(self).lock().unwrap().reads.subscribe();
-        self.peers[e.reader]
-            .node
-            .set_store_fault(StoreFault::FailNextCommit("push rollback".into()));
+        self.peers[e.reader].fail(0, 1);
         let start = self.peers[e.writer].reader(id(reader), e.room).unwrap();
         self.post(e.writer, e.room, totals).await;
         let (hash, _, _) = self.last_post(e.writer, e.room);

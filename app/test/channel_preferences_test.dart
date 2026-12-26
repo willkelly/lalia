@@ -11,9 +11,11 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
+import 'package:lalia/core/voice.dart' show VoiceEffect;
 import 'package:lalia/ui/channel_file_io.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/sidebar.dart' show alertOptions;
+import 'package:lalia/ui/sidebar.dart'
+    show alertDefault, alertOptions, alertUseDefault;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
 
@@ -203,6 +205,8 @@ void main() {
           expect(items.single.enabled, isFalse);
           continue;
         }
+        // The mark alone says which level is in force.
+        expect((items.first.child! as Text).data, 'Notifications');
         final marked = [
           for (final (i, item) in items.skip(1).indexed)
             if ((item.child! as Semantics).properties.checked!)
@@ -384,6 +388,8 @@ void main() {
       final root = Directory.systemTemp.createTempSync('channels-');
       addTearDown(() => root.deleteSync(recursive: true));
       final a = 'a' * 64, b = 'b' * 64, c = 'c' * 64;
+      const atFirst = {VoiceEffect.echo};
+      const off = {VoiceEffect.noise, VoiceEffect.positional};
       var run = 0;
       Future<void> open(
         String profile,
@@ -411,6 +417,11 @@ void main() {
       await open('one', a, b, (s, peer) {
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: false));
         s.dispatch(SetExternalMedia(s.state.channelScope, false));
+        s.dispatch(SetFilmVolume(s.state.channelScope, 35));
+        for (final effect in {...off, ...atFirst}) {
+          final on = atFirst.contains(effect);
+          s.dispatch(SetVoiceEffect(s.state.channelScope, effect, on));
+        }
         toggle(s, '#music');
       });
       for (final (profile, local, remote) in [
@@ -420,12 +431,16 @@ void main() {
       ]) {
         await open(profile, local, remote, (s, peer) {
           expect(s.externalMedia, isTrue);
+          expect(s.state.channelPrefs.filmVolume, 100);
+          expect(s.state.channelPrefs.effectsOff, atFirst);
           expect(s.state.channelPrefs.variableWidth, isTrue);
           expect(s.state.dimmed('#music'), isFalse);
         });
       }
       await open('one', a, b, (s, peer) async {
         expect(s.externalMedia, isFalse);
+        expect(s.state.channelPrefs.filmVolume, 35);
+        expect(s.state.channelPrefs.effectsOff, off);
         expect(s.state.channelPrefs.variableWidth, isFalse);
         expect(s.state.dimmed('#dev'), isFalse);
         expect(s.state.dimmed('#music'), isTrue);
@@ -439,6 +454,11 @@ void main() {
           variableWidth: false,
         );
         final staleMedia = SetExternalMedia(s.state.channelScope, false);
+        final staleEffect = SetVoiceEffect(
+          s.state.channelScope,
+          VoiceEffect.echo,
+          true,
+        );
         peer.push(c, 2);
         expect(
           s.externalMedia,
@@ -447,6 +467,8 @@ void main() {
         );
         s.dispatch(staleMedia);
         expect(s.state.channelPrefs.externalMedia, isTrue);
+        s.dispatch(staleEffect);
+        expect(s.state.channelPrefs.effectsOff, atFirst);
         s.dispatch(staleFont);
         expect(s.state.channelPrefs.variableWidth, isTrue);
         s.dispatch(stale);
@@ -459,12 +481,18 @@ void main() {
         expect(s.state.channelPrefs.variableWidth, isFalse);
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: true));
         s.dispatch(SetExternalMedia(s.state.channelScope, true));
+        expect(s.state.channelPrefs.effectsOff, off);
+        for (final effect in {...off, ...atFirst}) {
+          final on = off.contains(effect);
+          s.dispatch(SetVoiceEffect(s.state.channelScope, effect, on));
+        }
         expect(s.state.dimmed('#music'), isTrue);
         expect(s.state.dimmed('#dev'), isFalse);
         toggle(s, '#music');
       });
       await open('one', a, b, (s, peer) {
         expect(s.externalMedia, isTrue);
+        expect(s.state.channelPrefs.effectsOff, atFirst);
         expect(s.state.channelPrefs.variableWidth, isTrue);
         expect(s.state.dimmed('#music'), isFalse);
       });
@@ -515,7 +543,7 @@ void main() {
       Color? countColor() =>
           tester.widget<Text>(textIn(menu, '2')).style?.color;
       expect(countColor(), Lalia.textDim);
-      await choose('As for all channels');
+      await choose(alertUseDefault);
       expect(countColor(), Lalia.text);
       Color? nameColor() =>
           tester.widget<Text>(textIn('chat:#dev', '#dev')).style?.color;
@@ -537,7 +565,7 @@ void main() {
     choose(store, '#dev', AlertLevel.mentions);
     await tester.tap(byId('settings'));
     await tester.pumpAndSettle();
-    final row = find.text('Channels without their own choice');
+    final row = find.text(alertDefault);
     await tester.ensureVisible(row);
     expect(find.text('Notifications: Mentions and replies'), findsOneWidget);
     await tester.tap(row);
@@ -552,6 +580,48 @@ void main() {
     expect(store.state.silenced('#music'), isFalse);
     checkInvariants(store.state, 'channels are silent');
   });
+
+  testWidgets(
+    'the settings say that no message sound came out, until one has played',
+    (tester) async {
+      const channel = MethodChannel('lalia/notify');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      // It had failed before this window listened.
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'silent' ? true : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await pumpApp(tester, core: LevelCore());
+      await tester.tap(byId('settings'));
+      await tester.pumpAndSettle();
+      final sentence = find.text(
+        'No sound: Lalia found no sound output on this computer.',
+      );
+      final sound = find.text('Message sound');
+      await tester.ensureVisible(sound);
+      expect(sentence, findsOneWidget);
+      Future<void> told(bool silent) async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(MethodCall('silent', silent)),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await told(false);
+      expect(sentence, findsNothing);
+      await told(true);
+      expect(sentence, findsOneWidget);
+      // Without a wish for sound there is nothing to say.
+      await tester.tap(sound);
+      await tester.pumpAndSettle();
+      expect(sentence, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets('quiet activity keeps membership, delivery and navigation', (
     tester,
@@ -613,9 +683,9 @@ void main() {
       expect(countColor(), Lalia.textDim);
       expect(
         tester.getSemantics(byId('chat:#dev')).label,
-        '#dev, draft, notifications off, 1 unread',
+        '#dev, unsent text, notifications off, 1 unread',
       );
-      expect(textIn('chat:@mira', '1'), findsOneWidget);
+      expect(textIn('chat:@mira', '@1'), findsOneWidget);
       for (final id in ['#dev', '#music']) {
         choose(store, id, null);
       }

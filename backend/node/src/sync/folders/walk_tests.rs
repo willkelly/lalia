@@ -14,7 +14,14 @@ use hegel::{Hegel, TestCase, generators as gs};
 use super::{LeftOut, NoWalk, Walked, Wide, root, walk, wide};
 use crate::own_folder::mark;
 
-const NAMES: [&str; 6] = ["a", "B", "ä b.txt", "c.part", "-", "x.y.z"];
+const NAMES: [&str; 6] = ["a", "B", "ä b.txt", "c.parts", "-", "x.y.z"];
+const UNFINISHED: [&str; 5] = [
+    "a.part",
+    "b.PARTIAL",
+    "c.x.crdownload",
+    "d.download",
+    "é.!qB",
+];
 const HIDDEN: [&str; 4] = [".ssh", ".lalia-00.part", ".env", "..."];
 
 fn bad_name(which: u8) -> OsString {
@@ -63,7 +70,11 @@ impl Made<'_> {
             self.left -= 1;
             let what = self.below(12);
             let plain = format!("{n}{}", NAMES[self.below(6) as usize]);
-            let (name, shown): (OsString, _) = match self.below(8) {
+            let (name, shown): (OsString, _) = match self.below(9) {
+                2 => {
+                    let loading = format!("{n}{}", UNFINISHED[self.below(5) as usize]);
+                    (loading.into(), Err(2))
+                }
                 0 => {
                     let hidden = format!("{}{n}", HIDDEN[self.below(4) as usize]);
                     (hidden.into(), Err(0))
@@ -87,6 +98,7 @@ impl Made<'_> {
                 if let Some(left) = &mut left {
                     *match shown {
                         Err(0) => &mut left.hidden,
+                        Err(2) => &mut left.unfinished,
                         Ok(()) | Err(_) => which(left),
                     } += 1;
                 }

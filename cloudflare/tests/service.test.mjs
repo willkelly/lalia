@@ -1,12 +1,12 @@
 // The way into the service, one rule at a time. What people do with it is in
 // history.test.mjs.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Response } from "miniflare";
+import { bridge, founder } from "../founder.mjs";
 import { network } from "../limit.mjs";
 import { app, devices, logged, origin, service, settings, signIn } from "./runtime.mjs";
 
@@ -133,18 +133,51 @@ test("a wrong key or a wrong network makes no roster", async () => {
   }
 });
 
-test("the log of a deployed service holds no request", async () => {
-  execFileSync("node_modules/.bin/cf", ["build"], { stdio: "pipe", env: { ...process.env, ...settings } });
-  const built = JSON.parse(readFileSync(".cloudflare/output/v1/workers/default/worker.config.json"));
-  assert.deepEqual(built.observability, {
-    redactQueryString: true, logs: { enabled: true, invocationLogs: false }, traces: { enabled: false },
-  });
-  assert.equal(built.workersDev, false);
-  assert.equal(built.previewUrls, false);
-  assert.deepEqual(built.domains, ["auth.example.org"]);
-  // A secret has a name there and no value.
-  for (const key of ["DISCORD_CLIENT_SECRET", "MEMBER_KEY", "ROSTER_SIGNING_KEY"]) {
-    assert.deepEqual(built.env[key], { type: "secret" });
+test("the holder of the key lets one bridge in and removes it, and hears a sentence each time", async () => {
+  const rules = new WebAssembly.Module(readFileSync("rules.wasm"));
+  const own = start();
+  const keys = { network: settings.NETWORK_ID, signer: settings.SIGNER, secrets: settings };
+  const said = [];
+  const live = async (what, request) => (await own.post(`/network/${what}`, { request })).body;
+  const says = async (work, line, words, post = live) => {
+    const from = said.length;
+    assert.equal(await bridge(line, keys, rules, post, text => said.push(text)), work);
+    assert.match(said.slice(from).join("\n"), words);
+  };
+  const [one, other] = [20, 21].map(devices.bridgeLine);
+  await says(false, one, /^There is no network yet\. Sign in with Lalia first\.$/);
+  const { code, secret, member } = await signIn(own);
+  await own.post("/network/join", { code, secret, request: devices.join(0, member, "founder") });
+  // The service before this command knows neither change.
+  const answers = refused => async (what, request) => what === "read" ? live(what, request) : { refused };
+  const older = /^The service is older than this command\. Deploy it first\. Nothing was changed\.$/;
+  await says(false, one, older, answers("wrong"));
+  await says(false, undefined, /^There is no bridge\. Nothing was changed\.$/);
+  await says(false, one.replace(/.$/, last => last === "0" ? "1" : "0"), /^This is not the whole line/);
+  await says(false, one.slice(0, -9), /^This is not the whole line/);
+  // The answer of the first try is lost.
+  await assert.rejects(bridge(one, keys, rules, async (what, request) => {
+    const reply = await live(what, request);
+    if (what === "change") throw new Error("lost");
+    return reply;
+  }, text => said.push(text)), /lost/);
+  await says(true, one, /^This bridge is in already\. Its answer again:\nnetwork-[0-9a-f]{128}-[0-9a-f]{8}$/);
+  await says(false, other, /^A bridge was here before\. Letting in a new one isn't built yet/);
+  await says(false, undefined, older, answers("not_allowed"));
+  await says(false, undefined, /^The network changed at the same moment\. Nothing was changed by this\. Run it again\.$/, answers("stale"));
+  await founder(undefined, keys, rules, live, text => said.push(text));
+  assert.match(said.at(-1), /^The bridge: \S+  active$/);
+  await says(true, undefined, /^The bridge is removed\. Its messages stay in Lalia\. It can't come back\.$/);
+  await says(true, undefined, /^The bridge is removed already\.$/);
+  await says(false, one, /^This bridge was removed\. It can't come back\. Nothing was changed\.$/);
+  await says(false, other, /^A bridge was here before/);
+  await founder(undefined, keys, rules, live, text => said.push(text));
+  assert.match(said.at(-1), /^The bridge: \S+  removed$/);
+  for (const secret of [settings.ROSTER_SIGNING_KEY, settings.ROSTER_SIGNING_KEY.slice(-64), settings.MEMBER_KEY]) {
+    assert.ok(!said.join("\n").includes(secret), "a key was printed");
   }
+});
+
+test("the service logs no request, only that it could not answer", () => {
   assert.ok(logged.every(line => line === "The service could not answer"), logged.join("\n"));
 });

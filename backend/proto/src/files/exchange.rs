@@ -80,6 +80,10 @@ struct Running {
     file: FileId,
     /// The device has said "yes" since the start, so a refusal is outdated.
     renewed: bool,
+    /// The disk of the device has not answered it.
+    waits: bool,
+    /// All its bytes have come.
+    saves: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +126,17 @@ pub enum Moment {
     Mismatch,
 }
 
+/// Which files go first, whatever their size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    /// The person waits for this one, or sees it.
+    First,
+    /// Chosen in a shared folder, perhaps with thousands of others.
+    Chosen,
+    /// It comes because its folder is followed. Nobody clicked on it.
+    Followed,
+}
+
 /// Files up to this size, 20 MB, go first. Larger pictures are not fetched
 /// without a click.
 pub const SMALL: u64 = 20_000_000;
@@ -133,9 +148,11 @@ pub struct Exchange<A> {
     next: u64,
     /// The chats in which this device has a file to give.
     here: BTreeMap<BlobHash, BTreeSet<AudienceId>>,
-    /// Small ones first, then in the order in which the person asked.
-    wanted: Vec<(FileId, u64)>,
+    /// By their turn, small ones first, then in the order in which the person asked.
+    wanted: Vec<(FileId, u64, Turn)>,
     fetching: BTreeMap<DeviceId, Running>,
+    /// Asked for since the last look, and answered with no.
+    refused: BTreeSet<BlobHash>,
 }
 
 impl<A: Access> Exchange<A> {
@@ -148,6 +165,7 @@ impl<A: Access> Exchange<A> {
             here: BTreeMap::new(),
             wanted: Vec::new(),
             fetching: BTreeMap::new(),
+            refused: BTreeSet::new(),
         }
     }
 
@@ -164,6 +182,36 @@ impl<A: Access> Exchange<A> {
                 .here
                 .get(&hash)
                 .is_some_and(|chats| chats.iter().any(|&chat| self.shares(peer, chat)))
+    }
+
+    /// The chats in which this device may get the file from here.
+    pub fn chats_for(&self, peer: DeviceId, hash: BlobHash) -> Vec<AudienceId> {
+        let chats = self.here.get(&hash).into_iter().flatten().copied();
+        chats.filter(|&chat| self.shares(peer, chat)).collect()
+    }
+
+    /// What somebody has newly asked for in vain. It may be back.
+    pub fn take_refused(&mut self) -> BTreeSet<BlobHash> {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether anybody waits for a better answer about this.
+    pub fn is_missed(&self, hash: BlobHash) -> bool {
+        let mut asked = self.links.values().flat_map(|linked| &linked.asked);
+        asked.any(|(file, yes)| file.hash == hash && !yes)
+    }
+
+    /// The disk has not answered while this device gets the file, or has now.
+    pub fn say_disk(&mut self, peer: DeviceId, hash: BlobHash, waits: bool) {
+        for (_, linked) in self.links.iter_mut().filter(|(link, _)| link.peer == peer) {
+            let asked = linked
+                .asked
+                .iter()
+                .filter(|(file, yes)| file.hash == hash && **yes);
+            for (&file, _) in asked {
+                linked.out.push(Note::Disk(file, waits));
+            }
+        }
     }
 
     pub fn link_up(&mut self, peer: DeviceId) -> LinkId {
@@ -188,19 +236,23 @@ impl<A: Access> Exchange<A> {
     }
 
     /// Everything that this device wants now.
-    pub fn set_wanted(&mut self, mut wanted: Vec<(FileId, u64)>) {
-        wanted.sort_by_key(|w| w.1 > SMALL);
+    /// True if it is news.
+    pub fn set_wanted(&mut self, mut wanted: Vec<(FileId, u64, Turn)>) -> bool {
+        wanted.sort_by_key(before);
+        let news = self.wanted != wanted;
         self.wanted = wanted;
         self.ask();
+        news
     }
 
-    /// Everything that this device can give now.
-    pub fn set_here(&mut self, here: BTreeSet<FileId>) {
-        self.here.clear();
+    /// Everything that this device can give now. True if it is news.
+    pub fn set_here(&mut self, here: BTreeSet<FileId>) -> bool {
+        let before = std::mem::take(&mut self.here);
         for file in here {
             self.here.entry(file.hash).or_default().insert(file.chat);
         }
         self.answer();
+        self.here != before
     }
 
     /// This device cannot give the file now. The next `set_here` tells whether
@@ -249,7 +301,7 @@ impl<A: Access> Exchange<A> {
                 }
                 open
             });
-            for &(file, _) in &self.wanted {
+            for &(file, ..) in &self.wanted {
                 if sources.len() < MAX_OPEN
                     && !sources.contains_key(&file)
                     && self.shares(link.peer, file.chat)
@@ -270,11 +322,23 @@ impl<A: Access> Exchange<A> {
         {
             running.renewed |= running.file == file;
         }
+        if let Note::Disk(file, waits) = note
+            && let Some(running) = self.fetching.get_mut(&link.peer)
+            && running.file == file
+        {
+            running.waits = waits;
+        }
         let yes = match note {
             Note::Want(file) => self.has(file) && self.shares(link.peer, file.chat),
             Note::Answer(_, yes) => yes,
-            Note::Enough(_) => false,
+            Note::Enough(_) | Note::Disk(..) => false,
         };
+        if let Note::Want(file) = note
+            && !yes
+            && self.shares(link.peer, file.chat)
+        {
+            self.refused.insert(file.hash);
+        }
         let Some(linked) = self.links.get_mut(&link) else {
             return true;
         };
@@ -290,6 +354,7 @@ impl<A: Access> Exchange<A> {
                 linked.asked.remove(&file);
                 linked.out.drop_answer(file);
             }
+            Note::Disk(..) => {}
             Note::Answer(file, _) => {
                 if let Some(source) = linked.sources.get_mut(&file)
                     && *source != Source::Wrong
@@ -312,31 +377,33 @@ impl<A: Access> Exchange<A> {
     }
 
     /// Start one more fetch: one device at a time for a file, and one file
-    /// at a time from a device. One that has not failed comes first.
+    /// at a time from a device. One that has not failed comes first. None
+    /// starts that `goes_on` would end at once: they would take turns for ever.
     pub fn next_fetch(&mut self) -> Option<Fetch> {
-        let fetch = self.wanted.iter().find_map(|&(file, size)| {
+        let fetch = self.wanted.iter().find_map(|&(file, size, _)| {
             // The same bytes for another chat must not come in between.
             let hash = file.hash;
             if self.fetching.values().any(|r| r.file.hash == hash) {
                 return None;
             }
             let ready = |wanted: Source| {
-                self.links.iter().find(|(link, linked)| {
+                let mut links = self.links.iter().filter(|(link, linked)| {
                     !self.fetching.contains_key(&link.peer)
                         && linked.sources.get(&file) == Some(&wanted)
+                });
+                links.find_map(|(&link, _)| {
+                    let fetch = Fetch { link, file, size };
+                    self.goes_on(fetch, true).then_some(fetch)
                 })
             };
-            let (link, _) = ready(Source::Yes).or_else(|| ready(Source::Failed))?;
-            Some(Fetch {
-                link: *link,
-                file,
-                size,
-            })
+            ready(Source::Yes).or_else(|| ready(Source::Failed))
         })?;
         let running = Running {
             link: fetch.link,
             file: fetch.file,
             renewed: false,
+            waits: false,
+            saves: false,
         };
         self.fetching.insert(fetch.link.peer, running);
         Some(fetch)
@@ -347,27 +414,62 @@ impl<A: Access> Exchange<A> {
         self.fetching.values().any(|r| !self.is_up(r.link))
     }
 
-    /// Whether a running fetch still has a reason. One whose file is here is
-    /// just ending. `starts`: another one may start now.
-    pub fn goes_on(&self, fetch: Fetch, starts: bool) -> bool {
-        let wanted = self.wanted.iter().any(|w| w.0 == fetch.file);
-        self.shares(fetch.link.peer, fetch.file.chat)
-            && (self.has(fetch.file) || wanted && !(starts && self.steps_aside(fetch)))
+    /// The fetch from this device has all its bytes and only saves them.
+    pub fn saves(&mut self, peer: DeviceId) {
+        if let Some(running) = self.fetching.get_mut(&peer) {
+            running.saves = true;
+        }
     }
 
-    /// A large file makes room for a small one of the same device and goes on
-    /// after it, so that pictures never wait for a film.
+    /// Whether a running fetch still has a reason. One that made its file be
+    /// here is just ending. If the file came another way, nobody needs the
+    /// fetch any more. `starts`: another one may start now.
+    pub fn goes_on(&self, fetch: Fetch, starts: bool) -> bool {
+        let peer = fetch.link.peer;
+        if self.has(fetch.file) {
+            return self.shares(peer, fetch.file.chat)
+                && self.fetching.get(&peer).is_some_and(|r| r.saves);
+        }
+        self.wanted.iter().any(|w| w.0 == fetch.file)
+            && self.lacks(fetch.file, peer)
+            && !(starts && self.steps_aside(fetch))
+    }
+
+    /// If this file is wanted, that device may be asked for it.
+    fn lacks(&self, file: FileId, peer: DeviceId) -> bool {
+        !self.has(file) && self.shares(peer, file.chat)
+    }
+
+    /// A file makes room for one of the same device that goes before it, and
+    /// goes on after it. So pictures never wait for a film, and nothing waits
+    /// for a file that came by itself.
     fn steps_aside(&self, fetch: Fetch) -> bool {
         let can_give = |file: FileId| {
-            !self.fetching.values().any(|r| r.file.hash == file.hash)
+            self.lacks(file, fetch.link.peer)
+                && !self.fetching.values().any(|r| r.file.hash == file.hash)
                 && self.links.iter().any(|(link, linked)| {
                     let source = linked.sources.get(&file);
                     link.peer == fetch.link.peer
                         && matches!(source, Some(Source::Yes | Source::Failed))
                 })
         };
-        let mut small = self.wanted.iter().filter(|w| w.1 <= SMALL);
-        fetch.size > SMALL && small.any(|w| can_give(w.0))
+        let mine = self.wanted.iter().find(|w| w.0 == fetch.file).map(before);
+        let mut earlier = self.wanted.iter().filter(|&w| Some(before(w)) < mine);
+        earlier.any(|w| can_give(w.0))
+    }
+
+    /// How many fetches run.
+    pub fn running(&self) -> usize {
+        self.fetching.len()
+    }
+
+    /// No fetch runs, and no answer about a wanted file is on its way.
+    pub fn rests(&self) -> bool {
+        let asks = |linked: &Linked| {
+            let mut sources = self.wanted.iter().filter_map(|w| linked.sources.get(&w.0));
+            sources.any(|source| *source == Source::Asked)
+        };
+        self.fetching.is_empty() && !self.links.values().any(asks)
     }
 
     pub fn finished(&mut self, peer: DeviceId, outcome: Outcome) {
@@ -404,6 +506,11 @@ impl<A: Access> Exchange<A> {
         }
     }
 
+    /// Whether this device, which gives a file, waits for its own disk.
+    pub fn disk_waits(&self, peer: DeviceId) -> bool {
+        self.fetching.get(&peer).is_some_and(|r| r.waits)
+    }
+
     pub fn moment(&self, file: FileId) -> Moment {
         if let Some((&peer, _)) = self.fetching.iter().find(|(_, r)| r.file == file) {
             return Moment::Fetching(peer);
@@ -436,9 +543,14 @@ impl<A: Access> Exchange<A> {
             && devices.all(|d| d == self.local || !self.shares(d, chat) || self.is_linked(d))
     }
 
-    pub fn wanted(&self) -> &[(FileId, u64)] {
+    pub fn wanted(&self) -> &[(FileId, u64, Turn)] {
         &self.wanted
     }
+}
+
+/// What decides which file is fetched before which.
+fn before(&(_, size, turn): &(FileId, u64, Turn)) -> (Turn, bool) {
+    (turn, size > SMALL)
 }
 
 /// Its connections may work again.

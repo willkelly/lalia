@@ -1,0 +1,355 @@
+//! The lists of all shared folders. The newest one of each is always wanted, so
+//! searching and what is new need nobody else (`doc/design/folders.md` 11.2).
+use lalia_core::{Bytes, FileKey, film_of};
+use lalia_proto::files::{ListedFile, MAX_LIST_BYTES, read_list};
+use lalia_proto::folders::FolderState;
+use lalia_proto::ids::MemberId;
+
+use super::*;
+use crate::sync::files::{FileState, blob};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListState {
+    /// The one who shares has sent none yet.
+    None,
+    NotHere,
+    Here,
+    /// An older one is shown until the newest is here.
+    Older,
+    Unreadable,
+}
+
+/// What the person has seen of a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// Nothing: the folder itself is new.
+    Nothing,
+    /// The files of this list.
+    Files(BlobHash, Arc<Vec<ListedFile>>),
+}
+
+/// A folder that somebody shares now, as this device knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownShare {
+    pub state: FolderState,
+    pub member: MemberId,
+    pub list: ListState,
+    /// The list that `files` is from.
+    pub shown: Option<BlobHash>,
+    /// Sorted by path.
+    pub files: Arc<Vec<ListedFile>>,
+    pub seen: Seen,
+    /// Lists that are here and are none.
+    pub(super) bad: Option<BlobHash>,
+}
+
+struct Read {
+    /// With the uses of their lists.
+    shares: BTreeMap<ShareKey, (FolderState, MemberId, Vec<lalia_core::FileRow>)>,
+    seen: BTreeMap<Vec<u8>, (BlobHash, bool)>,
+    films: Vec<FileKey>,
+}
+
+impl State {
+    /// Every folder that is shared now. Of one that is not any more, what this
+    /// device wanted of it goes.
+    fn read_shares(&mut self, opened: &BTreeSet<ShareKey>) -> Result<Read> {
+        let trust = self.store.sync()?.shared_trust();
+        let roster = trust.roster();
+        let is_shared =
+            |state: &FolderState| !state.stopped && roster.is_device_active(state.device);
+        let mut shares = BTreeMap::new();
+        let mut lists: BTreeMap<AudienceId, Vec<_>> = BTreeMap::new();
+        for (chat, share, state) in self.store.shares()? {
+            let member = roster.device_owner(state.device);
+            let Some(member) = member.filter(|_| is_shared(&state)) else {
+                continue;
+            };
+            if let Some(list) = state.list {
+                lists.entry(chat).or_default().push((share.clone(), list));
+            }
+            shares.insert((chat, share), (state, member, Vec::new()));
+        }
+        for (chat, lists) in lists {
+            let opened = opened.iter().filter(|key| key.0 == chat);
+            let opened = opened.map(|key| key.1.clone()).collect();
+            self.store.want_lists(chat, lists, &opened)?;
+        }
+        for ((chat, share), (_, _, lists)) in &mut shares {
+            *lists = self.store.folder_lists(*chat, share)?;
+        }
+        for (chat, share) in self.store.used_shares()? {
+            // Only what its entry says ends it: during a rebuild there is none.
+            let state = self.store.folder(chat, &share)?;
+            if state.is_some_and(|state| !is_shared(&state)) {
+                self.store.leave_share(chat, &share)?;
+            }
+        }
+        Ok(Read {
+            shares,
+            seen: self.store.seen_lists()?,
+            films: self.store.folder_films()?,
+        })
+    }
+}
+
+impl Node {
+    pub(in crate::sync) fn start_folder_lists(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut files = self.watch_files();
+        let mut state = self.watch_state();
+        self.tasks.spawn(async move {
+            loop {
+                let files_now = *files.borrow_and_update();
+                let state_now = *state.borrow_and_update();
+                let Some(node) = weak.upgrade() else { return };
+                let unsent: Vec<_> = {
+                    let view = node.folders.view();
+                    let unsent = view.own.iter().filter(|(_, own)| own.unsent);
+                    unsent.map(|(key, _)| key.clone()).collect()
+                };
+                for key in unsent {
+                    node.send_again(&key).await;
+                }
+                if let Err(error) = node.read_lists().await {
+                    tracing::error!(?error, "read the lists of shared folders");
+                }
+                node.folders.has_read(state_now, files_now);
+                drop(node);
+                let woken = tokio::select! {
+                    woken = files.changed() => woken,
+                    woken = state.changed() => woken,
+                };
+                if woken.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    async fn read_lists(self: &Arc<Self>) -> Result<()> {
+        let opened = self.folders.view().opened.clone();
+        let read = self.save_input(move |s| s.read_shares(&opened)).await?;
+        self.folders.has_read_shares().await;
+        let mut before = self.folders.view().known.clone();
+        let (mut known, mut newer) = (BTreeMap::new(), Vec::new());
+        for (key, (state, member, lists)) in read.shares {
+            let old = before.as_mut().and_then(|known| known.remove(&key));
+            let is_own = state.device == self.local;
+            // One that was shown while a newer one was missing is followed only
+            // when it is the newest again.
+            let was = old.as_ref().filter(|old| old.list == ListState::Here);
+            let was = was.and_then(|old| old.shown);
+            let mut share = self.read_newest(&key, state, member, lists, old).await?;
+            let seen = read.seen.get(&key.1).copied();
+            self.read_seen(&key, &mut share, seen, is_own).await?;
+            let is_newest = share.list == ListState::Here;
+            // A folder that was not there may be back, or nobody follows it any
+            // more. Only the store knows.
+            let again = {
+                let view = self.folders.view();
+                view.follow_problems.contains_key(&key) && !view.following.contains_key(&key)
+            };
+            if is_newest && !is_own && (share.shown != was || again) {
+                newer.push(key.clone());
+            }
+            known.insert(key, share);
+        }
+        let changed = {
+            let mut view = self.folders.view();
+            let changed = view.known.as_ref() != Some(&known);
+            view.known = Some(known);
+            changed
+        };
+        for key in &newer {
+            self.follow_newest(key);
+        }
+        if changed {
+            self.files.view_changed();
+        }
+        self.drop_films(read.films).await
+    }
+
+    /// A film that its folder has no more goes, unless it is open here. One
+    /// that is closed later goes with the next reading.
+    async fn drop_films(&self, mut films: Vec<FileKey>) -> Result<()> {
+        films.retain(|film| self.listed_film(film).is_none() && self.has_newest_list(film));
+        if films.is_empty() {
+            return Ok(());
+        }
+        self.save_input(move |s| {
+            let open = s.files.open_films();
+            films.retain(|film| !open.contains(film));
+            s.store.drop_films(&films)
+        })
+        .await
+    }
+
+    /// Of the folder of this film.
+    fn has_newest_list(&self, film: &FileKey) -> bool {
+        let view = self.folders.view();
+        let known = film_of(film).zip(view.known.as_ref());
+        let share = known.and_then(|((share, _), known)| known.get(&(film.chat, share.to_vec())));
+        share.is_some_and(|share| share.list == ListState::Here)
+    }
+
+    /// The files of the newest list, or of the last one that came.
+    async fn read_newest(
+        &self,
+        (chat, share): &ShareKey,
+        state: FolderState,
+        member: MemberId,
+        lists: Vec<lalia_core::FileRow>,
+        old: Option<KnownShare>,
+    ) -> Result<KnownShare> {
+        let (mut shown, mut bad, mut files, seen) = match old {
+            Some(old) => (old.shown, old.bad, old.files, old.seen),
+            None => (None, None, Arc::default(), Seen::Nothing),
+        };
+        let newest = state.list;
+        let is_newest = |hash: BlobHash| newest.is_some_and(|list| list.hash == hash);
+        // The newest first, then the last one that came.
+        let mut here: Vec<_> = lists
+            .iter()
+            .filter(|row| matches!(row.bytes, Bytes::Here | Bytes::Local))
+            .map(|row| row.file.hash)
+            .rev()
+            .collect();
+        here.sort_by_key(|&hash| !is_newest(hash));
+        for hash in here {
+            if shown == Some(hash) {
+                break;
+            }
+            if bad == Some(hash) {
+                continue;
+            }
+            let Some(bytes) = self.read_list_file(hash).await else {
+                continue;
+            };
+            if let Some(list) = read_list(&bytes) {
+                (shown, files) = (Some(hash), Arc::new(list));
+                if is_newest(hash) {
+                    let (chat, share) = (*chat, share.clone());
+                    self.save_input(move |s| s.store.drop_older_lists(chat, &share, hash))
+                        .await?;
+                }
+                break;
+            }
+            bad = Some(hash);
+        }
+        let list = match newest {
+            None => ListState::None,
+            Some(list) if shown == Some(list.hash) => ListState::Here,
+            Some(list) if shown.is_none() => {
+                if bad == Some(list.hash) || list.size > MAX_LIST_BYTES as u64 {
+                    ListState::Unreadable
+                } else {
+                    ListState::NotHere
+                }
+            }
+            Some(_) => ListState::Older,
+        };
+        Ok(KnownShare {
+            state,
+            member,
+            list,
+            shown,
+            files,
+            seen,
+            bad,
+        })
+    }
+
+    /// None if it cannot be read now. What folders there are is known all the
+    /// same, also if no file can be read at all.
+    async fn read_list_file(&self, hash: BlobHash) -> Option<bytes::Bytes> {
+        let store = match self.files.store().await {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(?error, "open the files for the list of a folder");
+                return None;
+            }
+        };
+        match store.blobs().get_bytes(blob(hash)).await {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                tracing::warn!(?error, "read the list of a folder");
+                self.files.doubt(hash);
+                None
+            }
+        }
+    }
+
+    /// The first list of a folder is seen at once: the folder is new, and not
+    /// every file in it. The same holds if the last seen one is lost.
+    async fn read_seen(
+        &self,
+        (chat, share): &ShareKey,
+        known: &mut KnownShare,
+        saved: Option<(BlobHash, bool)>,
+        is_own: bool,
+    ) -> Result<()> {
+        let Some(shown) = known.shown else {
+            return Ok(());
+        };
+        if is_own {
+            known.seen = Seen::Files(shown, known.files.clone());
+            return Ok(());
+        }
+        if let Some((hash, false)) = saved {
+            if matches!(known.seen, Seen::Files(seen, _) if seen == hash) {
+                return Ok(());
+            }
+            let files = if hash == shown {
+                Some(known.files.clone())
+            } else {
+                let bytes = self.read_list_file(hash).await;
+                bytes.and_then(|bytes| read_list(&bytes)).map(Arc::new)
+            };
+            if let Some(files) = files {
+                known.seen = Seen::Files(hash, files);
+                return Ok(());
+            }
+        }
+        known.seen = Seen::Nothing;
+        if saved.is_none_or(|(hash, _)| hash != shown) {
+            let (chat, share) = (*chat, share.clone());
+            self.save_input(move |s| s.store.first_seen(chat, &share, shown, saved))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Every folder that is shared now, with the reason why its newest list is
+    /// not here. None until that is known.
+    pub fn known_shares(&self) -> Option<Vec<(ShareKey, KnownShare, Option<FileState>)>> {
+        let known = self.folders.view().known.clone()?;
+        let chats: BTreeSet<_> = known.keys().map(|key| key.0).collect();
+        let rows = self.files(&chats.into_iter().collect::<Vec<_>>());
+        let of_list = |(key, share): (ShareKey, KnownShare)| {
+            let lacks = matches!(share.list, ListState::NotHere | ListState::Older);
+            let newest = share.state.list.filter(|_| lacks).map(|list| list.hash);
+            let mut rows = rows.iter().filter(|(row, _)| {
+                row.key.feature == FoldersFeature::LABEL
+                    && row.key.item.starts_with(&key.1)
+                    && Some(row.file.hash) == newest
+            });
+            let why = rows.next().map(|(_, state)| state.clone());
+            (key, share, why)
+        };
+        Some(known.into_iter().map(of_list).collect())
+    }
+
+    /// The person looks at these folders now, and at no others.
+    pub fn open_folders(&self, opened: BTreeSet<ShareKey>) {
+        let news = {
+            let mut view = self.folders.view();
+            let news = view.opened != opened;
+            view.opened = opened;
+            news
+        };
+        if news {
+            self.files.view_changed();
+        }
+    }
+}

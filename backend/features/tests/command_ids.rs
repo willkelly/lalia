@@ -3,8 +3,9 @@
 //! command of a restored store into a second entry.
 use lalia_contract::{CommandRequest, EventKey, FeatureDef, command_identity};
 use lalia_features::{ChatCommand, ChatFeature, PersonalCommand, PersonalFeature};
-use lalia_proto::chat::{AttachmentRef, LinkPreview, MessageRef, ReactionState};
+use lalia_proto::chat::{AttachmentRef, LinkPreview, MessageRef, Poll, PollChoice, ReactionState};
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
+use lalia_proto::origin::{Changing, Fixed, Origin};
 use lalia_proto::personal::AlertLevel;
 
 fn check<F: FeatureDef>(chat: AudienceId, commands: Vec<(F::Command, &str)>)
@@ -70,16 +71,46 @@ fn every_command_keeps_its_event_id_across_releases() {
         link_preview: preview.clone(),
         // Not part of the ID, so these are the IDs of posts without it.
         mentioned_member_ids: Some(vec![MemberId::from_bytes([8; 32])]),
-        bridge_author: Some("bridge".into()),
+        poll: None,
     };
+    let mut poll = post(None);
+    if let ChatCommand::Post { poll, .. } = &mut poll {
+        *poll = Some(Poll {
+            choices: ["Pizza", "Sushi"]
+                .map(|text| PollChoice { text: text.into() })
+                .into(),
+            most: Some(2),
+        });
+    }
     let chat_commands = vec![
-        (post(None), "9972ef829435d9806d67ea32144bc7b8"),
-        (post(Some(target)), "ec97f5ad34e8f4e78da9c61be7d07c2a"),
+        (post(None), "00919f123ad8ece65183ab02ddd0bbe3"),
+        (post(Some(target)), "42753717b9eabb56353c15bc99471ae2"),
+        (
+            ChatCommand::Mirror {
+                text: "Grüße 👋".into(),
+                origin: Box::new(Origin {
+                    fixed: Fixed {
+                        id: 7,
+                        writer: Some(8),
+                        name: Some("Ada".into()),
+                        ..Fixed::default()
+                    },
+                    now: Changing::default(),
+                }),
+                reply_to: Some(target),
+                requested_ms: 5,
+                quiet: true,
+            },
+            "e0f5b30c142c2e083c138a17baf890cd",
+        ),
         (
             ChatCommand::Edit {
                 target,
                 text: "new".into(),
                 link_preview: preview.clone(),
+                origin: None,
+                // Not part of the ID either.
+                base: Some([9; 32]),
             },
             "742af4fc0a86418a23f1dc9c3b3a306e",
         ),
@@ -95,18 +126,33 @@ fn every_command_keeps_its_event_id_across_releases() {
             },
             "f1e51736e88cb0e7b745b0d18e7a3651",
         ),
+        (poll, "bcbc6a508754e43ec0c7655be1eae4fa"),
+        (
+            ChatCommand::Vote { target, choices: 3 },
+            "9a2a7b24ae29f0f29d7f6cb07dda0eb6",
+        ),
+        (
+            ChatCommand::Close {
+                target,
+                closed: true,
+            },
+            "8ec9202ae8f1208a91b10bf7a46426dd",
+        ),
     ];
     // A new kind of command does not compile here until it has a vector.
-    let mut kinds = [false; 4];
+    let mut kinds = [false; 7];
     for (command, _) in &chat_commands {
         kinds[match command {
             ChatCommand::Post { .. } => 0,
             ChatCommand::Edit { .. } => 1,
             ChatCommand::Delete { .. } => 2,
             ChatCommand::React { .. } => 3,
+            ChatCommand::Mirror { .. } => 4,
+            ChatCommand::Vote { .. } => 5,
+            ChatCommand::Close { .. } => 6,
         }] = true;
     }
-    assert_eq!(kinds, [true; 4]);
+    assert_eq!(kinds, [true; 7]);
     check::<ChatFeature>(chat, chat_commands);
 
     let settings = vec![
@@ -189,4 +235,12 @@ fn stamps_at_the_limits_of_every_rule() {
     for top in [max - 1, max, i64::MAX] {
         assert_eq!(command_stamp(base, Follow(Some(top))), Some(max));
     }
+
+    // Even at the lowest representable clock, the follow limit stays in range.
+    assert_eq!(follow_limit(i64::MIN), i64::MIN + DAY);
+    assert_eq!(command_stamp(i64::MIN, Follow(None)), Some(i64::MIN));
+    assert_eq!(
+        command_stamp(i64::MIN, Follow(Some(i64::MIN))),
+        Some(i64::MIN + 1)
+    );
 }

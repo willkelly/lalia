@@ -24,6 +24,9 @@ class DevicesScope extends InheritedNotifier<ValueNotifier<DevicesState>> {
       context.dependOnInheritedWidgetOfExactType<DevicesScope>();
 }
 
+/// The name of the button that leaves the chats for the sign-in.
+const signInAgain = 'Sign in again';
+
 /// Above everything: what the person has to know or to answer about a device.
 class DevicesBar extends StatelessWidget {
   const DevicesBar({super.key, required this.store});
@@ -37,22 +40,29 @@ class DevicesBar extends StatelessWidget {
     final state = devices?.state.value;
     final listed = store.state.dialog is NetworkSetupDialog;
     if (store.state.core.networkReadOnly ?? state?.gone case final reason?) {
-      return _bar([
+      return noticeBar([
         Text(reason),
-        FilledButton(
-          onPressed: scope.signIn,
-          child: const Text('Sign in again'),
-        ),
+        FilledButton(onPressed: scope.signIn, child: const Text(signInAgain)),
       ]);
     }
     if (devices == null || state == null || listed) return const SizedBox();
-    if (state.job case final job?) return _bar([_Job(devices, job)]);
+    if (state.job case final job?) return noticeBar([_Job(devices, job)]);
+    if (store.state.noLongerAdmin) {
+      return noticeBar([
+        const Text('You are no longer an admin.'),
+        TextButton(
+          onPressed: () =>
+              store.dispatch(NoLongerAdminRead(store.state.channelScope)),
+          child: const Text('Close'),
+        ),
+      ]);
+    }
     final notice = state.notice;
     if (notice == null) return const SizedBox();
     final asks = state.questions
         .where((d) => !state.later.contains(d.id))
         .firstOrNull;
-    return _bar([
+    return noticeBar([
       Text(notice),
       if (asks != null) ...[
         const Text(
@@ -68,8 +78,12 @@ class DevicesBar extends StatelessWidget {
       TextButton(onPressed: devices.later, child: const Text('Later')),
     ]);
   }
+}
 
-  Widget _bar(List<Widget> children) => Material(
+/// A line above the chats.
+Widget noticeBar(List<Widget> children) => SizedBox(
+  width: double.infinity,
+  child: Material(
     color: Lalia.panelRaised,
     child: SafeArea(
       bottom: false,
@@ -84,8 +98,8 @@ class DevicesBar extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
+  ),
+);
 
 Widget _button(Devices devices, DeviceAct act, NetworkTarget about) {
   void press() => devices.act(act, about);
@@ -116,18 +130,27 @@ class PersonActs extends StatelessWidget {
     final about = its ?? who;
     // One thing at a time.
     final free = state.job == null || state.job!.step == DeviceStep.over;
-    return Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: Lalia.pad,
-      children: [
-        if (its != null)
-          Text(
-            '${its.code} · ${its.confirmed ? 'Confirmed' : 'Not confirmed'}',
-            style: const TextStyle(color: Lalia.textDim),
-          ),
-        if (free)
-          for (final act in state.acts(about)) _button(devices, act, about),
-      ],
+    final acts = free ? state.acts(about) : const <DeviceAct>[];
+    if (its == null && acts.isEmpty) return const SizedBox();
+    return Padding(
+      // What is for the whole person keeps away from what is for a device.
+      padding: EdgeInsets.symmetric(
+        vertical: its == null && who.here ? Lalia.pad : 0,
+      ),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        // Nobody should hit a removal when they aim at the button beside it.
+        spacing: 2 * Lalia.pad,
+        runSpacing: Lalia.pad,
+        children: [
+          if (its != null)
+            Text(
+              '${its.code} · ${its.confirmed ? 'Confirmed' : 'Not confirmed'}',
+              style: const TextStyle(color: Lalia.textDim),
+            ),
+          for (final act in acts) _button(devices, act, about),
+        ],
+      ),
     );
   }
 }
@@ -182,6 +205,10 @@ class DeviceList extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Lalia.gap,
       children: [
+        if (state.me case NetworkDevice(founder: true))
+          const Text('You made this network')
+        else if (state.me case NetworkDevice(admin: true))
+          const Text('You are an admin'),
         for (final device in state.own)
           Column(
             key: ValueKey(device.id),

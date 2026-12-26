@@ -1,10 +1,12 @@
 //! `lalia_proto::service` for `cloudflare/network.mjs`, and for the command
-//! `cloudflare/founder.mjs`. The host writes an
+//! `cloudflare/founder.mjs` and `cloudflare/deploy.mjs`. The host writes an
 //! input into memory, calls, and reads the output. It has the clock, the key
 //! and the storage; nothing here is imported.
 use lalia_proto::ids::{DeviceId, MemberId, NetworkId};
 use lalia_proto::roster::device_code;
-use lalia_proto::service::{Access, Answer, Input, Login, Refusal, Request, Service, Unsigned};
+use lalia_proto::service::{
+    Access, Answer, BridgeLine, Change, Input, Login, Refusal, Request, Service, Unsigned,
+};
 use lalia_proto::wire::{self, SignedEnvelope};
 use std::cell::RefCell;
 
@@ -17,6 +19,16 @@ struct Rules {
 enum Output {
     Holds(Vec<u8>),
     Sign(Vec<u8>),
+}
+
+/// A device, its code, and whether it is confirmed, or active for a bridge.
+fn line((device, yes): (DeviceId, bool)) -> String {
+    let id: String = device
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{id} {} {yes}", device_code(device))
 }
 
 fn id(input: &mut &[u8]) -> Result<[u8; 32], Refusal> {
@@ -82,7 +94,8 @@ impl Rules {
             // For the command: a question, sealed by 10, and what is there.
             9 => {
                 let device = (!input.is_empty()).then(|| id(&mut input)).transpose()?;
-                let next = service.by_key(device.map(DeviceId::from_bytes))?;
+                let device = device.map(DeviceId::from_bytes);
+                let next = service.by_key(device.map(|device| Change::RemoveDevice { device }))?;
                 let message = next.message();
                 self.unsigned = Some(next);
                 return Ok(Output::Sign(message));
@@ -94,17 +107,28 @@ impl Rules {
                 return Ok(Output::Holds(sealed.as_bytes().to_vec()));
             }
             11 => {
-                let line = |(device, confirmed): (DeviceId, bool)| {
-                    let id: String = device
-                        .as_bytes()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect();
-                    format!("{id} {} {confirmed}", device_code(device))
-                };
                 let lines: Vec<_> = service.of_founder().into_iter().map(line).collect();
                 return Ok(Output::Holds(lines.join("\n").into_bytes()));
             }
+            12 => {
+                let (people, without) = service.people();
+                return Ok(Output::Holds(format!("{people} {without}").into_bytes()));
+            }
+            13 => {
+                let text = std::str::from_utf8(input).map_err(|_| Refusal::Wrong)?;
+                let Some(BridgeLine::Bridge(device, key)) = BridgeLine::read(text) else {
+                    return Err(Refusal::Wrong);
+                };
+                let next = service.by_key(Some(Change::LetBridgeIn { device, key }))?;
+                let message = next.message();
+                self.unsigned = Some(next);
+                return Ok(Output::Sign(message));
+            }
+            14 => {
+                let lines: Vec<_> = service.bridges().into_iter().map(line).collect();
+                return Ok(Output::Holds(lines.join("\n").into_bytes()));
+            }
+            15 => return Ok(Output::Holds(service.line().to_string().into_bytes())),
             _ => return Err(Refusal::Wrong),
         };
         match service.step(input)? {

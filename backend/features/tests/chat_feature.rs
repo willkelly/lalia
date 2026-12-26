@@ -1,19 +1,22 @@
 use std::collections::BTreeMap;
 
 use lalia_contract::{
-    AimOutcome, CommandActor, DecideResult, EventKey, FeatureDef, RawEntryRow,
+    AimOutcome, CommandActor, DecideResult, EventKey, FeatureDef, ItemStatus, RawEntryRow,
     derive_command_event_id, derive_request_fingerprint,
 };
 use lalia_features::{
-    ChatCommand, ChatFeature, ChatItemData, ChatItemState, chat_item_key, feature,
+    ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, PollView, chat_item_key,
+    feature,
 };
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, ReactionState,
+    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, PollChoice, ReactionState,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
+use lalia_proto::origin::{Changing, Fixed, Origin};
 use lalia_proto::personal::{PersonalPayload, Setting};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
+use sha2::{Digest, Sha256};
 
 #[test]
 fn command_event_id_and_fingerprint_format_pinned() {
@@ -77,21 +80,24 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     };
 
     let live_mine = ChatItemState {
-        count: None,
         target,
         creator: alice,
         post_stamp: 1_000,
         sent_ms: 1_000,
         post_nr: 1,
+        count: None,
         reply_to: None,
         text: "hi".into(),
         edited: false,
         deleted: false,
         reactions: BTreeMap::new(),
         attachments: Vec::new(),
+        mentions: Vec::new(),
         post_newer: false,
         text_newer: false,
-        mentions: Vec::new(),
+        origin: None,
+        poll: None,
+        poll_newer: Default::default(),
     };
     let mut deleted_mine = live_mine.clone();
     deleted_mine.deleted = true;
@@ -100,6 +106,8 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         target,
         text: "hi".into(),
         link_preview: None,
+        origin: None,
+        base: None,
     };
     assert!(matches!(
         ChatFeature::decide(Some(&live_mine), None, &act_alice, &edit_cmd),
@@ -117,6 +125,74 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         ChatFeature::decide(None, None, &act_alice, &edit_cmd),
         DecideResult::Refuse(_)
     ));
+
+    // What the person saw is compared last, and only if it would be lost.
+    let over = |text: &str, seen: &str| ChatCommand::Edit {
+        target,
+        text: text.into(),
+        link_preview: None,
+        origin: None,
+        base: Some(Sha256::digest(seen).into()),
+    };
+    let refused = |now, act, cmd: &_| match ChatFeature::decide(now, None, act, cmd) {
+        DecideResult::Refuse(why) => Some(why),
+        DecideResult::Write(_) => None,
+    };
+    let mut newer_mine = live_mine.clone();
+    newer_mine.text_newer = true;
+    let mut newer_post = live_mine.clone();
+    newer_post.post_newer = true;
+    for (now, act, cmd, why) in [
+        (Some(&newer_post), &act_alice, over("new", "hi"), None),
+        // Even the same text would drop the part, so this comes before what
+        // the person saw.
+        (
+            Some(&newer_mine),
+            &act_alice,
+            over("hi", "hi"),
+            Some(ChatRefuse::Newer),
+        ),
+        (
+            Some(&newer_mine),
+            &act_alice,
+            over("new", "older"),
+            Some(ChatRefuse::Newer),
+        ),
+        (
+            Some(&newer_mine),
+            &act_bob,
+            over("new", "hi"),
+            Some(ChatRefuse::NotCreator),
+        ),
+        (Some(&live_mine), &act_alice, over("new", "hi"), None),
+        (Some(&live_mine), &act_alice, over("hi", "older"), None),
+        (
+            Some(&live_mine),
+            &act_alice,
+            over("new", "older"),
+            Some(ChatRefuse::Changed),
+        ),
+        (
+            Some(&live_mine),
+            &act_bob,
+            over("new", "older"),
+            Some(ChatRefuse::NotCreator),
+        ),
+        (
+            Some(&deleted_mine),
+            &act_alice,
+            over("new", "older"),
+            Some(ChatRefuse::Deleted),
+        ),
+        (
+            None,
+            &act_alice,
+            over("new", "older"),
+            Some(ChatRefuse::TargetMissing),
+        ),
+    ] {
+        assert_eq!(refused(now, act, &cmd), why, "{cmd:?}");
+    }
 
     let del_cmd = ChatCommand::Delete { target };
     assert!(matches!(
@@ -209,7 +285,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        poll: None,
     };
     for (parent_opt, want_ok) in [
         (Some(&live_mine), true),
@@ -235,7 +311,7 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        poll: None,
     };
     let mut with_attach = base_post.clone();
     if let ChatCommand::Post { attachments, .. } = &mut with_attach {
@@ -266,17 +342,12 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
     {
         *mentioned_member_ids = Some(vec![MemberId::from_bytes([7; 32])]);
     }
-    let mut with_bridge = base_post.clone();
-    if let ChatCommand::Post { bridge_author, .. } = &mut with_bridge {
-        *bridge_author = Some("Ada".into());
-    }
 
     let fp_base = ChatFeature::command_fingerprint(&base_post);
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_attach));
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_preview));
     // Who is named follows from the text and from names that can change.
     assert_eq!(fp_base, ChatFeature::command_fingerprint(&with_mention));
-    assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_bridge));
 
     let target = MessageRef {
         device: DeviceId::from_bytes([1; 32]),
@@ -286,6 +357,8 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
         target,
         text: "same".into(),
         link_preview: None,
+        origin: None,
+        base: None,
     };
     let edit_b = ChatCommand::Edit {
         target,
@@ -296,6 +369,8 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
             title: None,
             summary: None,
         }),
+        origin: None,
+        base: None,
     };
     assert_ne!(
         ChatFeature::command_fingerprint(&edit_a),
@@ -303,8 +378,8 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
     );
 }
 
-/// The message made of these payloads.
-fn folded(payloads: &[Vec<u8>]) -> ChatItemData {
+/// The message made of these payloads, and what else it says about itself.
+fn message(payloads: &[Vec<u8>]) -> (ItemStatus, ChatItemData) {
     let device = DeviceId::from_bytes([1; 32]);
     let events: Vec<_> = (0..)
         .map(|n| EventId::from_bytes([n; 16]))
@@ -329,12 +404,12 @@ fn folded(payloads: &[Vec<u8>]) -> ChatItemData {
     });
     let chat = feature(FeatureLabel::Chat).unwrap();
     let row = (chat.fold_row)(&key, &rows, None).unwrap();
-    decode(&row.view.data).unwrap()
+    (row.view.status, decode(&row.view.data).unwrap())
 }
 
 /// Whether it says that it has more than is shown.
 fn says_newer(payloads: &[Vec<u8>]) -> bool {
-    folded(payloads).newer
+    message(payloads).1.newer
 }
 
 /// One more field with this key, from a later version.
@@ -346,11 +421,24 @@ fn later(mut payload: Vec<u8>, key: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_half_understood_deletion_reaction_or_setting_does_nothing() {
+fn a_half_understood_deletion_reaction_or_setting_is_not_applied() {
     let target = MessageRef {
         device: DeviceId::from_bytes([1; 32]),
         event_id: EventId::from_bytes([0; 16]),
     };
+    let post = ChatPayload::Post {
+        posted_time_ms: 900,
+        text: "post".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        origin: None,
+        sent_ms: None,
+        count: None,
+        poll: None,
+    };
+    let post = encode(&post).unwrap();
     let chat = |payload| (FeatureLabel::Chat, encode::<ChatPayload>(&payload).unwrap());
     let setting = Setting::Mute(AudienceId::from_bytes([7; 32]), true);
     let personal = PersonalPayload {
@@ -377,9 +465,128 @@ fn a_half_understood_deletion_reaction_or_setting_does_nothing() {
         let plain = aim(&payload);
         assert!(matches!(plain, AimOutcome::Item(_)));
         assert_eq!(aim(&later(payload.clone(), 32)), plain);
-        let unknown = aim(&later(payload, 31));
-        assert!(matches!(unknown, AimOutcome::ForwardUnknown { .. }));
+        let half = later(payload, 31);
+        if label == FeatureLabel::Personal {
+            assert!(matches!(aim(&half), AimOutcome::Newer { .. }));
+            continue;
+        }
+        // The message says that there is more, and is else as before.
+        assert_eq!(aim(&half), plain);
+        let (before, mut expected) = message(std::slice::from_ref(&post));
+        assert!(!std::mem::replace(&mut expected.newer, true));
+        assert_eq!(message(&[post.clone(), half]), (before, expected));
     }
+}
+
+fn entry(
+    device: DeviceId,
+    n: u8,
+    payload: &[u8],
+) -> lalia_contract::ItemEntry<'_, Option<ChatPayload>> {
+    lalia_contract::ItemEntry {
+        device,
+        event_id: EventId::from_bytes([n; 16]),
+        author: AuthorId::Device(device),
+        stamp_ms: i64::from(n) + 1,
+        nr: i64::from(n) + 1,
+        payload,
+        decoded: decode(payload).ok(),
+    }
+}
+
+/// An edit writes key 35 whole. What a newer bridge put inside would be gone.
+#[test]
+fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
+    let device = DeviceId::from_bytes([1; 32]);
+    let author = AuthorId::Device(device);
+    let target = MessageRef {
+        device,
+        event_id: EventId::from_bytes([0; 16]),
+    };
+    let fixed = Fixed {
+        id: 7,
+        writer: Some(9),
+        ..Fixed::default()
+    };
+    let post = encode(&ChatPayload::Post {
+        posted_time_ms: 1_000,
+        text: "a".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        origin: Some(Box::new(Origin {
+            fixed: fixed.clone(),
+            now: Changing::default(),
+        })),
+        sent_ms: None,
+        count: None,
+        poll: None,
+    })
+    .unwrap();
+    let now = Changing {
+        fixed: Some(fixed.clone()),
+        ..Changing::default()
+    };
+    let edit = encode(&ChatPayload::Edit {
+        posted_time_ms: 2_000,
+        target,
+        text: "b".into(),
+        link_preview: None,
+        origin: Some(Box::new(now.clone())),
+    })
+    .unwrap();
+    // These two maps stand at the end, one in the other.
+    let with = |map: Vec<u8>, key: u8| {
+        assert!(edit.ends_with(&map));
+        let mut more = edit.clone();
+        more[edit.len() - map.len()] += 1;
+        more.extend([0x18, key, 0xf5]);
+        more
+    };
+    let inside = |key| with(encode(&fixed).unwrap(), key);
+    let beside = |key| with(encode(&now).unwrap(), key);
+    let actor = CommandActor {
+        author,
+        device,
+        event_key: EventKey::of(&[1; 32]),
+        action_id: "a".into(),
+    };
+    let context = lalia_contract::CommandContext {
+        actor: &actor,
+        stamp_ms: 3_000,
+        sent_ms: 3_000,
+        count: None,
+    };
+    let next = |last: Option<Vec<u8>>| {
+        let mut state = ChatFeature::start(Some(&entry(device, 0, &post))).unwrap();
+        if let Some(last) = &last {
+            ChatFeature::add(&mut state, &entry(device, 1, last));
+        }
+        let command = ChatCommand::Edit {
+            target,
+            text: "c".into(),
+            link_preview: None,
+            origin: Some(Box::default()),
+            base: None,
+        };
+        let payload = match ChatFeature::decide(Some(&state), None, &context, &command) {
+            DecideResult::Write(payload) => payload,
+            DecideResult::Refuse(why) => return Err(why),
+        };
+        let ChatPayload::Edit { origin, .. } = decode(&payload).unwrap() else {
+            panic!("an edit became something else");
+        };
+        Ok(origin.unwrap().later)
+    };
+    assert_eq!(next(None), Ok(BTreeMap::new()));
+    assert_eq!(next(Some(edit.clone())), Ok(BTreeMap::new()));
+    assert_eq!(next(Some(inside(31))), Err(ChatRefuse::Newer));
+    // By its number it says that nobody needs it, inside another key.
+    assert_eq!(next(Some(inside(32))), Ok(BTreeMap::new()));
+    // A key of its own is repeated.
+    let kept = BTreeMap::from([(40, vec![0xf5])]);
+    assert_eq!(next(Some(beside(40))), Ok(kept));
 }
 
 #[test]
@@ -399,7 +606,7 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
         width: None,
         height: None,
     };
-    let post = |attachments, link_preview: Option<LinkPreview>, bridge_author| {
+    let post = |attachments, link_preview: Option<LinkPreview>, origin| {
         encode(&ChatPayload::Post {
             sent_ms: None,
             posted_time_ms: 1_000,
@@ -408,8 +615,9 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
             attachments,
             link_preview,
             mentioned_member_ids: Some(vec![MemberId::from_bytes([2; 32])]),
-            bridge_author,
+            origin,
             count: None,
+            poll: None,
         })
         .unwrap()
     };
@@ -422,6 +630,7 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
             },
             text: "edited".into(),
             link_preview,
+            origin: None,
         })
         .unwrap()
     };
@@ -435,22 +644,30 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     .unwrap();
 
     let plain = post(None, None, None);
-    assert!(!says_newer(&[plain.clone()]));
+    // Only a bridge may name a writer, and these are posts of a member.
+    let origin = Origin {
+        fixed: Fixed::default(),
+        now: Changing::default(),
+    };
+    assert!(!says_newer(std::slice::from_ref(&plain)));
     assert!(!says_newer(&[post(Some(vec![]), None, None)]));
     let with_file = post(Some(vec![file.clone()]), None, None);
     // Files are shown. An edit has no files of its own, so they stay.
-    for payloads in [&[with_file.clone()][..], &[with_file.clone(), edit(None)]] {
-        let shown = folded(payloads);
+    for payloads in [
+        std::slice::from_ref(&with_file),
+        &[with_file.clone(), edit(None)],
+    ] {
+        let shown = message(payloads).1;
         assert_eq!((shown.files, shown.newer), (vec![file.clone()], false));
     }
-    assert_eq!(folded(&[with_file, withdraw.clone()]).files, []);
+    assert_eq!(message(&[with_file, withdraw.clone()]).1.files, []);
     let with_preview = post(None, Some(preview.clone()), None);
     for more in [
         with_preview.clone(),
-        post(None, None, Some("Ada".into())),
+        post(None, None, Some(Box::new(origin))),
         later(plain.clone(), 31),
     ] {
-        assert!(says_newer(&[more.clone()]));
+        assert!(says_newer(std::slice::from_ref(&more)));
         assert!(
             !says_newer(&[more, withdraw.clone()]),
             "a deleted message has no parts"
@@ -462,4 +679,106 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     assert!(says_newer(&[plain.clone(), edit(Some(preview))]));
     assert!(says_newer(&[plain.clone(), later(edit(None), 31)]));
     assert!(!says_newer(&[later(plain, 32), later(edit(None), 32)]));
+}
+
+#[test]
+fn a_poll_that_is_half_understood_takes_no_votes() {
+    let poll = Poll {
+        choices: ["a", "b"]
+            .map(|text| PollChoice { text: text.into() })
+            .into(),
+        most: None,
+    };
+    let post = encode(&ChatPayload::Post {
+        posted_time_ms: 1_000,
+        text: "?".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        origin: None,
+        sent_ms: None,
+        count: None,
+        poll: Some(poll),
+    })
+    .unwrap();
+    // The poll is the last field of the post, and the last choice of the
+    // poll that has no `most` the last field of that.
+    let inside = |head: &[u8], key: u8| {
+        let at = post.windows(head.len()).rposition(|w| w == head).unwrap();
+        let mut more = post.clone();
+        more[at + head.len() - 1] += 1;
+        more.extend([0x18, key, 0xf5]);
+        message(&[more]).1
+    };
+    let in_poll: &[u8] = &[9, 0xa1];
+    let in_choice: &[u8] = &[0xa1];
+    for head in [in_poll, in_choice] {
+        let shown = inside(head, 31);
+        assert!(shown.newer && shown.poll.unwrap().newer);
+        let shown = inside(head, 32);
+        assert!(!shown.newer && !shown.poll.unwrap().newer);
+    }
+    // Another part of the post says nothing about the poll.
+    let shown = message(&[later(post.clone(), 31)]).1;
+    assert!(shown.newer && !shown.poll.unwrap().newer);
+
+    let device = DeviceId::from_bytes([1; 32]);
+    let creator = AuthorId::Member(MemberId::from_bytes([1; 32]));
+    let target = MessageRef {
+        device,
+        event_id: EventId::from_bytes([0; 16]),
+    };
+    let state = |newer| ChatItemState {
+        target,
+        creator,
+        post_stamp: 1_000,
+        sent_ms: 1_000,
+        post_nr: 1,
+        count: None,
+        reply_to: None,
+        text: "?".into(),
+        edited: false,
+        deleted: false,
+        reactions: BTreeMap::new(),
+        attachments: Vec::new(),
+        post_newer: newer,
+        text_newer: false,
+        mentions: Vec::new(),
+        poll: Some(PollView {
+            choices: vec!["a".into(), "b".into()],
+            most: 1,
+            votes: BTreeMap::new(),
+            closed: false,
+            seen: None,
+            newer,
+        }),
+        origin: None,
+        poll_newer: Default::default(),
+    };
+    let actor = CommandActor {
+        author: creator,
+        device,
+        event_key: EventKey::of(&[1; 32]),
+        action_id: "a".into(),
+    };
+    let context = lalia_contract::CommandContext {
+        actor: &actor,
+        stamp_ms: 0,
+        sent_ms: 0,
+        count: None,
+    };
+    let vote = ChatCommand::Vote { target, choices: 1 };
+    let close = ChatCommand::Close {
+        target,
+        closed: true,
+    };
+    for command in [vote, close] {
+        let decide = |newer| ChatFeature::decide(Some(&state(newer)), None, &context, &command);
+        assert!(matches!(decide(false), DecideResult::Write(_)));
+        assert!(matches!(
+            decide(true),
+            DecideResult::Refuse(ChatRefuse::NewerPoll)
+        ));
+    }
 }

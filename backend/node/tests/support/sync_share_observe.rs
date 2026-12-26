@@ -684,7 +684,7 @@ impl Pair<'_> {
         }
     }
     fn outbound(&self, t: &mut Trace, r: Room) {
-        let Self { b, a, .. } = *self;
+        let Self { b, a, m, .. } = *self;
         for k in b
             .book
             .keys
@@ -710,6 +710,7 @@ impl Pair<'_> {
                 .collect();
             let event = match (self.input, self.finish, current, after) {
                 (Reopen, _, _, _) => "reopen",
+                (Receive(..), Finish::Apply, true, false) => "wrapOfOther",
                 (Roster(h), Finish::Rollback, true, true)
                     if DEVICES.into_iter().any(|d| b.reads(r, d) && !h.active(d)) =>
                 {
@@ -724,6 +725,11 @@ impl Pair<'_> {
                     } else {
                         continue;
                     }
+                }
+                (Roster(h), Finish::Apply, true, false)
+                    if lost.is_empty() && h.version > m.head.version + 1 =>
+                {
+                    "missedRoster"
                 }
                 (Depart(_), _, true, false) if r == Group => "groupDeparture",
                 (Roster(_), Finish::Apply, true, true) if gain && lost.is_empty() => "gainReader",
@@ -1291,7 +1297,7 @@ pub fn transition(
         assert_eq!(b.book, a.book);
         assert_eq!(b.shares, a.shares);
         if finish == Finish::Apply {
-            t.observed("N", "recount", "pending", "newWrap", "refused");
+            t.observed("S", "recount", "pending", "newWrap", "refused");
         }
         return;
     }
@@ -1299,7 +1305,7 @@ pub fn transition(
         if let Metadata(_) = input
             && !m.asks_again(input, n).is_empty()
         {
-            t.observed("N", "recount", "pending", "counted", "asksAgain");
+            t.observed("S", "recount", "pending", "counted", "asksAgain");
         }
         if let Receive(room, batch, peer) = input
             && batch.iter().any(|w| {
@@ -1310,7 +1316,7 @@ pub fn transition(
                     && n.saved.contains_key(&saved)
             })
         {
-            t.observed("N", "recount", "counted", "offeredAgain", "saved");
+            t.observed("S", "recount", "counted", "offeredAgain", "saved");
         }
     }
     // Defensive enrollment inputs stay in RD, including after reopen.

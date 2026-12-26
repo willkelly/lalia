@@ -1,0 +1,52 @@
+[package]
+name = "lalia-screen"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pictures of a shared screen, from the picker to a texture"
+
+[features]
+# The encoder and the decoder.
+codec = ["dep:hang", "dep:moq-net", "dep:moq-video", "dep:serde_json", "dep:thiserror", "tokio/io-std", "tokio/net", "tokio/process", "tokio/rt-multi-thread"]
+# The real screen, through the ScreenCast portal and PipeWire. It links
+# libpipewire, and building it needs libclang. Only the program lalia-share
+# may have it: the app itself must start without that library.
+capture = ["codec", "moq-video/pipewire"]
+# Invented pictures instead of a real screen.
+drawn = ["codec"]
+
+# The video library changes often, so its version is exact and only this
+# crate names its types. NVIDIA support stays off: it brings a prebuilt
+# kernel whose licence is unchecked.
+[dependencies]
+bytes = "1"
+hang = { version = "=0.22.4", optional = true }
+lalia-proto = { path = "../proto" }
+moq-net = { version = "=0.22.4", optional = true }
+moq-video = { version = "=0.22.7", default-features = false, features = ["openh264", "vaapi"], optional = true }
+serde_json = { version = "1", optional = true }
+thiserror = { version = "2", optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+ed25519-dalek = "3"
+hegeltest = "0.54.5"
+lalia-node = { path = "../node" }
+lalia-screen = { path = ".", features = ["drawn"] }
+minicbor = { version = "2.3", features = ["alloc", "derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["process", "rt-multi-thread", "test-util"] }
+
+[[bin]]
+name = "lalia-share"
+required-features = ["codec"]
+
+[[example]]
+name = "measure"
+required-features = ["drawn"]
+
+[lints]
+workspace = true

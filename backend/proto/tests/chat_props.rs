@@ -17,12 +17,15 @@ use lalia_proto::chat::{
 use lalia_proto::ids::{
     AUDIENCE_TAG_CHANNEL, AudienceId, BlobHash, DeviceId, EventId, MemberId, NetworkId,
 };
+use lalia_proto::origin::{
+    Answers, Changing, File, FileCopy, Fixed, Origin, Program, Reactions, Sticker,
+};
 use lalia_proto::roster::{
     self, AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, MemberRecord, Role,
     RosterBody, RosterEvent, RosterState, sign_device_enrollment, sign_roster,
 };
 use lalia_proto::sender_keys::X25519Secret;
-use lalia_proto::wire::{decode, encode};
+use lalia_proto::wire::{decode, encode, field, fields, understood};
 
 fn net_id() -> NetworkId {
     NetworkId::from_bytes([7; 32])
@@ -426,15 +429,24 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
                 summary: None,
             }),
             mentioned_member_ids: Some(vec![mem_id(2)]),
-            bridge_author: Some("discord-alice".to_owned()),
+            origin: Some(Box::new(Origin {
+                fixed: draw_fixed(&tc),
+                now: Changing::default(),
+            })),
             sent_ms: Some(-ts),
             count: Some(count),
+            poll: None,
         },
         ChatPayload::Edit {
             posted_time_ms: ts,
             target,
             text: txt.clone(),
             link_preview: None,
+            origin: Some(Box::new(Changing {
+                edited_ms: Some(ts),
+                fixed: Some(draw_fixed(&tc)),
+                ..Changing::default()
+            })),
         },
         ChatPayload::Withdraw {
             posted_time_ms: ts,
@@ -455,10 +467,13 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         let bytes = encode(&payload).unwrap();
         let decoded: ChatPayload = decode(&bytes).unwrap();
         assert_eq!(decoded, payload);
-        if matches!(payload, ChatPayload::Post { .. }) {
+        if let ChatPayload::Post { origin, .. } = &payload {
+            // `origin` stands behind the count.
+            let last = encode(origin).unwrap();
+            let bytes = &bytes[..bytes.len() - last.len() - 1];
             let start = bytes.len() - whole.len();
             assert_eq!(bytes[start..], whole);
-            let post = [&bytes[..start], &half].concat();
+            let post = [&bytes[..start], &half, &[10], &last].concat();
             assert!(decode::<ChatPayload>(&post).is_err());
         }
         let with_unknown = inject_unknown_field_in_payload(&bytes);
@@ -512,9 +527,12 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         assert_eq!(encode(&read).unwrap(), bytes);
     }
 
-    // Retired tag `4` (former ChannelMeta) and future tags `>= 5` decode cleanly as Unknown,
+    // Retired tag `4` (former ChannelMeta) and future tags `>= 7` decode cleanly as Unknown,
     // preserve raw body verbatim on re-encode, and are ignored by the Chat fold.
-    let future_tag = tc.draw(gs::integers::<u32>().min_value(4).max_value(1000));
+    let future_tag = match tc.draw(gs::integers::<u32>().min_value(6).max_value(1000)) {
+        6 => 4,
+        tag => tag,
+    };
     let mut raw_future = Vec::new();
     {
         let mut e = minicbor::Encoder::new(&mut raw_future);
@@ -566,6 +584,245 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
 
 /// Whether it is deleted, its text and its reactions.
 type VisibleMessage = (bool, Option<String>, BTreeMap<String, BTreeSet<AuthorId>>);
+
+fn draw_fixed(tc: &TestCase) -> Fixed {
+    let id = || gs::integers::<u64>();
+    let words = || gs::text().max_size(12);
+    let has = || tc.draw(gs::booleans());
+    Fixed {
+        id: tc.draw(id()),
+        writer: tc.draw(gs::optional(id())),
+        name: tc.draw(gs::optional(words())),
+        program: has().then(|| Program {
+            webhook: has(),
+            picture: tc.draw(gs::optional(words())),
+        }),
+        thread: tc.draw(gs::optional(id())),
+        answers: has().then(|| Answers {
+            message: tc.draw(id()),
+            channel: tc.draw(gs::optional(id())),
+            forwarded: tc.draw(gs::optional(gs::booleans())),
+        }),
+        kind: tc.draw(gs::optional(gs::integers::<u32>())),
+        stickers: has().then(|| {
+            vec![Sticker {
+                id: tc.draw(id()),
+                name: tc.draw(words()),
+                format: tc.draw(gs::integers::<u32>()),
+            }]
+        }),
+        files: has().then(|| {
+            let file = |_| File {
+                id: tc.draw(gs::integers::<u64>().max_value(3)),
+                name: tc.draw(words()),
+                size: tc.draw(id()),
+                mime: tc.draw(gs::optional(words())),
+                width: tc.draw(gs::optional(gs::integers::<u32>())),
+                height: tc.draw(gs::optional(gs::integers::<u32>())),
+                length_ms: tc.draw(gs::optional(id())),
+                description: tc.draw(gs::optional(words())),
+                flags: tc.draw(gs::optional(id())),
+            };
+            (0..tc.draw(gs::integers::<u8>().max_value(3)))
+                .map(file)
+                .collect()
+        }),
+        notice: tc.draw(gs::optional(words())),
+    }
+}
+
+fn draw_copies(tc: &TestCase) -> Vec<FileCopy> {
+    let copy = |_| FileCopy {
+        id: tc.draw(gs::integers::<u64>().max_value(3)),
+        hash: BlobHash::from_bytes([tc.draw(gs::integers::<u8>()); 32]),
+        size: tc.draw(gs::integers::<u64>()),
+        width: tc.draw(gs::optional(gs::integers::<u32>())),
+        height: tc.draw(gs::optional(gs::integers::<u32>())),
+    };
+    (0..tc.draw(gs::integers::<u8>().max_value(3)))
+        .map(copy)
+        .collect()
+}
+
+/// A bridge that is older than the last edit must repeat what it cannot read,
+/// byte for byte, and an app must say when it leaves something out.
+#[hegel::test]
+fn what_a_message_keeps_of_discord_survives_with_fields_of_a_newer_bridge(tc: TestCase) {
+    let has = || tc.draw(gs::booleans());
+    // Not the shortest way to write 1, so writing it anew would show.
+    let odd = vec![0x82, 0x18, 1, 0x61, b'x'];
+    let later: BTreeMap<i64, Vec<u8>> = (0..tc.draw(gs::integers::<u8>().max_value(3)))
+        .map(|_| (tc.draw(gs::integers::<i64>().min_value(37)), odd.clone()))
+        .collect();
+    let sent = Origin {
+        fixed: draw_fixed(&tc),
+        now: Changing {
+            edited_ms: tc.draw(gs::optional(gs::integers::<i64>())),
+            reactions: has().then(|| {
+                vec![Reactions {
+                    emoji: tc.draw(gs::optional(gs::integers::<u64>())),
+                    name: tc.draw(gs::text().max_size(8)),
+                    count: tc.draw(gs::integers::<u64>()),
+                }]
+            }),
+            title: tc.draw(gs::optional(gs::text().max_size(12))),
+            fixed: has().then(|| draw_fixed(&tc)),
+            copies: has().then(|| draw_copies(&tc)),
+            later,
+        },
+    };
+    let bytes = encode(&sent).unwrap();
+    let read: Origin = decode(&bytes).unwrap();
+    assert_eq!(read, sent);
+    assert!(understood(&read, &bytes));
+    // An edit holds the same changing part under the same numbers.
+    let edit = encode(&sent.now).unwrap();
+    assert_eq!(decode::<Changing>(&edit).unwrap(), sent.now);
+    let mut d = minicbor::Decoder::new(&edit);
+    for (key, value) in fields(&mut d).unwrap() {
+        assert!(key >= 32, "an edit holds the fixed field {key}");
+        assert!(!sent.now.later.contains_key(&key) || value == odd);
+    }
+    assert_eq!(field::<u64>(&bytes, 0), Some(sent.fixed.id));
+}
+
+/// Numbers that are signed for ever, so they are written out.
+#[test]
+fn the_bytes_of_what_a_message_keeps_of_discord_stay() {
+    let hex = |s: &str| {
+        let digits = s.as_bytes().chunks(2).map(|b| str::from_utf8(b).unwrap());
+        digits
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let read = |s: &str| decode::<Origin>(&hex(s));
+    // {0: 7, 1: 8, 2: "a", 3: {0: true}, 4: 9, 5: {0: 6}, 6: 3, 9: "b", 32: 1000,
+    //  33: [{1: "c", 2: 2}], 34: "d", 36: [{0: 11, 1: 32 bytes of 5}]}
+    let all = [
+        "ac",
+        "0007",
+        "0108",
+        "026161",
+        "03a100f5",
+        "0409",
+        "05a10006",
+        "0603",
+        "096162",
+        "18201903e8",
+        "182181a20161630202",
+        "18226164",
+        "182481a5000b015820",
+        &"05".repeat(32),
+        "020403050406",
+    ];
+    let all = all.concat();
+    let all = all.as_str();
+    let origin = read(all).unwrap();
+    assert_eq!((origin.fixed.id, origin.fixed.writer), (7, Some(8)));
+    assert_eq!(origin.fixed.name.as_deref(), Some("a"));
+    assert!(origin.fixed.program.as_ref().unwrap().webhook);
+    assert_eq!(origin.fixed.thread, Some(9));
+    assert_eq!(origin.fixed.answers.as_ref().unwrap().message, 6);
+    assert_eq!(
+        (origin.fixed.kind, origin.now.edited_ms),
+        (Some(3), Some(1000))
+    );
+    assert_eq!(origin.fixed.notice.as_deref(), Some("b"));
+    assert_eq!(origin.now.reactions.as_ref().unwrap()[0].count, 2);
+    assert_eq!(origin.now.title.as_deref(), Some("d"));
+    let copy = FileCopy {
+        id: 11,
+        hash: BlobHash::from_bytes([5; 32]),
+        size: 4,
+        width: Some(5),
+        height: Some(6),
+    };
+    assert_eq!(origin.now.copies, Some(vec![copy]));
+    assert_eq!(encode(&origin).unwrap(), hex(all));
+    assert!(read("a10108").is_err(), "no ID of the message");
+    let unsized_file = format!("a20007182481a2000b015820{}", "05".repeat(32));
+    assert!(read(&unsized_file).is_err(), "a file without its size");
+    // Key 31 must be understood, key 40 need not.
+    let left_out = |s: &str| !understood(&read(s).unwrap(), &hex(s));
+    assert!(left_out("a20007181ff5"));
+    assert!(!left_out("a200071828f5"));
+}
+
+/// The first writer that could be read stays, and the newest content holds.
+#[hegel::test]
+fn an_edit_replaces_the_content_and_never_the_writer(tc: TestCase) {
+    let mut kept = Origin {
+        fixed: draw_fixed(&tc),
+        now: Changing::default(),
+    };
+    let mut shown = kept.fixed.clone();
+    for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(4)) {
+        let new = match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => None,
+            1 => Some(kept.fixed.clone()),
+            _ => Some(draw_fixed(&tc)),
+        };
+        // Without key 35 it is again as in the post.
+        let content = new.as_ref().unwrap_or(&kept.fixed);
+        if shown.writer.is_none() {
+            shown = content.clone();
+        } else {
+            shown.stickers.clone_from(&content.stickers);
+            shown.files.clone_from(&content.files);
+            shown.notice.clone_from(&content.notice);
+        }
+        kept.now = kept.next(Changing {
+            fixed: new,
+            ..Changing::default()
+        });
+        assert_eq!(kept.shown(), shown);
+        // The bridge asks, and the command asks again.
+        assert_eq!(kept.next(kept.now.clone()), kept.now);
+        assert_eq!(kept.now.fixed.is_some(), shown != kept.fixed);
+    }
+}
+
+/// The rows of files go by their place in this list. So a file that came later
+/// stands behind the others, and an edit that says nothing keeps them all.
+#[hegel::test]
+fn files_of_discord_that_are_here_stay_until_discord_or_the_bridge_drops_them(tc: TestCase) {
+    let mut kept = Origin {
+        fixed: draw_fixed(&tc),
+        now: Changing::default(),
+    };
+    let mut copies = Vec::new();
+    for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(4)) {
+        let fixed = tc.draw(gs::booleans()).then(|| draw_fixed(&tc));
+        let new = tc.draw(gs::booleans()).then(|| draw_copies(&tc));
+        copies = new.clone().unwrap_or(copies);
+        kept.now = kept.next(Changing {
+            fixed,
+            copies: new,
+            ..Changing::default()
+        });
+        let there = kept.shown().files.unwrap_or_default();
+        let mut expected = Vec::new();
+        for (n, copy) in copies.iter().enumerate() {
+            // The same one named again shows nothing more.
+            if copies[..n].iter().any(|c| c.id == copy.id) {
+                continue;
+            }
+            if let Some(file) = there.iter().find(|file| file.id == copy.id) {
+                // Discord's size is never that of the bytes here.
+                let shape = match (copy.width, copy.height) {
+                    (Some(width), Some(height)) => Some((width, height)),
+                    _ => file.width.zip(file.height),
+                };
+                expected.push((copy.hash, copy.size, file.name.clone(), shape));
+            }
+        }
+        let files = kept.files().into_iter();
+        let files: Vec<_> = files
+            .map(|f| (f.blob_hash, f.size, f.name, f.width.zip(f.height)))
+            .collect();
+        assert_eq!(files, expected);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct VisibleSnapshot {
@@ -637,6 +894,8 @@ fn expected_visible<'a>(
                 ChatPayload::Post { .. }
                 | ChatPayload::Edit { .. }
                 | ChatPayload::Withdraw { .. }
+                | ChatPayload::Vote { .. }
+                | ChatPayload::Close { .. }
                 | ChatPayload::Unknown(_) => {}
             }
         }
@@ -708,9 +967,10 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                         attachments: None,
                         link_preview: None,
                         mentioned_member_ids: None,
-                        bridge_author: None,
+                        origin: None,
                         sent_ms: None,
                         count: None,
+                        poll: None,
                     },
                 });
             }
@@ -726,6 +986,7 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                         target,
                         text: format!("edit-{i}"),
                         link_preview: None,
+                        origin: None,
                     },
                 });
             }
@@ -931,9 +1192,10 @@ impl ChatMachine {
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,
-                bridge_author: None,
+                origin: None,
                 sent_ms: None,
                 count: None,
+                poll: None,
             },
         );
         if !allowed {
@@ -1003,9 +1265,10 @@ impl ChatMachine {
                 attachments: None,
                 link_preview: None,
                 mentioned_member_ids: None,
-                bridge_author: None,
+                origin: None,
                 sent_ms: None,
                 count: None,
+                poll: None,
             },
         );
         self.known_targets.push((aud, target));
@@ -1144,6 +1407,7 @@ fn unknown_target_device_edit_held_until_post() {
             target,
             text: "edited by sibling".to_owned(),
             link_preview: None,
+            origin: None,
         },
     );
     assert!(matches!(
@@ -1179,9 +1443,10 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: None,
+            poll: None,
         },
     );
     s1.ingest(
@@ -1197,9 +1462,10 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: None,
+            poll: None,
         },
     );
     let mut s2 = FoldChat::new();
@@ -1216,9 +1482,10 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: None,
+            poll: None,
         },
     );
     s2.ingest(
@@ -1234,9 +1501,10 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
             attachments: None,
             link_preview: None,
             mentioned_member_ids: None,
-            bridge_author: None,
+            origin: None,
             sent_ms: None,
             count: None,
+            poll: None,
         },
     );
 
@@ -1314,9 +1582,9 @@ fn attachment_and_chat_cbor_reservations() {
         .unwrap()
         .str("hi")
         .unwrap()
-        .u32(6)
+        .u32(10)
         .unwrap()
-        .u64(123) // wrong type for bridge_author!
+        .u64(123) // wrong type for origin!
         .unwrap();
     assert!(decode::<ChatPayload>(&enc_post_bad_bridge.into_writer()).is_err());
 }
@@ -1364,9 +1632,10 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         attachments: None,
         link_preview: None,
         mentioned_member_ids: None,
-        bridge_author: None,
+        origin: None,
         sent_ms: None,
         count: None,
+        poll: None,
     };
     // The chain and cycles preserve their links in any arrival order.
     // Placement depends only on the individual post's stamp.
@@ -1415,6 +1684,7 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
                 target: m_b,
                 text: "reply-b-edited".into(),
                 link_preview: None,
+                origin: None,
             },
         ),
         mk_test_ev(
@@ -1470,7 +1740,8 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
     let (aim, stamp_ms, _) = ChatFeature::aim(&enc_unk.into_writer());
     assert_eq!(
         aim,
-        ItemAim::ForwardUnknown {
+        ItemAim::Newer {
+            on: None,
             signed_time_ms: None
         },
         "unknown chat variant kept without an item"

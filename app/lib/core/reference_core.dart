@@ -1,5 +1,5 @@
 /// A pure Dart implementation of the core's chat state machine, as
-/// specified in `doc/contract.md`, history windows included.
+/// specified in `doc/contract.md`.
 ///
 /// It is the model that property tests compare the real core against, and
 /// it backs the app where no core process can run (the web build).  It
@@ -11,8 +11,6 @@ import 'dart:convert';
 
 import 'core.dart';
 import 'links.dart';
-import 'note_text.dart';
-import 'notes.dart';
 import 'protocol.dart';
 import 'reference_account.dart';
 import 'reference_files.dart';
@@ -83,16 +81,6 @@ class _Row {
   bool get outgoing => author == localMember;
   bool get confirmed => peer || history || device;
 
-  bool get unfinished =>
-      outgoing && !confirmed || emoji.values.any((e) => e.pending);
-
-  /// What the row shows and which operations it has applied: all that a
-  /// command can change in it and a later one can tell.
-  String get state => jsonEncode([
-    view(),
-    opids.map((member, ids) => MapEntry(member, ids.toList())),
-  ]);
-
   String get status => device
       ? 'delivered'
       : history
@@ -116,7 +104,7 @@ class _Row {
       this.ts == ts &&
       this.file == file;
 
-  Row view({int? index, Quote? quoted}) => Row(
+  Row view() => Row(
     chat: chat,
     id: id,
     author: author,
@@ -141,8 +129,6 @@ class _Row {
             pending: e.value.pending,
           ),
     },
-    index: index,
-    quoted: quoted,
     file: switch (file) {
       final id? => FileRef(sender: author, id: id),
       null => null,
@@ -150,100 +136,7 @@ class _Row {
   );
 }
 
-/// The other editor of every simulated note.
-const String _otherEditor = 'mira';
-
-/// The most UTF-8 bytes a local draft may have.
-const int _draftLimit = 16 * 1024;
-
 int _bytes(String text) => utf8.encode(text).length;
-
-/// What a local edit may call itself.
-final RegExp _token = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
-
-/// Whether [i] lies in [text] between two characters.
-bool _between(String text, int i) =>
-    i <= text.length &&
-    (i == text.length || text.codeUnitAt(i) & 0xFC00 != 0xDC00);
-
-/// What Rust's `str::trim` removes, which is not quite what Dart's does.
-const String _space =
-    r'[\t-\r \x85\xA0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]';
-final RegExp _margins = RegExp('^$_space+|$_space+\$');
-
-/// A note's display title: what its first line that is not blank says
-/// after `# `, if it says anything.
-String _title(String text) {
-  final line = text
-      .split('\n')
-      .where((line) => line.replaceAll(_margins, '').isNotEmpty)
-      .firstOrNull;
-  final title = line != null && line.startsWith('# ')
-      ? line.substring(2).replaceAll(_margins, '')
-      : '';
-  return title.isEmpty ? 'Meetup notes' : title;
-}
-
-/// A chat's shared note.  Every revision is kept, so an edit may name
-/// any of them as its base.
-class _Doc {
-  _Doc(this.chat);
-
-  final String chat;
-  final NoteText note = NoteText();
-  String text = '';
-
-  /// Who made each revision.
-  final List<String> authors = [];
-
-  /// The local revisions that no receipt has named.
-  final Set<int> pending = {};
-  int shared = 0;
-  int retained = 0;
-  bool readOnly = false;
-
-  /// The token of the last local edit, if it had one.
-  String? lastEdit;
-
-  /// The revision the last answer showed, if there has been one.
-  int? shown;
-
-  /// Has [author] make [splices] to the text as it stood at [base], and
-  /// says whether that made a revision.
-  bool change(String author, int base, List<Splice> splices) {
-    if (!note.change(base, splices)) return false;
-    authors.add(author);
-    text = note.at(note.revision);
-    return true;
-  }
-
-  /// The note as the next answer shows it.
-  Doc view() {
-    final from = shown ?? note.revision;
-    shown = note.revision;
-    return Doc(
-      chat: chat,
-      id: 'notes',
-      title: _title(text),
-      text: text,
-      revision: note.revision,
-      saved: true,
-      pending: pending.isNotEmpty,
-      shared: shared,
-      retained: retained,
-      editable: !readOnly,
-      editors: [if (!readOnly) localMember, _otherEditor],
-      from: from,
-      splices: from == note.revision ? const [] : note.since(from),
-      editTokens: true,
-      lastEdit: lastEdit,
-    );
-  }
-}
-
-/// A request, answered once, for the rows of [chat] from index [start]
-/// to before index [end].
-typedef _Page = ({String chat, int start, int end});
 
 class _Rejected implements Exception {
   _Rejected(this.message, [this.kind]) : file = null;
@@ -292,22 +185,15 @@ class ReferenceMachine {
   /// simulator's command vocabulary and from the answer to `retry`.
   Snapshot failWatchRetry(String code) {
     _watch.failRetry(code);
-    return _answered(null, () => null, retryNotice: code);
+    return _answered(null, () {}, retryNotice: code);
   }
 
   /// What the command being handled adds to the account it is shown.
   AccountReply? _answer;
   late final SimulatedFiles _files;
   final List<_Row> _rows = [];
-  late final Map<String, _Doc> _docs = {
-    for (final chat in chats) chat.id: _Doc(chat.id),
-  };
   bool _online = false;
   int _rev = 0;
-
-  /// How many of each chat's latest rows every answer carries, or null
-  /// while answers are full.
-  int? _limit;
 
   /// Applies one decoded command.  Never throws: anything unacceptable
   /// becomes a snapshot with `error` set and the state unchanged.
@@ -334,27 +220,16 @@ class ReferenceMachine {
   }
 
   /// The answer to a command that says it is number [seq] and that
-  /// [apply] carries out, giving the page it asks for if it asks for one.
-  Snapshot _answered(int? seq, _Page? Function() apply, {String? retryNotice}) {
+  /// [apply] carries out.
+  Snapshot _answered(int? seq, void Function() apply, {String? retryNotice}) {
     _Rejected? error;
-    _Page? page;
     _answer = null;
-    // While answers are windowed, each says which rows the command changed.
-    final was = _limit == null ? null : [for (final r in _rows) r.state];
     try {
-      page = apply();
+      apply();
     } on _Rejected catch (e) {
       error = e;
     }
     _rev += 1;
-    final limit = _limit;
-    final cut = limit == null && page == null
-        ? null
-        : _cut(limit, page, {
-            if (was != null)
-              for (final (i, r) in _rows.indexed)
-                if (i >= was.length || was[i] != r.state) r,
-          });
     return Snapshot(
       rev: _rev,
       seq: seq,
@@ -363,10 +238,7 @@ class ReferenceMachine {
       online: _online,
       simulated: true,
       chats: chats,
-      rows: cut?.rows ?? [for (final r in _rows) r.view()],
-      windows: cut?.windows,
-      extra: cut?.extra,
-      docs: [for (final d in _docs.values) d.view()],
+      rows: [for (final r in _rows) r.view()],
       account: _accountView,
       answer: _answer?.answer,
       filePeer: simulatedFilePeer,
@@ -503,67 +375,6 @@ class ReferenceMachine {
     } else {
       _refuse(seq, 'invalid_request');
     }
-  }
-
-  /// A windowed answer: the rows of the one chat of [page] that the
-  /// page asks for, or else of each chat the [limit] rows before the
-  /// end of its history; and as `extra` the rows outside that [changed]
-  /// or are unfinished.
-  ({Map<String, Window> windows, List<Row> rows, List<Row> extra}) _cut(
-    int? limit,
-    _Page? page,
-    Set<_Row> changed,
-  ) {
-    final totals = {for (final c in chats) c.id: 0};
-    final indexed = [
-      for (final r in _rows) (r, totals.update(r.chat, (n) => n + 1) - 1),
-    ];
-    final byId = {for (final r in _rows) (r.chat, r.id): r};
-    final windows = <String, Window>{};
-    final ends = <String, int>{};
-    for (final MapEntry(key: chat, value: total) in totals.entries) {
-      final int start, end;
-      if (page != null) {
-        if (page.chat != chat) continue;
-        (start, end) = (page.start, page.end);
-      } else if (limit != null) {
-        (start, end) = (total > limit ? total - limit : 0, total);
-      } else {
-        continue;
-      }
-      ends[chat] = end;
-      windows[chat] = Window(start: start, total: total);
-    }
-    final rows = <Row>[], extra = <Row>[];
-    for (final (r, index) in indexed) {
-      final start = windows[r.chat]?.start, end = ends[r.chat];
-      final inside =
-          start != null && end != null && index >= start && index < end;
-      if (!inside && !changed.contains(r) && !r.unfinished) continue;
-      final parent = byId[(r.chat, r.reply)];
-      (inside ? rows : extra).add(
-        r.view(
-          index: index,
-          quoted: parent == null
-              ? null
-              : Quote(author: parent.author, text: parent.text),
-        ),
-      );
-    }
-    return (windows: windows, rows: rows, extra: extra);
-  }
-
-  /// Has the last revision of [chat]'s note have come to [text].  Only
-  /// for a test that follows a core whose text it could not predict.
-  ///
-  /// The text is then the core's, but which of its characters are the
-  /// ones typed before is not known: a later draft from a base before
-  /// this revision is merged with identities of this machine's choosing,
-  /// so the test must take the core's text for those steps as well.
-  void adopt(String chat, String text) {
-    final doc = _docs[chat] ?? (throw ArgumentError.value(chat, 'chat'));
-    doc.note.redo(text);
-    doc.text = text;
   }
 
   /// Applies one protocol line.  One with half a surrogate pair in it
@@ -747,57 +558,6 @@ class ReferenceMachine {
     if (_online) e.settled = e.current.contains(localMember);
   }
 
-  /// The note a command names.  Take the command's other arguments
-  /// first: a malformed command is refused as such, whatever it names.
-  _Doc _doc(Map<String, Object?> c) {
-    final chat = _arg<String>(c, 'chat');
-    final doc = _arg<String>(c, 'id') == 'notes' ? _docs[chat] : null;
-    return doc ?? (throw _Rejected('unknown document', 'unknown_document'));
-  }
-
-  /// An argument that counts something.
-  int _count(Map<String, Object?> c, String name) {
-    final v = _arg<int>(c, name);
-    if (v < 0) throw _Rejected('invalid $name');
-    return v;
-  }
-
-  /// What a `snapshot` command asks for: full answers from now on,
-  /// windowed ones, or, as the result, one page of one chat: the rows
-  /// `before` one, up to and including (`through`) one, or `after` one.
-  _Page? _subscribe(Map<String, Object?> c) {
-    _Rejected invalid() => _Rejected('invalid history page', 'invalid_page');
-    int? limit;
-    if (c.containsKey('limit')) {
-      final v = c['limit'];
-      if (v is! int || v < 1) throw invalid();
-      limit = v;
-    }
-    final cursors = [
-      for (final name in const ['before', 'through', 'after'])
-        if (c.containsKey(name)) name,
-    ];
-    if (cursors.isEmpty && !c.containsKey('chat')) {
-      _limit = limit;
-      return null;
-    }
-    if (cursors.length != 1) throw invalid();
-    final id = c[cursors.single], chat = c['chat'];
-    if (id is! String || limit == null || chat is! String) throw invalid();
-    final history = _rows.where((r) => r.chat == chat).toList();
-    final index = history.indexWhere((r) => r.id == id);
-    if (index < 0) {
-      throw _Rejected('unknown history cursor', 'unknown_cursor');
-    }
-    // No more than there are, so that no sum can pass what a count holds.
-    final span = limit < history.length ? limit : history.length;
-    if (cursors.single == 'after') {
-      return (chat: chat, start: index + 1, end: index + 1 + span);
-    }
-    final end = cursors.single == 'through' ? index + 1 : index;
-    return (chat: chat, start: end > span ? end - span : 0, end: end);
-  }
-
   _Row? _filePostOf(String chat, String sender, String id) {
     for (final r in _rows) {
       if (r.chat == chat && r.author == sender && r.file == id) return r;
@@ -833,8 +593,8 @@ class ReferenceMachine {
     _rows.add(row);
   }
 
-  /// Applies [c]; the result is the page it asks for, if it asks for one.
-  _Page? _apply(Map<String, Object?> c) {
+  /// Applies [c].
+  void _apply(Map<String, Object?> c) {
     final seq = switch (c['seq']) {
       final int seq when seq >= 0 => seq,
       _ => null,
@@ -845,11 +605,11 @@ class ReferenceMachine {
       } on FileRefusal catch (e) {
         throw _Rejected.file(e.code);
       }
-      return null;
+      return;
     }
     switch (c['op']) {
       case 'snapshot':
-        return _subscribe(c);
+        break;
       case 'submit':
         _add(c, localMember, 'queued');
       case 'preview':
@@ -930,104 +690,6 @@ class ReferenceMachine {
         final member = _name(c, 'member');
         if (member == localMember) throw _Rejected('invalid member');
         _react(c, member);
-      case 'edit':
-        final base = _count(c, 'base');
-        final text = _arg<String>(c, 'text');
-        final token = _arg<String?>(c, 'edit_token');
-        final doc = _doc(c);
-        if (token != null && !_token.hasMatch(token)) {
-          throw _Rejected('invalid edit token', 'edit_token');
-        }
-        // A retry could otherwise merge the same draft twice, and a
-        // different draft is never taken under a name already used.
-        if (token != null && token == doc.lastEdit) {
-          throw _Rejected('edit token already used', 'edit_token');
-        }
-        if (doc.readOnly) throw _Rejected('not an editor', 'permission');
-        final size = _bytes(text);
-        if (size > _draftLimit && size >= _bytes(doc.text)) {
-          throw _Rejected('draft too large', 'size');
-        }
-        if (base > doc.note.revision) {
-          throw _Rejected('unavailable base', 'base');
-        }
-        final splices = draftSplices(doc.note.at(base), text);
-        if (doc.change(localMember, base, splices)) {
-          doc.pending.add(doc.note.revision);
-        }
-        doc.lastEdit = token;
-      case 'doc_selection':
-        // Checked and forgotten: there is nobody to show it to.
-        final base = _count(c, 'base');
-        if (!c.containsKey('anchor') || !c.containsKey('head')) {
-          throw _Rejected('missing offset');
-        }
-        final anchor = _arg<int?>(c, 'anchor'), head = _arg<int?>(c, 'head');
-        if ((anchor ?? 0) < 0 || (head ?? 0) < 0) {
-          throw _Rejected('invalid offset');
-        }
-        final doc = _doc(c);
-        if (doc.readOnly) throw _Rejected('not an editor', 'permission');
-        if (base > doc.note.revision) {
-          throw _Rejected('unavailable base', 'base');
-        }
-        final text = doc.note.at(base);
-        if ((anchor == null) != (head == null) ||
-            anchor != null && !_between(text, anchor) ||
-            head != null && !_between(text, head)) {
-          throw _Rejected('invalid offset', 'offset');
-        }
-      case 'edited':
-        final author = _arg<String>(c, 'author');
-        final at = _count(c, 'at');
-        final delete = _count(c, 'delete');
-        final insert = _arg<String>(c, 'insert');
-        final doc = _doc(c);
-        if (author != _otherEditor) {
-          throw _Rejected('not an editor', 'permission');
-        }
-        final added = _bytes(insert);
-        if (added > _draftLimit) throw _Rejected('edit too large', 'size');
-        // Compared before any sum, which a count from outside could wrap.
-        final length = doc.text.length;
-        if (at > length || delete > length - at) {
-          throw _Rejected('invalid range');
-        }
-        final end = at + delete;
-        if (!_between(doc.text, at) || !_between(doc.text, end)) {
-          throw _Rejected('invalid range');
-        }
-        final grown = added - _bytes(doc.text.substring(at, end));
-        if (grown >= 0 &&
-            (end > at || added > 0) &&
-            _bytes(doc.text) + grown > _draftLimit) {
-          throw _Rejected('note too large', 'size');
-        }
-        doc.change(author, doc.note.revision, [Splice(at, end - at, insert)]);
-      case 'doc_access':
-        final editable = _arg<bool>(c, 'editable');
-        _doc(c).readOnly = !editable;
-      case 'doc_receipt':
-        final revision = _count(c, 'revision');
-        final kind = _arg<String>(c, 'kind');
-        if (!const {'peer', 'history', 'device'}.contains(kind)) {
-          throw _Rejected('invalid kind');
-        }
-        final doc = _doc(c);
-        if (revision < 1 ||
-            revision > doc.note.revision ||
-            doc.authors[revision - 1] != localMember) {
-          throw _Rejected('not a local edit');
-        }
-        switch (kind) {
-          case 'peer':
-            if (revision > doc.shared) doc.shared = revision;
-          case 'history':
-            if (revision > doc.retained) doc.retained = revision;
-          default:
-            throw _Rejected('no such receipt for a note');
-        }
-        doc.pending.remove(revision);
       case final String op when ReferenceWatch.ops.contains(op):
         try {
           _watch.handle(c);
@@ -1053,7 +715,6 @@ class ReferenceMachine {
       default:
         throw _Rejected('unknown op');
     }
-    return null;
   }
 }
 

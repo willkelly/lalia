@@ -1,30 +1,40 @@
 //! The one place where a refusal becomes a sentence for the person. The app
 //! shows it as it is. `refusals.txt` lists them all for the test of the app.
 use super::RefusalKindDto as Kind;
-use crate::error::ApiError;
+use crate::error::{ApiError, Reason};
 use lalia_node::roster::RosterError;
 use lalia_node::sync::profile::ChannelRefusal;
 use lalia_node::{CommandRefusal, StageError};
 
-/// A command on a message or a setting. The feature words its own reasons.
-pub(super) fn command<R: std::fmt::Display>(refusal: &CommandRefusal<R>) -> (Kind, String) {
+/// A command on a message or a setting.
+pub(super) fn command<R: Reason>(refusal: &CommandRefusal<R>) -> (Kind, String) {
     use CommandRefusal as C;
     let (kind, sentence) = match refusal {
-        C::Feature(reason) => return (Kind::Feature, reason.to_string()),
-        C::NotOpenYet { .. } | C::StoreError(_) | C::Staging(StageError::EntropyUnavailable) => {
+        C::Feature(reason) => {
+            let kind = if reason.changed_meanwhile() {
+                Kind::Changed
+            } else {
+                Kind::Feature
+            };
+            return (kind, reason.to_string());
+        }
+        C::NotOpenYet { .. } => (Kind::Later, "Getting this chat ready…"),
+        C::DiskFull => (
+            Kind::Later,
+            "Not saved: your disk is full. Free some space, then try again.",
+        ),
+        C::StoreError(_) | C::Staging(StageError::EntropyUnavailable) => {
             (Kind::Later, "Not saved yet. Try again in a moment.")
         }
         C::NoAccess => (Kind::NoAccess, "You do not have access to this chat."),
         C::NotFound => (Kind::NotFound, "This message is not on this device."),
         C::Conflict(_) => (Kind::Conflict, "This was already saved with other content."),
         C::RecordTooLarge(_) => (Kind::TooLarge, "This is too large to send."),
-        // No command of the app sends a base yet.
-        C::FromFuture { .. }
-        | C::BaseGone { .. }
-        | C::FingerprintMismatch
-        | C::StampOverflow
-        | C::Failed
-        | C::Staging(_) => (Kind::Other, "This could not be saved."),
+        C::FromFuture { .. } | C::BaseGone { .. } | C::FingerprintMismatch => (
+            Kind::BaseChanged,
+            "The text that you changed is not here any more.",
+        ),
+        C::StampOverflow | C::Failed | C::Staging(_) => (Kind::Other, "This could not be saved."),
     };
     (kind, sentence.into())
 }
@@ -65,9 +75,13 @@ pub(super) fn channel(error: &ApiError) -> (Kind, String) {
         // that a person could act on.
         ApiError::Rejected(_)
         | ApiError::InvalidIdentity
+        | ApiError::NewerProfile
+        | ApiError::Unreadable(_)
         | ApiError::IncompatibleStore(_)
         | ApiError::ProfileInUse
         | ApiError::DatabaseLost
+        | ApiError::Damaged { .. }
+        | ApiError::NoServiceTime
         | ApiError::ProfileNotJoined
         | ApiError::ProfileNotPrepared
         | ApiError::ProfileNotFounder
@@ -89,7 +103,9 @@ pub(super) fn channel(error: &ApiError) -> (Kind, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lalia_node::{AudienceId, ChatRefuse, PersonalRefuse, RecordTooLarge, WireError};
+    use lalia_node::{
+        AudienceId, ChatRefuse, NoteRefuse, PersonalRefuse, RecordTooLarge, WireError,
+    };
 
     /// The app reads the same list and brings each line to the screen.
     #[test]
@@ -116,12 +132,22 @@ mod tests {
             C::Feature(ChatRefuse::TargetMissing),
             C::Feature(ChatRefuse::Deleted),
             C::Feature(ChatRefuse::NotCreator),
+            C::Feature(ChatRefuse::NotABridge),
+            C::Feature(ChatRefuse::Newer),
+            C::Feature(ChatRefuse::Changed),
             C::Feature(ChatRefuse::Reaction),
             C::Feature(ChatRefuse::EncodeFailed),
             C::RecordTooLarge(large),
             C::Staging(StageError::EntropyUnavailable),
             C::Staging(StageError::BlindPeer),
             C::StoreError("disk I/O error (code 10)".into()),
+            C::DiskFull,
+        ];
+        let notes = [
+            C::Feature(NoteRefuse::NoBeginning),
+            C::Feature(NoteRefuse::BaseGone),
+            C::Feature(NoteRefuse::Outside),
+            C::Feature(NoteRefuse::EncodeFailed),
         ];
         let id = AudienceId::from_bytes([0; 32]);
         let channels = [
@@ -148,6 +174,7 @@ mod tests {
             .iter()
             .map(command)
             .chain([command(&C::Feature(PersonalRefuse::Encoding))])
+            .chain(notes.iter().map(command))
             .map(|(kind, text)| format!("message {kind:?}: {text}\n"))
             .chain(
                 channels

@@ -14,6 +14,10 @@ abstract final class Lalia {
   static const activeComposer = Color(0xFF25322B);
   static const divider = Color(0xFF35443B);
 
+  /// The rest of a slider, still to come. Without it a film looks like at its
+  /// end.
+  static const track = Color(0xFF6B7D72);
+
   // Text.  Each of these reads on every surface above and on [accentTint].
   static const text = Color(0xFFEFF4EF);
   static const textDim = Color(0xFFC5D1C9);
@@ -325,6 +329,12 @@ abstract final class Lalia {
         shape: outline,
         titleTextStyle: sans.copyWith(fontSize: 17, color: text),
         contentTextStyle: sans.copyWith(fontSize: 15, color: textDim),
+      ),
+      sliderTheme: const SliderThemeData(
+        inactiveTrackColor: track,
+        disabledInactiveTrackColor: track,
+        disabledActiveTrackColor: textFaint,
+        disabledThumbColor: textFaint,
       ),
       scrollbarTheme: ScrollbarThemeData(
         thumbColor: WidgetStatePropertyAll(textFaint.withValues(alpha: 0.5)),

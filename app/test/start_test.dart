@@ -3,31 +3,43 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart' show EditableText, SizedBox;
+import 'package:flutter/material.dart'
+    show EditableText, Material, Size, SizedBox, Widget;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/locked.dart';
 import 'package:lalia/core/open_io.dart';
-import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/protocol.dart' hide Account;
 import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/main.dart' show LaliaStart, firstScreen;
+import 'package:lalia/ui/app.dart' show LaliaApp;
+import 'package:lalia/ui/devices.dart' show signInAgain;
+import 'package:lalia/ui/dialogs.dart' show setupButton;
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
 
+import 'support/app.dart' show composer;
 import 'support/hegel.dart';
 import 'support/profiles.dart';
 
-enum _Found { nothing, prepared, profile, damaged, inUse }
+enum _Found { nothing, prepared, profile, damaged, newer, inUse }
 
 /// A profile whose device is in the network, or not.
 class _Profile implements Core {
-  _Profile({required bool removed})
+  _Profile({required bool removed, int rev = 1})
     : _view = Snapshot(
-        rev: 1,
+        rev: rev,
         online: true,
         chats: const [generalChannel],
         rows: const [],
+        defaultChat: generalChannel.id,
+        localEndpoint: '1' * 64,
+        networkId: '2' * 64,
         networkReadOnly: removed ? notInNetwork : null,
       );
 
@@ -40,8 +52,59 @@ class _Profile implements Core {
   @override
   void send(Command command, int seq) {}
 
+  /// Whether it can be closed.
+  bool ends = true;
+
   @override
-  Future<void> close() async => closed = true;
+  Future<void> close() async =>
+      ends ? closed = true : throw const FileSystemException();
+}
+
+/// One that also keeps drafts, as fast as [disk] lets it.
+class _Writer extends _Profile implements DraftStore {
+  _Writer() : super(removed: false);
+
+  final _news = StreamController<Snapshot>();
+
+  /// Taken out of the network while the app runs.
+  void remove() => _news.add(_Profile(removed: true, rev: 2)._view);
+
+  @override
+  Stream<Snapshot> get snapshots async* {
+    yield _view;
+    yield* _news.stream;
+  }
+
+  Future<void> disk = Future.value();
+  void breakDisk() =>
+      disk = Future<void>.error(const CoreFailure('The disk is full.'))
+        ..ignore();
+  final kept = <String>[];
+
+  @override
+  Future<List<SavedDraft>> loadDrafts() async => const [];
+
+  @override
+  Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {
+    await disk;
+    if (closed) throw StateError('saved after the end');
+    kept
+      ..clear()
+      ..addAll([for (final draft in drafts) draft.text]);
+  }
+
+  @override
+  Future<List<int>?> loadSettings() async => null;
+
+  @override
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) =>
+      Future.value();
+
+  @override
+  Future<bool> settled([Future<void> Function()? last]) async {
+    await last?.call();
+    return true;
+  }
 }
 
 /// Every path under [root] with its kind, mode, last change and content.
@@ -73,13 +136,26 @@ Future<void> _oldData(TestCase tc, String data) async {
   }
 }
 
+/// The identity of nobody, as a later version writes it: with a key 200, which
+/// none will ever use. The checksum in it is right.
+const _newer =
+    '825874a500982001010101010101010101010101010101010101010101010101010101'
+    '0101010101982002020202020202020202020202020202020202020202020202020202'
+    '0202020202582003030303030303030303030303030303030303030303030303030303'
+    '030303030365616c69636518c802982018501857185c18d318230118d7184218ba187f'
+    '160a1878189418971850188a18771891188818de1844183d18a718fe18a818a918de18'
+    'd118a218bb18a0';
+
+/// Not every byte matters, so a start can also open it. It never only fails.
+const _damagedPage = 'are damaged';
+
 /// Spoils one file so that it cannot pass for what it was.
 /// Returns what the reason of the failed start has to say.
 Future<String> _damage(TestCase tc, String profile) async {
   final identity = File('$profile/identity.cbor');
   final store = File('$profile/lalia.sqlite3');
   switch (tc.draw(
-    sampled(const ['gone', 'cut', 'byte', 'store', 'lost', 'empty']),
+    sampled(const ['gone', 'cut', 'byte', 'store', 'page', 'lost', 'empty']),
   )) {
     case 'gone':
       await identity.delete();
@@ -96,6 +172,16 @@ Future<String> _damage(TestCase tc, String profile) async {
       final bytes = Uint8List.fromList(await store.readAsBytes());
       bytes.fillRange(0, 16, 0x2a);
       await store.writeAsBytes(bytes);
+      return 'on this computer are damaged';
+    case 'page':
+      final bytes = Uint8List.fromList(await store.readAsBytes());
+      final at = tc.draw(integers(min: 0, max: 4095));
+      final end = at + tc.draw(integers(min: 1, max: 64));
+      for (var i = at; i < end; i++) {
+        bytes[i] ^= 1 << tc.draw(integers(min: 0, max: 7));
+      }
+      await store.writeAsBytes(bytes);
+      return _damagedPage;
     case 'lost':
       await store.delete();
       return 'missing or empty';
@@ -103,7 +189,18 @@ Future<String> _damage(TestCase tc, String profile) async {
       await store.writeAsBytes(const []);
       return 'missing or empty';
   }
-  return 'Could not start Lalia';
+  return 'is damaged or gone';
+}
+
+/// As a later version leaves a profile. Returns what the start has to say.
+Future<String> _update(String profile) async {
+  await File('$profile/identity.cbor').writeAsBytes([
+    for (var i = 0; i < _newer.length; i += 2)
+      int.parse(_newer.substring(i, i + 2), radix: 16),
+  ]);
+  // Nothing may replay it into the database.
+  await File('$profile/lalia.sqlite3-wal').writeAsString('newer');
+  return 'Update Lalia to open it';
 }
 
 Future<void> _prepare(String root, String profile) async {
@@ -120,9 +217,11 @@ Future<void> _prepare(String root, String profile) async {
 }
 
 void main() {
-  property('a start opens its own profile and leaves the old folder alone', (
-    tc,
-  ) async {
+  var newer = 0;
+  tearDownAll(() => expect(newer, isPositive, reason: 'none was newer'));
+
+  /// Two starts beside what is in the folder, drawn or [only] this.
+  Future<void> starts(TestCase tc, [_Found? only]) async {
     final tmp = await Directory.systemTemp.createTemp('lalia_start_');
     final open = <Core>[];
     try {
@@ -146,23 +245,25 @@ void main() {
       await _oldData(tc, data);
       final before = await _tree(old);
 
-      final found = tc.draw(sampled(_Found.values));
+      final _Found found = only ?? tc.draw(sampled(_Found.values));
       var reason = '';
       switch (found) {
         case _Found.nothing:
           break;
         case _Found.prepared:
           await _prepare(tmp.path, profile);
-        case _Found.profile || _Found.damaged || _Found.inUse:
+        case _Found.profile || _Found.damaged || _Found.newer || _Found.inUse:
           final core = await foundCore(profile, memberName: 'alice');
           open.add(core);
           if (found != _Found.inUse) await core.close();
           if (found == _Found.damaged) reason = await _damage(tc, profile);
+          if (found == _Found.newer) reason = await _update(profile);
       }
       final folder = Directory(profile);
-      final spoiled = found == _Found.damaged ? await _tree(folder) : null;
+      final spoiled = reason.isEmpty ? null : await _tree(folder);
 
       // A second start must find what the first one found.
+      twice:
       for (var start = 0; start < 2; start++) {
         final waiting = Completer<void>();
         final opening = openCore(
@@ -197,19 +298,81 @@ void main() {
             // Never said at an ordinary start, not even for a moment.
             expect(frames, isNotEmpty);
             expect(frames.map((f) => f.networkReadOnly), everyElement(isNull));
-          case _Found.damaged:
+          case _Found.damaged when reason == _damagedPage && core is FrbCore:
+            await core.close();
+            // This start has written, so there is nothing left to compare.
+            break twice;
+          case _Found.damaged || _Found.newer:
             final said = switch (core) {
               // The way back is the sign-in.
               LostCore(:final reason) => reason,
+              LockedCore(:final reason) => reason,
               FailedCore(:final reason) => reason,
               _ => null,
             };
             expect(said, contains(reason));
+            expect(isNewerProfile(message: said!), found == _Found.newer);
             expect(core is LostCore, reason == 'missing or empty');
-            final after = await _tree(folder);
-            for (final MapEntry(:key, :value) in spoiled!.entries) {
-              expect(after[key], value, reason: key);
+            expect(core is LockedCore, reason.contains('damaged'));
+            // The version before could not open what a newer one has used.
+            if (core is FailedCore) {
+              expect(endOf(core) == 0, found == _Found.newer);
             }
+            final after = await _tree(folder);
+            final database = '$profile/lalia.sqlite3';
+            for (final MapEntry(:key, :value) in spoiled!.entries) {
+              // What is left of a lost database moves into a dated folder.
+              final moved =
+                  core is LostCore &&
+                  const [
+                    '',
+                    '-wal',
+                    '-shm',
+                    '-journal',
+                  ].any((suffix) => key == '$database$suffix');
+              final places = moved
+                  ? after.keys.where(
+                      (k) =>
+                          k.startsWith('$profile/backup-') &&
+                          k.endsWith(key.substring(profile.length)),
+                    )
+                  : [key];
+              expect(places.map((k) => after[k]), [value], reason: key);
+            }
+            if (found == _Found.newer) {
+              newer++;
+              expect(after, spoiled);
+              // The sign-in stops too. It must not take another folder.
+              final asked = SignInIo(environment: environment).prepare(
+                profile,
+                'alice',
+                Account(
+                  member: '01' * 32,
+                  network: '02' * 32,
+                  signer: '03' * 32,
+                  discord: '1',
+                  known: null,
+                ),
+                (_) {},
+              );
+              await expectLater(
+                asked,
+                throwsA(
+                  predicate((Object e) => '$e'.contains(reason), 'says why'),
+                ),
+              );
+              expect(await _tree(folder), after);
+            }
+        }
+      }
+      if (open.lastOrNull case final LockedCore locked) {
+        // It founded its network or lacks its keys, so only a copy helps.
+        expect(locked.wayBack, isFalse);
+        final next = await openCore(environment: environment, goOn: true);
+        expect(next, isA<LockedCore>());
+        final after = await _tree(folder);
+        for (final MapEntry(:key, :value) in spoiled!.entries) {
+          expect(after[key], value, reason: key);
         }
       }
       expect(await _tree(old), before);
@@ -219,7 +382,20 @@ void main() {
       }
       await tmp.delete(recursive: true);
     }
-  }, testCases: 40);
+  }
+
+  property(
+    'a start opens its own profile and leaves the old folder alone',
+    starts,
+    testCases: 40,
+  );
+
+  // Forty draws can miss this one.
+  property(
+    'a start leaves the profile of a newer Lalia as it is',
+    (tc) => starts(tc, _Found.newer),
+    testCases: 1,
+  );
 
   test('a start without any folder says what is missing', () async {
     expect(
@@ -306,6 +482,67 @@ void main() {
     expect(find.text('Back to your chats'), findsNothing);
   });
 
+  testWidgets('with a damaged database the person decides', (t) async {
+    var asked = 0;
+    Widget start(LockedCore core) => LaliaStart(
+      core,
+      goOn: () async {
+        asked++;
+        return LostCore('/home/a/default');
+      },
+    );
+    await t.pumpWidget(start(const LockedCore('/home/a/default')));
+    await t.pump();
+    expect(find.text('Lalia cannot read its database'), findsOneWidget);
+    expect(find.textContaining('in /home/a/default'), findsOneWidget);
+    expect(find.textContaining('Starting it again'), findsNothing);
+    expect(find.text('Sign in with Discord'), findsNothing);
+    // It has the focus, so a key that was meant for something else is safe.
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text(LockedCore.kept), findsOneWidget);
+    expect(find.text('Continue'), findsNothing);
+    expect(asked, 0);
+
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(start(const LockedCore('/home/a/default')));
+    await t.ensureVisible(find.text('Continue'));
+    await t.tap(find.text('Continue'));
+    await t.pumpAndSettle();
+    expect(asked, 1);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+
+    // Nobody can bring these back, but the person can go on elsewhere.
+    for (final (damage, title, copy, back) in const [
+      (
+        Damage.founder,
+        'Lalia cannot read its database',
+        'Only a copy of lalia.sqlite3 helps',
+        'no other device can bring its database back',
+      ),
+      (
+        Damage.keys,
+        'Lalia cannot read the keys of this device',
+        'If you have a copy of identity.cbor',
+        // A new device does not get the private chats by itself.
+        'come back only if you also use Lalia on another device',
+      ),
+    ]) {
+      await t.pumpWidget(const SizedBox());
+      final core = LockedCore('/home/a/default', damage: damage);
+      await t.pumpWidget(start(core));
+      expect(find.text(title), findsOneWidget);
+      expect(find.textContaining(copy), findsOneWidget);
+      expect(find.textContaining(back), findsOneWidget);
+      expect(find.text('Continue'), findsNothing);
+      await t.ensureVisible(find.text('Sign in to a new profile'));
+      await t.tap(find.text('Sign in to a new profile'));
+      await t.pumpAndSettle();
+      expect(find.text('Sign in with Discord'), findsOneWidget);
+      expect(asked, 1, reason: 'the profile stays in its place');
+    }
+  });
+
   testWidgets('a removed device can sign in again or go back', (t) async {
     final first = _Profile(removed: true);
     final next = _Profile(removed: false);
@@ -325,6 +562,15 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text(notInNetwork), findsOneWidget);
+    // The bar goes from edge to edge also where its words do not fill a line.
+    t.view.physicalSize = const Size(12000, 1800);
+    addTearDown(t.view.reset);
+    await t.pumpAndSettle();
+    final words = find.text(notInNetwork);
+    final bar = find.ancestor(of: words, matching: find.byType(Material)).first;
+    final window = t.getRect(find.byType(LaliaStart)).width;
+    expect(t.getRect(words).width, lessThan(window / 2));
+    expect(t.getRect(bar).width, window, reason: 'the bar is too narrow');
     await t.tap(find.text('Sign in again'));
     await t.pumpAndSettle();
     expect(find.text('Sign in with Discord'), findsOneWidget);
@@ -337,9 +583,217 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('signing in again waits until the typed text is saved', (
+    t,
+  ) async {
+    final core = _Writer();
+    final disk = Completer<void>();
+    await t.pumpWidget(LaliaStart(core));
+    await t.pumpAndSettle();
+    core.disk = disk.future;
+    await t.enterText(composer(generalChannel.id), 'not sent yet');
+    core.remove();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sign in again'));
+    await t.pump();
+    await t.pump();
+    expect(find.text('Saving before closing…'), findsOneWidget);
+    expect(core.closed, isFalse);
+    // Pressed again, it still closes once.
+    await t.tap(find.text('Sign in again'));
+    disk.complete();
+    await t.pumpAndSettle();
+    expect(core.kept, ['not sent yet']);
+    expect(core.closed, isTrue);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+  });
+
+  testWidgets('a text that cannot be saved keeps its chat open', (t) async {
+    final core = _Writer();
+    await t.pumpWidget(LaliaStart(core));
+    await t.pumpAndSettle();
+    core.breakDisk();
+    await t.enterText(composer(generalChannel.id), 'not sent yet');
+    core.remove();
+    await t.pumpAndSettle();
+    await t.tap(find.text('Sign in again'));
+    await t.pumpAndSettle();
+    expect(core.closed, isFalse);
+    expect(find.text('Sign in with Discord'), findsNothing);
+    expect(find.textContaining('not sent yet'), findsWidgets);
+    // The person can copy it, or make room and leave: that saves it.
+    core.disk = Future.value();
+    expect(core.kept, isEmpty);
+    await t.tap(find.text('Sign in again'));
+    await t.pumpAndSettle();
+    expect(core.kept, ['not sent yet']);
+    expect(core.closed, isTrue);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+  });
+
+  testWidgets('a disk that works again gets what is typed next', (t) async {
+    final core = _Writer();
+    await t.pumpWidget(LaliaStart(core));
+    await t.pumpAndSettle();
+    final store = t.widget<LaliaApp>(find.byType(LaliaApp)).store;
+    core.breakDisk();
+    await t.enterText(composer(generalChannel.id), 'one');
+    await t.pumpAndSettle();
+    expect(core.kept, isEmpty);
+    expect(store.draftError, isNotNull);
+    await t.enterText(composer(generalChannel.id), 'one two');
+    await t.pumpAndSettle();
+    expect(store.draftError, isNotNull, reason: 'still not saved');
+    core.disk = Future.value();
+    await t.enterText(composer(generalChannel.id), 'one two three');
+    await t.pumpAndSettle();
+    expect(core.kept, ['one two three'], reason: 'the person only typed on');
+    expect(store.draftError, isNull);
+  });
+
+  testWidgets('a disk that never works again does not bar the sign-in', (
+    t,
+  ) async {
+    final core = _Writer();
+    await t.pumpWidget(LaliaStart(core));
+    await t.pumpAndSettle();
+    core.breakDisk();
+    await t.enterText(composer(generalChannel.id), 'not sent yet');
+    core.remove();
+    await t.pumpAndSettle();
+    await t.tap(find.text(signInAgain));
+    await t.pumpAndSettle();
+    expect(core.closed, isFalse);
+    expect(find.textContaining('not sent yet'), findsWidgets);
+    expect(
+      find.text(
+        'Lalia could not save what you typed last. '
+        'Press “Sign in again” once more to go on without it.',
+      ),
+      findsOneWidget,
+    );
+    await t.tap(find.text(signInAgain));
+    await t.pumpAndSettle();
+    expect(core.closed, isTrue);
+    expect(find.text('Sign in with Discord'), findsOneWidget);
+  });
+
+  testWidgets('a disk that never works again does not bar the setup', (
+    t,
+  ) async {
+    final core = _Writer();
+    final store = Store(core, clientId: 'a');
+    var setups = 0;
+    await t.pumpWidget(
+      LaliaApp(store: store, onOpenSetup: ({required showAlerts}) => setups++),
+    );
+    await t.pumpAndSettle();
+    core.breakDisk();
+    await t.enterText(composer(generalChannel.id), 'not sent yet');
+    Future<void> press() async {
+      store.dispatch(const OpenNetworkSetup());
+      await t.pumpAndSettle();
+      await t.tap(find.text(setupButton(alerts: false)));
+      // Once it has left, it shows that it is closing, until the setup comes.
+      for (var i = 0; i < 5; i++) {
+        await t.pump();
+      }
+    }
+
+    await press();
+    expect(setups, 0);
+    expect(core.closed, isFalse);
+    expect(find.textContaining('Press “Open account setup”'), findsOneWidget);
+    store.dispatch(const Escape());
+    await press();
+    expect(setups, 1);
+    expect(core.closed, isTrue);
+  });
+
+  testWidgets('signing in again that fails says what helps', (t) async {
+    final core = _Writer()..ends = false;
+    await t.pumpWidget(LaliaStart(core));
+    await t.pumpAndSettle();
+    core.remove();
+    await t.pumpAndSettle();
+    await t.tap(find.text(signInAgain));
+    await t.pumpAndSettle();
+    expect(
+      t.takeException(),
+      isA<FileSystemException>(),
+      reason: 'for the log',
+    );
+    expect(
+      find.text(
+        'Could not close chat cleanly. Restart Lalia to sign in again.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  property('no way out loses words that it did not name before', (tc) async {
+    // The first is the window itself.
+    final ways = [
+      null,
+      signInAgain,
+      setupButton(alerts: false),
+      'Switch network',
+    ];
+    final core = _Writer();
+    final store = Store(core, clientId: 'a');
+    await store.flushDrafts();
+    final chat = generalChannel.id;
+    store.dispatch(SelectChat(chat));
+    var typed = '';
+    // The way that was refused since the last typing.
+    (String?,)? named;
+    // Mostly there is something to lose, or the first way out is the end.
+    if (tc.draw(integers(min: 0, max: 3)) != 0) core.breakDisk();
+    const deeds = [
+      ...['type', 'type', 'type', 'leave', 'leave', 'leave'],
+      ...['clear', 'break', 'mend'],
+    ];
+    for (var i = 0; i < 20 && !core.closed; i++) {
+      switch (i == 0 ? 'type' : tc.draw(sampled(deeds))) {
+        case 'type':
+          typed = 'text $i';
+          named = null;
+          store.dispatch(DraftChanged(chat, typed, 0, 0));
+        case 'clear':
+          typed = '';
+          named = null;
+          store.dispatch(DraftChanged(chat, typed, 0, 0));
+        case 'break':
+          core.breakDisk();
+        case 'mend':
+          core.disk = Future.value();
+        case 'leave':
+          final way = tc.draw(sampled(ways));
+          final left = await store.requestExit(
+            button: way,
+            closeWindow: core.close,
+          );
+          final lost = typed.isNotEmpty && !core.kept.contains(typed);
+          expect(left, !lost || named == (way,), reason: '$way: "$typed"');
+          expect(core.closed, left);
+          if (left) break;
+          named = (way,);
+          expect(store.state.dialog, isA<DraftsDialog>());
+          expect(store.state.conv(chat).draft, typed);
+          expect(
+            store.exitWarning,
+            contains(way == null ? 'Close the window' : 'Press “$way”'),
+          );
+      }
+    }
+    await store.close();
+  });
+
   testWidgets('a failed start shows its reason', (t) async {
     await t.pumpWidget(firstScreen(FailedCore('Could not start Lalia: why')));
     await t.pump();
-    expect(find.textContaining('Could not start Lalia: why'), findsWidgets);
+    expect(find.textContaining('Could not start Lalia: why'), findsOneWidget);
+    // Nothing here leads to another profile.
+    expect(find.textContaining('Sign in'), findsNothing);
   });
 }

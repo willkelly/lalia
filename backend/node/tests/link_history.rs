@@ -128,6 +128,9 @@ struct Trace {
     retiring: BTreeSet<Handle>,
     shared: BTreeSet<DeviceId>,
     contacts: BTreeMap<DeviceId, Contact>,
+    /// The last run of each device, by the first Link to it. Nothing resets
+    /// this, also not the removal of the device.
+    runs: BTreeMap<DeviceId, (Handle, u64)>,
     retry: BTreeMap<DeviceId, Retry>,
     seen: BTreeSet<Handle>,
     last_presence: Option<(Head, BTreeSet<DeviceId>, u64)>,
@@ -149,6 +152,7 @@ impl Trace {
             retiring: BTreeSet::new(),
             shared: BTreeSet::new(),
             contacts: BTreeMap::new(),
+            runs: BTreeMap::new(),
             retry: BTreeMap::new(),
             seen: BTreeSet::new(),
             last_presence: None,
@@ -224,6 +228,7 @@ impl Trace {
                 .filter(|h| h.peer == id)
                 .collect();
             assert_eq!(s.closing, &closing);
+            assert!(closing.iter().all(|&h| self.keeper.run(h).is_none()));
             assert_eq!(s.outgoing, dial);
             assert_eq!(s.last_failure, self.retry[&id].last);
             assert_eq!(
@@ -240,6 +245,14 @@ impl Trace {
             assert_eq!(s.report, contact.and_then(|c| c.report.as_ref()));
             if let Some(c) = contact {
                 assert!(!c.heads.is_empty());
+                let run = c.heads.keys().find_map(|&h| self.keeper.run(h));
+                let run = run.expect("no run of a standing Link");
+                assert!(c.heads.keys().all(|&h| self.keeper.run(h) == Some(run)));
+                match self.runs.insert(id, (c.generation, run)) {
+                    Some((first, before)) if first == c.generation => assert_eq!(run, before),
+                    Some((_, before)) => assert!(run > before, "a later run is not higher"),
+                    None => {}
+                }
                 routes.insert(id, c.heads.values().all(|&head| Some(head) == self.local));
             }
         }
@@ -503,7 +516,9 @@ impl Trace {
                 } else {
                     failure
                 });
-                if a.outgoing && !self.contacts.contains_key(&id) {
+                // What cuts this device off counts against nobody.
+                let counts = failure != Failure::Offline;
+                if counts && a.outgoing && !self.contacts.contains_key(&id) {
                     r.failed(self.now, j);
                 }
             }
@@ -519,7 +534,7 @@ impl Trace {
             if stable {
                 r.delay = 0;
             }
-            if free {
+            if free && failure != Failure::Offline {
                 r.failed(self.now, j);
             }
         }
@@ -834,7 +849,7 @@ fn link_history(tc: TestCase) {
         } else {
             past
         };
-        let step = tc.draw(gs::integers::<usize>().max_value(10));
+        let step = tc.draw(gs::integers::<usize>().max_value(12));
         match step {
             0 => {
                 t.ready();
@@ -859,6 +874,14 @@ fn link_history(tc: TestCase) {
                 }
                 t.check();
             }
+            11 => t.end(h, j, Failure::Offline),
+            12 => {
+                t.keeper.online();
+                for retry in t.retry.values_mut() {
+                    retry.due = 0;
+                }
+                t.check();
+            }
             _ => unreachable!(),
         }
         tc.event(
@@ -874,6 +897,8 @@ fn link_history(tc: TestCase) {
                 "remove",
                 "grant",
                 "local news",
+                "own endpoint closed",
+                "own endpoint open again",
             ][step],
         );
     }

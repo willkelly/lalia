@@ -3,6 +3,7 @@
 //! histories live inside the crate. tests/relay_home.rs covers that task.
 use super::{Home, Place, Plan};
 use crate as lalia;
+use crate::link_io::{IoFuture, Opener, Socket, Transport};
 use crate::sync::{Node, profile::Relays};
 use crate::{CoreConfig, builtin_features, device_links, link_io};
 use hegel::{Hegel, Settings, TestCase, generators as gs};
@@ -12,9 +13,11 @@ use lalia_proto::link::{Handle, State};
 use peers::{Dial, Far, Time, device};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 #[path = "../../tests/support/relay_peers.rs"]
 pub(in crate::sync) mod peers;
@@ -560,6 +563,7 @@ const TO_PUBLIC: &str = "home to public";
 const TO_OPERATOR: &str = "home to operator";
 const LEFT: &str = "left and returned";
 const RESTART: &str = "restart";
+const CLOSED: &str = "our endpoint closed, another one stands";
 const OUTGROWN: &str = "home to public during a dial";
 const ANSWERED: &str = "home to public, then an answer to the old dial";
 
@@ -574,6 +578,7 @@ enum Op {
     Room(u8),
     Wait,
     Restart,
+    Close,
 }
 
 /// Real iroh results for dials that cannot succeed. Loopback only.
@@ -647,6 +652,7 @@ struct Network<'a> {
     store: CoreConfig,
     node: Arc<Node>,
     calls: mpsc::UnboundedReceiver<Dial>,
+    ports: Arc<Ports>,
     version: u64,
     active: BTreeSet<u8>,
     room: BTreeSet<u8>,
@@ -662,31 +668,123 @@ struct Network<'a> {
     news: BTreeSet<u8>,
 }
 
+/// The one before it may have given up both operators.
+#[test]
+fn a_new_endpoint_starts_with_our_own_relays() {
+    let relays = relays();
+    let first: BTreeSet<_> = relays.map.urls();
+    relays.map.remove(&relays.operators[0]);
+    let public = relays.public[0].clone();
+    relays.map.insert(public.clone(), Arc::new(public.into()));
+    relays.start_over();
+    assert_eq!(relays.map.urls::<BTreeSet<_>>(), first);
+}
+
 fn relays() -> Relays {
     Relays::new([1, 2].map(peers::url), (3..=6).map(peers::url).collect())
 }
 
-async fn open(store: &CoreConfig, time: &Arc<Time>) -> (Arc<Node>, mpsc::UnboundedReceiver<Dial>) {
-    // Without a relay in the endpoint iroh makes no network report, so the
-    // relay task stays quiet and the history alone moves our home.
-    let builder = peers::loopback(no_relay()).secret_key(peers::secret(1));
-    let endpoint = builder.bind().await.unwrap();
+/// The endpoints of one node, one after the other. All dial into one channel.
+struct Ports {
+    dials: Arc<dyn Transport>,
+    time: Arc<Time>,
+    /// How many there were, and what closes the newest.
+    newest: Mutex<(usize, CancellationToken)>,
+    /// The last one that the node has put in place: it waits for its close.
+    stands: Mutex<usize>,
+}
+
+struct Port {
+    ports: Arc<Ports>,
+    number: usize,
+    closed: CancellationToken,
+}
+
+impl Transport for Port {
+    fn dial(&self, h: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>> {
+        Box::pin(async move {
+            // A closed endpoint dials nobody, also if both are ready.
+            tokio::select! {
+                biased;
+                () = self.closed.cancelled() => anyhow::bail!("closed endpoint"),
+                socket = self.ports.dials.dial(h, addrs) => socket,
+            }
+        })
+    }
+
+    fn closed(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let before = std::mem::replace(&mut *self.ports.stands.lock().unwrap(), self.number);
+        if before != self.number {
+            self.ports.time.tick.send_replace(());
+        }
+        Box::pin(self.closed.cancelled())
+    }
+
+    fn opener(&self) -> Arc<dyn Opener> {
+        self.ports.clone()
+    }
+}
+
+impl Opener for Ports {
+    fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)> {
+        Box::pin(async move {
+            // Without a relay in the endpoint iroh makes no network report, so
+            // the relay task stays quiet and the history alone moves our home.
+            let builder = peers::loopback(no_relay()).secret_key(peers::secret(1));
+            let endpoint = builder.bind().await?;
+            let closed = CancellationToken::new();
+            let number = {
+                let mut newest = self.newest.lock().unwrap();
+                *newest = (newest.0 + 1, closed.clone());
+                newest.0
+            };
+            let port: Arc<dyn Transport> = Arc::new(Port {
+                ports: self,
+                number,
+                closed,
+            });
+            Ok((endpoint, port))
+        })
+    }
+}
+
+async fn open(
+    store: &CoreConfig,
+    time: &Arc<Time>,
+) -> (Arc<Node>, mpsc::UnboundedReceiver<Dial>, Arc<Ports>) {
     let (dials, calls) = peers::transport();
-    let setup = peers::setup(1, endpoint, dials, store.clone(), time.clone());
+    let ports = Arc::new(Ports {
+        dials,
+        time: time.clone(),
+        newest: Mutex::default(),
+        stands: Mutex::default(),
+    });
+    let (endpoint, port) = ports.clone().open().await.unwrap();
+    let setup = peers::setup(1, endpoint, port, store.clone(), time.clone());
     let node = Node::open_with_relays(setup, relays()).await.unwrap();
-    (node, calls)
+    (node, calls, ports)
+}
+
+/// A case that fails does not get to `shutdown`. The tasks of its node would
+/// keep files open, until there are none left for the search for a shorter
+/// case, and that hides the fault.
+impl Drop for Network<'_> {
+    fn drop(&mut self) {
+        self.node.tasks.end();
+    }
 }
 
 impl<'a> Network<'a> {
     async fn new(lab: &'a Lab, store: CoreConfig) -> Self {
         let time = Arc::new(Time::default());
-        let (node, calls) = open(&store, &time).await;
+        let (node, calls, ports) = open(&store, &time).await;
         Self {
             lab,
             time,
             store,
             node,
             calls,
+            ports,
             version: 0,
             active: PEERS.into(),
             room: PEERS.into(),
@@ -719,7 +817,7 @@ impl<'a> Network<'a> {
     }
 
     async fn until(&self, done: impl Fn(&Self) -> bool) {
-        let mut progress = self.node.watch_progress();
+        let mut progress = self.node.watch_progress().unwrap();
         let mut tick = self.time.tick.subscribe();
         while !done(self) {
             tokio::select! {
@@ -791,7 +889,7 @@ impl<'a> Network<'a> {
     }
 
     fn enabled(&self) -> Vec<Op> {
-        let mut ops = vec![Op::Home, Op::Home, Op::Restart];
+        let mut ops = vec![Op::Home, Op::Home, Op::Restart, Op::Close];
         for p in PEERS {
             ops.push(Op::Member(p));
             // Any reset ends this state, so stay with it while it lasts.
@@ -923,7 +1021,13 @@ impl<'a> Network<'a> {
         }
     }
 
+    /// A node that never does what a step waits for is named, and does not hang.
     async fn step(&mut self, tc: &TestCase, op: Op, rows: &mut Rows) {
+        let ended = tokio::time::timeout(Duration::from_secs(60), self.act(tc, op, rows)).await;
+        assert!(ended.is_ok(), "{op:?} never came to its end");
+    }
+
+    async fn act(&mut self, tc: &TestCase, op: Op, rows: &mut Rows) {
         match op {
             Op::Fail(peer, kind) => self.fail(tc, peer, kind, rows).await,
             Op::Up(peer, event) | Op::Inbound(peer, event) => {
@@ -1063,7 +1167,33 @@ impl<'a> Network<'a> {
                 self.dials.clear();
                 self.links.clear();
                 self.seen.clear();
-                (self.node, self.calls) = open(&self.store, &self.time).await;
+                (self.node, self.calls, self.ports) = open(&self.store, &self.time).await;
+            }
+            Op::Close => {
+                for peer in self.active.clone() {
+                    self.event(peer, CLOSED);
+                }
+                let (opened, closed) = self.ports.newest.lock().unwrap().clone();
+                closed.cancel();
+                self.links.clear();
+                self.until(|n| {
+                    let busy = |p| matches!(n.contact(p), State::Linked | State::Dialling);
+                    !PEERS.into_iter().any(busy)
+                })
+                .await;
+                self.dials.clear();
+                self.news.clear();
+                self.public_home = false;
+                self.both.clear();
+                // Past the longest wait, as often as the node asks.
+                let mut tick = self.time.tick.subscribe();
+                while *self.ports.stands.lock().unwrap() <= opened {
+                    self.time.now.send_modify(|now| *now += 15 * MINUTE);
+                    tick.changed().await.unwrap();
+                }
+                self.collect(rows).await;
+                let dialed: BTreeSet<_> = self.dials.keys().copied().collect();
+                assert_eq!(dialed, self.active, "dialed after a new endpoint");
             }
         }
         self.collect(rows).await;
@@ -1090,6 +1220,7 @@ fn dials_follow_the_table() {
         LINK_PUBLIC,
         LEFT,
         RESTART,
+        CLOSED,
     ] {
         required.extend([OPERATORS, BOTH, HOME_PUBLIC].map(|state| (state, event)));
     }
@@ -1119,4 +1250,30 @@ fn dials_follow_the_table() {
             net.shutdown().await;
         });
     });
+}
+
+/// A node can stop before the runtimes gave its tasks a first turn. Then
+/// `peers::shutdown` must count them all the same.
+#[tokio::test]
+async fn a_node_stops_before_its_first_turn() {
+    let network = crate::tasks::network();
+    let threads = network.metrics().num_workers();
+    let held = Arc::new(std::sync::Barrier::new(threads + 1));
+    let mut release = Vec::new();
+    for _ in 0..threads {
+        let held = held.clone();
+        // The other side is dropped at the end, also when something fails.
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        release.push(end);
+        network.spawn(async move {
+            held.wait();
+            ended.recv().ok();
+        });
+    }
+    held.wait();
+    let dir = tempfile::tempdir().unwrap();
+    let store = CoreConfig::persistent(dir.path().join("store.db"), builtin_features());
+    let time = Arc::new(Time::default());
+    let (node, _calls, _ports) = open(&store, &time).await;
+    tokio::join!(biased; peers::shutdown(&node, &time), async { drop(release) });
 }

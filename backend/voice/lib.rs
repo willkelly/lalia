@@ -3,6 +3,8 @@
 pub const RATE: usize = 48_000;
 pub const BLOCK: usize = RATE / 100;
 pub const FRAME: usize = 2 * BLOCK;
+/// Bytes in a packet with the sound of a shared app.
+pub const SHARED: usize = 320;
 
 #[cfg(feature = "opus")]
 mod capture;
@@ -13,5 +15,8 @@ mod engine;
 #[cfg(feature = "opus")]
 pub mod jitter;
 pub mod mix;
+pub mod noise;
 pub mod rate;
+#[cfg(all(feature = "opus", unix))]
+mod shared;
 pub mod wire;

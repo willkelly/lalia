@@ -63,7 +63,8 @@ impl Pages {
         )
     }
 
-    fn finish(mut self, name: &str, high: [i64; 2]) {
+    // Run the Share jobs, and return where each room stands then.
+    fn share(&mut self, high: [i64; 2]) -> [i64; 2] {
         self.model.high.extend(rooms().into_iter().zip(high));
         for a in rooms() {
             assert_eq!(
@@ -72,6 +73,11 @@ impl Pages {
             );
         }
         sharing::finish(&mut self.store, &mut self.model, &mut BTreeMap::new());
+        rooms().map(|a| self.model.high[&a])
+    }
+
+    fn finish(mut self, name: &str, high: [i64; 2]) {
+        self.share(high);
         for (kind, work) in self.sql {
             work.report(kind);
         }
@@ -120,7 +126,6 @@ impl Pages {
                         r.charge,
                         r.delivered,
                         r.damage,
-                        r.received_ms,
                     )
                 })
             })
@@ -195,6 +200,13 @@ impl Pages {
         }
         assert_eq!(self.store.load_key_book().unwrap(), next.book);
         self.model = next;
+        // They run in this order. A chat can wait for Share, none for seals.
+        let queued = jobs.iter().map(|j| &j.position);
+        let mut queued = queued.filter(|p| p.generation > generation);
+        if queued.any(|p| p.kind == JobKind::Seals) {
+            let share = queued.find(|p| p.kind == JobKind::Share);
+            assert!(share.is_none(), "seals queued before {share:?}");
+        }
         for j in jobs {
             let p = &j.position;
             if !prior.iter().any(|old| key(&old.position) == key(p)) {
@@ -245,6 +257,7 @@ impl Pages {
                     charge: 0,
                     received: 42,
                 };
+                next.number(record_id(env));
                 assert!(next.controls.insert(record_id(env), c).is_none());
                 control(env)
             })
@@ -279,7 +292,6 @@ impl Pages {
                     peer: seed_dev(3),
                     ..session(a)
                 }),
-                received_ms: 42,
             }),
             next,
         );
@@ -302,6 +314,11 @@ impl Pages {
                 .collect();
             self.records(chunk[0].input.chat, records, Outcome::Stored);
         }
+    }
+
+    /// Where a walk stands after this record.
+    fn place(&self, a: AudienceId, id: EntryHash) -> [u8; 8] {
+        self.row(a, id).n.to_be_bytes()
     }
 
     fn stage(&mut self, due: Due, expected: External<'_>) -> TxPlan {
@@ -349,7 +366,7 @@ impl Pages {
             let a = position.audience.unwrap();
             let c = seal(a, 1, targets, 789);
             self.watched.insert((a, record_id(&c.env)));
-            (c.env, c.received)
+            c.env
         });
         plan.sync = Some(Action::Page {
             position,
@@ -569,7 +586,6 @@ fn wraps_and_openings_have_independent_id_cursors() {
                     }
                 );
                 assert_eq!(r.sequence, Some(i64::try_from(posts.len() - i).unwrap()));
-                assert_eq!(r.received_ms, 42);
             }
         }
     }
@@ -663,7 +679,7 @@ fn partial(p: &Pages, due: Due, through: EntryHash, charge: Charge) -> Job {
         unreachable!()
     };
     let j = p.job(due).unwrap();
-    assert_eq!(j.position.cursor.as_slice(), through.as_bytes());
+    assert_eq!(j.position.cursor, p.place(a, through));
     assert_eq!(j.partial, charge);
     assert_eq!(
         p.store.sync().unwrap().charge(a, d).unwrap(),
@@ -686,7 +702,7 @@ fn seal_page(p: &mut Pages, a: AudienceId, rows: &[Post], covered: bool, rollbac
     let due = Due::Seals(a, seed_dev(2));
     let before = p.job(due).unwrap();
     let high = p.store.sync().unwrap().high_water(a).unwrap();
-    let cursor = rows.last().unwrap().id();
+    let cursor = p.place(a, rows.last().unwrap().id());
     let targets = if covered { &[][..] } else { rows };
     let result = p.page(
         due,
@@ -694,7 +710,7 @@ fn seal_page(p: &mut Pages, a: AudienceId, rows: &[Post], covered: bool, rollbac
             seal: targets,
             ..Default::default()
         },
-        (rows.len() == K).then_some(cursor.as_bytes().as_slice()),
+        (rows.len() == K).then_some(cursor.as_slice()),
         rollback,
     );
     let db = p.store.sync().unwrap();
@@ -739,7 +755,6 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     let mut posts = (1..=u64::try_from(2 * K + 4).unwrap())
         .map(|n| Post::new(&h.writers, b, n, n, 1))
         .collect::<Vec<_>>();
-    posts.sort_by_key(Post::id);
     // One chargeable control in the first thousand; leave three precise
     // neighbours of the recount boundary waiting for the same sender key.
     let k = h
@@ -748,26 +763,35 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
         .iter()
         .find(|k| k.sender_device == d && k.audience_id == b)
         .unwrap();
-    let env = (1..=32)
-        .map(|n| wrap(k, n))
-        .find(|e| record_id(e) < posts[K - 3].id())
-        .unwrap();
-    let mut ids = posts
-        .iter()
-        .map(Post::id)
-        .chain([record_id(&env)])
+    let env = wrap(k, 1);
+    // They are signed with a key that comes only after them.
+    let (later, _, more) = bulk::prepare_named(&rooms(), 2, "later");
+    let waits = (K - 2..=K)
+        .map(|n| Post::new(&later, b, n as u64, n as u64, 1))
         .collect::<Vec<_>>();
-    ids.sort();
-    let waits = posts.drain(K - 3..K).collect::<Vec<_>>();
+    posts.splice(K - 3..K, waits.iter().cloned());
+    // In the order of their arrival, which is that of the walks.
+    let ids = [record_id(&env)]
+        .into_iter()
+        .chain(posts.iter().map(Post::id))
+        .collect::<Vec<_>>();
+    posts.drain(K - 3..K);
     assert_eq!(
         waits.iter().map(Post::id).collect::<Vec<_>>(),
         ids[K - 2..=K]
     );
-    p.posts(&waits, false);
-    p.commit(&key_plan(&p.store, h.with_group_keys(&h.model)));
+    let mut installed = h.with_group_keys(&h.model);
+    p.commit(&key_plan(&p.store, installed.clone()));
     p.wraps(b, &[(env.clone(), k.clone())]);
     p.page(Due::Wraps(b, d), External::default(), None, false);
-    p.posts(&posts, true);
+    p.posts(&posts[..K - 3], true);
+    p.posts(&waits, false);
+    let more = more.key_book.unwrap().keys.into_iter();
+    installed
+        .keys
+        .extend(more.filter(|k| k.sender_device == d && k.audience_id == b));
+    p.commit(&key_plan(&p.store, installed));
+    p.posts(&posts[K - 3..], true);
     p.posts(&[Post::new(&h.writers, a, 1, 1, 1)], true);
     for row in &waits {
         assert_eq!(p.row(b, row.id()).status, Status::Key);
@@ -776,7 +800,11 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     let seals = Due::Seals(b, d);
     assert!(ready(&p, b) && p.store.sync().unwrap().trust().rights(d, b).writes);
     p.roster(3, Roles::default());
-    assert!(ready(&p, b) && p.job(Due::Inclusion(b, d)).is_none());
+    // The wrap of this signer covers no more, so the chat waits for Share
+    // and for nothing else.
+    let share = p.store.sync().unwrap().job(JobKind::Share, Some(b), None);
+    assert_eq!(share.unwrap().unwrap().partial.records, 1);
+    assert!(!ready(&p, b) && p.job(Due::Inclusion(b, d)).is_none());
     assert!(p.job(Due::Enumerate(d)).is_none());
     assert!(!p.store.sync().unwrap().trust().rights(d, b).writes);
     let stale_count = p.stage(recount, External::default());
@@ -788,12 +816,8 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
         },
     );
     let boundary = ids[K - 1];
-    p.page(
-        recount,
-        External::default(),
-        Some(boundary.as_bytes()),
-        false,
-    );
+    let place = p.place(b, boundary);
+    p.page(recount, External::default(), Some(&place), false);
     seal_page(&mut p, b, &posts[..K], false, false);
     p = p.reopen(seals);
     seal_page(&mut p, b, &posts[K..2 * K], false, true);
@@ -841,12 +865,7 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     seal_page(&mut p, b, &posts[K..2 * K], true, false);
     seal_page(&mut p, b, &posts[2 * K..], false, false);
 
-    p.page(
-        recount,
-        External::default(),
-        Some(boundary.as_bytes()),
-        false,
-    );
+    p.page(recount, External::default(), Some(&place), false);
     let prior = partial(&p, recount, boundary, total([&env]));
     let recheck = Due::Recheck(b, d);
     for row in &waits {
@@ -870,7 +889,7 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
         p.trace.same(
             "recount",
             "partial",
-            match row.id().cmp(&boundary) {
+            match p.row(b, row.id()).n.cmp(&p.row(b, boundary).n) {
                 std::cmp::Ordering::Less => "beforeCursor",
                 std::cmp::Ordering::Equal => "atCursor",
                 std::cmp::Ordering::Greater => "afterCursor",
@@ -881,9 +900,9 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     assert!(duplicate.sync.included.is_empty());
     assert_eq!(p.job(recount).unwrap(), after);
     p.trace.same("recount", "partial", "duplicate");
-    let other = seal(b, 3, vec![(waits[0].input.event_id, waits[0].id())], 42);
+    let other = seal(b, 4, vec![(waits[0].input.event_id, waits[0].id())], 42);
     p.records(b, vec![control(&other.env)], Outcome::Stored);
-    assert_eq!(p.row(b, record_id(&other.env)).signer, seed_dev(3));
+    assert_eq!(p.row(b, record_id(&other.env)).signer, seed_dev(4));
     assert_eq!(p.job(recount).unwrap(), after);
     p.trace.same("recount", "partial", "unaffectedSigner");
     p.trace.same("job.recount", "partial", "otherSigner");
@@ -922,8 +941,9 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     p.trace.same("recount", "partial", "newHeldRefusal");
     p = p.reopen(recount);
     let end = ids[2 * K - 1];
+    let place = p.place(b, end);
     let final_total = total([&env, &waits[1].envelope, &waits[2].envelope]);
-    let second = p.page(recount, External::default(), Some(end.as_bytes()), true);
+    let second = p.page(recount, External::default(), Some(&place), true);
     assert!(second.sync.restart.is_empty());
     partial(&p, recount, end, final_total);
     assert_eq!(p.store.sync().unwrap().waiting(b, None).unwrap(), waiting);
@@ -937,12 +957,7 @@ fn seals_recounts_and_listing_use_different_subsets_of_one_history() {
     assert!(restarted[0].restart.unwrap() > waiting[0].observed);
     p.trace
         .observed("S", "latch", "clear", "recountFinished", "due");
-    let order = waits
-        .iter()
-        .map(Post::id)
-        .chain([record_id(&env)])
-        .chain(posts.iter().map(Post::id));
-    let mut initial = order.zip(1i64..).collect::<BTreeMap<_, _>>();
+    let mut initial = ids.iter().copied().zip(1i64..).collect::<BTreeMap<_, _>>();
     assert_eq!(initial.len(), ids.len());
     p.commit(&posts[0].damage());
     let damaged = posts[0].id();
@@ -971,12 +986,16 @@ fn listing(
 ) {
     let [a, b] = rooms();
     let d = seed_dev(2);
-    let sibling = seed_dev(3);
+    let sibling = seed_dev(4);
     let enumerate = Due::Enumerate(d);
     let inclusion = Due::Inclusion(b, d);
-    // Three local seals plus one from the other signer.
-    let mut high = i64::try_from(ids.len()).unwrap() + 4;
-    assert_eq!(p.store.sync().unwrap().high_water(b).unwrap(), high);
+    // Three local seals plus one from the other signer. A listing has to
+    // block chats that wait for nothing else.
+    let before = i64::try_from(ids.len()).unwrap() + 4;
+    let [one, mut high] = p.share([1, before]);
+    assert!(high > before);
+    // The other signer has one record in A. The new wraps are this device's.
+    let own = usize::try_from(one).unwrap() - 1;
     assert!(ready(&p, a) && ready(&p, b));
     p.roster(
         8,
@@ -1002,7 +1021,7 @@ fn listing(
         assert!(ready(&p, a) && !ready(&p, b));
         assert_eq!(
             p.store.sync().unwrap().inclusions(a, 0, K).unwrap().len(),
-            usize::from(restore)
+            own + usize::from(restore)
         );
         p.trace.observed("S", "cursor", "start", "onePage", "end");
         if !restore {
@@ -1041,8 +1060,13 @@ fn listing(
                 assert!(!ready(&p, b));
             }
             let before = chunk.iter().map(|&id| p.row(b, id)).collect::<Vec<_>>();
-            let end = (chunk.len() == K).then(|| chunk.last().unwrap().as_bytes().as_slice());
-            let result = p.page(inclusion, External::default(), end, !restore && i == 1);
+            let end = (chunk.len() == K).then(|| p.place(b, *chunk.last().unwrap()));
+            let result = p.page(
+                inclusion,
+                External::default(),
+                end.as_ref().map(|n| &n[..]),
+                !restore && i == 1,
+            );
             let previous_high = high;
             for (&id, prior) in chunk.iter().zip(before) {
                 let old = prior.sequence;
@@ -1052,7 +1076,6 @@ fn listing(
                 assert_eq!((prior.signer, row.signer), (d, d));
                 assert_eq!(prior.raw, row.raw);
                 assert_eq!(prior.damage, row.damage);
-                assert_eq!(prior.received_ms, row.received_ms);
                 if !restore {
                     live.remove(&id);
                 } else if old.is_none() && id != damaged {
@@ -1171,5 +1194,5 @@ fn listing(
         p.trace.same("block", "clear", event);
     }
     group::empty_enumeration(&mut p.trace);
-    p.finish("metadata-pages", [2, high]);
+    p.finish("metadata-pages", [one + 1, high]);
 }

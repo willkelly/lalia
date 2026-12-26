@@ -26,6 +26,7 @@ class NetworkDevice extends NetworkTarget {
     this.here = true,
     this.admin = false,
     this.removable = false,
+    this.adminSettable = false,
   });
 
   @override
@@ -49,10 +50,11 @@ class NetworkDevice extends NetworkTarget {
   final bool manages;
 
   /// The person is in the network, is an admin, and this computer may remove
-  /// them. The core knows the rule.
+  /// them, or make them an admin or a member again. The core knows the rules.
   final bool here;
   final bool admin;
   final bool removable;
+  final bool adminSettable;
 
   @override
   bool operator ==(Object other) =>
@@ -67,7 +69,8 @@ class NetworkDevice extends NetworkTarget {
       other.manages == manages &&
       other.here == here &&
       other.admin == admin &&
-      other.removable == removable;
+      other.removable == removable &&
+      other.adminSettable == adminSettable;
 
   @override
   int get hashCode => Object.hash(
@@ -82,6 +85,7 @@ class NetworkDevice extends NetworkTarget {
     here,
     admin,
     removable,
+    adminSettable,
   );
 }
 
@@ -102,10 +106,18 @@ class NetworkPerson extends NetworkTarget {
   @override
   String get id => _any.member;
   String get name => _any.name ?? _any.code;
-  String get code => (devices.firstOrNull ?? _any).code;
+
+  /// Of a confirmed device if there is one: a login that nobody has confirmed
+  /// must not change what tells two people of the same name apart.
+  String get code =>
+      (confirmed.firstOrNull ?? devices.firstOrNull ?? _any).code;
   bool get here => _any.here;
+  bool get founder => _any.founder;
   bool get admin => _any.admin;
   bool get removable => _any.removable;
+  bool get adminSettable => _any.adminSettable;
+
+  Iterable<NetworkDevice> get confirmed => devices.where((d) => d.confirmed);
 
   @override
   bool operator ==(Object other) =>
@@ -177,6 +189,25 @@ enum DeviceAct {
     confirm: 'Let in again',
     running: 'Letting in…',
     unknown: 'Lalia cannot tell yet whether this person is in again.',
+  ),
+  makeAdmin(
+    'Make admin',
+    question:
+        'Make them an admin? They can then manage channels, and remove '
+        'members or let them in again. They cannot remove you or other '
+        'admins. You can undo this at any time.',
+    confirm: 'Make admin',
+    running: 'Making them an admin…',
+    unknown: 'Lalia cannot tell yet whether this person is an admin.',
+  ),
+  removeAdmin(
+    'Remove as admin',
+    question:
+        'Remove them as admin? They are then a member like the others. The '
+        'channels and names that they changed stay.',
+    confirm: 'Remove as admin',
+    running: 'Removing them as admin…',
+    unknown: 'Lalia cannot tell yet whether this person is still an admin.',
   );
 
   const DeviceAct(
@@ -303,10 +334,33 @@ class DevicesState {
           'back as a member, and only the person who made this network can '
           'make them an admin again.';
     }
-    if (about is! NetworkDevice || about.member == me?.member) return question;
+    if (about case NetworkPerson(
+      :final confirmed,
+    ) when act == DeviceAct.makeAdmin) {
+      final codes = [for (final d in confirmed) d.code]..sort();
+      final are = codes.length > 1 ? 'devices are' : 'device is';
+      return '$question Their confirmed $are ${codes.join(', ')}. Ask them '
+          'first, outside Lalia: somebody else could have signed in with '
+          'their Discord account.';
+    }
+    if (about is! NetworkDevice) return question;
+    if (about.member == me?.member) {
+      return [
+        question,
+        // Nobody can know whether the others have fetched everything.
+        if (act == DeviceAct.remove)
+          'Notes that only that device has may be lost. If you still have it, '
+              'open Lalia on it first, so that this one can fetch them.',
+        // Only a device by login has this button, so there are others.
+        if (act == DeviceAct.leave)
+          'Your other devices no longer get notes that only this one has.',
+      ].join(' ');
+    }
     final who = person(about.member)!;
     final left = who.devices.where((d) => d != about && also[d] != true);
     return [
+      if (who.admin && !left.any((d) => d.confirmed))
+        '${called(who)} is then no longer an admin.',
       'This is a device of ${called(who)}.',
       question,
       if (left.isNotEmpty && !left.any((d) => d.confirmed))
@@ -321,7 +375,11 @@ class DevicesState {
   }
 
   List<DeviceAct> acts(NetworkTarget about) => switch (about) {
-    NetworkPerson(here: true) => [if (about.removable) DeviceAct.removePerson],
+    NetworkPerson(here: true) => [
+      if (about.adminSettable)
+        about.admin ? DeviceAct.removeAdmin : DeviceAct.makeAdmin,
+      if (about.removable) DeviceAct.removePerson,
+    ],
     NetworkPerson() => [if (me?.manages ?? false) DeviceAct.letIn],
     NetworkDevice() => _deviceActs(about),
   };
@@ -365,10 +423,10 @@ class DevicesState {
         : managers.isEmpty
         ? 'ask the person who made this network to remove $codes.'
         : 'ask ${managers.join(' or ')} to remove $codes.';
-    return 'If your other device is gone, $way Without it, each earlier '
-        'private chat opens only when the other person says yes, and your '
-        'earlier settings cannot be recovered. You can write in channels and '
-        'start new settings now.';
+    return 'If your other device is gone, $way Without it, private chats from '
+        'before cannot be opened here yet. A later version of Lalia can ask '
+        'the other person. Your earlier settings cannot be recovered. You can '
+        'write in channels and start new settings now.';
   }
 
   /// The one sentence that stands above the chats, or nothing.
@@ -404,7 +462,9 @@ class DevicesState {
 }
 
 /// What the network is asked. Absent [target] asks for the newest roster.
-typedef NetworkAsk = ({DeviceAct? act, String? target});
+/// [seen] are the confirmed devices that the question showed, for whoever is
+/// to be an admin: the yes is only for them.
+typedef NetworkAsk = ({DeviceAct? act, String? target, List<String> seen});
 
 /// Everything that this needs from outside.
 abstract interface class DevicesPort implements ServicePort {
@@ -412,15 +472,25 @@ abstract interface class DevicesPort implements ServicePort {
   Future<void> take(Uint8List roster);
 }
 
-String _refusal(DeviceAct act, String word) => switch (word) {
+String _refusal(DeviceAct act, String word, String called) => switch (word) {
+  'removed_already' when _aboutAdmin(act) =>
+    '$called was removed from this network.',
+  'no_confirmed_device' => '$called has no confirmed device yet.',
+  'other_devices' =>
+    'The devices of $called have changed. Ask them again, outside Lalia.',
   'removed_already' => 'This device was removed already.',
   'device_removed' || 'device_unknown' when act == DeviceAct.yes =>
     'This device was removed from the network, so it cannot confirm another.',
+  'not_allowed' when _aboutAdmin(act) =>
+    'Only the person who made this network can do this.',
   'not_allowed' =>
     'Only the person who made this network and its admins can do this, and '
         'only the first of them can remove an admin.',
   _ => askerRefused(word) ?? unknownRefusal(word),
 };
+
+bool _aboutAdmin(DeviceAct act) =>
+    act == DeviceAct.makeAdmin || act == DeviceAct.removeAdmin;
 
 String? _gone(String? word) => switch (word) {
   'device_removed' || 'device_unknown' =>
@@ -441,6 +511,11 @@ class Devices {
   final state = ValueNotifier(const DevicesState());
   int _run = 0;
   bool _online = false;
+  int _relayRefusals = 0;
+
+  /// The service has answered since the relays began to refuse this device.
+  /// A refusal while a question runs asks it anew, so no older answer counts.
+  bool _told = false;
   bool _started = false;
   Future<void> _ended = Future.value();
 
@@ -455,7 +530,12 @@ class Devices {
   }
 
   /// What the newest roster on this computer says.
-  void show(List<NetworkDevice> all, String? local, {required bool online}) {
+  void show(
+    List<NetworkDevice> all,
+    String? local, {
+    required bool online,
+    required int relayRefusals,
+  }) {
     final me = all.where((d) => d.id == local && d.active).firstOrNull;
     final own = [
       ?me,
@@ -488,21 +568,32 @@ class Devices {
       );
       state.value = _stillAsked(next) ? next : next._with(job: () => null);
     }
-    // Once at the start, then whenever the connection comes back.
+    // Once at the start, then whenever the connection comes or goes. The
+    // others leave a removed device, so it would never come back there. Was
+    // it offline then, the relays refuse it once it is back, and each time
+    // that they try it again, until the service has said why.
     final begins = !_started && all.isNotEmpty;
     _started = _started || begins;
-    if (begins || _started && online && !_online) refresh();
+    final came = online != _online;
+    if (relayRefusals == 0) _told = false;
+    final refused = relayRefusals > 0 && relayRefusals != _relayRefusals;
     _online = online;
+    _relayRefusals = relayRefusals;
+    if (begins || _started && (came || refused && !_told)) refresh();
   }
 
-  /// A question about something that has changed is asked anew.
-  bool _stillAsked(DevicesState now) => switch (now.job) {
-    DeviceJob(step: DeviceStep.asked, :final act, :final about, :final also) =>
-      now._has(about) &&
-          setEquals(also.keys.toSet(), _confirmedBy(now, act, about).toSet()) &&
-          now._question(act, about, also) == now.job!.text,
-    _ => true,
-  };
+  /// A question stays open only while it can still be asked, in these words.
+  bool _stillAsked(DevicesState now) {
+    final job = now.job;
+    if (job?.step != DeviceStep.asked) return true;
+    final DeviceJob(:act, :about, :also) = job!;
+    final same = about is NetworkPerson ? now.person(about.id) : about;
+    return same != null &&
+        now._has(about) &&
+        now.acts(same).contains(act) &&
+        setEquals(also.keys.toSet(), _confirmedBy(now, act, about).toSet()) &&
+        now._question(act, same, also) == job.text;
+  }
 
   Iterable<NetworkDevice> _confirmedBy(
     DevicesState now,
@@ -517,8 +608,10 @@ class Devices {
     if (state.value.job?.step == DeviceStep.running) return;
     _go((run) async {
       try {
-        final word = await _ask(run, (act: null, target: null));
+        final word = await _ask(run, (act: null, target: null, seen: const []));
+        _check(run);
         _set(run, state.value._with(gone: () => _gone(word)));
+        _told = _relayRefusals > 0;
       } on Unanswered {
         // It goes on with what it knows, and asks again when online.
       } on _Over {
@@ -582,11 +675,19 @@ class Devices {
           for (final MapEntry(:key, :value) in job.also.entries)
             if (value!) key,
         ];
+        final seen = switch (job.about) {
+          NetworkPerson(:final confirmed) => [for (final d in confirmed) d.id],
+          NetworkDevice() => const <String>[],
+        };
         for (final target in targets) {
-          final word = await _ask(run, (act: job.act, target: target.id));
+          final word = await _ask(run, (
+            act: job.act,
+            target: target.id,
+            seen: seen,
+          ));
           if (word == null) continue;
           _set(run, state.value._with(gone: () => _gone(word)));
-          _over(run, job, _refusal(job.act, word));
+          _over(run, job, _refusal(job.act, word, called));
           // The buttons came from an older roster.
           if (word == 'not_allowed') refresh();
           return;
@@ -603,6 +704,8 @@ class Devices {
           DeviceAct.letIn =>
             '$called is in again and can sign in, if they still have the role '
                 'on Discord.',
+          DeviceAct.makeAdmin => '$called is an admin.',
+          DeviceAct.removeAdmin => '$called is a member now.',
         });
         if (job.act == DeviceAct.leave) refresh();
       } on Unanswered catch (e) {

@@ -125,6 +125,26 @@ class Conv {
     sentAs = null;
   }
 
+  /// The text box shows this instead of the draft.
+  PostEdit? editing;
+
+  /// Ends it. A changed text goes to the other drafts, never into this one.
+  void _endEdit() {
+    if (editing case final e? when e.changed) {
+      copies.add((
+        draft: e.draft,
+        legacyQuote: false,
+        postId: null,
+        tail: const [],
+        rename: null,
+      ));
+    }
+    editing = null;
+  }
+
+  /// What the text box shows.
+  Draft get box => editing?.draft ?? composer.draft;
+
   final copies = <DraftCopy>[];
   Iterable<Draft> get otherDrafts => copies.map((copy) => copy.draft);
 
@@ -143,6 +163,9 @@ class Conv {
   ), selecting: true);
 
   bool get hasDraft => draft.isNotEmpty || quote != null;
+
+  /// Whether it has anything that must not be lost.
+  bool get keeps => hasDraft || copies.isNotEmpty || editing != null;
 
   void edit(Draft next, {bool selecting = false}) {
     if (next.text != draft) _recall = null;
@@ -202,13 +225,30 @@ class Conv {
   /// Whether the log is following the latest message.
   bool atEnd = true;
 
-  /// The log's scroll offset when it is not following.
-  double scroll = 0;
+  /// The part of the chat to load, see [Command.openWindow].
+  String? at;
+  int? limit;
+
+  /// The message to go to as soon as the rows around [at] are here.
+  LogPosition? jump;
+
+  /// Nobody has been at the latest message since the last jump.
+  bool jumped = false;
+
+  void toLatest() {
+    atEnd = true;
+    at = null;
+    jump = null;
+    jumped = false;
+    restoreAnchor = null;
+    catchUp = null;
+  }
+
   PaneAnchor? restoreAnchor;
   String? catchUp;
   int unread = 0;
 
-  // Furthest event reported in this log, even before its receipt. Wait
+  // Furthest row reported in this log, by `endAt`, even before its receipt. Wait
   // for a newer view after failure instead of retrying on every frame.
   String? displayed;
   int? displayFailedAt;
@@ -225,9 +265,13 @@ class Conv {
     .._recall = _recall
     .._earlier = _earlier
     ..sentAs = sentAs
+    ..editing = editing
     ..copies.addAll(copies)
     ..atEnd = atEnd
-    ..scroll = scroll
+    ..at = at
+    ..limit = limit
+    ..jump = jump
+    ..jumped = jumped
     ..restoreAnchor = restoreAnchor
     ..catchUp = catchUp
     ..displayed = displayed
@@ -239,6 +283,7 @@ class Conv {
     'draft': draftToSave.draft.text,
     'earlier': ?_earlier,
     'sentAs': ?sentAs,
+    'editing': ?editing?.toJson(),
     'commandTarget': ?(_recall == null ? _commandTarget : _recall?.target),
     'nickSeq': ?composer.rename?.seq,
     for (final (index, copy) in copies.indexed)
@@ -249,7 +294,10 @@ class Conv {
       for (final d in otherDrafts) [d.text, d.quote, d.base, d.extent],
     ],
     'atEnd': atEnd,
-    'scroll': scroll,
+    'at': ?at,
+    'limit': ?limit,
+    if (jump case final to?) 'jump': [to.event, to.id],
+    if (jumped) 'jumped': true,
     'unread': unread,
     'displayed': ?displayed,
     'displayFailedAt': ?displayFailedAt,
@@ -285,8 +333,12 @@ class DraftChanged extends ComposerEvent {
     this.text,
     this.selBase,
     this.selExtent, {
+    this.edit,
     this.replaying = false,
   });
+
+  /// The message whose new text was typed, or null for the draft.
+  final String? edit;
   final bool replaying;
   final String chat;
   final String text;
@@ -354,10 +406,21 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       :final text,
       :final selBase,
       :final selExtent,
+      :final edit,
       :final replaying,
     ):
       final c = s.convs[chat];
-      if (c == null) return;
+      if (c == null || c.editing?.msg != edit) return;
+      if (c.editing case final e?) {
+        if (e.sent != null) return;
+        c.editing = e._typed((
+          text: text,
+          quote: null,
+          base: selBase.clamp(0, text.length),
+          extent: selExtent.clamp(0, text.length),
+        ));
+        return;
+      }
       final previous = c.draft;
       c.edit((
         text: text,
@@ -396,6 +459,7 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       final c = s.convs[chat];
       if (c == null ||
           c.otherDrafts.isEmpty ||
+          c.editing != null ||
           !s.isOpen(chat) ||
           s.drawerOpen ||
           s.dialog != null ||
@@ -409,24 +473,26 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       c.composer = c.copies.removeAt(0);
       _focus(s, chat);
     case Submit(:final chat, :final nowMs):
+      if (s.convs[chat]?.editing != null) {
+        return _saveEdit(s, effects, chat);
+      }
       _submitChat(s, effects, chat, nowMs);
     case ChangeSent(:final chat):
       final c = s.convs[chat];
       final sent = c?.sentAs;
-      if (s.dialog != null || sent == null) return;
-      if (s._refuses(chat, sent, s.canChange) case final reason?) {
+      if (s.dialog != null || sent == null || c?.editing != null) return;
+      if (s._refusesEdit(chat, sent) case final reason?) {
         s.lastError = reason;
         return;
       }
       // The text moves from the draft into the edit.
-      s.dialog = PostDialog(
-        chat,
+      c!.editing = PostEdit(
         sent,
-        delete: false,
-        text: c!.draft,
-        base: s._message(chat, sent)!.text,
+        draft: _atEnd(c.draft),
+        seen: _fingerprint(s._message(chat, sent)!.text),
       );
       c.composer = Conv.empty;
+      _focus(s, chat);
     case SendAsNew(:final chat, :final nowMs):
       final c = s.convs[chat];
       if (c == null || c.sentAs == null) return;
@@ -466,7 +532,7 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
         return;
       }
       _focus(s, chat);
-      s.convs[chat]?.quote = msg;
+      if (s._leaveEdit(chat)) s.convs[chat]?.quote = msg;
     case CancelQuote(:final chat):
       s.convs[chat]?.quote = null;
   }

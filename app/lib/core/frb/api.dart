@@ -3,12 +3,14 @@
 
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
+import 'api/files.dart';
+import 'api/folders.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `alerts`, `attachments`, `build_channels_view`, `create_private_dir`, `edit_command`, `file_key`, `file`, `frame`, `get_session`, `message_id`, `new`, `new`, `of`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run`, `runtime`, `session_and_aud`, `sessions`, `watched`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `partial_cmp`
+// These functions are ignored because they are not marked as `pub`: `alerts`, `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `new`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `parse`, `post_command`, `read_window`, `read`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`, `watched`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NotParsed`, `Parsed`, `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -30,6 +32,11 @@ Future<SessionOpenDto> openLocalSession({
 bool isProfileInUse({required String message}) =>
     RustLib.instance.api.crateApiIsProfileInUse(message: message);
 
+/// Whether an error says that a newer Lalia wrote the profile. Then an older
+/// program is no way out, and this one only ends.
+bool isNewerProfile({required String message}) =>
+    RustLib.instance.api.crateApiIsNewerProfile(message: message);
+
 /// As `open_local_session`, for a start that goes on without an open profile.
 Future<StartDto> startSession({
   required String dataDir,
@@ -38,6 +45,11 @@ Future<StartDto> startSession({
   dataDir: dataDir,
   localOnly: localOnly,
 );
+
+/// Only after the person chose this. The database goes into a dated folder in
+/// the profile, and nothing is deleted.
+Future<StartDto> goOnWithoutDatabase({required String dataDir}) =>
+    RustLib.instance.api.crateApiGoOnWithoutDatabase(dataDir: dataDir);
 
 /// Found a network with this device as its only member.
 Future<SessionOpenDto> createProfile({
@@ -106,6 +118,20 @@ Future<SessionOpenDto> openJoinedSession({
   localOnly: localOnly,
 );
 
+/// The same with the answer of the sign-in service. `service_time_ms` is what
+/// its clock said then. After a lost database it is needed.
+Future<SessionOpenDto> openSignedInSession({
+  required String dataDir,
+  required Join join,
+  BigInt? serviceTimeMs,
+  required bool localOnly,
+}) => RustLib.instance.api.crateApiOpenSignedInSession(
+  dataDir: dataDir,
+  join: join,
+  serviceTimeMs: serviceTimeMs,
+  localOnly: localOnly,
+);
+
 /// Wait until there is something newer than the frame `last_number`, 0 for
 /// none, and answer with the newest state. The answer is empty once the
 /// session has closed or a newer call has come. See the table in `app-layer.md`.
@@ -140,7 +166,7 @@ Future<AnswerDto> doSendPost({
   required String clientMsgId,
   required String text,
   String? replyToUiIdHex,
-  required List<FileRefDto> files,
+  required List<LookedFileDto> files,
 }) => RustLib.instance.api.crateApiDoSendPost(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
@@ -150,107 +176,69 @@ Future<AnswerDto> doSendPost({
   files: files,
 );
 
-/// Take a copy of a file, to be sent with the next message of this chat. It
-/// answers once the copy is complete and safe. Place and camera data of a
-/// picture stay out unless `original`. None, and nothing waits, if they cannot
-/// be removed.
-Future<DraftFileDto?> doAddDraftFile({
+/// Ask a question. With `several`, a person may take every choice.
+Future<AnswerDto> doSendPoll({
   required BigInt sessionId,
   required String chatIdHex,
-  required String path,
-  required bool original,
-}) => RustLib.instance.api.crateApiDoAddDraftFile(
+  required String clientMsgId,
+  required String question,
+  required List<String> choices,
+  required bool several,
+}) => RustLib.instance.api.crateApiDoSendPoll(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
-  path: path,
-  original: original,
+  clientMsgId: clientMsgId,
+  question: question,
+  choices: choices,
+  several: several,
 );
 
-/// The same for a picture from the clipboard: JPEG, PNG, WebP, GIF, or BMP,
-/// which becomes a PNG. The name gets the ending of what is sent.
-Future<DraftFileDto> doAddDraftPicture({
+/// My whole vote: it replaces the one before, and no choices take it back.
+Future<AnswerDto> doVote({
   required BigInt sessionId,
   required String chatIdHex,
-  required String name,
-  required List<int> bytes,
-}) => RustLib.instance.api.crateApiDoAddDraftPicture(
+  required String opId,
+  required String targetUiIdHex,
+  required List<int> choices,
+}) => RustLib.instance.api.crateApiDoVote(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
-  name: name,
-  bytes: bytes,
+  opId: opId,
+  targetUiIdHex: targetUiIdHex,
+  choices: choices,
 );
 
-/// The pixels of a file, at most `side` wide and high. None if it is no
-/// picture that we show, or if this device does not have it.
-Future<PictureDto?> doPicture({
+/// Close my poll, or open it again.
+Future<AnswerDto> doClosePoll({
   required BigInt sessionId,
-  required FileRefDto file,
-  required int side,
-}) => RustLib.instance.api.crateApiDoPicture(
+  required String chatIdHex,
+  required String opId,
+  required String targetUiIdHex,
+  required bool closed,
+}) => RustLib.instance.api.crateApiDoClosePoll(
   sessionId: sessionId,
-  file: file,
-  side: side,
+  chatIdHex: chatIdHex,
+  opId: opId,
+  targetUiIdHex: targetUiIdHex,
+  closed: closed,
 );
 
-/// The waiting picture `number` shall be its original, with place and camera
-/// data, or the cleaned one. Asking again changes nothing.
-Future<void> doUseOriginal({
-  required BigInt sessionId,
-  required int number,
-  required bool original,
-}) => RustLib.instance.api.crateApiDoUseOriginal(
-  sessionId: sessionId,
-  number: number,
-  original: original,
-);
-
-Future<void> doRemoveDraftFile({
-  required BigInt sessionId,
-  required int number,
-}) => RustLib.instance.api.crateApiDoRemoveDraftFile(
-  sessionId: sessionId,
-  number: number,
-);
-
-/// Fetch a file, and save it if a place is given. False if the item is not
-/// here or names no such file. Asking again changes nothing.
-Future<bool> doWantFile({
-  required BigInt sessionId,
-  required FileKeyDto key,
-  SaveToDto? to,
-}) => RustLib.instance.api.crateApiDoWantFile(
-  sessionId: sessionId,
-  key: key,
-  to: to,
-);
-
-Future<FileRoomDto> doFileRoom({required BigInt sessionId}) =>
-    RustLib.instance.api.crateApiDoFileRoom(sessionId: sessionId);
-
-Future<void> doSetFileLimit({required BigInt sessionId, BigInt? limit}) =>
-    RustLib.instance.api.crateApiDoSetFileLimit(
-      sessionId: sessionId,
-      limit: limit,
-    );
-
-/// Stop fetching and saving it. What is here stays.
-Future<void> doCancelFile({
-  required BigInt sessionId,
-  required FileKeyDto key,
-}) => RustLib.instance.api.crateApiDoCancelFile(sessionId: sessionId, key: key);
-
+/// `base_fp_hex` is the SHA-256 of the text that the person saw. If the message
+/// says something else by now, nothing is saved.
 Future<AnswerDto> doEditPost({
   required BigInt sessionId,
   required String chatIdHex,
   required String opId,
   required String targetUiIdHex,
   required String text,
+  String? baseFpHex,
 }) => RustLib.instance.api.crateApiDoEditPost(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
   opId: opId,
   targetUiIdHex: targetUiIdHex,
   text: text,
+  baseFpHex: baseFpHex,
 );
 
 Future<AnswerDto> doWithdrawPost({
@@ -281,22 +269,75 @@ Future<AnswerDto> doSetReaction({
   present: present,
 );
 
+Future<AnswerDto> doNewNote({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String opId,
+  required String text,
+}) => RustLib.instance.api.crateApiDoNewNote(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  opId: opId,
+  text: text,
+);
+
+/// Take out `out` characters at `at` and put `text` there, in the text of
+/// the row whose `changed` was `base`, together with the person's own
+/// `entries` since then. Numbers count Unicode scalar values.
+Future<AnswerDto> doEditNote({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String opId,
+  required String noteHex,
+  required PlatformInt64 base,
+  required List<String> entries,
+  required int at,
+  required int out,
+  required String text,
+}) => RustLib.instance.api.crateApiDoEditNote(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  opId: opId,
+  noteHex: noteHex,
+  base: base,
+  entries: entries,
+  at: at,
+  out: out,
+  text: text,
+);
+
+/// Delete a note, or restore it.
+Future<AnswerDto> doSetNoteDeleted({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required String opId,
+  required String noteHex,
+  required bool deleted,
+}) => RustLib.instance.api.crateApiDoSetNoteDeleted(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  opId: opId,
+  noteHex: noteHex,
+  deleted: deleted,
+);
+
 /// Settings of a chat live in the member's own Personal chat.
-/// The person saw the chat up to the target, in a window with this `arrival`.
+/// The person saw the chat up to the row at this place, also if it cannot be
+/// shown, in a window with this `arrival`.
 /// Each writer whose mark rises gets one entry.
 Future<AnswerDto> doMarkRead({
   required BigInt sessionId,
   required String personalChatIdHex,
   required String chatIdHex,
   required String opId,
-  required String targetUiIdHex,
+  required String at,
   required PlatformInt64 arrival,
 }) => RustLib.instance.api.crateApiDoMarkRead(
   sessionId: sessionId,
   personalChatIdHex: personalChatIdHex,
   chatIdHex: chatIdHex,
   opId: opId,
-  targetUiIdHex: targetUiIdHex,
+  at: at,
   arrival: arrival,
 );
 
@@ -342,19 +383,39 @@ Future<void> doSaveDrafts({
   drafts: drafts,
 );
 
+/// The words of a chat's notes that are not saved. A note can have more
+/// than one draft. The app alone knows what is in its text. Its ID is never
+/// that of an action, so only the next call of this function removes it.
+Future<void> doSaveNoteDrafts({
+  required BigInt sessionId,
+  required String chatIdHex,
+  required List<DraftDto> drafts,
+}) => RustLib.instance.api.crateApiDoSaveNoteDrafts(
+  sessionId: sessionId,
+  chatIdHex: chatIdHex,
+  drafts: drafts,
+);
+
 Future<List<DraftDto>> doLoadDrafts({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiDoLoadDrafts(sessionId: sessionId);
 
+Future<List<DraftDto>> doLoadNoteDrafts({required BigInt sessionId}) =>
+    RustLib.instance.api.crateApiDoLoadNoteDrafts(sessionId: sessionId);
+
 /// Ask again after a newer roster: the question is about the one that this
-/// device has. The target is a device or a member.
+/// device has. The target is a device or a member. `seen` counts only for
+/// `MakeAdmin`: the confirmed devices of the person that the question showed.
+/// If they are others now, the answer is `other_devices`.
 Future<AskedDto> askNetwork({
   required BigInt sessionId,
   required NetworkAskDto ask,
   required String targetHex,
+  required List<String> seen,
 }) => RustLib.instance.api.crateApiAskNetwork(
   sessionId: sessionId,
   ask: ask,
   targetHex: targetHex,
+  seen: seen,
 );
 
 /// The roster that the service answered with. An older one changes nothing.
@@ -507,8 +568,15 @@ class AlertDto {
   final String item;
   final String authorDeviceHex;
 
+  /// The writer's, for a message that a bridge brought here. Empty if that
+  /// one could not be read.
+  final String? outsideName;
+
   /// Empty if it cannot be read now.
   final String text;
+
+  /// As in a row: what stands in the text for a channel's name.
+  final List<ChannelSignDto> channels;
 
   const AlertDto({
     required this.chatIdHex,
@@ -516,7 +584,9 @@ class AlertDto {
     required this.count,
     required this.item,
     required this.authorDeviceHex,
+    this.outsideName,
     required this.text,
+    required this.channels,
   });
 
   @override
@@ -526,7 +596,9 @@ class AlertDto {
       count.hashCode ^
       item.hashCode ^
       authorDeviceHex.hashCode ^
-      text.hashCode;
+      outsideName.hashCode ^
+      text.hashCode ^
+      channels.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -538,7 +610,9 @@ class AlertDto {
           count == other.count &&
           item == other.item &&
           authorDeviceHex == other.authorDeviceHex &&
-          text == other.text;
+          outsideName == other.outsideName &&
+          text == other.text &&
+          channels == other.channels;
 }
 
 enum AlertLevelDto {
@@ -577,6 +651,13 @@ class AnswerDto {
 
   /// The key of the item that the command acted on.
   final String? item;
+
+  /// The entry that it wrote, or did when it was first sent. Absent for a
+  /// change of a channel.
+  final String? entry;
+
+  /// Its local number. A row whose `changed` is lower does not have it.
+  final PlatformInt64? nr;
   final RefusalKindDto? refusal;
 
   /// The sentence that tells a person about the refusal, or empty.
@@ -585,13 +666,20 @@ class AnswerDto {
   const AnswerDto({
     required this.stateRev,
     this.item,
+    this.entry,
+    this.nr,
     this.refusal,
     required this.reason,
   });
 
   @override
   int get hashCode =>
-      stateRev.hashCode ^ item.hashCode ^ refusal.hashCode ^ reason.hashCode;
+      stateRev.hashCode ^
+      item.hashCode ^
+      entry.hashCode ^
+      nr.hashCode ^
+      refusal.hashCode ^
+      reason.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -600,6 +688,8 @@ class AnswerDto {
           runtimeType == other.runtimeType &&
           stateRev == other.stateRev &&
           item == other.item &&
+          entry == other.entry &&
+          nr == other.nr &&
           refusal == other.refusal &&
           reason == other.reason;
 }
@@ -653,15 +743,16 @@ class AudienceDeviceDto {
 /// Only the field of the window's feature is set, and none for a damaged row.
 class BodyDto {
   final ChatBodyDto? chat;
+  final NoteBodyDto? note;
   final SettingBodyDto? setting;
 
-  const BodyDto({this.chat, this.setting});
+  const BodyDto({this.chat, this.note, this.setting});
 
   static Future<BodyDto> default_() =>
       RustLib.instance.api.crateApiBodyDtoDefault();
 
   @override
-  int get hashCode => chat.hashCode ^ setting.hashCode;
+  int get hashCode => chat.hashCode ^ note.hashCode ^ setting.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -669,6 +760,7 @@ class BodyDto {
       other is BodyDto &&
           runtimeType == other.runtimeType &&
           chat == other.chat &&
+          note == other.note &&
           setting == other.setting;
 }
 
@@ -694,6 +786,26 @@ class ChannelAskDto {
           answer == other.answer;
 }
 
+class ChannelSignDto {
+  final String sign;
+
+  /// The channel need not be on this device.
+  final String chatIdHex;
+
+  const ChannelSignDto({required this.sign, required this.chatIdHex});
+
+  @override
+  int get hashCode => sign.hashCode ^ chatIdHex.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelSignDto &&
+          runtimeType == other.runtimeType &&
+          sign == other.sign &&
+          chatIdHex == other.chatIdHex;
+}
+
 class ChannelViewDto {
   final String idHex;
   final String name;
@@ -712,6 +824,9 @@ class ChannelViewDto {
   /// The level in force. Absent while the settings are prepared.
   final AlertLevelDto? alert;
   final bool dimmed;
+
+  /// It has something that only a later version can show.
+  final bool needsNewer;
   final BigInt unconfirmed;
   final BigInt? unconfirmedAtLeave;
 
@@ -726,6 +841,7 @@ class ChannelViewDto {
     this.ownAlert,
     this.alert,
     required this.dimmed,
+    required this.needsNewer,
     required this.unconfirmed,
     this.unconfirmedAtLeave,
   });
@@ -742,6 +858,7 @@ class ChannelViewDto {
       ownAlert.hashCode ^
       alert.hashCode ^
       dimmed.hashCode ^
+      needsNewer.hashCode ^
       unconfirmed.hashCode ^
       unconfirmedAtLeave.hashCode;
 
@@ -760,12 +877,16 @@ class ChannelViewDto {
           ownAlert == other.ownAlert &&
           alert == other.alert &&
           dimmed == other.dimmed &&
+          needsNewer == other.needsNewer &&
           unconfirmed == other.unconfirmed &&
           unconfirmedAtLeave == other.unconfirmedAtLeave;
 }
 
 class ChannelsViewDto {
   final bool online;
+
+  /// Our relays refuse this device. The service can say why.
+  final int relayRefusals;
   final String localEndpoint;
   final String networkIdHex;
   final String defaultChatIdHex;
@@ -783,12 +904,16 @@ class ChannelsViewDto {
   final bool canRenameChannels;
   final List<AudienceDeviceDto> pendingReaders;
   final List<AudienceDeviceDto> waiting;
+
+  /// Private chats that are missing until another device sends them again.
+  final int damagedChats;
   final List<NetworkNameDto> networkNames;
   final List<PeerRouteDto> routes;
   final String? lastError;
 
   const ChannelsViewDto({
     required this.online,
+    required this.relayRefusals,
     required this.localEndpoint,
     required this.networkIdHex,
     required this.defaultChatIdHex,
@@ -799,6 +924,7 @@ class ChannelsViewDto {
     required this.canRenameChannels,
     required this.pendingReaders,
     required this.waiting,
+    required this.damagedChats,
     required this.networkNames,
     required this.routes,
     this.lastError,
@@ -807,6 +933,7 @@ class ChannelsViewDto {
   @override
   int get hashCode =>
       online.hashCode ^
+      relayRefusals.hashCode ^
       localEndpoint.hashCode ^
       networkIdHex.hashCode ^
       defaultChatIdHex.hashCode ^
@@ -817,6 +944,7 @@ class ChannelsViewDto {
       canRenameChannels.hashCode ^
       pendingReaders.hashCode ^
       waiting.hashCode ^
+      damagedChats.hashCode ^
       networkNames.hashCode ^
       routes.hashCode ^
       lastError.hashCode;
@@ -827,6 +955,7 @@ class ChannelsViewDto {
       other is ChannelsViewDto &&
           runtimeType == other.runtimeType &&
           online == other.online &&
+          relayRefusals == other.relayRefusals &&
           localEndpoint == other.localEndpoint &&
           networkIdHex == other.networkIdHex &&
           defaultChatIdHex == other.defaultChatIdHex &&
@@ -837,6 +966,7 @@ class ChannelsViewDto {
           canRenameChannels == other.canRenameChannels &&
           pendingReaders == other.pendingReaders &&
           waiting == other.waiting &&
+          damagedChats == other.damagedChats &&
           networkNames == other.networkNames &&
           routes == other.routes &&
           lastError == other.lastError;
@@ -845,37 +975,57 @@ class ChannelsViewDto {
 class ChatBodyDto {
   final String text;
 
+  /// Each sign that Discord has for a channel, such as `<#123>`, once.
+  final List<ChannelSignDto> channels;
+
   /// The clock of the sender. Only shown, never sorted by.
   final PlatformInt64 postedMs;
   final bool edited;
 
   /// It has a part that this version cannot show.
   final bool newer;
+
+  /// The part belongs to the text, so the message cannot be edited here.
+  final bool textNewer;
   final String? replyTo;
   final List<ReactionViewDto> reactions;
 
   /// How far a download is, and where the file is, stands in the frame.
   final List<FileRefDto> files;
 
+  /// The text is then the question.
+  final PollBodyDto? poll;
+
+  /// Of a message that a bridge brought here.
+  final OutsideDto? outside;
+
   const ChatBodyDto({
     required this.text,
+    required this.channels,
     required this.postedMs,
     required this.edited,
     required this.newer,
+    required this.textNewer,
     this.replyTo,
     required this.reactions,
     required this.files,
+    this.poll,
+    this.outside,
   });
 
   @override
   int get hashCode =>
       text.hashCode ^
+      channels.hashCode ^
       postedMs.hashCode ^
       edited.hashCode ^
       newer.hashCode ^
+      textNewer.hashCode ^
       replyTo.hashCode ^
       reactions.hashCode ^
-      files.hashCode;
+      files.hashCode ^
+      poll.hashCode ^
+      outside.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -883,12 +1033,16 @@ class ChatBodyDto {
       other is ChatBodyDto &&
           runtimeType == other.runtimeType &&
           text == other.text &&
+          channels == other.channels &&
           postedMs == other.postedMs &&
           edited == other.edited &&
           newer == other.newer &&
+          textNewer == other.textNewer &&
           replyTo == other.replyTo &&
           reactions == other.reactions &&
-          files == other.files;
+          files == other.files &&
+          poll == other.poll &&
+          outside == other.outside;
 }
 
 class DmCreatedDto {
@@ -1044,7 +1198,7 @@ class DraftFileDto {
 }
 
 /// Every feature with items that the app can show.
-enum FeatureDto { chat, personal }
+enum FeatureDto { chat, notes, personal, folders }
 
 class Fido2EnrolledDto {
   final String readerDeviceHex;
@@ -1195,28 +1349,6 @@ class FileRefDto {
           height == other.height;
 }
 
-/// What files may take on this device, in bytes.
-class FileRoomDto {
-  /// For files of others. None: no limit.
-  final BigInt? limit;
-
-  /// What this device sent takes so much beside it, and always stays.
-  final BigInt own;
-
-  const FileRoomDto({this.limit, required this.own});
-
-  @override
-  int get hashCode => limit.hashCode ^ own.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is FileRoomDto &&
-          runtimeType == other.runtimeType &&
-          limit == other.limit &&
-          own == other.own;
-}
-
 enum FileStateDto {
   draft,
   fetching,
@@ -1239,6 +1371,10 @@ enum FileStateDto {
 
   /// As `reason` says. It is tried again.
   cannotSave,
+
+  /// The folder for it, `reason`, is not there. A click looks again, and in
+  /// the folder of a share also the timer.
+  notThere,
   saved,
 
   /// This device may not read the chat any more.
@@ -1252,6 +1388,18 @@ enum FileStateDto {
 
   /// It does not fit, as `reason` says.
   noRoom,
+
+  /// The disk of `from` has not answered that device yet.
+  waitingForDisk,
+
+  /// Here, where the person has it, and nobody else has got it yet.
+  onlyHere,
+
+  /// It is not any more where the person had it.
+  moved,
+
+  /// The disk where the person has it does not answer.
+  diskAway,
 }
 
 /// One item. The head means the same for every feature.
@@ -1263,6 +1411,9 @@ class ItemRowDto {
 
   /// Only carried. Rows arrive in order.
   final PlatformInt64 place;
+
+  /// For [`WindowRequestDto::at`]. It stays good when the row is gone.
+  final String at;
   final PlatformInt64 changed;
 
   /// The arrival number, or 0 if the row never counts as unread.
@@ -1283,6 +1434,7 @@ class ItemRowDto {
     required this.id,
     required this.status,
     required this.place,
+    required this.at,
     required this.changed,
     required this.unread,
     required this.author,
@@ -1299,6 +1451,7 @@ class ItemRowDto {
       id.hashCode ^
       status.hashCode ^
       place.hashCode ^
+      at.hashCode ^
       changed.hashCode ^
       unread.hashCode ^
       author.hashCode ^
@@ -1317,6 +1470,7 @@ class ItemRowDto {
           id == other.id &&
           status == other.status &&
           place == other.place &&
+          at == other.at &&
           changed == other.changed &&
           unread == other.unread &&
           author == other.author &&
@@ -1405,6 +1559,8 @@ enum NetworkAskDto {
   removeDevice,
   removeMember,
   letIn,
+  makeAdmin,
+  removeAdmin,
 }
 
 class NetworkNameDto {
@@ -1425,6 +1581,9 @@ class NetworkNameDto {
   /// The person is an admin, and this computer may remove them.
   final bool admin;
   final bool canRemove;
+
+  /// This computer may make the person an admin, or a member again.
+  final bool canSetAdmin;
   final String memberIdHex;
   final String? displayName;
   final bool active;
@@ -1439,6 +1598,7 @@ class NetworkNameDto {
     required this.manages,
     required this.admin,
     required this.canRemove,
+    required this.canSetAdmin,
     required this.memberIdHex,
     this.displayName,
     required this.active,
@@ -1455,6 +1615,7 @@ class NetworkNameDto {
       manages.hashCode ^
       admin.hashCode ^
       canRemove.hashCode ^
+      canSetAdmin.hashCode ^
       memberIdHex.hashCode ^
       displayName.hashCode ^
       active.hashCode;
@@ -1473,9 +1634,170 @@ class NetworkNameDto {
           manages == other.manages &&
           admin == other.admin &&
           canRemove == other.canRemove &&
+          canSetAdmin == other.canSetAdmin &&
           memberIdHex == other.memberIdHex &&
           displayName == other.displayName &&
           active == other.active;
+}
+
+/// Who did it, and when by their own clock.
+class NoteActDto {
+  final String author;
+  final PlatformInt64 sentMs;
+
+  const NoteActDto({required this.author, required this.sentMs});
+
+  @override
+  int get hashCode => author.hashCode ^ sentMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoteActDto &&
+          runtimeType == other.runtimeType &&
+          author == other.author &&
+          sentMs == other.sentMs;
+}
+
+class NoteBodyDto {
+  /// The first line of the text.
+  final String title;
+  final String text;
+
+  /// Absent while the beginning of the note is not here. It cannot be
+  /// edited until then.
+  final NoteActDto? begun;
+
+  /// The last change of the text since then.
+  final NoteActDto? changed;
+
+  /// The last deletion, if the row is deleted.
+  final NoteActDto? deleted;
+
+  /// Some changes need a later version of the app.
+  final bool newer;
+
+  /// Texts whose surroundings are not here.
+  final List<NotePieceDto> pieces;
+
+  /// Who the characters of `text` are, from its start to its end. Empty in
+  /// the list: only an open note follows them.
+  final List<StretchDto> origins;
+
+  const NoteBodyDto({
+    required this.title,
+    required this.text,
+    this.begun,
+    this.changed,
+    this.deleted,
+    required this.newer,
+    required this.pieces,
+    required this.origins,
+  });
+
+  @override
+  int get hashCode =>
+      title.hashCode ^
+      text.hashCode ^
+      begun.hashCode ^
+      changed.hashCode ^
+      deleted.hashCode ^
+      newer.hashCode ^
+      pieces.hashCode ^
+      origins.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoteBodyDto &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          text == other.text &&
+          begun == other.begun &&
+          changed == other.changed &&
+          deleted == other.deleted &&
+          newer == other.newer &&
+          pieces == other.pieces &&
+          origins == other.origins;
+}
+
+class NotePieceDto {
+  final String author;
+  final String text;
+
+  const NotePieceDto({required this.author, required this.text});
+
+  @override
+  int get hashCode => author.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NotePieceDto &&
+          runtimeType == other.runtimeType &&
+          author == other.author &&
+          text == other.text;
+}
+
+/// What a message keeps of the place it comes from (`bridge-origin.md`).
+class OutsideDto {
+  /// The writer's number there. Absent if the message could not be read.
+  final String? writerId;
+
+  /// Two writers can have the same one.
+  final String? name;
+
+  /// The writer is no person.
+  final bool program;
+
+  /// Discord's number for something that happened. Absent for a message.
+  final int? event;
+
+  /// The bridge's own words, never the writer's.
+  final String? words;
+  final List<String> stickers;
+
+  /// How many files are still only there.
+  final int files;
+
+  /// Of the thread that this message began.
+  final String? title;
+
+  const OutsideDto({
+    this.writerId,
+    this.name,
+    required this.program,
+    this.event,
+    this.words,
+    required this.stickers,
+    required this.files,
+    this.title,
+  });
+
+  @override
+  int get hashCode =>
+      writerId.hashCode ^
+      name.hashCode ^
+      program.hashCode ^
+      event.hashCode ^
+      words.hashCode ^
+      stickers.hashCode ^
+      files.hashCode ^
+      title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OutsideDto &&
+          runtimeType == other.runtimeType &&
+          writerId == other.writerId &&
+          name == other.name &&
+          program == other.program &&
+          event == other.event &&
+          words == other.words &&
+          stickers == other.stickers &&
+          files == other.files &&
+          title == other.title;
 }
 
 class PeerRouteDto {
@@ -1529,6 +1851,87 @@ class PictureDto {
 
 /// What is known of the place and camera data of a waiting picture.
 enum PlaceDataDto { removed, kept, unknown }
+
+class PollBodyDto {
+  final List<String> choices;
+
+  /// How many choices one person may take.
+  final int most;
+
+  /// Everybody who has a vote, once.
+  final List<PollVoteDto> votes;
+  final bool closed;
+
+  /// The votes for each choice that the creator saw when closing.
+  final Uint32List? seen;
+
+  /// This version does not understand all of the poll. Its numbers could be
+  /// wrong, and every vote is refused.
+  final bool newer;
+
+  const PollBodyDto({
+    required this.choices,
+    required this.most,
+    required this.votes,
+    required this.closed,
+    this.seen,
+    required this.newer,
+  });
+
+  @override
+  int get hashCode =>
+      choices.hashCode ^
+      most.hashCode ^
+      votes.hashCode ^
+      closed.hashCode ^
+      seen.hashCode ^
+      newer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PollBodyDto &&
+          runtimeType == other.runtimeType &&
+          choices == other.choices &&
+          most == other.most &&
+          votes == other.votes &&
+          closed == other.closed &&
+          seen == other.seen &&
+          newer == other.newer;
+}
+
+class PollVoteDto {
+  final String author;
+  final String memberEndpoint;
+  final bool mine;
+
+  /// The numbers of the choices, from 0, in order.
+  final Uint32List choices;
+
+  const PollVoteDto({
+    required this.author,
+    required this.memberEndpoint,
+    required this.mine,
+    required this.choices,
+  });
+
+  @override
+  int get hashCode =>
+      author.hashCode ^
+      memberEndpoint.hashCode ^
+      mine.hashCode ^
+      choices.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PollVoteDto &&
+          runtimeType == other.runtimeType &&
+          author == other.author &&
+          memberEndpoint == other.memberEndpoint &&
+          mine == other.mine &&
+          choices == other.choices;
+}
 
 class ReactionViewDto {
   final String emoji;
@@ -1599,39 +2002,35 @@ enum RefusalKindDto {
   /// The action ID was used before, for the item in the answer. That is
   /// absent if the store can no longer tell.
   conflict,
+
+  /// The message says something else than the person saw.
+  changed,
   tooLarge,
+
+  /// The version that the command changes cannot be made again here.
+  baseChanged,
   feature,
   other,
 }
 
-enum RowStatusDto { shown, deleted, damaged }
+enum RowStatusDto {
+  shown,
+  deleted,
+  damaged,
 
-/// Where a file shall be saved.
-class SaveToDto {
-  final String folder;
-
-  /// The usual folder. Lalia never shares it. False for one that the person
-  /// chose for this file.
-  final bool isOwn;
-
-  const SaveToDto({required this.folder, required this.isOwn});
-
-  @override
-  int get hashCode => folder.hashCode ^ isOwn.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SaveToDto &&
-          runtimeType == other.runtimeType &&
-          folder == other.folder &&
-          isOwn == other.isOwn;
+  /// An entry that only a later version knows. It has no body either.
+  unsupported,
 }
 
 /// Why a session gives no more frames, although it was not closed.
 enum SessionEndDto {
   /// The program has a fault. Nothing more can be read or saved.
   mustRestart,
+
+  /// As the states of a start with these names. The app closes the session
+  /// and asks.
+  databaseUnreadable,
+  founderUnreadable,
 }
 
 /// Everything the app shows now. It covers every commit up to `state_rev`.
@@ -1646,6 +2045,12 @@ class SessionFrameDto {
   final List<FileDto>? files;
   final AlertsDto alerts;
 
+  /// The folders of this device. Absent if they are as in the last frame.
+  final FoldersDto? folders;
+
+  /// The open views of folders that have an answer.
+  final List<FolderViewDto> folderViews;
+
   const SessionFrameDto({
     required this.number,
     required this.showNumber,
@@ -1654,6 +2059,8 @@ class SessionFrameDto {
     required this.windows,
     this.files,
     required this.alerts,
+    this.folders,
+    required this.folderViews,
   });
 
   @override
@@ -1664,7 +2071,9 @@ class SessionFrameDto {
       channels.hashCode ^
       windows.hashCode ^
       files.hashCode ^
-      alerts.hashCode;
+      alerts.hashCode ^
+      folders.hashCode ^
+      folderViews.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1677,7 +2086,9 @@ class SessionFrameDto {
           channels == other.channels &&
           windows == other.windows &&
           files == other.files &&
-          alerts == other.alerts;
+          alerts == other.alerts &&
+          folders == other.folders &&
+          folderViews == other.folderViews;
 }
 
 class SessionOpenDto {
@@ -1784,6 +2195,18 @@ enum StartStateDto {
   /// The keys are here, the database is not. The sign-in brings both back
   /// together with the newest roster.
   databaseLost,
+
+  /// The database cannot be trusted. After [`go_on_without_database`] the
+  /// state is `DatabaseLost`.
+  databaseUnreadable,
+
+  /// The same, but no service can give this profile the newest roster, so
+  /// only a copy of the database helps.
+  founderUnreadable,
+
+  /// The keys of this device are damaged or gone, and nobody else has them.
+  /// The database needs them, so it is of no use without.
+  identityUnreadable,
 }
 
 enum StateDto {
@@ -1796,6 +2219,10 @@ enum StateDto {
   /// Preparing met the error in `text` and will go on.
   stalled,
   noAccess,
+
+  /// `at` was made by another version of Lalia. Only the newest rows can be
+  /// asked for.
+  badPosition,
 
   /// The address or the read failed, as `text` says.
   failed,
@@ -1830,17 +2257,52 @@ class StatusDto {
           text == other.text;
 }
 
-/// Everything one window shows now.
+/// Characters of one entry that stand together. Numbers count Unicode scalar
+/// values.
+class StretchDto {
+  /// As `entry` of an answer.
+  final String entry;
+
+  /// The number of the first one in the text of its entry.
+  final int first;
+  final int len;
+
+  const StretchDto({
+    required this.entry,
+    required this.first,
+    required this.len,
+  });
+
+  @override
+  int get hashCode => entry.hashCode ^ first.hashCode ^ len.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StretchDto &&
+          runtimeType == other.runtimeType &&
+          entry == other.entry &&
+          first == other.first &&
+          len == other.len;
+}
+
+/// Everything one window shows now. The first five fields are those of its
+/// request, whatever the status.
 class WindowDto {
   final String chatIdHex;
   final FeatureDto feature;
   final String? item;
   final int limit;
+  final String? at;
   final StatusDto status;
 
   /// Absent if they are the same as in the frame before.
   final List<ItemRowDto>? rows;
-  final bool hasMore;
+
+  /// How many of the rows stand before `at`, or all of them without it.
+  final int older;
+  final bool hasOlder;
+  final bool hasNewer;
 
   /// Goes back with `do_mark_read`: what came later was not on this page.
   final PlatformInt64 arrival;
@@ -1850,9 +2312,12 @@ class WindowDto {
     required this.feature,
     this.item,
     required this.limit,
+    this.at,
     required this.status,
     this.rows,
-    required this.hasMore,
+    required this.older,
+    required this.hasOlder,
+    required this.hasNewer,
     required this.arrival,
   });
 
@@ -1862,9 +2327,12 @@ class WindowDto {
       feature.hashCode ^
       item.hashCode ^
       limit.hashCode ^
+      at.hashCode ^
       status.hashCode ^
       rows.hashCode ^
-      hasMore.hashCode ^
+      older.hashCode ^
+      hasOlder.hashCode ^
+      hasNewer.hashCode ^
       arrival.hashCode;
 
   @override
@@ -1876,29 +2344,40 @@ class WindowDto {
           feature == other.feature &&
           item == other.item &&
           limit == other.limit &&
+          at == other.at &&
           status == other.status &&
           rows == other.rows &&
-          hasMore == other.hasMore &&
+          older == other.older &&
+          hasOlder == other.hasOlder &&
+          hasNewer == other.hasNewer &&
           arrival == other.arrival;
 }
 
-/// The newest `limit` items of a feature in a chat, or only `item`.
+/// At most `limit` items of a feature in a chat: the newest, those around the
+/// position `at` of a row, or only `item`. A window has no more than 1,000
+/// messages.
 class WindowRequestDto {
   final String chatIdHex;
   final FeatureDto feature;
   final String? item;
   final int limit;
+  final String? at;
 
   const WindowRequestDto({
     required this.chatIdHex,
     required this.feature,
     this.item,
     required this.limit,
+    this.at,
   });
 
   @override
   int get hashCode =>
-      chatIdHex.hashCode ^ feature.hashCode ^ item.hashCode ^ limit.hashCode;
+      chatIdHex.hashCode ^
+      feature.hashCode ^
+      item.hashCode ^
+      limit.hashCode ^
+      at.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1908,5 +2387,6 @@ class WindowRequestDto {
           chatIdHex == other.chatIdHex &&
           feature == other.feature &&
           item == other.item &&
-          limit == other.limit;
+          limit == other.limit &&
+          at == other.at;
 }

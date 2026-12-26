@@ -5,15 +5,19 @@
 
 use crate::db::Transaction;
 use anyhow::Result;
-use lalia_contract::{Primary, Projection};
+use lalia_contract::{FileRef, ItemRowView, ItemStatus, Primary, Projection};
 use lalia_proto::chat::AuthorId;
-use lalia_proto::ids::{AudienceId, DeviceId, EventId};
+use lalia_proto::ids::{AudienceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeSet;
 
 use crate::changes::Changes;
+use crate::classify::{OwnedEntryRow, readable};
 use crate::effective::failed_item;
+use crate::names;
+use crate::ordinary;
 use crate::registry::{Failed, FeatureRegistry};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,23 +39,50 @@ struct ExistingItemRow {
     effect: Option<Vec<u8>>,
 }
 
-pub(crate) const HISTORY_PAGE: &str = "SELECT device, event, author, stamp, nr, mark, payload FROM entries INDEXED BY idx_entries_item WHERE chat=?1 AND feature=?2 AND item=?3 AND nr>?4 AND nr<=?5 ORDER BY nr LIMIT ?6";
+impl ExistingItemRow {
+    fn view(self) -> ItemRowView {
+        ItemRowView {
+            status: ItemStatus::from_i64(self.status).unwrap_or(ItemStatus::Damaged),
+            stamp: self.stamp,
+            time: self.time,
+            after: self.after,
+            unread: self.unread,
+            count: self.count,
+            changed: self.changed,
+            data: self.data,
+            text: self.text,
+        }
+    }
+}
+
+pub(crate) const HISTORY_PAGE: &str = crate::classify::entry_rows!(
+    "INDEXED BY idx_entries_item",
+    "e.chat=?1 AND e.feature=?2 AND e.item=?3 AND e.nr>?4 AND e.nr<=?5 ORDER BY e.nr LIMIT ?6"
+);
 
 /// Prepared hot-path SQL statements reused across a rebuild chunk or `commit_tx_plan`.
 pub(crate) struct FoldStmts<'a> {
+    chat: names::Short,
     generation: i64,
-    existing: rusqlite::CachedStatement<'a>,
-    stamp_generation: rusqlite::CachedStatement<'a>,
-    upd_item: rusqlite::CachedStatement<'a>,
-    ins_item: rusqlite::CachedStatement<'a>,
-    del_item: rusqlite::CachedStatement<'a>,
-    upd_text: rusqlite::CachedStatement<'a>,
-    del_text: rusqlite::CachedStatement<'a>,
+    /// Entries with a higher number came in this commit.
+    arrived: i64,
+    /// Rebuilds have found messages in this chat that nobody has looked at.
+    found: bool,
+    existing: crate::db::Statement<'a>,
+    stamp_generation: crate::db::Statement<'a>,
+    upd_item: crate::db::Statement<'a>,
+    ins_item: crate::db::Statement<'a>,
+    del_item: crate::db::Statement<'a>,
+    upd_text: crate::db::Statement<'a>,
+    del_text: crate::db::Statement<'a>,
 }
 
 impl<'a> FoldStmts<'a> {
-    pub(crate) fn new(tx: &'a Transaction<'_>, chat: AudienceId) -> Result<Self> {
+    pub(crate) fn new(tx: &'a Transaction<'_>, chat: AudienceId, arrived: i64) -> Result<Self> {
         Ok(Self {
+            arrived,
+            found: crate::files::has_found(tx, chat)?,
+            chat: names::number(tx, chat.as_bytes())?,
             generation: tx.query_row("SELECT generation FROM chats WHERE chat=?1", [chat.as_bytes()], |r| r.get(0))?,
             existing: tx.prepare(
                 "SELECT i.row, i.status, i.stamp, i.place, i.time, i.after, i.unread, i.changed, i.data, t.text, i.generation,
@@ -65,8 +96,8 @@ impl<'a> FoldStmts<'a> {
             )?,
             ins_item: tx.prepare(
                 "INSERT INTO items(chat, feature, is_damage, item, status, stamp, place, time, after, unread, changed, data, generation,
-                    primary_device,primary_event,create_nr,effect_chat,effect,count)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13,?14,?15,?16,?17,?18)",
+                    primary_device,primary_event,create_nr,effect_chat,effect,count,tie)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13,?14,?15,?16,?17,?18,?19)",
             )?,
             del_item: tx.prepare("DELETE FROM items WHERE row=?1")?,
             upd_text: tx.prepare(
@@ -82,22 +113,17 @@ impl<'a> FoldStmts<'a> {
         Ok(())
     }
 
-    /// Write a complete projection to `items`/`item_texts` ONLY where different.
-    /// `place = view.stamp`. Every window field counts, including `changed`.
-    pub(crate) fn upsert(
+    fn old(
         &mut self,
         tx: &Transaction<'_>,
-        chat: AudienceId,
         feature: FeatureLabel,
         item_key: &[u8],
-        shown_opt: Option<Projection>,
-        changes: &mut Changes,
-    ) -> Result<()> {
+    ) -> Result<Option<ExistingItemRow>> {
         let feat_tag = i64::from(feature.to_tag());
-        let old_opt = self
+        Ok(self
             .existing
             .query_row(
-                params![chat.as_bytes().as_slice(), feat_tag, item_key],
+                params![self.chat, feat_tag, names::find_item(tx, item_key)?],
                 |r| {
                     Ok(ExistingItemRow {
                         row_id: r.get(0)?,
@@ -113,7 +139,7 @@ impl<'a> FoldStmts<'a> {
                         text: r.get(9)?,
                         generation: r.get(10)?,
                         primary: Primary {
-                            device: DeviceId::from_bytes(r.get(11)?),
+                            device: names::device(tx, r.get(11)?)?,
                             event: EventId::from_bytes(r.get(12)?),
                             create_nr: r.get(13)?,
                         },
@@ -122,15 +148,122 @@ impl<'a> FoldStmts<'a> {
                     })
                 },
             )
-            .optional()?;
+            .optional()?)
+    }
+
+    /// The message is an ordinary one again, so its row goes.
+    fn drop_row(
+        &mut self,
+        tx: &Transaction<'_>,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        item_key: &[u8],
+        now: &Projection,
+        changes: &mut Changes,
+    ) -> Result<()> {
+        let Some(old) = self.old(tx, feature, item_key)? else {
+            changes.shown_row(chat, now.primary, true);
+            return Ok(());
+        };
+        if let Some(target) = old.target {
+            changes.capture_summary(tx, target)?;
+        }
+        self.remove(old.row_id)?;
+        let same = old.place == now.view.stamp && old.view() == now.view;
+        changes.shown_row(chat, now.primary, !same);
+        Ok(())
+    }
+
+    /// Every item comes here, whether it has a row or not. The answer is
+    /// whether the rows of its files changed.
+    fn follow_files(
+        &mut self,
+        tx: &Transaction<'_>,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        item_key: &[u8],
+        shown: &Projection,
+    ) -> Result<bool> {
+        let mut corrected = crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
+        if feature == FeatureLabel::Folders {
+            corrected |= crate::folders::correct(tx, chat, item_key, shown)?;
+        }
+        if shown.files.is_empty() && !self.found {
+            return Ok(corrected);
+        }
+        // A file shows for the first time with the entry that names it, or
+        // with the message if that comes later. That an item has no row does
+        // not make it new: a message gets one with its first edit. Another
+        // version of an entry keeps its first number.
+        let create = shown.primary.create_nr;
+        let named: BTreeSet<_> = shown.named_by.values().map(|by| by.nr).collect();
+        let mut new = BTreeSet::new();
+        // What a rebuild has found, a message or an edit, counts once, also if
+        // a message names no files.
+        for nr in named.iter().copied().chain(create) {
+            let first: Option<i64> = tx
+                .prepare("SELECT ifnull(first,nr) FROM entries WHERE chat=?1 AND nr=?2")?
+                .query_row(params![self.chat, nr], |r| r.get(0))
+                .optional()?;
+            // Nothing is looked for: only a damaged store lacks the entry.
+            // An error would come back at each look and freeze the item.
+            let Some(first) = first else { continue };
+            let found = self.found && crate::files::take_found(tx, chat, first)?;
+            if found || first > self.arrived {
+                new.insert(nr);
+            }
+        }
+        if create.is_some_and(|nr| new.contains(&nr)) {
+            new = named;
+        }
+        let found = crate::files::find_strays(tx, chat, feature, item_key, shown, &new)?;
+        Ok(corrected || found)
+    }
+
+    /// Write a complete projection to `items`/`item_texts` ONLY where different.
+    /// `place = view.stamp`. Every window field counts, including `changed`.
+    /// `alone` is the entry that the item was folded from, if it was the only
+    /// one: it may do without a row (long-history.md, 5b).
+    pub(crate) fn upsert(
+        &mut self,
+        tx: &Transaction<'_>,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        item_key: &[u8],
+        (shown_opt, alone): (Option<Projection>, Option<&OwnedEntryRow>),
+        changes: &mut Changes,
+    ) -> Result<()> {
         // An item that cannot be shown here is not deleted.
         if let Some(shown) = &shown_opt
             && shown.view.status != lalia_contract::ItemStatus::Failed
         {
-            changes.files |= crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
-            changes.files |=
-                crate::files::find_strays(tx, chat, feature, item_key, shown, old_opt.is_none())?;
+            changes.files |= self.follow_files(tx, chat, feature, item_key, shown)?;
         }
+        if let Some(entry) = alone {
+            let ordinary = entry.item.is_none();
+            // Nothing is written for a message that cannot be read.
+            if ordinary && entry.payload.is_none() {
+                return Ok(());
+            }
+            let stays = (shown_opt.as_ref()).filter(|p| ordinary::needs_no_row(entry, item_key, p));
+            match stays {
+                Some(p) if ordinary => {
+                    changes.shown_row(chat, p.primary, entry.nr > self.arrived);
+                    return Ok(());
+                }
+                Some(_) => ordinary::set_item(tx, self.chat, entry.nr, None)?,
+                None if ordinary => {
+                    let item = names::item(tx, item_key)?;
+                    ordinary::set_item(tx, self.chat, entry.nr, Some(item))?;
+                }
+                None => {}
+            }
+            if let Some(p) = stays {
+                return self.drop_row(tx, chat, feature, item_key, p, changes);
+            }
+        }
+        let feat_tag = i64::from(feature.to_tag());
+        let old_opt = self.old(tx, feature, item_key)?;
         let target = shown_opt
             .as_ref()
             .and_then(|p| p.effect.as_ref())
@@ -196,7 +329,7 @@ impl<'a> FoldStmts<'a> {
                             view.changed,
                             view.data.as_slice(),
                             self.generation,
-                            primary.device.as_bytes(),
+                            names::number(tx, primary.device.as_bytes())?,
                             primary.event.as_bytes(),
                             primary.create_nr,
                             target_bytes,
@@ -212,9 +345,9 @@ impl<'a> FoldStmts<'a> {
                     (old.row_id, old.text, !meta_same || text_changed)
                 } else {
                     let _ = self.ins_item.execute(params![
-                        chat.as_bytes().as_slice(),
+                        self.chat,
                         feat_tag,
-                        item_key,
+                        names::item(tx, item_key)?,
                         new_status,
                         view.stamp,
                         new_place,
@@ -224,12 +357,13 @@ impl<'a> FoldStmts<'a> {
                         view.changed,
                         view.data.as_slice(),
                         self.generation,
-                        primary.device.as_bytes(),
+                        names::number(tx, primary.device.as_bytes())?,
                         primary.event.as_bytes(),
                         primary.create_nr,
                         target_bytes,
                         effect,
                         view.count,
+                        names::tie(item_key),
                     ])?;
                     (tx.raw().last_insert_rowid(), None, true)
                 };
@@ -261,7 +395,7 @@ pub(crate) fn sweep_items_tx(
 ) -> Result<(usize, bool)> {
     let mut stmt = tx.prepare(
         "SELECT row, effect_chat FROM items INDEXED BY idx_items_generation
-         WHERE chat=?1 AND generation<?2 LIMIT ?3",
+         WHERE chat=(SELECT short FROM names WHERE id=?1) AND generation<?2 LIMIT ?3",
     )?;
     // Materialize the page before mutating the index that supplies it.
     let mut rows = stmt.query(params![
@@ -284,7 +418,7 @@ pub(crate) fn sweep_items_tx(
     drop(rows);
     let removed = stale.len();
     if !stale.is_empty() {
-        let mut stmts = FoldStmts::new(tx, chat)?;
+        let mut stmts = FoldStmts::new(tx, chat, i64::MAX)?;
         for (row, target) in stale {
             if let Some(target) = target {
                 changes.capture_summary(tx, target)?;
@@ -295,18 +429,27 @@ pub(crate) fn sweep_items_tx(
     Ok((removed, more))
 }
 
+/// What a commit brings.
+#[derive(Clone, Copy)]
+pub(crate) struct New<'a> {
+    /// Entries with a higher number came in this commit.
+    pub(crate) arrived: i64,
+    /// The item that a command of this device writes, and the files that it
+    /// named before if it was there.
+    pub(crate) written: Option<&'a (Vec<u8>, Option<Vec<FileRef>>)>,
+}
+
 /// Fold the final memberships of all live writes in a transaction.
-/// `created` is the new item of a command of this device.
 pub(crate) fn refold_items_tx<'a>(
     tx: &Transaction<'_>,
     registry: &FeatureRegistry,
     chat: AudienceId,
     items: impl IntoIterator<Item = (FeatureLabel, &'a [u8])>,
-    created: Option<&[u8]>,
     local_author: Option<AuthorId>,
+    new: New<'_>,
     changes: &mut Changes,
 ) -> Result<()> {
-    let mut stmts = FoldStmts::new(tx, chat)?;
+    let mut stmts = FoldStmts::new(tx, chat, new.arrived)?;
     let mut reader = crate::effective::Statements::new(tx);
     for (feat, key) in items {
         if key.is_empty() {
@@ -315,14 +458,22 @@ pub(crate) fn refold_items_tx<'a>(
         let history = reader.load(registry, chat, feat, key, None)?;
         let shown = match history.project(registry, feat, key, local_author) {
             Ok(shown) => shown,
-            Err(Failed) => failed_item(tx, registry, chat, feat, key)?,
+            Err(Failed) => failed_item(tx, registry, chat, feat, key, !readable(&history.rows))?,
         };
         if let Some(shown) = &shown
-            && created == Some(key)
+            && let Some((_, before)) = new.written.filter(|(item, _)| item.as_slice() == key)
         {
-            changes.files |= crate::files::sent(tx, chat, feat, key, &shown.files)?;
+            changes.files |=
+                crate::files::sent(tx, chat, feat, key, before.as_deref(), &shown.files)?;
+            // A folder names no files here, so `sent` refuses none of its lists.
+            // A folder that is only changed is not the one that was looked at.
+            if feat == FeatureLabel::Folders && before.is_none() {
+                crate::folders::shared(tx, key)?;
+            }
         }
-        stmts.upsert(tx, chat, feat, key, shown, changes)?;
+        // A row that is there stays until a rebuild.
+        let alone = history.rows.iter().find(|row| row.item.is_none());
+        stmts.upsert(tx, chat, feat, key, (shown, alone), changes)?;
     }
     Ok(())
 }

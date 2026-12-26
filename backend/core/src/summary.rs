@@ -3,14 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::Connection;
 use anyhow::Result;
-use lalia_contract::{ChatStatus, SummaryEffect, UnreadCount};
+use lalia_contract::{ChatStatus, ItemStatus, SummaryEffect, UnreadCount, WindowCursor};
 use lalia_proto::ids::{AudienceId, DeviceId};
-use lalia_proto::personal::{AlertLevel, ItemRef};
-use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::personal::AlertLevel;
+use lalia_proto::sync_gate::{FeatureLabel, RETIRED_FEATURES};
 use lalia_proto::wire::decode;
 use rusqlite::{OptionalExtension, params};
 
-use crate::CoreStore;
+use crate::classify::{entry_rows, map_entry_row};
+use crate::names;
+use crate::ordinary;
+use crate::{CoreStore, FeatureRegistry};
 
 /// Shown as "999+".
 pub(crate) const UNREAD_LIMIT: u32 = 1000;
@@ -23,11 +26,14 @@ pub struct Summary {
     pub alert: Option<AlertLevel>,
     pub dimmed: bool,
     pub unread: UnreadCount,
+    /// It has entries of a feature that only a later version knows.
+    pub needs_newer: bool,
 }
 
 impl Summary {
     pub(crate) fn read(
         db: &Connection,
+        registry: &FeatureRegistry,
         chat: AudienceId,
         status: &ChatStatus,
         limit: u32,
@@ -44,8 +50,32 @@ impl Summary {
             alert: settings.alert,
             dimmed: settings.dimmed.unwrap_or_default(),
             unread,
+            needs_newer: *status != ChatStatus::Denied && needs_newer(db, registry, chat)?,
         })
     }
+}
+
+/// One seek in each list for each feature of the chat.
+fn needs_newer(db: &Connection, registry: &FeatureRegistry, chat: AudienceId) -> Result<bool> {
+    let Some(short) = names::find(db, chat.as_bytes())? else {
+        return Ok(false);
+    };
+    let mut next = db.prepare(
+        "SELECT min(f) FROM (
+             SELECT (SELECT feature FROM entries INDEXED BY idx_entries_item
+                     WHERE chat=?1 AND feature>?2 AND item IS NOT NULL ORDER BY feature LIMIT 1) AS f
+             UNION ALL
+             SELECT (SELECT feature FROM entries INDEXED BY idx_entries_ordinary
+                     WHERE chat=?1 AND feature>?2 AND item IS NULL AND nr>=1 ORDER BY feature LIMIT 1))",
+    )?;
+    let mut last = -1;
+    while let Some(tag) = next.query_row(params![short, last], |r| r.get::<_, Option<u32>>(0))? {
+        if registry.ops(FeatureLabel::from_tag(tag)).is_none() && !RETIRED_FEATURES.contains(&tag) {
+            return Ok(true);
+        }
+        last = i64::from(tag);
+    }
+    Ok(false)
 }
 
 #[derive(Default)]
@@ -57,6 +87,23 @@ pub(crate) struct Settings {
 }
 
 impl CoreStore {
+    /// Something is here that this version does not show and another one may, or
+    /// a good copy: an entry of a feature or a form that it does not know, one at
+    /// which its feature panics, or a damaged one. It could name a file.
+    pub fn holds_unshown(&self, chat: AudienceId) -> Result<bool> {
+        // Written out as in the index. A wrong number would find nothing.
+        const {
+            assert!(ItemStatus::Damaged as i64 == 3);
+            assert!(ItemStatus::Newer as i64 == 4);
+            assert!(ItemStatus::Failed as i64 == 5);
+        }
+        let mut rows = self.conn.prepare(
+            "SELECT 1 FROM items INDEXED BY idx_items_unshown
+             WHERE chat=(SELECT short FROM names WHERE id=?1) AND status IN (3,4,5) LIMIT 1",
+        )?;
+        Ok(needs_newer(&self.conn, &self.registry, chat)? || rows.exists([chat.as_bytes()])?)
+    }
+
     pub fn personal_audience(&self) -> Option<AudienceId> {
         self.wakes.personal
     }
@@ -100,27 +147,9 @@ pub(crate) fn marks_ready(db: &Connection) -> Result<bool> {
     Ok(matches!(status, ChatStatus::Ready { .. }))
 }
 
-/// The devices with items that can be unread in this chat, one seek each.
-fn next_writer(
-    db: &Connection,
-    chat: AudienceId,
-    after: Option<DeviceId>,
-) -> Result<Option<DeviceId>> {
-    let after = after.as_ref().map_or(&[][..], |d| d.as_bytes());
-    Ok(db
-        .prepare(
-            "SELECT primary_device FROM items INDEXED BY idx_items_count
-             WHERE chat=?1 AND primary_device>?2 AND unread>0 ORDER BY primary_device LIMIT 1",
-        )?
-        .query_row(params![chat.as_bytes(), after], |r| {
-            r.get(0).map(DeviceId::from_bytes)
-        })
-        .optional()?)
-}
-
-/// What a reader has seen whose window ends at `item`, in a frame that was
-/// read when `arrival` was the latest entry number of the store. None if
-/// this item is not here.
+/// What a reader has seen whose window ends at `end`, in a frame that was
+/// read when `arrival` was the latest entry number of the store. Any row can
+/// be the end, also one that cannot be shown.
 ///
 /// A mark says "up to this count", so it stops below the first item of its
 /// writer that was not in view. That item, and all later ones, stay unread
@@ -130,38 +159,21 @@ fn next_writer(
 fn seen(
     db: &Connection,
     chat: AudienceId,
-    item: &ItemRef,
+    end: &WindowCursor,
     arrival: i64,
-) -> Result<Option<Vec<(DeviceId, i64)>>> {
-    let Some(place) = db
-        .query_row(
-            "SELECT place FROM items WHERE chat=?1 AND feature=?2 AND is_damage=0 AND item=?3",
-            params![chat.as_bytes(), item.feature.to_tag(), &item.item],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-    else {
-        return Ok(None);
+) -> Result<Vec<(DeviceId, i64)>> {
+    let Some(short) = names::find(db, chat.as_bytes())? else {
+        return Ok(Vec::new());
     };
     let marks = Settings::read(db, chat)?.seen;
-    let mut stmt = db.prepare(
-        "SELECT count, unread<=?4 AND (place<?5 OR (place=?5 AND item<=?6))
-         FROM items INDEXED BY idx_items_count
-         WHERE chat=?1 AND primary_device=?2 AND count>?3 AND unread>0 ORDER BY count",
-    )?;
+    let mut stmt = db.prepare(ordinary::BY_COUNT)?;
     let mut risen = Vec::new();
     let mut writer = None;
-    while let Some(device) = next_writer(db, chat, writer)? {
-        writer = Some(device);
+    while let Some(number) = ordinary::next_writer(db, short, writer)? {
+        writer = Some(number);
+        let device = names::device(db, number)?;
         let before = marks.get(&device).copied().unwrap_or(0);
-        let mut rows = stmt.query(params![
-            chat.as_bytes(),
-            device.as_bytes(),
-            before,
-            arrival,
-            place,
-            &item.item
-        ])?;
+        let mut rows = stmt.query(params![short, number, before])?;
         // Nothing stops a writer from signing one count twice. The mark
         // moves to a count only after all its items.
         let (mut mark, mut last, mut open) = (before, before, true);
@@ -171,7 +183,12 @@ fn seen(
                 mark = last;
                 last = count;
             }
-            open = row.get(1)?;
+            let at = WindowCursor {
+                place: row.get(2)?,
+                damage: false,
+                tie: row.get(3)?,
+            };
+            open = row.get::<_, i64>(1)? <= arrival && at <= *end;
         }
         if open {
             mark = last;
@@ -180,7 +197,9 @@ fn seen(
             risen.push((device, mark));
         }
     }
-    Ok(Some(risen))
+    // The writers were read by their numbers, which differ between devices.
+    risen.sort_unstable();
+    Ok(risen)
 }
 
 /// The last count of this device that arrived here in this chat.
@@ -212,14 +231,54 @@ pub(crate) fn used_count(
 }
 
 impl CoreStore {
+    /// When the first message of this device was sent that can be unread for
+    /// others, among the next entries after this number. Its own rows do not say
+    /// it, because nobody has unread messages of their own. The second answer is
+    /// where to go on, if there is more. An entry that comes or moves meanwhile
+    /// gets a higher number, so the walk meets it later. One that is only
+    /// repaired keeps its number, and can be missed. So ask when the own entries
+    /// are here. Those of one packed page stand together in this order, so each
+    /// page is opened once.
+    pub fn first_counted(
+        &self,
+        chat: AudienceId,
+        label: FeatureLabel,
+        device: DeviceId,
+        after: i64,
+    ) -> Result<(Option<i64>, Option<i64>)> {
+        const STEP: u32 = 256;
+        let Some(chat) = names::find(&self.conn, chat.as_bytes())? else {
+            return Ok((None, None));
+        };
+        let mut entries = self.conn.prepare(entry_rows!(
+            "NOT INDEXED",
+            "e.chat=?1 AND e.nr>?2 AND e.feature=?3 AND e.mark=0 ORDER BY e.nr LIMIT ?4"
+        ))?;
+        let entries = entries.query_map(params![chat, after, label.to_tag(), STEP], |r| {
+            Ok((r.get(4)?, map_entry_row(&self.conn, r)?))
+        })?;
+        let (mut first, mut more, mut left): (Option<i64>, _, _) = (None, None, STEP);
+        for entry in entries {
+            let (nr, entry) = entry?;
+            left -= 1;
+            more = (left == 0).then_some(nr);
+            let own = entry.filter(|entry| entry.device == device);
+            let shown = own.and_then(|own| ordinary::view(&self.registry, label, &own, None));
+            if let Some(view) = shown.map(|p| p.view).filter(|view| view.count.is_some()) {
+                first = Some(first.map_or(view.time, |first| first.min(view.time)));
+            }
+        }
+        Ok((first, more))
+    }
+
     /// The read marks that rise when a member saw this window: `seen`.
     pub fn seen(
         &self,
         chat: AudienceId,
-        item: &ItemRef,
+        end: &WindowCursor,
         arrival: i64,
-    ) -> Result<Option<Vec<(DeviceId, i64)>>> {
-        seen(&self.conn, chat, item, arrival)
+    ) -> Result<Vec<(DeviceId, i64)>> {
+        seen(&self.conn, chat, end, arrival)
     }
 }
 
@@ -228,7 +287,7 @@ impl Settings {
         let mut settings = Self::default();
         let mut stmt = db.prepare(
             "SELECT effect FROM items WHERE effect_chat=?1 AND chat=(
-                SELECT v FROM meta JOIN chat_access ON chat=v WHERE k='personal')",
+                SELECT short FROM meta JOIN chat_access ON chat=v JOIN names ON id=v WHERE k='personal')",
         )?;
         let mut rows = stmt.query([chat.as_bytes()])?;
         while let Some(row) = rows.next()? {
@@ -248,20 +307,17 @@ impl Settings {
     /// Every writer has its own mark. The stop is for all of them together.
     fn unread(&self, db: &Connection, chat: AudienceId, limit: u32) -> Result<u64> {
         let limit = i64::from(limit);
-        let mut stmt = db.prepare(
-            "SELECT count(*) FROM (SELECT 1 FROM items INDEXED BY idx_items_count
-             WHERE chat=?1 AND primary_device=?2 AND count>?3 AND unread>0 LIMIT ?4)",
-        )?;
+        let Some(short) = names::find(db, chat.as_bytes())? else {
+            return Ok(0);
+        };
         let (mut total, mut writer) = (0, None);
         while total < limit
-            && let Some(device) = next_writer(db, chat, writer)?
+            && let Some(number) = ordinary::next_writer(db, short, writer)?
         {
-            writer = Some(device);
-            let seen = self.seen.get(&device).copied().unwrap_or(0);
-            total += stmt.query_row(
-                params![chat.as_bytes(), device.as_bytes(), seen, limit - total],
-                |r| r.get::<_, i64>(0),
-            )?;
+            writer = Some(number);
+            let seen = self.seen.get(&names::device(db, number)?);
+            let seen = seen.copied().unwrap_or(0);
+            total += ordinary::unread_of(db, short, number, seen, limit - total)?;
         }
         Ok(u64::try_from(total)?)
     }
@@ -279,6 +335,55 @@ pub struct UnreadRow<'a> {
     pub data: &'a [u8],
 }
 
+/// Messages by the number of the entry that brought them, with or without a row.
+const UNREAD_ARRIVALS: &str =
+    "SELECT e.nr,e.device,e.event,e.item,e.stamp,e.count,i.row,i.primary_device,i.count,i.place
+     FROM entries e LEFT JOIN items i
+       ON i.chat=e.chat AND i.feature=e.feature AND i.is_damage=0 AND i.item=e.item AND i.unread=e.nr
+     WHERE e.chat=?1 AND e.nr BETWEEN ?2 AND ?3 AND (?4 IS NULL OR e.feature=?4) AND e.nr>=1
+       AND (i.row IS NOT NULL OR (e.item IS NULL AND e.mark=0 AND ifnull(e.count,1)<>0))
+     ORDER BY e.nr";
+
+struct Arrival {
+    nr: i64,
+    row: Option<i64>,
+    writer: DeviceId,
+    count: i64,
+    at: Place,
+}
+
+impl Arrival {
+    fn read(db: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let nr = r.get(0)?;
+        let device = names::device(db, r.get(1)?)?;
+        let own = [device.as_bytes().as_slice(), &r.get::<_, Vec<u8>>(2)?].concat();
+        let item = ordinary::key(db, r.get(3)?, &own)?;
+        let row: Option<i64> = r.get(6)?;
+        Ok(if row.is_some() {
+            Self {
+                nr,
+                row,
+                writer: names::device(db, r.get(7)?)?,
+                count: r.get(8)?,
+                at: (r.get(9)?, item),
+            }
+        } else {
+            let stamp = r.get(4)?;
+            Self {
+                nr,
+                row,
+                writer: device,
+                count: r.get::<_, Option<i64>>(5)?.unwrap_or(stamp),
+                at: (stamp, item),
+            }
+        })
+    }
+
+    fn is_unread(&self, seen: &BTreeMap<DeviceId, i64>) -> bool {
+        self.count > seen.get(&self.writer).copied().unwrap_or(0)
+    }
+}
+
 impl CoreStore {
     /// The number of the latest entry.
     pub fn arrival(&self) -> Result<i64> {
@@ -294,21 +399,40 @@ impl CoreStore {
         above: i64,
         mut each: impl FnMut(UnreadRow<'_>) -> Result<()>,
     ) -> Result<()> {
-        let seen = Settings::read(&self.conn, chat)?.seen;
-        let mut stmt = self.conn.prepare(
-            "SELECT unread, primary_device, count, after, data, place, item
-             FROM items INDEXED BY idx_items_unread
-             WHERE chat=?1 AND unread>?2 AND unread>0 AND feature=?3 ORDER BY unread",
-        )?;
-        let mut rows = stmt.query(params![chat.as_bytes(), above, feature.to_tag()])?;
+        let db = &self.conn;
+        let seen = Settings::read(db, chat)?.seen;
+        let mut arrived = db.prepare(UNREAD_ARRIVALS)?;
+        let mut view = db.prepare("SELECT after, data FROM items WHERE row=?1")?;
+        let mut rows = arrived.query(params![
+            names::find(db, chat.as_bytes())?,
+            above + 1,
+            i64::MAX,
+            feature.to_tag()
+        ])?;
         while let Some(row) = rows.next()? {
-            let device = DeviceId::from_bytes(row.get(1)?);
-            if row.get::<_, i64>(2)? > seen.get(&device).copied().unwrap_or(0) {
+            let new = Arrival::read(db, row)?;
+            if !new.is_unread(&seen) {
+                continue;
+            }
+            let (nr, at) = (new.nr, new.at);
+            if let Some(row) = new.row {
+                let mut rows = view.query([row])?;
+                let row = rows.next()?.ok_or_else(|| anyhow::anyhow!("lost a row"))?;
                 each(UnreadRow {
-                    nr: row.get(0)?,
-                    at: (row.get(5)?, row.get(6)?),
-                    after: row.get_ref(3)?.as_blob_or_null()?,
-                    data: row.get_ref(4)?.as_blob()?,
+                    nr,
+                    at,
+                    after: row.get_ref(0)?.as_blob_or_null()?,
+                    data: row.get_ref(1)?.as_blob()?,
+                })?;
+            } else if let Some(entry) = ordinary::by_number(db, chat, nr)?
+                && let Some(p) =
+                    ordinary::view(&self.registry, feature, &entry, self.local_author())
+            {
+                each(UnreadRow {
+                    nr,
+                    at,
+                    after: p.view.after.as_deref(),
+                    data: &p.view.data,
                 })?;
             }
         }
@@ -321,21 +445,19 @@ impl CoreStore {
         chat: AudienceId,
         numbers: &BTreeSet<i64>,
     ) -> Result<BTreeMap<i64, Place>> {
-        let seen = Settings::read(&self.conn, chat)?.seen;
-        let mut stmt = self.conn.prepare(
-            "SELECT primary_device, count, place, item FROM items INDEXED BY idx_items_unread
-             WHERE chat=?1 AND unread=?2 AND unread>0",
-        )?;
+        let db = &self.conn;
+        let seen = Settings::read(db, chat)?.seen;
+        let mut arrived = db.prepare(UNREAD_ARRIVALS)?;
+        let short = names::find(db, chat.as_bytes())?;
         let mut still = BTreeMap::new();
         for &nr in numbers {
-            let row = stmt.query_row(params![chat.as_bytes(), nr], |r| {
-                let device = DeviceId::from_bytes(r.get(0)?);
-                Ok((device, r.get::<_, i64>(1)?, (r.get(2)?, r.get(3)?)))
-            });
-            if let Some((device, count, at)) = row.optional()?
-                && count > seen.get(&device).copied().unwrap_or(0)
-            {
-                still.insert(nr, at);
+            let row = arrived
+                .query_row(params![short, nr, nr, None::<u32>], |r| {
+                    Arrival::read(db, r)
+                })
+                .optional()?;
+            if let Some(new) = row.filter(|new| new.is_unread(&seen)) {
+                still.insert(nr, new.at);
             }
         }
         Ok(still)
