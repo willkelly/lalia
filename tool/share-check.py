@@ -3,8 +3,8 @@
 
     python3 tool/share-check.py FOLDER
 
-FOLDER holds a built or unpacked app. The program gets an invented screen, and
-no way to the desktop, so it can never show a real one. How it talks is in
+FOLDER holds a built or unpacked app. The program gets an invented screen
+instead of opening the desktop picker. How it talks is in
 backend/screen/src/program.rs.
 """
 import os
@@ -19,10 +19,13 @@ def refuse(reason):
 
 
 def check(folder):
-    found = [path for path in Path(folder).rglob("lalia-share") if path.is_file()]
+    windows = sys.platform == "win32"
+    name = "lalia-share.exe" if windows else "lalia-share"
+    found = [path for path in Path(folder).rglob(name) if path.is_file()]
     if len(found) != 1:
         refuse(f"{folder} has {len(found)} programs lalia-share, so nobody can share a screen")
-    if not (found[0].with_name("lalia").exists() or found[0].with_name("lalia-app").exists()):
+    apps = ("lalia.exe",) if windows else ("lalia", "lalia-app")
+    if not any(found[0].with_name(app).is_file() for app in apps):
         refuse(f"{found[0]} is not beside the app, which looks for it there")
     env = {name: value for name, value in os.environ.items()
            if name not in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")}

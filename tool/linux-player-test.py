@@ -34,7 +34,21 @@ class NativeCardDelay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / "card-delay-test"
             subprocess.run(["clang++", "-std=c++14", "-Wall", "-Werror",
-                            "-I", tool.parent / "app/linux/runner", tool / "card-delay-test.cc",
+                            "-I", tool.parent / "app/player", tool / "card-delay-test.cc",
+                            *shlex.split(flags), "-o", test], check=True)
+            subprocess.run([test], check=True, env=dict(
+                os.environ, GST_REGISTRY_1_0=f"{scratch}/registry.bin",
+                GST_PLUGIN_SYSTEM_PATH_1_0="", GST_PLUGIN_PATH_1_0="", G_DEBUG="fatal-criticals"))
+
+
+class FilmSocket(unittest.TestCase):
+    def test_partial_header_close_and_replaced_pull(self):
+        flags = subprocess.check_output(
+            ["pkg-config", "--cflags", "--libs", "gstreamer-app-1.0"], text=True)
+        with tempfile.TemporaryDirectory() as scratch:
+            test = Path(scratch) / "film-socket-test"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Werror",
+                            "-I", tool.parent / "app", tool / "film-socket-test.cc",
                             *shlex.split(flags), "-o", test], check=True)
             subprocess.run([test], check=True, env=dict(
                 os.environ, GST_REGISTRY_1_0=f"{scratch}/registry.bin",

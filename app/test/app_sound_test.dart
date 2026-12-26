@@ -24,7 +24,7 @@ void main() {
     'each choice is recorded once, or the core hears that it is not',
     () async {
       await checkProperty((tc) async {
-        final recorded = <List<Object?>>[], closed = <int>[], taken = <int>[];
+        final recorded = <List<Object?>>[], refused = <int>[];
         final works = tc.draw(sampled(['yes', 'refused', 'no such part']));
         messenger.setMockMethodCallHandler(channel, (call) async {
           expect(call.method, 'record');
@@ -38,7 +38,6 @@ void main() {
           messenger.setMockMessageHandler(channel.name, (_) async => null);
         }
         final follower = AppSound();
-        final gone = <int>{};
         var last = 0;
         for (var n = tc.draw(integers(min: 1, max: 12)); n > 0; n--) {
           // The core tells the same many times, and numbers only grow.
@@ -47,30 +46,19 @@ void main() {
             1 => sound(++last),
             _ => last == 0 ? null : sound(last),
           };
-          // Taken away by another change before the app came.
-          final late = tc.draw(booleans());
           follower.follow(
             now,
-            take: (number) {
-              final it = number.toInt();
-              if (late || taken.contains(it)) {
-                gone.add(it);
-                return null;
-              }
-              taken.add(it);
-              return 100 + it;
-            },
-            close: closed.add,
+            session: BigInt.from(100),
+            refuse: (number) => refused.add(number.toInt()),
           );
           await pumpEventQueue();
         }
-        final sockets = [for (final it in taken) 100 + it];
+        final all = [for (var it = 1; it <= last; it++) it];
         final right = [
-          for (final it in taken) [100 + it, it, 'App $it', 'program-$it'],
+          for (final it in all) [100, it, 'App $it', 'program-$it'],
         ];
         expect(recorded, works == 'yes' ? right : isEmpty);
-        expect(closed, works == 'yes' ? isEmpty : sockets);
-        expect({...taken, ...gone}, {for (var it = 1; it <= last; it++) it});
+        expect(refused, works == 'yes' ? isEmpty : all);
       });
     },
   );

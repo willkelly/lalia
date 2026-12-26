@@ -1,9 +1,11 @@
 //! The films of one session, between the app that asks and the player that
-//! reads. The app holds only a number: a socket is given to the player once,
+//! reads. The app holds only a number: a stream is given to the player once,
 //! and a second answer to the same number is "nothing".
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::fd::{IntoRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+pub(crate) use std::os::unix::net::UnixStream as Endpoint;
 use std::sync::Mutex;
 
 use lalia_node::FileKey;
@@ -11,9 +13,14 @@ use lalia_node::film::{FilmSource, Loaded, serve};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+#[cfg(any(windows, test))]
+mod stream;
+#[cfg(windows)]
+pub(crate) use stream::Endpoint;
+
 struct Film {
     /// Until the player takes it.
-    socket: Option<UnixStream>,
+    endpoint: Option<Endpoint>,
     /// Ends once nobody reads the film any more.
     read: Option<(FileKey, JoinHandle<()>)>,
     loaded: watch::Receiver<Loaded>,
@@ -33,11 +40,13 @@ impl Films {
     /// Call this inside the runtime.
     pub fn add(&self, key: FileKey, source: impl FilmSource) -> std::io::Result<u32> {
         let (loaded, size) = (source.loaded(), source.size());
-        let (socket, read) = serve(source)?;
+        let (endpoint, read) = serve(source)?;
+        #[cfg(windows)]
+        let endpoint = Endpoint::new(endpoint, read.abort_handle());
         Ok(self.with(|last, open| {
             *last += 1;
             let film = Film {
-                socket: Some(socket),
+                endpoint: Some(endpoint),
                 read: Some((key, read)),
                 loaded,
                 size,
@@ -47,8 +56,8 @@ impl Films {
         }))
     }
 
-    pub fn take(&self, id: u32) -> Option<UnixStream> {
-        self.with(|_, open| open.get_mut(&id)?.socket.take())
+    pub fn take(&self, id: u32) -> Option<Endpoint> {
+        self.with(|_, open| open.get_mut(&id)?.endpoint.take())
     }
 
     /// Once: whoever waits for the end of a film waits for all of it.
@@ -71,6 +80,7 @@ impl Films {
 
 /// The player in the app takes the socket of a film. It is the player's from
 /// here on. -1 if it is gone already.
+#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub extern "C" fn lalia_take_film(session: u64, film: u32) -> RawFd {
     crate::api::files::take_film(session, film).map_or(-1, IntoRawFd::into_raw_fd)

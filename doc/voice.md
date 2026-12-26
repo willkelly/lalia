@@ -35,16 +35,16 @@ the design of live sessions.
 | The channel is archived | No Join, also into the room of a film there. Whoever is in it stays, and can leave | Nothing: a device that does not know of it yet may still join |
 | Join pressed, no frame yet | Nothing changes | Asks once per press. The core takes a second one for the same place as nothing |
 | Join asked for a device that is no member's, as a bridge | It has no screen. The others do not see or hear it, also if it says that it joined | The core refuses it like a chat that I may not write in: "no access" |
-| Joined, sound starting | The bar with the state of the microphone (see "Three ways to talk") and "Starting sound…" | Fetches the two sockets of this join once and gives them to the runner |
+| Joined, sound starting | The bar with the state of the microphone (see "Three ways to talk") and "Starting sound…" | Tells the runner the session and join numbers so it can take the two lines once |
 | Joining a second place while in one | The old place until the frame says otherwise | The core leaves the first. A key held down is let go: a press belongs to the join it was made in |
 | Microphone closed | "You are muted", a crossed microphone on **Unmute** | |
 | Microphone starting: its stream is asked for or open, and no sound has come yet, or its source sleeps | "Mic starting", three dots on **Mute** | Nothing. There is no limit in time. Mute closes it |
 | Microphone open: sound has arrived | "Listening, not sending", or "Sending" while sound leaves (see "Three ways to talk") | |
 | Nobody hears me, and I did not choose it | What is wrong, instead of "You are muted" (see "Three ways to talk") | The button stays in reach and tries again |
 | Listen only | "Listen only" | The same |
-| No sound device, or the sound worker ends | Not in voice, and a notice | The runner closes both sockets when the worker returns. That is how the core learns of it |
+| No sound device, or the sound worker ends | Not in voice, and a notice | The runner ends both lines when the worker returns. That is how the core learns of it |
 | The node's network connection closes by itself | Not in voice, and "The connection was lost, so you left voice." | The core leaves at once, with this reason. The node opens another endpoint by itself, and until I join again I am in no place |
-| Sound lost and back (speaker unplugged) | "Starting sound…" in the same place. The microphone is closed for as long | Nothing. The join and its sockets stay, a held key stays held, and the microphone opens again with the sound |
+| Sound lost and back (speaker unplugged) | "Starting sound…" in the same place. The microphone is closed for as long | Nothing. The join and its lines stay, a held key stays held, and the microphone opens again with the sound |
 | Sound lost, and the system has no speaker that opens | "No speaker right now. You can choose one under Audio." instead of "Starting sound…". It goes when a speaker plays | Nothing. The worker opens the next speaker that the system names, or the one that I choose |
 | Every link lost | "Waiting for others" in the same place | Nothing. The people come back with the links |
 | Leave pressed | The bar until the frame says I am out | Asks once per press |
@@ -57,10 +57,10 @@ the design of live sessions.
 | Notice | Its words until dismissed or until I do something else in voice | Shown once by its number, also if a later frame repeats it |
 | Chats stopped, voice goes on | The bar as before, no joining | An open microphone must stay visible and closable |
 | A call to the core failed | The bar as the last frame says, and "That did not reach voice. Try again." | Everything else of the same step still happens. Closing goes on |
-| The core dies of a fault, also while I hold the key | No voice bar, and "Lalia has to be started again." from the app. No "Try again" | The sockets of the sound worker close, and the microphone with them. Every later call is refused |
+| The core dies of a fault, also while I hold the key | No voice bar, and "Lalia has to be started again." from the app. No "Try again" | The lines of the sound worker end, and the microphone closes. Every later call is refused |
 | Reading voice failed | "Voice has stopped working. You are not in voice." and **Try again** | Lets go of the key, leaves, and reads again when asked |
 | No sound worker for this system (all but Linux) | Who is there, and "This version of Lalia cannot do voice yet." No joining | |
-| A Linux build without the sound worker | Joining is offered until it is tried. Then the same as above, with the sentence as the notice too, instead of "The sound stopped" | The runner has no voice channel, so the app closes both sockets and the core ends the join |
+| A Linux build without the sound worker | Joining is offered until it is tried. Then the same as above, with the sentence as the notice too, instead of "The sound stopped" | The runner has no voice channel, so the app refuses the lines and the core ends the join |
 | Session closed | No bar | Lets go of the key |
 | App closing | The bar until the drafts are saved, then closes | Waits for the drafts first, since saving can fail and keep the window. Then leaves. The runner ends the worker |
 | Computer slept | Not in voice after waking, also if I had just clicked to join | Nothing. The core compares two clocks when told of a wake and before any sound goes out or in |
@@ -1278,8 +1278,7 @@ transitive inclusion by GStreamer is not a dependency guarantee.
 
 The runner owns devices and the final render clock; the Rust peer owns
 membership and transport. Pass **encoded** packets and generation-tagged
-controls over a private bounded local channel (connected Unix sockets
-on Linux, equivalent queues when embedded). Keep audio off Dart's
+controls over private bounded queues in memory. Keep audio off Dart's
 event loop, JSON snapshots and disk. The peer validates which bindings
 can receive the local encode. On loss of either side, close capture.
 No locks, allocation, logging, socket waits or model inference on an
@@ -1300,12 +1299,25 @@ Data queues carry `encoded(sequence, packet)` and
 ### Native runner link
 
 The core and the runner share one process. For each join the core makes
-two socket pairs, one for controls and one for packets, and the app hands
-its ends to the runner on `lalia/voice` (`joined`). From then on they
-belong to the runner: `VoiceRunner` runs the worker over them, one join
-after the other on a thread of its own, and closes each once when the
-worker returns, after an error too. The worker ends when the core closes
-its ends. Only the closing of the window ends it from the runner's side.
+two lines, one for controls and one for packets. For recording a shared
+app it makes one more. Dart gives the runner the session and join numbers
+on `lalia/voice` (`joined`), or the session and choice numbers on
+`lalia/app_sound` (`record`). The runner asks the loaded core for the
+corresponding ends. Each end carries its own functions (`line.h`), so the
+library that made it also frees it. `VoiceRunner` runs one join after the
+other on a thread of its own.
+
+| State or event | Result |
+| --- | --- |
+| Offered; wrong session or number, or null destination | Return false without writing or taking anything |
+| Offered; first matching take | The runner owns both ends together, or the one recording end. Every later take fails |
+| No channel, or the runner cannot take the offer | Dart refuses that number. The core drops only an outstanding matching offer |
+| Worker registers a wake | Wake once for earlier changes. Replacing or removing the wake waits for any call in progress |
+| Empty read or insufficient room | Return “would block”. Wake on new bytes or newly available room. Each direction holds 64 KiB. The worker writes whole frames so an app's status cannot interrupt a packet on the same line |
+| Worker reaches its limit of 32 controls or 64 packets in a turn | Wake itself for another turn, with a chance for the devices in between |
+| Either side stops or drops an end | Wake both sides. Writes fail; reads drain earlier bytes, then report end |
+| Worker returns, or could not start | Unregister wakes before destroying their targets. The runner drops each owned end once, after the last use |
+| Window closes | Stop running and queued joins and the recording. Wait for the workers before freeing their ends |
 
 Use a big-endian u16 byte count followed by a message type byte and a
 big-endian u64 generation, at most 1,280 bytes including framing. Use
@@ -1657,17 +1669,16 @@ broadcast device labels. Request a microphone only on explicit use.
   behaviour; flush the media ring on seek, not the voice rings. Maintain
   one output, account for render latency, and never play both sinks.
   An unavailable server is a visible voice failure, not silent success.
-* **iOS and macOS:** use the Apple voice-processing I/O path where
-  available, including the mixed render reference. On iOS coordinate
+* **macOS:** see [Sound on Windows and Mac](#sound-on-windows-and-mac).
+* **iOS:** use the Apple voice-processing I/O path where
+  available, including the mixed render reference. Coordinate
   `AVAudioSession` play-and-record, route changes, interruptions and
   background policy. Avoid system-wide ducking on top of the local EQ.
 * **Android:** use communication-mode input/output and audio focus;
   probe session-bound echo and noise effects, verify enablement on each
   device, handle Bluetooth bandwidth changes and foreground capture
   restrictions. Treat vendor processing as a measured capability.
-* **Windows:** use event-driven WASAPI, communications endpoints and
-  reported system effects. Handle privacy denial and default-device
-  replacement. Use software processing where system effects are absent.
+* **Windows:** see [Sound on Windows and Mac](#sound-on-windows-and-mac).
 * **Web:** the current simulator gets deterministic virtual audio events,
   never mic access. A real browser adapter needs its own transport and
   AudioWorklet/device-permission review.
@@ -1690,13 +1701,13 @@ No cloud audio processing or automatic downloads.
 
 ### Sound on Windows and Mac
 
-Designed on 2026-12-23, not built and not tried. A step of its own after
-the Linux voice has landed; first Windows, then Mac. Until then a person
-there sees who is in voice and "This version of Lalia cannot do voice
-yet.", and no button to join.
+Designed on 2026-12-23, decided on 2026-12-25. The libraries build
+there. The rest of step 1 and everything after it is open. Until a
+system is proven a person there sees who is in voice and "This version
+of Lalia cannot do voice yet.", and no button to join.
 
-The core and the sound worker are two threads of one process. What joins
-them is a pair of sockets inside the app and no pipe between programs.
+The core and the sound worker share one process. See [Native runner
+link](#native-runner-link) for their queues and who owns them.
 
 | Part | Where | On Windows and Mac |
 | --- | --- | --- |
@@ -1705,12 +1716,14 @@ them is a pair of sockets inside the app and no pipe between programs.
 | Opus | `codec.rs`, libopus | The code is portable. The library must be built for each system |
 | Echo, automatic volume | `apm.cc`, WebRTC and Abseil | The same. This is the largest build, and the first thing to try |
 | Noise suppression | `noise.cc` with RNNoise (light, also the fallback), and `noise.rs` with DeepFilterNet 3 low delay (strong, the default) | RNNoise is C and must be built. The strong one is Rust with the tract crates and needs no C library, but its model file alone adds 36 MB to the download |
-| Worker side of the notes | `engine/device.rs` | All but its two Unix sockets. Mac has those. Windows needs another pair |
-| Core side of the notes | `node/src/voice/worker.rs` | The same: only `voice/socket.rs` changes |
-| Order of joins | `app/linux/runner/voice_runner.cc` | Portable but for closing the sockets |
-| Sound input and output, delay, devices that come and go | `voice_worker.cc`, `voice_devices.cc` | **Not portable.** libpulse, about 1000 lines, in which the rules of the worker and the calls of libpulse are mixed |
+| Worker side of the notes | `engine/device.rs` | Borrows the two lines through `line.h` |
+| Core side of the notes | `node/src/voice/worker.rs` | `voice/near.rs` wakes the task |
+| Order of joins | `app/linux/runner/voice_runner.cc` | Portable |
+| The rules of sound: devices, breaks, delay | `voice_worker.cc`, `voice_devices.cc`, `voice_delay.h` | Portable but for a few calls of GLib. It knows only the port, `sound.h` |
+| Sound input and output, devices that come and go | `pulse_sound.cc`, `pulse_delay.h` | **Not portable.** libpulse behind the port, about 450 lines. Windows and Mac each get their own |
 | Between the worker and the screens | `voice_channel.cc` | Not portable. GLib and GTK, about 240 lines. The messages stay the same |
-| Permission for the microphone | | New. Mac asks the person and needs a text in the app's `Info.plist`. Windows has a switch in its settings. Both must end in "Microphone not allowed" |
+| Permission for the microphone | | New. Mac asks the person and needs a text in the app's `Info.plist`. Windows has a switch in its settings and asks nobody. Both must end in "Microphone not allowed" |
+| Sleep | `node/src/link_timer.rs` | Missing. Only Linux tells how long the computer slept; elsewhere it is always zero, and a call would go on after a sleep |
 | Screens | `hasSound` in `voice_model.dart` | One condition |
 | Sound of a video through the mixer | `media_bus.cc` | Later, with the player of each system |
 
@@ -1719,24 +1732,127 @@ The smallest way, for both systems at once:
 | Step | What | Proof |
 | --- | --- | --- |
 | 1 | Build libopus, WebRTC, Abseil and the noise suppression for Windows and Mac in the GitHub run, and run `apm_test`, `engine_test` and the Rust tests with the feature `strong` there. WebRTC first. It also needs our echo settings from the library's inner header, the same file as on Linux | All green on both systems, with the test that the echo setting is in force, and a measurement whether a block is ready in time on those machines. If WebRTC does not build, everything after this needs another plan |
-| 2 | On Linux, part `voice_worker.cc` in two: the rules of the worker, and a port: open and close; a block in, a block out; the delay between the speaker's block and the microphone's, or "unknown"; a break with its reason (speaker ran dry, computer too busy, hole in the recording); asleep and awake; the devices, the chosen one, and what changed. libpulse stays behind that port | What the worker tests and `tool/linux-voice.py` check stays as it is. Only the planted breaks move behind the port. And the owner's ears |
-| 3 | On Windows a pair of byte queues in memory instead of the sockets, with a wake for each side. Not a TCP socket on this computer: other programs could reach it | The tests of `engine/device` and of the core's worker over both kinds |
-| 4 | A second port for WASAPI and Core Audio. To decide: a library that has both (miniaudio or cpal), or each system's own calls. The library is smaller; it must tell the delay of input and output well enough for the echo canceller | Echo measured with a real speaker and microphone on each system, in a steady call and after the sound was broken off, where the delay is looked at too |
+| 2 | On Linux, part `voice_worker.cc` in two: the rules of the worker, and the port below. libpulse stays behind that port | What the worker tests and `tool/linux-voice.py` check stays as it is. Only the planted breaks move behind the port. And the owner's ears |
+| 3 | A pair of byte queues in memory instead of the sockets, on all three systems, with a wake for each side, for bytes and for room. They are bounded, and an end that is dropped is the end for the other. They belong to the core. The worker is in the program and not in the library of the core, so it gets them by the number of the join from a C function of that library. The app gets the number of the join and no file number. Not a TCP socket on this computer: other programs could reach it | The tests of `engine/device` and of the core's worker, and the whole call of `tool/linux-voice.py` |
+| 4 | The port for WASAPI and for Core Audio, with the systems' own calls. In the core, not in the port: how long the computer slept, for both | The property tests of the port on all systems. Echo and delay measured with a real speaker and microphone on each system |
 | 5 | The channel to the screens for each system, the permission, `hasSound` | The same screen tests, and one call between Linux and each system |
+
+What step 1 has shown so far: the GitHub run 51636153041, "Voice
+libraries", on the public snapshot 0687b8df5, green on 2026-12-24.
+
+| | Windows (MSVC) | Mac, Intel | Mac, Apple |
+| --- | --- | --- | --- |
+| Opus, Abseil, WebRTC and RNNoise build with `tool/voice-libs.sh` | Yes | Yes | Yes |
+| WebRTC through our echo factory, with the library's own settings: echo; voice | -27.3 dB; -0.2 dB | -27.3 dB; -0.2 dB | -27.4 dB; -0.2 dB |
+| RNNoise: hiss; voice | -63.2 dB; -0.3 dB | -63.2 dB; -0.3 dB | -62.4 dB; -0.3 dB |
+| DeepFilterNet 3: hiss; voice; time for 10 ms | -38.6 dB; -0.4 dB; 2.43 ms | -38.6 dB; -0.4 dB; 4.47 ms | -38.6 dB; -0.4 dB; 2.59 ms |
+
+Those are the small programs of `tool/voice-probe`, with invented sound.
+**Not run there:** our own `apm.cc` with the settings in use, `apm_test`,
+`engine_test`, the Rust tests with `strong`, the app, and any sound device.
+Until `apm_test` is green on each system, step 1 is not done.
+
+**One echo canceller everywhere: WebRTC, as on Linux.** It builds and works
+on Windows and on both kinds of Mac, as above. Its setting was chosen by the
+owner's ears, the tests hold for it on Linux, and the noise suppression comes
+after it in a fixed order. It knows only the sound that Lalia plays and not that of other
+programs, as on Linux. If a Mac still echoes, its voice-processing unit is
+the way out there.
+
+**The systems' own calls, and no library.** Read in the source of
+miniaudio 0.11.26 and cpal 0.18.2:
+
+| What the worker needs | miniaudio | cpal | Own calls |
+| --- | --- | --- | --- |
+| Delay of the speaker and of the microphone | Tells none | Both, with times of the system | Both |
+| Speaker and microphone apart | Yes | Yes | Yes |
+| "The list of devices has changed" | No | No, only a stream's own device and default | Yes |
+| "Not allowed" told from "broken" | Yes | On Windows no: both are one general error | Yes |
+| Microphone at another rate than 48 kHz | Converts | Windows: refused. Mac: sets the rate of the person's device | Windows converts if asked. Mac: a converter of the system |
+
+With cpal the list, the permission and the rate would still be ours, for
+each system, beside a library with threads and callbacks of its own.
+The own part is C++, like the worker: WASAPI, and Core Audio's output unit.
+
+| | Windows | Mac |
+| --- | --- | --- |
+| Delay of the speaker | What was written less `IAudioClock`, and `GetStreamLatency` | What waits in our queue, the device's block, and the latency and safety offset of device and stream |
+| Delay of the microphone | The time that comes with each packet | The time that comes with each block, and the same three |
+| Who waits | The worker itself, for events of the system | The system calls from a thread that must never wait. It only fills or empties a queue without a lock and wakes the worker |
+| Default device | The one for ordinary sound, not the one for calls: that would make other programs quieter and can take a headset's microphone | The system's default |
+
+A Bluetooth headset may hold more sound than the system says. No library
+knows that either.
+
+#### The port
+
+`voice_worker.cc` keeps every rule: which device, when to open again, what
+to tell the core. The port knows no rule. One thread owns it. The worker
+waits in one place, for the core, the choice of the person, the media bus
+and the devices together, and then asks the port what is so. There are
+three: libpulse, WASAPI, Core Audio, and a made-up one for the tests.
+
+| The worker asks | The answer |
+| --- | --- |
+| Which devices are there | The list with the defaults, or "being read", or "cannot be read". For each: a name that stays the same, words for a person, whether it has two channels, and whether it is a headset. Without the last, `voice_route` cannot put another microphone in place of a headset's that is gone |
+| Open a speaker or a microphone, close it | Later: ready, or failed with "gone", "not allowed" or "broken". What comes late for an earlier opening never gets out of the port |
+| How much the speaker takes now; here is a block | |
+| The next sound of the microphone | Samples, nothing yet, or a hole |
+| How long a sound takes | Microseconds for each of the two, or "unknown" |
+
+| State of an opening | Comes from | What the worker does | On the screen |
+| --- | --- | --- | --- |
+| Not asked yet for permission (Mac) | First press, or an open way to talk | The port asks the system. Listening alone never asks | "Mic starting" |
+| Asked, no answer | The question stands on the screen | Waits without limit. Hush, mute or leave ends the opening; the answer is for the system to keep, and opens nothing by itself | "Mic starting" |
+| Refused, or forbidden by who runs the computer | The answer, a switch in the settings, also in a call | `MIC_REFUSED`. Nothing is remembered: the next press looks again | "Your system does not let Lalia use the microphone." |
+| Opening | Allowed | Waits | "Mic starting" |
+| Speaker opens | A join, a new recovery, or another speaker | Waits until it is awake and the films have let go of theirs, then `DUPLEX` | "Starting sound…" |
+| Open, no sound yet | A sleeping device, Bluetooth | Waits without limit | "Mic starting" |
+| Runs | The first sound | `MIC_READY` for the microphone | "Listening" or "Sending" |
+| Speaker ran dry, computer too busy, or a hole in the recording, while the microphone is open | The port | `REBUFFER`: same devices and permission, delay measured anew | Nothing |
+| The two devices' clocks ran apart | The worker's own queue between them, not the port | The same `REBUFFER` | Nothing |
+| The speaker falls asleep while it runs | The port. Today: suspended by the server | It counts as lost: `OUTPUT_LOST`, and it is opened again | "Starting sound…" |
+| The microphone falls asleep while it runs | The same | It counts as ended: `MIC_FAILED` | "does not work right now" |
+| The computer slept | The core alone, by its two clocks. Neither the worker nor the port looks for it | The core ends the call and the queues, and the worker closes both devices | Not in voice |
+| Chosen speaker gone or refused | List, or the opening fails | `OUTPUT_LOST`, then the system's default | "Now using" its name |
+| No speaker opens | The same | `OUTPUT_FAILED`. The next change of the list tries again | "No speaker right now." |
+| Chosen microphone gone | List, or the opening fails | `voice_route`: another one only in place of a headset, else `MIC_MISSING` | "Now using" its name, or "is not connected" |
+| The person chooses another device in a call | The panel, not the port | Closes both, `OUTPUT_CHOSEN`, and opens again after the core's recovery | "Starting sound…", muted |
+| Broken |
+| Changed form: rate, channels, jack | The system says so | Opens the same device again. The microphone stays open while a speaker does that | "Starting sound…" |
+| The sound system itself is gone | Every call fails | The worker ends, the core hears it | Not in voice, and a notice |
 
 The delay must come from the sound system's own numbers. On Linux the
 smoothed delay of libpulse was 0 ms right after a break and climbed to
-260 ms, where 30 ms was steady before. The cause is still being checked
-(2026-12-23).
+260 ms, where 30 ms was steady before. The worker therefore counts from the
+server's last answer.
 
-This takes our own echo canceller everywhere, unlike the list above, which
-prefers the system's on Mac. Its setting was chosen by the owner's ears,
-the tests hold for it, and the noise suppression comes after it in a fixed
-order. The price: it knows only the sound that Lalia plays and not that of
-other programs, as on Linux. If step 4 shows echo on a Mac, its
-voice-processing unit replaces the canceller there. What nobody knows yet:
-whether the WebRTC package builds with MSVC, how large it gets, and how
-exact the delay is that a library reports.
+Steps 2 and 3 change the sound path on Linux, so they land after the first
+Linux release, with `tool/linux-voice.py` green on PulseAudio and PipeWire
+and the owner's ears on it once.
+
+On some versions of Windows a forbidden microphone may open and give
+silence. Then the screen would say "Listening", and the port has to ask
+Windows for the switch itself.
+
+#### One sitting on a real computer
+
+No test can answer these. One friend on Linux is in the call, a Bluetooth
+headset and a wired one lie ready. The order needs each device once.
+
+| | Do | Right is |
+| --- | --- | --- |
+| 1 | Join, listen only | The friend is heard, and nobody asks for the microphone |
+| 2 | Talk. On a Mac refuse at first; on Windows turn the switch in the settings off before | "Your system does not let Lalia use the microphone.", never "Listening", and the friend is still heard |
+| 3 | Allow it, talk again | The friend hears it. Write down if the app had to start again |
+| 4 | Built-in speaker and microphone, echo control off and then on; both talk at once | On: the friend does not hear themselves. Write down the line "voice delay" of the log |
+| 5 | Turn the Bluetooth headset on in the call, and choose the computer's own microphone | The sound moves to the headset, stays good, and other programs do not get quieter |
+| 6 | Choose the headset's microphone, then the computer's own again | It works, and the good sound comes back |
+| 7 | Turn the headset off while talking | The speaker takes over, and the microphone stays the computer's own |
+| 8 | Plug the wired headset in and out | As the system does with other programs |
+| 9 | A film in the call; pause, jump, leave the call, join again | One output at a time, picture and sound together |
+| 10 | Ten minutes of talk while the computer builds or copies something | Few breaks. Write down the line "voice call" |
+| 11 | Close the lid in the call, open it after a minute | Not in voice, and the microphone sign of the system is off |
 
 ## Evidence required before release
 

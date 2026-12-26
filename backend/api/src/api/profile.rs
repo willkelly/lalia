@@ -864,7 +864,7 @@ impl Profile {
             calls: tokio::sync::watch::Sender::default(),
             searches: tokio::sync::watch::Sender::default(),
             asked: Mutex::default(),
-            #[cfg(unix)]
+            #[cfg(any(unix, all(windows, feature = "test-support")))]
             films: Default::default(),
         });
         // Its worker is at work already, and can have met damage.
@@ -1039,6 +1039,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn writer_and_backup_inherit_local_access_rules() {
+        use crate::windows_profiles::{everyone_can_read, prepare};
+
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("Local");
         let rights = |entries: &str| {
@@ -1060,16 +1062,31 @@ mod tests {
             Err(ApiError::ProfileInUse)
         ));
 
-        // No identity or live database. Exercise the real move under the lock.
+        // Simulate an old installation under a shared parent. Renaming a
+        // file on NTFS can carry its original DACL into the recovery copy.
         let files = ["", "-wal", "-shm", "-journal"].map(|suffix| format!("{DATABASE}{suffix}"));
         for file in &files {
             std::fs::write(dir.join(file), file).unwrap();
+            assert!(everyone_can_read(&dir.join(file)));
         }
+        let outside = local.join("other");
+        std::fs::write(&outside, b"untouched").unwrap();
+        std::fs::hard_link(&outside, dir.join("link")).unwrap();
+        prepare(&local).unwrap();
+        assert!(everyone_can_read(&local));
+        std::fs::remove_file(dir.join("link")).unwrap();
+        assert!(everyone_can_read(&outside));
+        // A private root means there is no second walk.
+        let moved_in = dir.join("moved-in");
+        std::fs::rename(&outside, &moved_in).unwrap();
+        prepare(&local).unwrap();
+        assert!(everyone_can_read(&moved_in));
         profile.set_aside().unwrap();
         drop(profile);
         let writer = Writer::acquire(&dir.join(DATABASE)).unwrap();
         let backup = writer.lost().unwrap().unwrap();
         let mut entries = vec![
+            "lalia-profiles".into(),
             home.to_owned(),
             format!("{home}/{DATABASE}.writer"),
             format!("{home}/lost-database"),
@@ -1078,6 +1095,7 @@ mod tests {
         for file in files {
             let moved = format!("{home}/{backup}/{file}");
             assert_eq!(std::fs::read_to_string(local.join(&moved)).unwrap(), file);
+            assert!(!everyone_can_read(&local.join(&moved)));
             assert!(!dir.join(file).try_exists().unwrap());
             entries.push(moved);
         }

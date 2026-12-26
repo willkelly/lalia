@@ -1,110 +1,121 @@
 // The sound worker without devices, for tests on real nodes.
 import 'dart:async';
 import 'dart:ffi';
-import 'dart:isolate';
+import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-final class _Poll extends Struct {
-  @Int32()
-  external int fd;
-  @Int16()
-  external int events;
-  @Int16()
-  external int revents;
+// backend/voice/line.h. Only this test plays the runner's part in Dart.
+typedef _Bytes = IntPtr Function(Pointer<Void>, Pointer<Uint8>, UintPtr);
+typedef _Transfer = int Function(Pointer<Void>, Pointer<Uint8>, int);
+typedef _Wake = Void Function(Pointer<Void>);
+typedef _Wakes =
+    Void Function(Pointer<Void>, Pointer<NativeFunction<_Wake>>, Pointer<Void>);
+
+final class _Line extends Struct {
+  external Pointer<Void> end;
+  external Pointer<NativeFunction<_Bytes>> read;
+  external Pointer<NativeFunction<_Bytes>> write;
+  external Pointer<NativeFunction<_Wakes>> wakes;
+  external Pointer<NativeFunction<_Wake>> again;
+  external Pointer<NativeFunction<_Wake>> stop;
+  external Pointer<NativeFunction<_Wake>> drop;
 }
 
-/// The word that an open microphone runs, and the socket it goes to.
-typedef Sound = (int, Uint8List);
+final _take =
+    DynamicLibrary.open(
+      Platform.environment['LALIA_API_LIB'] ??
+          '../target/debug/liblalia_api.so',
+    ).lookupFunction<
+      Bool Function(Uint64, Uint64, Pointer<_Line>),
+      bool Function(int, int, Pointer<_Line>)
+    >('lalia_take_voice');
 
-/// Like `voice_run`, without devices: is ready at once, opens the microphone
-/// when asked, and ends with its sockets. It runs only when
-/// the test says so by [hear]. Stands in an isolate of its own, because it
-/// waits.
-void _worker((int, int) sockets, SendPort open) {
-  final c = DynamicLibrary.process();
-  final poll = c
-      .lookupFunction<
-        Int32 Function(Pointer<_Poll>, UnsignedLong, Int32),
-        int Function(Pointer<_Poll>, int, int)
-      >('poll');
-  final read = c
-      .lookupFunction<
-        IntPtr Function(Int32, Pointer<Uint8>, UintPtr),
-        int Function(int, Pointer<Uint8>, int)
-      >('read');
-  final write = c
-      .lookupFunction<
-        IntPtr Function(Int32, Pointer<Uint8>, UintPtr),
-        int Function(int, Pointer<Uint8>, int)
-      >('write');
-  final close = c.lookupFunction<Int32 Function(Int32), int Function(int)>(
-    'close',
+/// An open microphone, waiting for [hear].
+typedef Sound = void Function(int state);
+void hear(Sound sound) => sound(2);
+
+/// Like `voice_run`: ready at once, opens the microphone when asked, and
+/// ends with its lines. The wake can come from any thread.
+class _Worker {
+  _Worker(this.lines, this.opened) {
+    final control = lines.ref;
+    control.wakes
+        .asFunction<
+          void Function(
+            Pointer<Void>,
+            Pointer<NativeFunction<_Wake>>,
+            Pointer<Void>,
+          )
+        >()(control.end, wake.nativeFunction, nullptr);
+  }
+
+  final Pointer<_Line> lines;
+  final void Function(Sound) opened;
+  Sound? newest;
+  final done = Completer<void>();
+  late final wake = NativeCallable<_Wake>.listener(
+    (Pointer<Void> _) => _pump(),
   );
-  final (control, packets) = sockets;
-  using((arena) {
-    final wait = arena<_Poll>()
-      ..ref.fd = control
-      ..ref.events = 1;
-    final buffer = arena<Uint8>(2048);
+  final buffer = calloc<Uint8>(2048);
+  final pending = <int>[];
 
-    /// Null at the end. A frame is written at once, so it comes at once.
-    Uint8List? next(int size) {
-      // A signal interrupts it: Dart's profiler sends them.
-      while (poll(wait, 1, -1) != 1) {}
-      if (read(control, buffer, size) != size) return null;
-      return Uint8List.fromList(buffer.asTypedList(size));
-    }
+  void _say(int tag, Uint8List join, List<int> fields) {
+    if (done.isCompleted) return;
+    final frame = [0, 9 + fields.length, tag, ...join, ...fields];
+    buffer.asTypedList(2048).setAll(0, frame);
+    final control = lines.ref;
+    final write = control.write.asFunction<_Transfer>();
+    final count = write(control.end, buffer, frame.length);
+    if (count == 0) return close();
+    expect(count, frame.length);
+  }
 
-    void say(int tag, Uint8List join, List<int> fields) {
-      final frame = [0, 9 + fields.length, tag, ...join, ...fields];
-      buffer.asTypedList(2048).setAll(0, frame);
-      write(control, buffer, frame.length);
-    }
-
-    while (true) {
-      final prefix = next(2);
-      if (prefix == null) break;
-      final frame = next(prefix[0] << 8 | prefix[1]);
-      if (frame == null) break;
-      final join = frame.sublist(1, 9);
-      switch (frame[0]) {
-        case 1:
-          say(16, join, [...Uint8List(16), 1]);
-        case 2:
-          say(17, join, [...frame.sublist(9, 17), 1]);
-        case 3 when frame.last == 1:
-          final request = frame.sublist(9, 17);
-          open.send((
-            control,
-            Uint8List.fromList([0, 9 + 9, 17, ...join, ...request, 2]),
-          ));
+  void _pump() {
+    // Another wake may already have been queued when the worker ended.
+    if (done.isCompleted) return;
+    final control = lines.ref;
+    final read = control.read.asFunction<_Transfer>();
+    while (!done.isCompleted) {
+      final count = read(control.end, buffer, 2048);
+      if (count == 0) return close();
+      if (count < 0) return;
+      pending.addAll(buffer.asTypedList(count));
+      while (!done.isCompleted && pending.length >= 2) {
+        final end = 2 + (pending[0] << 8 | pending[1]);
+        if (pending.length < end) break;
+        final frame = Uint8List.fromList(pending.sublist(2, end));
+        pending.removeRange(0, end);
+        final join = frame.sublist(1, 9);
+        switch (frame[0]) {
+          case 1:
+            _say(16, join, [...Uint8List(16), 1]);
+          case 2:
+            _say(17, join, [...frame.sublist(9, 17), 1]);
+          case 3 when frame.last == 1:
+            final request = frame.sublist(9, 17);
+            void sound(int state) => _say(17, join, [...request, state]);
+            newest = sound;
+            opened(sound);
+        }
       }
     }
-  });
-  close(control);
-  close(packets);
-}
+  }
 
-/// On its own, because the closure is sent with all that it can see.
-Future<void> _start((int, int) sockets, SendPort open) =>
-    Isolate.run(() => _worker(sockets, open));
-
-/// An open microphone gives its first sound.
-void hear(Sound sound) {
-  final (socket, word) = sound;
-  final write = DynamicLibrary.process()
-      .lookupFunction<
-        IntPtr Function(Int32, Pointer<Uint8>, UintPtr),
-        int Function(int, Pointer<Uint8>, int)
-      >('write');
-  using((arena) {
-    final bytes = arena<Uint8>(word.length);
-    bytes.asTypedList(word.length).setAll(0, word);
-    expect(write(socket, bytes, word.length), word.length);
-  });
+  void close() {
+    if (done.isCompleted) return;
+    done.complete();
+    for (var i = 0; i < 2; i++) {
+      final line = lines[i];
+      // Dropping the end also unregisters the wake.
+      line.drop.asFunction<void Function(Pointer<Void>)>()(line.end);
+    }
+    wake.close();
+    calloc.free(buffer);
+    calloc.free(lines);
+  }
 }
 
 /// The runner of this process: a worker for each join, of every node in it.
@@ -118,11 +129,17 @@ class VoiceWorkers {
       }
       if (call case MethodCall(
         method: 'joined',
-        arguments: [final int control, final int packets],
+        arguments: [final int session, final int join],
       )) {
-        final worker = _start((control, packets), _opened.sendPort);
-        _running.add(worker);
-        unawaited(worker.whenComplete(() => _running.remove(worker)));
+        final lines = calloc<_Line>(2);
+        if (!_take(session, join, lines)) {
+          calloc.free(lines);
+          return _runner.codec.encodeSuccessEnvelope(false);
+        }
+        final key = (session, join);
+        final worker = _Worker(lines, _opened.add);
+        _running[key] = worker;
+        unawaited(worker.done.future.whenComplete(() => _running.remove(key)));
       }
       return _runner.codec.encodeSuccessEnvelope(true);
     });
@@ -130,8 +147,8 @@ class VoiceWorkers {
 
   static const _runner = MethodChannel('lalia/voice');
   final TestDefaultBinaryMessenger _messenger;
-  final _opened = ReceivePort();
-  final _running = <Future<void>>{};
+  final _opened = StreamController<Sound>();
+  final _running = <(int, int), _Worker>{};
 
   /// Which effects the app asked for last, in the order of the worker.
   List<bool>? effects;
@@ -139,23 +156,12 @@ class VoiceWorkers {
   /// Whether the app has a runner at all.
   var present = true;
 
-  /// Each microphone that is opened. It waits for [hear].
-  late final Stream<Sound> opened = _opened.cast<Sound>().map((sound) {
-    _newest[_join(sound)] = sound;
-    return sound;
-  });
-
-  /// The newest opening of each join.
-  final _newest = <BigInt, Sound>{};
-  static BigInt _join(Sound sound) => sound.$2
-      .sublist(3, 11)
-      .fold(BigInt.zero, (n, byte) => n << 8 | BigInt.from(byte));
+  Stream<Sound> get opened => _opened.stream;
+  int get running => _running.length;
 
   /// The open microphone of [join] ends, for a reason of the worker's own.
-  void fail(BigInt join, int why) {
-    final (socket, word) = _newest[join]!;
-    hear((socket, Uint8List.fromList(word)..last = why));
-  }
+  void fail(BigInt session, BigInt join, int why) =>
+      _running[(session.toInt(), join.toInt())]!.newest!(why);
 
   /// What the runner says to the app.
   Future<void> say(String what, List<Object?> list) =>
@@ -165,11 +171,14 @@ class VoiceWorkers {
         null,
       );
 
-  /// All that run now have ended with their sockets.
-  Future<void> ended() => Future.wait([..._running]);
+  Future<void> ended() =>
+      Future.wait([for (final w in _running.values) w.done.future]);
 
   void close() {
     _messenger.setMockMessageHandler(_runner.name, null);
-    _opened.close();
+    for (final worker in _running.values) {
+      worker.close();
+    }
+    unawaited(_opened.close());
   }
 }

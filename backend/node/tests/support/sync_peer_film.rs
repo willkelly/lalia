@@ -1,20 +1,22 @@
 //! Films that a person opens while the history goes on. A film can be read
 //! exactly as long as its row can, or as its bytes come, and whoever waits for
 //! one hears the end.
+#[path = "film_stream.rs"]
+mod film_stream;
+
 use super::features::Pick;
 use super::files::{NO_ROOM, content_of, key};
 use super::worker::{waits, waits_or};
 use super::*;
 use lalia_core::{Bytes, FileKey, FileRow};
-use lalia_node::film::{FilmSource, Loaded, serve};
+use lalia_node::film::{FilmSource, Loaded};
 use lalia_proto::ids::BlobHash;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-/// The socket, and what the core says of the loading.
-struct Player(UnixStream, watch::Receiver<Loaded>);
+/// The stream, and what the core says of the loading.
+struct Player(film_stream::Stream, watch::Receiver<Loaded>);
 
 type Answer = Result<Option<Player>, String>;
 /// It holds the node, so it must end with the film.
@@ -178,8 +180,7 @@ async fn open(node: &Arc<Node>, key: &FileKey) -> Answer {
     let film = node.film_when_here(key).await.map_err(|e| e.to_string())?;
     Ok(film.map(|film| {
         let loaded = film.loaded();
-        let (socket, _) = serve(film).unwrap();
-        Player(UnixStream::from_std(socket).unwrap(), loaded)
+        Player(film_stream::open(film), loaded)
     }))
 }
 

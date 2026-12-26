@@ -355,9 +355,9 @@ impl History {
         let Some(number) = mine(&view).map(|s| s.sound.unwrap().number) else {
             return;
         };
-        let socket = node.voice().take_recording(number).expect("a new choice");
+        let line = node.voice().take_recording(number).expect("a new choice");
         assert!(node.voice().take_recording(number).is_none());
-        voice.recorder = Some(Recorder::start(number, socket));
+        voice.recorder = Some(Recorder::start(number, line));
         share.sound = Some(Sound {
             number,
             app,

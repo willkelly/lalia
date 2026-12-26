@@ -41,6 +41,7 @@ resolver = "2"
 
 [features]
 capture = [
+    "windows/Win32_UI_Shell",
     "dep:kodecs-v4l",
     "dep:x11rb",
     "dep:zune-jpeg",

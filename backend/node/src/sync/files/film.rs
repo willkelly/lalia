@@ -43,7 +43,7 @@ struct Own {
     node: Weak<Node>,
     key: FileKey,
     at: OwnPath,
-    original: crate::sync::folders::walk::Place,
+    original: crate::sync::folders::walk::Original,
 }
 
 enum Playing {
@@ -409,7 +409,7 @@ impl Own {
         let end = offset + u64::from(len);
         let read = node
             .files
-            .own_bytes(&self.at, share.root, Some(self.original), offset..end);
+            .own_bytes(&self.at, share.root, Some(&self.original), offset..end);
         let (_, bytes) = read.await.map_err(Error::other)?;
         Ok(bytes.into())
     }

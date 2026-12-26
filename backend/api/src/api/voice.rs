@@ -8,7 +8,7 @@ use flutter_rust_bridge::frb;
 use lalia_node::sync::Node;
 use lalia_node::sync::app::Directory;
 use lalia_node::voice::{
-    App, Command, FilmId, Mic, Notice, Person, Pictures, Place, Press, Shared, Sign, Sound,
+    App, Command, End, FilmId, Mic, Notice, Person, Pictures, Place, Press, Shared, Sign, Sound,
     SoundOffer, Tile, Unheard, View, Waits, Way,
 };
 use lalia_node::{
@@ -22,8 +22,7 @@ use super::{FeatureDto, FileKeyDto, SessionRuntime, get_session, parse_hex32, ru
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceSoundDto {
-    /// Take the sockets with [`voice_sockets`] and start the worker, or wait
-    /// for its devices.
+    /// The sound worker has not begun, or it waits for its devices.
     Starting,
     Running,
     /// No microphone could be opened. The others can still be heard.
@@ -166,7 +165,7 @@ pub struct SoundAppDto {
 /// The app that is heard with my screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MySoundDto {
-    /// Of this choice, for [`sound_socket`].
+    /// Of this choice.
     pub number: u64,
     pub app: SoundAppDto,
     /// It has something to play now.
@@ -289,12 +288,6 @@ pub struct VoiceFrameDto {
     /// Only places with somebody else in them.
     pub places: Vec<VoicePlaceDto>,
     pub notice: Option<VoiceNoticeDto>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VoiceSocketsDto {
-    pub control: i32,
-    pub packets: i32,
 }
 
 #[frb(ignore)]
@@ -725,18 +718,15 @@ pub fn do_reset_places(session_id: u64) -> Result<(), String> {
     send(session_id, Command::ResetPlaces)
 }
 
-/// The two sockets for the sound worker of a join. They can be taken once
-/// and belong to the caller, who must close both; voice then ends. Empty:
-/// that join is over, or somebody took them.
+pub(crate) fn take_voice(session_id: u64, join: u64) -> Option<[End; 2]> {
+    node(session_id).ok()?.voice().take_lines(join)
+}
+
+/// Nobody here makes the sound of this join, so it fails. Nothing happens if
+/// its worker already has it.
 #[frb(sync)]
-pub fn voice_sockets(session_id: u64, join: u64) -> Result<Option<VoiceSocketsDto>, String> {
-    #[cfg(unix)]
-    use std::os::fd::IntoRawFd;
-    let sockets = node(session_id)?.voice().take_sockets(join);
-    Ok(sockets.map(|[control, packets]| VoiceSocketsDto {
-        control: control.into_raw_fd(),
-        packets: packets.into_raw_fd(),
-    }))
+pub fn refuse_voice(session_id: u64, join: u64) {
+    drop(take_voice(session_id, join));
 }
 
 /// Opens the dialog of the desktop, in which the person picks a screen.
@@ -759,15 +749,15 @@ pub fn do_share_sound(session_id: u64, app: Option<SoundAppDto>) -> Result<(), S
     send(session_id, Command::ShareSound(app))
 }
 
-/// The socket for the recording of [`MySoundDto`] with this number. It can be
-/// taken once and belongs to the caller, who must close it; the sound then
-/// ends. Empty: another choice came, or somebody took it.
+pub(crate) fn take_app_sound(session_id: u64, number: u64) -> Option<End> {
+    node(session_id).ok()?.voice().take_recording(number)
+}
+
+/// Nobody here records the app of [`MySoundDto`] with this number, so its
+/// sound ends. Nothing happens if somebody already does.
 #[frb(sync)]
-pub fn sound_socket(session_id: u64, number: u64) -> Result<Option<i32>, String> {
-    #[cfg(unix)]
-    use std::os::fd::IntoRawFd;
-    let socket = node(session_id)?.voice().take_recording(number);
-    Ok(socket.map(|socket| socket.into_raw_fd()))
+pub fn refuse_app_sound(session_id: u64, number: u64) {
+    drop(take_app_sound(session_id, number));
 }
 
 /// How loud I hear the app that this device shares, 0 to 200. Until the app

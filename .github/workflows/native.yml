@@ -194,6 +194,11 @@ jobs:
         run: |
           cmake --build app/build/windows/x64 --config Release --target desktop_data_test
           app/build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
+      - name: Check Windows app sound with synthetic processes and samples
+        if: always() && matrix.system == 'windows'
+        run: |
+          cmake --build app/build/windows/x64 --config Release --target app_sound_check
+          app/build/windows/x64/app_sound_check/Release/app_sound_check.exe
       # The same window with a core that writes down what it is asked to take.
       # It replaces the app in the build folder, which is packed by now.
       - name: Build the window for the check of files and pictures

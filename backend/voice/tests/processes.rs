@@ -1,7 +1,7 @@
 //! Three whole nodes in three processes talk to each other. Everything between
 //! the microphone and the speaker is real except those two: the microphone
 //! is a tone, and the speaker looks for the tones of the others.
-#![cfg(all(feature = "opus", unix))]
+#![cfg(feature = "opus")]
 #[path = "../../test_common.rs"]
 #[allow(dead_code)]
 mod test_common;
@@ -9,8 +9,6 @@ mod test_common;
 use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::ptr::{from_mut, from_ref, null};
@@ -29,9 +27,10 @@ use test_common::*;
 use tokio::sync::watch;
 
 /// The engine of the app comes with this crate.
-use lalia_voice as _;
+use lalia_voice::line::{End, Line};
 
 const ROLE: &str = "LALIA_TEST_VOICE";
+const DIRECTORY: &str = "LALIA_TEST_VOICE_DIRECTORY";
 const SERVICE: u8 = 250;
 const BLOCK: usize = 480;
 /// Far enough apart for a window of 40 ms.
@@ -49,8 +48,6 @@ struct State {
     request: u64,
     live: bool,
     capture: bool,
-    write_control: bool,
-    write_media: bool,
     sending: bool,
 }
 
@@ -58,7 +55,7 @@ const DUPLEX: u8 = 2;
 const MIC_READY: u8 = 4;
 
 unsafe extern "C" {
-    fn lalia_device_create(control: i32, media: i32) -> *mut c_void;
+    fn lalia_device_create(lines: *const [Line; 2]) -> *mut c_void;
     fn lalia_device_destroy(device: *mut c_void);
     fn lalia_device_pump(device: *mut c_void, state: *mut State) -> bool;
     fn lalia_device_event(device: *mut c_void, state: *const State, event: u8) -> bool;
@@ -156,15 +153,15 @@ fn stands(window: &[f32], own: usize) -> bool {
 }
 
 /// `Worker::run` of the app with a clock in place of PulseAudio. It ends
-/// when the node closes the sockets.
-fn play(sockets: [UnixStream; 2], own: usize, heard: &watch::Sender<Heard>) {
+/// when the node drops the lines.
+fn play(lines: [End; 2], own: usize, heard: &watch::Sender<Heard>) {
     let tone = TONES[own];
     let state = &mut State::default();
-    let [control, media] = sockets.each_ref().map(AsRawFd::as_raw_fd);
-    // SAFETY: both descriptors live until after `destroy`, every pointer is
+    let lines = lines.map(Line::from);
+    // SAFETY: both lines live until after `destroy`, every pointer is
     // to a local of the right layout, and one thread makes all the calls.
     unsafe {
-        let device = lalia_device_create(control, media);
+        let device = lalia_device_create(&lines);
         assert!(!device.is_null());
         let start = Instant::now();
         let (mut ticks, mut asked, mut phase) = (0u32, 0, 0f32);
@@ -225,6 +222,9 @@ fn play(sockets: [UnixStream; 2], own: usize, heard: &watch::Sender<Heard>) {
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
         }
         lalia_device_destroy(device);
+        for line in lines {
+            line.drop();
+        }
     }
     heard.send_modify(|heard| heard.tones = [false; TONES.len()]);
 }
@@ -280,8 +280,9 @@ async fn person() {
     };
     let role: Vec<&str> = role.split(' ').collect();
     let seed: u8 = role[0].parse().unwrap();
-    let ports = role[2..].iter().map(|port| port.parse().unwrap());
-    let node = open(Path::new(role[1]), seed, ports.collect()).await;
+    let ports = role[1..].iter().map(|port| port.parse().unwrap());
+    let dir = std::env::var_os(DIRECTORY).unwrap();
+    let node = open(Path::new(&dir), seed, ports.collect()).await;
     let mut view = node.voice().view();
     let (_, mut heard) = watch::channel(Heard::default());
     let mut worker = None;
@@ -313,10 +314,10 @@ async fn person() {
                 }));
                 until("in", &mut view, |v| v.mine.is_some()).await;
                 let number = view.borrow().mine.as_ref().unwrap().number;
-                let sockets = node.voice().take_sockets(number).unwrap();
+                let lines = node.voice().take_lines(number).unwrap();
                 let (tx, rx) = watch::channel(Heard::default());
                 heard = rx;
-                worker = Some(std::thread::spawn(move || play(sockets, me, &tx)));
+                worker = Some(std::thread::spawn(move || play(lines, me, &tx)));
                 let runs =
                     |v: &Arc<View>| v.mine.as_ref().is_some_and(|m| m.sound == Sound::Running);
                 until("running", &mut view, runs).await;
@@ -397,10 +398,11 @@ impl Drop for Person {
 impl Person {
     fn start(dir: &Path, seed: u8, ports: [u16; 3]) -> Self {
         let [a, b, c] = ports;
-        let role = format!("{seed} {} {a} {b} {c}", dir.display());
+        let role = format!("{seed} {a} {b} {c}");
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["person", "--exact", "--nocapture"])
             .env(ROLE, role)
+            .env(DIRECTORY, dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

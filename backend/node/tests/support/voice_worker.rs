@@ -1,13 +1,14 @@
 //! The app's end of a sound worker. Its microphone and its speaker are lists
 //! of packets, and everything else follows `backend/voice/engine/device.rs`.
+use lalia_node::voice::Near;
+use lalia_voice::line::End;
 use lalia_voice::wire::{
     DeviceOutput, Frame, Kind, Lane, Message, Microphone, Packet, Reader, Route,
 };
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Write};
 use std::num::NonZeroU64 as Serial;
 use std::time::Duration;
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
 /// From whom, how loud, from which place, the number of the packet and its
@@ -42,33 +43,25 @@ pub enum Act {
     Second,
 }
 
-/// Dropping it closes both sockets, as a worker that dies does.
+/// Dropping it ends both lines, as a worker that dies does.
 pub struct Worker {
     pub heard: watch::Receiver<Heard>,
     acts: mpsc::UnboundedSender<Act>,
     asked: u64,
 }
 
-struct Now<'a>(&'a UnixStream);
-
-impl Read for Now<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.try_read(buf)
-    }
-}
-
-async fn next(socket: &UnixStream, reader: &mut Reader) -> io::Result<Frame> {
+async fn next(line: &Near, reader: &mut Reader) -> io::Result<Frame> {
     loop {
-        match reader.read(Now(socket)) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => socket.readable().await?,
+        match reader.read(line.end()) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => line.ready(false).await,
             result => return result,
         }
     }
 }
 
 struct Device {
-    control: UnixStream,
-    packets: UnixStream,
+    control: Near,
+    packets: Near,
     route: Route,
     call: Option<Serial>,
     output: DeviceOutput,
@@ -91,11 +84,8 @@ struct App {
 }
 
 impl Worker {
-    pub fn start(sockets: [std::os::unix::net::UnixStream; 2], route: Route) -> Self {
-        let [control, packets] = sockets.map(|s| {
-            s.set_nonblocking(true).unwrap();
-            UnixStream::from_std(s).unwrap()
-        });
+    pub fn start(lines: [End; 2], route: Route) -> Self {
+        let [control, packets] = lines.map(Near::from);
         let (tx, heard) = watch::channel(Heard::default());
         let (acts, mut asked) = mpsc::unbounded_channel();
         let mut device = Device {
@@ -182,17 +172,16 @@ impl Device {
             generation,
             message,
         };
-        let socket = match frame.lane() {
+        let line = match frame.lane() {
             Lane::Encoded => &self.packets,
             Lane::ToRunner | Lane::ToPeer | Lane::Received | Lane::Shared => &self.control,
         };
         let raw = frame.encode().unwrap();
         let mut raw = raw.as_ref();
         while !raw.is_empty() {
-            socket.writable().await.unwrap();
-            match socket.try_write(raw) {
+            match line.end().write(raw) {
                 Ok(n) => raw = &raw[n..],
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => line.changed().await,
                 // The node left meanwhile.
                 Err(_) => return,
             }

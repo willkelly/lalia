@@ -33,38 +33,35 @@ class AppSound {
   }
 
   /// [sound] goes with my screen now, null for none. The runner records it
-  /// until the core closes the other end of [take]. If it cannot, [close]
-  /// tells the core.
+  /// until the core of this [session] ends the line that it takes there. If it
+  /// cannot, [refuse] tells the core.
   void follow(
     MySoundDto? sound, {
-    required int? Function(BigInt number) take,
-    required void Function(int socket) close,
+    required BigInt session,
+    required void Function(BigInt number) refuse,
   }) {
-    if (sound?.number == _number) return;
-    _number = sound?.number;
-    if (sound == null) return;
-    if (take(sound.number) case final socket?) {
-      unawaited(_record(sound, socket, close));
-    }
+    if (sound == null || sound.number == _number) return;
+    _number = sound.number;
+    unawaited(_record(session, sound, refuse));
   }
 
   Future<void> _record(
+    BigInt session,
     MySoundDto sound,
-    int socket,
-    void Function(int socket) close,
+    void Function(BigInt number) refuse,
   ) async {
     try {
       await _channel.invokeMethod<void>('record', [
-        socket,
+        session.toInt(),
         sound.number.toInt(),
         sound.app.name,
         sound.app.program,
       ]);
     } on MissingPluginException {
-      close(socket);
+      refuse(sound.number);
     } on PlatformException catch (e) {
       debugPrint('sound of an app: $e');
-      close(socket);
+      refuse(sound.number);
     }
   }
 }

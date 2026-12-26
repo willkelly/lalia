@@ -277,3 +277,51 @@ async fn read_captured(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Captur
         _ => return Err(io::ErrorKind::InvalidData.into()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Capture, Codec, Desk, IoFuture, Refused, Source};
+    use tokio::sync::oneshot;
+
+    struct Picker {
+        asked: mpsc::UnboundedSender<oneshot::Sender<Refused>>,
+    }
+
+    impl Source for Picker {
+        fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
+            Box::pin(async move {
+                let (answer, wait) = oneshot::channel();
+                self.asked.send(answer).unwrap();
+                Ok(Err(wait.await.map_err(io::Error::other)?))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_the_picker_or_the_app_before_a_choice() {
+        for stop in [false, true] {
+            let (asked, mut questions) = mpsc::unbounded_channel();
+            let desk = Desk::new(Handle::current(), Codec::Software, move || {
+                Box::new(Picker {
+                    asked: asked.clone(),
+                }) as Box<dyn Source>
+            });
+            let (mut app, helper) = tokio::io::duplex(WAITING);
+            let (input, output) = tokio::io::split(helper);
+            let running = tokio::spawn(async move { serve(&desk, input, output).await });
+            write_demand(&mut app, Demand::default()).await.unwrap();
+            let mut answer = questions.recv().await.unwrap();
+            if stop {
+                app.shutdown().await.unwrap();
+                answer.closed().await;
+            } else {
+                assert!(answer.send(Refused::Cancelled).is_ok());
+                assert_eq!(read_captured(&mut app).await.unwrap(), Captured::Cancelled);
+            }
+            assert_eq!(app.read(&mut [0]).await.unwrap(), 0);
+            running.await.unwrap().unwrap();
+            assert!(questions.recv().await.is_none());
+        }
+    }
+}

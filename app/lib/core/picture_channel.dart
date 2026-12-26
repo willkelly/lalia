@@ -32,12 +32,17 @@ class ChannelPictures implements PictureDevice {
   }
 
   Future<int?> _start(String device, BigInt stream, _Shared shared) async {
-    final address = feed(device, stream);
-    if (address == null) {
-      _open.remove((device, stream));
+    try {
+      final address = feed(device, stream);
+      if (address == null) return null;
+      return shared.texture = await _runner.invokeMethod<int>('open', address);
+    } on PlatformException catch (error) {
+      if (error.code != 'texture') rethrow;
       return null;
+    } finally {
+      // Without a texture no view will call close.
+      if (shared.texture == null) _open.remove((device, stream));
     }
-    return shared.texture = await _runner.invokeMethod<int>('open', address);
   }
 
   @override

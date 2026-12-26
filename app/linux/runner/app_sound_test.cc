@@ -5,7 +5,6 @@
 #include <gio/gio.h>
 #include <pulse/pulseaudio.h>
 #include <sys/prctl.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -33,10 +32,11 @@ bool put(uint32_t kind, uint32_t stream, uint32_t count, uint64_t now) {
 }  // namespace
 
 extern "C" {
-LaliaRecording* __wrap_lalia_recording_create(int, uint64_t) {
+LaliaRecording* __wrap_lalia_recording_create(const LaliaLine*, uint64_t) {
   return reinterpret_cast<LaliaRecording*>(&recording);
 }
 void __wrap_lalia_recording_destroy(LaliaRecording*) {}
+bool __wrap_lalia_recording_pump(LaliaRecording*) { return true; }
 bool __wrap_lalia_recording_hear(LaliaRecording*, uint32_t stream,
                                  const float (*sound)[2], size_t count,
                                  uint64_t now) {
@@ -181,17 +181,17 @@ int main(int count, char** words) {
     return 0;
   }
   if (count != 3) return 2;
-  int sockets[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
-    return 2;
+  LaliaLine lines[2];
+  lalia_line_pair(lines);
   // Whoever reads this decides when it ends.
-  std::thread end([core = sockets[0]] {
+  std::thread end([core = lines[0]] {
     char byte;
     while (read(STDIN_FILENO, &byte, 1) > 0) {
     }
-    shutdown(core, SHUT_RDWR);
+    core.drop(core.end);
   });
-  record_app(sockets[1], 7, {words[1], words[2]});
+  record_app(lines[1], 7, {words[1], words[2]});
+  lines[1].drop(lines[1].end);
   fclose(stdout);
   end.join();
   return 0;

@@ -5,9 +5,10 @@
 #ifdef LALIA_MEDIA
 #include "app_sound_channel.h"
 #include "picture_channel.h"
-#include "player.h"
+#include "player_channel.h"
 #include "screen_awake.h"
 #include "voice_channel.h"
+#include "voice_devices.h"
 #endif
 
 #include <flutter_linux/flutter_linux.h>
@@ -619,7 +620,9 @@ static void my_application_activate(GApplication* application) {
   register_path_chooser(view, window);
   register_notifications(view, application);
 #ifdef LALIA_MEDIA
-  register_voice(view, register_player(view));
+  auto panel = std::make_shared<VoicePanel>();
+  auto bus = register_player(view, [panel] { panel->wake(); });
+  register_voice(view, std::move(bus), std::move(panel));
   register_pictures(view);
   register_app_sound(view);
 #endif

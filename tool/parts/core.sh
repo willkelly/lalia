@@ -35,7 +35,7 @@ check() {
     fi
     cat "$log"
 }
-for group in "${groups[@]}" files::save::windows files::save::tests link_timer::sleep; do
+for group in "${groups[@]}" files::save::windows files::save::tests files::save::publish link_timer::sleep; do
     check lalia-node "$group" --lib "$group"
 done
 for group in writer_and_backup_inherit_local_access_rules ports_are_only_for_copies_without_relays \

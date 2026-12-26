@@ -18,6 +18,7 @@ pub use lalia_proto::live::{
 use lalia_proto::live::{TimeAnswer, TimeAsk};
 use lalia_proto::trust::Trust;
 use lalia_screen::{Feed, Screen};
+pub use lalia_voice::line::{End, Line as SoundLine};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -26,12 +27,13 @@ use crate::sync::Node;
 use crate::tasks::NodeTasks;
 
 mod line;
+mod near;
 mod places;
 mod recording;
 mod screen;
-mod socket;
 mod worker;
 
+pub use near::Near;
 pub use screen::Stream;
 use screen::{FromScreen, Screens, Watched};
 
@@ -39,7 +41,6 @@ pub(crate) use line::Lines;
 use line::{FromLink, Line, Packet};
 use places::Places;
 use recording::Recording;
-use socket::AppSocket;
 use worker::{Heard, HeardApp, Said, Worker};
 
 pub const MAX_VOLUME: u8 = 200;
@@ -51,7 +52,7 @@ const BEHIND: usize = 1024;
 /// The sound worker of my join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
-    /// The app has not taken the sockets yet, or the devices still open.
+    /// The app has not taken the lines yet, or the devices still open.
     Starting,
     Running,
     /// There is no microphone that could be opened.
@@ -221,8 +222,7 @@ impl Command {
 /// With how long the computer had slept when it was clicked.
 type Click = (Duration, Command);
 
-/// The ends of the sound worker: controls, then packets.
-pub type Sockets = [AppSocket; 2];
+/// What waits until the app takes it, and the number that it is for.
 type Offer<S> = Arc<Mutex<Option<(u64, S)>>>;
 
 fn take<S>(offer: &Offer<S>, number: u64) -> Option<S> {
@@ -230,11 +230,24 @@ fn take<S>(offer: &Offer<S>, number: u64) -> Option<S> {
     Some(offer.take_if(|(of, _)| *of == number)?.1)
 }
 
+#[test]
+fn only_the_matching_offer_transfers_the_line_and_only_once() {
+    let [near, far] = lalia_voice::line::pair();
+    let offer = Arc::new(Mutex::new(Some((7, far))));
+    assert!(take(&offer, 8).is_none());
+    let line = SoundLine::from(take(&offer, 7).unwrap());
+    assert!(take(&offer, 7).is_none());
+    assert!(!near.ready(false));
+    // SAFETY: the successful take gave this test sole ownership.
+    unsafe { line.drop() };
+    assert_eq!(std::io::Read::read(&mut &near, &mut [0]).unwrap(), 0);
+}
+
 pub struct Voice {
     view: watch::Receiver<Arc<View>>,
     commands: Mutex<Option<mpsc::UnboundedSender<Click>>>,
-    offer: Offer<Sockets>,
-    recordings: Offer<AppSocket>,
+    offer: Offer<[End; 2]>,
+    recordings: Offer<End>,
     watched: Watched,
     deadlines: Arc<dyn LinkClock>,
     /// No choice will come any more, and none is on its way to the store.
@@ -393,16 +406,15 @@ impl Voice {
         }
     }
 
-    /// They are given once for each join. Voice stops when the worker closes
-    /// them.
-    pub fn take_sockets(&self, join: u64) -> Option<Sockets> {
+    /// The lines to its sound worker, controls first. They are given once for
+    /// each join. Voice stops when the worker drops them.
+    pub fn take_lines(&self, join: u64) -> Option<[End; 2]> {
         take(&self.offer, join)
     }
 
     /// Whoever takes it records the app of `MySound` with this number, until
-    /// the other end is closed. It is given once. The sound ends when they
-    /// close it.
-    pub fn take_recording(&self, number: u64) -> Option<AppSocket> {
+    /// the line ends. It is given once. The sound ends when they drop it.
+    pub fn take_recording(&self, number: u64) -> Option<End> {
         take(&self.recordings, number)
     }
 
@@ -435,9 +447,9 @@ struct Driver {
     reason: Option<(u64, String)>,
     screens: Screens,
     view: watch::Sender<Arc<View>>,
-    offer: Offer<Sockets>,
+    offer: Offer<[End; 2]>,
     recording: Option<Recording>,
-    recordings: Offer<AppSocket>,
+    recordings: Offer<End>,
     /// My pictures and the sound with them go to these.
     viewers: BTreeSet<Handle>,
     /// In percent, until the app ends.
@@ -458,13 +470,13 @@ impl Driver {
         loop {
             let ready = async {
                 match &self.worker {
-                    Some(worker) => worker.ready().await.is_ok(),
+                    Some(worker) => worker.ready().await,
                     None => std::future::pending().await,
                 }
             };
             let records = async {
                 match &self.recording {
-                    Some(recording) => recording.ready().await.is_ok(),
+                    Some(recording) => recording.ready().await,
                     None => std::future::pending().await,
                 }
             };
@@ -501,10 +513,10 @@ impl Driver {
                         continue;
                     }
                 }
-                _ = ready => if !self.listen() {
+                () = ready => if !self.listen() {
                     continue;
                 },
-                _ = records => if !self.record() {
+                () = records => if !self.record() {
                     continue;
                 },
             }
@@ -702,7 +714,7 @@ impl Driver {
                     if self.woke() {
                         return true;
                     }
-                    // Its answer comes through the other socket, and can be
+                    // Its answer comes through the other line, and can be
                     // later than its first packet.
                     if self.live.mine().map(|m| m.mic) == Some(Mic::Opening(request)) {
                         let open = Ok(());
@@ -808,12 +820,7 @@ impl Driver {
             self.worker = None;
             self.step(Event::SoundFailed);
         }
-        if let Err(error) = self.settle_recording() {
-            tracing::warn!(%error, "no recording of the shared app");
-            if let Some(number) = self.live.wanted(&*self.trust).sound {
-                self.step(Event::ShareSoundFailed(number));
-            }
-        }
+        self.settle_recording();
         let wanted = self.live.wanted(&*self.trust);
         self.screens.settle(&self.live, &wanted, |link| {
             Some(screen::Path(self.links.get(&link)?.pictures.clone()))
@@ -834,19 +841,18 @@ impl Driver {
         self.publish();
     }
 
-    fn settle_recording(&mut self) -> std::io::Result<()> {
+    fn settle_recording(&mut self) {
         let wanted = self.live.wanted(&*self.trust).sound;
         if self.recording.as_ref().map(|r| r.number) == wanted {
-            return Ok(());
+            return;
         }
         self.recording = None;
         *self.recordings.lock().unwrap() = None;
         if let Some(number) = wanted {
-            let (recording, socket) = Recording::open(number)?;
-            *self.recordings.lock().unwrap() = Some((number, socket));
+            let (recording, end) = Recording::open(number);
+            *self.recordings.lock().unwrap() = Some((number, end));
             self.recording = Some(recording);
         }
-        Ok(())
     }
 
     fn sound(&mut self) -> std::io::Result<()> {
@@ -863,8 +869,8 @@ impl Driver {
             Some(worker) => worker,
             empty @ None => {
                 self.seats.clear();
-                let (worker, sockets) = Worker::open(mine.number)?;
-                *self.offer.lock().unwrap() = Some((mine.number, sockets));
+                let (worker, lines) = Worker::open(mine.number)?;
+                *self.offer.lock().unwrap() = Some((mine.number, lines));
                 empty.insert(worker)
             }
         };

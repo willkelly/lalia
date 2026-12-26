@@ -12,24 +12,30 @@ use std::{
         Mutex, PoisonError,
         mpsc::{Receiver, TryRecvError, channel},
     },
-    time::Instant,
 };
 
-struct Timed(Deep);
+type Clock = extern "C" fn() -> i64;
+
+struct Timed {
+    deep: Deep,
+    now: Clock,
+}
 
 impl Strong for Timed {
     fn run(&mut self, input: &Block, output: &mut Block) -> Option<u32> {
-        let start = Instant::now();
-        self.0.run(input, output).ok()?;
-        Some(u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX))
+        let start = (self.now)();
+        self.deep.run(input, output).ok()?;
+        let elapsed = (self.now)().saturating_sub(start);
+        Some(u32::try_from(elapsed).unwrap_or(u32::MAX))
     }
     fn hush(&mut self) {
-        self.0.hush();
+        self.deep.hush();
     }
 }
 
 struct Native {
     noise: Noise<Timed>,
+    now: Clock,
     folder: PathBuf,
     reading: Receiver<Model>,
 }
@@ -73,7 +79,11 @@ impl Native {
     fn arrive(&mut self) {
         if self.noise.state() == State::Loading {
             match self.reading.try_recv() {
-                Ok(model) => self.noise.loaded(Deep::new(&model).ok().map(Timed)),
+                Ok(model) => {
+                    let now = self.now;
+                    self.noise
+                        .loaded(Deep::new(&model).ok().map(|deep| Timed { deep, now }));
+                }
                 Err(TryRecvError::Disconnected) => self.noise.loaded(None),
                 Err(TryRecvError::Empty) => {}
             }
@@ -90,11 +100,12 @@ impl Native {
 
 /// `folder` holds the three files of the model.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn lalia_noise_create(folder: *const c_char) -> Box<Native> {
+unsafe extern "C" fn lalia_noise_create(folder: *const c_char, now: Clock) -> Box<Native> {
     // SAFETY: the worker lends a string that ends with a zero.
     let folder = path(unsafe { CStr::from_ptr(folder) });
     Box::new(Native {
         noise: Noise::default(),
+        now,
         reading: read(&folder),
         folder,
     })
@@ -158,9 +169,13 @@ mod tests {
     /// closed too, when no block comes by.
     #[test]
     fn off_and_on_tries_again_without_a_microphone() {
+        extern "C" fn now() -> i64 {
+            0
+        }
         let folder = PathBuf::from("/there is no model here");
         let mut native = Native {
             noise: Noise::default(),
+            now,
             reading: read(&folder),
             folder,
         };

@@ -7,8 +7,8 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `stream`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `stream`, `take_app_sound`, `take_voice`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Wait until voice differs from the frame `last_number`, 0 for none, and
 /// answer with the newest one. Empty once the session has closed or, after a
@@ -132,16 +132,12 @@ void doPlacePerson({
 void doResetPlaces({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiVoiceDoResetPlaces(sessionId: sessionId);
 
-/// The two sockets for the sound worker of a join. They can be taken once
-/// and belong to the caller, who must close both; voice then ends. Empty:
-/// that join is over, or somebody took them.
-VoiceSocketsDto? voiceSockets({
-  required BigInt sessionId,
-  required BigInt join,
-}) => RustLib.instance.api.crateApiVoiceVoiceSockets(
-  sessionId: sessionId,
-  join: join,
-);
+/// Nobody here makes the sound of this join, so it fails. Nothing happens if
+/// its worker already has it.
+void refuseVoice({required BigInt sessionId, required BigInt join}) => RustLib
+    .instance
+    .api
+    .crateApiVoiceRefuseVoice(sessionId: sessionId, join: join);
 
 /// Opens the dialog of the desktop, in which the person picks a screen.
 void doShareScreen({required BigInt sessionId}) =>
@@ -158,13 +154,13 @@ void doShareSound({required BigInt sessionId, SoundAppDto? app}) => RustLib
     .api
     .crateApiVoiceDoShareSound(sessionId: sessionId, app: app);
 
-/// The socket for the recording of [`MySoundDto`] with this number. It can be
-/// taken once and belongs to the caller, who must close it; the sound then
-/// ends. Empty: another choice came, or somebody took it.
-int? soundSocket({required BigInt sessionId, required BigInt number}) => RustLib
-    .instance
-    .api
-    .crateApiVoiceSoundSocket(sessionId: sessionId, number: number);
+/// Nobody here records the app of [`MySoundDto`] with this number, so its
+/// sound ends. Nothing happens if somebody already does.
+void refuseAppSound({required BigInt sessionId, required BigInt number}) =>
+    RustLib.instance.api.crateApiVoiceRefuseAppSound(
+      sessionId: sessionId,
+      number: number,
+    );
 
 /// How loud I hear the app that this device shares, 0 to 200. Until the app
 /// ends, for all devices of that person.
@@ -379,7 +375,7 @@ class MyShareDto {
 
 /// The app that is heard with my screen.
 class MySoundDto {
-  /// Of this choice, for [`sound_socket`].
+  /// Of this choice.
   final BigInt number;
   final SoundAppDto app;
 
@@ -801,27 +797,8 @@ class VoicePlaceDto {
           people == other.people;
 }
 
-class VoiceSocketsDto {
-  final int control;
-  final int packets;
-
-  const VoiceSocketsDto({required this.control, required this.packets});
-
-  @override
-  int get hashCode => control.hashCode ^ packets.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is VoiceSocketsDto &&
-          runtimeType == other.runtimeType &&
-          control == other.control &&
-          packets == other.packets;
-}
-
 enum VoiceSoundDto {
-  /// Take the sockets with [`voice_sockets`] and start the worker, or wait
-  /// for its devices.
+  /// The sound worker has not begun, or it waits for its devices.
   starting,
   running,
 

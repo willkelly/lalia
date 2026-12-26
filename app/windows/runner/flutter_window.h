@@ -7,8 +7,12 @@
 
 #include <memory>
 
+#ifdef LALIA_APP_SOUND
+#include "app_sound.h"
+#endif
 #include "close_question.h"
 #include "desktop_files.h"
+#include "pictures.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -38,6 +42,13 @@ class FlutterWindow : public Win32Window {
 
   // Takes what is pasted and dropped.
   std::unique_ptr<DesktopFiles> desktop_files_;
+
+  // Shows what others share.
+  std::unique_ptr<Pictures> pictures_;
+
+#ifdef LALIA_APP_SOUND
+  std::unique_ptr<AppSound> app_sound_;
+#endif
 
   // Hides the window at the close and brings it back.
   std::unique_ptr<flutter::MethodChannel<>> window_channel_;

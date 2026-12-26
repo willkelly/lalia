@@ -408,13 +408,18 @@ class VoiceGestures extends ScreenFeature {
     },
   );
 
+  void _loseMic(Device d, int why) => workers.fail(
+    d.core.inner.opened.sessionId,
+    d.store.state.voice!.mine!.join,
+    why,
+  );
+
   /// With no other one to take its place.
   late final _fail = Gesture<int>(
     'the microphone goes away',
     when: (w, d) => caller(d).open,
-    window: (d, why) async =>
-        workers.fail(d.store.state.voice!.mine!.join, why),
-    headless: (d, why) => workers.fail(d.store.state.voice!.mine!.join, why),
+    window: (d, why) async => _loseMic(d, why),
+    headless: _loseMic,
     deed: (w, d, press) async {
       final (word, why) = w.pick(const [
         (0, told.Unheard.failed),

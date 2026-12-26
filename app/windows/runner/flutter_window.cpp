@@ -31,6 +31,11 @@ bool FlutterWindow::OnCreate() {
   desktop_files_ = std::make_unique<DesktopFiles>(
       flutter_controller_->engine()->messenger(),
       flutter_controller_->view()->GetNativeWindow());
+  pictures_ = std::make_unique<Pictures>(flutter_controller_->engine());
+#ifdef LALIA_APP_SOUND
+  app_sound_ = std::make_unique<AppSound>(
+      flutter_controller_->engine()->messenger());
+#endif
   window_channel_ = std::make_unique<flutter::MethodChannel<>>(
       flutter_controller_->engine()->messenger(), "lalia/window",
       &flutter::StandardMethodCodec::GetInstance());
@@ -62,7 +67,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+#ifdef LALIA_APP_SOUND
+  app_sound_ = nullptr;
+#endif
   desktop_files_ = nullptr;
+  pictures_ = nullptr;
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

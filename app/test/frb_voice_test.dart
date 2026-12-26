@@ -19,23 +19,6 @@ import 'support/profiles.dart';
 import 'support/until.dart';
 import 'support/voice_worker.dart';
 
-/// The open sockets of this process between its own parts.
-int _pairs() {
-  final own = {
-    for (final line in File('/proc/net/unix').readAsLinesSync().skip(1))
-      'socket:[${line.trim().split(RegExp(r'\s+'))[6]}]',
-  };
-  var count = 0;
-  for (final file in Directory('/proc/self/fd').listSync()) {
-    try {
-      if (own.contains(Link(file.path).targetSync())) count++;
-    } on FileSystemException {
-      // The one that lists them has gone.
-    }
-  }
-  return count;
-}
-
 void main() {
   // `until` pumps nothing, but the last chat opens only with a new frame.
   LiveTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
@@ -145,12 +128,12 @@ void main() {
       other.dispatch(const DoVoice(ChooseWay(VoiceWayDto.hold)));
       await until(other, (s) => s.voice?.way == VoiceWayDto.hold);
 
-      final before = _pairs();
+      expect(sound.running, 0);
       for (var round = 0; round < 3; round++) {
         await join();
         await sees(isIn);
         expect(find.textContaining('Waiting for others'), findsOneWidget);
-        expect(_pairs(), before + 4, reason: 'both ends of two');
+        expect(sound.running, 1, reason: 'one worker took both lines');
         await tester.sendKeyDownEvent(LogicalKeyboardKey.f9);
         // Its stream is open, and no sound has come.
         expect(await sounds.moveNext(), isTrue);
@@ -167,10 +150,10 @@ void main() {
         await tester.tap(byId('voice:leave'));
         await sees(isOut);
         await sound.ended();
-        expect(_pairs(), before, reason: 'after round $round');
+        expect(sound.running, 0, reason: 'after round $round');
       }
 
-      // Without a runner the app closes the sockets itself, and the core says
+      // Without a runner the app refuses the lines, and the core says
       // that the sound has failed.
       sound.present = false;
       await join();
@@ -178,7 +161,7 @@ void main() {
       expect(find.text(noVoiceWords), findsOneWidget);
       expect(find.textContaining('The sound stopped'), findsNothing);
       expect(find.byTooltip(RegExp('^Join voice')), findsNothing);
-      expect(_pairs(), before);
+      expect(sound.running, 0);
       sound.present = true;
       store.dispatch(DoVoice(JoinVoice(generalChannel.id)));
       await sees(isIn);

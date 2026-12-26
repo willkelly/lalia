@@ -2,6 +2,9 @@
 
 #include <glib-unix.h>
 
+#include "bell.h"
+#include "core_library.h"
+#include "pulse_sound.h"
 #include "voice_devices.h"
 #include "voice_runner.h"
 #include "voice_worker.h"
@@ -35,7 +38,7 @@ FlValue* menu(const VoiceMenu& current) {
     fl_value_append_take(switches, fl_value_new_bool(on));
   fl_value_append_take(result, switches);
   const auto speaker = current.outputs.find(current.plays);
-  const bool waits = current.plays == PA_INVALID_INDEX && !current.read_failed;
+  const bool waits = current.plays == kNoDevice && !current.read_failed;
   const bool one = speaker != current.outputs.end() && !speaker->second.stereo;
   fl_value_append_take(result, fl_value_new_int(waits ? 0 : one ? 1 : 2));
   fl_value_append_take(result, devices(current.outputs));
@@ -97,23 +100,23 @@ bool switches(FlValue* args, VoiceEffects& effects) {
   return true;
 }
 
-bool sockets(FlValue* args, int& control, int& media) {
+// Of [session, join].
+bool take(FlValue* args, VoiceLines& lines) {
   if (fl_value_get_type(args) != FL_VALUE_TYPE_LIST ||
       fl_value_get_length(args) != 2)
     return false;
-  int* const fields[] = {&control, &media};
+  int64_t numbers[2];
   for (size_t i = 0; i < 2; ++i) {
     auto* field = fl_value_get_list_value(args, i);
     if (fl_value_get_type(field) != FL_VALUE_TYPE_INT) return false;
-    const auto number = fl_value_get_int(field);
-    if (number < 0 || number > G_MAXINT) return false;
-    *fields[i] = number;
+    numbers[i] = fl_value_get_int(field);
   }
-  return true;
+  return take_voice(numbers[0], numbers[1], lines);
 }
 
 struct Channel {
-  std::shared_ptr<VoicePanel> panel = std::make_shared<VoicePanel>();
+  const std::shared_ptr<VoicePanel> panel;
+  Bell news;
   VoiceRunner runner;
   VoiceEar ear;
   FlMethodChannel* methods;
@@ -123,10 +126,11 @@ struct Channel {
   VoiceEffects effects;
   VoiceSigns told;
 
-  Channel(FlView* view, std::shared_ptr<MediaBus> bus)
-      : runner([this, bus](int control, int media) {
+  Channel(FlView* view, std::shared_ptr<MediaBus> bus,
+          std::shared_ptr<VoicePanel> shown)
+      : panel(std::move(shown)), runner([this, bus](const VoiceLines& lines) {
           panel->recall(gains());
-          voice_run(control, media, bus, panel);
+          voice_run(lines, bus, panel, *pulse_sound());
           panel->write_down(gains());
           // Nothing of this join is true in the next one.
           panel->sign({});
@@ -137,8 +141,9 @@ struct Channel {
         fl_engine_get_binary_messenger(fl_view_get_engine(view)), "lalia/voice",
         FL_METHOD_CODEC(codec));
     fl_method_channel_set_method_call_handler(methods, action, this, nullptr);
-    if (panel->changed_fd() >= 0)
-      watch = g_unix_fd_add(panel->changed_fd(), G_IO_IN, changed, this);
+    if (news.file() < 0) return;
+    watch = g_unix_fd_add(news.file(), G_IO_IN, changed, this);
+    panel->tells([this] { news.ring(); });
   }
 
   static std::string gains() {
@@ -148,6 +153,7 @@ struct Channel {
   }
 
   ~Channel() {
+    panel->tells(nullptr);
     if (watch) g_source_remove(watch);
     fl_method_channel_set_method_call_handler(methods, nullptr, nullptr,
                                               nullptr);
@@ -156,6 +162,7 @@ struct Channel {
 
   static gboolean changed(int, GIOCondition, gpointer data) {
     auto& self = *static_cast<Channel*>(data);
+    self.news.hear();
     const auto current = self.panel->read();
     if (self.revision != current.revision ||
         !(self.effects == current.effects)) {
@@ -232,15 +239,10 @@ struct Channel {
                         fl_value_get_bool(args);
       self.panel->listen(self.ear);
     } else if (g_str_equal(method, "joined")) {
-      // The sockets of one join. From here on they are the runner's.
-      int control, media;
-      if (!sockets(args, control, media)) {
-        fl_method_call_respond_error(call, "invalid", nullptr, nullptr,
-                                     nullptr);
-        return;
-      }
-      self.runner.start(control, media);
-      result = fl_value_new_bool(TRUE);
+      VoiceLines lines;
+      const bool taken = self.watch && take(args, lines);
+      if (taken) self.runner.start(lines);
+      result = fl_value_new_bool(taken);
     } else {
       fl_method_call_respond_not_implemented(call, nullptr);
       return;
@@ -250,9 +252,10 @@ struct Channel {
 };
 }  // namespace
 
-void register_voice(FlView* view, std::shared_ptr<MediaBus> bus) {
+void register_voice(FlView* view, std::shared_ptr<MediaBus> bus,
+                    std::shared_ptr<VoicePanel> panel) {
   g_object_set_data_full(
-      G_OBJECT(view), "lalia-voice", new Channel(view, bus),
+      G_OBJECT(view), "lalia-voice", new Channel(view, bus, panel),
       [](gpointer data) { delete static_cast<Channel*>(data); });
 }
 

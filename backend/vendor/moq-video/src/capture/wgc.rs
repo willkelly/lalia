@@ -11,7 +11,7 @@ use crate::Error;
 #[cfg(target_os = "windows")]
 mod native;
 #[cfg(target_os = "windows")]
-pub(super) use native::{displays, open, windows};
+pub(super) use native::{displays, open, pick, windows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {

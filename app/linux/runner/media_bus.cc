@@ -1,20 +1,11 @@
 #include "media_bus.h"
 
-#include <sys/eventfd.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
-#include "engine.h"
-
-MediaBus::MediaBus() : wake_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
-
-MediaBus::~MediaBus() {
-  if (wake_ >= 0) close(wake_);
-}
+MediaBus::MediaBus(std::function<void()> wake) : wake_(std::move(wake)) {}
 
 void MediaBus::route(Route route) {
   std::vector<GstBus*> targets;
@@ -22,11 +13,6 @@ void MediaBus::route(Route route) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (route == route_) return;
     route_ = route;
-    if (route == Route::Standalone) {
-      eventfd_t value;
-      while (eventfd_read(wake_, &value) < 0 && errno == EINTR) {
-      }
-    }
     for (auto* track : tracks_) {
       // Keep the clock at the *played* position until GTK pauses it.
       // If a new route overtakes that message, keep playing the queue.
@@ -42,16 +28,13 @@ void MediaBus::route(Route route) {
 }
 
 bool MediaBus::ready() {
-  eventfd_t value;
-  while (eventfd_read(wake_, &value) < 0 && errno == EINTR) {
-  }
   std::lock_guard<std::mutex> lock(mutex_);
   return route_ == Route::Handoff &&
          std::none_of(tracks_.begin(), tracks_.end(),
                       [](MediaTrack* t) { return t->standalone_; });
 }
 
-void MediaBus::mix(float media[480][2], unsigned playback_frames) {
+void MediaBus::mix(float media[480][2], unsigned later) {
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto* track : tracks_) {
     if (!track->queued_) {
@@ -65,7 +48,7 @@ void MediaBus::mix(float media[480][2], unsigned playback_frames) {
         if (std::isfinite(sample)) media[i][ch] += sample;
       }
     }
-    track->delay_ = playback_frames + 480 + lalia_voice_latency();
+    track->delay_ = later + 480;
     track->head_ = (track->head_ + 1) % MediaTrack::blocks;
     --track->queued_;
     track->space_.notify_one();
@@ -105,10 +88,7 @@ void MediaTrack::stopped() {
   std::lock_guard<std::mutex> lock(bus_->mutex_);
   if (!standalone_) return;
   standalone_ = false;
-  if (bus_->route_ == MediaBus::Route::Handoff) {
-    while (eventfd_write(bus_->wake_, 1) < 0 && errno == EINTR) {
-    }
-  }
+  if (bus_->route_ == MediaBus::Route::Handoff && bus_->wake_) bus_->wake_();
 }
 
 int MediaTrack::write(GstAudioRingBuffer* ring, const void* data,

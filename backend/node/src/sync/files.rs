@@ -32,7 +32,7 @@ mod collect;
 #[cfg(test)]
 mod collect_tests;
 mod fetch;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod film;
 mod give;
 pub(crate) mod in_place;

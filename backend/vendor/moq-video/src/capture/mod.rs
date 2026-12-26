@@ -123,6 +123,10 @@ pub enum Source {
 	/// Windows, and X11.
 	Window(String),
 
+	/// The exact screen or window returned by the Windows system picker.
+	#[cfg(target_os = "windows")]
+	Picked(windows::Graphics::Capture::GraphicsCaptureItem),
+
 	/// Every window belonging to one application, by the id [`apps`] reports
 	/// (a bundle identifier). Windows that open later are included. macOS only.
 	App(String),
@@ -161,6 +165,8 @@ impl Source {
 				Some(id) => format!("display:{}", id.strip_prefix("display:").unwrap_or(id)),
 			},
 			Self::Window(id) => format!("window:{}", id.strip_prefix("window:").unwrap_or(id)),
+			#[cfg(target_os = "windows")]
+			Self::Picked(_) => "picked screen or window".into(),
 			Self::App(id) => format!("app:{id}"),
 			#[cfg(all(target_os = "linux", feature = "pipewire"))]
 			Self::Portal(selection) => format!("portal:{:?}", selection.kind()),
@@ -581,6 +587,23 @@ pub async fn open(config: &Config) -> Result<Stream, Error> {
 	Ok(stream)
 }
 
+/// Open the item chosen in the Windows picker. None on cancellation.
+/// Call WGC directly so the screen helper does not link the Media Foundation
+/// camera path (mf.dll and mfreadwrite.dll are absent on Windows N).
+#[cfg(target_os = "windows")]
+pub async fn open_picked(framerate: FrameRate) -> Result<Option<Stream>, Error> {
+	let Some(item) = wgc::pick().await? else {
+		return Ok(None);
+	};
+	wgc::open(&Config {
+		source: Source::Picked(item),
+		framerate: Some(framerate),
+		..Default::default()
+	})
+	.await
+	.map(Some)
+}
+
 async fn open_source(config: &Config) -> Result<Stream, Error> {
 	match &config.source {
 		Source::Camera(device) => {
@@ -661,6 +684,8 @@ async fn open_source(config: &Config) -> Result<Stream, Error> {
 		}
 		#[cfg(all(target_os = "linux", feature = "pipewire"))]
 		Source::Portal(selection) => pipewire::open(config, selection).await,
+		#[cfg(target_os = "windows")]
+		Source::Picked(_) => wgc::open(config).await,
 		Source::App(id) => {
 			let _ = id;
 			#[cfg(target_os = "macos")]

@@ -1,8 +1,8 @@
 #pragma once
 
-#include <pulse/pulseaudio.h>
-
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -10,8 +10,8 @@
 #include <utility>
 #include <vector>
 
-// Valid within one Pulse connection. An index alone cannot distinguish
-// a headset jack from speakers on the same card.
+// Valid within one connection to the sound system. An index alone cannot
+// distinguish a headset jack from speakers on the same card.
 struct VoiceDevice {
   std::string name, port, label;
   bool stereo, monitor;
@@ -32,10 +32,13 @@ struct VoiceDevice {
   }
 };
 
+// No device: the system's default, or none yet.
+constexpr uint32_t kNoDevice = UINT32_MAX;
+
 using VoiceDevices = std::map<uint32_t, VoiceDevice>;
 
 struct VoicePort {
-  uint32_t index = PA_INVALID_INDEX;
+  uint32_t index = kNoDevice;
   VoiceDevice device{};
 
   bool operator==(const VoicePort& other) const {
@@ -43,7 +46,7 @@ struct VoicePort {
   }
   // Null for the system default.
   const char* name() const {
-    return index == PA_INVALID_INDEX ? nullptr : device.name.c_str();
+    return index == kNoDevice ? nullptr : device.name.c_str();
   }
 };
 
@@ -122,11 +125,11 @@ struct VoiceSigns {
 struct VoiceMenu {
   uint64_t revision = 0, generation = 0;
   VoiceDevices outputs, inputs;
-  // What is chosen: a device, PA_INVALID_INDEX for the system default, or
+  // What is chosen: a device, kNoDevice for the system default, or
   // kNotConnected.
-  uint32_t output = PA_INVALID_INDEX, input = PA_INVALID_INDEX;
+  uint32_t output = kNoDevice, input = kNoDevice;
   // The speaker in use.
-  uint32_t plays = PA_INVALID_INDEX;
+  uint32_t plays = kNoDevice;
   // What the worker does, not what was asked for.
   VoiceEffects effects{};
   bool read_failed = false, fallback = false;
@@ -136,25 +139,27 @@ struct VoiceMenu {
   bool missing = false;
 };
 
-constexpr uint32_t kNotConnected = PA_INVALID_INDEX - 1;
+constexpr uint32_t kNotConnected = kNoDevice - 1;
 
 // A single, replaceable list and the choice of the person, local to this
-// window. No Pulse or Flutter objects cross the thread boundary.
+// window. No sound system or Flutter objects cross the thread boundary.
 class VoicePanel {
  public:
-  VoicePanel();
-  ~VoicePanel();
-  // GTK thread.
-  int changed_fd() const { return changed_; }
+  // GTK thread. Who is told, from any thread, that read() or signs() may say
+  // something else. That may neither wait nor use the panel.
+  void tells(std::function<void()> changed);
   VoiceMenu read();
   bool apply(uint64_t generation, uint64_t revision, uint32_t output,
              uint32_t input);
   // They belong to no device and no join, so they take effect at once.
   void choose(VoiceEffects effects);
-  // Worker thread. The choice stays, whatever becomes of the route.
-  int apply_fd() const { return apply_; }
+  // Any thread. The worker looks again at all that it waits for.
+  void wake();
+  // Worker thread. Who is woken from now on, or nobody. The same holds for it.
+  void wakes(std::function<void()> worker);
   void publish(VoiceMenu menu);
-  // Always gives the whole choice, and whether it is a new one.
+  // Always gives the whole choice, which stays, whatever becomes of the route,
+  // and whether it is a new one.
   bool take(VoiceChoice& wanted);
   VoiceEffects chosen() const { return effects_; }
   // The same list of devices with other effects keeps its revision.
@@ -179,7 +184,20 @@ class VoicePanel {
 
  private:
   void save_choice();
-  int changed_, apply_;
+  // Its lock is never held while something else is taken.
+  struct Caller {
+    std::mutex mutex;
+    std::function<void()> call;
+    void set(std::function<void()> next) {
+      std::lock_guard<std::mutex> lock(mutex);
+      call = std::move(next);
+    }
+    void operator()() {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (call) call();
+    }
+  };
+  Caller changed_, wake_;
   // One change of the file at a time, never while mutex_ is held.
   // The windows of this program have one file.
   static inline std::mutex file_mutex_;
@@ -194,28 +212,4 @@ class VoicePanel {
   std::atomic<VoiceEar> ear_{VoiceEar{}};
   VoiceSigns signs_;
   std::map<std::string, float> gains_;
-};
-
-// Subscribe before reading the first list. A notification during a read
-// invalidates that read; never open a gate against a partial list.
-class PulseDevices {
- public:
-  void start(pa_context* context);
-  bool failed() const { return failed_; }
-  bool current() const { return context_ && !reading_; }
-  bool changed() { return std::exchange(changed_, false); }
-  const VoiceSystem& system() const { return system_; }
-  const VoiceDevices& outputs() const { return system_.outputs; }
-  const VoiceDevices& inputs() const { return system_.inputs; }
-  // Looks again. Not current until that is done.
-  void refresh();
-
- private:
-  void finish(int end);
-  pa_context* context_ = nullptr;
-  VoiceSystem system_, next_;
-  int reading_ = 0;
-  bool dirty_ = false;
-  bool changed_ = false;
-  bool failed_ = false;
 };

@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 864264964;
+  int get rustContentHash => -526461884;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -605,6 +605,16 @@ abstract class RustLibApi extends BaseApi {
     required String serviceSignerHex,
   });
 
+  void crateApiVoiceRefuseAppSound({
+    required BigInt sessionId,
+    required BigInt number,
+  });
+
+  void crateApiVoiceRefuseVoice({
+    required BigInt sessionId,
+    required BigInt join,
+  });
+
   Future<SearchPageDto?> crateApiSearchSearchMessages({
     required BigInt sessionId,
     required SearchDto search,
@@ -621,11 +631,6 @@ abstract class RustLibApi extends BaseApi {
     required BigInt sessionId,
     required BigInt number,
     required List<String> writers,
-  });
-
-  int? crateApiVoiceSoundSocket({
-    required BigInt sessionId,
-    required BigInt number,
   });
 
   void crateApiStartLog({required String path});
@@ -646,11 +651,6 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiTakeRoster({
     required BigInt sessionId,
     required List<int> rosterCbor,
-  });
-
-  VoiceSocketsDto? crateApiVoiceVoiceSockets({
-    required BigInt sessionId,
-    required BigInt join,
   });
 
   Future<void> crateApiWaitForProfile({required String dataDir});
@@ -4240,6 +4240,73 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  void crateApiVoiceRefuseAppSound({
+    required BigInt sessionId,
+    required BigInt number,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(sessionId, serializer);
+          sse_encode_u_64(number, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 103,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiVoiceRefuseAppSoundConstMeta,
+        argValues: [sessionId, number],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVoiceRefuseAppSoundConstMeta =>
+      const TaskConstMeta(
+        debugName: "refuse_app_sound",
+        argNames: ["sessionId", "number"],
+      );
+
+  @override
+  void crateApiVoiceRefuseVoice({
+    required BigInt sessionId,
+    required BigInt join,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(sessionId, serializer);
+          sse_encode_u_64(join, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 104,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiVoiceRefuseVoiceConstMeta,
+        argValues: [sessionId, join],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVoiceRefuseVoiceConstMeta => const TaskConstMeta(
+    debugName: "refuse_voice",
+    argNames: ["sessionId", "join"],
+  );
+
+  @override
   Future<SearchPageDto?> crateApiSearchSearchMessages({
     required BigInt sessionId,
     required SearchDto search,
@@ -4253,7 +4320,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 103,
+            funcId: 105,
             port: port_,
           );
         },
@@ -4292,7 +4359,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 104,
+            funcId: 106,
             port: port_,
           );
         },
@@ -4328,7 +4395,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 105,
+            funcId: 107,
             port: port_,
           );
         },
@@ -4349,39 +4416,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  int? crateApiVoiceSoundSocket({
-    required BigInt sessionId,
-    required BigInt number,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(sessionId, serializer);
-          sse_encode_u_64(number, serializer);
-          return pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 106,
-          )!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_i_32,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiVoiceSoundSocketConstMeta,
-        argValues: [sessionId, number],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiVoiceSoundSocketConstMeta => const TaskConstMeta(
-    debugName: "sound_socket",
-    argNames: ["sessionId", "number"],
-  );
-
-  @override
   void crateApiStartLog({required String path}) {
     return handler.executeSync(
       SyncTask(
@@ -4391,7 +4425,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 107,
+            funcId: 108,
           )!;
         },
         codec: SseCodec(
@@ -4422,7 +4456,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 108,
+            funcId: 109,
             port: port_,
           );
         },
@@ -4453,7 +4487,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 109,
+            funcId: 110,
             port: port_,
           );
         },
@@ -4487,7 +4521,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 110,
+            funcId: 111,
           )!;
         },
         codec: SseCodec(
@@ -4520,7 +4554,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 111,
+            funcId: 112,
             port: port_,
           );
         },
@@ -4539,39 +4573,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiTakeRosterConstMeta => const TaskConstMeta(
     debugName: "take_roster",
     argNames: ["sessionId", "rosterCbor"],
-  );
-
-  @override
-  VoiceSocketsDto? crateApiVoiceVoiceSockets({
-    required BigInt sessionId,
-    required BigInt join,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_u_64(sessionId, serializer);
-          sse_encode_u_64(join, serializer);
-          return pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 112,
-          )!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_opt_box_autoadd_voice_sockets_dto,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiVoiceVoiceSocketsConstMeta,
-        argValues: [sessionId, join],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiVoiceVoiceSocketsConstMeta => const TaskConstMeta(
-    debugName: "voice_sockets",
-    argNames: ["sessionId", "join"],
   );
 
   @override
@@ -4835,12 +4836,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int dco_decode_box_autoadd_i_32(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw as int;
-  }
-
-  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_i_64(raw);
@@ -5024,12 +5019,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   VoiceNoticeDto dco_decode_box_autoadd_voice_notice_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_voice_notice_dto(raw);
-  }
-
-  @protected
-  VoiceSocketsDto dco_decode_box_autoadd_voice_sockets_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_voice_sockets_dto(raw);
   }
 
   @protected
@@ -6234,12 +6223,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int? dco_decode_opt_box_autoadd_i_32(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_box_autoadd_i_32(raw);
-  }
-
-  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
@@ -6405,12 +6388,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   VoiceNoticeDto? dco_decode_opt_box_autoadd_voice_notice_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_voice_notice_dto(raw);
-  }
-
-  @protected
-  VoiceSocketsDto? dco_decode_opt_box_autoadd_voice_sockets_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_box_autoadd_voice_sockets_dto(raw);
   }
 
   @protected
@@ -6958,18 +6935,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  VoiceSocketsDto dco_decode_voice_sockets_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-    return VoiceSocketsDto(
-      control: dco_decode_i_32(arr[0]),
-      packets: dco_decode_i_32(arr[1]),
-    );
-  }
-
-  @protected
   VoiceSoundDto dco_decode_voice_sound_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return VoiceSoundDto.values[raw as int];
@@ -7300,12 +7265,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int sse_decode_box_autoadd_i_32(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_i_32(deserializer));
-  }
-
-  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_64(deserializer));
@@ -7519,14 +7478,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_voice_notice_dto(deserializer));
-  }
-
-  @protected
-  VoiceSocketsDto sse_decode_box_autoadd_voice_sockets_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_voice_sockets_dto(deserializer));
   }
 
   @protected
@@ -9232,17 +9183,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_i_32(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -9591,19 +9531,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_voice_notice_dto(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
-  VoiceSocketsDto? sse_decode_opt_box_autoadd_voice_sockets_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_voice_sockets_dto(deserializer));
     } else {
       return null;
     }
@@ -10252,14 +10179,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  VoiceSocketsDto sse_decode_voice_sockets_dto(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_control = sse_decode_i_32(deserializer);
-    var var_packets = sse_decode_i_32(deserializer);
-    return VoiceSocketsDto(control: var_control, packets: var_packets);
-  }
-
-  @protected
   VoiceSoundDto sse_decode_voice_sound_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -10601,12 +10520,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -10868,15 +10781,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_voice_notice_dto(self, serializer);
-  }
-
-  @protected
-  void sse_encode_box_autoadd_voice_sockets_dto(
-    VoiceSocketsDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_voice_sockets_dto(self, serializer);
   }
 
   @protected
@@ -12277,16 +12181,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_i_32(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
     SseSerializer serializer,
@@ -12635,19 +12529,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_voice_notice_dto(self, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_opt_box_autoadd_voice_sockets_dto(
-    VoiceSocketsDto? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_voice_sockets_dto(self, serializer);
     }
   }
 
@@ -13171,16 +13052,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.chatIdHex, serializer);
     sse_encode_opt_box_autoadd_film_id_dto(self.film, serializer);
     sse_encode_list_voice_person_dto(self.people, serializer);
-  }
-
-  @protected
-  void sse_encode_voice_sockets_dto(
-    VoiceSocketsDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.control, serializer);
-    sse_encode_i_32(self.packets, serializer);
   }
 
   @protected

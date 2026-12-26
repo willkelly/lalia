@@ -3,7 +3,7 @@
 #[path = "../../test_common.rs"]
 mod test_common;
 
-#[cfg(feature = "capture")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 #[path = "support/desktop.rs"]
 mod desktop;
 
@@ -127,7 +127,7 @@ impl Nodes {
         Some(person.shared.as_ref()?.tile)
     }
 
-    #[cfg_attr(not(feature = "capture"), expect(dead_code))]
+    #[cfg(all(feature = "capture", target_os = "linux"))]
     fn watches(&self, view: &View) -> bool {
         self.tile(view) != Some(Tile::Offered)
     }

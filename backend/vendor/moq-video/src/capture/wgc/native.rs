@@ -48,6 +48,9 @@ use super::{Event, Pace, Signal, Startup, display_index, window_handle};
 use crate::frame::{Surface, d3d11};
 use crate::{Error, FrameRate, Size};
 
+mod picker;
+pub use picker::pick;
+
 const BUFFERS: i32 = 2;
 
 /// How often a window capture checks whether its window was minimized, hidden, or
@@ -209,6 +212,8 @@ struct Capture {
 	pool: Direct3D11CaptureFramePool,
 	session: Option<GraphicsCaptureSession>,
 	device: ID3D11Device,
+	winrt: IDirect3DDevice,
+	pool_size: windows::Graphics::SizeInt32,
 	frame_token: Option<i64>,
 	closed_token: Option<i64>,
 	window: Option<HWND>,
@@ -220,6 +225,7 @@ impl Capture {
 		let interop =
 			factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| error("WGC item factory", e))?;
 		let (item, window): (GraphicsCaptureItem, _) = match &config.source {
+			Source::Picked(item) => (item.clone(), None),
 			Source::Display(selector) => {
 				let index = display_index(selector.id.as_deref())?;
 				let monitors = monitors()?;
@@ -267,6 +273,8 @@ impl Capture {
 			pool,
 			session: None,
 			device,
+			winrt,
+			pool_size: size,
 			frame_token: None,
 			closed_token: None,
 			window,
@@ -278,8 +286,14 @@ impl Capture {
 					let signal = signal.clone();
 					let chan = chan.clone();
 					let label = config.source.label();
+					let picked = matches!(config.source, Source::Picked(_));
 					move |_, _| {
-						chan.fail(Error::SourceUnavailable(format!("{label} closed")));
+						if picked {
+							chan.forget();
+							chan.close();
+						} else {
+							chan.fail(Error::SourceUnavailable(format!("{label} closed")));
+						}
 						signal.notify(Event::Closed);
 						Ok(())
 					}
@@ -376,6 +390,20 @@ impl Capture {
 					pending = None;
 					chan.forget();
 					settle = opened.map(Settle::new);
+					continue;
+				}
+				// A picked item stays open across resizes. Release the clipped
+				// frame before resizing its pool. The channel keeps its clock,
+				// and Lalia waits for a stable size before replacing the encoder.
+				if matches!(config.source, Source::Picked(_)) && native != self.pool_size {
+					pending = None;
+					chan.forget();
+					self.pool
+						.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, BUFFERS, native)
+						.map_err(|e| error("resize WGC frame pool", e))?;
+					self.pool_size = native;
+					opened = None;
+					settle = None;
 					continue;
 				}
 				let size = Size::new(native.Width as u32, native.Height as u32);

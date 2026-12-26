@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "line.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,9 +15,12 @@ extern "C" {
 // wants no more, or it broke, and the recording has to end.
 typedef struct LaliaRecording LaliaRecording;
 
-// Borrows the socket for this call and keeps a copy.
-LaliaRecording* lalia_recording_create(int socket, uint64_t number);
+// The line stays until the recording is destroyed.
+LaliaRecording* lalia_recording_create(const LaliaLine* line,
+                                       uint64_t number);
 void lalia_recording_destroy(LaliaRecording*);
+// Try a pending write again when the line wakes.
+bool lalia_recording_pump(LaliaRecording*);
 // 48 kHz, left and right. The clock is the monotonic one.
 bool lalia_recording_hear(LaliaRecording*, uint32_t stream,
                           const float (*sound)[2], size_t count,

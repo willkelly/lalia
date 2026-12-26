@@ -239,7 +239,7 @@ enum May {
 /// One end of a Link.
 struct Wire {
     cut: CancellationToken,
-    /// The node let go of the socket, so it handled all that came through it.
+    /// The node let go of the line, so it handled all that came through it.
     over: CancellationToken,
 }
 
@@ -1043,9 +1043,9 @@ impl History {
         let number = new(&view).unwrap();
         drop(view);
         assert!(number > before && own.iter().all(|&(n, _)| n < number));
-        let sockets = node.voice().take_sockets(number).expect("a new join");
-        assert!(node.voice().take_sockets(number).is_none());
-        voice.worker = Some(Worker::start(sockets, Route::Duplex));
+        let lines = node.voice().take_lines(number).expect("a new join");
+        assert!(node.voice().take_lines(number).is_none());
+        voice.worker = Some(Worker::start(lines, Route::Duplex));
         voice.played.clear();
         voice.joins.push(number);
         voice.known.insert(number);

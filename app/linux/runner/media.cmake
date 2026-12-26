@@ -3,7 +3,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_MEDIA)
 target_sources(${BINARY_NAME} PRIVATE
   "voice_channel.cc"
   "app_sound_channel.cc"
-  "player.cc"
+  "../../player/player.cc"
+  "player_channel.cc"
   "video_texture.cc"
   "picture_channel.cc"
   "picture_texture.cc"
@@ -62,25 +63,42 @@ target_link_libraries(voice_engine INTERFACE "${voice_archive}" PkgConfig::OPUS
 target_link_options(voice_engine INTERFACE LINKER:-z,noexecstack)
 add_library(media_bus STATIC media_bus.cc)
 apply_standard_settings(media_bus)
-target_link_libraries(media_bus PUBLIC PkgConfig::GST PRIVATE voice_engine)
-add_library(voice_worker STATIC voice_worker.cc voice_devices.cc)
+target_link_libraries(media_bus PUBLIC PkgConfig::GST)
+add_library(voice_worker STATIC voice_worker.cc voice_devices.cc pulse_sound.cc)
+target_include_directories(voice_worker PUBLIC "${voice_dir}")
 apply_standard_settings(voice_worker)
 target_link_libraries(voice_worker PRIVATE voice_apm voice_engine PkgConfig::PULSE media_bus)
 add_library(app_sound STATIC app_sound.cc)
+target_include_directories(app_sound PUBLIC "${voice_dir}")
 apply_standard_settings(app_sound)
 target_link_libraries(app_sound PRIVATE voice_engine PkgConfig::PULSE PkgConfig::GST)
 target_link_libraries(${BINARY_NAME} PRIVATE voice_worker app_sound PkgConfig::PULSE)
 # GTK's flags show every name of the program to the libraries it loads. The
 # Opus in here is not for the one inside a plug-in.
 target_link_options(${BINARY_NAME} PRIVATE LINKER:--exclude-libs,ALL)
-add_executable(worker_check EXCLUDE_FROM_ALL voice_worker_test.cc voice_worker.cc voice_devices.cc)
+add_executable(worker_check EXCLUDE_FROM_ALL voice_worker_test.cc voice_worker.cc voice_devices.cc pulse_sound.cc)
 target_compile_definitions(worker_check PRIVATE LALIA_VOICE_CHECK)
 apply_standard_settings(worker_check)
 target_link_libraries(worker_check PRIVATE voice_apm voice_engine PkgConfig::PULSE media_bus)
 target_link_options(worker_check PRIVATE LINKER:--wrap=lalia_apm_create,--wrap=lalia_apm_destroy
   LINKER:--wrap=lalia_apm_pause,--wrap=lalia_apm_render,--wrap=lalia_apm_capture
   LINKER:--wrap=pa_stream_write,--wrap=pa_stream_peek,--wrap=pa_stream_connect_playback
-  LINKER:--wrap=pa_stream_flush,--wrap=pa_stream_drop,--wrap=pa_stream_readable_size)
+  LINKER:--wrap=pa_stream_flush,--wrap=pa_stream_drop,--wrap=pa_stream_readable_size
+  LINKER:--wrap=pa_stream_writable_size,--wrap=pa_stream_cork,--wrap=pa_stream_get_timing_info
+  LINKER:--wrap=pa_stream_set_underflow_callback,--wrap=pa_stream_set_overflow_callback
+  LINKER:--wrap=lalia_capture_read)
+
+# The same worker against a sound system that does not exist.
+add_executable(rules_check EXCLUDE_FROM_ALL voice_rules_test.cc made_sound.cc
+  voice_worker.cc voice_devices.cc)
+apply_standard_settings(rules_check)
+# The engine archive also contains the real suppressor. Give the doubles
+# their own names even when Rust puts both in the same object file.
+foreach(operation create destroy turn state slowest)
+  target_compile_definitions(rules_check PRIVATE
+    lalia_noise_${operation}=made_noise_${operation})
+endforeach()
+target_link_libraries(rules_check PRIVATE voice_engine PkgConfig::PULSE media_bus)
 
 # For tool/linux-sound.py. What a recording brings stays in the program.
 add_executable(sound_check EXCLUDE_FROM_ALL app_sound_test.cc app_sound.cc)
@@ -90,6 +108,7 @@ apply_standard_settings(sound_check)
 target_link_libraries(sound_check PRIVATE voice_engine PkgConfig::PULSE PkgConfig::GST PkgConfig::GTK)
 target_link_options(sound_check PRIVATE
   LINKER:--wrap=lalia_recording_create,--wrap=lalia_recording_destroy
+  LINKER:--wrap=lalia_recording_pump
   LINKER:--wrap=lalia_recording_hear,--wrap=lalia_recording_rest
   LINKER:--wrap=lalia_recording_plays)
 
@@ -100,20 +119,20 @@ add_executable(voice_check EXCLUDE_FROM_ALL "${voice_dir}/apm_test.cc")
 target_compile_features(voice_check PRIVATE cxx_std_17)
 # It compares our echo control with the one of WebRTC itself.
 target_link_libraries(voice_check PRIVATE voice_apm voice_engine PkgConfig::APM)
-target_link_options(voice_check PRIVATE LINKER:--wrap=clock_gettime)
 add_executable(engine_check EXCLUDE_FROM_ALL "${voice_dir}/engine_test.cc")
 apply_standard_settings(engine_check)
 target_link_libraries(engine_check PRIVATE voice_engine voice_apm)
 add_library(voice_runner OBJECT voice_runner.cc)
+target_include_directories(voice_runner PUBLIC "${voice_dir}")
 apply_standard_settings(voice_runner)
 add_library(sleep_lock OBJECT sleep_lock.cc)
 apply_standard_settings(sleep_lock)
 target_link_libraries(sleep_lock PRIVATE PkgConfig::GTK)
-add_library(tempo OBJECT tempo.cc)
+add_library(tempo OBJECT ../../player/tempo.cc)
 apply_standard_settings(tempo)
 target_link_libraries(tempo PUBLIC PkgConfig::GST PRIVATE PkgConfig::BAND)
 target_link_libraries(${BINARY_NAME} PRIVATE voice_runner sleep_lock tempo PkgConfig::BAND)
-add_executable(tempo_check EXCLUDE_FROM_ALL tempo_test.cc)
+add_executable(tempo_check EXCLUDE_FROM_ALL ../../player/tempo_test.cc)
 apply_standard_settings(tempo_check)
 target_link_libraries(tempo_check PRIVATE tempo PkgConfig::BAND)
 add_executable(runner_check EXCLUDE_FROM_ALL voice_runner_test.cc)
@@ -126,9 +145,10 @@ target_link_libraries(sleep_check PRIVATE sleep_lock PkgConfig::GTK)
 add_custom_target(check_voice
                   COMMAND ${CMAKE_COMMAND} -E env "LALIA_NOISE_MODEL=${LALIA_NOISE_MODEL}" $<TARGET_FILE:voice_check>
                   COMMAND engine_check COMMAND runner_check COMMAND delay_check
-                  COMMAND worker_check --handoff COMMAND tempo_check
-                  DEPENDS voice_check engine_check runner_check delay_check worker_check tempo_check
-                          sound_check)
+                  COMMAND worker_check --handoff COMMAND rules_check 1 300
+                  COMMAND tempo_check
+                  DEPENDS voice_check engine_check runner_check delay_check worker_check
+                          rules_check tempo_check sound_check)
 
 # A package brings the modules that the player uses, and loads nothing else.
 # With LALIA_PLUGINS_BESIDE=1 the packer puts them into lib/gstreamer-1.0

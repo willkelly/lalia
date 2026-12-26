@@ -15,6 +15,13 @@ use lalia_proto::files::{MAX_FOLDER_FILES, is_shareable_path};
 use super::observe::wait_if_silent;
 use crate::own_folder::{LOADED, MARK};
 
+#[cfg(any(windows, test))]
+mod unhashed;
+#[cfg(windows)]
+pub(in crate::sync) use unhashed::Original;
+#[cfg(unix)]
+pub(in crate::sync) type Original = Place;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Found {
     /// From the shared folder down, with `/`.
@@ -127,14 +134,20 @@ impl Place {
         let ok = unsafe {
             GetFileInformationByHandleEx(file.as_raw_handle(), FILE_ID_INFO, &mut info, size)
         };
-        if ok == 0 {
-            return Err(Error::last_os_error());
-        }
-        if info.disk == 0 || info.nr == [0; 16] {
-            return Err(Error::other("no volume or file number"));
-        }
+        check_file_id(ok, info.disk, info.nr)?;
         Ok(info)
     }
+}
+
+#[cfg(any(windows, test))]
+fn check_file_id(ok: i32, disk: u64, nr: [u8; 16]) -> Result<()> {
+    if ok == 0 {
+        return Err(Error::last_os_error());
+    }
+    if disk == 0 || nr == [0; 16] {
+        return Err(Error::other("no volume or file number"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -284,18 +297,20 @@ pub(super) fn real(folder: &Path) -> PathBuf {
     real.unwrap_or_else(|| folder.to_owned())
 }
 
+fn shared_file(root: &Path, path: &Path, found: &Metadata) -> Result<bool> {
+    Ok(path.starts_with(root)
+        && real_path(path)? == path
+        && found.is_file()
+        && !is_link(found)
+        && !is_marked_hidden(found))
+}
+
 /// Whether the file that was opened by this path lies there, without a link
 /// on the way and on the disk of the shared folder.
 pub(in crate::sync) fn is_inside(root: &Path, path: &Path, opened: Place) -> Result<bool> {
     let (_, top) = located(root)?;
     let (found, place) = located(path)?;
-    Ok(path.starts_with(root)
-        && real_path(path)? == path
-        && found.is_file()
-        && !is_link(&found)
-        && !is_marked_hidden(&found)
-        && place == opened
-        && place.disk == top.disk)
+    Ok(shared_file(root, path, &found)? && place == opened && place.disk == top.disk)
 }
 
 /// The real path of a folder that somebody chose, if it may be shared.

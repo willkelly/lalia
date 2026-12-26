@@ -211,7 +211,7 @@ async fn whoever_waits_for_the_store_hears_the_end_of_the_node() {
 /// An open film keeps its bytes through `Files::films` while the item stays
 /// and this device may read the chat, not through a store tag that outlives
 /// deletion or lost access.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     use super::super::relays::tests::peers;

@@ -5,18 +5,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "line.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Single processing worker. Borrow two valid sockets, set nonblocking and
-// duplicate them. A false result requires immediate teardown of both lanes
-// and devices. Call pump after EVERY tick (including on failure of the
-// input or output path), event or socket readiness, even with no traffic.
+// Single processing worker. Both lines, controls and packets, stay until it is
+// destroyed. A false result requires immediate teardown of both lines and of
+// the devices. Call pump after EVERY tick (including on failure of the input
+// or output path) and event, and whenever a line wakes its end.
 typedef struct LaliaDevice LaliaDevice;
 typedef struct {
   uint64_t generation, loss, recovery, request;
-  bool live, capture, write_control, write_media;
+  bool live, capture;
   // Packets with my voice go out now.
   bool sending;
 } LaliaDeviceState;
@@ -24,7 +26,7 @@ typedef struct {
 // Open output iff generation && (!loss || recovery). Recreate it when
 // generation, loss or recovery changes. What was mixed before somebody left
 // or was silenced plays out. Prepare input iff request; feed only while capture.
-LaliaDevice* lalia_device_create(int control, int media);
+LaliaDevice* lalia_device_create(const LaliaLine lines[2]);
 void lalia_device_destroy(LaliaDevice*);
 bool lalia_device_pump(LaliaDevice*, LaliaDeviceState*);
 enum {

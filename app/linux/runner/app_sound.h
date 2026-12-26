@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 
+#include "line.h"
+
 // An app as the sound server names it. Two that name themselves alike are one
 // here, so all streams of a browser belong together.
 struct SoundApp {
@@ -36,24 +38,24 @@ struct ListedApp {
 // process that has a window, or 0.
 std::optional<std::vector<ListedApp>> sound_apps(uint32_t window = 0);
 
-// Records all streams of this app, or of all apps, until the socket is closed,
-// or the server ends. Never anything else: a stream that is not surely one of
+// Records all streams of this app, or of all apps, until the line ends, or the
+// server does. Never anything else: a stream that is not surely one of
 // them is not heard, and no Lalia ever is. It has a connection and a thread of
 // its own, so a change of my own speaker or microphone does not touch it.
-void record_app(int socket, uint64_t number, const SoundApp& app);
+void record_app(const LaliaLine& line, uint64_t number, const SoundApp& app);
 
-// One recording at a time. The socket is its own from start() on.
+// One recording at a time. The line is its own from start() on.
 class AppRecorder {
  public:
   AppRecorder() = default;
   ~AppRecorder() { finish(); }
   AppRecorder(const AppRecorder&) = delete;
   AppRecorder& operator=(const AppRecorder&) = delete;
-  void start(int socket, uint64_t number, SoundApp app);
+  void start(const LaliaLine& line, uint64_t number, SoundApp app);
   // The recording ends as soon as it sees that. Nothing in it waits.
   void finish();
 
  private:
-  int socket_ = -1;
+  std::optional<LaliaLine> line_;
   std::thread thread_;
 };

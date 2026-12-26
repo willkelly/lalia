@@ -1,9 +1,10 @@
-//! The copy for the person. Its name is committed before the file gets it,
-//! so after a crash the file under that name is the finished copy.
+//! The copy for the person. Its name is committed before the file gets it.
+//! After a crash the name alone cannot tell us whether the rename succeeded.
 use std::io::{Error, ErrorKind};
 use std::time::SystemTime;
 
 use lalia_proto::files::numbered_name;
+#[cfg(unix)]
 use tempfile::TempPath;
 use tokio::sync::OwnedMutexGuard;
 
@@ -12,6 +13,8 @@ use super::*;
 use crate::own_folder::{disk_of_folder, enter, is_loaded, is_there, mark};
 use crate::sync::folders::walk::Place;
 
+#[cfg(windows)]
+mod publish;
 #[cfg(windows)]
 mod windows;
 
@@ -114,12 +117,20 @@ impl Files {
         let node = node.upgrade().context("closing")?;
         let dir = PathBuf::from(&folder);
         if let Some(name) = named {
-            let (target, size) = (dir.join(&name), row.file.size);
-            let there = node
-                .tasks
-                .blocking(move || std::fs::symlink_metadata(target))
-                .await?;
-            if there.is_ok_and(|m| m.is_file() && m.len() == size) {
+            let target = dir.join(&name);
+            let (size, hash) = (row.file.size, row.file.hash);
+            let closed = self.closed.clone();
+            let before = self.before_read(&target);
+            let there = self.disks.on(&folder, before, move || {
+                matches_copy(&target, size, hash, &closed)
+            });
+            let there = there.await?;
+            // Quit can also arrive during the last read. Leave the noted
+            // name for the next start, whatever the disk answered.
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(Fault::Database(AfterStop("closing").into()));
+            }
+            if there.unwrap_or(false) {
                 let key = row.key.clone();
                 node.file_input(move |s| s.store.file_saved(&key, &folder, &name))
                     .await?;
@@ -207,15 +218,25 @@ impl Files {
         part: PathBuf,
         is_own: bool,
     ) -> Result<bool, Fault> {
-        // Only clear_part checks which disk would lose the file.
-        let mut file = TempPath::try_from_path(&part)?;
-        file.disable_cleanup(true);
+        #[cfg(unix)]
+        let mut file = {
+            // Only clear_part checks which disk would lose the file.
+            let mut path = TempPath::try_from_path(&part)?;
+            path.disable_cleanup(true);
+            path
+        };
         self.export(node, &row.file, &part).await?;
         // A test can occupy the zone stream after the export has made the part.
         #[cfg(all(test, windows))]
         self.before_copy();
-        let source = part.clone();
-        node.tasks.blocking(move || finish_part(&source)).await??;
+        let finish = node.tasks.blocking({
+            let source = part.clone();
+            move || finish_part(&source)
+        });
+        #[cfg(unix)]
+        finish.await??;
+        #[cfg(windows)]
+        let (mut file, origin) = finish.await??;
         // The disk may have gone before the part began. From here on only the
         // folder where the part lies can take the name.
         if !is_own && !self.is_there(node, &folder).await? {
@@ -225,9 +246,13 @@ impl Files {
         let mut n = 1;
         loop {
             let (from, name) = (dir.clone(), clean.clone());
+            let previous = match &row.save {
+                Save::Asked { name, .. } => name.clone(),
+                Save::No | Save::Done { .. } => None,
+            };
             let (name, next) = node
                 .tasks
-                .blocking(move || free_name(&from, &name, n))
+                .blocking(move || free_name(&from, &name, n, previous.as_deref()))
                 .await??;
             n = next + 1;
             let (key, at, to) = (row.key.clone(), folder.clone(), name.clone());
@@ -240,21 +265,37 @@ impl Files {
             }
             let (into, target) = (dir.clone(), dir.join(&name));
             let (copy, files) = (target.clone(), self.clone());
+            #[cfg(windows)]
+            let source = part.clone();
             let moved = node
                 .tasks
                 .blocking(move || {
                     #[cfg(unix)]
                     let written = Written::of(&file)?;
                     #[cfg(windows)]
-                    let written = windows::pin(&file);
-                    match file.persist_noclobber(target) {
+                    let written = windows::pin(&source, &file, origin);
+                    #[cfg(unix)]
+                    let renamed = file
+                        .persist_noclobber(target)
+                        .map_err(|e| (e.error, e.path));
+                    #[cfg(windows)]
+                    let renamed = match publish::rename(&file, &target) {
+                        Ok(()) => {
+                            // Release the write/delete handle before after_copy.
+                            // Only the metadata pin may survive publication.
+                            drop(file);
+                            Ok(())
+                        }
+                        Err(e) => Err((e, file)),
+                    };
+                    match renamed {
                         Ok(()) => {
                             files.after_copy();
                             sync_folder(&into).map(|()| Ok(written))
                         }
                         // Somebody took the name just now.
-                        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => Ok(Err(e.path)),
-                        Err(e) => Err(e.error),
+                        Err((e, back)) if e.kind() == ErrorKind::AlreadyExists => Ok(Err(back)),
+                        Err((e, _)) => Err(e),
                     }
                 })
                 .await??;
@@ -388,6 +429,78 @@ impl Files {
     }
 }
 
+/// Only for an unfinished save with a committed name. An unreadable file
+/// counts as an occupied name, just like one with different bytes.
+fn matches_copy(
+    path: &Path,
+    size: u64,
+    hash: BlobHash,
+    closed: &AtomicBool,
+) -> std::io::Result<bool> {
+    use crate::sync::folders::walk::is_link;
+    use std::io::Read;
+
+    if closed.load(Ordering::SeqCst) {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    let plain = |m: &std::fs::Metadata| m.is_file() && !is_link(m) && m.len() == size;
+    if !plain(&std::fs::symlink_metadata(path)?) {
+        return Ok(false);
+    }
+    // The entry may change between the look and the open.
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NONBLOCK | OFlags::NOFOLLOW).bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const SHARE_READ: u32 = 1;
+        options
+            .custom_flags(OPEN_REPARSE_POINT)
+            .share_mode(SHARE_READ);
+    }
+    let mut file = options.open(path)?;
+    let opened = file.metadata()?;
+    if !plain(&opened) {
+        return Ok(false);
+    }
+    let mut content = blake3::Hasher::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut left = size;
+    while left > 0 {
+        if closed.load(Ordering::SeqCst) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let n = usize::try_from(left)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        file.read_exact(&mut buffer[..n])?;
+        content.update(&buffer[..n]);
+        left -= n as u64;
+    }
+    if content.finalize().as_bytes() != hash.as_bytes() {
+        return Ok(false);
+    }
+    // On Windows the handle excludes writers and renames until we close it.
+    #[cfg(unix)]
+    {
+        let now = std::fs::symlink_metadata(path)?;
+        if !plain(&now)
+            || Place::of(&now) != Place::of(&opened)
+            || now.modified()? != opened.modified()?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Which file a copy is, and how it was when it was finished.
 #[derive(PartialEq, Eq)]
 struct Written {
@@ -445,11 +558,18 @@ fn part_name(key: &FileKey) -> String {
 }
 
 /// The first name from the `n`th on that nothing has yet.
-fn free_name(dir: &Path, clean: &str, from: u32) -> std::io::Result<(String, u32)> {
+fn free_name(
+    dir: &Path,
+    clean: &str,
+    from: u32,
+    previous: Option<&str>,
+) -> std::io::Result<(String, u32)> {
     for n in from..u32::MAX {
         let name = numbered_name(clean, n);
         match std::fs::symlink_metadata(dir.join(&name)) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok((name, n)),
+            // Even the attributes of the noted file may be unreadable.
+            Err(_) if previous == Some(name.as_str()) => {}
             Err(error) => return Err(error),
             Ok(_) => {}
         }
@@ -457,20 +577,23 @@ fn free_name(dir: &Path, clean: &str, from: u32) -> std::io::Result<(String, u32
     Err(Error::other("no free name"))
 }
 
-fn finish_part(path: &Path) -> std::io::Result<()> {
-    // Windows only syncs a file that is open for writing.
-    let file = std::fs::OpenOptions::new().write(true).open(path)?;
-    #[cfg(windows)]
-    mark_from_internet(path, volume_flags(&file)).map_err(|e| {
+#[cfg(windows)]
+fn finish_part(path: &Path) -> std::io::Result<(std::fs::File, Origin)> {
+    let file = publish::hold(path)?;
+    let origin = mark_from_internet(path, volume_flags(&file)).map_err(|e| {
         let why = format!("Lalia cannot mark this file as coming from the Internet: {e}");
         Error::new(e.kind(), why)
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = file.metadata()?.permissions().mode();
-        file.set_permissions(std::fs::Permissions::from_mode(mode & !0o111))?;
-    }
+    file.sync_all()?;
+    Ok((file, origin))
+}
+
+#[cfg(unix)]
+fn finish_part(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let mode = file.metadata()?.permissions().mode();
+    file.set_permissions(std::fs::Permissions::from_mode(mode & !0o111))?;
     file.sync_all()
 }
 
@@ -512,21 +635,41 @@ fn volume_flags(file: &std::fs::File) -> Option<u32> {
     (ok != 0).then_some(flags)
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Internet,
+    NoStreams,
+}
+
+#[cfg(any(windows, test))]
+impl Origin {
+    // Only a positive answer that streams are absent excuses the mark.
+    // If the lookup failed, still try the stream and require it to work.
+    fn for_volume(flags: Option<u32>) -> Self {
+        const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+        if flags.is_some_and(|flags| flags & FILE_NAMED_STREAMS == 0) {
+            Self::NoStreams
+        } else {
+            Self::Internet
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+const INTERNET: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
 /// The zone belongs to the unfinished copy and goes with it to any free
 /// name. Never accept an existing stream or put a peer's address in it.
 #[cfg(any(windows, test))]
-fn mark_from_internet(path: &Path, flags: Option<u32>) -> std::io::Result<()> {
+fn mark_from_internet(path: &Path, flags: Option<u32>) -> std::io::Result<Origin> {
     use std::fs::File;
     use std::io::{Read, Write};
 
-    // Only a positive answer that streams are absent excuses the mark.
-    // If the lookup failed, still try the stream and require it to work.
-    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
-    if flags.is_some_and(|flags| flags & FILE_NAMED_STREAMS == 0) {
-        return Ok(());
+    if Origin::for_volume(flags) == Origin::NoStreams {
+        return Ok(Origin::NoStreams);
     }
 
-    const INTERNET: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
     let mut zone = path.as_os_str().to_owned();
     zone.push(":Zone.Identifier");
     let mut stream = File::create_new(&zone)?;
@@ -544,7 +687,7 @@ fn mark_from_internet(path: &Path, flags: Option<u32>) -> std::io::Result<()> {
     if found != INTERNET {
         return Err(Error::other("the Internet zone was not saved"));
     }
-    Ok(())
+    Ok(Origin::Internet)
 }
 
 /// Windows cannot do this and does not need it.
@@ -567,7 +710,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let part = dir.path().join("letter.part");
             fs::write(&part, b"letter").unwrap();
-            mark_from_internet(&part, Some(flags)).unwrap();
+            let origin = mark_from_internet(&part, Some(flags)).unwrap();
+            assert_eq!(origin, Origin::NoStreams);
+            assert_ne!(origin, Origin::for_volume(None));
+            assert_ne!(origin, Origin::for_volume(Some(0x0004_0000)));
             let zone = dir.path().join("letter.part:Zone.Identifier");
             assert_eq!(fs::read(zone).unwrap_err().kind(), ErrorKind::NotFound);
             assert_eq!(fs::read(part).unwrap(), b"letter");
@@ -602,7 +748,8 @@ mod tests {
             #[cfg(unix)]
             std::os::unix::fs::symlink(&zone, dir.path().join("letter.part:Zone.Identifier:$DATA"))
                 .unwrap();
-            mark_from_internet(&part, flags).unwrap();
+            let origin = mark_from_internet(&part, flags).unwrap();
+            assert_eq!(origin, Origin::Internet);
             assert_eq!(fs::read(zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
             assert_eq!(fs::read(part).unwrap(), b"letter");
         }
@@ -630,6 +777,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn the_finished_part_cannot_be_exchanged_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("letter.part");
+        let moved = dir.path().join("moved");
+        fs::write(&part, b"ours").unwrap();
+        let finished = finish_part(&part).unwrap();
+        // Another program gets a turn while the name is being committed.
+        if fs::rename(&part, &moved).is_ok() {
+            fs::write(&part, b"else").unwrap();
+        }
+        assert_eq!(fs::read(&part).unwrap(), b"ours");
+        assert!(fs::write(&part, b"edit").is_err());
+        assert_eq!(
+            fs::read(dir.path().join("letter.part:Zone.Identifier")).unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+        drop(finished);
+        fs::rename(&part, &moved).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_internet_zone_is_on_the_part_even_for_an_empty_file() {
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("空.part");
@@ -647,16 +816,15 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_refused_internet_zone_allows_saving_elsewhere() {
+    const SHARE: [u8; 48] = [2; 48];
+    const LETTER: &[u8] = b"what arrived";
+
+    async fn ask_for_letter(node: &Node, base: &Path) -> (PathBuf, FileKey) {
         use crate::own_folder::make_loaded;
         use crate::sync::relays::tests::peers;
         use lalia_proto::files::FolderFile;
         use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
 
-        let dir = tempfile::tempdir().unwrap();
-        let node = open(&dir.path().join("store.db")).await;
         let mut channel = [1; 32];
         channel[0] = AUDIENCE_TAG_CHANNEL;
         let chat = AudienceId::from_bytes(channel);
@@ -666,25 +834,126 @@ mod tests {
         node.files_ready().await.unwrap();
 
         // Get an entry of a synthetic list. Supply the verified bytes locally.
-        let from = make_loaded(&dir.path().join("downloads"), "shared", "test").unwrap();
+        let from = make_loaded(&base.join("downloads"), "shared", "test").unwrap();
         let folder = from.to_str().unwrap().to_owned();
-        let bytes = b"what arrived";
-        let size = bytes.len() as u64;
-        let hash = BlobHash::from_bytes(*blake3::hash(bytes).as_bytes());
         let file = FolderFile {
             path: "letter.txt".into(),
-            size,
-            hash: Some(hash),
+            size: LETTER.len() as u64,
+            hash: Some(BlobHash::from_bytes(*blake3::hash(LETTER).as_bytes())),
             date_ms: None,
         };
-        node.input(move |s| {
-            let share = [2; 48];
-            s.store.set_loaded_folder(chat, &share, &folder)?;
-            s.store.get_folder_files(chat, &share, &[file])
+        node.save_input(move |s| {
+            s.store.set_loaded_folder(chat, &SHARE, &folder)?;
+            s.store.get_folder_files(chat, &SHARE, &[file])
         })
         .await
         .unwrap();
         let key = node.file_table().unwrap().pop().unwrap().key;
+        (from, key)
+    }
+
+    async fn deliver_letter(node: &Node, chat: AudienceId) {
+        let store = node.files.store().await.unwrap();
+        let added = store
+            .blobs()
+            .add_bytes(LETTER.to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        store.sync_db().await.unwrap();
+        let hash = BlobHash::from_bytes(*added.hash().as_bytes());
+        node.save_input(move |s| s.store.file_arrived(chat, hash, LETTER.len() as u64))
+            .await
+            .unwrap();
+    }
+
+    /// Hold the real save between the rename and file_saved. A share ending
+    /// at this point leaves the copy alone. Only Cancel can take it back.
+    #[tokio::test]
+    async fn ending_a_share_and_cancelling_a_named_copy_are_different() {
+        enum Action {
+            End,
+            Cancel,
+            #[cfg(windows)]
+            EditStreamAndCancel,
+        }
+        for action in [
+            Action::End,
+            Action::Cancel,
+            #[cfg(windows)]
+            Action::EditStreamAndCancel,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let node = open(&dir.path().join("store.db")).await;
+            let (from, key) = ask_for_letter(&node, dir.path()).await;
+            let chat = key.chat;
+            let copy = from.join("letter.txt");
+            let (send, named) = tokio::sync::oneshot::channel();
+            let (resume, wait) = std::sync::mpsc::channel::<()>();
+            node.after_next_copy(move || {
+                send.send(()).unwrap();
+                wait.recv().ok();
+            });
+            deliver_letter(&node, chat).await;
+            tokio::select! {
+                result = named => result.unwrap(),
+                result = node.files_rest() => panic!("copy never got its name: {result:?}"),
+            }
+            let row = node.file_table().unwrap().pop().unwrap();
+            assert!(
+                matches!(row.save, Save::Asked { name: Some(name), .. } if name == "letter.txt")
+            );
+            assert_eq!(fs::read(&copy).unwrap(), LETTER);
+            #[cfg(windows)]
+            assert_eq!(
+                fs::read(from.join("letter.txt:Zone.Identifier")).unwrap(),
+                b"[ZoneTransfer]\r\nZoneId=3\r\n"
+            );
+            #[cfg(windows)]
+            let notes = from.join("letter.txt:notes");
+            #[cfg(windows)]
+            if matches!(action, Action::EditStreamAndCancel) {
+                let before = fs::metadata(&copy).unwrap();
+                fs::write(&notes, b"my notes").unwrap();
+                windows::restore_times(&copy, &before);
+            }
+            if matches!(action, Action::End) {
+                node.save_input(move |s| s.store.leave_share(chat, &SHARE))
+                    .await
+                    .unwrap();
+            } else {
+                node.cancel_file(key).await.unwrap();
+                assert!(node.file_table().unwrap().is_empty());
+            }
+            resume.send(()).unwrap();
+            node.files_rest().await.unwrap();
+            match action {
+                Action::End => {
+                    assert_eq!(node.files(&[chat])[0].1, FileState::Saved(copy.clone()));
+                    assert_eq!(fs::read(copy).unwrap(), LETTER);
+                }
+                Action::Cancel => assert!(!copy.try_exists().unwrap()),
+                #[cfg(windows)]
+                Action::EditStreamAndCancel => {
+                    assert_eq!(node.kept_copy().as_ref(), Some(&copy));
+                    node.try_files_again().await.unwrap();
+                    assert_eq!(fs::read(copy).unwrap(), LETTER);
+                    assert_eq!(fs::read(notes).unwrap(), b"my notes");
+                }
+            }
+            #[cfg(windows)]
+            assert_eq!(node.kept_copy(), None);
+            node.shutdown().await.unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_refused_internet_zone_allows_saving_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = open(&dir.path().join("store.db")).await;
+        let (from, key) = ask_for_letter(&node, dir.path()).await;
+        let chat = key.chat;
         let part = from.join(part_name(&key));
         let mut zone = part.as_os_str().to_owned();
         zone.push(":Zone.Identifier");
@@ -693,18 +962,7 @@ mod tests {
             let occupied = fs::write(zone, b"[ZoneTransfer]\r\nZoneId=0\r\n");
             send.send(occupied).ok();
         });
-        let store = node.files.store().await.unwrap();
-        let added = store
-            .blobs()
-            .add_bytes(bytes.to_vec())
-            .temp_tag()
-            .await
-            .unwrap();
-        store.sync_db().await.unwrap();
-        node.input(move |s| s.store.file_arrived(chat, hash, size))
-            .await
-            .unwrap();
-        drop(added);
+        deliver_letter(&node, chat).await;
         node.files_rest().await.unwrap();
         made.try_recv().unwrap().unwrap();
         let (row, state) = node.files(&[chat]).pop().unwrap();
@@ -743,7 +1001,7 @@ mod tests {
         node.files_rest().await.unwrap();
         let saved = to.join("letter (2).txt");
         assert_eq!(node.files(&[chat])[0].1, FileState::Saved(saved.clone()));
-        assert_eq!(fs::read(saved).unwrap(), bytes);
+        assert_eq!(fs::read(saved).unwrap(), LETTER);
         let mark = to.join("letter (2).txt:Zone.Identifier");
         assert_eq!(fs::read(mark).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         assert_eq!(fs::read(to.join("letter.txt")).unwrap(), b"mine");
@@ -758,6 +1016,162 @@ mod tests {
         node.input(move |s| s.store.begin_copy(&path, Some(&disk)))
             .await
             .unwrap();
+    }
+
+    /// Leave the same durable state as a stop after the name commit but
+    /// before the last commit. Only the rename distinguishes the two cases.
+    async fn pending_save(root: &Path, renamed: bool) -> (Arc<Node>, AudienceId, PathBuf) {
+        use crate::own_folder::make_loaded;
+        use crate::sync::relays::tests::peers;
+        use lalia_proto::files::FolderFile;
+        use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
+
+        let node = open(&root.join("store.db")).await;
+        let mut channel = [1; 32];
+        channel[0] = AUDIENCE_TAG_CHANNEL;
+        let chat = AudienceId::from_bytes(channel);
+        node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+            .await
+            .unwrap();
+        node.files_rest().await.unwrap();
+        let dir = make_loaded(&root.join("downloads"), "shared", "test").unwrap();
+        let folder = dir.to_str().unwrap().to_owned();
+        let size = LETTER.len() as u64;
+        let hash = BlobHash::from_bytes(*blake3::hash(LETTER).as_bytes());
+        let file = FolderFile {
+            path: "letter.txt".into(),
+            size,
+            hash: Some(hash),
+            date_ms: None,
+        };
+        node.input(move |s| {
+            let share = [2; 48];
+            s.store.set_loaded_folder(chat, &share, &folder)?;
+            s.store.get_folder_files(chat, &share, &[file])
+        })
+        .await
+        .unwrap();
+        let key = node.file_table().unwrap().pop().unwrap().key;
+        // Take the writer's place so no background save can finish it.
+        assert!(locked(&node.files.view).saving.insert(key.clone()));
+        let store = node.files.store().await.unwrap();
+        let added = store
+            .blobs()
+            .add_bytes(LETTER.to_vec())
+            .temp_tag()
+            .await
+            .unwrap();
+        store.sync_db().await.unwrap();
+        let part = dir.join(part_name(&key));
+        let folder = dir.to_str().unwrap().to_owned();
+        node.input(move |s| s.store.file_arrived(chat, hash, size))
+            .await
+            .unwrap();
+        drop(added);
+        note(&node, &part, &disk_of_folder(&dir).unwrap().unwrap()).await;
+        fs::write(&part, LETTER).unwrap();
+        finish_part(&part).unwrap();
+        let named = node
+            .input(move |s| {
+                s.store
+                    .name_saved_file(&key, &folder, &folder, "letter.txt")
+            })
+            .await
+            .unwrap();
+        assert!(named);
+        if renamed {
+            fs::rename(part, dir.join("letter.txt")).unwrap();
+        }
+        (node, chat, dir)
+    }
+
+    async fn interrupted_save(root: &Path, renamed: bool) -> (AudienceId, PathBuf) {
+        let (node, chat, dir) = pending_save(root, renamed).await;
+        node.shutdown().await.unwrap();
+        (chat, dir)
+    }
+
+    async fn recovered(root: &Path, chat: AudienceId, expected: PathBuf) {
+        let node = open(&root.join("store.db")).await;
+        node.files_rest().await.unwrap();
+        let state = node.files(&[chat]).pop().unwrap().1;
+        node.shutdown().await.unwrap();
+        assert_eq!(state, FileState::Saved(expected.clone()));
+        assert_eq!(fs::read(expected).unwrap(), LETTER);
+    }
+
+    #[tokio::test]
+    async fn recovery_keeps_a_same_size_competitor_and_saves_under_a_free_name() {
+        let root = tempfile::tempdir().unwrap();
+        let (chat, dir) = interrupted_save(root.path(), false).await;
+        let other = b"someone else";
+        assert_eq!(other.len(), LETTER.len());
+        fs::write(dir.join("letter.txt"), other).unwrap();
+        recovered(root.path(), chat, dir.join("letter (2).txt")).await;
+        assert_eq!(fs::read(dir.join("letter.txt")).unwrap(), other);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3); // including .lalia-loaded
+    }
+
+    #[tokio::test]
+    async fn recovery_after_rename_does_not_duplicate_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let (chat, dir) = interrupted_save(root.path(), true).await;
+        recovered(root.path(), chat, dir.join("letter.txt")).await;
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn recovery_interrupted_by_quit_keeps_the_noted_name_for_the_next_start() {
+        let run = tokio::runtime::Runtime::new().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (node, chat, dir) = run.block_on(pending_save(root.path(), true));
+        let row = node.file_table().unwrap().pop().unwrap();
+        let noted = row.save.clone();
+        let Save::Asked { folder, name } = noted.clone() else {
+            panic!("expected an unfinished save");
+        };
+        assert_eq!(name.as_deref(), Some("letter.txt"));
+        let holds = node.disk_holds();
+        let held = locked(&holds);
+        let started = node.only_hung(dir.join("letter.txt"), 0);
+        let (files, weak) = (node.files.clone(), Arc::downgrade(&node));
+        let checking = run.spawn(async move { files.save(&weak, &row, folder, name).await });
+        started.recv().unwrap();
+        // Signal quit with the writer and bytes still available so that
+        // neither can mask a mistaken attempt to make another copy.
+        node.files.closed.store(true, Ordering::SeqCst);
+        drop(held);
+        let result = run.block_on(checking).unwrap();
+        assert_eq!(node.file_table().unwrap().pop().unwrap().save, noted);
+        assert!(matches!(result, Err(Fault::Database(e)) if e.is::<AfterStop>()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        run.block_on(node.shutdown()).unwrap();
+
+        run.block_on(recovered(root.path(), chat, dir.join("letter.txt")));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn recovery_saves_again_when_the_copy_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let (chat, dir) = interrupted_save(root.path(), true).await;
+        fs::remove_file(dir.join("letter.txt")).unwrap();
+        recovered(root.path(), chat, dir.join("letter.txt")).await;
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_does_not_follow_a_link_even_to_matching_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (chat, dir) = interrupted_save(root.path(), false).await;
+        let elsewhere = root.path().join("elsewhere");
+        fs::write(&elsewhere, LETTER).unwrap();
+        let link = dir.join("letter.txt");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        recovered(root.path(), chat, dir.join("letter (2).txt")).await;
+        assert_eq!(fs::read_link(link).unwrap(), elsewhere);
+        assert_eq!(fs::read(elsewhere).unwrap(), LETTER);
     }
 
     /// Where a disk was mounted there is a folder on another disk, with

@@ -186,7 +186,7 @@ impl Drop for OpenFilm {
 }
 
 impl Files {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
         let mut films = locked(&self.films.open);
         films.retain(|_, film| film.strong_count() > 0);

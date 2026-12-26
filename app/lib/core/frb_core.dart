@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart' show Utf16, StringUtf16Pointer, using;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -1065,6 +1066,24 @@ CommandFailed refusedCommand(int seq, AnswerDto answer) => CommandFailed(
 
 Future<void>? _rustInitFuture;
 
+// Profile selection is synchronous and precedes both the log and RustLib.init.
+final _privateProfiles = DynamicLibrary.open(_resolveApiLibraryPath()!)
+    .lookupFunction<
+      Int32 Function(Pointer<Utf16>, Size),
+      int Function(Pointer<Utf16>, int)
+    >('lalia_private_profiles');
+
+bool prepareWindowsProfiles(String local) {
+  try {
+    return using((arena) {
+      final path = local.toNativeUtf16(allocator: arena);
+      return _privateProfiles(path, local.length) == 1;
+    });
+  } on Object {
+    return false;
+  }
+}
+
 String? _resolveApiLibraryPath() {
   final env = Platform.environment['LALIA_API_LIB'];
   if (env != null && File(env).existsSync()) return env;
@@ -1105,9 +1124,6 @@ Future<void> ensureFrbInitialized({ExternalLibrary? externalLibrary}) async {
 }
 
 typedef _Wish = ({int limit, String? at});
-
-final _closeFile = DynamicLibrary.process()
-    .lookupFunction<Int32 Function(Int32), int Function(int)>('close');
 
 class _FrameWaiter {
   _FrameWaiter(this.predicate);
@@ -1289,11 +1305,8 @@ class FrbCore
       unawaited(_nameFilms());
       _runner.follow(
         frame.mine?.join,
-        take: (join) => voiceSockets(sessionId: opened.sessionId, join: join),
-        close: (sockets) {
-          _closeFile(sockets.control);
-          _closeFile(sockets.packets);
-        },
+        session: opened.sessionId,
+        refuse: (join) => refuseVoice(sessionId: opened.sessionId, join: join),
         // Before the core can say that the sound has ended.
         found: ({required hasWorker}) {
           if (hasWorker == _hasWorker) return;
@@ -1303,11 +1316,9 @@ class FrbCore
       );
       _appSound.follow(
         frame.mine?.share?.sound,
-        take: (number) =>
-            soundSocket(sessionId: opened.sessionId, number: number),
-        // Windows has neither these sockets nor POSIX close. Look it up
-        // only when there is a socket to close, never just to read voice.
-        close: (socket) => _closeFile(socket),
+        session: opened.sessionId,
+        refuse: (number) =>
+            refuseAppSound(sessionId: opened.sessionId, number: number),
       );
     }
   }

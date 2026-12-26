@@ -1,5 +1,6 @@
 //! The program that shares, as a real process with an invented screen.
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use tokio::sync::{mpsc, watch};
 /// this file run one after the other for it.
 static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(target_os = "linux")]
 fn children() -> usize {
     let threads = std::fs::read_dir("/proc/self/task").unwrap();
     let lists =
@@ -21,6 +23,7 @@ fn children() -> usize {
     lists.map(|list| list.split_whitespace().count()).sum()
 }
 
+#[cfg(target_os = "linux")]
 async fn none_left() {
     let left = async {
         while children() > 0 {
@@ -72,13 +75,20 @@ async fn pictures_come_from_the_program_and_a_stop_ends_it() {
         let shown = feed.take().unwrap();
         assert_eq!((shown.width, shown.height), (640, 360));
     }
+    #[cfg(target_os = "linux")]
     assert_eq!(children(), 1);
     // Nobody reads any more, so the program waits at the pipe when it ends.
     drop(ask);
+    #[cfg(target_os = "linux")]
     none_left().await;
+    // The sender is dropped after the helper has been reaped.
+    while let Some(event) = captured.recv().await {
+        assert!(matches!(event, Captured::Picture(_)));
+    }
 }
 
 /// The only thing that a share says if this script is the program.
+#[cfg(unix)]
 async fn with(script: &str) -> Option<Said> {
     one(all(script).await)
 }
@@ -88,6 +98,7 @@ fn one(mut all: Vec<Said>) -> Option<Said> {
     all.pop()
 }
 
+#[cfg(unix)]
 async fn all(script: &str) -> Vec<Said> {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join("share-program");
@@ -111,6 +122,7 @@ async fn says(path: PathBuf) -> Vec<Said> {
         all
     };
     let all = tokio::time::timeout(Duration::from_secs(60), all).await;
+    #[cfg(target_os = "linux")]
     none_left().await;
     all.expect("the share does not end")
 }
@@ -120,14 +132,20 @@ async fn a_share_that_cannot_start_says_why() {
     let _alone = ALONE.lock().await;
     let failed = |reason: &str| Some(Said::Failed(reason.into()));
     let missing = "this copy of Lalia came without lalia-share, which sharing needs";
-    assert_eq!(
-        one(says("/nowhere/lalia-share".into()).await),
-        failed(missing)
-    );
+    let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-helper");
+    assert_eq!(one(says(absent).await), failed(missing));
     // The app does not know where it is. This name is in every PATH, and what
     // captures what is shared never comes from there.
     assert_eq!(one(says("sh".into()).await), failed(missing));
+}
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_reports_the_picker_answer_or_the_last_error() {
+    let _alone = ALONE.lock().await;
+    let failed = |reason: &str| Some(Said::Failed(reason.into()));
+    let cancelled = "printf '\\001'; head -c 16 /dev/zero";
+    assert_eq!(with(cancelled).await, Some(Said::Cancelled));
     let pipewire = "sharing needs PipeWire 0.3.48 or newer, \
                     and this computer has none or an older one";
     let loader = "lalia-share: error while loading shared libraries: libpipewire-0.3.so.0: \

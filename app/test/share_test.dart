@@ -23,6 +23,73 @@ class _Core extends StagedVoice with StagedFolders {}
 
 void main() {
   testWidgets(
+    'Windows offers a verified tree and All apps only by explicit choice',
+    (tester) async {
+      final core = StagedVoice()
+        ..apps = ['Web', 'Game']
+        ..ofWindow = {'Game'};
+      await pumpApp(tester, core: core, size: const Size(1280, 800));
+      final chat = generalChannel.id;
+      core.out.add(network({chat: 'General'}));
+      core.told.add(
+        viewOf(window: const SharedWindowDto(process: 7), (
+          mine: (
+            join: 1,
+            place: chat,
+            mic: Mic.off,
+            opening: null,
+            unheard: null,
+            muted: false,
+            sound: Sound.running,
+            share: 'nobody watches',
+            shareSound: null,
+          ),
+          people: const {},
+          volumes: const {},
+          places: const {},
+          notice: null,
+          way: Way.speak,
+          muted: false,
+        )),
+      );
+      await tester.pumpAndSettle();
+      expect(core.askedFor, 7);
+      expect(core.done, isEmpty);
+      expect(find.text('No sound'), findsOneWidget);
+      final game = find.text('Sound of Game and programs it starts');
+      final web = find.text('Sound of Web and programs it starts');
+      expect(tester.getTopLeft(game).dy, lessThan(tester.getTopLeft(web).dy));
+      expect(tester.widget<Text>(game).overflow, isNot(TextOverflow.ellipsis));
+      expect(
+        find.text('This includes its other windows and programs it starts.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Use headphones, or others may hear the app twice.'),
+        findsOneWidget,
+      );
+      await tester.tap(game);
+      await tester.pumpAndSettle();
+      expect((core.done.single as ShareSound).app?.name, 'Game');
+      core.done.clear();
+      await tester.tap(find.text('Add sound'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All apps'));
+      await tester.pumpAndSettle();
+      expect((core.done.single as ShareSound).app, allApps);
+      core.apps = null;
+      await tester.tap(find.text('Add sound'));
+      await tester.pumpAndSettle();
+      expect(find.text('All apps'), findsNothing);
+      expect(
+        find.text("Windows can't share app sound on this computer."),
+        findsOneWidget,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
     'the large view lasts as long as I watch',
     (tester) async {
       var run = 0;

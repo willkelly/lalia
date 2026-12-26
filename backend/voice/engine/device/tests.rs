@@ -1,29 +1,46 @@
 use super::*;
-use crate::{mix::LIFT, wire::Packet};
+use crate::{
+    line::{End, pair},
+    mix::LIFT,
+    wire::Packet,
+};
 use hegel::{TestCase, generators as gs};
-use std::os::fd::AsRawFd;
 
 fn id(n: u64) -> Serial {
     Serial::new(n).unwrap()
 }
 
+// Declared last in Link so the device has already gone away at drop.
+struct Owned([Line; 2]);
+
 struct Link {
-    control: UnixStream,
-    media: UnixStream,
     device: Box<Device>,
+    control: End,
+    media: End,
+    _lines: Owned,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        for line in self.0 {
+            // SAFETY: the device was the sole borrower.
+            unsafe { line.drop() };
+        }
+    }
 }
 
 impl Link {
     fn new() -> Self {
-        let (control, c) = UnixStream::pair().unwrap();
-        let (media, m) = UnixStream::pair().unwrap();
-        let device = lalia_device_create(c.as_raw_fd(), m.as_raw_fd()).unwrap();
-        control.set_nonblocking(true).unwrap();
-        media.set_nonblocking(true).unwrap();
+        Self::with_lines(pair(), pair())
+    }
+
+    fn with_lines([control, c]: [End; 2], [media, m]: [End; 2]) -> Self {
+        let lines = [c, m].map(Line::from);
         Self {
+            device: lalia_device_create(Some(&lines)).unwrap(),
             control,
             media,
-            device,
+            _lines: Owned(lines),
         }
     }
 
@@ -32,12 +49,12 @@ impl Link {
             generation: id(g),
             message,
         };
-        let socket = if frame.lane() == Lane::Received {
-            &mut self.media
+        let mut end = if frame.lane() == Lane::Received {
+            &self.media
         } else {
-            &mut self.control
+            &self.control
         };
-        socket.write_all(frame.encode().unwrap().as_ref()).unwrap();
+        end.write_all(frame.encode().unwrap().as_ref()).unwrap();
     }
 
     fn pump(&mut self) -> State {
@@ -83,10 +100,10 @@ impl Link {
     }
 
     fn quiet(&self) {
-        for (lane, socket) in [(Lane::ToPeer, &self.control), (Lane::Encoded, &self.media)] {
+        for (lane, end) in [(Lane::ToPeer, &self.control), (Lane::Encoded, &self.media)] {
             let mut reader = Reader::new(lane);
             let error = loop {
-                match reader.read(socket) {
+                match reader.read(end) {
                     Ok(frame) => assert!(Self::runs(&frame.message), "unexpected {lane:?}"),
                     Err(error) => break error,
                 }
@@ -160,6 +177,43 @@ impl Link {
         ));
         output
     }
+}
+
+#[test]
+fn a_burst_wakes_the_worker_again_until_both_lines_are_drained() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listen = || {
+        let ends = pair();
+        let woken = Arc::new(AtomicBool::new(false));
+        let tell = Arc::clone(&woken);
+        ends[1].wakes(Some(Box::new(move || tell.store(true, Ordering::Relaxed))));
+        (ends, move || woken.swap(false, Ordering::Relaxed))
+    };
+    let (controls, command) = listen();
+    let (packets, packet) = listen();
+    let mut link = Link::with_lines(controls, packets);
+    for _ in 0..32 {
+        link.send(1, Message::Open);
+    }
+    link.send(2, Message::Open);
+    for sequence in 0..65 {
+        link.send(
+            1,
+            Message::Received {
+                stream: id(1),
+                arrival_us: 1,
+                packet: Packet::new(sequence, &[0; 40]).unwrap(),
+            },
+        );
+    }
+    assert!(command() && packet());
+    assert_eq!(link.pump().generation, 1);
+    // No new writes, ticks or device events to get the worker going again.
+    assert!(command() && packet());
+    assert_eq!(link.pump().generation, 2);
+    assert!(!command() && !packet());
 }
 
 #[test]
@@ -565,26 +619,25 @@ fn post_grant_failure_is_once_only_and_remote_playout_survives() {
 }
 
 #[test]
-fn blocked_socket_discards_oldest_unstarted_speech_without_ending_capture() {
+fn a_full_line_discards_oldest_unstarted_speech_without_ending_capture() {
     let mut link = Link::new();
     link.open(1);
     let talk = link.talk(1, 1);
-    // Fill the socket itself before any audio exists, then account for
+    // Fill the line itself before any audio exists, then account for
     // exactly those bytes when opening the reader.
     let mut filled = 0;
     loop {
-        match link.device.media.write(&[0; 4096]) {
+        match (&link.device.media).write(&[0; 4096]) {
             Ok(n) if n > 0 => filled += n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            _ => panic!("could not fill socket"),
+            _ => panic!("could not fill the line"),
         }
     }
     for _ in 0..40 {
         link.tick(&talk, Some(&[0.1; BLOCK]));
         assert!(link.pump().capture);
     }
-    assert!(link.pump().write_media);
-    std::io::Read::read_exact(&mut link.media, &mut vec![0; filled]).unwrap();
+    std::io::Read::read_exact(&mut &link.media, &mut vec![0; filled]).unwrap();
     assert!(link.pump().capture);
     let mut reader = Reader::new(Lane::Encoded);
     for seq in 12..20 {

@@ -6,11 +6,18 @@ Apache-2.0), without its examples, benches, development dependencies and the
 sample pictures and videos of its tests, so those tests do not compile here. The
 licence texts are from https://github.com/moq-dev/moq, since the package has none.
 
-Six changes. One is in `src/mf.rs`, with one more feature of `windows`: Windows N has
+In `src/capture/wgc`, the Windows system picker runs on a thread with its
+own window and message loop (`Win32_UI_Shell` in `windows` for
+`IInitializeWithWindow`). Dropping the question cancels it. `Source::Picked`
+keeps the exact item it returned, including when the frame pool changes
+size. Closing that item ends the stream. The picker gives no window handle
+or process; its display name is never used to find a window or its sound.
+
+One change is in `src/mf.rs`, with one more feature of `windows`: Windows N has
 no Media Foundation, and the library is now looked for before its first use. A share
 then uses OpenH264. `.cargo/config.toml` lets the program start without it.
 
-The other five are in `src/capture/pipewire.rs`, the last one in `portal.rs` beside it
+Five are in `src/capture/pipewire.rs`, the last one in `portal.rs` beside it
 too (`settle.rs` only lost a user):
 
 - `Dequeued::new` built its value also for a null buffer. Dropping that gave the

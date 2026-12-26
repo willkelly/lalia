@@ -2,6 +2,8 @@
 //! 4.1), over real nodes. One or two devices have it, and the test decides how
 //! many pieces of it come. The peer history drains transfers between steps;
 //! here a second player can come and go while the first read is blocked.
+#[path = "support/film_stream.rs"]
+mod film_stream;
 #[allow(dead_code, reason = "used by other tests")]
 #[path = "support/gated_node.rs"]
 mod gated_node;
@@ -14,7 +16,7 @@ mod worker;
 use gated_node::{Device, Loss, network};
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_core::Bytes;
-use lalia_node::film::{FilmSource, Loaded, serve};
+use lalia_node::film::{FilmSource, Loaded};
 use lalia_node::sync::files::FileState;
 use lalia_node::{
     Asked, AttachmentRef, AudienceId, ChatCommand, ChatFeature, CommandOutcome, CommandRequest,
@@ -29,7 +31,6 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use test_common::{TestRosterBuilder, seed_aud};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::sync::watch;
 
 const PIECE: u64 = 16 << 10;
@@ -151,7 +152,7 @@ fn draw(tc: &TestCase, both: bool) -> (usize, Vec<Op>) {
 
 struct Film {
     chat: usize,
-    player: UnixStream,
+    player: film_stream::Stream,
     loaded: watch::Receiver<Loaded>,
 }
 
@@ -403,10 +404,9 @@ impl World {
         let loaded = film.loaded();
         assert!(loaded.borrow().ahead(size()).end >= PIECE);
         assert!(!loaded.borrow().waits);
-        let (player, _) = serve(film).unwrap();
         self.film = Some(Film {
             chat,
-            player: UnixStream::from_std(player).unwrap(),
+            player: film_stream::open(film),
             loaded,
         });
     }

@@ -140,6 +140,8 @@ async fn share(
     let mut opening = source.open();
     let mut capture = loop {
         tokio::select! {
+            // Stop wins over a simultaneous answer from the picker.
+            biased;
             changed = demand.changed() => if changed.is_err() {
                 return Ok(());
             },

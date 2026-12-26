@@ -10,7 +10,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0 gstreamer-audio-1.0
   gstreamer-video-1.0)
 find_package(Threads REQUIRED)
-set(runner "${CMAKE_CURRENT_SOURCE_DIR}/../../../app/linux/runner")
+set(player "${CMAKE_CURRENT_SOURCE_DIR}/../../../app/player")
 
 # The whole library in one file, with its own Fourier transform and resampler.
 add_library(rubberband STATIC "${LIBS}/rubberband/single/RubberBandSingle.cpp")
@@ -24,7 +24,7 @@ endif()
 add_executable(player_probe probe.cc)
 target_link_libraries(player_probe PRIVATE PkgConfig::GST)
 # The element that keeps the pitch at another speed, with its own check.
-add_executable(tempo_check "${runner}/tempo_test.cc" "${runner}/tempo.cc")
+add_executable(tempo_check "${player}/tempo_test.cc" "${player}/tempo.cc")
 target_link_libraries(tempo_check PRIVATE PkgConfig::GST rubberband)
 if(WIN32)
   foreach(target rubberband player_probe tempo_check)

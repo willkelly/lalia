@@ -1,13 +1,21 @@
 //! Captures and encodes one screen for the app that started it
 //! (`src/program.rs`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use std::process::ExitCode;
 
 use lalia_screen::{Codec, Desk, Source, serve};
 use tokio::runtime::Runtime;
 
 fn source() -> Result<fn() -> Box<dyn Source>, &'static str> {
-    #[cfg(feature = "drawn")]
-    if std::env::args().nth(1).as_deref() == Some("--drawn") {
+    // An invocation for invented pictures must never open the desktop
+    // picker, even if this copy came without the drawn feature.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg != "--drawn" {
+            return Err("unknown argument to lalia-share");
+        }
+        #[cfg(not(feature = "drawn"))]
+        return Err("this version of Lalia cannot draw an invented screen");
+        #[cfg(feature = "drawn")]
         return Ok(|| {
             Box::new(lalia_screen::Drawn {
                 width: 640,
@@ -16,9 +24,11 @@ fn source() -> Result<fn() -> Box<dyn Source>, &'static str> {
             })
         });
     }
-    #[cfg(feature = "capture")]
+    #[cfg(all(feature = "capture", target_os = "linux"))]
     return Ok(|| Box::new(lalia_screen::Portal));
-    #[cfg(not(feature = "capture"))]
+    #[cfg(all(feature = "capture", windows))]
+    return Ok(|| Box::new(lalia_screen::Wgc));
+    #[cfg(not(all(feature = "capture", any(target_os = "linux", windows))))]
     Err("this version of Lalia cannot capture a screen")
 }
 

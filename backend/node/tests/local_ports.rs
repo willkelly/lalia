@@ -417,8 +417,8 @@ async fn a_film_goes_along_to_my_other_device_and_back() {
         let number = joined.mine.as_ref().unwrap().number;
         drop(joined);
         // Its speaker counts the seconds after which it would begin anew.
-        let sockets = there.voice().take_sockets(number).unwrap();
-        let speaker = speakers[(round + 1) % 2].insert(Worker::start(sockets, Route::ListenOnly));
+        let lines = there.voice().take_lines(number).unwrap();
+        let speaker = speakers[(round + 1) % 2].insert(Worker::start(lines, Route::ListenOnly));
         let second = Duration::from_secs(1);
         let mut seconds = interval_at(Instant::now() + second, second);
         let view = loop {

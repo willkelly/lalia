@@ -1,6 +1,7 @@
 #include "app_sound_channel.h"
 
 #include "app_sound.h"
+#include "core_library.h"
 
 namespace {
 using Apps = std::optional<std::vector<ListedApp>>;
@@ -34,7 +35,7 @@ void answer(GObject*, GAsyncResult* result, gpointer data) {
   fl_method_call_respond_success(call, list, nullptr);
 }
 
-// [socket, number, name, program]
+// [session, number, name, program]. False: nobody can record it any more.
 bool start(AppRecorder& recorder, FlValue* args) {
   if (fl_value_get_type(args) != FL_VALUE_TYPE_LIST ||
       fl_value_get_length(args) != 4)
@@ -50,8 +51,9 @@ bool start(AppRecorder& recorder, FlValue* args) {
     numbers[i] = fl_value_get_int(number);
     names[i] = fl_value_get_string(name);
   }
-  if (numbers[0] < 0 || numbers[0] > G_MAXINT) return false;
-  recorder.start(numbers[0], numbers[1], {names[0], names[1]});
+  LaliaLine line;
+  if (!take_app_sound(numbers[0], numbers[1], line)) return false;
+  recorder.start(line, numbers[1], {names[0], names[1]});
   return true;
 }
 

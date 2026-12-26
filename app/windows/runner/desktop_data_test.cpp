@@ -157,7 +157,10 @@ void Set(UINT format, const Bytes& bytes) {
 
 }  // namespace
 
+int CheckPictureBuffers();
+
 int main() {
+  failures += CheckPictureBuffers();
   if (OleInitialize(nullptr) != S_OK) return 2;
   for (const std::string_view answer :
        {kCloseAnswer, std::string_view(R"([{"response":"cancel"}])"),

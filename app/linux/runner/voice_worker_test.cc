@@ -3,6 +3,7 @@
 #include <glib/gstdio.h>
 #include <opus.h>
 #include <poll.h>
+#include <pulse/pulseaudio.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -17,7 +18,11 @@
 #include <vector>
 
 #include "../../../backend/voice/apm.h"
+#include "../../../backend/voice/device.h"
+#include "bell.h"
 #include "media_bus.h"
+#include "pulse_sound.h"
+#include "socket_line.h"
 #include "voice_devices.h"
 
 // The linker puts these between the worker and what it calls (--wrap). The
@@ -52,6 +57,45 @@ struct OnTheWay {
   const std::vector<float> block =
       std::vector<float>(LALIA_VOICE_SAMPLES, kOld);
 } on_the_way;
+
+// The person has chosen another speaker.
+bool applied = false;
+
+// What a test cannot make a sound system do on demand. It comes from below the
+// port, as from libpulse itself.
+struct Planted {
+  enum Break { kDry, kBusy, kHole, kClocks, kBreaks };
+  struct Call {
+    pa_stream* stream = nullptr;
+    pa_stream_notify_cb_t call = nullptr;
+    void* data = nullptr;
+    void operator()() const { call(stream, data); }
+  } underflow, overflow;
+
+  // The speaker takes nothing from the 21st block with my voice on, until the
+  // server says that it ran dry.
+  int stall = std::getenv("LALIA_TEST_UNDERRUN") ? 21 : -1;
+  // Each break twelve times in the second press.
+  const bool breaks = std::getenv("LALIA_TEST_BREAKS");
+  int forced = 0, calm = 0, untimed = 0;
+  // In the first press the speaker takes nothing until 100 ms are lost, and a
+  // break falls into that time too. The newest 30 ms wait for it.
+  bool late = breaks, broke_late = false, first = false;
+  size_t taken = 0;
+  // A microphone that gives 110 ms at once.
+  const bool bursts = std::getenv("LALIA_TEST_BURSTS");
+  // Blocks of the microphone since the speaker had its turn.
+  int worked = 0, worked_most = 0;
+
+  bool stands_still() {
+    if (stall == 0) return true;
+    if (!late || !first) return false;
+    constexpr size_t block = LALIA_VOICE_SAMPLES;
+    if (taken >= 5 * block && !std::exchange(broke_late, true)) overflow();
+    late = taken < 15 * block;
+    return late;
+  }
+} planted;
 }  // namespace
 
 extern "C" {
@@ -69,6 +113,91 @@ int __real_pa_stream_connect_playback(pa_stream*, const char*,
                                       const pa_cvolume*, pa_stream*);
 int __real_pa_stream_write(pa_stream*, const void*, size_t, pa_free_cb_t,
                            int64_t, pa_seek_mode_t);
+size_t __real_pa_stream_writable_size(const pa_stream*);
+void __real_pa_stream_set_underflow_callback(pa_stream*, pa_stream_notify_cb_t,
+                                             void*);
+void __real_pa_stream_set_overflow_callback(pa_stream*, pa_stream_notify_cb_t,
+                                            void*);
+pa_operation* __real_pa_stream_cork(pa_stream*, int, pa_stream_success_cb_t,
+                                    void*);
+const pa_timing_info* __real_pa_stream_get_timing_info(pa_stream*);
+int32_t __real_lalia_capture_read(LaliaDevice*, const LaliaDeviceState*,
+                                  float[480]);
+
+void __wrap_pa_stream_set_underflow_callback(pa_stream* stream,
+                                             pa_stream_notify_cb_t call,
+                                             void* data) {
+  planted.underflow = {stream, call, data};
+  __real_pa_stream_set_underflow_callback(
+      stream,
+      [](pa_stream*, void*) {
+        if (planted.stall == 0) {
+          planted.stall = -1;
+          std::fputs("Pulse underrun\n", stderr);
+        }
+        planted.underflow();
+      },
+      nullptr);
+}
+
+void __wrap_pa_stream_set_overflow_callback(pa_stream* stream,
+                                            pa_stream_notify_cb_t call,
+                                            void* data) {
+  planted.overflow = {stream, call, data};
+  __real_pa_stream_set_overflow_callback(stream, call, data);
+}
+
+size_t __wrap_pa_stream_writable_size(const pa_stream* stream) {
+  const size_t size = __real_pa_stream_writable_size(stream);
+  planted.worked = 0;
+  return size != size_t(-1) && planted.stands_still() ? 0 : size;
+}
+
+pa_operation* __wrap_pa_stream_cork(pa_stream* stream, int cork,
+                                    pa_stream_success_cb_t done, void* data) {
+  planted.first = true;
+  return __real_pa_stream_cork(stream, cork, done, data);
+}
+
+// No number for a while, which is no break.
+const pa_timing_info* __wrap_pa_stream_get_timing_info(pa_stream* stream) {
+  if (stream == planted.overflow.stream && planted.untimed > 0) {
+    --planted.untimed;
+    return nullptr;
+  }
+  return __real_pa_stream_get_timing_info(stream);
+}
+
+// The speaker asks for my voice: once in each of its blocks.
+int32_t __wrap_lalia_capture_read(LaliaDevice* device,
+                                  const LaliaDeviceState* gate,
+                                  float output[480]) {
+  if (planted.breaks && gate->request == 2 && planted.forced < 48 &&
+      ++planted.calm == 25) {
+    planted.calm = 0;
+    switch (++planted.forced % Planted::kBreaks) {
+      case Planted::kDry:
+        planted.underflow();
+        break;
+      case Planted::kBusy:
+        planted.overflow();
+        break;
+      case Planted::kHole:
+        planted.untimed = 11;
+        break;
+      case Planted::kClocks: {
+        // More than the queue ever holds, so it is not read. Piece by piece
+        // it would never be full: before the speaker asks, old sound goes.
+        const float extra[LALIA_VOICE_SAMPLES]{};
+        lalia_capture_push(device, gate, extra, size_t{1} << 30, 0);
+        break;
+      }
+    }
+  }
+  const auto depth = __real_lalia_capture_read(device, gate, output);
+  if (depth > 0 && planted.stall > 0) --planted.stall;
+  return depth;
+}
 
 LaliaApm* __wrap_lalia_apm_create(bool echo, bool noise, bool gain,
                                   float gain_db, LaliaNoise* strong) {
@@ -98,6 +227,14 @@ int __wrap_pa_stream_connect_playback(pa_stream* stream, const char* name,
   const char* none = std::getenv("LALIA_TEST_NO_SPEAKER");
   const bool refused = name ? std::strcmp(name, "refused") == 0
                             : none && access(none, F_OK) == 0;
+  // A real unplug right before the chosen speaker is opened, on the same
+  // connection, after the peer's word to go on.
+  if (const char* module = std::getenv("LALIA_TEST_UNPLUG");
+      module && applied) {
+    auto* op = pa_context_unload_module(pa_stream_get_context(stream),
+                                        std::stoul(module), nullptr, nullptr);
+    if (op) pa_operation_unref(op);
+  }
   const int result = __real_pa_stream_connect_playback(stream, name, attr,
                                                        flags, volume, sync);
   if (!refused) return result;
@@ -142,6 +279,10 @@ pa_operation* __wrap_pa_stream_flush(pa_stream* stream,
 size_t __wrap_pa_stream_readable_size(const pa_stream* stream) {
   const size_t size = __real_pa_stream_readable_size(stream);
   if (size == size_t(-1)) return size;
+  if (planted.bursts) {
+    if (size < 11 * LALIA_VOICE_SAMPLES * sizeof(float)) return 0;
+    std::fputs("Pulse burst\n", stderr);
+  }
   return size + on_the_way.blocks * on_the_way.block.size() * sizeof(float);
 }
 
@@ -161,6 +302,7 @@ int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* bytes) {
     on_the_way.ran = stream;
   }
   if (result >= 0 && *data) {
+    planted.taken += *bytes / sizeof(float);
     const auto* sound = static_cast<const float*>(*data);
     ledger.microphone.insert(ledger.microphone.end(), sound,
                              sound + *bytes / sizeof(float));
@@ -171,6 +313,7 @@ int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* bytes) {
 bool __wrap_lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
                               float* output) {
   constexpr size_t block = LALIA_VOICE_SAMPLES;
+  planted.worked_most = std::max(planted.worked_most, ++planted.worked);
   if (std::count(capture, capture + block, kOld))
     std::fputs("Old sound is heard\n", stderr);
   const auto& sound = ledger.microphone;
@@ -200,12 +343,13 @@ static void tell_ledger() {
                "Echo control was told %zu played blocks, %zu wrong or missing; "
                "%zu of the microphone, %zu gaps\n",
                ledger.told, ledger.untold, ledger.heard, ledger.gaps);
+  if (planted.bursts)
+    std::fprintf(stderr, "Pulse turns: %d\n", planted.worked_most);
 }
 
 // Only the worker thread calls these hooks. Fail the initial enumeration
 // or every refresh after Apply, including the single default attempt. "once"
 // lets that attempt succeed.
-static bool applied = false;
 bool fail_device_list() {
   static bool failed = false;
   const char* fails = std::getenv("LALIA_TEST_LIST_FAILURE");
@@ -228,11 +372,10 @@ static bool choose(VoicePanel& panel, const VoiceMenu& menu,
   const bool speaker = line.rfind("speaker ", 0) == 0;
   const auto name = line.substr(line.find(' ') + 1);
   const auto& all = speaker ? menu.outputs : menu.inputs;
-  auto index = PA_INVALID_INDEX;
+  auto index = kNoDevice;
   for (const auto& item : all)
     if (item.second.name == name) index = item.first;
-  if (!menu.generation || (index == PA_INVALID_INDEX && name != "-"))
-    return false;
+  if (!menu.generation || (index == kNoDevice && name != "-")) return false;
   return panel.apply(menu.generation, menu.revision,
                      speaker ? index : menu.output,
                      speaker ? menu.input : index);
@@ -241,8 +384,16 @@ static bool choose(VoicePanel& panel, const VoiceMenu& menu,
 static void window(VoicePanel& panel, int lines) {
   std::string line, last;
   uint64_t generation = 0;
-  pollfd both[] = {{panel.changed_fd(), POLLIN, 0}, {lines, POLLIN, 0}};
+  Bell news;
+  panel.tells([&news] { news.ring(); });
+  news.ring();  // A menu may have arrived before this thread started.
+  struct Until {
+    VoicePanel& panel;
+    ~Until() { panel.tells(nullptr); }
+  } until{panel};
+  pollfd both[] = {{news.file(), POLLIN, 0}, {lines, POLLIN, 0}};
   while (poll(both, 2, -1) > 0) {
+    news.hear();
     const auto menu = panel.read();
     if (menu.generation) {
       const auto now = "menu " + name_of(menu.outputs, menu.plays) + " " +
@@ -266,7 +417,7 @@ static void window(VoicePanel& panel, int lines) {
 }
 
 // The private server exposes a temporary stereo sink. Go through the
-// real Apply path, including its eventfd and revision check.
+// real Apply path, including its revision check.
 void check_menu(VoicePanel& panel) {
   if (windowed) return;
   const auto menu = panel.read();
@@ -277,7 +428,7 @@ void check_menu(VoicePanel& panel) {
   }
   if (!std::getenv("LALIA_TEST_SWITCH")) return;
   if (menu.fallback) {
-    g_assert_cmpuint(menu.input, ==, PA_INVALID_INDEX);
+    g_assert_cmpuint(menu.input, ==, kNoDevice);
     g_assert_cmpuint(menu.output, ==, kNotConnected);
     g_assert_true(menu.outputs.at(menu.plays).name == "check");
     std::fputs("Default restored\n", stderr);
@@ -287,8 +438,8 @@ void check_menu(VoicePanel& panel) {
   if (current != menu.outputs.end() && current->second.name == "choice") return;
   for (const auto& item : menu.outputs) {
     if (item.second.name != "choice") continue;
-    g_assert_true(panel.apply(menu.generation, menu.revision, item.first,
-                              PA_INVALID_INDEX));
+    g_assert_true(
+        panel.apply(menu.generation, menu.revision, item.first, kNoDevice));
     applied = true;
     return;
   }
@@ -424,7 +575,7 @@ static void choices() {
   g_assert_true(chose(wanted.output, "card") && chose(wanted.input, "mic"));
   menu.output = 5;
   panel.publish(menu);
-  g_assert_true(panel.apply(3, panel.read().revision, 5, PA_INVALID_INDEX));
+  g_assert_true(panel.apply(3, panel.read().revision, 5, kNoDevice));
   // It holds when the route closes meanwhile, and for the next call.
   panel.publish({});
   g_assert_true(panel.take(wanted));
@@ -433,7 +584,7 @@ static void choices() {
   g_assert_true(chose(wanted.output, "card") && !wanted.input);
   // A chosen speaker that is gone is not forgotten for another microphone.
   menu.output = kNotConnected;
-  menu.input = PA_INVALID_INDEX;
+  menu.input = kNoDevice;
   panel.publish(menu);
   g_assert_true(panel.apply(3, panel.read().revision, kNotConnected, 7));
   g_assert_true(panel.take(wanted));
@@ -441,7 +592,7 @@ static void choices() {
   menu.input = 7;
   panel.publish(menu);
   g_assert_true(
-      panel.apply(3, panel.read().revision, kNotConnected, PA_INVALID_INDEX));
+      panel.apply(3, panel.read().revision, kNotConnected, kNoDevice));
   g_assert_true(panel.take(wanted));
   menu.output = 5;
   // What takes the place of a chosen one shows, and that is no choice.
@@ -454,7 +605,7 @@ static void choices() {
   menu.output = 6;
   panel.publish(menu);
   g_assert_true(
-      panel.apply(3, panel.read().revision, PA_INVALID_INDEX, kNotConnected));
+      panel.apply(3, panel.read().revision, kNoDevice, kNotConnected));
   g_assert_true(panel.take(wanted));
   g_assert_false(wanted.output || wanted.input);
   menu.output = 5;
@@ -539,13 +690,13 @@ static void gains() {
   mine.learned("near", 5);
   mine.write_down(file);
   mine.publish(menu);
-  g_assert_true(mine.apply(1, mine.read().revision, PA_INVALID_INDEX, 3));
+  g_assert_true(mine.apply(1, mine.read().revision, kNoDevice, 3));
   g_assert_true(!saved().output && saved().input->name == "laptop");
   g_assert_true(saved().input->title() == "Laptop · Built in");
   g_assert_false(saved().input->headset);
   // Another window that chooses only a speaker leaves the microphone.
   theirs.publish(menu);
-  g_assert_true(theirs.apply(1, theirs.read().revision, 2, PA_INVALID_INDEX));
+  g_assert_true(theirs.apply(1, theirs.read().revision, 2, kNoDevice));
   g_assert_true(saved().output->name == "usb = [x]");
   g_assert_true(saved().input->name == "laptop");
   // Neither changes the call of the other, and both know it at the next one.
@@ -558,7 +709,7 @@ static void gains() {
   menu.output = 2;
   menu.input = 3;
   mine.publish(menu);
-  g_assert_true(mine.apply(1, mine.read().revision, PA_INVALID_INDEX, 4));
+  g_assert_true(mine.apply(1, mine.read().revision, kNoDevice, 4));
   g_assert_true(!saved().output && saved().input->headset);
   VoicePanel gain;
   gain.remember(file);
@@ -568,7 +719,7 @@ static void gains() {
   g_rmdir(inner);
   g_assert_true(g_file_set_contents(inner, "no folder", -1, nullptr));
   mine.take(wanted);
-  menu.output = PA_INVALID_INDEX;
+  menu.output = kNoDevice;
   menu.input = 4;
   mine.publish(menu);
   g_assert_true(mine.apply(1, mine.read().revision, 1, 4));
@@ -586,17 +737,20 @@ static void handoff() {
   gst_init(nullptr, nullptr);
   using Route = MediaBus::Route;
   using Start = MediaTrack::Start;
-  auto bus = std::make_shared<MediaBus>();
+  int woken = 0;
+  auto bus = std::make_shared<MediaBus>([&woken] { ++woken; });
   g_autoptr(GstBus) messages = gst_bus_new();
   MediaTrack a(bus, messages), b(bus, messages);
   g_assert_true(a.start(false) == Start::Permitted);
   g_assert_true(b.start(false) == Start::Permitted);
   bus->route(Route::Handoff);
   a.stopped();
+  g_assert_cmpint(woken, ==, 1);
   g_assert_false(bus->ready());
   g_assert_true(a.start(true) == Start::Wait);
   b.stopped();
   g_assert_true(bus->ready());
+  g_assert_cmpint(woken, ==, 2);
   g_assert_true(a.start(true) == Start::Wait);
   gst_bus_set_flushing(messages, TRUE);
   gst_bus_set_flushing(messages, FALSE);
@@ -617,6 +771,18 @@ static void handoff() {
                   sizeof(segment));
   g_assert_cmpuint(ops->delay(sink), ==, 0);
   gst_element_set_state(output, GST_STATE_NULL);
+  // A running ring gives the mixer one block. The worker has already
+  // included the mixer latency in the delay it passes to the bus.
+  GstAudioRingBuffer ring{};
+  ring.state = GST_AUDIO_RING_BUFFER_STATE_STARTED;
+  segment[0][1] = 0.25f;
+  g_assert_cmpint(a.write(&ring, segment, sizeof(segment)), ==, sizeof(segment));
+  float mixed[480][2]{};
+  bus->mix(mixed, 123);
+  g_assert_cmpfloat(mixed[0][1], ==, 0.25f);
+  g_assert_cmpuint(a.delay(), ==, 480 + 123);
+  bus->mix(mixed, 123);
+  g_assert_cmpuint(a.delay(), ==, 123);
   bus->route(Route::Standalone);
   g_assert_true(b.start(false) == Start::Permitted);
   bus->route(Route::Handoff);
@@ -628,9 +794,19 @@ static void handoff() {
   g_assert_nonnull(cancelled);
   g_assert_true(a.start(false) == Start::Permitted);
   g_assert_true(b.start(true) == Start::Reroute);
+  b.stopped();
+  g_assert_cmpint(woken, ==, 2);
 }
 
 // tool/linux-voice.py supplies a private server and the two socket pairs.
+static void run(int control, int media,
+                const std::shared_ptr<VoicePanel>& panel) {
+  const std::array<LaliaLine, 2> lines{SocketLine::open(dup(control)),
+                                       SocketLine::open(dup(media))};
+  voice_run(lines, std::make_shared<MediaBus>(nullptr), panel, *pulse_sound());
+  for (const auto& line : lines) line.drop(line.end);
+}
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "--handoff") == 0) {
     routes();
@@ -657,12 +833,10 @@ int main(int argc, char** argv) {
               {on[0] == '1', on[1] == '1', on[2] == '1', on[3] == '1'});
       });
     }
-    voice_run(STDIN_FILENO, STDOUT_FILENO, std::make_shared<MediaBus>(), panel);
+    run(STDIN_FILENO, STDOUT_FILENO, panel);
     if (window.joinable()) window.join();
     // The next join of the same window.
-    if (argc == 4)
-      voice_run(std::atoi(argv[2]), std::atoi(argv[3]),
-                std::make_shared<MediaBus>(), panel);
+    if (argc == 4) run(std::atoi(argv[2]), std::atoi(argv[3]), panel);
     if (const char* file = std::getenv("LALIA_TEST_GAINS"))
       panel->write_down(file);
     tell_ledger();
@@ -675,10 +849,9 @@ int main(int argc, char** argv) {
     if (file) panel->recall(file);
     std::thread person(
         [panel, lines = std::atoi(argv[2])] { window(*panel, lines); });
-    voice_run(STDIN_FILENO, STDOUT_FILENO, std::make_shared<MediaBus>(), panel);
+    run(STDIN_FILENO, STDOUT_FILENO, panel);
     // The next join of the same window has a worker of its own.
-    voice_run(std::atoi(argv[3]), std::atoi(argv[4]),
-              std::make_shared<MediaBus>(), panel);
+    run(std::atoi(argv[3]), std::atoi(argv[4]), panel);
     person.join();
     return 0;
   }

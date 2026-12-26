@@ -14,9 +14,10 @@ pub mod codec;
 mod engine;
 #[cfg(feature = "opus")]
 pub mod jitter;
+pub mod line;
 pub mod mix;
 pub mod noise;
 pub mod rate;
-#[cfg(all(feature = "opus", unix))]
+#[cfg(feature = "opus")]
 mod shared;
 pub mod wire;

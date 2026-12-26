@@ -1,15 +1,14 @@
-//! The sound of an app that I share, from its streams to a socket of the
+//! The sound of an app that I share, from its streams to a line of the
 //! core. The runner brings what each stream plays; here it becomes one sound
 //! in packets of 20 ms. One thread owns it, and it is not that of voice.
 //! Nothing here waits.
 use crate::codec::SharedEncoder;
+use crate::line::{Lent, Line};
 use crate::wire::{Frame, Lane, Message, Outbox, Packet};
 use crate::{BLOCK, FRAME};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::num::NonZeroU64 as Serial;
-use std::os::fd::BorrowedFd;
-use std::os::unix::net::UnixStream;
 
 #[cfg(test)]
 mod tests;
@@ -103,7 +102,7 @@ impl Sum {
 }
 
 struct Recording {
-    socket: UnixStream,
+    line: Lent,
     number: Serial,
     out: Outbox<()>,
     encoder: SharedEncoder,
@@ -118,17 +117,10 @@ fn invalid() -> io::Error {
 }
 
 impl Recording {
-    fn open(socket: i32, number: u64) -> Option<Self> {
-        if socket < 0 {
-            return None;
-        }
+    fn open(line: Lent, number: u64) -> Option<Self> {
         let number = Serial::new(number)?;
-        // SAFETY: the runner lends a valid descriptor for this call.
-        let borrowed = unsafe { BorrowedFd::borrow_raw(socket) };
-        let socket = UnixStream::from(borrowed.try_clone_to_owned().ok()?);
-        socket.set_nonblocking(true).ok()?;
         Some(Self {
-            socket,
+            line,
             number,
             out: Outbox::from_app(number),
             encoder: SharedEncoder::new().ok()?,
@@ -171,15 +163,11 @@ impl Recording {
         self.write()
     }
 
-    /// The core is always faster. What it does not take now goes with the
-    /// next packet, and the oldest ones give way.
+    /// Try again on a wake or with the next packet. The oldest ones give way.
     fn write(&mut self) -> io::Result<()> {
         while self.out.pending() == Some(Lane::Shared) {
-            let socket = &self.socket;
-            match self
-                .out
-                .write(|()| true, |_, bytes| (&*socket).write(bytes))
-            {
+            let mut line = &self.line;
+            match self.out.write(|()| true, |_, bytes| line.write(bytes)) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 result => result?,
             }
@@ -189,12 +177,19 @@ impl Recording {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn lalia_recording_create(socket: i32, number: u64) -> Option<Box<Recording>> {
-    Recording::open(socket, number).map(Box::new)
+extern "C" fn lalia_recording_create(line: Option<&Line>, number: u64) -> Option<Box<Recording>> {
+    // SAFETY: recording.h says that it stays until the recording is destroyed.
+    let line = unsafe { Lent::new(*line?) };
+    Recording::open(line, number).map(Box::new)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn lalia_recording_destroy(_recording: Option<Box<Recording>>) {}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_recording_pump(recording: Option<&mut Recording>) -> bool {
+    recording.is_some_and(|recording| recording.write().is_ok())
+}
 
 /// What a stream of the app has played.
 #[unsafe(no_mangle)]

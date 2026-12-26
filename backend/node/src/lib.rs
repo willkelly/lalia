@@ -8,7 +8,7 @@ mod api_support;
 mod device_links;
 mod entropy;
 mod fault;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod film;
 pub mod link_io;
 mod link_timer;

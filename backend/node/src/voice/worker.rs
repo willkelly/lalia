@@ -1,19 +1,19 @@
 //! Our side of the sound worker of one join. The other side runs in the app
 //! (`backend/voice/engine/device.rs`). Nothing here waits.
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Write};
 use std::num::NonZeroU64 as Serial;
 use std::time::Instant;
 
 use lalia_proto::ids::DeviceId;
+use lalia_voice::line::{End, pair};
 use lalia_voice::wire::{
     self, Frame, Kind, Lane, MAX_STREAMS, Message, Microphone, Outbox, Packet, PeerOutput, Reader,
     Recovery, Route,
 };
-use tokio::io::Interest;
 
-use super::socket::Socket;
-use super::{Sockets, Sound, Unheard, Way};
+use super::near::Near;
+use super::{Sound, Unheard, Way};
 
 /// What a worker says.
 #[expect(
@@ -69,8 +69,8 @@ pub(super) struct Wanted {
 pub(super) struct Worker {
     /// The number of the join.
     call: Serial,
-    control: Socket,
-    packets: Socket,
+    control: Near,
+    packets: Near,
     out: Outbox<()>,
     answers: Reader,
     voice: Reader,
@@ -85,14 +85,6 @@ pub(super) struct Worker {
     since: Instant,
 }
 
-pub(super) struct Now<'a>(pub &'a Socket);
-
-impl Read for Now<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.try_read(buf)
-    }
-}
-
 /// None if it would wait.
 pub(super) fn now<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
@@ -103,14 +95,14 @@ pub(super) fn now<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 
 impl Worker {
     /// And the ends for the app.
-    pub fn open(join: u64) -> io::Result<(Self, Sockets)> {
+    pub fn open(join: u64) -> io::Result<(Self, [End; 2])> {
         let call = Serial::new(join).ok_or(io::ErrorKind::InvalidInput)?;
-        let (control, far_control) = Socket::pair()?;
-        let (packets, far_packets) = Socket::pair()?;
+        let [control, far_control] = pair();
+        let [packets, far_packets] = pair();
         let mut worker = Self {
             call,
-            control,
-            packets,
+            control: control.into(),
+            packets: packets.into(),
             out: Outbox::to_runner(),
             answers: Reader::new(Lane::ToPeer),
             voice: Reader::new(Lane::Encoded),
@@ -124,7 +116,7 @@ impl Worker {
             since: Instant::now(),
         };
         worker.say(Message::Open)?;
-        Ok((worker, [far_control.into_std()?, far_packets.into_std()?]))
+        Ok((worker, [far_control, far_packets]))
     }
 
     pub fn join(&self) -> u64 {
@@ -140,31 +132,25 @@ impl Worker {
     }
 
     /// Until there may be something for `pump`.
-    pub async fn ready(&self) -> io::Result<()> {
-        let interest = |lane| {
-            if self.out.pending() == Some(lane) {
-                Interest::READABLE | Interest::WRITABLE
-            } else {
-                Interest::READABLE
-            }
-        };
+    pub async fn ready(&self) {
+        let pending = self.out.pending();
         tokio::select! {
-            r = self.control.ready(interest(Lane::ToRunner)) => r,
-            r = self.packets.ready(interest(Lane::Received)) => r,
+            () = self.control.ready(pending == Some(Lane::ToRunner)) => {}
+            () = self.packets.ready(pending == Some(Lane::Received)) => {}
         }
-        .map(drop)
     }
 
     fn write(&mut self) -> io::Result<()> {
         while self.out.pending().is_some() {
-            let (control, packets) = (&self.control, &self.packets);
+            let (control, packets) = (self.control.end(), self.packets.end());
             let written = self.out.write(
                 |()| true,
-                |lane, bytes| match lane {
-                    Lane::ToRunner => control.try_write(bytes),
-                    Lane::ToPeer | Lane::Received | Lane::Encoded | Lane::Shared => {
-                        packets.try_write(bytes)
-                    }
+                |lane, bytes| {
+                    let mut end = match lane {
+                        Lane::ToRunner => control,
+                        Lane::ToPeer | Lane::Received | Lane::Encoded | Lane::Shared => packets,
+                    };
+                    end.write(bytes)
                 },
             );
             if now(written)?.is_none() {
@@ -186,7 +172,7 @@ impl Worker {
     /// the worker is gone.
     pub fn pump(&mut self) -> io::Result<Option<Said>> {
         self.write()?;
-        while let Some(frame) = now(self.answers.read(Now(&self.control)))? {
+        while let Some(frame) = now(self.answers.read(self.control.end()))? {
             match frame.message {
                 Message::Ready { recovery, route } => {
                     if self.output.ready(recovery) {
@@ -244,7 +230,7 @@ impl Worker {
                 | Message::Plays(_) => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
-        if let Some(frame) = now(self.voice.read(Now(&self.packets)))? {
+        if let Some(frame) = now(self.voice.read(self.packets.end()))? {
             let Message::Encoded { request, packet } = frame.message else {
                 return Err(io::ErrorKind::InvalidData.into());
             };

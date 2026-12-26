@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 
-import 'frb/api/voice.dart' show VoiceSocketsDto;
 import 'voice.dart' show VoiceEffect;
 
 typedef AudioDevice = ({int index, String name});
@@ -120,38 +119,37 @@ class VoiceRunner {
   static Object? _listener;
   BigInt? _join;
 
-  /// [join] is mine now, null for none. Gives the sockets of each join to
-  /// the worker once. It ends with them.
+  /// [join] is mine now, null for none. The worker takes the lines of each join
+  /// from the core of this [session] itself, and ends with them. If it cannot,
+  /// [refuse] tells the core.
   void follow(
     BigInt? join, {
-    required VoiceSocketsDto? Function(BigInt join) take,
-    required void Function(VoiceSocketsDto sockets) close,
+    required BigInt session,
+    required void Function(BigInt join) refuse,
     required void Function({required bool hasWorker}) found,
   }) {
-    if (join == _join) return;
+    if (join == null || join == _join) return;
     _join = join;
-    if (join == null) return;
-    if (take(join) case final sockets?) {
-      unawaited(_give(sockets, close, found));
-    }
+    unawaited(_give(session, join, refuse, found));
   }
 
   Future<void> _give(
-    VoiceSocketsDto sockets,
-    void Function(VoiceSocketsDto sockets) close,
+    BigInt session,
+    BigInt join,
+    void Function(BigInt join) refuse,
     void Function({required bool hasWorker}) found,
   ) async {
-    final both = [sockets.control, sockets.packets];
-    var given = false;
+    var taken = false;
     try {
-      given = await _channel.invokeMethod<bool>('joined', both) ?? false;
+      final both = [session.toInt(), join.toInt()];
+      taken = await _channel.invokeMethod<bool>('joined', both) ?? false;
       found(hasWorker: true);
     } on MissingPluginException {
       found(hasWorker: false);
     } on PlatformException catch (e) {
       debugPrint('voice: $e');
     }
-    if (!given) close(sockets);
+    if (!taken) refuse(join);
   }
 
   void Function() listen(void Function(MethodCall call) receive) {

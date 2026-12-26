@@ -1,8 +1,8 @@
 use super::*;
 use crate::codec::{Decoder, Input};
+use crate::line::{End, pair};
 use crate::wire::Reader;
 use hegel::{TestCase, generators as gs};
-use std::os::fd::AsRawFd;
 
 /// Two streams play in an ear of their own and count their samples, so the test
 /// sees which one is missing, doubled or out of order. With all apps there can
@@ -86,21 +86,32 @@ fn every_sample_of_each_stream_comes_once_and_in_order(tc: TestCase) {
     }
 }
 
-struct Line {
+struct Owned(Line);
+
+struct Shared {
     recording: Box<Recording>,
-    core: UnixStream,
+    _line: Owned,
+    core: Option<End>,
     reader: Reader,
     /// In samples.
     now: u64,
 }
 
-impl Line {
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: Shared drops the recording before this field.
+        unsafe { self.0.drop() };
+    }
+}
+
+impl Shared {
     fn new() -> Self {
-        let (core, runner) = UnixStream::pair().unwrap();
-        core.set_nonblocking(true).unwrap();
+        let [core, runner] = pair();
+        let line = Line::from(runner);
         Self {
-            recording: lalia_recording_create(runner.as_raw_fd(), 7).unwrap(),
-            core,
+            recording: lalia_recording_create(Some(&line), 7).unwrap(),
+            _line: Owned(line),
+            core: Some(core),
             reader: Reader::new(Lane::Shared),
             now: 48_000,
         }
@@ -126,7 +137,7 @@ impl Line {
     fn read(&mut self) -> Vec<Message> {
         let mut all = Vec::new();
         loop {
-            match self.reader.read(&self.core) {
+            match self.reader.read(self.core.as_ref().unwrap()) {
                 Ok(frame) => {
                     assert_eq!(frame.generation.get(), 7);
                     all.push(frame.message);
@@ -154,7 +165,7 @@ impl Line {
 
 #[test]
 fn silence_is_not_sent_and_the_numbers_go_on_with_the_clock() {
-    let mut line = Line::new();
+    let mut line = Shared::new();
     assert!(line.play(6, 0.));
     assert!(line.numbers().is_empty());
     // Only this much of it leaves before the first sound is there.
@@ -190,7 +201,7 @@ fn silence_is_not_sent_and_the_numbers_go_on_with_the_clock() {
 
 #[test]
 fn the_core_hears_both_channels_and_that_the_app_plays() {
-    let mut line = Line::new();
+    let mut line = Shared::new();
     assert!(lalia_recording_plays(Some(&mut line.recording), true));
     assert!(line.read() == [Message::Plays(true)]);
     let mut decoder = Decoder::stereo().unwrap();
@@ -222,8 +233,31 @@ fn the_core_hears_both_channels_and_that_the_app_plays() {
 }
 
 #[test]
+fn the_last_change_gets_through_when_the_line_has_room_again() {
+    let mut line = Shared::new();
+    // The app goes quiet with a full line. There is no next packet to
+    // carry the change, only a wake when the core reads.
+    let mut filled = 0;
+    loop {
+        match (&line.recording.line).write(&[0; 4096]) {
+            Ok(n) if n > 0 => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            _ => panic!("could not fill the recording line"),
+        }
+    }
+    assert!(lalia_recording_plays(Some(&mut line.recording), false));
+    let mut core = line.core.as_ref().unwrap();
+    std::io::Read::read_exact(&mut core, &mut vec![0; filled]).unwrap();
+    assert!(line.read().is_empty());
+    assert!(lalia_recording_pump(Some(&mut line.recording)));
+    assert!(line.read() == [Message::Plays(false)]);
+    assert!(lalia_recording_pump(Some(&mut line.recording)));
+    assert!(line.read().is_empty());
+}
+
+#[test]
 fn a_core_that_is_slow_loses_old_sound_and_one_that_is_gone_ends_it() {
-    let mut line = Line::new();
+    let mut line = Shared::new();
     assert!(line.play(4000, 0.3));
     let mut all = line.numbers();
     assert!(line.play(2, 0.3));
@@ -232,8 +266,6 @@ fn a_core_that_is_slow_loses_old_sound_and_one_that_is_gone_ends_it() {
     // The newest is there: 40 ms wait for the next packet.
     let clock = u32::try_from(line.now / 960).unwrap();
     assert!(clock - all.last().unwrap() <= 2);
-    // Dropped, as the core does it. A socket that is only shut down still takes
-    // sound on macOS.
-    line.core = UnixStream::pair().unwrap().0;
+    line.core = None;
     assert!(!line.play(4, 0.3));
 }

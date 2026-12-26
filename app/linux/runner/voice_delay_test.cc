@@ -1,13 +1,13 @@
 // The delay for the echo control, against a drawn sound server: its answers
 // come late, stop, jump, are impossible or wrong by a fixed amount, and the
 // sound breaks off or the device changes in between. No sound system is used.
-#include "voice_delay.h"
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <random>
+
+#include "pulse_delay.h"
 
 namespace {
 constexpr int64_t kMs = 1000, kBlock = 10 * kMs;
@@ -100,13 +100,13 @@ void history(uint32_t seed) {
       auto times = *last;
       // libpulse adds what was written since the answer.
       times.write_index = write * kRate / 1000000;
-      speaker = EchoDelay::speaker_us(times, now, kRate);
+      speaker = pulse_speaker_us(times, now, kRate);
       pa_timing_info input{};
       input.source_usec = pa_usec_t(record);
       // The worker stood still, and the answer lay unread for so long. Seen
       // on PipeWire: 405 ms, told for one block.
       if (up_to(20) == 0) input.transport_usec = pa_usec_t(up_to(400) * kMs);
-      microphone = EchoDelay::microphone_us(input, 0);
+      microphone = pulse_microphone_us(input);
     }
     delay.hear(speaker, microphone);
     check(delay.blocks() == ++blocks, "a block was not counted", seed);

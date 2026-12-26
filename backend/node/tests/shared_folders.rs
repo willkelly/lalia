@@ -2,6 +2,8 @@
 //! it, follows it and sees what is new (`doc/design/folders.md` 5, 11.3 to
 //! 11.6), over real nodes and real disks. What the disk holds is drawn, and the model knows it only
 //! from that.
+#[path = "support/film_stream.rs"]
+mod film_stream;
 #[allow(dead_code, reason = "used by other tests")]
 #[path = "support/gated_node.rs"]
 mod gated_node;
@@ -16,7 +18,7 @@ mod worker;
 use gated_node::{Device, Loss, hold_disks, network};
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_core::Bytes;
-use lalia_node::film::{FilmSource, serve};
+use lalia_node::film::FilmSource;
 use lalia_node::sync::files::FileState;
 use lalia_node::sync::folders::observe::Watches;
 use lalia_node::sync::folders::view::{Asked, Change, Order, Place, Question};
@@ -39,7 +41,6 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 use test_common::{TestRosterBuilder, seed_aud};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 
 const SHARER: u8 = 1;
@@ -245,7 +246,7 @@ struct Use {
 struct Film {
     key: FileKey,
     file: File,
-    player: UnixStream,
+    player: film_stream::Stream,
 }
 
 impl Film {
@@ -258,9 +259,7 @@ impl Film {
         assert!(device.node.posted_name(&key).await.unwrap().is_some());
         let film = device.node.film_when_here(&key).await.unwrap().unwrap();
         assert_eq!(film.size(), file.0);
-        let (player, _) = serve(film).unwrap();
-        player.set_nonblocking(true).unwrap();
-        let player = UnixStream::from_std(player).unwrap();
+        let player = film_stream::open(film);
         let mut film = Self { key, file, player };
         assert!(film.plays().await);
         film
@@ -2629,6 +2628,7 @@ fn what_somebody_asks_for_is_read_first() {
 /// Only the owner knows that the read of this particular file failed.
 #[test]
 fn the_owner_hears_why_the_film_cannot_start() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let (base, profiles) = (place(), place());
@@ -2642,11 +2642,26 @@ fn the_owner_hears_why_the_film_cannot_start() {
         let key = (seed_aud(1), share);
         let path = films.join("b.mp4");
         write(&films, "b.mp4", 40_000);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        assert_eq!(
-            fs::File::open(&path).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(
+                fs::File::open(&path).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+        #[cfg(windows)]
+        let exclusive = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let handle = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            // ERROR_SHARING_VIOLATION: visible in the folder, but unreadable.
+            assert_eq!(fs::File::open(&path).unwrap_err().raw_os_error(), Some(32));
+            handle
+        };
         node.look_again(key.clone());
         node.looks_end().await.unwrap();
         let mut files = node.watch_files();
@@ -2671,7 +2686,10 @@ fn the_owner_hears_why_the_film_cannot_start() {
             "the owner still waits after the read failed"
         );
         assert_eq!(click().await.unwrap(), Waited::Unreadable);
+        #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(windows)]
+        drop(exclusive);
         node.look_again(key.clone());
         node.looks_end().await.unwrap();
         let mut retry = std::pin::pin!(click());

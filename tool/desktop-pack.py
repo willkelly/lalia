@@ -37,8 +37,8 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override"
                    # GStreamer comes with the app, for the player and voice.
                    r"|_?gst_\w+|GST_\w+"
-                   # The player takes a film from the Rust library, by this name.
-                   r"|lalia_take_film")
+                   # What the runner takes from the Rust library, by these names.
+                   r"|lalia_take_(film|voice|app_sound)")
 GLIBC = (2, 35)
 MACOS = (14, 0)
 # Part of every Windows 10 and 11, also of Windows N, which has no Media
@@ -50,7 +50,7 @@ WINDOWS = re.compile(r"(api-ms-win-.*|kernel32|kernelbase|ntdll|user32|gdi32|she
                      r"|uxtheme|usp10|opengl32|combase|ktmw32)\.dll", re.I)
 # Loaded only at its first use, and our Rust library asks before that whether it
 # is there: see ComGuard in backend/vendor/moq-video/src/mf.rs.
-LATER = {("lalia_api.dll", "mfplat.dll")}
+LATER = {("lalia_api.dll", "mfplat.dll"), ("lalia-share.exe", "mfplat.dll")}
 
 
 def number(text):
@@ -131,9 +131,11 @@ def imports(path):
 def check_windows(app):
     files = [path for path in app.rglob("*") if path.suffix.lower() in (".exe", ".dll")]
     # Windows looks beside the program, not in the folders below it.
-    shipped = {path.name.lower() for path in files if path.parent == app}
+    shipped = {path.name.lower() for path in files if path.parent == app and path.suffix.lower() == ".dll"}
     if "lalia_api.dll" not in shipped or "vcruntime140.dll" not in shipped:
         refuse("the Rust library or the Visual C++ runtime is missing")
+    if not (app / "lalia-share.exe").is_file():
+        refuse("lalia-share.exe is missing beside the app")
     foreign = [(path.relative_to(app).as_posix(), name, later) for path in files for name, later in imports(path)
                if name not in shipped and not WINDOWS.fullmatch(name)]
     for path, name, later in foreign:
@@ -185,6 +187,8 @@ def check_fonts(app):
 def check_hooks(app, tools):
     library, = [p for p in app.rglob("*lalia_api.*") if p.suffix in (".so", ".dll", ".dylib")]
     programs = [p for p in tools.iterdir() if p.is_file()]
+    if (helper := app / "lalia-share.exe").is_file():
+        programs.append(helper)
     if found := hook_check.marked([library, *programs]):
         refuse(f"built with the feature test-support: {', '.join(found)}")
 
@@ -197,6 +201,13 @@ def add_start(app, version):
     version.with_name(version.name + ".chosen").touch()
     subprocess.run(["cc", "-static", "-Os", "-s", "-Wall", "-Wextra", "-Werror", "-o", app / "lalia",
                     ROOT / "tool/start/linux.c"], check=True)
+
+
+def add_windows_share(app):
+    """A separate build keeps capture out of the Rust library loaded at startup."""
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "lalia-screen",
+                    "--bin", "lalia-share", "--features", "capture,drawn"], cwd=ROOT, check=True)
+    shutil.copy(TARGET / "release/lalia-share.exe", app / "lalia-share.exe")
 
 
 def anyone(entry):
@@ -238,8 +249,12 @@ def pack(system, out):
     else:
         name = "lalia-profile" + (".exe" if system == "windows" else "")
         shutil.copy(TARGET / "release" / name, tools / name)
+    if system == "windows":
+        add_windows_share(inner)
     check_hooks(app, tools)
     check(inner)
+    if system == "windows":
+        subprocess.run([sys.executable, "-B", ROOT / "tool/share-check.py", inner], check=True)
     if system == "linux":
         add_start(app, inner)
     shutil.copy(ROOT / f"tool/start/{system}.txt", (stage if system == "macos" else app) / "READ ME.txt")

@@ -33,10 +33,12 @@ void main() {
     }
   });
 
-  test('Windows inherits the local folder rules on first start', () async {
+  test('Windows protects profiles before the log opens', () async {
     final tmp = Directory.systemTemp.createTempSync('lalia_profiles_');
     addTearDown(() => tmp.deleteSync(recursive: true));
-    final local = '${tmp.path}\\Local';
+    final parent = Directory('${tmp.path}\\data')..createSync();
+    final view = Link('${tmp.path}\\view')..createSync(parent.path);
+    final local = '${view.path}\\Local';
     final script = File(
       '../backend/api/tests/support/profile-rights.ps1',
     ).readAsStringSync();
@@ -51,29 +53,70 @@ void main() {
 
     rights('create');
     final env = {'LOCALAPPDATA': local, 'LALIA_V2_LOCAL_ONLY': '1'};
-    final other = Directory('$local/other')..createSync();
+    final other = Directory('$local\\other')..createSync();
     final explicit = {'LALIA_V2_PROFILE': other.path};
     expect(startProfile({...env, ...explicit}), other.path);
     expect(startProfile(explicit), other.path);
     expect(other.listSync(), isEmpty);
     final all = '$local/lalia-profiles';
     expect(Directory(all).existsSync(), isFalse);
-    rights('other');
+    rights('shared:other');
 
     final before = (FlutterError.onError, PlatformDispatcher.instance.onError);
     addTearDown(() {
       FlutterError.onError = before.$1;
       PlatformDispatcher.instance.onError = before.$2;
     });
+    Future<void> opensWithWarning() async {
+      expect(await openCore(environment: env), isNull);
+      final log = File('$all/default-log.txt').readAsStringSync();
+      expect('could not restrict profile access'.allMatches(log), hasLength(1));
+      expect(log, isNot(contains('blocked')));
+      expect(log, isNot(contains(local)));
+    }
+
     expect(startProfile(env), '$all/default');
-    expect(await openCore(environment: env), isNull);
+    expect(Directory(all).listSync(), isEmpty);
+    rights('lalia-profiles');
+    File('$all/nested/file').createSync(recursive: true);
+    rights('lalia-profiles/nested;lalia-profiles/nested/file');
+    Directory(all).deleteSync(recursive: true);
+    final redirected = Link(all)..createSync(other.path);
+    try {
+      await opensWithWarning();
+      rights('shared:other;shared:other/default-log.txt');
+    } finally {
+      redirected.deleteSync();
+    }
+    // Refuse the first entry in the directory's own enumeration order.
+    File('$all/blocked-a').createSync(recursive: true);
+    File('$all/blocked-b').createSync();
+    final [blocked, next] = Directory(all).listSync();
+    rights('block:${blocked.uri.pathSegments.last}');
+    await opensWithWarning();
+    rights(
+      'shared:lalia-profiles;lalia-profiles/${next.uri.pathSegments.last}',
+    );
+    blocked.deleteSync();
+    final old = File('$all/default/backup-old/data')
+      ..createSync(recursive: true);
+    final link = Link('$all/elsewhere')..createSync(other.path);
+    try {
+      expect(startProfile(env), '$all/default');
+      rights(
+        'shared:other;lalia-profiles;lalia-profiles/default/backup-old/data',
+      );
+      expect(old.existsSync(), isTrue);
+    } finally {
+      link.deleteSync();
+    }
     Directory('$all/second').createSync();
     await chooseProfile(env, '$all/second');
     rights(
       'lalia-profiles;lalia-profiles/default;lalia-profiles/default-log.txt;'
       'lalia-profiles/default/lalia.sqlite3.writer;lalia-profiles/current-1-second',
     );
-  }, skip: !Platform.isWindows);
+  }, skip: Platform.isWindows ? false : 'needs Windows profile permissions');
 
   test('only the default profiles directory becomes private', () {
     final home = Directory.systemTemp.createTempSync('lalia_profiles_');

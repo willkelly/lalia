@@ -130,10 +130,23 @@ List<String> savedProfiles(Map<String, String> environment) {
 /// The profile that a start opens: the one that joined last. An empty file
 /// `current-3-NAME` says that the third choice was the folder NAME; without
 /// one it is `default`. See doc/design/membership.md, "In the app".
-String startProfile(Map<String, String> environment) {
+String startProfile(
+  Map<String, String> environment, {
+  void Function()? onAccessFailure,
+}) {
   if (chosenProfile(environment) case final chosen?) return chosen;
   final all = profiles(environment);
   if (Platform.isLinux) ensurePrivateProfiles(Directory(all));
+  if (Platform.isWindows &&
+      !prepareWindowsProfiles(environment['LOCALAPPDATA']!)) {
+    // A linked folder is a user choice. Only refuse if the log would
+    // otherwise create the missing folder with public permissions.
+    if (FileSystemEntity.typeSync(all, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      throw const CoreFailure('Could not create a private profiles folder.');
+    }
+    onAccessFailure?.call();
+  }
   final choices = _choices(all);
   if (choices.isEmpty) return '$all/default';
   final last = choices.last;
@@ -189,8 +202,13 @@ Future<Core?> openCore({
   final env = environment ?? Platform.environment;
   AppLog? log;
   try {
-    final profile = startProfile(env);
+    var accessFailed = false;
+    final profile = startProfile(
+      env,
+      onAccessFailure: () => accessFailed = true,
+    );
     log = AppLog(logPath(profile));
+    if (accessFailed) log.line('could not restrict profile access');
     await ensureFrbInitialized();
     log.includeBackend();
     final (state, core) = await whenFree(

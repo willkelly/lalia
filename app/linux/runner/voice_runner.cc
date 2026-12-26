@@ -1,9 +1,13 @@
 #include "voice_runner.h"
 
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <system_error>
+#include <utility>
+
+namespace {
+void drop(const VoiceLines& lines) {
+  for (const auto& line : lines) line.drop(line.end);
+}
+}  // namespace
 
 VoiceRunner::VoiceRunner(Run run) : run_(std::move(run)) {}
 
@@ -19,41 +23,27 @@ void VoiceRunner::finish() {
   if (worker_.joinable()) worker_.join();
 }
 
-void VoiceRunner::start(int control, int media) {
-  bool closing;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    closing = closing_;
-  }
-  if (closing) {
-    close(control);
-    close(media);
-    return;
-  }
+void VoiceRunner::start(const VoiceLines& lines) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  if (closing_) return drop(lines);
   if (!worker_.joinable()) {
     try {
       worker_ = std::thread(&VoiceRunner::work, this);
     } catch (const std::system_error&) {
-      // The core takes the end of its sockets as "the sound failed".
-      close(control);
-      close(media);
-      return;
+      // The core takes the end of its lines as "the sound failed".
+      return drop(lines);
     }
   }
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    joins_.emplace_back(control, media);
-  }
+  joins_.push_back(lines);
+  lock.unlock();
   woken_.notify_one();
 }
 
 void VoiceRunner::stop() {
-  // Under the lock no number here can already belong to another file.
+  // Under the lock none of them can already be dropped.
   std::lock_guard<std::mutex> lock(mutex_);
-  for (const auto& sockets : joins_) {
-    shutdown(sockets.first, SHUT_RDWR);
-    shutdown(sockets.second, SHUT_RDWR);
-  }
+  for (const auto& lines : joins_)
+    for (const auto& line : lines) line.stop(line.end);
 }
 
 void VoiceRunner::work() {
@@ -61,12 +51,11 @@ void VoiceRunner::work() {
   while (true) {
     woken_.wait(lock, [this] { return closing_ || !joins_.empty(); });
     if (joins_.empty()) return;
-    const auto sockets = joins_.front();
+    const auto lines = joins_.front();
     lock.unlock();
-    run_(sockets.first, sockets.second);
+    run_(lines);
     lock.lock();
     joins_.pop_front();
-    close(sockets.first);
-    close(sockets.second);
+    drop(lines);
   }
 }

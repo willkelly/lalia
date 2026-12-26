@@ -36,7 +36,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 176
+passed = 188
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -81,8 +81,8 @@ skipped = 0
 [suite.app]
 command = "cd app && flutter test --no-pub --concurrency=4 --reporter expanded test"
 files = ["app/test/*_test.dart"]
-passed = 1647
-skipped = 0
+passed = 1648
+skipped = 1
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
@@ -130,8 +130,8 @@ skipped = 0
 # In the shell of desktop.scm. The stretcher of the film's sound, and the lock that holds
 # sleep back, against an invented logind on a message bus of its own. Neither plays sound.
 [suite.playback]
-command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && export CPLUS_INCLUDE_PATH=\"$GUIX_ENVIRONMENT/include\" && cd app/linux/runner && g++ -std=c++17 -O2 -Wall -Werror tempo.cc tempo_test.cc -o $t/tempo $(pkg-config --cflags --libs gstreamer-audio-1.0 rubberband) && g++ -std=c++17 -Wall -Werror sleep_lock.cc sleep_lock_test.cc -o $t/sleep $(pkg-config --cflags --libs gio-unix-2.0) && $t/tempo && echo '# pass 1' && $t/sleep && echo '# pass 1'"
-files = ["app/linux/runner/tempo_test.cc", "app/linux/runner/sleep_lock_test.cc"]
+command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && export CPLUS_INCLUDE_PATH=\"$GUIX_ENVIRONMENT/include\" && cd app/linux/runner && g++ -std=c++17 -O2 -Wall -Werror ../../player/tempo.cc ../../player/tempo_test.cc -o $t/tempo $(pkg-config --cflags --libs gstreamer-audio-1.0 rubberband) && g++ -std=c++17 -Wall -Werror sleep_lock.cc sleep_lock_test.cc -o $t/sleep $(pkg-config --cflags --libs gio-unix-2.0) && $t/tempo && echo '# pass 1' && $t/sleep && echo '# pass 1'"
+files = ["app/player/tempo_test.cc", "app/linux/runner/sleep_lock_test.cc"]
 passed = 2
 skipped = 0
 
@@ -150,6 +150,7 @@ skipped = 0
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
 "skip needs the compiler of macOS" = "the macOS job of .github/workflows/native.yml runs it by its name"
+"skip needs Windows profile permissions" = "the Windows job runs the profile rights test"
 "feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
 "feature lalia-screen/capture" = "OPEN: needs PipeWire and Docker, see README.md: tool/screen-trial/run.sh"
@@ -160,11 +161,14 @@ skipped = 0
 "file backend/vendor/noq-proto/*" = "the tests of the package need crates that are not here; what we changed is tested in path_numbers.rs and path_keep_alive.rs"
 "file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
+"file app/windows/runner/picture_buffer_test.cpp" = "part of desktop_data_test on Windows in .github/workflows/native.yml"
+"file app/windows/runner/app_sound_test.cpp" = "app_sound_check in the Windows job of .github/workflows/native.yml"
 "file app/linux/runner/app_sound_test.cc" = "OPEN: tool/linux-sound.py runs it in the shell of desktop.scm, no landing does"
 "file app/linux/runner/voice_*_test.cc" = "OPEN: no landing links the runner of the desktop app, the suite runner only reads its files"
 "file backend/voice/*_test.cc" = "OPEN: no landing builds the C++ part of the voice library"
 "file tool/start/*-test.py" = "need a static C library and the packed app: .github/workflows/native.yml runs both"
 "file tool/card-delay-test.cc" = "OPEN: built by tool/linux-player-test.py"
+"file tool/film-socket-test.cc" = "OPEN: built by tool/linux-player-test.py"
 "file tool/linux-player-test.py" = "OPEN: needs a shell with GStreamer and a matching clang"
 "file tool/linux-loopback-test.py" = "OPEN: needs Xvfb, which no landing shell has"
 "file tool/test-member-relay.py" = "OPEN: needs a built relay and tool/linux-loopback"

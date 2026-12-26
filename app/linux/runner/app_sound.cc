@@ -2,7 +2,6 @@
 
 #include <glib.h>
 #include <pulse/pulseaudio.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -14,6 +13,7 @@
 #include <system_error>
 #include <utility>
 
+#include "bell.h"
 #include "recording.h"
 
 #ifdef LALIA_VOICE_CHECK
@@ -340,26 +340,37 @@ struct Tap {
 
 class Recording {
  public:
-  Recording(int socket, uint64_t number, const SoundApp& app)
+  Recording(const LaliaLine& line, uint64_t number, const SoundApp& app)
       : app_(app),
-        socket_(socket),
-        sound_(lalia_recording_create(socket, number)),
-        look_(server_.context(), [this] { settle(); }) {}
+        line_(line),
+        sound_(lalia_recording_create(&line_, number)),
+        look_(server_.context(), [this] { settle(); }) {
+    const auto wake = [](void* data) { static_cast<Bell*>(data)->ring(); };
+    line_.wakes(line_.end, wake, &bell_);
+  }
   ~Recording() {
+    line_.wakes(line_.end, nullptr, nullptr);
     taps_.clear();
     lalia_recording_destroy(sound_);
   }
 
   void run() {
-    if (!sound_ || !server_.context()) return;
+    if (!sound_ || !server_.context() || bell_.file() < 0) return;
     auto* api = pa_mainloop_get_api(server_.loop());
-    // The core never writes here, so any news is its end.
-    if (!api->io_new(api, socket_, PA_IO_EVENT_INPUT,
-                     [](pa_mainloop_api*, pa_io_event*, int,
-                        pa_io_event_flags_t, void* data) {
-                       static_cast<Recording*>(data)->good_ = false;
-                     },
-                     this))
+    if (!api->io_new(
+            api, bell_.file(), PA_IO_EVENT_INPUT,
+            [](pa_mainloop_api*, pa_io_event*, int, pa_io_event_flags_t,
+               void* data) {
+              auto& self = *static_cast<Recording*>(data);
+              self.bell_.hear();
+              // The core never writes here. Either it ended the line or
+              // there may be room for the last pending packet.
+              uint8_t none;
+              if (self.line_.read(self.line_.end, &none, 1) >= 0 ||
+                  !lalia_recording_pump(self.sound_))
+                self.good_ = false;
+            },
+            this))
       return;
     bool begun = false;
     while (good_ && server_.good() && !look_.failed()) {
@@ -488,7 +499,8 @@ class Recording {
   }
 
   const SoundApp app_;
-  const int socket_;
+  const LaliaLine line_;
+  Bell bell_;
   Server server_;
   LaliaRecording* sound_;
   Look look_;
@@ -528,18 +540,18 @@ std::optional<std::vector<ListedApp>> sound_apps(uint32_t window) {
   return apps;
 }
 
-void record_app(int socket, uint64_t number, const SoundApp& app) {
-  Recording(socket, number, app).run();
+void record_app(const LaliaLine& line, uint64_t number, const SoundApp& app) {
+  Recording(line, number, app).run();
 }
 
-void AppRecorder::start(int socket, uint64_t number, SoundApp app) {
+void AppRecorder::start(const LaliaLine& line, uint64_t number, SoundApp app) {
   finish();
-  socket_ = socket;
+  line_ = line;
   try {
-    thread_ = std::thread([socket, number, app = std::move(app)] {
-      record_app(socket, number, app);
+    thread_ = std::thread([line, number, app = std::move(app)] {
+      record_app(line, number, app);
       // The core learns of it now, and not when the next one starts.
-      shutdown(socket, SHUT_RDWR);
+      line.stop(line.end);
     });
   } catch (const std::system_error&) {
     finish();
@@ -547,8 +559,9 @@ void AppRecorder::start(int socket, uint64_t number, SoundApp app) {
 }
 
 void AppRecorder::finish() {
-  if (socket_ >= 0) shutdown(socket_, SHUT_RDWR);
+  if (!line_) return;
+  line_->stop(line_->end);
   if (thread_.joinable()) thread_.join();
-  if (socket_ >= 0) close(socket_);
-  socket_ = -1;
+  line_->drop(line_->end);
+  line_.reset();
 }

@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 
 use super::fetch::percent;
 use super::*;
+use crate::sync::folders::walk::Original;
 
 /// So much is read while the file is open.
 const BLOCK: u64 = 1 << 20;
@@ -270,19 +271,29 @@ impl Files {
         &self,
         at: &OwnPath,
         root: String,
-        original: Option<folders::walk::Place>,
+        original: Option<&Original>,
         range: Range<u64>,
-    ) -> Result<(folders::walk::Place, Vec<u8>)> {
+    ) -> Result<(Original, Vec<u8>)> {
         let before = self.before_read(Path::new(&at.path));
+        let original = original.cloned();
         let at = at.clone();
         let disk = at.disk.clone();
         let read = move || {
             let mut file = open_same(&at)?;
-            let place = folders::walk::Place::opened(&file).map_err(|_| PathState::Away)?;
-            let inside = || folders::walk::is_inside(Path::new(&root), Path::new(&at.path), place);
-            if original.is_some_and(|old| old != place) || !inside().unwrap_or(false) {
-                return Err(PathState::Changed);
-            }
+            let (root, path) = (Path::new(&root), Path::new(&at.path));
+            #[cfg(unix)]
+            let place = {
+                let place = Original::opened(&file).map_err(|_| PathState::Away)?;
+                if original.is_some_and(|old| old != place)
+                    || !folders::walk::is_inside(root, path, place).unwrap_or(false)
+                {
+                    return Err(PathState::Changed);
+                }
+                place
+            };
+            #[cfg(windows)]
+            let place =
+                Original::check(root, path, &file, original).map_err(|_| PathState::Changed)?;
             let mut bytes = Vec::new();
             file.seek(SeekFrom::Start(range.start))
                 .and_then(|_| {
@@ -292,6 +303,9 @@ impl Files {
                 })
                 .map_err(|_| PathState::Away)?;
             let is_same = mark(&file).is_ok_and(|mark| mark == (at.size, at.time));
+            #[cfg(windows)]
+            let place =
+                Original::check(root, path, &file, Some(place)).map_err(|_| PathState::Changed)?;
             is_same.then_some((place, bytes)).ok_or(PathState::Changed)
         };
         let bytes = self.disks.on(&disk, before, read).await?;
@@ -1028,6 +1042,66 @@ mod tests {
             size,
             time,
         }
+    }
+
+    #[tokio::test]
+    async fn an_unhashed_read_refuses_a_reused_name_and_times() {
+        use std::fs::{self, File, FileTimes};
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("Films");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("film");
+        fs::write(&path, b"one").unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let id = DeviceId::from_bytes([1; 32]);
+        let trust = Trust::new(lalia_proto::ids::NetworkId::from_bytes([2; 32]), id, id);
+        let files = Files::new(None, id, Arc::new(trust));
+        let name = || root.to_str().unwrap().to_owned();
+        let (first, _) = files.own_bytes(&here, name(), None, 0..0).await.unwrap();
+        let read = || files.own_bytes(&here, name(), Some(&first), 1..3);
+        assert_eq!(read().await.unwrap().1, b"ne");
+
+        // Keep the old file alive, and force even the creation time to be
+        // reused on Windows, independently of NTFS tunnelling.
+        let meta = fs::metadata(&path).unwrap();
+        let times = FileTimes::new().set_modified(meta.modified().unwrap());
+        #[cfg(windows)]
+        let times = times.set_created(meta.created().unwrap());
+        let moved = root.join("old");
+        fs::rename(&path, &moved).unwrap();
+        assert!(read().await.is_err());
+        fs::write(&path, b"two").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+        let replacement = open_same(&here).expect("same size and modification time");
+        #[cfg(windows)]
+        assert_eq!(
+            replacement.metadata().unwrap().created().unwrap(),
+            meta.created().unwrap()
+        );
+        drop(replacement);
+        assert!(
+            read().await.is_err(),
+            "the old player received another file"
+        );
+        let (_, bytes) = files.own_bytes(&here, name(), None, 0..3).await.unwrap();
+        assert_eq!(bytes, b"two");
+
+        fs::remove_file(&path).unwrap();
+        fs::rename(moved, &path).unwrap();
+        assert_eq!(read().await.unwrap().1, b"ne");
+        let absent = root.join("absent").to_str().unwrap().to_owned();
+        let open = files.own_bytes(&here, absent.clone(), None, 0..0);
+        assert!(open.await.is_err());
+        let later = files.own_bytes(&here, absent, Some(&first), 0..3);
+        assert!(later.await.is_err());
     }
 
     /// If the noted disk is there, the file was moved. If not, the disk is

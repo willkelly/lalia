@@ -10,7 +10,6 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-#[cfg(unix)]
 mod device;
 
 type Id = [u8; 32];

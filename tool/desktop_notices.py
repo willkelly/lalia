@@ -49,6 +49,7 @@ PARTS = {
                     "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]),
     r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
                      [LALIA, RUST, "Library pipewire-0.3.65"]),
+    r"lalia-share\.exe": ("The program that shares a screen, with the Rust libraries below.", [LALIA, RUST]),
     **{pattern: ("GStreamer: " + ", with ".join(names), [f"Library {name}" for name in names])
        for pattern, names in GST.items()},
     r"lalia\.exe|Lalia|(?:lib)?app\.so|App": (
@@ -106,8 +107,11 @@ def crates(system):
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
     # Voice is in the app itself, and sharing a screen has a program of its own.
-    linux = [("voice", "opus,strong"), ("screen", "capture,drawn")]
-    roots = [("api", "bundled-sqlite"), *(linux if system == "linux" else [])]
+    roots = [("api", "bundled-sqlite")]
+    if system == "linux":
+        roots.append(("voice", "opus,strong"))
+    if system in ("linux", "windows"):
+        roots.append(("screen", "capture,drawn"))
     found = {}
     for target, (folder, features) in itertools.product(targets, roots):
         about = json.loads(output("cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target,

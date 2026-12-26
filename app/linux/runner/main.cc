@@ -1,6 +1,6 @@
 #include "my_application.h"
 #ifdef LALIA_MEDIA
-#include "player.h"
+#include "../../player/player.h"
 #endif
 
 int main(int argc, char** argv) {
@@ -18,7 +18,13 @@ int main(int argc, char** argv) {
   g_setenv("IBUS_ENABLE_SYNC_MODE", "1", TRUE);
   g_setenv("IBUS_DISABLE_SNOOPER", "1", TRUE);
 #ifdef LALIA_MEDIA
-  init_player();
+#ifdef LALIA_GST_PLUGINS
+  g_autofree char* program = g_file_read_link("/proc/self/exe", nullptr);
+  g_autofree char* folder = program ? g_path_get_dirname(program) : nullptr;
+  if (folder) init_player(folder);
+#else
+  init_player(nullptr);
+#endif
 #endif
   g_autoptr(MyApplication) app = my_application_new(sync_mode, snooper);
   return g_application_run(G_APPLICATION(app), argc, argv);

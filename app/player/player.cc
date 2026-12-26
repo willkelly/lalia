@@ -1,8 +1,5 @@
 #include "player.h"
 
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <gst/app/gstappsink.h>
 #include <gst/pbutils/pbutils.h>
@@ -11,8 +8,11 @@
 
 #include "card_delay.h"
 #endif
+#ifdef __linux__
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -23,45 +23,21 @@
 #include <string>
 #include <utility>
 
-#include "media_bus.h"
-#include "sleep_lock.h"
+#include "../linux/runner/media_bus.h"
 #include "stream_input.h"
 #include "tempo.h"
-#include "video_texture.h"
 
 namespace {
 
-// If a track is the reason, [format] names it for the person.
-void reject(FlMethodCall* call, const char* code,
-            const char* format = nullptr) {
-  g_autoptr(FlValue) name = format ? fl_value_new_string(format) : nullptr;
-  fl_method_call_respond_error(call, code, nullptr, name, nullptr);
+template <typename T>
+const T* field(const PlayerMap& args, const char* name) {
+  const auto it = args.find(name);
+  return it == args.end() ? nullptr : std::get_if<T>(&it->second);
 }
 
-void number(FlValue* map, const char* key, int64_t n) {
-  fl_value_set_string_take(map, key, fl_value_new_int(n));
-}
-
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-void displayed_frame(FlValue* map, VideoTexture* texture) {
-  const auto frame = video_texture_displayed(texture);
-  number(map, "displayed_at_us", frame.read_at_us);
-  if (GST_CLOCK_TIME_IS_VALID(frame.pts)) {
-    number(map, "displayed_ns", frame.pts);
-    number(map, "copied_at_us", frame.copied_at_us);
-  }
-}
-#endif
-
-FlValue* field(FlValue* args, const char* name, FlValueType type) {
-  if (!args || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) return nullptr;
-  auto* value = fl_value_lookup_string(args, name);
-  return value && fl_value_get_type(value) == type ? value : nullptr;
-}
-
-int64_t integer(FlValue* args, const char* name) {
-  auto* value = field(args, name, FL_VALUE_TYPE_INT);
-  return value ? fl_value_get_int(value) : -1;
+int64_t integer(const PlayerMap& args, const char* name) {
+  const auto* value = field<int64_t>(args, name);
+  return value ? *value : -1;
 }
 
 bool available = false;
@@ -74,7 +50,7 @@ const char* const incomplete = "package";
 const char* const incomplete = "decoder";
 #endif
 
-bool init_media() {
+bool init_media([[maybe_unused]] const char* folder) {
 #ifdef LALIA_GST_PLUGINS
   // Before GTK and Flutter start threads. Do not import the host's
   // registry, user plug-ins, or an arbitrary search path into the player.
@@ -102,9 +78,6 @@ bool init_media() {
   g_rmdir(dir);
   if (!ready) return false;
   // The package may lie in any folder, and may be moved.
-  g_autofree char* program = g_file_read_link("/proc/self/exe", nullptr);
-  if (!program) return false;
-  g_autofree char* folder = g_path_get_dirname(program);
   g_auto(GStrv) modules = g_strsplit(LALIA_GST_PLUGINS, ":", -1);
   for (auto p = modules; *p; ++p) {
     g_autofree char* path = g_canonicalize_filename(*p, folder);
@@ -399,7 +372,7 @@ void check_video(GstElement*, GstElement* pipeline) {
   }
 }
 
-// Only the most recent sample crosses threads. The GTK loop decides
+// Only the most recent sample crosses threads. The player's loop decides
 // whether it belongs to a target which should actually be displayed.
 using SampleSlot = std::atomic<GstSample*>;
 GstFlowReturn frame(GstAppSink* sink, GstSample* sample, gpointer slot) {
@@ -435,8 +408,6 @@ enum class Phase {
   Playing,
   Ended
 };
-
-struct Players;
 
 // Streaming threads and a flushing seek may outlive the channel player.
 // Keep just the native pipeline and its callback data until they stop.
@@ -487,11 +458,15 @@ struct Player {
   Target applied;
   Phase phase = Phase::Opening;
   Phase held = Phase::Paused;
-  FlMethodCall* opening;
+  // Until it is open.
+  PlayerReply opening;
+#ifdef __linux__
   int fd = -1;
+#endif
   std::shared_ptr<Playback> media = std::make_shared<Playback>();
-  guint watch = 0;
-  VideoTexture* texture = nullptr;
+  // In the main loop of this thread, which keeps it.
+  GSource* watch = nullptr;
+  std::unique_ptr<PlayerScreen> screen;
   bool stalled = false;
   bool missing = false;
   // The sound is of a kind that we play, and its decoder gave up.
@@ -513,14 +488,16 @@ struct Player {
   std::string paused_rgba;
 #endif
 
-  Player(Players* owner, int64_t id, int64_t revision, FlMethodCall* call)
+  Player(Players* owner, int64_t id, int64_t revision, PlayerReply reply)
       : owner(owner),
         id(id),
         desired{revision},
         applied{revision},
-        opening(FL_METHOD_CALL(g_object_ref(call))) {}
+        opening(std::move(reply)) {}
   ~Player();
-  const char* open_file(const char* path, FlValue* stamp);
+#ifdef __linux__
+  const char* open_file(const char* path, const std::string* stamp);
+#endif
   const char* open_film(int64_t session, int64_t film, int64_t size);
   const char* preroll(const unsigned char* header, size_t size);
   bool advance();
@@ -530,26 +507,25 @@ struct Player {
   bool start(Phase transition);
   bool handle(GstMessage* message);
   bool emit(const char* event, const char* kind = nullptr);
+  void answer(const char* refused, PlayerMap answer = {});
   bool aligned(bool resumed = false);
   bool present(bool clear = false);
   void fail(const char* code);
   const char* refusal();
 };
 
+}  // namespace
+
 struct Players {
-  std::shared_ptr<MediaBus> audio = std::make_shared<MediaBus>();
-  FlTextureRegistrar* registrar;
-  FlEventChannel* events;
-  FlMethodChannel* methods;
+  PlayerSystem& system;
+  std::shared_ptr<MediaBus> audio;
+  Players(PlayerSystem& system, std::shared_ptr<MediaBus> audio)
+      : system(system), audio(std::move(audio)) {}
   bool listening = false;
   std::map<int64_t, std::unique_ptr<Player>> active;
-  // No player outlives a sleep: nobody wants a film to start with the lid.
-  SleepLock sleep{[this]() {
-    while (!active.empty()) active.begin()->second->fail("asleep");
-  }};
   void remove(int64_t id) {
     active.erase(id);
-    if (active.empty()) sleep.release();
+    if (active.empty()) system.hold(false);
   }
 
   // At most two players. A stalled seek on one must not occupy the only
@@ -566,61 +542,32 @@ struct Players {
     g_thread_pool_push(workers, new Job(std::move(job)), nullptr);
   }
 
-  // The Linux embedder looks up textures by borrowed pointer on the
-  // raster thread. Unregistering is not a raster fence. Keep two reusable
-  // slots registered. We drop our references on close. The registrar
-  // holds its own until engine shutdown has joined that thread.
-  VideoTexture* slots[2] = {};
-  VideoTexture* acquire() {
-    for (auto& slot : slots) {
-      if (!slot) {
-        g_autoptr(VideoTexture) texture = video_texture_new();
-        if (!fl_texture_registrar_register_texture(registrar,
-                                                   FL_TEXTURE(texture)))
-          return nullptr;
-        slot = static_cast<VideoTexture*>(g_object_ref(texture));
-      }
-      bool busy = false;
-      for (auto& entry : active) busy |= entry.second->texture == slot;
-      if (!busy) return slot;
-    }
-    return nullptr;
-  }
-
   ~Players() {
     active.clear();
     // Only view destruction joins the workers, after interrupting all
     // pending reads. A channel close never waits for a pipeline.
     g_thread_pool_free(workers, FALSE, TRUE);
-    for (auto* slot : slots)
-      if (slot) g_object_unref(slot);
-    fl_method_channel_set_method_call_handler(methods, nullptr, nullptr,
-                                              nullptr);
-    fl_event_channel_set_stream_handlers(events, nullptr, nullptr, nullptr,
-                                         nullptr);
-    g_object_unref(events);
-    g_object_unref(methods);
-    g_object_unref(registrar);
   }
 };
 
+namespace {
+
 Player::~Player() {
-  if (watch) g_source_remove(watch);
-  if (texture) present(true);
+  if (watch) g_source_destroy(watch);
+  if (screen) present(true);
   if (media->stream) {
     media->stream->interrupt();
     if (media->pipeline) {
-      // Shutdown wakes a blocked pull. Leave the last reference (and thus
+      // That wakes a blocked pull. Leave the last reference (and thus
       // the join of GStreamer's tasks) to this worker or a pending seek.
       owner->run([playback = std::move(media)]() mutable { playback.reset(); });
     }
   }
   media.reset();
+#ifdef __linux__
   if (fd >= 0) close(fd);
-  if (opening) {
-    reject(opening, "closed");
-    g_object_unref(opening);
-  }
+#endif
+  if (opening) answer("closed");
 }
 
 // Another decoder of the system may play what OpenH264 did not. A package
@@ -636,16 +583,20 @@ const char* Player::refusal() {
   return "unsupported";
 }
 
+void Player::answer(const char* refused, PlayerMap answer) {
+  std::exchange(opening, nullptr)(refused, std::move(answer));
+}
+
 void Player::fail(const char* code) {
   if (opening) {
-    reject(opening, code, format.empty() ? nullptr : format.c_str());
-    g_clear_object(&opening);
+    answer(code, format.empty() ? PlayerMap{} : PlayerMap{{"format", format}});
   } else {
     emit("error", code);
   }
   owner->remove(id);
 }
 
+#ifdef __linux__
 // Match the Unix Stamp from the peer's successful file open. Check the
 // descriptor we keep, not the possibly replaced path.
 std::string file_stamp(const struct stat& info) {
@@ -657,7 +608,7 @@ std::string file_stamp(const struct stat& info) {
          std::to_string(info.st_ctim.tv_nsec);
 }
 
-const char* Player::open_file(const char* path, FlValue* stamp) {
+const char* Player::open_file(const char* path, const std::string* stamp) {
   // Hold the actual file, not a name which can be replaced while playing.
   // Neither the path nor media metadata is interpreted as a URI or pipeline.
   if (!g_path_is_absolute(path)) return "invalid";
@@ -665,48 +616,31 @@ const char* Player::open_file(const char* path, FlValue* stamp) {
   struct stat info;
   if (fd < 0 || fstat(fd, &info) != 0 || !S_ISREG(info.st_mode))
     return "unreadable";
-  if (stamp && file_stamp(info) != fl_value_get_string(stamp))
-    return "unreadable";
+  if (stamp && file_stamp(info) != *stamp) return "unreadable";
   if (!available) return incomplete;
   unsigned char header[12];
   auto size = pread(fd, header, sizeof(header), 0);
   if (size < 0) return "unreadable";
   return preroll(header, size);
 }
-
-// The core gives the socket of a film to the first who asks, so its number
-// never passes through the app. Dart has loaded the library before.
-int take_film(int64_t session, int64_t film) {
-  using Take = int (*)(uint64_t, uint32_t);
-  static const auto take = [] {
-    auto* core = dlopen("liblalia_api.so", RTLD_NOW | RTLD_NOLOAD);
-    return core ? reinterpret_cast<Take>(dlsym(core, "lalia_take_film"))
-                : nullptr;
-  }();
-  return take ? take(session, film) : -1;
-}
+#endif
 
 const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
   if (!available) return incomplete;
-  const int socket = take_film(session, film);
-  if (socket < 0) return "unreadable";
-  media->stream = std::make_unique<StreamInput>(socket, std::max<int64_t>(size, 0));
-  if (auto* error = media->stream->start()) return error;
-  watch = g_unix_fd_add(
-      media->stream->descriptor(), G_IO_IN,
-      [](int, GIOCondition, gpointer data) -> gboolean {
-        auto* player = static_cast<Player*>(data);
-        auto& stream = *player->media->stream;
-        auto status = stream.probe();
-        if (status == G_IO_STATUS_AGAIN) return G_SOURCE_CONTINUE;
-        player->watch = 0;
-        auto* error = status == G_IO_STATUS_NORMAL
-                          ? player->preroll(stream.header, sizeof(stream.header))
-                          : "unreadable";
-        if (error) player->fail(error);
-        return G_SOURCE_REMOVE;
-      },
-      this);
+  auto stream = owner->system.take(session, film);
+  if (!stream) return "unreadable";
+  if (size < int64_t(sizeof(stream->header))) {
+    stream->interrupt();
+    return "unsupported";
+  }
+  auto* input = stream.get();
+  media->stream = std::make_unique<StreamInput>(std::move(stream), size);
+  watch = input->probe([this, input](bool ok) {
+    watch = nullptr;
+    auto* error = ok ? preroll(input->header, sizeof(input->header))
+                     : "unreadable";
+    if (error) fail(error);
+  });
   return watch ? nullptr : "unreadable";
 }
 
@@ -740,7 +674,8 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
     // target has only sound left and no picture will replace the old one.
     g_autoptr(GstPad) sink = gst_element_get_static_pad(frames, "sink");
     gst_pad_add_probe(
-        sink, GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+        sink, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+                                           GST_PAD_PROBE_TYPE_EVENT_FLUSH),
         [](GstPad*, GstPadProbeInfo* info, gpointer data) {
           auto* event = GST_PAD_PROBE_INFO_EVENT(info);
           if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP) {
@@ -750,10 +685,13 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
           return GST_PAD_PROBE_OK;
         },
         &media->latest, nullptr);
-  } else {
+  }
+#ifdef __linux__
+  if (!media->stream) {
     auto location = "/proc/self/fd/" + std::to_string(fd);
     g_object_set(source, "location", location.c_str(), nullptr);
   }
+#endif
   g_autoptr(GstBus) bus = gst_element_get_bus(pipeline);
   media->audio = std::make_unique<MediaTrack>(owner->audio, bus);
   media->mixed = media->audio->mixed();
@@ -769,30 +707,32 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   };
   gst_app_sink_set_callbacks(GST_APP_SINK(frames), &callbacks, &media->latest,
                              nullptr);
-  watch = gst_bus_add_watch(
-      bus,
-      [](GstBus*, GstMessage* message, gpointer data) -> gboolean {
-        auto* player = static_cast<Player*>(data);
-        if (player->handle(message)) return G_SOURCE_CONTINUE;
-        player->watch = 0;
-        player->fail(player->opening ? player->refusal() : "playback");
-        return G_SOURCE_REMOVE;
-      },
-      this);
-  if (!watch || gst_element_set_state(pipeline, GST_STATE_PAUSED) ==
-                    GST_STATE_CHANGE_FAILURE)
+  g_autoptr(GSource) messages = gst_bus_create_watch(bus);
+  if (!messages) return "unreadable";
+  GstBusFunc heard = [](GstBus*, GstMessage* message, gpointer data) -> gboolean {
+    auto* player = static_cast<Player*>(data);
+    if (player->handle(message)) return G_SOURCE_CONTINUE;
+    player->watch = nullptr;
+    player->fail(player->opening ? player->refusal() : "playback");
+    return G_SOURCE_REMOVE;
+  };
+  g_source_set_callback(messages, reinterpret_cast<GSourceFunc>(heard), this,
+                        nullptr);
+  g_source_attach(messages, g_main_context_get_thread_default());
+  watch = messages;
+  if (gst_element_set_state(pipeline, GST_STATE_PAUSED) ==
+      GST_STATE_CHANGE_FAILURE)
     return "unreadable";
   return nullptr;
 }
 
 bool Player::emit(const char* event, const char* kind) {
   if (!owner->listening) return true;
-  g_autoptr(FlValue) value = fl_value_new_map();
-  number(value, "player", id);
-  number(value, "revision", desired.revision);
-  fl_value_set_string_take(value, "event", fl_value_new_string(event));
+  PlayerMap value{{"player", id},
+                  {"revision", desired.revision},
+                  {"event", std::string(event)}};
   if (kind) {
-    fl_value_set_string_take(value, "kind", fl_value_new_string(kind));
+    value["kind"] = std::string(kind);
   } else {
     gint64 ns = 0;
     // A requested position is never evidence of actual alignment.
@@ -805,12 +745,10 @@ bool Player::emit(const char* event, const char* kind) {
           ns < 0)
         return false;
     }
-    number(value, "at_us", g_get_monotonic_time());
-    number(value, "position_ms",
-           phase == Phase::Ended ? duration : ns / GST_MSECOND);
-    number(value, "rate_milli", applied.rate);
-    fl_value_set_string_take(value, "playing",
-                             fl_value_new_bool(phase == Phase::Playing));
+    value["at_us"] = int64_t(g_get_monotonic_time());
+    value["position_ms"] = int64_t(phase == Phase::Ended ? duration : ns / GST_MSECOND);
+    value["rate_milli"] = int64_t(applied.rate);
+    value["playing"] = phase == Phase::Playing;
 #ifdef LALIA_PLAYER_CHECK
     if (phase == Phase::Playing) {
       if (media->mixed) {
@@ -821,27 +759,25 @@ bool Player::emit(const char* event, const char* kind) {
         g_autoptr(GstClock) audio = gst_element_provide_clock(sink);
         if (!audio || audio != clock) return false;
       }
-      displayed_frame(value, texture);
-      fl_value_set_string_take(value, "mixed", fl_value_new_bool(media->mixed));
+      screen->evidence(value);
+      value["mixed"] = media->mixed;
     }
 #endif
 #ifdef LALIA_WATCH_CHECK
     if (phase == Phase::Playing && g_str_equal(event, "position")) {
-      number(value, "position_ns", ns);
-      displayed_frame(value, texture);
+      value["position_ns"] = int64_t(ns);
+      screen->evidence(value);
     }
     if (g_str_equal(event, "aligned")) {
-      fl_value_set_string_take(value, "reused_preroll",
-                               fl_value_new_bool(reused_preroll));
+      value["reused_preroll"] = reused_preroll;
       if (phase == Phase::Paused && !paused_rgba.empty()) {
-        number(value, "pts_ns", paused_pts);
-        fl_value_set_string_take(value, "rgba",
-                                 fl_value_new_string(paused_rgba.c_str()));
+        value["pts_ns"] = int64_t(paused_pts);
+        value["rgba"] = paused_rgba;
       }
     }
 #endif
   }
-  return fl_event_channel_send(owner->events, value, nullptr, nullptr);
+  return owner->system.tell(std::move(value));
 }
 
 bool Player::present(bool clear) {
@@ -855,13 +791,10 @@ bool Player::present(bool clear) {
     if (!sample) return true;
   }
 #endif
-  if (clear) {
-    video_texture_clear(texture);
-  } else if (!sample || !video_texture_push(texture, sample)) {
-    return false;
-  }
+  if (!clear && !sample) return false;
+  const bool shown = screen->show(clear ? nullptr : sample);
 #ifdef LALIA_WATCH_CHECK
-  if (phase == Phase::Paused && !clear) {
+  if (phase == Phase::Paused && !clear && shown) {
     // The exact sample accepted by the texture, excluding stride padding.
     auto* buffer = gst_sample_get_buffer(sample);
     GstVideoInfo info;
@@ -881,8 +814,7 @@ bool Player::present(bool clear) {
     gst_video_frame_unmap(&frame);
   }
 #endif
-  return fl_texture_registrar_mark_texture_frame_available(owner->registrar,
-                                                           FL_TEXTURE(texture));
+  return shown;
 }
 
 bool Player::aligned(bool resumed) {
@@ -1054,7 +986,7 @@ bool Player::handle(GstMessage* message) {
       if (gst_message_has_name(message, "lalia-starved")) return emit("starved");
 #endif
       // A prerolled sink cannot drain until the other one prerolls.
-      // Recheck on the GTK thread in case a flush freed the queue.
+      // Recheck on the player's thread in case a flush freed the queue.
       if ((phase == Phase::Opening || phase == Phase::Sending ||
            phase == Phase::Seeking) &&
           gst_message_has_name(message, "lalia-full") &&
@@ -1093,29 +1025,28 @@ bool Player::handle(GstMessage* message) {
             across > 0 && down > 0)
           width = std::max<gint>(1, gst_util_uint64_scale_round(width, across, down));
         duration = ns / GST_MSECOND;
-        texture = owner->acquire();
-        if (!texture || !present()) return false;
-        g_autoptr(FlValue) metadata = fl_value_new_map();
-        number(metadata, "texture", fl_texture_get_id(FL_TEXTURE(texture)));
-        number(metadata, "width", width);
-        number(metadata, "height", height);
-        number(metadata, "duration_ms", duration);
+        screen = owner->system.screen();
+        if (!screen || !present()) return false;
+        PlayerMap metadata;
+        metadata["texture"] = screen->id();
+        metadata["width"] = int64_t(width);
+        metadata["height"] = int64_t(height);
+        metadata["duration_ms"] = int64_t(duration);
         const auto* status = audio_status(pipeline);
-        if (g_str_equal(status, "none")) media->mixed = false;
-        g_autoptr(GstElement) demuxer =
-            gst_bin_get_by_name(GST_BIN(pipeline), "demux");
-        const auto* refused = static_cast<const char*>(
-            g_object_get_data(G_OBJECT(demuxer), refused_sound));
-        if (refused && g_str_equal(status, "none")) {
-          status = "refused";
-          if (*refused)
-            fl_value_set_string_take(metadata, "audio_format",
-                                     fl_value_new_string(refused));
+        if (g_str_equal(status, "none")) {
+          media->mixed = false;
+          g_autoptr(GstElement) demuxer =
+              gst_bin_get_by_name(GST_BIN(pipeline), "demux");
+          const auto* refused = static_cast<const char*>(
+              g_object_get_data(G_OBJECT(demuxer), refused_sound));
+          if (refused) {
+            status = "refused";
+            if (*refused) metadata["audio_format"] = std::string(refused);
+          }
         }
-        fl_value_set_string_take(metadata, "audio", fl_value_new_string(status));
+        metadata["audio"] = std::string(status);
         phase = Phase::Paused;
-        fl_method_call_respond_success(opening, metadata, nullptr);
-        g_clear_object(&opening);
+        answer(nullptr, std::move(metadata));
       } else if (phase == Phase::Pausing || phase == Phase::Seeking) {
         return settled();
       }
@@ -1149,16 +1080,28 @@ bool Player::handle(GstMessage* message) {
   return true;
 }
 
-void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
-  auto* players = static_cast<Players*>(data);
-  auto* args = fl_method_call_get_args(request);
+}  // namespace
+
+bool knows_method(const std::string& method) {
+#ifdef LALIA_PLAYER_CHECK
+  if (method == "starve" || method == "refill") return true;
+#endif
+#ifdef LALIA_WATCH_CHECK
+  if (method == "freeze" || method == "lag") return true;
+#endif
+  return method == "close" || method == "open" || method == "target" ||
+         method == "volume";
+}
+
+void call_players(Players& players, const std::string& method,
+                  const PlayerMap& args, PlayerReply reply) {
+  const auto reject = [&reply](const char* code) { reply(code, {}); };
   const auto id = integer(args, "player");
   const auto revision = integer(args, "revision");
-  const std::string method = fl_method_call_get_name(request);
 #ifdef LALIA_PLAYER_CHECK
   if (method == "starve" || method == "refill") {
-    const auto it = players->active.find(id);
-    if (it == players->active.end()) return reject(request, "closed");
+    const auto it = players.active.find(id);
+    if (it == players.active.end()) return reject("closed");
     auto& player = *it->second;
     auto* pipeline = player.media->pipeline;
     g_autoptr(GstElement) frames =
@@ -1166,7 +1109,7 @@ void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
     g_autoptr(GstPad) pad = gst_element_get_static_pad(frames, "sink");
     if (method == "starve") {
       if (player.phase != Phase::Playing || player.starvation)
-        return reject(request, "not-playing");
+        return reject("not-playing");
       // Hold the next decoded frame until after the voice ready reply.
       player.starvation = gst_pad_add_probe(
           pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BLOCK |
@@ -1185,79 +1128,80 @@ void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
           gst_element_get_state(pipeline, nullptr, &pending, 0) !=
               GST_STATE_CHANGE_ASYNC ||
           pending != GST_STATE_PAUSED)
-        return reject(request, "not-waiting-for-preroll");
+        return reject("not-waiting-for-preroll");
       gst_pad_remove_probe(pad, player.starvation);
       player.starvation = 0;
     }
-    fl_method_call_respond_success(request, nullptr, nullptr);
-    return;
+    return reply(nullptr, {});
   }
 #endif
 #ifdef LALIA_WATCH_CHECK
   if (method == "freeze" || method == "lag") {
-    const auto it = players->active.find(id);
-    if (it == players->active.end() || it->second->phase != Phase::Paused)
-      return reject(request, "not-paused");
+    const auto it = players.active.find(id);
+    if (it == players.active.end() || it->second->phase != Phase::Paused)
+      return reject("not-paused");
     it->second->frozen = method == "freeze";
     if (method == "lag") it->second->delay = std::make_unique<CardDelay>();
-    g_autoptr(FlValue) evidence = fl_value_new_map();
-    displayed_frame(evidence, it->second->texture);
-    fl_method_call_respond_success(request, evidence, nullptr);
-    return;
+    PlayerMap evidence;
+    it->second->screen->evidence(evidence);
+    return reply(nullptr, std::move(evidence));
   }
 #endif
-  if (method != "close" && method != "open" && method != "target" &&
-      method != "volume") {
-    fl_method_call_respond_not_implemented(request, nullptr);
-    return;
-  }
   if (id <= 0 || ((method == "open" || method == "target") && revision < 0))
-    return reject(request, "invalid");
-  auto& active = players->active;
+    return reject("invalid");
+  auto& active = players.active;
   if (method == "open") {
-    auto* path = field(args, "path", FL_VALUE_TYPE_STRING);
     const auto film = integer(args, "film");
-    if (!path == (film < 0)) return reject(request, "invalid");
-    auto* stamp = fl_value_lookup_string(args, "stamp");
-    if (stamp && fl_value_get_type(stamp) != FL_VALUE_TYPE_STRING)
-      return reject(request, "invalid");
-    if (!players->listening) return reject(request, "closed");
-    if (active.count(id) || active.size() >= 2) return reject(request, "busy");
-    auto* player = new Player(players, id, revision, request);
+#ifdef __linux__
+    auto* path = field<std::string>(args, "path");
+    if (!path == (film < 0)) return reject("invalid");
+    auto* stamp = field<std::string>(args, "stamp");
+    if (args.count("stamp") && !stamp) return reject("invalid");
+#else
+    if (film < 0) return reject("invalid");
+#endif
+    if (!players.listening) return reject("closed");
+    if (active.count(id) || active.size() >= 2) return reject("busy");
+    auto* player = new Player(&players, id, revision, std::move(reply));
     active[id].reset(player);
-    players->sleep.hold();
-    if (const auto* error =
-            path ? player->open_file(fl_value_get_string(path), stamp)
-                 : player->open_film(integer(args, "session"), film,
-                                     integer(args, "size")))
+    players.system.hold(true);
+#ifdef __linux__
+    if (path) {
+      if (const auto* error = player->open_file(path->c_str(), stamp))
+        player->fail(error);
+      return;
+    }
+#endif
+    if (const auto* error = player->open_film(integer(args, "session"), film,
+                                              integer(args, "size")))
       player->fail(error);
     return;
   }
   if (method == "close") {
-    players->remove(id);
+    players.remove(id);
   } else {
-    if (!active.count(id)) return reject(request, "closed");
+    if (!active.count(id)) return reject("closed");
     auto* player = active.at(id).get();
-    if (player->opening) return reject(request, "busy");
+    if (player->opening) return reject("busy");
     if (method == "volume") {
       const auto level = integer(args, "level");
-      auto* muted = field(args, "muted", FL_VALUE_TYPE_BOOL);
-      if (level < 0 || level > 100 || !muted) return reject(request, "invalid");
+      auto* muted = field<bool>(args, "muted");
+      if (level < 0 || level > 100 || !muted) return reject("invalid");
       g_autoptr(GstElement) gain =
           gst_bin_get_by_name(GST_BIN(player->media->pipeline), "gain");
       // A video-only player accepts the same controls as one with audio.
       if (gain)
         g_object_set(gain, "volume", level / 100.0, "mute",
-                     fl_value_get_bool(muted), nullptr);
+                     *muted, nullptr);
     } else if (revision > player->desired.revision) {
       const auto position = integer(args, "position_ms");
       const auto rate = integer(args, "rate_milli");
-      auto* playing = field(args, "playing", FL_VALUE_TYPE_BOOL);
+      auto* playing = field<bool>(args, "playing");
       if (position < 0 || position > player->duration || rate < 250 ||
           rate > 4000 || !playing)
-        return reject(request, "invalid");
+        return reject("invalid");
       player->desired = {revision, position, rate,
-                         !!fl_value_get_bool(playing)};
+                         *playing};
       player->routing = false;
       player->held = Phase::Paused;
       player->aligned_once = false;
@@ -1271,55 +1215,36 @@ void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
       if (resume) player->applied = player->desired;
       if (!(resume ? player->start(Phase::Resuming) : player->advance())) {
         player->fail("playback");
-        return reject(request, "playback");
+        return reject("playback");
       }
     }
   }
-  fl_method_call_respond_success(request, nullptr, nullptr);
+  reply(nullptr, {});
 }
 
-}  // namespace
+std::unique_ptr<Players, void (*)(Players*)> make_players(
+    PlayerSystem& system, std::shared_ptr<MediaBus> audio) {
+  return {new Players(system, std::move(audio)),
+          [](Players* players) { delete players; }};
+}
 
-void init_player() {
-  available = init_media();
+void listen_to_players(Players& players, bool on) {
+  players.listening = on;
+  if (on) return;
+  players.active.clear();
+  players.system.hold(false);
+}
+
+// Nobody wants a film to start with the lid.
+void sleep_players(Players& players) {
+  while (!players.active.empty())
+    players.active.begin()->second->fail("asleep");
+}
+
+bool init_player(const char* folder) {
+  available = init_media(folder);
   if (!available) g_message("Local video playback unavailable");
+  return available;
 }
 
 bool media_available() { return available; }
-
-std::shared_ptr<MediaBus> register_player(FlView* view) {
-  auto* engine = fl_view_get_engine(view);
-  auto* messenger = fl_engine_get_binary_messenger(engine);
-  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
-  auto* players = new Players();
-  players->registrar = FL_TEXTURE_REGISTRAR(
-      g_object_ref(fl_engine_get_texture_registrar(engine)));
-  players->methods =
-      fl_method_channel_new(messenger, "lalia/player", FL_METHOD_CODEC(codec));
-  players->events = fl_event_channel_new(messenger, "lalia/player/events",
-                                         FL_METHOD_CODEC(codec));
-  fl_method_channel_set_method_call_handler(players->methods, call, players,
-                                            nullptr);
-  fl_event_channel_set_stream_handlers(
-      players->events,
-      [](FlEventChannel*, FlValue*, gpointer data) -> FlMethodErrorResponse* {
-        static_cast<Players*>(data)->listening = true;
-        return nullptr;
-      },
-      [](FlEventChannel*, FlValue*, gpointer data) -> FlMethodErrorResponse* {
-        auto* players = static_cast<Players*>(data);
-        players->listening = false;
-        players->active.clear();
-        players->sleep.release();
-        return nullptr;
-      },
-      players, nullptr);
-  g_object_set_data_full(G_OBJECT(view), "lalia-players", players,
-                         [](gpointer data) { delete static_cast<Players*>(data); });
-  g_signal_connect(view, "destroy", G_CALLBACK(close_players), nullptr);
-  return players->audio;
-}
-
-void close_players(FlView* view) {
-  g_object_set_data(G_OBJECT(view), "lalia-players", nullptr);
-}

@@ -328,15 +328,19 @@ class Archive(unittest.TestCase):
 
     def test_a_library_that_not_every_windows_has_is_refused(self):
         ours, other, below = "lalia_api.dll", "lalia.exe", "plugins/plugin.dll"
+        share = "lalia-share.exe"
         for name, at_start, later, fits in [
                 (other, ["KERNEL32.dll", "lalia_api.dll"], [], True), (other, ["plugin.dll"], [], False),
                 (ours, [], ["mfplat.dll"], True), (ours, ["mfplat.dll"], [], False), (ours, [], ["mf.dll"], False),
+                (share, ["d3d11.dll", "combase.dll"], ["mfplat.dll"], True), (share, ["mfplat.dll"], [], False),
+                (share, ["mfreadwrite.dll"], [], False), (share, [], ["mf.dll"], False),
+                ("plugins/lalia-share.exe", [], ["mfplat.dll"], False), (other, [share], [], False),
                 (other, [], ["mfplat.dll"], False), (below, ["KERNEL32.dll"], [], True), (below, [], ["mfplat.dll"], False),
                 ("plugins/lalia_api.dll", [], ["mfplat.dll"], False)]:
             with self.subTest(name=name, at_start=at_start, later=later), tempfile.TemporaryDirectory() as folder:
                 app = Path(folder)
                 (app / "plugins").mkdir()
-                for file in (ours, other, below, "vcruntime140.dll"):
+                for file in (ours, other, below, share, "vcruntime140.dll"):
                     (app / file).write_bytes(windows_program([], []))
                 (app / name).write_bytes(windows_program(at_start, later))
                 if fits:
@@ -344,6 +348,19 @@ class Archive(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(SystemExit, "nor in every Windows"):
                         packing.check_windows(app)
+
+    def test_windows_shares_with_a_program_beside_the_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            (app / "plugins").mkdir()
+            for file in ("lalia.exe", "lalia_api.dll", "vcruntime140.dll", "plugins/lalia-share.exe"):
+                (app / file).write_bytes(windows_program([], []))
+            with self.assertRaisesRegex(SystemExit, "lalia-share.exe is missing"):
+                packing.check_windows(app)
+            share = app / "lalia-share.exe"
+            (app / "plugins/lalia-share.exe").rename(share)
+            packing.check_windows(app)
+            self.assertEqual(packing.desktop_notices.about(share)[1], ["Lalia", "Rust standard library"])
 
     @unittest.skipUnless(sys.platform == "darwin", "needs the compiler of macOS")
     def test_a_library_for_a_newer_macos_is_refused(self):
@@ -356,12 +373,13 @@ class Archive(unittest.TestCase):
 
     def test_hooks(self):
         mark = packing.hook_check.mark()
-        for place in ("none", "library", "tool"):
+        for place in ("none", "library", "tool", "helper"):
             with self.subTest(place=place), tempfile.TemporaryDirectory() as folder:
                 app, tools = Path(folder, "app"), Path(folder, "tools")
                 (app / "lib").mkdir(parents=True)
                 tools.mkdir()
                 (app / "lib/liblalia_api.so").write_bytes(b"code" + mark * (place == "library"))
+                (app / "lalia-share.exe").write_bytes(b"code" + mark * (place == "helper"))
                 (tools / "lalia-profile").write_bytes(b"code" + mark * (place == "tool"))
                 if place == "none":
                     packing.check_hooks(app, tools)

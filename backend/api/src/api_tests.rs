@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::task::Poll;
 
+use lalia_node::voice::Near;
 use lalia_node::{HmacSecretOutput, WindowRow};
 
 use super::files::*;
@@ -316,18 +317,22 @@ impl Fido2Provider for NoKey {
 }
 
 /// The ends of the sound worker for a join.
-#[cfg(unix)]
-fn worker_ends(sid: u64, join: u64) -> [std::os::unix::net::UnixStream; 2] {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    let sockets = voice_sockets(sid, join).unwrap().unwrap();
-    [sockets.control, sockets.packets].map(|fd| {
-        // SAFETY: the call gives both away, and each is taken once here.
-        let end = std::os::unix::net::UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        end.set_nonblocking(false).unwrap();
-        let limit = Some(std::time::Duration::from_secs(60));
-        end.set_read_timeout(limit).unwrap();
-        end
-    })
+fn worker_ends(sid: u64, join: u64) -> [Near; 2] {
+    voice::take_voice(sid, join).unwrap().map(Near::from)
+}
+
+/// Until the node has dropped its end.
+async fn drain_line(end: &Near) {
+    loop {
+        match std::io::Read::read(&mut end.end(), &mut [0; 1024]) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+                end.ready(false).await;
+            }
+        }
+    }
 }
 
 /// A panic while the node's state is held leaves the state half changed. Every
@@ -371,8 +376,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         call = voice(call.number).unwrap();
     }
     let join = call.mine.unwrap().join;
-    #[cfg(unix)]
-    let mut worker = worker_ends(sid, join);
+    let worker = worker_ends(sid, join);
     let node = observe::session_node(sid).unwrap();
     // One waits for news and one for the writer, which the panic holds.
     let (held, holds) = std::sync::mpsc::channel();
@@ -404,12 +408,12 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         assert_eq!(end, SessionEndDto::MustRestart);
     }
     // Nobody asked voice for anything, and it has ended too.
-    let ended = runtime().block_on(next_voice(sid, call.number));
-    assert!(ended.is_none());
-    #[cfg(unix)]
-    for end in &mut worker {
-        std::io::Read::read_to_end(end, &mut Vec::new()).unwrap();
+    assert!(runtime().block_on(next_voice(sid, call.number)).is_none());
+    for end in &worker {
+        runtime().block_on(drain_line(end));
     }
+    refuse_voice(sid, join);
+    refuse_app_sound(sid, 1);
     let hex = "11".repeat(32);
     let request = JoinRequest {
         member_id_hex: hex.clone(),
@@ -628,11 +632,9 @@ fn a_session_whose_node_has_ended_answers_every_call() {
             said(do_place_person(sid, someone(), None)),
         ),
         ("do_reset_places", said(do_reset_places(sid))),
-        ("voice_sockets", said(voice_sockets(sid, join))),
         ("do_share_screen", said(do_share_screen(sid))),
         ("do_stop_share", said(do_stop_share(sid))),
         ("do_share_sound", said(do_share_sound(sid, None))),
-        ("sound_socket", said(sound_socket(sid, 1))),
         (
             "do_set_app_volume",
             said(do_set_app_volume(sid, someone(), 50)),
@@ -664,6 +666,9 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         "drop_film",
         // Reads the clock of this computer.
         "film_clock_us",
+        // The sound of a session that is over has ended too.
+        "refuse_voice",
+        "refuse_app_sound",
         // The same calls with the person's own key.
         "do_enroll_fido2_reader",
         "do_recover_dms",
@@ -1014,9 +1019,10 @@ fn a_note_through_the_app() {
     close_session(id).unwrap();
 }
 
-/// Every frame comes once, and the sockets of a join are given once.
+/// Every frame comes once, and the lines of a join are given once.
 #[test]
 fn voice_frames_follow_the_clicks() {
+    use crate::sound::lalia_take_voice;
     let dir = tempfile::tempdir().unwrap();
     let opened = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
     let (id, chat) = (opened.session_id, opened.default_chat_id_hex);
@@ -1030,9 +1036,20 @@ fn voice_frames_follow_the_clicks() {
     }
     let mine = joined.mine.unwrap();
     assert_eq!((mine.chat_id_hex, mine.mic), (chat, VoiceMicDto::Opening));
-    assert!(voice_sockets(id, mine.join + 1).unwrap().is_none());
-    assert!(voice_sockets(id, mine.join).unwrap().is_some());
-    assert!(voice_sockets(id, mine.join).unwrap().is_none());
+    // Refusing another join changes nothing for this one.
+    refuse_voice(id, mine.join + 1);
+    let mut lines = std::mem::MaybeUninit::uninit();
+    assert!(!lalia_take_voice(id, mine.join + 1, Some(&mut lines)));
+    assert!(!lalia_take_voice(id, mine.join, None));
+    assert!(lalia_take_voice(id, mine.join, Some(&mut lines)));
+    refuse_voice(id, mine.join);
+    assert!(!lalia_take_voice(id, mine.join, Some(&mut lines)));
+    // SAFETY: one successful take initialized both lines and gave them to us.
+    unsafe {
+        for line in lines.assume_init() {
+            line.drop();
+        }
+    }
     close_session(id).unwrap();
     assert!(next(joined.number).is_none());
 }

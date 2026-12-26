@@ -4,12 +4,14 @@ use std::io;
 use moq_video::{FrameRate, capture};
 
 use crate::desk::{Capture, Refused, Source};
-use crate::{Image, IoFuture, Setting, window_process};
+use crate::{Image, IoFuture, Setting};
 
 /// Each one asks. A saved permission is never used, so nothing opens without
 /// a click.
+#[cfg(target_os = "linux")]
 pub struct Portal;
 
+#[cfg(target_os = "linux")]
 impl Source for Portal {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
@@ -36,6 +38,25 @@ impl Source for Portal {
     }
 }
 
+/// The Windows picker returns the item itself. It gives neither a window
+/// handle nor a process, so never guess whose sound to share from its title.
+#[cfg(windows)]
+pub struct Wgc;
+
+#[cfg(windows)]
+impl Source for Wgc {
+    fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
+        Box::pin(async {
+            let rate = FrameRate::new(Setting::NORMAL.per_second, 1).map_err(io::Error::other)?;
+            Ok(match capture::open_picked(rate).await {
+                Ok(Some(stream)) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
+                Ok(None) => Err(Refused::Cancelled),
+                Err(error) => Err(Refused::Failed(error.to_string())),
+            })
+        })
+    }
+}
+
 struct Open(capture::Stream);
 
 impl Capture for Open {
@@ -54,12 +75,13 @@ impl Capture for Open {
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn window(&self) -> Option<IoFuture<'static, Option<u32>>> {
         let node = self.0.window()?;
         Some(Box::pin(async move {
             // The portal does not say it, and only niri's socket does.
             Ok(match std::env::var_os("NIRI_SOCKET") {
-                Some(socket) => window_process(socket.as_ref(), node).await,
+                Some(socket) => crate::window_process(socket.as_ref(), node).await,
                 None => None,
             })
         }))

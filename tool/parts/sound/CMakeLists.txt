@@ -45,7 +45,3 @@ foreach(test apm_test engine_test)
   add_executable(${test} "${voice}/${test}.cc")
   target_link_libraries(${test} PRIVATE apm engine)
 endforeach()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # It stops the clock.
-  target_link_options(apm_test PRIVATE LINKER:--wrap=clock_gettime)
-endif()

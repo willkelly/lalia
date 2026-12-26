@@ -30,7 +30,7 @@ mod feed;
 #[cfg(all(feature = "codec", unix))]
 mod niri;
 mod patience;
-#[cfg(feature = "capture")]
+#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod portal;
 #[cfg(feature = "codec")]
 mod program;
@@ -50,8 +50,10 @@ pub use feed::Feed;
 #[cfg(all(feature = "codec", unix))]
 pub use niri::window_process;
 pub use patience::PATIENCE;
-#[cfg(feature = "capture")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 pub use portal::Portal;
+#[cfg(all(feature = "capture", windows))]
+pub use portal::Wgc;
 #[cfg(feature = "codec")]
 pub use program::{Program, serve};
 pub use raw::RawFeed;

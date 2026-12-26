@@ -4,11 +4,11 @@
 use std::io;
 use std::num::NonZeroU64;
 
+use lalia_voice::line::{End, pair};
 use lalia_voice::wire::{Lane, Message, Packet, Reader};
-use tokio::io::Interest;
 
-use super::socket::{AppSocket, Socket};
-use super::worker::{Now, now};
+use super::near::Near;
+use super::worker::now;
 
 #[expect(
     clippy::large_enum_variant,
@@ -25,31 +25,31 @@ pub(super) struct Recording {
     pub number: u64,
     /// The app has a stream now.
     pub plays: bool,
-    socket: Socket,
+    line: Near,
     reader: Reader,
 }
 
 impl Recording {
     /// And the end for the app.
-    pub fn open(number: u64) -> io::Result<(Self, AppSocket)> {
-        let (socket, far) = Socket::pair()?;
+    pub fn open(number: u64) -> (Self, End) {
+        let [end, far] = pair();
         let new = Self {
             number,
             plays: false,
-            socket,
+            line: end.into(),
             reader: Reader::new(Lane::Shared),
         };
-        Ok((new, far.into_std()?))
+        (new, far)
     }
 
     /// Until there may be something for `next`.
-    pub async fn ready(&self) -> io::Result<()> {
-        self.socket.ready(Interest::READABLE).await.map(drop)
+    pub async fn ready(&self) {
+        self.line.ready(false).await;
     }
 
     /// None if it would wait. After an error the recording is gone.
     pub fn next(&mut self) -> io::Result<Option<Said>> {
-        let Some(frame) = now(self.reader.read(Now(&self.socket)))? else {
+        let Some(frame) = now(self.reader.read(self.line.end()))? else {
             return Ok(None);
         };
         if Some(frame.generation) != NonZeroU64::new(self.number) {

@@ -2,9 +2,6 @@
 #include "echo_factory.h"
 
 #include <api/audio/audio_processing.h>
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -33,24 +30,6 @@ static void check(bool success, const char* reason) {
     std::exit(1);
   }
 }
-
-// How a case ends that could not judge. The run goes on and counts it.
-constexpr int kNotChecked = 75;
-
-// The strong noise suppression gives way to the light one where it is too slow.
-// While this is set, its clock stands still, so that a busy computer says
-// nothing about how it sounds. The tests in noise.rs judge when it gives way.
-// Only the linker of Linux can do that. Elsewhere the computer has to be fast enough.
-static std::atomic<bool> no_time;
-#ifdef __linux__
-extern "C" int __real_clock_gettime(clockid_t clock, timespec* now);
-extern "C" int __wrap_clock_gettime(clockid_t clock, timespec* now) {
-  if (clock != CLOCK_MONOTONIC || !no_time)
-    return __real_clock_gettime(clock, now);
-  *now = {1, 0};
-  return 0;
-}
-#endif
 
 // Compare the software suppressor with the platform-owned path using
 // the same synthetic stationary noise. Isolate it from AGC and AEC.
@@ -881,37 +860,48 @@ static void strong_noise_suppression() {
   // From C++20 on that is a string of another kind.
   const auto name = copy.u8string();
   const std::string model(name.begin(), name.end());
-  auto* noise_suppression = lalia_noise_create(model.c_str());
-  no_time = true;
+  // The sound must be the same even when this computer is busy.
+  auto* noise_suppression = lalia_noise_create(model.c_str(), []() -> int64_t {
+    return 0;
+  });
   const Result strong = run(noise_suppression);
-  no_time = false;
   const int state = lalia_noise_state(noise_suppression);
   uint32_t slowest[4];
   lalia_noise_slowest(noise_suppression, slowest);
   lalia_noise_destroy(noise_suppression);
   files::remove_all(copy);
-  auto* next = lalia_noise_create(model.c_str());
+  // The next call uses the same model but a clock of its own. Count only
+  // work on the block, even if much more time passes between blocks.
+  static int64_t now = 0, cost = 0;
+  auto* next = lalia_noise_create(model.c_str(), [] { return now += cost; });
   while (lalia_noise_state(next) == LALIA_NOISE_LOADING)
     lalia_noise_turn(next, true);
   check(lalia_noise_state(next) == LALIA_NOISE_STRONG,
         "the next call reads the model again");
+  Block input{}, light_block{}, output{};
+  for (int block = 0; block < 8; ++block) {
+    now += 1000000;
+    cost = block < 4 ? 10000 : 10001;
+    lalia_noise_run(next, true, input.data(), light_block.data(), 1, output.data());
+    check(lalia_noise_state(next) ==
+              (block == 7 ? LALIA_NOISE_SLOW : LALIA_NOISE_STRONG),
+          "the fourth late block must switch to light noise suppression");
+  }
+  uint32_t late[4];
+  lalia_noise_slowest(next, late);
+  for (auto us : late) check(us == 10001, "wrong cost of a late block");
+  lalia_noise_turn(next, false);
+  lalia_noise_turn(next, true);
+  check(lalia_noise_state(next) == LALIA_NOISE_STRONG,
+        "off and on did not retry strong noise suppression");
   lalia_noise_destroy(next);
   std::printf("Strong noise suppression: %.0f dB of keys left, light %.0f dB; "
               "%.1f and %.1f ms late; slowest blocks of 10 ms: %u, %u, %u, %u us\n",
               strong.noise, light.noise, strong.late / 48., light.late / 48.,
               slowest[0], slowest[1], slowest[2], slowest[3]);
   check(state != LALIA_NOISE_BROKEN, "the model does not load");
-#ifndef __linux__
-  // Its clock runs here, so a busy computer is a slow one, and then the app
-  // takes the light one. That says nothing about the sound of the strong one.
-  if (state == LALIA_NOISE_SLOW) {
-    std::printf("  NOT CHECKED: this computer is too slow for the strong one, "
-                "%u us for its fourth slowest block of 10 ms in 5 s; it gives way "
-                "over 10000 us there, or over 5000 us on average\n", slowest[3]);
-    std::exit(kNotChecked);
-  }
-#endif
   check(state != LALIA_NOISE_SLOW, "the clock stands still, and it is too slow");
+  check(slowest[0] == 0, "the clock stands still, but a block took time");
   check(std::abs(strong.late - light.late) <= 48, "the two are not at one time");
   check(strong.voice > 0.7 * light.voice, "the strong one takes the voice away");
   check(strong.noise < light.noise - 6, "the strong one is not heard");
@@ -1252,41 +1242,26 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "voice: there is no case %s\n", argv[1]);
     return 1;
   }
-  // Where its clock cannot stand still, the strong noise suppression needs the
-  // computer for itself. Only that case can end as not checked.
-  const char* not_checked = nullptr;
   const auto run = [&](const char* name) {
     auto call = std::string("\"") + argv[0] + "\" " + name;
 #ifdef _WIN32
     call = "\"" + call + "\"";  // Its shell takes away one pair.
 #endif
-    int code = std::system(call.c_str());
-#ifndef _WIN32
-    if (WIFEXITED(code)) code = WEXITSTATUS(code);
-#endif
-    if (code == 0) return true;
-    if (code == kNotChecked) {
-      not_checked = name;
-      return true;
-    }
+    if (std::system(call.c_str()) == 0) return true;
     std::fprintf(stderr, "voice: %s failed\n", name);
     return false;
   };
-  constexpr auto kAlone = "strong_noise_suppression";
-  std::atomic<bool> failed = !run(kAlone);
+  std::atomic<bool> failed = false;
   std::atomic<size_t> next = 0;
   std::vector<std::thread> workers(
       std::max(1u, std::thread::hardware_concurrency()));
   for (auto& worker : workers) {
     worker = std::thread([&] {
       for (size_t at; (at = next++) < std::size(kCases);) {
-        const char* name = kCases[at].name;
-        if (std::strcmp(name, kAlone) != 0 && !run(name)) failed = true;
+        if (!run(kCases[at].name)) failed = true;
       }
     });
   }
   for (auto& worker : workers) worker.join();
-  // A pack for people looks for these words, so they stand here only if true.
-  if (not_checked) std::printf("apm_test: 1 case NOT CHECKED: %s\n", not_checked);
   return failed;
 }

@@ -1,8 +1,9 @@
-//! Linux worker side of the two private streams. One owner serializes
+//! The worker's side of its two lines. One owner serializes
 //! dispatch, asynchronous device completions and the render clock. Device
 //! callbacks carry a copy of State from when the operation started.
 use super::*;
 use crate::capture;
+use crate::line::{Lent, Line};
 use crate::wire::{
     self, DeviceOutput, Frame, Kind, Lane, Message, Microphone, Outbox, Reader, Recovery, Route,
     Way,
@@ -11,7 +12,6 @@ use std::{
     collections::VecDeque,
     io::{self, Write},
     num::NonZeroU64 as Serial,
-    os::{fd::BorrowedFd, unix::net::UnixStream},
 };
 
 #[cfg(test)]
@@ -26,8 +26,6 @@ struct State {
     request: u64,
     live: bool,
     capture: bool,
-    write_control: bool,
-    write_media: bool,
     /// Packets with my voice go out now.
     sending: bool,
 }
@@ -52,8 +50,8 @@ const SPEAKS: u64 = 14_400;
 const SECOND: u64 = 48_000;
 
 struct Device {
-    control: UnixStream,
-    media: UnixStream,
+    control: Lent,
+    media: Lent,
     commands: Reader,
     packets: Reader,
     responses: Outbox<(Serial, Serial)>,
@@ -173,11 +171,7 @@ impl Active {
 
 impl Device {
     fn state(&self) -> State {
-        let mut state = State {
-            write_control: self.responses.pending() == Some(Lane::ToPeer),
-            write_media: self.responses.pending() == Some(Lane::Encoded),
-            ..State::default()
-        };
+        let mut state = State::default();
         if let Some(call) = &self.call {
             state.generation = call.generation.get();
             state.loss = call.loss;
@@ -491,20 +485,24 @@ impl Device {
 
     fn pump(&mut self) -> io::Result<()> {
         self.settle()?;
-        // Bound work per wake. Both sockets are level-triggered; leave
-        // unread bytes for the next dispatch rather than starving devices.
-        for _ in 0..32 {
-            match self.commands.read(&self.control) {
-                Ok(frame) => self.input(frame)?,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
+        // Bound work per wake, so that the devices do not starve. The rest
+        // waits for the next one.
+        let mut left = 32;
+        while let Some(frame) = next(self.commands.read(&self.control))? {
+            self.input(frame)?;
+            left -= 1;
+            if left == 0 {
+                self.control.again();
+                break;
             }
         }
-        for _ in 0..64 {
-            match self.packets.read(&self.media) {
-                Ok(frame) => self.input(frame)?,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
+        left = 64;
+        while let Some(frame) = next(self.packets.read(&self.media))? {
+            self.input(frame)?;
+            left -= 1;
+            if left == 0 {
+                self.media.again();
+                break;
             }
         }
         let current = self.call.as_ref().and_then(Active::permit);
@@ -524,6 +522,14 @@ impl Device {
             }
         }
         Ok(())
+    }
+}
+
+/// None if it would wait.
+fn next(read: io::Result<Frame>) -> io::Result<Option<Frame>> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        result => result.map(Some),
     }
 }
 
@@ -568,21 +574,12 @@ extern "C" fn lalia_capture_read(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn lalia_device_create(control: i32, media: i32) -> Option<Box<Device>> {
-    if control < 0 || media < 0 || control == media {
-        return None;
-    }
-    let duplicate = |fd| {
-        // SAFETY: VoiceLink lends valid descriptors until disconnect,
-        // which joins the worker before releasing either descriptor.
-        let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-        let socket = UnixStream::from(borrowed.try_clone_to_owned().ok()?);
-        socket.set_nonblocking(true).ok()?;
-        Some(socket)
-    };
+extern "C" fn lalia_device_create(lines: Option<&[Line; 2]>) -> Option<Box<Device>> {
+    // SAFETY: device.h says that both stay until the device is destroyed.
+    let [control, media] = lines?.map(|line| unsafe { Lent::new(line) });
     Some(Box::new(Device {
-        control: duplicate(control)?,
-        media: duplicate(media)?,
+        control,
+        media,
         commands: Reader::new(Lane::ToRunner),
         packets: Reader::new(Lane::Received),
         responses: Outbox::to_peer(),

@@ -9,9 +9,9 @@ description = "Pictures of a shared screen, from the picker to a texture"
 [features]
 # The encoder and the decoder.
 codec = ["dep:hang", "dep:moq-net", "dep:moq-video", "dep:serde_json", "dep:thiserror", "tokio/io-std", "tokio/net", "tokio/process", "tokio/rt-multi-thread"]
-# The real screen, through the ScreenCast portal and PipeWire. It links
-# libpipewire, and building it needs libclang. Only the program lalia-share
-# may have it: the app itself must start without that library.
+# Only lalia-share captures. moq-video's pipewire feature enables capture
+# everywhere (WGC on Windows), and links libpipewire only on Linux.
+# Building it on Linux needs libclang. The app must start without PipeWire.
 capture = ["codec", "moq-video/pipewire"]
 # Invented pictures instead of a real screen.
 drawn = ["codec"]
