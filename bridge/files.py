@@ -1,7 +1,8 @@
-"""Discord's files that were saved earlier, for the messages that Lalia has already.
+"""Give saved Discord files in place, for the messages that Lalia has already.
 
 doc/design/bridge-import.md, "The files of old messages", has the rules. The
-folder is only read. In it lie dated lists, one JSON object per line, and the
+reader works for both earlier grabs and new files. In the folder lie dated
+lists, one JSON object per line, and the
 files that they name. The list without a date is the working list of the
 program that saved them, and not looked at.
 """
@@ -11,6 +12,7 @@ from collections import namedtuple
 import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -67,9 +69,12 @@ class SavedFiles:
         lists, messages = self.lists(), {}
         if not lists:
             raise Away
+        self.latest, marker = lists[0]
+        self.marker = marker.name
         for stamp, path in lists:
             try:
-                lines = path.read_bytes().removesuffix(b"\n").split(b"\n")
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as opened:
+                    lines = opened.read().removesuffix(b"\n").split(b"\n")
             except OSError as error:
                 raise Away from error
             for number, line in enumerate(lines, 1):
@@ -195,9 +200,12 @@ async def give(places, driver, files, noted):
         places.tell(str(away) or AWAY.format(files.folder))
     else:
         places.tell(places.files({file for _, (_, saved) in listed for file in saved}))
+        # The walk can end with unanswered files, even ones of zero bytes.
+        if progress.count and not progress.left:
+            places.files_done()
 
 
-async def _give_to(message, home, saved, driver, files):
+async def _give_to(message, home, saved, driver, files, turn=None):
     """One edit, once all files were looked at. For each the newest list that has it, and
     why it is not taken, or None."""
     judged = {file: (copies[0].stamp, CHANGED if any(copy.path is not None for copy in copies) else NOT_SAVED)
@@ -206,7 +214,8 @@ async def _give_to(message, home, saved, driver, files):
              if (path := await apart(files.whole, copy))]
     if there:
         pairs = " ".join(f"{file} {str(path).encode().hex()}" for file, path in there)
-        told = await driver.files(f"files {home} {message} {pairs}", READING)
+        async with turn or contextlib.nullcontext():
+            told = await driver.files(f"files {home} {message} {pairs}", READING)
         if told == ["wait"]:
             raise Away
         answers = {file: why for _, file, *why in (line.split(" ", 2) for line in told)}

@@ -138,6 +138,40 @@ impl<const ALONE: bool> Generate for Counter<ALONE> {
     } else {
         &["create", "increment", "label"]
     };
+    const RULES: &'static [CommandRule] = [
+        rule("create", Reference::New, &["kind", "value"]),
+        rule(
+            "increment",
+            Reference::Change(Writers::Anyone, Deleted::Impossible("no counter deletion")),
+            &["kind", "value", "target"],
+        ),
+        rule("label", Reference::Slot, &["value"]),
+    ]
+    .split_at(if ALONE { 2 } else { 3 })
+    .0;
+    fn variants(req: &GeneratedRequest) -> Vec<(&'static str, GeneratedRequest, bool)> {
+        let mut other = req.clone();
+        other.fact.value[9] ^= 1;
+        let mut changes = vec![("value", other, false)];
+        let mut kind = req.clone();
+        let op = &mut kind.fact.value[0];
+        match *op {
+            0 => *op = CUT,
+            CUT | WRONG => *op = 0,
+            1 | 2 => {
+                *op = 3 - *op;
+                let mut target = req.clone();
+                let mut id = personal::message(&target.fact.value[10..]).unwrap();
+                change_target(&mut id);
+                target.fact.value[10..].copy_from_slice(&personal::key((Self::LABEL, id)));
+                changes.push(("target", target, false));
+            }
+            3 => return changes,
+            _ => unreachable!(),
+        }
+        changes.push(("kind", kind, false));
+        changes
+    }
     fn sample(id: MessageRef, author: AuthorId, payload: Payload) -> Sample {
         let target = payload[10..].to_vec();
         let aim = match payload[0] {
@@ -182,8 +216,9 @@ impl<const ALONE: bool> Generate for Counter<ALONE> {
             "a counter ignores the change of another writer",
         ),
         ("fold:slot", "this one has no labels"),
+        ("tie:order", "increments add up in either order"),
     ]
-    .split_at(if ALONE { 3 } else { 2 })
+    .split_at(if ALONE { 4 } else { 2 })
     .0;
     fn value(place: i64, values: impl Iterator<Item = i64>) -> Vec<u8> {
         [place.to_be_bytes(), values.sum::<i64>().to_be_bytes()].concat()

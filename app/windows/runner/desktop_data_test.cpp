@@ -14,6 +14,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -27,9 +28,21 @@ void Check(bool ok, const char* what, unsigned draw) {
   printf("FAILED: %s, draw %u\n", what, draw);
 }
 
-HGLOBAL Global(const Bytes& bytes) {
+HGLOBAL Global(const Bytes& bytes, const char** operation = nullptr) {
+  if (operation) *operation = "GlobalAlloc";
   HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
-  memcpy(GlobalLock(memory), bytes.data(), bytes.size());
+  if (!memory || bytes.empty()) return memory;
+  if (operation) *operation = "GlobalLock";
+  void* to = GlobalLock(memory);
+  if (!to) {
+    const DWORD error = GetLastError();
+    GlobalFree(memory);
+    SetLastError(error);
+    return nullptr;
+  }
+  // A cut list must not find its missing zeros in allocator padding.
+  memset(to, 0xff, GlobalSize(memory));
+  memcpy(to, bytes.data(), bytes.size());
   GlobalUnlock(memory);
   return memory;
 }
@@ -57,11 +70,16 @@ class Source : public IDataObject {
       if (file.how == Only::kMemory) {
         medium->tymed = TYMED_HGLOBAL;
         medium->hGlobal = Global(file.bytes);
-        return S_OK;
+        return medium->hGlobal ? S_OK : E_OUTOFMEMORY;
       }
       medium->tymed = TYMED_ISTREAM;
-      HRESULT made =
-          CreateStreamOnHGlobal(Global(file.bytes), TRUE, &medium->pstm);
+      HGLOBAL block = Global(file.bytes);
+      if (!block) return E_OUTOFMEMORY;
+      HRESULT made = CreateStreamOnHGlobal(block, TRUE, &medium->pstm);
+      if (FAILED(made)) {
+        GlobalFree(block);
+        return made;
+      }
       ULARGE_INTEGER size;
       size.QuadPart = file.bytes.size();
       medium->pstm->SetSize(size);
@@ -71,7 +89,7 @@ class Source : public IDataObject {
     }
     medium->tymed = TYMED_HGLOBAL;
     medium->hGlobal = Global(memory[format->cfFormat]);
-    return S_OK;
+    return medium->hGlobal ? S_OK : E_OUTOFMEMORY;
   }
   HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* format) override {
     if (format->cfFormat == Contents()) {
@@ -151,9 +169,110 @@ Bytes DropFiles(const std::vector<std::wstring>& paths) {
   return bytes;
 }
 
-void Set(UINT format, const Bytes& bytes) {
-  SetClipboardData(format, Global(bytes));
+void CheckBrokenLists() {
+  struct Refused : Source {
+    HRESULT result = CLIPBRD_E_CANT_OPEN;
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC*, STGMEDIUM* medium) override {
+      *medium = {};
+      return result;
+    }
+  } refused;
+  refused.memory[CF_HDROP] = DropFiles({L"C:\\a"});
+  FileReadStatus status;
+  Check(HasFiles(&refused) && ReadFiles(&refused, &status).empty() &&
+            status.get_data == CLIPBRD_E_CANT_OPEN,
+        "offered files cannot be obtained", 0);
+  refused.result = S_OK;
+  Check(ReadFiles(&refused, &status).empty() && status.problem,
+        "success without a file medium", 0);
+
+  Source source;
+  auto& block = source.memory[CF_HDROP];
+  block = DropFiles({L"C:\\a", L"C:\\b"});
+  block.resize(block.size() - sizeof(wchar_t));
+  Check(ReadFiles(&source).empty(), "no end of list after two names", 0);
+  block.resize(block.size() - sizeof(wchar_t));
+  Check(ReadFiles(&source).empty(), "no end of second name", 0);
+  block = DropFiles({L"C:\\a"});
+  const DWORD offset = MAXDWORD;
+  memcpy(block.data(), &offset, sizeof(offset));
+  Check(ReadFiles(&source).empty(), "list starts beyond the block", 0);
+
+  DROPFILES header = {};
+  header.pFiles = sizeof(header);
+  block.clear();
+  Add(&block, &header, 1);
+  const char names[] = "C:\\a\0C:\\b\0";
+  Add(&block, names, sizeof(names));
+  Check(ReadFiles(&source) == std::vector<std::wstring>{L"C:\\a", L"C:\\b"},
+        "ANSI files come back whole too", 0);
 }
+
+constexpr wchar_t kLetters[] = L"a\u00e9\u5199";
+
+struct Trial {
+  unsigned draw;
+  const std::vector<std::wstring>& paths;
+  DWORD sequence = GetClipboardSequenceNumber();
+
+  // Only describe our input. Even a successful read could be somebody
+  // else's clipboard by the time we compare it.
+  void Failure(const char* what, DWORD now) const {
+    Check(false, what, draw);
+    printf("  sequence=%lu->%lu synthetic paths=%zu\n", sequence, now,
+           paths.size());
+    for (const auto& path : paths) {
+      const auto count = [&](wchar_t c) {
+        return std::count(path.begin(), path.end(), c);
+      };
+      printf("  UTF-16 length=%zu components=%td", path.size(), count(L'\\'));
+      for (wchar_t c : std::wstring_view(kLetters)) {
+        printf(" U+%04X=%td", static_cast<unsigned>(c), count(c));
+      }
+      printf("\n");
+    }
+  }
+
+  bool Win32(BOOL ok, const char* operation, UINT format = 0) const {
+    if (ok) return true;
+    const DWORD error = GetLastError();
+    Failure(operation, GetClipboardSequenceNumber());
+    printf("  format=%u GetLastError=%lu\n", format, error);
+    return false;
+  }
+
+  bool Put(HWND owner, const Source& source, UINT descriptor) {
+    if (!Win32(OpenClipboard(owner), "OpenClipboard")) return false;
+    bool ok = Win32(EmptyClipboard(), "EmptyClipboard");
+    for (const auto& [format, bytes] : source.memory) {
+      if (!ok) break;
+      if (format == descriptor) continue;
+      const char* operation;
+      HGLOBAL memory = Global(bytes, &operation);
+      ok = Win32(memory != nullptr, operation, format);
+      if (ok && !Win32(SetClipboardData(format, memory) != nullptr,
+                       "SetClipboardData", format)) {
+        GlobalFree(memory);  // Only success transfers ownership.
+        ok = false;
+      }
+    }
+    sequence = GetClipboardSequenceNumber();
+    return Win32(CloseClipboard(), "CloseClipboard") && ok;
+  }
+
+  void CheckPaths(IDataObject* data, const char* what) const {
+    FileReadStatus status;
+    if (ReadFiles(data, &status) == paths &&
+        status.get_data != CLIPBRD_E_CANT_OPEN) {
+      return;
+    }
+    Failure(what, status.sequence);
+    printf("  %s: GetData(CF_HDROP) HRESULT=0x%08lx\n",
+           status.problem ? status.problem : "different paths",
+           static_cast<DWORD>(status.get_data));
+    if (status.error) printf("  GetLastError=%lu\n", status.error);
+  }
+};
 
 }  // namespace
 
@@ -162,6 +281,17 @@ int CheckPictureBuffers();
 int main() {
   failures += CheckPictureBuffers();
   if (OleInitialize(nullptr) != S_OK) return 2;
+  CheckBrokenLists();
+  // EmptyClipboard gives ownership to the window passed to OpenClipboard.
+  HWND owner = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                             nullptr, GetModuleHandleW(nullptr), nullptr);
+  if (!owner) {
+    const DWORD error = GetLastError();
+    printf("FAILED: CreateWindowW GetLastError=%lu sequence=%lu\n", error,
+           GetClipboardSequenceNumber());
+    OleUninitialize();
+    return 2;
+  }
   for (const std::string_view answer :
        {kCloseAnswer, std::string_view(R"([{"response":"cancel"}])"),
         std::string_view(R"(["error","\"exit\" failed",null,null])"),
@@ -194,7 +324,7 @@ int main() {
       for (unsigned long left = pick(1, 100) == 1 ? 32000 : pick(1, 700);
            left > 0;) {
         const unsigned part = std::min<unsigned long>(left, pick(1, 200));
-        path += L'\\' + std::wstring(part, L"aé写"[pick(0, 2)]);
+        path += L'\\' + std::wstring(part, kLetters[pick(0, 2)]);
         left -= part;
       }
       paths.push_back(path);
@@ -306,7 +436,8 @@ int main() {
     }
 
     Check(HasFiles(&source) == !paths.empty(), "files are seen", draw);
-    Check(ReadFiles(&source) == paths, "paths come back whole", draw);
+    Trial trial{draw, paths};
+    trial.CheckPaths(&source, "paths come back whole");
     Check(HasPicture(&source) == (dib || has_png || !only.empty()),
           "a picture is seen", draw);
     const auto loose = ReadAll(&source, limit).files;
@@ -353,16 +484,14 @@ int main() {
     }
 
     // The same through the clipboard, where Windows stands in between.
-    if (draw % 10 == 0 && OpenClipboard(nullptr)) {
-      EmptyClipboard();
-      for (const auto& [format, bytes] : source.memory) {
-        if (format != descriptor) Set(format, bytes);
-      }
-      CloseClipboard();
+    if (draw % 10 == 0 && trial.Put(owner, source, descriptor)) {
       IDataObject* data = nullptr;
-      Check(OleGetClipboard(&data) == S_OK, "the clipboard opens", draw);
-      if (data) {
-        Check(ReadFiles(data) == paths, "paths from the clipboard", draw);
+      const HRESULT opened = OleGetClipboard(&data);
+      if (opened != S_OK || !data) {
+        trial.Failure("OleGetClipboard", GetClipboardSequenceNumber());
+        printf("  HRESULT=0x%08lx\n", static_cast<DWORD>(opened));
+      } else {
+        trial.CheckPaths(data, "paths from the clipboard");
         // Wine never hands over a bitmap this way.
         if (!wine || has_png || !dib) {
           const auto files = ReadAll(data, 1u << 26).files;
@@ -374,6 +503,7 @@ int main() {
       }
     }
   }
+  DestroyWindow(owner);
   OleUninitialize();
   printf("%s: %u draws, %d failures%s\n", failures ? "RED" : "GREEN", draws,
          failures,

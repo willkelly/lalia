@@ -14,9 +14,8 @@ get() {
     python3 "$(dirname "$0")/../fetch.py" "$work/${2##*/}" "$@"
 }
 site=https://gstreamer.freedesktop.org/data/pkg
-band=https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2
-sum=af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9
-get "$sum" "$band" \
+get af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9 \
+    https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 \
     https://distfiles.gentoo.org/distfiles/a6/rubberband-4.0.0.tar.bz2
 tar xf "$work/rubberband-4.0.0.tar.bz2" -C "$work"
 mv "$work/rubberband-4.0.0" "$prefix/rubberband"
@@ -39,13 +38,6 @@ case $(uname -s) in
             exit 1
         } ;;
     Darwin)
-        # Use the same upstream notices as the Linux build of this source.
-        notices="$prefix/licenses/rubberband-4.0.0"
-        mkdir -p "$notices"
-        find "$prefix/rubberband" -maxdepth 1 -type f \
-            \( -name 'LICENSE*' -o -name 'COPYING*' -o -name PATENTS -o -name 'AUTHORS*' \) \
-            -exec cp {} "$notices" \;
-        echo "rubberband-4.0.0: $band SHA-256 $sum" > "$prefix/licenses/SOURCES.txt"
         get 05d27c8e9b4374bbcf1788cf1604bb4b1a4bdcbdc13bc37b67d3a225c8aa86a6 \
             $site/osx/1.28.9/gstreamer-1.0-1.28.9-universal.pkg
         get 54e27ccc9af096f7f12cff32b6111b7f1b867d968cb8888e80719ad46a97c777 \

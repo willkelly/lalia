@@ -49,14 +49,7 @@ String? leftOutText(LeftOutDto out) {
         'things that cannot be read',
       ),
   ];
-  final lines = [
-    if (parts.isNotEmpty) 'Not shared: ${parts.join(', ')}',
-    if (out.libraries == 1)
-      '1 photo library or app was left out.'
-    else if (out.libraries > 1)
-      '${out.libraries} photo libraries or apps were left out.',
-  ];
-  return lines.isEmpty ? null : lines.join('\n');
+  return parts.isEmpty ? null : 'Not shared: ${parts.join(', ')}';
 }
 
 /// The words of a dialog, what went wrong, and its buttons.

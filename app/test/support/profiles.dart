@@ -6,6 +6,24 @@ import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
 
+/// An isolated home and the directory where a start should put its data.
+/// Keep the expectation independent of the app's profile lookup.
+(String, Map<String, String>) testHome(String home, {String? xdg}) {
+  final local = '$home/AppData/Local';
+  final data = switch (Platform.operatingSystem) {
+    'windows' => local,
+    'macos' => '$home/Library/Application Support',
+    _ => xdg != null && xdg.startsWith('/') ? xdg : '$home/.local/share',
+  };
+  final environment = {
+    'HOME': home,
+    'XDG_DATA_HOME': ?xdg,
+    if (Platform.isWindows) 'LOCALAPPDATA': local,
+    'LALIA_V2_LOCAL_ONLY': '1',
+  };
+  return (data, environment);
+}
+
 /// Founds a network, then opens the profile the way the app does.
 Future<FrbCore> foundCore(
   String dir, {

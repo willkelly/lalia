@@ -7,7 +7,9 @@ repeats rows, and the driver answers a repeated row like a new one.
 
 import asyncio
 from collections import deque
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,7 @@ if __package__:
     from . import gateway
     from .channels import discord_id, fitted
     from .files import SavedFiles, give
+    from .live_files import LiveFiles
     from .inbox import Inbox
     from .places import Places, service_says
     from .saved import Saved
@@ -28,6 +31,7 @@ else:
     import gateway
     from channels import discord_id, fitted
     from files import SavedFiles, give
+    from live_files import LiveFiles
     from inbox import Inbox
     from places import Places, service_says
     from saved import Saved
@@ -123,16 +127,22 @@ class Driver:
         self._asked, self._looked = deque(), deque()  # Who waits for an ok, and for files.
         self._reader = self._end = None
         self._quiet = False  # It ended while nobody waited for an answer.
+        self._running = None
         self.renewed = lambda: None  # Called when Lalia has a newer roster.
 
     @classmethod
-    async def start(cls, *command, tell=lambda what: None):
+    async def start(cls, *command, tell=lambda what: None, running=None):
         driver = cls(await asyncio.create_subprocess_exec(
             *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=2**20,
             process_group=0), tell)  # Ctrl+C is for this side, which then ends that one.
         try:
             room, = await driver.ask("room")
+            # Only the driver holds the profile's writer lock. Its first
+            # answer proves it got it. Waiting for a lost store can take days.
+            if running is not None and driver._end is None and driver.process.returncode is None:
+                driver._running = running
+                running.start()
             await driver.ask("back", LOST)
         except BaseException:
             await driver.close()
@@ -210,6 +220,10 @@ class Driver:
             raise MirrorError(self._end)
 
     async def close(self):
+        # EOF lets the driver release the lock and another bridge start.
+        if self._running is not None:
+            self._running.end(self._end is None and self.process.returncode is None)
+            self._running = None
         # Once we have asked the driver to finish, a stop must neither
         # abandon its pipes nor replace the failure that brought us here.
         self.process.stdin.close()
@@ -280,9 +294,16 @@ async def have(places, driver):
 
 async def meet(places, driver):
     """Before anything is read: is this the store that the spool knows?"""
-    store, = await driver.ask("store")
-    _, name, mark = store.split(" ")
-    if places.meet(name, int(mark)):
+    answer = await driver.ask("store")
+    try:
+        store, = answer
+        kind, name, value = store.split(" ")
+        if kind != "store" or not name:
+            raise ValueError
+        mark = int(value)
+    except ValueError:
+        raise MirrorError("Lalia did not say which store it has. The bridge cannot start.") from None
+    if places.meet(name, mark):
         await noted(places, driver)
 
 
@@ -336,7 +357,9 @@ async def mirror(places, driver, collect, wrote=lambda count: None, files=None):
         group.create_task(deliver(places, changed, driver, wrote))
         group.create_task(collect(changed.set))
         group.create_task(driver.ended())
-        if files is not None:
+        if isinstance(files, LiveFiles):
+            group.create_task(files.run(driver, lambda: noted(places, driver)))
+        elif files is not None:
             group.create_task(give(places, driver, files, lambda: noted(places, driver)))
 
 
@@ -348,22 +371,95 @@ def private(path):
     return path.read_text().strip()
 
 
+_DATE = "%Y-%m-%d %H:%M:%S UTC"
+
+
+def now():
+    return datetime.now(timezone.utc).strftime(_DATE)
+
+
+class _Running:
+    """A note for the next start. Never a lock or a reason to stop."""
+
+    def __init__(self, directory, terminal):
+        self.path = directory / "running"
+        self.terminal = terminal
+        self.file = None
+
+    def previous(self):
+        # Never print arbitrary text from a damaged or older note.
+        with suppress(OSError, ValueError, MirrorError):
+            if self.path.lstat().st_size > 80:
+                return
+            text = private(self.path)
+            start, _, why = text.partition("\n")
+            when = datetime.strptime(start, "running since " + _DATE).strftime(_DATE)
+            if start == f"running since {when}" and why in ("", "terminal gone"):
+                reason = " (terminal gone)" if why else ""
+                return f"The last run did not end in order. It began at {when}{reason}."
+
+    def start(self):
+        previous = self.previous()
+        with suppress(OSError):
+            self.path.unlink(missing_ok=True)
+            self.file = open(self.path, "xb", buffering=0,
+                             opener=lambda path, flags: os.open(path, flags, 0o600))
+            self.file.write(f"running since {now()}\n".encode())
+            self.terminal.on_loss = self.lost
+            if self.terminal.gone:
+                self.lost()
+        if previous:
+            self.terminal.tell(previous)
+
+    def lost(self):
+        with suppress(OSError):
+            self.file.write(b"terminal gone\n")
+
+    def end(self, orderly):
+        self.terminal.on_loss = None
+        if self.file is not None:
+            with suppress(OSError):
+                if orderly and os.path.samestat(self.path.lstat(), os.fstat(self.file.fileno())):
+                    self.path.unlink()
+            with suppress(OSError):
+                self.file.close()
+
+
 class _Terminal:
     """The gateway can speak from another thread, even during a file read."""
     def __init__(self):
         self.lock = threading.Lock()
+        self.tty = sys.stdout.isatty()  # A hangup can change the answer.
         self.width = 0
+        self.gone = False
+        self.on_loss = None
+
+    @contextmanager
+    def _writing(self):
+        with self.lock:
+            try:
+                yield
+            except OSError as error:
+                if not self.tty or error.errno != errno.EIO:
+                    raise
+                # A terminal can go away without sending SIGHUP. Keep reading
+                # driver replies, and let even Python's final flush succeed.
+                with open(os.devnull, "w") as sink:
+                    os.dup2(sink.fileno(), sys.stdout.fileno())
+                self.gone = True
+                if self.on_loss:
+                    self.on_loss()
 
     def progress(self, text):
-        with self.lock:
-            if sys.stdout.isatty():
+        with self._writing():
+            if self.tty:
                 print(("\r" if self.width else "") + text.ljust(self.width), end="", flush=True)
                 self.width = len(text)
             else:
                 say(text)
 
     def tell(self, text=None):
-        with self.lock:
+        with self._writing():
             if self.width:
                 print(flush=True)
                 self.width = 0
@@ -371,7 +467,7 @@ class _Terminal:
                 say(text)
 
 
-async def run(binary, directory):
+async def run(binary, directory, terminal=None):
     """directory holds server, token and the profiles of the trial. With a saved
     copy it may have no token: then Discord is asked nothing."""
     guild = discord_id(private(directory / "server"))
@@ -386,8 +482,14 @@ async def run(binary, directory):
     token = None
     if known is None or (directory / "token").exists():
         token = private(directory / "token")
-    terminal = _Terminal()
+    terminal = terminal or _Terminal()
     places = Places(directory / "spool", guild, tell=terminal.tell, progress=terminal.progress)
+    if token is not None:
+        places.waiting = lambda: terminal.tell(f"{now()}: All files done, waiting for new messages.")
+    links = None
+    if files is not None and token is not None:
+        files = LiveFiles(places, files, directory / "spool")
+        links = files.connected
     history = places.reads_history()
     total = 0
 
@@ -402,10 +504,11 @@ async def run(binary, directory):
 
     async def collect(notify):
         await gateway.collect(token, guild, {}, places, notify, tell=terminal.tell, places=places,
-                              saved=known)
+                              saved=known, links=links)
 
     try:
-        driver = await Driver.start(binary, "run", directory, tell=terminal.tell)
+        driver = await Driver.start(binary, "run", directory, tell=terminal.tell,
+                                    running=_Running(directory, terminal))
         try:
             await meet(places, driver)
             await mirror(places, driver, collect, wrote, files)
@@ -417,14 +520,17 @@ async def run(binary, directory):
 
 
 async def stoppable(work):
-    """Whether it ran to its end. Ctrl+C stops it in order, so the driver saves what it has."""
+    """Whether it ran to its end. Stop in order on Ctrl+C, termination or hangup so
+    the driver saves what it has."""
     task = asyncio.ensure_future(work)
 
     def stop_once():
         if not task.cancelling():
             task.cancel()
 
-    for stop in (signal.SIGINT, signal.SIGTERM):
+    for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if stop == signal.SIGHUP and signal.getsignal(stop) == signal.SIG_IGN:
+            continue  # Keep the disposition inherited from nohup or a service manager.
         asyncio.get_running_loop().add_signal_handler(stop, stop_once)
     await asyncio.wait([task])
     if not task.cancelled():
@@ -463,13 +569,23 @@ def saved(directory, path):
 
 
 def files(directory, folder):
-    """The files of old messages come from this folder, and stay there."""
+    """Already signed copies need their new absolute paths after a move."""
     if not SavedFiles(folder).lists():
         raise MirrorError("In this folder is no list of saved files")
-    (directory / "files").unlink(missing_ok=True)
-    keep(directory / "files", str(folder.resolve()))
-    say("When all old messages are in Lalia, the saved files get to them. They stay where they "
-        "are, and nothing is written there. A break loses nothing.")
+    setting, path = directory / "files", str(folder.resolve())
+    if not setting.exists() or private(setting) != path:
+        if setting.exists():
+            places = Places(directory / "spool", discord_id(private(directory / "server")))
+            try:
+                places.moved_files()
+            finally:
+                places.close()
+        new = directory / "files.new"
+        new.unlink(missing_ok=True)
+        keep(new, path)
+        new.replace(setting)
+    say("Saved files stay where they are. With Discord the bridge adds new files and dated lists. "
+        "Without Discord nothing is written there.")
 
 
 def compare(directory):
@@ -518,8 +634,9 @@ def main(args):
             case ["lines", directory]:
                 lines(Path(directory))
             case ["run", binary, directory]:
-                if not asyncio.run(stoppable(run(binary, Path(directory)))):
-                    say("Stopped. Nothing is lost: the next start goes on here.")
+                terminal = _Terminal()
+                if not asyncio.run(stoppable(run(binary, Path(directory), terminal))):
+                    terminal.tell("Stopped. Nothing is lost: the next start goes on here.")
             case _:
                 sys.exit("usage: mirror.py setup DIR | history DIR | saved DIR FILE | "
                          "files DIR FOLDER | compare DIR | lines DIR | run DRIVER DIR")

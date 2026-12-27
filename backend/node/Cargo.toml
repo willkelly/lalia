@@ -55,7 +55,6 @@ iroh = { version = "1", default-features = false, features = ["tls-ring", "unsta
 iroh-base = "1.7"
 lalia-test-fixtures = { path = "../test-fixtures" }
 lalia-node = { path = ".", default-features = false, features = ["convert", "test-support"] }
-lalia-screen = { path = "../screen", features = ["test-support"] }
 n0-watcher = "1"
 netwatch = "0.20.3"
 noq-proto = { version = "1.7", default-features = false, features = ["rustls-ring"] }

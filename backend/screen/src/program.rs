@@ -16,7 +16,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use lalia_proto::live::Quality;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, Command};
+use tokio::process::Command;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
@@ -24,6 +24,9 @@ use crate::{Captured, Decoded, Demand, Feed, MAX_PICTURE, Picture, Screen};
 
 /// Pictures between the encoder and the pipe.
 const WAITING: usize = 4;
+
+#[cfg(windows)]
+pub(super) const PICKER_OWNER: &str = "LALIA_PICKER_OWNER";
 
 const NO_PROGRAM: &str = "this copy of Lalia came without lalia-share, which sharing needs";
 
@@ -54,6 +57,14 @@ impl Screen for Program {
     fn share(&self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>) {
         let mut command = Command::new(&self.path);
         command.args(&self.args);
+        #[cfg(windows)]
+        {
+            // Always replace an inherited value, even when focus has left us.
+            let owner = moq_video::picker_owner()
+                .map(|(pid, window)| format!("{pid}:{window}"))
+                .unwrap_or_default();
+            command.env(PICKER_OWNER, owner);
+        }
         let known = self.path.is_absolute();
         self.runtime.spawn(async move {
             if !known {
@@ -138,6 +149,11 @@ async fn share(
     program.start_kill()?;
     let status = program.wait().await?;
     if done {
+        // Picker and capture diagnostics can arrive just before the last answer.
+        #[cfg(windows)]
+        if said.is_none() {
+            drop(words.await);
+        }
         return Ok(());
     }
     tracing::warn!(%status, "lalia-share ended by itself");
@@ -148,10 +164,119 @@ async fn share(
     Err(io::Error::other(reason(&said)))
 }
 
-async fn last_words(errors: ChildStderr) -> String {
+#[cfg(any(windows, test))]
+fn picker_result(line: &str) -> Option<(u32, u64, bool)> {
+    let mut fields = line.strip_prefix("picker ")?.split(' ');
+    let hr = fields.next()?.parse().ok()?;
+    let ms = fields.next()?.parse().ok()?;
+    let item = match fields.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    fields.next().is_none().then_some((hr, ms, item))
+}
+
+/// Windows appends the HRESULT to the localized message. Neither that
+/// message nor an arbitrary line from a library belongs in the app log.
+#[cfg(any(windows, test))]
+fn wgc_hr(error: &str) -> Option<u32> {
+    let (_, code) = error.rsplit_once("0x")?;
+    let code = code.strip_suffix(')').unwrap_or(code);
+    if code.len() != 8 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(code, 16).ok()
+}
+
+/// Only fixed operation names and a Windows error code may leave the helper.
+/// The app log takes the operation as a field name, never as free text.
+#[cfg(any(windows, test))]
+type WgcOperation = (&'static str, fn(Option<u32>));
+
+#[cfg(any(windows, test))]
+fn wgc_operation(error: &str) -> WgcOperation {
+    macro_rules! operation {
+        ($name:literal, $field:ident) => {
+            ($name, |wgc_hr| tracing::warn!(wgc_hr, $field = true))
+        };
+    }
+    const OPERATIONS: &[WgcOperation] = &[
+        operation!("D3D11CreateDevice", wgc_create_device),
+        operation!("ID3D10Multithread", wgc_multithread),
+        operation!("ID3D11VideoDevice", wgc_video_device),
+        operation!("ID3D11VideoContext", wgc_video_context),
+        operation!("GetImmediateContext", wgc_context),
+        operation!("CreateTexture2D", wgc_create_texture),
+        operation!("Map", wgc_map),
+        operation!("staging", wgc_staging),
+        operation!("VideoProcessor", wgc_video_processor),
+        operation!("WGC frame pool", wgc_frame_pool),
+        operation!("WGC session", wgc_session),
+        operation!("WGC capture thread", wgc_thread),
+        operation!("first frame", wgc_first_frame),
+        operation!("capture permission denied", wgc_denied),
+        operation!("capture source unavailable", wgc_unavailable),
+        operation!("not supported on this platform", wgc_unsupported),
+    ];
+    OPERATIONS
+        .iter()
+        .copied()
+        .find(|(name, _)| error.contains(*name))
+        .unwrap_or(operation!("capture", wgc_error))
+}
+
+#[cfg(any(all(windows, feature = "capture"), test))]
+fn wgc_detail(error: &str) -> String {
+    let (operation, _) = wgc_operation(error);
+    match wgc_hr(error) {
+        Some(hr) => format!("{operation} 0x{hr:08x}"),
+        None => operation.into(),
+    }
+}
+
+#[cfg(any(all(windows, feature = "capture"), test))]
+pub(super) fn wgc_failure(error: moq_video::Error) -> io::Error {
+    // The picker already reported its HRESULT and gave us words for the person.
+    const PICKER: &str =
+        "Windows did not open the dialog for choosing a screen or window. Try again";
+    if matches!(&error, moq_video::Error::Codec(text) if text == PICKER) {
+        return io::Error::other(PICKER);
+    }
+    let detail = wgc_detail(&error.to_string());
+    eprintln!("wgc error {detail}");
+    io::Error::other("Windows could not share this screen or window. Try sharing it again")
+}
+
+#[cfg(any(windows, test))]
+fn wgc_report(line: &str) -> bool {
+    match line {
+        "wgc gpu" => tracing::warn!(wgc_gpu = true),
+        "wgc cpu" => tracing::warn!(wgc_cpu = true),
+        _ => {
+            let Some(error) = line.strip_prefix("wgc error ") else {
+                return false;
+            };
+            let (_, report) = wgc_operation(error);
+            report(wgc_hr(error));
+        }
+    }
+    true
+}
+
+async fn last_words(errors: impl AsyncRead + Unpin) -> String {
     let mut lines = BufReader::new(errors).lines();
     let mut last = String::new();
     while let Ok(Some(line)) = lines.next_line().await {
+        #[cfg(windows)]
+        if let Some((picker_hr, picker_ms, picker_item)) = picker_result(&line) {
+            tracing::warn!(picker_hr, picker_ms, picker_item, "Windows picker");
+            continue;
+        }
+        #[cfg(any(windows, test))]
+        if wgc_report(&line) {
+            continue;
+        }
         tracing::info!(line, "lalia-share");
         last = line;
     }
@@ -283,6 +408,67 @@ mod tests {
     use super::*;
     use crate::{Capture, Codec, Desk, IoFuture, Refused, Source};
     use tokio::sync::oneshot;
+
+    #[test]
+    fn wgc_failures_give_the_person_plain_words() {
+        let picker = "Windows did not open the dialog for choosing a screen or window. Try again";
+        let error = |text: &str| wgc_failure(moq_video::Error::Codec(text.into())).to_string();
+        assert_eq!(error(picker), picker);
+        // Discovery at a new size can fail after a successful GPU picture.
+        let later = moq_video::Error::Unsupported("CreateVideoProcessor (0x887A0004)".into());
+        assert_eq!(
+            wgc_failure(later).to_string(),
+            "Windows could not share this screen or window. Try sharing it again"
+        );
+        for text in [
+            "D3D11CreateDevice: Not supported (0x887A0004)",
+            "Map (staging):\r\nAccess denied (0x80070005)",
+        ] {
+            assert_eq!(
+                error(text),
+                "Windows could not share this screen or window. Try sharing it again"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wgc_diagnostics_are_never_the_reason_sharing_ended() {
+        let device = "D3D11CreateDevice: Not supported (0x887A0004)";
+        assert_eq!(wgc_detail(device), "D3D11CreateDevice 0x887a0004");
+        for stage in ["ID3D11VideoDevice", "ID3D11VideoContext"] {
+            let error = format!("query {stage}: No such interface supported (0x80004002)");
+            assert_eq!(wgc_detail(&error), format!("{stage} 0x80004002"));
+        }
+        assert_eq!(
+            wgc_detail("Map (staging): a private title\r\nWindow (0x80004005)"),
+            "Map 0x80004005"
+        );
+        assert_eq!(wgc_detail("a private title"), "capture");
+        assert_eq!(wgc_hr(device), Some(0x887a0004));
+        assert_eq!(wgc_hr("Map (staging): 0x80004005"), Some(0x80004005));
+        assert_eq!(wgc_hr("a name 0x1234"), None);
+        assert_eq!(wgc_hr("0x80004005 a name"), None);
+        for report in ["wgc gpu", "wgc cpu"] {
+            let lines = format!("wgc error {device}\r\n{report}\r\n");
+            assert!(last_words(lines.as_bytes()).await.is_empty());
+            let lines = format!("stopped\n{lines}wgc error Map (staging): 0x80004005\n");
+            assert_eq!(last_words(lines.as_bytes()).await, "stopped");
+        }
+        assert!(!wgc_report("wgc cpu a name"));
+    }
+
+    #[test]
+    fn picker_reports_only_the_result_time_and_presence_of_an_item() {
+        assert_eq!(picker_result("picker 0 12547 0"), Some((0, 12547, false)));
+        assert_eq!(picker_result("picker 0 24172 1"), Some((0, 24172, true)));
+        assert_eq!(
+            picker_result("picker 2147942487 0 0"),
+            Some((0x80070057, 0, false))
+        );
+        for line in ["picker 0 1", "picker 0 0 2", "picker 0 1 1 title", "a name"] {
+            assert_eq!(picker_result(line), None);
+        }
+    }
 
     struct Picker {
         asked: mpsc::UnboundedSender<oneshot::Sender<Refused>>,

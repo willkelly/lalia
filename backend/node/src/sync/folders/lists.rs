@@ -112,7 +112,7 @@ impl Node {
                     unsent.map(|(key, _)| key.clone()).collect()
                 };
                 for key in unsent {
-                    node.send_again(key);
+                    node.send_again(&key).await;
                 }
                 if let Err(error) = node.read_lists().await
                     && is_failure(&error)

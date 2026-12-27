@@ -2,7 +2,6 @@
 
 #include "../../linux/runner/sound.h"
 #include "../../linux/runner/voice_delay.h"
-#include "AudioWake.h"
 
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -78,6 +77,27 @@ inline std::string text(AudioObjectID id, Selector selector) {
   return result;
 }
 
+// One semaphore credit covers every wake up to the worker taking it.
+// The callback only borrows this object; it never copies a shared_ptr.
+class Wake {
+ public:
+  void signal() noexcept {
+    if (!pending_.exchange(true)) dispatch_semaphore_signal(semaphore_);
+  }
+
+  bool wait(bool sleeps) {
+    const auto until = sleeps ? DISPATCH_TIME_FOREVER : DISPATCH_TIME_NOW;
+    if (dispatch_semaphore_wait(semaphore_, until)) return !sleeps;
+    pending_.exchange(false);
+    return true;
+  }
+
+ private:
+  static_assert(std::atomic<bool>::is_always_lock_free);
+  std::atomic<bool> pending_{false};
+  dispatch_semaphore_t semaphore_ = dispatch_semaphore_create(0);
+};
+
 // Listen across elements: a change can be reported on an individual channel
 // or for a whole direction. Ignore volume and clock drift.
 inline bool affects_list(Selector selector) {
@@ -128,7 +148,7 @@ inline void format(std::ostream& port, const AudioStreamBasicDescription& f) {
 // already queued at removal owns only its old flag and the worker's wake.
 class Inventory {
  public:
-  explicit Inventory(std::shared_ptr<AudioWake> wake) {
+  explicit Inventory(std::shared_ptr<Wake> wake) {
     auto flag = dirty_;
     auto restart = restarted_;
     listener_ = ^(UInt32 count, const AudioObjectPropertyAddress* changes) {
@@ -349,7 +369,8 @@ class Events {
     }
   }
 
-  const std::shared_ptr<AudioWake> wake_ = std::make_shared<AudioWake>();
+  const std::shared_ptr<inventory::Wake> wake_ =
+      std::make_shared<inventory::Wake>();
   std::unique_ptr<inventory::Inventory> inventory_;
   VoiceSystem devices_;
   List list_ = List::kReading;

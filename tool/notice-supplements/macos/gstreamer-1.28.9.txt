@@ -1,6 +1,0 @@
-License: LGPL-2.0-or-later, used under version 2.1
-Source: https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.9.tar.xz SHA-256 6dbf744f583131a34845cc641e803843766a9ba80ce00378a9043fd6d8d5fb38
-Files: plugins/libgstcoreelements.dylib libgstbase-1.0.0.dylib libgstreamer-1.0.0.dylib
-
-b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c gstreamer-1.0/LGPL-2.0-or-later.txt
-dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551 ffmpeg/LGPL-2.1-or-later.txt

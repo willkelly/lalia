@@ -4,26 +4,10 @@
 #include <flutter/binary_messenger.h>
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
-#include <flutter/standard_method_codec.h>
 #include <windows.h>
 #include <ole2.h>
-#include <time.h>
 
 #include <memory>
-
-inline flutter::MethodChannel<> DesktopPath(
-    flutter::BinaryMessenger* messenger) {
-  return flutter::MethodChannel<>(messenger, "lalia/path",
-                                  &flutter::StandardMethodCodec::GetInstance());
-}
-
-// Broadcast to top-level windows only. Never defer a send past teardown.
-inline void ObserveTimeChange(UINT message, flutter::MethodChannel<>* path,
-                              void (*reload)() = _tzset) {
-  if (message != WM_TIMECHANGE || !path) return;
-  reload();
-  path->InvokeMethod("timeZoneChanged", nullptr);
-}
 
 // Files and pictures from the clipboard and dropped on the window, behind the
 // channel that the Linux runner has too (lib/ui/desktop_files.dart).
@@ -35,8 +19,6 @@ class DesktopFiles : public IDropTarget {
 
   DesktopFiles(const DesktopFiles&) = delete;
   DesktopFiles& operator=(const DesktopFiles&) = delete;
-
-  flutter::MethodChannel<>* path() { return &channel_; }
 
   // IDropTarget. The window owns this object, so nothing is counted: OLE
   // lets go of it when the destructor revokes it.

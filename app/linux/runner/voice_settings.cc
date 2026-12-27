@@ -76,8 +76,10 @@ class KeyFile final : public VoiceSettings {
 
   bool save() override {
     g_autofree char* folder = g_path_get_dirname(file_.c_str());
-    if (g_mkdir_with_parents(folder, 0700) == 0 &&
-        g_key_file_save_to_file(saved_, file_.c_str(), nullptr))
+    g_autofree char* data = g_key_file_to_data(saved_, nullptr, nullptr);
+    if (data && g_mkdir_with_parents(folder, 0700) == 0 &&
+        g_file_set_contents_full(file_.c_str(), data, -1,
+                                 G_FILE_SET_CONTENTS_CONSISTENT, 0600, nullptr))
       return true;
     g_warning("voice: the devices and gains were not saved");
     return false;

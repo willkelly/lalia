@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::send::{Fan, Lane};
-use crate::{Captured, Demand, PickedSound, Screen};
+use crate::{Captured, Demand, Screen};
 
 /// What the person or the desktop decided: first the picker, and at most once
 /// the end.
@@ -37,17 +37,7 @@ type Viewers<K> = (Option<Quality>, BTreeMap<K, Arc<dyn Lane>>);
 /// off what is still on its way.
 pub struct Share<K> {
     viewers: watch::Sender<Viewers<K>>,
-    sound: Option<PickedSound>,
     _task: AbortOnDropHandle<()>,
-}
-
-impl<K> Drop for Share<K> {
-    fn drop(&mut self) {
-        // Don't wait for the task, the encoder or a picker completion.
-        if let Some(sound) = &self.sound {
-            sound.end();
-        }
-    }
 }
 
 impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
@@ -64,18 +54,13 @@ impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
         let (demand, wanted) = watch::channel(Demand::default());
         // The encoder waits for this queue, and the capture then drops.
         let (out, captured) = mpsc::channel(4);
-        let sound = screen.share_with_sound(wanted, out);
+        screen.share(wanted, out);
         let fan = Fan::new(runtime.clone(), number, stream);
         let job = run(fan, change, demand, captured, said);
         Self {
             viewers,
-            sound,
             _task: AbortOnDropHandle::new(runtime.spawn(job)),
         }
-    }
-
-    pub fn picked_sound(&self) -> Option<PickedSound> {
-        self.sound.clone()
     }
 
     /// Who gets pictures now. Someone new starts a group for all.

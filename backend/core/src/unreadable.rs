@@ -18,7 +18,7 @@ impl std::fmt::Display for Unreadable {
 
 impl std::error::Error for Unreadable {}
 
-fn failure(error: &anyhow::Error) -> Option<&rusqlite::Error> {
+pub(crate) fn failure(error: &anyhow::Error) -> Option<&rusqlite::Error> {
     error
         .chain()
         .filter_map(|cause| cause.downcast_ref())

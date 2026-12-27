@@ -15,6 +15,15 @@
 #include "pictures.h"
 #include "win32_window.h"
 
+namespace notify {
+class Channel;
+}
+
+#ifdef LALIA_WINDOWS_FILMS
+#include "full_screen.h"
+class PlayerChannel;
+#endif
+
 #ifdef LALIA_VOICE
 class VoiceChannel;
 #endif
@@ -23,7 +32,7 @@ class VoiceChannel;
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  FlutterWindow(const flutter::DartProject& project, HRESULT identity);
   virtual ~FlutterWindow();
 
  protected:
@@ -43,6 +52,8 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  const HRESULT identity_;
+  std::unique_ptr<notify::Channel> notifications_;
 
 #ifdef LALIA_VOICE
   std::unique_ptr<VoiceChannel> voice_;
@@ -53,6 +64,13 @@ class FlutterWindow : public Win32Window {
 
   // Shows what others share.
   std::unique_ptr<Pictures> pictures_;
+
+#ifdef LALIA_WINDOWS_FILMS
+  std::unique_ptr<PlayerChannel> player_;
+  FullScreen full_screen_;
+  bool KeepAwake(bool on);
+  EXECUTION_STATE previous_state_ = 0;
+#endif
 
 #ifdef LALIA_APP_SOUND
   std::unique_ptr<AppSound> app_sound_;

@@ -24,11 +24,6 @@ target_link_libraries(stream_check PRIVATE film_tempo)
 add_executable(tempo_check "${shared}/tempo_test.cc")
 target_link_libraries(tempo_check PRIVATE film_tempo)
 
-add_executable(picked_sound_check PickedSoundCheck.mm)
-set_target_properties(picked_sound_check PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-target_compile_options(picked_sound_check PRIVATE -fobjc-arc -Wall -Wextra -Werror)
-target_link_libraries(picked_sound_check PRIVATE "-framework Foundation")
-
 # Optional compile of the real Flutter boundary without starting an engine.
 # Use M3's actual header from the integrated sources.
 if(FLUTTER_FRAMEWORKS)

@@ -88,12 +88,11 @@ class MyFilm extends ChangeNotifier {
   /// and then, so while it plays the time since then is added.
   int get positionMs => _phase != FilmPhase.playing
       ? _positionMs
-      : min(
-          _positionMs + mediaAdvance(_now() - _heardMs, _speed),
-          _surface!.durationMs,
-        );
+      : min(_playerAt(_now()), _surface!.durationMs);
   int _positionMs;
   int _heardMs = 0;
+
+  int _playerAt(int ms) => _positionMs + mediaAdvance(ms - _heardMs, _speed);
 
   /// In thousandths of normal speed.
   int get speed => _speed;
@@ -310,20 +309,23 @@ class MyFilm extends ChangeNotifier {
     if (!_isOpen || event is! PlayerReport || event.revision != _revision) {
       return;
     }
-    _positionMs = event.positionMs;
-    _heardMs = _saidAt(event);
-    if (event is PlayerSlow) return _slow();
-    _waits = event is PlayerStalled;
-    final FilmPhase next;
     if (event is PlayerEnded ||
-        !event.playing && _positionMs >= _surface!.durationMs) {
-      next = FilmPhase.end;
-    } else if (_waits) {
-      next = FilmPhase.moving;
+        event is! PlayerSlow &&
+            !event.playing &&
+            event.positionMs >= _surface!.durationMs) {
+      _waits = false;
+      _ended(event);
     } else {
-      next = event.playing ? FilmPhase.playing : FilmPhase.standing;
+      _positionMs = event.positionMs;
+      _heardMs = _saidAt(event);
+      if (event is PlayerSlow) return _slow();
+      _waits = event is PlayerStalled;
+      if (_waits) {
+        _came(FilmPhase.moving);
+      } else {
+        _came(event.playing ? FilmPhase.playing : FilmPhase.standing);
+      }
     }
-    _came(next);
     // The player can have asked before I sent it here.
     _feed();
   }
@@ -332,9 +334,12 @@ class MyFilm extends ChangeNotifier {
   int _saidAt(PlayerReport event) => _now();
 
   /// The player is there now.
-  void _came(FilmPhase next) {
-    if (next == FilmPhase.end) _plays = _starved = false;
-    _enter(next);
+  void _came(FilmPhase next) => _enter(next);
+
+  void _ended(PlayerReport event) {
+    _positionMs = event.positionMs;
+    _plays = _starved = false;
+    _enter(FilmPhase.end);
   }
 
   void _slow() {

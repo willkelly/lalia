@@ -688,4 +688,5 @@ int main(int argc, char** argv) {
   if (!enough) std::fprintf(stderr, "tempo: too few of a kind were drawn\n");
   if (!ok || !enough) return 1;
   std::puts("tempo check: ok");
+  std::puts("# pass 1");
 }

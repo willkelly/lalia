@@ -125,6 +125,7 @@ class Inbox(Spool):
 
     def __init__(self, directory, guild):
         super().__init__(directory, guild)
+        self.downloads = None
         self._kinds = {}  # Of messages that could not be read, until they get their line.
         with self._db:
             # Those of which Lalia shows ODD, and Discord's number for their kind.
@@ -173,6 +174,11 @@ class Inbox(Spool):
             self._db.execute("DELETE FROM attached WHERE channel = ? AND message = ?", (channel, message_id))
             self._db.executemany("INSERT OR IGNORE INTO attached VALUES (?, ?, ?)", [
                 (channel, message_id, _id(file["id"])) for file in (raw or {}).get("attachments", [])])
+            if self.downloads is not None:
+                # The spool deliberately drops expiring URLs. Keep only a live
+                # event's links in memory, until its row is acknowledged.
+                live = raw if through is None and not backlog else None
+                self.downloads.remember(channel, message_id, (live or {}).get("attachments", []))
             if raw is not None and ODD in origin(raw).get(9, ""):
                 self.odd(channel, message_id, raw["type"])
         self._kinds.pop((channel, message_id), None)

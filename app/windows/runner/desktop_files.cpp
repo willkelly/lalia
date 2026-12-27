@@ -1,5 +1,6 @@
 #include "desktop_files.h"
 
+#include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 
 #include <functional>
@@ -84,7 +85,9 @@ void ReadLoose(IDataObject* data, HWND receiver, Done done) {
 }  // namespace
 
 DesktopFiles::DesktopFiles(flutter::BinaryMessenger* messenger, HWND view)
-    : channel_(DesktopPath(messenger)), view_(view) {
+    : channel_(messenger, "lalia/path",
+               &flutter::StandardMethodCodec::GetInstance()),
+      view_(view) {
   WNDCLASSW receiver = {};
   receiver.lpfnWndProc = Receive;
   receiver.hInstance = GetModuleHandleW(nullptr);

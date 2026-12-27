@@ -11,7 +11,8 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
-import 'package:lalia/core/voice.dart' show VoiceEffect;
+import 'package:lalia/core/voice.dart' show NoiseChoice, VoiceEffect;
+import 'package:lalia/ui/channel_choices.dart';
 import 'package:lalia/ui/channel_file_io.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/sidebar.dart'
@@ -77,6 +78,31 @@ void choose(Store store, String id, AlertLevel? level) =>
     store.dispatch(SetAlertLevel(store.state.channelScope, id, level));
 
 void main() {
+  test('noise choice keeps the old off switch and later fields', () {
+    expect(readChoices(null).choices.noise, NoiseChoice.strong);
+    expect(
+      readChoices('{"suppressNoise":false}').choices.noise,
+      NoiseChoice.none,
+    );
+    const both = '{"suppressNoise":false,"strongNoise":false}';
+    expect(readChoices(both).choices.noise, NoiseChoice.none);
+    for (final choice in NoiseChoice.values) {
+      final prefs = const ChannelPreferences().switched(choice.switches);
+      final text = writeChoices({'futureVoice': false}, prefs);
+      final next = readChoices(text);
+      expect(next.choices.noise, choice);
+      expect(next.fields['futureVoice'], isFalse);
+      expect(
+        next.fields['strongNoise'],
+        choice == NoiseChoice.simple ? false : null,
+      );
+      expect(
+        next.fields['suppressNoise'],
+        choice == NoiseChoice.none ? false : null,
+      );
+    }
+  });
+
   setUpAll(loadPackedFonts);
   test('closing without draft storage also closes the core', () async {
     final wire = Wire(ReferenceMachine());
@@ -270,15 +296,21 @@ void main() {
       await store.flushDrafts();
       await store.flushChannelPreferences();
       const option = ChannelOption.dim;
+      void chooseNoise(NoiseChoice choice) =>
+          store.dispatch(SetNoiseChoice(store.state.channelScope, choice));
+      chooseNoise(NoiseChoice.simple);
       toggle(store, '#dev');
       toggle(store, '#music');
       // No await between the save and the next two profile changes.
       peer.push(b, 2);
+      expect(store.voiceEffectsOff, contains(VoiceEffect.strong));
+      chooseNoise(NoiseChoice.none);
       final n = tc.draw(integers(min: 1, max: 12));
       for (var i = 0; i < n; i++) {
         toggle(store, '#music');
       }
       peer.push(a, 3);
+      expect(store.voiceEffectsOff, contains(VoiceEffect.strong));
       // The picker hasn't seen A's choices yet. Choosing the same action
       // twice across openings should mean "on", not "off".
       expect(store.state.channelPrefs.enabled('#dev', option), isFalse);
@@ -287,10 +319,20 @@ void main() {
       await store.flushChannelPreferences();
       expect(store.state.channelPrefs.enabled('#dev', option), isTrue);
       expect(store.state.channelPrefs.enabled('#music', option), isTrue);
+      expect(store.state.channelPrefs.noise, NoiseChoice.simple);
+      expect(store.voiceEffectsOff, contains(VoiceEffect.strong));
       peer.push(b, 4);
       await store.flushChannelPreferences();
+      expect(store.state.channelPrefs.noise, NoiseChoice.none);
+      expect(store.voiceEffectsOff, isNot(contains(VoiceEffect.strong)));
+      expect(store.voiceEffectsOff, contains(VoiceEffect.noise));
       expect(store.state.channelPrefs.enabled('#dev', option), isFalse);
       expect(store.state.channelPrefs.enabled('#music', option), n.isOdd);
+      peer.push(a, 5);
+      chooseNoise(NoiseChoice.strong);
+      expect(store.voiceEffectsOff, isNot(contains(VoiceEffect.strong)));
+      await store.flushChannelPreferences();
+      expect(store.state.channelPrefs.noise, NoiseChoice.strong);
       expect(store.channelError, isNull);
       expect(peer.commands, ['snapshot']);
     } finally {
@@ -336,6 +378,21 @@ void main() {
         'dimmed': ['#absent', '#dev'],
         'extra': future,
       });
+      var before = NoiseChoice.strong;
+      for (final choice in [
+        NoiseChoice.simple,
+        NoiseChoice.none,
+        NoiseChoice.strong,
+      ]) {
+        await open((s) {
+          expect(s.state.channelPrefs.noise, before);
+          s.dispatch(SetNoiseChoice(s.state.channelScope, choice));
+          expect(s.state.channelPrefs.noise, choice);
+          expect(s.voiceEffectsOff, s.state.channelPrefs.effectsOff);
+        });
+        before = choice;
+      }
+      await open((s) => expect(s.state.channelPrefs.noise, NoiseChoice.strong));
       file.writeAsStringSync('damaged');
       await open((s) {
         expect(s.channelError, contains('session only'));

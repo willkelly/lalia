@@ -27,7 +27,7 @@ void main() {
 
   List<String> marks() => [
     for (final entry in Directory('${top.path}/versions').listSync())
-      if (entry is! Directory) entry.path.split('/').last,
+      if (entry is! Directory) entry.uri.pathSegments.last,
   ]..sort();
 
   test('the first good run of a version leaves its mark once', () {

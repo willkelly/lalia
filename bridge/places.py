@@ -83,6 +83,8 @@ class Places(Inbox):
         self._gathered = None  # Of this place more old messages are being read.
         self._walked = self._told = False  # All that can be read is read, and the owner knows.
         self.old_written = asyncio.Event()  # And Lalia has it.
+        self.waiting = None  # A live bridge can say when only new messages remain.
+        self._files_done = False
         with self._db:
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS places (
@@ -370,12 +372,47 @@ class Places(Inbox):
             self.tell(f"All old messages that the bot can read now are in Lalia. {self.lines()}" + (
                 f" Channels that Lalia did not take, with their messages: {waits}." if waits else ""))
             self.old_written.set()
+        if self._files_done and self.waiting:
+            self.waiting()
+            self.waiting = None
 
     # The saved files of old messages: files.py.
+
+    def files_done(self):
+        # A live message may still be on its way to Lalia. Let written() say it.
+        if self.waiting:
+            self._files_done = True
+            self.wake()
 
     def file_notes(self):
         return {file: (stamp, why) for file, stamp, why in self._db.execute(
             "SELECT id, stamp, why FROM filed")}
+
+    def moved_files(self):
+        """Signed hashes stay; the absolute paths of this folder must be given anew."""
+        with self._db:
+            self._db.execute("DELETE FROM filed WHERE why IS NULL")
+
+    def with_files(self):
+        """Start from the messages, including files no grab has seen. A successful
+        note survives every restart, even with another version of the program."""
+        return self._db.execute("""
+            SELECT DISTINCT channel, message FROM attached
+            JOIN messages USING(channel, message) LEFT JOIN filed USING(id)
+            WHERE NOT pending AND NOT deleted AND (stamp IS NULL OR why IS NOT NULL)
+        """).fetchall()
+
+    def attachments(self, place, message):
+        return [file for file, in self._db.execute(
+            "SELECT id FROM attached WHERE channel = ? AND message = ?", (place, message))]
+
+    def file_counts(self):
+        """Count an ID once, and only while its message is in Lalia."""
+        return self._db.execute("""
+            SELECT why, stamp IS NULL, count(DISTINCT id) FROM attached
+            JOIN messages USING(channel, message) LEFT JOIN filed USING(id)
+            WHERE NOT pending AND NOT deleted GROUP BY why, stamp IS NULL
+        """).fetchall()
 
     def file_home(self, place, message):
         """The Lalia channel, or None if Lalia does not have the message now."""
@@ -492,6 +529,11 @@ class Places(Inbox):
                                      (row["channel_id"], row.title))
             written.append(row)
         super().ack(written)
+        if self.downloads is not None:
+            for row in written:
+                if row.get("attachments") or (row["channel_id"], row["message_id"]) in self.downloads.unfinished:
+                    self.downloads.changed(row["channel_id"], row["message_id"], not row.backlog,
+                                           row.get("attachments", []))
         self._moved.set()
 
     def untitled(self):
@@ -556,6 +598,8 @@ class Places(Inbox):
 
     def heard(self, roster=False):
         """Something came from Discord, or a newer roster: what waits for it is asked again."""
+        if self.downloads is not None:
+            self.downloads.heard()
         for when in (_HEARD, _ROSTER)[:1 + roster]:
             self._heard[when] += 1
             self._waits = {place: wait for place, wait in self._waits.items() if wait[1] != when}

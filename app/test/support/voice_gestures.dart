@@ -25,6 +25,7 @@ class VoiceGestures extends ScreenFeature {
     workers.opened.listen(hear);
   }
   final VoiceWorkers workers;
+  var _tries = 0;
 
   /// One feature serves all histories of a run.
   final _calls = Expando<Calls>();
@@ -145,6 +146,8 @@ class VoiceGestures extends ScreenFeature {
   Map<String, Object?> shown(Device d) => {
     'voice': _facts(d.store.state.voice!),
     'voice says': d.store.state.voiceNotice,
+    'Strong gave up': d.store.state.noiseGaveUp?.name,
+    if (d is Windowed) 'retries of Strong': workers.retries,
     'switched off': {
       for (final e in d.store.state.channelPrefs.effectsOff) e.name,
     },
@@ -169,9 +172,14 @@ class VoiceGestures extends ScreenFeature {
     return {
       'voice': _told(d),
       'voice says': me.screen.notice,
+      'Strong gave up': me.screen.failure?.name,
+      if (d is Windowed)
+        'retries of Strong': List<Object?>.filled(_tries, null),
       'switched off': {
         for (final e in told.Effect.values)
           if (!me.screen.on.contains(e)) e.name,
+        if (me.screen.noise == told.Noise.none) 'noise',
+        if (me.screen.noise == told.Noise.simple) 'strong',
       },
       if (d is Windowed && !d.covered)
         'voice on the screen': me.screen.words(
@@ -181,9 +189,7 @@ class VoiceGestures extends ScreenFeature {
           filmNamed: told.isFilm(me.place) && !d.held.showsFilm,
         ),
       if (d is Windowed && me.place != null)
-        'the worker was asked for': [
-          for (final e in told.Effect.values) me.screen.on.contains(e),
-        ],
+        'the worker was asked for': me.screen.effects,
     };
   }
 
@@ -201,6 +207,7 @@ class VoiceGestures extends ScreenFeature {
     _fail,
     _other,
     _switch,
+    _noise,
     _move,
     _back,
     _allBack,
@@ -215,6 +222,7 @@ class VoiceGestures extends ScreenFeature {
     'the microphone goes away',
     'the system takes a microphone',
     'switch an effect',
+    'choose noise suppression',
     'join elsewhere after a restart',
   };
 
@@ -458,18 +466,25 @@ class VoiceGestures extends ScreenFeature {
     bool places = false,
   }) async {
     await d.tap(find.byTooltip('Voice settings'));
-    if (places) await d.tap(find.text('Places'));
+    if (places) await _tapSetting(d, find.text('Places'));
     await what();
     await d.tester.pumpAndSettle();
     await d.tap(find.byTooltip('Voice settings'));
   }
 
+  static Future<void> _tapSetting(Windowed d, Finder what) async {
+    await d.tester.ensureVisible(what);
+    await d.tester.pumpAndSettle();
+    await d.tap(what);
+  }
+
   late final _switch = Gesture<told.Effect>(
     'switch an effect',
     when: (w, d) => d is Headless || _in(w, d),
-    window: (d, effect) => _inPanel(d, () => d.tap(find.text(effect.words))),
+    window: (d, effect) =>
+        _inPanel(d, () => _tapSetting(d, find.text(effect.words))),
     headless: (d, effect) {
-      final s = d.store.state, e = VoiceEffect.values[effect.index];
+      final s = d.store.state, e = VoiceEffect.values.byName(effect.name);
       d.store.dispatch(
         SetVoiceEffect(
           s.channelScope,
@@ -489,6 +504,61 @@ class VoiceGestures extends ScreenFeature {
       await press(effect);
       off ? on.remove(effect) : on.add(effect);
       await w.quiet();
+    },
+  );
+
+  late final _noise = Gesture<told.Noise>(
+    'choose noise suppression',
+    when: _in,
+    window: (d, choice) =>
+        _inPanel(d, () => _tapSetting(d, find.text(choice.words))),
+    headless: (d, choice) => d.store.dispatch(
+      SetNoiseChoice(
+        d.store.state.channelScope,
+        NoiseChoice.values.byName(choice.name),
+      ),
+    ),
+    deed: (w, d, press) async {
+      final screen = caller(d).screen;
+      Future<void> choose(told.Noise choice) async {
+        if (choice == screen.noise) return;
+        w.note('${d.name}: noise suppression ${choice.words}');
+        await press(choice);
+        screen.chooseNoise(choice);
+        await w.quiet();
+        w.compare();
+      }
+
+      Future<void> gaveUp(NoiseGaveUp why) async {
+        w.note('${d.name}: Strong gave up, ${why.name}');
+        final state = why == NoiseGaveUp.tooSlow ? 2 : 3;
+        if (d is Windowed) {
+          await workers.say('noise', [state]);
+        } else {
+          d.store.dispatch(NoiseTold(why));
+        }
+        screen.hearNoise(state);
+        await w.quiet();
+        w.compare();
+      }
+
+      await choose(told.Noise.strong);
+      final first = w.pick(NoiseGaveUp.values);
+      await gaveUp(first);
+      if (d is Windowed) {
+        w.note('${d.name}: try Strong again');
+        await _inPanel(d, () => _tapSetting(d, tryStrong));
+        _tries++;
+        await w.quiet();
+        w.compare();
+      }
+      await gaveUp(NoiseGaveUp.values.firstWhere((why) => why != first));
+      await choose(told.Noise.simple);
+      await gaveUp(first);
+      await choose(told.Noise.strong);
+      await choose(told.Noise.none);
+      await gaveUp(first);
+      await choose(w.pick(told.Noise.values));
     },
   );
 

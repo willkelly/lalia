@@ -85,7 +85,6 @@ impl FrameChannel {
 	/// A change waits for the next slot, where the latest picture wins. When
 	/// nothing changes, repeat after 250 ms or the frame interval, whichever is longer.
 	#[cfg(any(
-		feature = "mac-picker",
 		all(target_os = "linux", feature = "pipewire"),
 		target_os = "macos",
 		ios_capture,
@@ -216,7 +215,6 @@ impl FrameChannel {
 	/// lives in. A frame the consumer has not reached yet is the same stale
 	/// picture, so it goes too.
 	#[cfg(any(
-		feature = "mac-picker",
 		all(target_os = "linux", feature = "pipewire"),
 		target_os = "macos",
 		ios_capture,

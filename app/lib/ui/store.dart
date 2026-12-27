@@ -350,13 +350,23 @@ class Store extends ChangeNotifier {
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
-  // Do not use the initial preview and sound defaults until the stored
-  // choices have actually reached the UI, including edits made during load.
+
+  /// The initial defaults may reveal text the person chose to hide. Wait
+  /// until the saved choices have reached the UI, including any early edits.
   bool get alertPreferencesReady =>
       _state.baseline &&
       !_state.core.recoveryHold &&
-      _state.coreStopped == null &&
-      (_channelHistory?.installed ?? true);
+      (_channelHistory?.alertsReady ?? true);
+
+  /// Wait for the saved choice before asking the worker to load Strong.
+  Set<VoiceEffect> get voiceEffectsOff {
+    final off = _state.channelPrefs.effectsOff;
+    if (_channelHistory?.waitingForNoise == true) {
+      return {...off, VoiceEffect.strong};
+    }
+    return off;
+  }
+
   // Never fetch on the default while a saved opt-out is being loaded.
   bool get externalMedia =>
       !_displayOnly &&
@@ -402,6 +412,10 @@ class Store extends ChangeNotifier {
     } else if (event is SetVoiceEffect &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingEffects[event.effect] = event.enabled;
+    } else if (event is SetNoiseChoice &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.waitingForNoise = false;
+      _channelHistory?.pendingEffects.addAll(event.choice.switches);
     } else if (event is SetFilmVolume &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingVolume = event.level;
@@ -418,9 +432,6 @@ class Store extends ChangeNotifier {
       final history = _channelHistory;
       history?.pendingSound = event.sound ?? history.pendingSound;
       history?.pendingText = event.text ?? history.pendingText;
-      if (event.scope == _state.channelScope && event.hideOffer != null) {
-        history?.pendingHideOffer = event.hideOffer;
-      }
     } else if (event is ToggleChannelOption &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pending[(event.chat, event.option)] = _state.channelPrefs
@@ -462,10 +473,9 @@ class Store extends ChangeNotifier {
         result = await history.drain();
       }
       history.busy = false;
-      if (_channelHistory == history && !_disposed) {
-        history.installed = result.choices != null && history._notice == null;
-        dispatch(result);
-      }
+      history.waitingForNoise = false;
+      history.alertsReady = history._choices != null && history._notice == null;
+      if (_channelHistory == history && !_disposed) dispatch(result);
     });
   }
 
@@ -644,11 +654,16 @@ class Store extends ChangeNotifier {
         startMs: startMs,
         speed: speed,
       ),
+      asked: true,
     );
     if (room) dispatch(const DoVoice(LeaveVoice()));
   }
 
-  void _show(PostedFilm? of, MyFilm Function(FilmDevice device) make) {
+  void _show(
+    PostedFilm? of,
+    MyFilm Function(FilmDevice device) make, {
+    required bool asked,
+  }) {
     if (player case final FilmDevice device) {
       // The pane is for the next one now.
       final before = _film;
@@ -663,7 +678,12 @@ class Store extends ChangeNotifier {
       _filmOf = of;
       _film = film;
       dispatch(FilmNamed(film.name));
-      dispatch(const ShowPage(filmPane, asked: false));
+      // An unsolicited room can appear beside the chat, but must not
+      // replace it or bring a hidden pane to the front.
+      if (asked ||
+          !_state.narrow && !_state.drawerOpen && !_state.isOpen(filmPane)) {
+        dispatch(ShowPage(filmPane, asked: asked));
+      }
       _tellSign();
       notifyListeners();
     }
@@ -685,6 +705,9 @@ class Store extends ChangeNotifier {
   /// that join may still be on the way.
   BigInt? _roomShown;
 
+  /// Only a local request for this film gives its room the keyboard.
+  PostedFilm? _focusRoom;
+
   /// In the room of a film its player is open, and nowhere else.
   void _followRoom() {
     final voice = _state.voice, mine = voice?.mine, told = mine?.film;
@@ -700,6 +723,8 @@ class Store extends ChangeNotifier {
       return;
     }
     final film = voice!.film!;
+    final asked = _focusRoom == film;
+    _focusRoom = null;
     final (chat, item, part) = film;
     _roomShown = mine.join;
     // Where nobody is, the film that I watched goes on for all from my place.
@@ -723,6 +748,7 @@ class Store extends ChangeNotifier {
         beginMs: begin,
         tell: _tellVoice,
       ),
+      asked: asked,
     );
   }
 
@@ -766,7 +792,12 @@ class Store extends ChangeNotifier {
   };
 
   /// Opens the room of a film, or joins the people there.
-  void watchPosted(PostedFilm film) => dispatch(DoVoice(JoinFilm(film)));
+  void watchPosted(PostedFilm film) => _joinFilm(film, asked: true);
+
+  void _joinFilm(PostedFilm film, {required bool asked}) {
+    _focusRoom = asked ? film : null;
+    dispatch(DoVoice(JoinFilm(film)));
+  }
 
   /// Leaves the room, and goes on from my place.
   void continueAlone() {
@@ -841,6 +872,7 @@ class Store extends ChangeNotifier {
 
   /// "Watch together" on a film that is not read yet. The room opens when it is.
   Future<void> watchWhenRead(FolderFileDto file) async {
+    final page = _state.activeChat;
     final PostedFilm? film;
     try {
       film = await _folders?.filmWhenRead(file);
@@ -849,7 +881,7 @@ class Store extends ChangeNotifier {
       return;
     }
     if (!_disposed && film != null && _state.canJoinFilm(film)) {
-      watchPosted(film);
+      _joinFilm(film, asked: _state.activeChat == page);
     }
   }
 
@@ -1291,6 +1323,20 @@ class Store extends ChangeNotifier {
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
+    // A later edit or change of focus wins over a pending room join.
+    if (_focusRoom != null &&
+        (event is ComposerEvent ||
+            event is LayoutEvent ||
+            event is VoiceRefused ||
+            event is VoiceEnded ||
+            event is DoVoice &&
+                (event.deed is JoinVoice || event.deed is LeaveVoice) ||
+            previous.activeChat != _state.activeChat ||
+            _state.dialog != null ||
+            _state.typesInHeader ||
+            !_state.windowFocused)) {
+      _focusRoom = null;
+    }
     if (_state.baseline &&
         (event is CoreSnapshot ||
             event is ChannelInput ||
@@ -1577,9 +1623,10 @@ class _ChannelHistory {
   int? pendingVolume;
   bool? pendingSound;
   bool? pendingText;
-  bool? pendingHideOffer;
   bool? pendingAdmin;
   final pendingEffects = <VoiceEffect, bool>{};
+  bool waitingForNoise = true;
+  bool alertsReady = false;
   (int?,)? pendingMark;
   bool get hasPending =>
       pending.isNotEmpty ||
@@ -1589,13 +1636,11 @@ class _ChannelHistory {
       pendingVolume != null ||
       pendingSound != null ||
       pendingText != null ||
-      pendingHideOffer != null ||
       pendingAdmin != null ||
       pendingEffects.isNotEmpty ||
       pendingMark != null;
   bool busy = false;
   bool saved(String chat) => !busy && _choices?.lastChat == chat;
-  bool installed = false;
   late final _opened = _open();
   ChannelPreferences? _choices;
 
@@ -1632,8 +1677,6 @@ class _ChannelHistory {
     pendingSound = null;
     final text = pendingText;
     pendingText = null;
-    final hideOffer = pendingHideOffer;
-    pendingHideOffer = null;
     final admin = pendingAdmin;
     pendingAdmin = null;
     final effects = Map.of(pendingEffects);
@@ -1657,7 +1700,6 @@ class _ChannelHistory {
         volume != null && volume != loaded.filmVolume ||
         sound != null && sound != loaded.messageSound ||
         text != null && text != loaded.messageText ||
-        hideOffer != null && hideOffer != loaded.hideNotificationOffer ||
         admin != null && admin != loaded.admin ||
         effects.isNotEmpty ||
         mark != null) {
@@ -1669,7 +1711,6 @@ class _ChannelHistory {
             externalMedia: media,
             messageSound: sound,
             messageText: text,
-            hideNotificationOffer: hideOffer,
             admin: admin,
             speechMark: mark,
             filmVolume: volume,

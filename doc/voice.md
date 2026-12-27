@@ -152,15 +152,12 @@ longer warns whoever uses loudspeakers: it would say so in every call.
 | --- | --- | --- |
 | In voice, panel closed | **Voice settings** in the bar | |
 | Not in voice | No button. The settings are kept | |
-| Panel opened | Switches for echo removal (experimental), noise suppression, automatic volume and positional audio, each as the sound worker says it is. Under the first: "Turn this on if others hear themselves. With headphones you don't need it. While it is on, others sound softer when you talk." Below, while positional audio is on: **Places** | Nothing. A key held down stays held |
+| Panel opened | Switches for echo removal (experimental), automatic volume and positional audio, and **Noise suppression**: **None**, **Simple**, **Strong**. Under echo removal: "Turn this on if others hear themselves. With headphones you don't need it. While it is on, others sound softer when you talk." Below, while positional audio is on: **Places** | Nothing. A key held down stays held |
 | The worker has said nothing yet (sound starting) | The switches as they are saved | |
 | Switch pressed | What the worker says is in force, so it moves once the worker has done it | Saves it on this device and sends all four together. It works in the middle of a word |
 | Two switches pressed before an answer | Each moves with the answer | A press turns what was last asked for, not what is drawn. The later message holds both |
 | The worker cannot switch | The switch stays, "Microphone not working" and a notice | The core closes the microphone with a reason |
 | The output has one channel | Positional audio stays as it is, with "This output has one channel." | |
-| The computer is too slow for the strong noise suppression, and the light one is heard | Under its switch, while it is on: "Your computer is too busy for the strong noise suppression. Switch it off and on to try again." | Nothing. The worker says it once in each join |
-| The strong noise suppression does not work, and the light one is heard | In the same place: "The strong noise suppression does not work. Switch it off and on to try again." | Nothing |
-| The strong one loads, or runs again | No word of it | Nothing |
 | Joined again, or the app started again | The switches as they were left | Sends all four at each join, before the first sound. If the saved ones are read only later, as a press |
 | Sound lost and back | As before | The worker keeps them for the join |
 | **Places** in the panel | In the same panel, with **Back**: me in the middle, everybody else in this place of voice at theirs, from 90 degrees left to 90 right. Below, each by name with their place in words. An own place says so, and its letters are underlined | Nothing |
@@ -262,6 +259,7 @@ chat has them as its tooltip.
 
 | The next join | Words |
 | --- | --- |
+| The current call's device list says there is no microphone, in every way | "You join without a microphone. You hear the others, but they cannot hear you." |
 | When I speak | "You join with your microphone on. It sends when you speak." |
 | Always on | "You join with your microphone on. It sends all the time." |
 | Hold a key | "Your microphone is on only while you hold F9." |
@@ -525,13 +523,13 @@ A PulseAudio of its own, without PipeWire, names the speaker of a Bluetooth
 headset differently in its two forms. There the other form counts as another
 device, and the system's default is used.
 
-**The four switches** (echo control, noise suppression, automatic volume,
+**The four choices** (echo control, noise suppression, automatic volume,
 positional audio) are not part of that choice. They belong to no device, so
 they need no Apply, no interruption and no list revision:
 
 | Event | Transition |
 | --- | --- |
-| Join | Tell the worker the saved switches. All are on unless this device has turned them off. |
+| Join | Tell the worker the saved choices. The first choices are echo removal off, Strong, automatic volume on and positional audio on. |
 | Echo control, noise suppression or automatic volume, microphone closed | Save it with the other choices of this device. The next opening uses it. |
 | The same during a press | Save it. Blend the stage in or out during the next 40 ms; keep the stream, the gate, the join and all that the stages have learned. |
 | Noise suppression off | The automatic volume raises the room together with a quiet voice, by as much as the voice needs. |
@@ -539,6 +537,27 @@ they need no Apply, no interruption and no list revision:
 | Another output or microphone | The switches stay. An output with one channel puts everyone in the middle. |
 | The worker follows | It reports the switches in force. The screen shows those, not the click. |
 | Settings read from disk after the join | As a switch, if they differ. |
+
+**Noise suppression.** The selection shows the wish. Only a failure
+needs words. A change glides between the sounds
+without closing the microphone or ending a press.
+
+| Wish on this device | Strong | Heard | Beside the choice |
+| --- | --- | --- | --- |
+| None | Idle | None | The voice detector keeps listening. |
+| Simple | Idle | Simple | Neither choice starts loading or running Strong. |
+| Strong | Loading | Simple | |
+| Strong | Runs, waiting for a pause | Simple | |
+| Strong | Runs, ready at the first block or after a pause | Strong | |
+| Strong | Too slow | Simple immediately | Grey out Strong. “Using Simple. Your computer is too busy for Strong.” **Try again** |
+| Strong | Broken | Simple immediately | Grey out Strong. “Using Simple. Strong is not working.” **Try again** |
+
+**Try again** tries Strong once, even with the microphone closed. A new
+join tries the saved wish again. Choosing None or Simple ends the warning
+and makes Strong selectable again. Other changes never retry it.
+Failure and fallback never change the saved wish. In the existing settings,
+`suppressNoise: false` wins and means None. Otherwise `strongNoise: false`
+means Simple. Without either restriction the wish is Strong.
 
 Subscribe on the worker's Pulse context before inspecting devices.
 Identify a device by server index, name and active port within that

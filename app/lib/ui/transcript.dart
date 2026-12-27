@@ -465,7 +465,6 @@ mixin _TranscriptSelection on State<Log> {
         ModalRoute.of(context)?.isCurrent == false) {
       return KeyEventResult.ignored;
     }
-    if (KeyContext.current().editor case final result?) return result;
     final keys = HardwareKeyboard.instance;
     if (const SingleActivator(
           LogicalKeyboardKey.keyC,

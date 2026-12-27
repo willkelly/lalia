@@ -1,7 +1,12 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.15)
 project(windows-probe CXX)
 add_executable(windows-probe probe.cc)
-target_compile_features(windows-probe PRIVATE cxx_std_17)
-target_compile_definitions(windows-probe PRIVATE UNICODE _UNICODE NOMINMAX)
-target_link_libraries(windows-probe PRIVATE
-  d3d11 dxgi mfplat mfuuid ole32 runtimeobject user32 gdi32)
+add_executable(picker-probe EXCLUDE_FROM_ALL picker.cc probe.cc)
+foreach(target windows-probe picker-probe)
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX)
+  target_link_libraries(${target} PRIVATE
+    d3d11 dxgi mfplat mfuuid ole32 runtimeobject user32 gdi32)
+endforeach()
+target_compile_definitions(picker-probe PRIVATE PICKER_PROBE)
+set_property(TARGET picker-probe PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)

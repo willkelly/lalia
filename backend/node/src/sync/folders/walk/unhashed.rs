@@ -1,48 +1,110 @@
 //! A name and both timestamps can be reused. So can a file number once
-//! the last handle closes. Keep an attributes-only handle while playing;
-//! each read must still open the file for data in its own right.
+//! the last handle closes. On Windows keep an attributes-only handle while
+//! walking a folder or playing an unhashed file. Reopen for each data read.
 use std::fs::File;
 use std::io::{Error, Result};
 use std::path::Path;
+#[cfg(windows)]
 use std::sync::Arc;
 
-use super::{Place, is_marked_hidden, is_plain_folder, is_private, located, shared_file};
+use super::{
+    LOADED, MARK, Place, cloud_only, is_marked, is_marked_hidden, is_private, is_unfinished,
+    located,
+};
 
+#[cfg(unix)]
+pub(in crate::sync) type Original = Place;
+
+#[cfg(windows)]
 #[derive(Clone)]
 pub(in crate::sync) struct Original {
-    file: Arc<File>,
-    id: Place,
+    pub(super) file: Arc<File>,
+    pub(super) id: Place,
+}
+
+fn changed() -> Error {
+    Error::other("the shared file changed")
 }
 
 impl Original {
+    pub(super) fn place(&self) -> Place {
+        #[cfg(unix)]
+        {
+            *self
+        }
+        #[cfg(windows)]
+        {
+            self.id
+        }
+    }
+
+    /// Keep both handles through the comparison. A second lookup alone
+    /// cannot detect a junction that was removed after opening the file.
+    pub(in crate::sync) fn named(path: &Path, file: &File) -> Result<Self> {
+        let (meta, named, link) = located(path)?;
+        #[cfg(unix)]
+        let id = Place::opened(file)?;
+        #[cfg(windows)]
+        let id = {
+            let (opened, id, redirected) = super::windows::inspect(path, file)?;
+            if redirected || cloud_only(&opened) || !opened.is_file() {
+                return Err(changed());
+            }
+            id
+        };
+        if link || cloud_only(&meta) || !meta.is_file() || named.place() != id {
+            return Err(changed());
+        }
+        Ok(named)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn check_name(&self, path: &Path) -> Result<()> {
+        let named = Self::named(path, &self.file)?;
+        if named.id != self.id || is_marked_hidden(&self.file.metadata()?) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
     pub(in crate::sync) fn check(
         root: &Path,
         path: &Path,
         file: &File,
         original: Option<Self>,
     ) -> Result<Self> {
-        let id = Place::opened(file)?;
-        super::wait_if_silent(path);
-        #[cfg(windows)]
-        let named = super::open_for_attributes(path)?;
-        #[cfg(all(test, unix))]
-        let named = File::open(path)?;
-        let changed = || Error::other("the shared file changed");
         if !root.is_absolute()
             || path == root
-            || !shared_file(root, path, &named.metadata()?)?
-            || path.file_name().is_none_or(is_private)
-            || Place::opened(&named)? != id
+            || !path.starts_with(root)
+            || path
+                .file_name()
+                .is_none_or(|n| is_private(n) || is_unfinished(n))
         {
             return Err(changed());
         }
+        #[cfg(unix)]
+        if super::real_path(path)? != path {
+            return Err(changed());
+        }
+        let named = Self::named(path, file)?;
+        let id = named.place();
+        if is_marked_hidden(&file.metadata()?) {
+            return Err(changed());
+        }
         for folder in path.ancestors().skip(1) {
-            let (meta, place) = located(folder)?;
-            if !is_plain_folder(&meta)
-                || folder
-                    .file_name()
-                    .is_some_and(|name| is_private(name) || is_marked_hidden(&meta))
-                || place.disk != id.disk
+            let (meta, place, link) = located(folder)?;
+            let of_disks = cfg!(target_os = "macos") && folder == Path::new("/Volumes");
+            if !meta.is_dir()
+                || link
+                || cloud_only(&meta)
+                || place.place().disk != id.disk
+                || folder.file_name().is_some_and(|name| {
+                    is_private(name)
+                        || is_marked_hidden(&meta) && !of_disks
+                        || folder != root && is_unfinished(name)
+                })
+                || is_marked(folder, MARK)?
+                || folder != root && is_marked(folder, LOADED)?
             {
                 return Err(changed());
             }
@@ -51,15 +113,14 @@ impl Original {
             }
         }
         if let Some(first) = original {
-            if first.id != id || Place::opened(&first.file)? != id {
+            if first.place() != id {
                 return Err(changed());
             }
+            #[cfg(windows)]
+            first.check_name(path)?;
             return Ok(first);
         }
-        Ok(Self {
-            file: Arc::new(named),
-            id,
-        })
+        Ok(named)
     }
 }
 

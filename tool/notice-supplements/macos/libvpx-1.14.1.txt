@@ -1,6 +1,0 @@
-License: BSD-3-Clause and the patent grant below
-Source: https://github.com/webmproject/libvpx/archive/v1.14.1.tar.gz SHA-256 901747254d80a7937c933d03bd7c5d41e8e6c883e0665fadcb172542167c7977
-Files: libvpx.9.dylib
-
-8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615 libvpx/LICENSE
-cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c libvpx/PATENTS

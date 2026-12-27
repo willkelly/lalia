@@ -17,7 +17,7 @@ pub use lalia_proto::live::{
 };
 use lalia_proto::live::{TimeAnswer, TimeAsk};
 use lalia_proto::trust::Trust;
-use lalia_screen::{Feed, PickedPcm, PickedSound, Screen};
+use lalia_screen::{Feed, Screen};
 pub use lalia_voice::line::{End, Line as SoundLine};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -28,8 +28,6 @@ use crate::tasks::NodeTasks;
 
 mod line;
 mod near;
-#[cfg(test)]
-mod picked_tests;
 mod places;
 mod recording;
 mod screen;
@@ -42,7 +40,7 @@ use screen::{FromScreen, Screens, Watched};
 pub(crate) use line::Lines;
 use line::{FromLink, Line, Packet};
 use places::Places;
-use recording::{Recording, Recordings};
+use recording::Recording;
 use worker::{Heard, HeardApp, Said, Worker};
 
 pub const MAX_VOLUME: u8 = 200;
@@ -96,9 +94,6 @@ pub struct MyShare {
     pub viewers: Vec<DeviceId>,
     pub sound: Option<MySound>,
     pub offer: SoundOffer,
-    /// The current picker owner, also after a choice. `program` is the
-    /// key of this selection, even when the same window is picked again.
-    pub picked: Option<App>,
 }
 
 /// The app that is heard with my screen.
@@ -180,8 +175,8 @@ pub enum Command {
     /// Opens the picker of the desktop.
     Share,
     StopShare,
-    /// None: no sound with my screen. A picker key also binds that choice.
-    ShareSound(Option<App>, Option<String>),
+    /// None: no sound with my screen.
+    ShareSound(Option<App>),
     Watch(Stream),
     StopWatching,
     /// Of the app that this device shares.
@@ -195,17 +190,6 @@ pub enum Command {
 }
 
 impl Command {
-    /// A stop for a particular picker key, or for the whole share.
-    fn stops_sound(&self) -> Option<Option<&str>> {
-        if let Self::ShareSound(None, Some(key)) = self {
-            Some(Some(key))
-        } else if matches!(self, Self::Leave | Self::StopShare) {
-            Some(None)
-        } else {
-            None
-        }
-    }
-
     /// Whether it opens something. If the computer slept since the click,
     /// nobody may expect that any more. What only closes something, or is a
     /// setting, still counts.
@@ -215,7 +199,7 @@ impl Command {
             | Self::Talk(_)
             | Self::Mute(_, false)
             | Self::Share
-            | Self::ShareSound(Some(_), _)
+            | Self::ShareSound(Some(_))
             | Self::Watch(_)
             | Self::Press(..) => true,
             Self::Leave
@@ -226,7 +210,7 @@ impl Command {
             | Self::Place(..)
             | Self::ResetPlaces
             | Self::StopShare
-            | Self::ShareSound(None, _)
+            | Self::ShareSound(None)
             | Self::AppVolume(..)
             | Self::StopWatching
             | Self::Sign(..)
@@ -263,7 +247,7 @@ pub struct Voice {
     view: watch::Receiver<Arc<View>>,
     commands: Mutex<Option<mpsc::UnboundedSender<Click>>>,
     offer: Offer<[End; 2]>,
-    recordings: Recordings,
+    recordings: Offer<End>,
     watched: Watched,
     deadlines: Arc<dyn LinkClock>,
     /// No choice will come any more, and none is on its way to the store.
@@ -332,7 +316,7 @@ impl Voice {
         };
         let (tx, view) = watch::channel(Arc::new(first));
         let offer = Offer::default();
-        let recordings = Recordings::default();
+        let recordings = Offer::default();
         let watched = Watched::default();
         let (screens, pictures) = Screens::new(setup.screen, watched.clone());
         let mut trust = setup.trust;
@@ -391,7 +375,6 @@ impl Voice {
     /// leaves.
     pub(crate) fn close(&self) {
         *self.commands.lock().unwrap() = None;
-        self.recordings.stop(None);
     }
 
     fn closed(&self) -> bool {
@@ -419,9 +402,6 @@ impl Voice {
     /// Nothing happens after the node has stopped.
     pub fn send(&self, command: Command) {
         if let Some(commands) = &*self.commands.lock().unwrap() {
-            if let Some(key) = command.stops_sound() {
-                self.recordings.stop(key);
-            }
             commands.send((self.deadlines.slept(), command)).ok();
         }
     }
@@ -435,17 +415,7 @@ impl Voice {
     /// Whoever takes it records the app of `MySound` with this number, until
     /// the line ends. It is given once. The sound ends when they drop it.
     pub fn take_recording(&self, number: u64) -> Option<End> {
-        self.recordings.take(number)
-    }
-
-    /// A picked recording can only leave together with its PCM reader.
-    pub fn take_picked_recording(&self, number: u64) -> Option<(End, PickedPcm)> {
-        self.recordings
-            .take_picked(number, || self.deadlines.slept())
-    }
-
-    pub fn refuse_recording(&self, number: u64) {
-        self.recordings.refuse(number);
+        take(&self.recordings, number)
     }
 
     /// The pictures of a stream while I watch it.
@@ -459,25 +429,6 @@ impl Voice {
 fn app_volume(trust: &Trust, volumes: &BTreeMap<MemberId, u8>, device: DeviceId) -> u8 {
     let volume = trust.person(device).and_then(|m| volumes.get(&m));
     volume.copied().unwrap_or(100)
-}
-
-fn picked_app(picker: &PickedSound) -> Option<App> {
-    let owner = picker.current()?;
-    Some(App {
-        name: owner.name,
-        program: owner.key,
-    })
-}
-
-fn accepts_choice(picker: Option<&PickedSound>, app: Option<&App>, key: Option<&str>) -> bool {
-    match (picker, key) {
-        (None, None) => true,
-        (Some(picker), Some(key)) => match app {
-            Some(app) => app.program == key && picked_app(picker).as_ref() == Some(app),
-            None => picker.disable(key),
-        },
-        _ => false,
-    }
 }
 
 struct Driver {
@@ -498,7 +449,7 @@ struct Driver {
     view: watch::Sender<Arc<View>>,
     offer: Offer<[End; 2]>,
     recording: Option<Recording>,
-    recordings: Recordings,
+    recordings: Offer<End>,
     /// My pictures and the sound with them go to these.
     viewers: BTreeSet<Handle>,
     /// In percent, until the app ends.
@@ -548,9 +499,6 @@ impl Driver {
                     continue;
                 },
                 Some(said) = pictures.recv() => self.screen(said),
-                () = self.screens.changed() => {
-                    self.woke();
-                }
                 changed = trust.changed() => {
                     if changed.is_err() {
                         self.step(Event::Leave);
@@ -608,9 +556,6 @@ impl Driver {
     }
 
     fn command(&mut self, clicked: Duration, command: Command) {
-        if command.stops_sound().is_some() {
-            self.recordings.stopped();
-        }
         self.woke();
         if let Command::Talk(join)
         | Command::Mute(join, _)
@@ -654,13 +599,7 @@ impl Driver {
             Command::StopShare => Event::StopShare,
             Command::Watch((device, stream)) => Event::Watch { device, stream },
             Command::StopWatching => Event::StopWatching,
-            Command::ShareSound(app, key) => {
-                let picker = self.screens.picker();
-                if !accepts_choice(picker.as_ref(), app.as_ref(), key.as_deref()) {
-                    return;
-                }
-                Event::ShareSound(app)
-            }
+            Command::ShareSound(app) => Event::ShareSound(app),
             Command::AppVolume(device, percent) => {
                 if let Some(member) = self.trust.person(device) {
                     self.app_volumes.insert(member, percent.min(MAX_VOLUME));
@@ -820,16 +759,13 @@ impl Driver {
                     if self.woke() {
                         return true;
                     }
-                    self.pass_on(&packet);
+                    self.pass_on(number, &packet);
                     continue;
                 }
                 Ok(Some(recording::Said::Plays)) => {}
                 Err(error) => {
-                    let ended = recording.ended().unwrap_or_else(|| {
-                        tracing::warn!(%error, "the recording of the shared app is gone");
-                        Event::ShareSoundFailed(number)
-                    });
-                    self.step(ended);
+                    tracing::warn!(%error, "the recording of the shared app is gone");
+                    self.step(Event::ShareSoundFailed(number));
                 }
             }
             return true;
@@ -838,23 +774,24 @@ impl Driver {
     }
 
     /// The sound of my app, to those who get my pictures.
-    fn pass_on(&self, packet: &lalia_voice::wire::Packet) {
+    fn pass_on(&self, sound: u64, packet: &lalia_voice::wire::Packet) {
         let mine = self.live.mine();
         let Some((mine, share)) = mine.and_then(|m| Some((m, m.share.as_ref()?))) else {
             return;
         };
-        let Some(recording) = &self.recording else {
-            return;
+        let app = AppSound {
+            number: mine.number,
+            stream: share.stream,
+            sound,
+            sequence: packet.sequence(),
+            opus: packet.opus(),
         };
-        recording.pass_on(mine.number, share.stream, packet, |raw| {
-            for link in &self.viewers {
-                if let Some(socket) = self.links.get(link).and_then(|l| l.socket.upgrade())
-                    && !self.live.woke(self.deadlines.slept())
-                {
-                    socket.send_datagram_behind(raw.clone(), BEHIND);
-                }
+        let raw = app.encode();
+        for link in &self.viewers {
+            if let Some(socket) = self.links.get(link).and_then(|l| l.socket.upgrade()) {
+                socket.send_datagram_behind(raw.clone(), BEHIND);
             }
-        });
+        }
     }
 
     fn speak(&self, request: u64, sequence: u32, opus: &[u8]) {
@@ -883,9 +820,7 @@ impl Driver {
             self.worker = None;
             self.step(Event::SoundFailed);
         }
-        let picker = self.screens.picker();
-        let picked = picker.as_ref().and_then(picked_app);
-        self.settle_recording(picker.as_ref());
+        self.settle_recording();
         let wanted = self.live.wanted(&*self.trust);
         self.screens.settle(&self.live, &wanted, |link| {
             Some(screen::Path(self.links.get(&link)?.pictures.clone()))
@@ -903,32 +838,20 @@ impl Driver {
         }
         self.listeners = wanted.voice;
         self.viewers = wanted.pictures;
-        self.publish(picked);
+        self.publish();
     }
 
-    fn settle_recording(&mut self, picker: Option<&PickedSound>) {
-        let share = self.live.mine().and_then(|m| m.share.as_ref());
-        let wanted = share.and_then(|s| s.sound.as_ref());
-        let same = self.recording.as_ref().map(|r| r.number) == wanted.map(|s| s.number);
-        let ended = self.recording.as_ref().and_then(Recording::ended);
-        if same && ended.is_none() {
+    fn settle_recording(&mut self) {
+        let wanted = self.live.wanted(&*self.trust).sound;
+        if self.recording.as_ref().map(|r| r.number) == wanted {
             return;
         }
         self.recording = None;
-        self.recordings.clear();
-        if let Some(ended) = ended.filter(|_| same) {
-            self.step(ended);
-        } else if let Some(sound) = wanted {
-            let slept = self.deadlines.slept();
-            if self.live.woke(slept) {
-                self.step(Event::Sleep);
-                return;
-            }
-            self.recording = self.recordings.open(sound, picker, slept);
-            if self.recording.is_none() {
-                // The picker moved on, or Off overtook this enable.
-                self.step(Event::ShareSound(None));
-            }
+        *self.recordings.lock().unwrap() = None;
+        if let Some(number) = wanted {
+            let (recording, end) = Recording::open(number);
+            *self.recordings.lock().unwrap() = Some((number, end));
+            self.recording = Some(recording);
         }
     }
 
@@ -992,7 +915,7 @@ impl Driver {
         })
     }
 
-    fn publish(&self, picked: Option<App>) {
+    fn publish(&self) {
         let places = self.live.places().into_iter().map(|place| {
             let people = self.live.people(&*self.trust, place).into_iter();
             let joined = self.live.mine().is_some_and(|m| m.place == place);
@@ -1039,7 +962,6 @@ impl Driver {
                         plays: self.recording.as_ref().is_some_and(|r| r.plays),
                     }),
                     offer: share.offer,
-                    picked: share.size.and(picked),
                 }),
             }),
             way: self.live.way(),

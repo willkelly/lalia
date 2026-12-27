@@ -111,12 +111,15 @@ pub(super) fn open_plain(path: &Path) -> io::Result<std::fs::File> {
 /// Size and time of change of the opened file.
 fn mark(file: &std::fs::File) -> io::Result<(u64, i64)> {
     let meta = file.metadata()?;
+    Ok((meta.len(), modified(meta.modified()?)))
+}
+
+fn modified(time: std::time::SystemTime) -> i64 {
     let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
-    let time = match meta.modified()?.duration_since(std::time::UNIX_EPOCH) {
+    match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(after) => nanos(after),
         Err(before) => -nanos(before.duration()),
-    };
-    Ok((meta.len(), time))
+    }
 }
 
 /// The folder where the disk of this path begins, as far as the path exists.
@@ -142,13 +145,20 @@ pub(crate) fn disk_of(path: &Path) -> Option<PathBuf> {
     Some(root.to_owned())
 }
 
+fn open_saved(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        folders::walk::open_local(path)
+    }
+    #[cfg(unix)]
+    {
+        open_plain(path)
+    }
+}
+
 fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
     let path = Path::new(&at.path);
-    // An earlier version could have indexed this path.
-    if folders::walk::in_library(path) {
-        return Err(PathState::Changed);
-    }
-    let opened = open_plain(path).and_then(|file| Ok((mark(&file)?, file)));
+    let opened = open_saved(path).and_then(|file| Ok((mark(&file)?, file)));
     match opened {
         Ok((mark, file)) if mark == (at.size, at.time) => Ok(file),
         Ok(_) => Err(PathState::Changed),
@@ -156,7 +166,8 @@ fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
             let kind = error.kind();
             let gone = matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory);
             let on_disk = || disk_of(path).is_some_and(|disk| disk == Path::new(&at.disk));
-            let changed = kind == ErrorKind::IsADirectory || gone && on_disk();
+            let changed = matches!(kind, ErrorKind::IsADirectory | ErrorKind::InvalidData)
+                || gone && on_disk();
             Err(if changed {
                 PathState::Changed
             } else {
@@ -166,6 +177,7 @@ fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
     }
 }
 
+/// The encoder checks each piece against the published hash before sending it.
 fn read_block(at: &OwnPath, start: u64) -> Result<Buffer, PathState> {
     let mut file = open_same(at)?;
     let mut block = Vec::new();
@@ -285,18 +297,7 @@ impl Files {
         let read = move || {
             let mut file = open_same(&at)?;
             let (root, path) = (Path::new(&root), Path::new(&at.path));
-            #[cfg(unix)]
-            let place = {
-                let place = Original::opened(&file).map_err(|_| PathState::Away)?;
-                if original.is_some_and(|old| old != place)
-                    || !folders::walk::is_inside(root, path, place).unwrap_or(false)
-                {
-                    return Err(PathState::Changed);
-                }
-                place
-            };
-            #[cfg(windows)]
-            let place =
+            let first =
                 Original::check(root, path, &file, original).map_err(|_| PathState::Changed)?;
             let mut bytes = Vec::new();
             file.seek(SeekFrom::Start(range.start))
@@ -306,11 +307,12 @@ impl Files {
                         .read_to_end(&mut bytes)
                 })
                 .map_err(|_| PathState::Away)?;
-            let is_same = mark(&file).is_ok_and(|mark| mark == (at.size, at.time));
-            #[cfg(windows)]
+            if mark(&file).ok() != Some((at.size, at.time)) {
+                return Err(PathState::Changed);
+            }
             let place =
-                Original::check(root, path, &file, Some(place)).map_err(|_| PathState::Changed)?;
-            is_same.then_some((place, bytes)).ok_or(PathState::Changed)
+                Original::check(root, path, &file, Some(first)).map_err(|_| PathState::Changed)?;
+            Ok((place, bytes))
         };
         let bytes = self.disks.on(&disk, before, read).await?;
         bytes.map_err(|state| Found(state).into())
@@ -409,15 +411,41 @@ pub(super) struct Taken {
 /// So many first bytes with this hash were found fit to be sent.
 type JudgedBy = (u64, BlobHash);
 
-/// None: an empty file needs no place.
+/// A file chosen by hand. Shared folders use Original::check around the
+/// same hash, even on disks where the chosen file needs no file number.
 pub(super) fn take_in(
-    file: std::fs::File,
     path: String,
     disk: String,
     judged: Option<JudgedBy>,
+    goes_on: impl Fn(u64, u64) -> bool,
+) -> Result<Option<Taken>> {
+    #[cfg(windows)]
+    let (file, before) = folders::walk::open_chosen(Path::new(&path))?;
+    #[cfg(windows)]
+    let initial = (before.size, modified(before.modified));
+    #[cfg(unix)]
+    let file = open_plain(Path::new(&path))?;
+    #[cfg(unix)]
+    let initial = mark(&file)?;
+    let progress = |done| goes_on(done, initial.0);
+    let taken = hash_file(&file, path, disk, initial, judged, progress)?;
+    #[cfg(windows)]
+    if let Some(taken) = &taken {
+        let same = before.matches(Path::new(&taken.at.path), &file);
+        ensure!(matches!(same, Ok(true)), CHANGED);
+    }
+    Ok(taken)
+}
+
+/// None: an empty file needs no place.
+fn hash_file(
+    file: &std::fs::File,
+    path: String,
+    disk: String,
+    (size, time): (u64, i64),
+    judged: Option<JudgedBy>,
     goes_on: impl Fn(u64) -> bool,
 ) -> Result<Option<Taken>> {
-    let (size, time) = mark(&file)?;
     if size == 0 {
         return Ok(None);
     }
@@ -442,7 +470,9 @@ pub(super) fn take_in(
         size,
         time,
     };
-    let same = mark(&read.file)? == (size, time) && open_same(&at).is_ok();
+    let same = mark(file)? == (size, time);
+    #[cfg(unix)]
+    let same = same && Original::named(Path::new(&at.path), file).is_ok();
     let start = BlobHash::from_bytes(*read.start.finalize().as_bytes());
     ensure!(
         same && judged.is_none_or(|(_, judged)| start == judged),
@@ -558,6 +588,15 @@ impl Files {
     /// The disk of a file that a person has just chosen, for its turn there.
     /// Nobody knows yet which one may hang, so this waits for no turn.
     pub(in crate::sync) async fn disk(&self, path: &Path) -> Result<String> {
+        // A saved Windows path already has its volume prefix. Do not
+        // reopen a potential placeholder just to choose a read queue.
+        #[cfg(windows)]
+        if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+            && prefix.kind().is_verbatim()
+            && let Some(root) = path.ancestors().last().and_then(Path::to_str)
+        {
+            return Ok(root.to_owned());
+        }
         Ok(self.disk_and_size(path).await?.0)
     }
 
@@ -578,10 +617,9 @@ impl Files {
     pub(super) fn reads(
         self: &Arc<Self>,
         number: u32,
-        size: u64,
-    ) -> impl Fn(u64) -> bool + Send + 'static {
+    ) -> impl Fn(u64, u64) -> bool + Send + 'static {
         let files = Arc::downgrade(self);
-        move |done| {
+        move |done, size| {
             let Some(files) = files.upgrade() else {
                 return false;
             };
@@ -626,23 +664,16 @@ impl Files {
         let Some((path, disk)) = found.await?? else {
             return Ok(None);
         };
-        // A file chosen individually may be copied, but never serve it
-        // from a path inside a library.
-        if folders::walk::in_library(Path::new(&path)) {
-            return Ok(None);
-        }
         let guard = self.placing.clone().read_owned().await;
         self.before_copy();
         let before = self.before_read(Path::new(&path));
         let files = Arc::downgrade(self);
         let taken = self.disks.on(on, before, move || {
-            let file = open_plain(Path::new(&path))?;
             let Some(number) = number else {
-                return take_in(file, path, disk, judged, |_| true);
+                return take_in(path, disk, judged, |_, _| true);
             };
-            let size = file.metadata()?.len();
-            let goes_on = files.upgrade().context("closed")?.reads(number, size);
-            take_in(file, path, disk, judged, goes_on)
+            let goes_on = files.upgrade().context("closed")?.reads(number);
+            take_in(path, disk, judged, goes_on)
         });
         match taken.await?? {
             Some(taken) => Ok(Some(self.keep_checks(taken, guard).await?)),
@@ -667,21 +698,17 @@ impl Files {
         (size, time): (u64, i64),
         goes_on: impl Fn() -> bool + Send + 'static,
     ) -> Result<Option<Placed>> {
-        ensure!(
-            !folders::walk::in_library(&path),
-            folders::walk::NoWalk::Library
-        );
         let before = self.before_read(&path);
         let on = disk.clone();
         let taken = self.disks.on(&on, before, move || {
-            let file = open_plain(&path)?;
-            let opened = folders::walk::Place::opened(&file)?;
+            let file = open_saved(&path)?;
             ensure!(mark(&file)? == (size, time), CHANGED);
+            let opened = Original::check(&root, &path, &file, None)?;
             let name = path.to_str().context("not a shared file")?.to_owned();
-            let taken = take_in(file, name, disk, None, |_| goes_on())?;
+            let taken = hash_file(&file, name, disk, mark(&file)?, None, |_| goes_on())?;
             // Asked last: whatever changes later, only this content goes out.
-            let inside = folders::walk::is_inside(&root, &path, opened)?;
-            ensure!(inside, "a link leads out of the shared folder");
+            Original::check(&root, &path, &file, Some(opened))?;
+            ensure!(mark(&file)? == (size, time), CHANGED);
             Ok(taken)
         });
         let Some(taken) = taken.await?? else {
@@ -1057,21 +1084,181 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn earlier_index_entries_cannot_serve_a_library() {
+    fn a_chosen_file_can_be_reopened_but_must_not_move_during_hashing() {
+        use std::fs::{self, File};
+
         let dir = tempfile::tempdir().unwrap();
-        let library = dir.path().join("Family.PhotosLibrary");
-        std::fs::create_dir(&library).unwrap();
-        let private = library.join("photo");
-        let public = dir.path().join("example.app");
-        for file in [&private, &public] {
-            std::fs::write(file, b"file").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("film");
+        let moved = root.join("old");
+        fs::write(&path, b"one").unwrap();
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let taken = take_in(here.path.clone(), here.disk.clone(), None, |_, _| true);
+        let taken = taken.unwrap().unwrap();
+        assert_eq!(taken.hash.as_bytes(), blake3::hash(b"one").as_bytes());
+        assert_eq!(&read_block(&taken.at, 0).unwrap()[..], b"one");
+
+        let replace = |_, _| {
+            if !moved.exists() {
+                fs::rename(&path, &moved).unwrap();
+                fs::write(&path, b"two").unwrap();
+                File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(time)
+                    .unwrap();
+            }
+            true
+        };
+        assert!(take_in(here.path, here.disk, None, replace).is_err());
+        assert_eq!(fs::read(moved).unwrap(), b"one");
+        open_same(&taken.at).expect("the replacement has the same size and time");
+    }
+
+    #[tokio::test]
+    async fn a_replacement_during_hashing_is_refused_even_with_the_same_mark() {
+        use std::fs::{self, File};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("Films");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("film");
+        fs::write(&path, b"one").unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let id = DeviceId::from_bytes([1; 32]);
+        let trust = Trust::new(lalia_proto::ids::NetworkId::from_bytes([2; 32]), id, id);
+        let files = Files::new(None, id, Arc::new(trust));
+        let replace = {
+            let path = path.clone();
+            let moved = root.join("old");
+            move || {
+                if !moved.exists() {
+                    fs::rename(&path, &moved).unwrap();
+                    fs::write(&path, b"two").unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_modified(time)
+                        .unwrap();
+                }
+                true
+            }
+        };
+        let read = files.read_shared(
+            root.clone(),
+            path.clone(),
+            here.disk.clone(),
+            (here.size, here.time),
+            replace,
+        );
+        assert!(read.await.is_err());
+        assert_eq!(fs::read(root.join("old")).unwrap(), b"one");
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        open_same(&here).expect("the size and time match");
+        let again = files.read_shared(root, path, here.disk, (here.size, here.time), || true);
+        let placed = again.await.unwrap().unwrap();
+        assert_eq!(placed.hash.as_bytes(), blake3::hash(b"two").as_bytes());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_or_offline_mark_stops_reads_until_removed() {
+        use std::fs::{self, File};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("Films");
+        fs::create_dir(&plain).unwrap();
+        let root = plain.canonicalize().unwrap();
+        let path = root.join("film");
+        fs::write(&path, b"one").unwrap();
+        fs::write(root.join("other"), b"two").unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let read = || read_block(&here, 0);
+        let lock = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(read().is_err());
+        let walked = folders::walk::walk(&root, &[], |_| true).unwrap();
+        assert!(walked.files.iter().any(|file| file.path == "other"));
+        drop(lock);
+        assert_eq!(&read().unwrap()[..], b"one");
+        for flag in ["+o", "-o"] {
+            let set = std::process::Command::new("attrib")
+                .arg(flag)
+                .arg(plain.join("film"))
+                .status()
+                .unwrap();
+            assert!(set.success());
+            assert_eq!(read().is_err(), flag == "+o");
         }
-        assert!(open_same(&at(&public, dir.path())).is_ok());
-        assert!(matches!(
-            open_same(&at(&private, dir.path())),
-            Err(PathState::Changed)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_junction_cannot_supply_a_block_with_the_right_size_and_time() {
+        use std::fs::{self, File};
+
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let inside = shared.join("inside");
+        let moved = dir.path().join("moved");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let root = shared.canonicalize().unwrap();
+        let path = root.join("inside").join("film");
+        fs::write(&path, b"one").unwrap();
+        let here = at(&path, &disk_of(&path).unwrap());
+        let id = DeviceId::from_bytes([1; 32]);
+        let trust = Trust::new(lalia_proto::ids::NetworkId::from_bytes([2; 32]), id, id);
+        let files = Arc::new(Files::new(
+            Some(&dir.path().join("db")),
+            id,
+            Arc::new(trust),
         ));
+        // One piece needs only the published hash, with no outboard file.
+        let hash = BlobHash::from_bytes(*blake3::hash(b"one").as_bytes());
+        let all = ChunkRanges::all();
+        let mut to = Receiver {
+            got: Vec::new(),
+            path: path.clone(),
+            edit: None,
+            is_open: false,
+            edited: None,
+        };
+        let other = outside.join("film");
+        fs::write(&other, b"two").unwrap();
+        File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(fs::metadata(&path).unwrap().modified().unwrap())
+            .unwrap();
+        fs::rename(&inside, &moved).unwrap();
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&inside)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(linked.status.success(), "{linked:?}");
+        let through_junction = mark(&File::open(&path).unwrap()).unwrap();
+        assert_eq!(through_junction, (here.size, here.time));
+        assert!(files.prove(hash, &here, &all, None, &mut to).await.is_err());
+        assert!(to.got.is_empty());
+        fs::remove_dir(&inside).unwrap();
+        fs::rename(&moved, &inside).unwrap();
+        files.prove(hash, &here, &all, None, &mut to).await.unwrap();
+        assert_eq!(to.got, b"one");
     }
 
     #[tokio::test]
@@ -1341,8 +1528,7 @@ mod tests {
             for is_open in [false, true] {
                 std::fs::write(&path, &data).unwrap();
                 let (at_disk, name_of) = (disk.to_str().unwrap(), path.to_str().unwrap());
-                let file = open_plain(&path).unwrap();
-                let taken = take_in(file, name_of.into(), at_disk.into(), None, |_| true);
+                let taken = take_in(name_of.into(), at_disk.into(), None, |_, _| true);
                 let Taken { hash, at, checks } = taken.unwrap().unwrap();
                 let checks_dir = files.checks_dir().unwrap();
                 std::fs::create_dir_all(&checks_dir).unwrap();

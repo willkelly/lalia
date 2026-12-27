@@ -52,8 +52,8 @@ const char* const incomplete = "decoder";
 
 bool init_media([[maybe_unused]] const char* folder) {
 #ifdef LALIA_GST_PLUGINS
-  // Before GTK and Flutter start threads. Do not import the host's
-  // registry, user plug-ins, or an arbitrary search path into the player.
+  // Do not import the host's registry, user plug-ins, or an arbitrary
+  // search path into the player.
   g_autofree char* dir = g_dir_make_tmp("lalia-registry-XXXXXX", nullptr);
   if (!dir) return false;
   g_autofree char* cache = g_build_filename(dir, "registry.bin", nullptr);
@@ -61,11 +61,22 @@ bool init_media([[maybe_unused]] const char* folder) {
   const char* paths[] = {"GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0",
                          "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
                          "GST_REGISTRY_1_0"};
+#ifdef LALIA_WINDOWS_FILMS
+  // On Windows an empty environment value can mean unset. Direct both
+  // searches to the new empty directory so neither falls back to the host.
+  bool isolated = true;
+  for (auto* key : paths) {
+    const char* value = g_str_equal(key, "GST_REGISTRY_1_0") ? cache : dir;
+    if (!g_setenv(key, value, TRUE)) isolated = false;
+  }
+#else
   for (auto* key : paths) g_setenv(key, "", TRUE);
   g_setenv("GST_REGISTRY_1_0", cache, TRUE);
+  constexpr bool isolated = true;
+#endif
   // Nothing is searched, so no scanner of the system may start either.
   gst_registry_fork_set_enabled(FALSE);
-  const bool ready = gst_init_check(nullptr, nullptr, nullptr);
+  const bool ready = isolated && gst_init_check(nullptr, nullptr, nullptr);
   // Restore the launch environment before loading any modules. In
   // particular, a viewer opened with url_launcher needs its own plugins.
   for (auto* key : paths) {
@@ -77,7 +88,7 @@ bool init_media([[maybe_unused]] const char* folder) {
   g_unlink(cache);
   g_rmdir(dir);
   if (!ready) return false;
-#ifdef LALIA_MAC_FILMS
+#if defined(LALIA_MAC_FILMS) || defined(LALIA_WINDOWS_FILMS)
   guint major, minor, micro, nano;
   gst_version(&major, &minor, &micro, &nano);
   if (major != 1 || minor != 28 || micro != 9 || nano != 0) return false;
@@ -97,7 +108,7 @@ bool init_media([[maybe_unused]] const char* folder) {
 #endif
       return false;
     }
-#ifdef LALIA_MAC_FILMS
+#if defined(LALIA_MAC_FILMS) || defined(LALIA_WINDOWS_FILMS)
     if (!g_str_equal(gst_plugin_get_version(plugin), "1.28.9")) return false;
 #endif
   }

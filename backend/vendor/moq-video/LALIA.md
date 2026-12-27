@@ -6,19 +6,19 @@ Apache-2.0), without its examples, benches, development dependencies and the
 sample pictures and videos of its tests, so those tests do not compile here. The
 licence texts are from https://github.com/moq-dev/moq, since the package has none.
 
-`src/capture/picker` uses the macOS 14 system picker without listing the
-desktop. Each selection gets its own stream. From 15.2 a single window
-with a verified owner can also supply the sound of that app, including its
-other windows, on that very stream. Each enable gets its own audio output.
-Replacement, suspension, sleep and teardown revoke delivery immediately.
-`lalia-screen` exercises the picker with synthetic callbacks.
-
 In `src/capture/wgc`, the Windows system picker runs on a thread with its
 own window and message loop (`Win32_UI_Shell` in `windows` for
 `IInitializeWithWindow`). Dropping the question cancels it. `Source::Picked`
 keeps the exact item it returned, including when the frame pool changes
 size. Closing that item ends the stream. The picker gives no window handle
 or process; its display name is never used to find a window or its sound.
+
+For a picked item, `frame/wgc.rs` chooses once between the video processor
+and a CPU copy. `frame/d3d11/readback.rs` stages BGRA when discovery says
+the processor is unsupported; `frame.rs` keeps that distinct from an error
+on one frame. The same `I420::from_bgra` converts PipeWire pictures.
+`lalia-test` exposes the synthetic comparison and the WARP test to
+`backend/screen/tests/wgc.rs` only in development builds of the dependency.
 
 One change is in `src/mf.rs`, with one more feature of `windows`: Windows N has
 no Media Foundation, and the library is now looked for before its first use. A share

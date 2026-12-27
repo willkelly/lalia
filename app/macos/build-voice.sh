@@ -2,9 +2,8 @@
 # Private trial. From app: LALIA_MAC_VOICE=1 bash macos/build-voice.sh --release
 # Stage tool/voice-libs.sh, the opus,strong static archive and the three
 # files of tool/noise-model.sh for the same build before invoking Flutter.
-# With LALIA_MAC_FILMS=1 run tool/parts/player-libs.sh and then
-# tool/parts/applemedia.sh on the same player prefix. Compile the core
-# with mac-films and set FLUTTER_ROOT to the pinned Flutter SDK.
+# With LALIA_MAC_FILMS=1 also stage tool/parts/player-libs.sh, compile the
+# core with mac-films and set FLUTTER_ROOT to the pinned Flutter SDK.
 set -euo pipefail
 if [[ ${LALIA_MAC_VOICE:-} != 1 ]]; then
     echo "Set LALIA_MAC_VOICE=1 for the Mac voice trial" >&2

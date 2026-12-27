@@ -193,6 +193,10 @@ fn bad_poll(text: &str, poll: &Poll) -> bool {
 }
 
 fn chat_view(tape: &Inputs) -> plain::View {
+    chat_view_in(tape, Order::Signed)
+}
+
+fn chat_view_in(tape: &Inputs, order: Order) -> plain::View {
     let arrivals = tape.live_numbers();
     let facts = tape
         .winners()
@@ -201,7 +205,7 @@ fn chat_view(tape: &Inputs) -> plain::View {
         .map(|(&id, e)| {
             let (_, stamp_ms, _) = plain::metadata(FeatureLabel::Chat, id.1, &e.value);
             (
-                id,
+                (id.0, order.rank(id.1)),
                 plain::Input {
                     feature: FeatureLabel::Chat,
                     author: fixture_author(id.1.device),
@@ -308,33 +312,6 @@ fn texts(tape: &Inputs, chat: AudienceId, message: MessageRef) -> Vec<(String, b
     entries.filter_map(text).collect()
 }
 
-// What each command can say. A mirrored post has no field for a preview,
-// mentions or a poll, and its files stand in what it says of outside. That of a member has none for a writer from
-// outside.
-const PARTS: &[(&str, &[&str])] = &[
-    (
-        "post",
-        &[
-            "text",
-            "attachments",
-            "preview",
-            "mentions",
-            "reply target",
-            "poll",
-            "poll text",
-            "most",
-        ],
-    ),
-    ("mirror", &["text", "bridge", "quiet", "reply target"]),
-    (
-        "edit",
-        &["text", "edit preview", "edit origin", "edit target"],
-    ),
-    ("delete", &["withdraw target"]),
-    ("react", &["reaction target", "emoji", "desired"]),
-    ("vote", &["vote target", "choices"]),
-    ("close", &["close target", "closed"]),
-];
 // The same request with another value in this field, if it has one.
 fn changed(req: &Request, field: &str) -> Option<Request> {
     use lalia_proto::chat::LinkPreview;
@@ -431,6 +408,46 @@ names!(COMMANDS, name_command, ChatCommand, {
 impl Exchange for ChatFeature {
     const NEVER: &'static [(&'static str, &'static str)] = &[("fold:slot", "chat has no Slot")];
     const COMMANDS: &'static [&'static str] = COMMANDS;
+    const RULES: &'static [CommandRule] = {
+        use Deleted::{Allow, Refuse, RefuseIf};
+        use Reference::{Change, Reply};
+        use Writers::{Anyone, Author};
+        &[
+            rule(
+                "post",
+                Reply,
+                &[
+                    "text",
+                    "attachments",
+                    "preview",
+                    "mentions",
+                    "reply target",
+                    "poll",
+                    "poll text",
+                    "most",
+                ],
+            ),
+            // A mirror keeps its files in the bridge data.
+            rule(
+                "mirror",
+                Reply,
+                &["text", "bridge", "quiet", "reply target"],
+            ),
+            rule(
+                "edit",
+                Change(Author, Refuse),
+                &["text", "edit preview", "edit origin", "edit target"],
+            ),
+            rule("delete", Change(Author, Allow), &["withdraw target"]),
+            rule(
+                "react",
+                Change(Anyone, RefuseIf(adding)),
+                &["reaction target", "emoji", "desired"],
+            ),
+            rule("vote", Change(Anyone, Refuse), &["vote target", "choices"]),
+            rule("close", Change(Author, Refuse), &["close target", "closed"]),
+        ]
+    };
     fn command(command: &ChatCommand) -> &'static str {
         name_command(command)
     }
@@ -464,16 +481,6 @@ impl Exchange for ChatFeature {
             | ChatPayload::Close { .. }
             | ChatPayload::Unknown(_) => Vec::new(),
         }
-    }
-    fn names(tape: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
-        (chat_view(tape).into_iter())
-            .filter_map(|((chat, id), m)| {
-                let files = m?.files;
-                let key = Key(chat, Self::LABEL, plain::item(id));
-                // An empty list ends earlier clicks. An unknown item cannot.
-                Some((key, files))
-            })
-            .collect()
     }
     fn choose(
         mut pick: Pick,
@@ -741,17 +748,16 @@ impl Exchange for ChatFeature {
         );
         request.mirrored(How::Mirror { quiet })
     }
-    const PARTS: &'static [(&'static str, &'static [&'static str])] = PARTS;
     fn others(req: &Request) -> Vec<(&'static str, Request, bool)> {
         let command = Self::command(&Self::request(req).command);
-        let (_, parts) = PARTS.iter().find(|(name, _)| *name == command).unwrap();
+        let rule = Self::RULES.iter().find(|r| r.command == command).unwrap();
         let other = |part: &&'static str| {
             let other = changed(req, part)?;
             let same = (&other.payload, other.how) == (&req.payload, req.how);
             // Mentions follow from the text and the names of that moment.
             (!same).then_some((*part, other, *part == "mentions"))
         };
-        parts.iter().filter_map(other).collect()
+        rule.fields.iter().filter_map(other).collect()
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
         use ChatPayload::{Close, Edit, Post, Reaction, Unknown, Vote, Withdraw};
@@ -1006,15 +1012,6 @@ impl Exchange for ChatFeature {
             write_error,
         }
     }
-    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
-        match plain::later(payload)? {
-            (plain::Later::Row, at) => Some((NotShown::Newer, at)),
-            (plain::Later::Change(_) | plain::Later::Retired, _) => None,
-        }
-    }
-    fn later(payload: &[u8]) -> bool {
-        plain::later(payload).is_some()
-    }
     const REASONS: &'static [&'static str] = &[NEWER_TEXT, NEWER_SAME_TEXT];
     fn refused_as(tape: &Inputs, req: &Request) -> Option<&'static str> {
         let ChatPayload::Edit { target, text, .. } = &req.payload else {
@@ -1076,6 +1073,46 @@ impl Exchange for ChatFeature {
         let found = found.into_iter().filter(|(_, met)| *met);
         found.map(|(case, _)| case).collect()
     }
+}
+
+impl Reader for ChatFeature {
+    type Row = Visible;
+    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
+        Some(plain::metadata(Self::LABEL, id, payload).1)
+    }
+    fn row(r: &sql::Item, members: &[(Id, Key, Membership)]) -> Visible {
+        let nr = members
+            .iter()
+            .find_map(|((chat, id), key, m)| {
+                (*chat == r.chat
+                    && m.present
+                    && key.1 == r.feature
+                    && key.2 == r.key
+                    && plain::item(*id) == r.key)
+                    .then_some(m.nr)
+            })
+            .expect("shown Chat item without a live Create");
+        r.chat(nr)
+    }
+    fn names(tape: &Inputs) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        (chat_view(tape).into_iter())
+            .filter_map(|((chat, id), m)| {
+                let files = m?.files;
+                let key = Key(chat, Self::LABEL, plain::item(id));
+                // An empty list ends earlier clicks. An unknown item cannot.
+                Some((key, files))
+            })
+            .collect()
+    }
+    fn own_row(payload: &[u8]) -> Option<(NotShown, i64)> {
+        match plain::later(payload)? {
+            (plain::Later::Row, at) => Some((NotShown::Newer, at)),
+            (plain::Later::Change(_) | plain::Later::Retired, _) => None,
+        }
+    }
+    fn later(payload: &[u8]) -> bool {
+        plain::later(payload).is_some()
+    }
     fn changes(fact: &Fact<Payload>) -> bool {
         match decode(&fact.value).unwrap() {
             ChatPayload::Post { .. } => false,
@@ -1102,10 +1139,10 @@ impl Exchange for ChatFeature {
         };
         Some((fact.id.0, target))
     }
-    fn project(tape: &Inputs, local: Option<AuthorId>) -> Projection<Visible> {
+    fn project_in(tape: &Inputs, local: Option<AuthorId>, order: Order) -> Projection<Visible> {
         let mut rows = Items::new();
         let mut unread = BTreeMap::new();
-        for ((chat, id), msg) in chat_view(tape) {
+        for ((chat, id), msg) in chat_view_in(tape, order) {
             let Some(m) = msg else { continue };
             let key = Key(chat, Self::LABEL, plain::item(id));
             if let Some(count) = m.count
@@ -1123,12 +1160,15 @@ impl Exchange for ChatFeature {
     }
 }
 
-impl DecodeRow for ChatFeature {
-    type Row = Visible;
+fn adding(fact: &Fact<Payload>) -> bool {
+    let ChatPayload::Reaction { desired, .. } = decode(&fact.value).unwrap() else {
+        unreachable!("a reaction")
+    };
+    desired == ReactionState::Present
+}
+
+impl EncodeRequest for ChatFeature {
     type Request = Request;
-    fn wire_stamp(id: MessageRef, payload: &[u8]) -> Option<i64> {
-        Some(plain::metadata(Self::LABEL, id, payload).1)
-    }
     fn action(req: &Request) -> Action {
         (req.chat, req.operation().into(), req.action.into())
     }
@@ -1165,20 +1205,6 @@ impl DecodeRow for ChatFeature {
     }
     fn refusal(reason: Self::Refuse) -> saved::Refusal {
         submit::chat_refusal(reason)
-    }
-    fn row(r: &sql::Item, members: &[(Id, Key, Membership)]) -> Visible {
-        let nr = members
-            .iter()
-            .find_map(|((chat, id), key, m)| {
-                (*chat == r.chat
-                    && m.present
-                    && key.1 == r.feature
-                    && key.2 == r.key
-                    && plain::item(*id) == r.key)
-                    .then_some(m.nr)
-            })
-            .expect("shown Chat item without a live Create");
-        r.chat(nr)
     }
 }
 

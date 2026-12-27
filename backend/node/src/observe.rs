@@ -6,6 +6,11 @@ use lalia_core::{SnapshotCursor, StoreFault};
 use crate::AudienceId;
 
 impl crate::sync::Node {
+    /// The disk to record when putting back a file of an older profile.
+    pub fn disk_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
+        crate::sync::files::in_place::disk_of(path)
+    }
+
     pub fn start_wal_measurement(&self) -> Result<()> {
         self.state.lock()?.store.start_wal_measurement()
     }

@@ -140,4 +140,5 @@ int main() {
   check(honest_breaks > 1000 && wrong_servers > 500 && silences > 1000 &&
             jumps > 1000 && nonsense > 1000,
         "too few of a kind", 0);
+  std::puts("# pass 1");
 }

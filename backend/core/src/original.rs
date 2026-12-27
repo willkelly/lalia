@@ -350,6 +350,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_name_read_does_not_damage_an_original() {
+        use crate::sync::Record;
+        use lalia_proto::seal::entry_envelope_hash;
+        use rusqlite::ffi::SQLITE_IOERR_READ;
+
+        let mut db = store();
+        db.raw()
+            .execute_batch(include_str!("sync/schema.sql"))
+            .unwrap();
+        let (env, secret, said) = entries()
+            .find(|(env, _, _)| {
+                let b: EncryptedEntryBody = decode(&env.payload).unwrap();
+                b.author_seq.is_some()
+                    && b.stream_id.is_some()
+                    && b.hour.is_some()
+                    && b.feature.is_some()
+            })
+            .unwrap();
+        hold(&db, secret);
+        let tx = db.transaction().unwrap();
+        let b: EncryptedEntryBody = decode(&env.payload).unwrap();
+        let kept = Kept::parts(&tx, &env, &said).unwrap();
+        let stream = names::number(&tx, &b.stream_id.unwrap()).unwrap();
+        let chat = names::number(&tx, b.audience_id.as_bytes()).unwrap();
+        let device = names::number(&tx, env.signer.as_bytes()).unwrap();
+        let key = names::number(&tx, b.key_id.as_bytes()).unwrap();
+        let id = entry_envelope_hash(&env);
+        let sequence = i64::try_from(b.author_seq.unwrap()).unwrap();
+        let size = i64::try_from(env.as_bytes().len()).unwrap();
+        tx.execute(
+            "INSERT INTO sync_records(a,id,signer,kind,event,author_seq,hour,sender,key_id,status,size,charge,own,proof,body)
+             VALUES(?1,?2,?3,0,?4,?5,?6,?3,?7,1,?8,0,0,?9,?10)",
+            params![chat, id.as_bytes(), device, b.event_id.as_bytes(), sequence,
+                b.hour, key, size, kept.proof.unwrap(), kept.body],
+        ).unwrap();
+        tx.commit().unwrap();
+        for name in [chat, stream] {
+            db.known.clear();
+            db.known.read.fail.set(Some(name));
+            let error = Record::read(&db, 1).expect_err("I/O failure returned a record");
+            let sql = error.downcast_ref::<rusqlite::Error>().unwrap();
+            assert_eq!(
+                sql.sqlite_error().unwrap().extended_code.get(),
+                SQLITE_IOERR_READ
+            );
+            assert!(!db.health.is_bad());
+            let record = Record::read(&db, 1).unwrap().unwrap();
+            assert_eq!(record.damage, None);
+            assert_eq!(record.raw, env.as_bytes());
+        }
+        // A value of the wrong length, on the other hand, is damage.
+        db.known.clear();
+        db.execute("UPDATE names SET id=X'FF' WHERE short=?", [stream])
+            .unwrap();
+        let broken = Record::read(&db, 1).unwrap().unwrap();
+        assert_ne!(broken.raw, env.as_bytes());
+        assert!(SignedEnvelope::from_bytes(&broken.raw).is_err());
+    }
+
     /// Records as earlier versions saved them. Their originals exist nowhere
     /// else, so they have to come out for ever. Only add lines to the file.
     #[test]

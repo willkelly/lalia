@@ -9,7 +9,7 @@ if [[ $(uname -s) == MINGW* ]]; then
     libs=$(cygpath -m "$libs")
     export PATH="$(cygpath -u "$libs")/bin:$PATH"
     # Clang of Visual Studio. Microsoft's compiler does not know g_autoptr.
-    kind=(-T ClangCL)
+    kind=(-T ClangCL "-DLALIA_WINDOWS_FILMS=${LALIA_WINDOWS_FILMS:-OFF}")
 fi
 export PKG_CONFIG=$libs/bin/pkg-config PKG_CONFIG_PATH=$libs/lib/pkgconfig
 bin=$PWD/target/player/bin status=0

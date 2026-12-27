@@ -143,7 +143,7 @@ pub struct MyShareDto {
     pub viewers: Vec<String>,
     /// Empty: no sound.
     pub sound: Option<MySoundDto>,
-    /// A window awaiting a choice, or the current picker offer.
+    /// It is a window, and I have not chosen a sound for it yet, nor none.
     pub window: Option<SharedWindowDto>,
 }
 
@@ -151,8 +151,6 @@ pub struct MyShareDto {
 pub struct SharedWindowDto {
     /// The process that has it, if the desktop says so.
     pub process: Option<u32>,
-    /// The owner of this selection, even after a choice of sound or silence.
-    pub picked: Option<SoundAppDto>,
 }
 
 /// An app of this computer that plays something. It is the same one only if
@@ -160,7 +158,7 @@ pub struct SharedWindowDto {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundAppDto {
     pub name: String,
-    /// The file name, or the opaque key of a picker selection.
+    /// The file name of the program.
     pub program: String,
 }
 
@@ -451,19 +449,15 @@ fn frame(names: &Directory, me: DeviceId, view: &View) -> VoiceFrameDto {
                 .collect(),
             sound: share.sound.as_ref().map(|sound| MySoundDto {
                 number: sound.number,
-                app: sound_app(&sound.app),
+                app: SoundAppDto {
+                    name: sound.app.name.clone(),
+                    program: sound.app.program.clone(),
+                },
                 plays: sound.plays,
             }),
-            window: match (&share.picked, share.offer) {
-                (Some(app), _) => Some(SharedWindowDto {
-                    process: None,
-                    picked: Some(sound_app(app)),
-                }),
-                (None, SoundOffer::Window(process)) => Some(SharedWindowDto {
-                    process,
-                    picked: None,
-                }),
-                (None, SoundOffer::No | SoundOffer::Chosen) => None,
+            window: match share.offer {
+                SoundOffer::Window(process) => Some(SharedWindowDto { process }),
+                SoundOffer::No | SoundOffer::Chosen => None,
             },
         }),
     });
@@ -483,13 +477,6 @@ fn frame(names: &Directory, me: DeviceId, view: &View) -> VoiceFrameDto {
         mine,
         places: places.collect(),
         notice: notice(names, view),
-    }
-}
-
-fn sound_app(app: &App) -> SoundAppDto {
-    SoundAppDto {
-        name: app.name.clone(),
-        program: app.program.clone(),
     }
 }
 
@@ -755,36 +742,22 @@ pub fn do_stop_share(session_id: u64) -> Result<(), String> {
 }
 
 /// Let the viewers of my screen hear this app as well, instead of any other.
-/// Empty: no sound. For a picker offer pass its key even for no sound.
+/// Empty: no sound.
 #[frb(sync)]
-pub fn do_share_sound(
-    session_id: u64,
-    app: Option<SoundAppDto>,
-    picked: Option<String>,
-) -> Result<(), String> {
+pub fn do_share_sound(session_id: u64, app: Option<SoundAppDto>) -> Result<(), String> {
     let app = app.map(|SoundAppDto { name, program }| App { name, program });
-    send(session_id, Command::ShareSound(app, picked))
+    send(session_id, Command::ShareSound(app))
 }
 
 pub(crate) fn take_app_sound(session_id: u64, number: u64) -> Option<End> {
     node(session_id).ok()?.voice().take_recording(number)
 }
 
-#[cfg(any(test, all(target_os = "macos", feature = "mac-films")))]
-pub(crate) fn take_picked_sound(
-    session_id: u64,
-    number: u64,
-) -> Option<(End, lalia_screen::PickedPcm)> {
-    node(session_id).ok()?.voice().take_picked_recording(number)
-}
-
 /// Nobody here records the app of [`MySoundDto`] with this number, so its
 /// sound ends. Nothing happens if somebody already does.
 #[frb(sync)]
 pub fn refuse_app_sound(session_id: u64, number: u64) {
-    if let Ok(node) = node(session_id) {
-        node.voice().refuse_recording(number);
-    }
+    drop(take_app_sound(session_id, number));
 }
 
 /// How loud I hear the app that this device shares, 0 to 200. Until the app

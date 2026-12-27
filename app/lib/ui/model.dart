@@ -84,7 +84,6 @@ class ChannelPreferences {
     this.filmVolume = 100,
     this.messageSound = true,
     this.messageText = true,
-    this.hideNotificationOffer = false,
     this.admin = false,
     this.effectsOff = VoiceEffect.offAtFirst,
     this.speechMark,
@@ -97,7 +96,6 @@ class ChannelPreferences {
   /// A sound with a notification, and the words of the message in it.
   final bool messageSound;
   final bool messageText;
-  final bool hideNotificationOffer;
 
   /// The person was an admin here, and has not yet closed the sentence that
   /// this is over.
@@ -105,6 +103,12 @@ class ChannelPreferences {
 
   /// The switches of voice that are off.
   final Set<VoiceEffect> effectsOff;
+
+  NoiseChoice get noise {
+    if (effectsOff.contains(VoiceEffect.noise)) return NoiseChoice.none;
+    if (effectsOff.contains(VoiceEffect.strong)) return NoiseChoice.simple;
+    return NoiseChoice.strong;
+  }
 
   /// How sure it must be that I speak before my microphone sends, 0 to 100.
   /// Null: automatic.
@@ -121,7 +125,6 @@ class ChannelPreferences {
     int? filmVolume,
     bool? messageSound,
     bool? messageText,
-    bool? hideNotificationOffer,
     bool? admin,
     Set<VoiceEffect>? effectsOff,
     (int?,)? speechMark,
@@ -133,7 +136,6 @@ class ChannelPreferences {
     filmVolume: filmVolume ?? this.filmVolume,
     messageSound: messageSound ?? this.messageSound,
     messageText: messageText ?? this.messageText,
-    hideNotificationOffer: hideNotificationOffer ?? this.hideNotificationOffer,
     admin: admin ?? this.admin,
     effectsOff: effectsOff ?? this.effectsOff,
     speechMark: speechMark == null ? this.speechMark : speechMark.$1,
@@ -169,7 +171,6 @@ class ChannelPreferences {
     if (filmVolume != 100) 'filmVolume': filmVolume,
     if (!messageSound) 'messageSound': false,
     if (!messageText) 'messageText': false,
-    if (hideNotificationOffer) 'hideNotificationOffer': true,
     if (admin) 'admin': true,
     for (final effect in VoiceEffect.values)
       if (effectsOff.contains(effect) !=
@@ -1032,11 +1033,6 @@ class UiState {
   /// core has not told them yet.
   VoiceView? voice;
   VoiceView? _voiceTold;
-
-  /// Last choice for this share, even between offers or without a tile.
-  /// Only an explicit "No sound" carries over to a different window.
-  ({String key, bool off})? pickedChoice;
-
   _Tuning _tuning = const _Tuning();
   String? voiceNotice;
 
@@ -1184,7 +1180,6 @@ class UiState {
       .._blockRequest = _blockRequest
       ..voice = voice
       .._voiceTold = _voiceTold
-      ..pickedChoice = pickedChoice
       .._tuning = _tuning
       ..voiceNotice = voiceNotice
       ..voiceFailed = voiceFailed
@@ -1286,7 +1281,6 @@ class UiState {
         !channelPrefs.externalMedia ||
         !channelPrefs.messageSound ||
         !channelPrefs.messageText ||
-        channelPrefs.hideNotificationOffer ||
         channelPrefs.admin ||
         channelPrefs.lastChat != null)
       'channelPrefs': channelPrefs.toJson(),
@@ -3138,6 +3132,12 @@ class SetVoiceEffect extends ChannelInput {
   final bool enabled;
 }
 
+/// Both switches change together, including when the first read comes late.
+class SetNoiseChoice extends ChannelInput {
+  const SetNoiseChoice(super.scope, this.choice);
+  final NoiseChoice choice;
+}
+
 class SetFilmVolume extends ChannelInput {
   const SetFilmVolume(super.scope, this.level);
   final int level;
@@ -3162,10 +3162,9 @@ class NoLongerAdminRead extends ChannelInput {
 
 /// What a notification does on this device. Only the given choice changes.
 class SetMessageAlerts extends ChannelInput {
-  const SetMessageAlerts(super.scope, {this.sound, this.text, this.hideOffer});
+  const SetMessageAlerts(super.scope, {this.sound, this.text});
   final bool? sound;
   final bool? text;
-  final bool? hideOffer;
 }
 
 /// The latest result for this opening of the profile. A failed read has
@@ -4948,17 +4947,11 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         s.channelPrefs = s.channelPrefs.copyWith(externalMedia: enabled);
         s.previewEpoch++;
       }
-    case SetMessageAlerts(
-      :final scope,
-      :final sound,
-      :final text,
-      :final hideOffer,
-    ):
+    case SetMessageAlerts(:final scope, :final sound, :final text):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.copyWith(
           messageSound: sound,
           messageText: text,
-          hideNotificationOffer: hideOffer,
         );
       }
     case NoLongerAdminRead(:final scope):
@@ -4968,6 +4961,11 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case SetVoiceEffect(:final scope, :final effect, :final enabled):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.switched({effect: enabled});
+      }
+    case SetNoiseChoice(:final scope, :final choice):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.switched(choice.switches);
+        if (choice != NoiseChoice.strong) s.noiseGaveUp = null;
       }
     case SetSpeechMark(:final scope, :final mark):
       if (scope == s.channelScope && mark != s.channelPrefs.speechMark) {

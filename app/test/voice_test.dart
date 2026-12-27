@@ -13,14 +13,17 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, integers, sampled;
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/core/voice.dart';
+import 'package:lalia/core/voice_runner.dart' show AudioDevices;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart'
     show
+        DevicesListed,
         DismissVoiceNotice,
         DoVoice,
         FilmRooms,
         OpenSettings,
-        SetVoiceEffect,
+        SelectChat,
+        SetNoiseChoice,
         VoiceControls,
         VoiceEnded,
         VoiceTold,
@@ -93,6 +96,7 @@ const _weights = {
   'the worker sends or stops': 10,
   'take somebody': 14,
   'press a switch': 8,
+  'choose noise suppression': 6,
   'drag on': 8,
 };
 
@@ -103,10 +107,8 @@ VoiceTold _audio(
   Way way = Way.hold,
   Sound sound = Sound.running,
   List<Person>? there,
-  String? share,
-  VoiceNoticeDto? notice,
-}) {
-  final Told told = (
+}) => VoiceTold(
+  viewOf((
     mine: (
       join: join,
       place: _general,
@@ -115,7 +117,7 @@ VoiceTold _audio(
       unheard: null,
       muted: false,
       sound: sound,
-      share: share,
+      share: null,
       shareSound: null,
     ),
     people: {_general: ?there},
@@ -124,9 +126,8 @@ VoiceTold _audio(
     notice: null,
     way: way,
     muted: false,
-  );
-  return VoiceTold(viewOf(told, notice: notice));
-}
+  )),
+);
 
 const Told _nowhere = (
   mine: null,
@@ -211,6 +212,8 @@ class _World {
 
   /// What the sound worker was asked for last, and what it does.
   List<Object?> wished = const [], inForce = const [];
+  final retries = <Object?>[];
+  var _tries = 0, _effectCalls = 0;
   VoiceNoticeDto? notice;
   var way = Way.speak;
 
@@ -251,7 +254,11 @@ class _World {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_runner, (
       call,
     ) async {
-      if (call.method == 'effects') wished = call.arguments as List<Object?>;
+      if (call.method == 'effects') {
+        _effectCalls++;
+        wished = call.arguments as List<Object?>;
+      }
+      if (call.method == 'tryStrong') retries.add(call.arguments);
       if (call.method == 'threshold') wishedMark = call.arguments as int?;
       if (call.method == 'signs') {
         // It answers from another thread, never within the call.
@@ -519,13 +526,19 @@ class _World {
       else
         'close the voice settings': closePanel,
       // From wherever the panel is, as it seldom stays open for long.
-      if (panel != Panel.places)
+      if (panel != Panel.places) ...{
         'press a switch': () => _pressSwitch(twice: tc.draw(booleans())),
+        'choose noise suppression': () {
+          final others = Noise.values.where((n) => n != screen.noise);
+          return _chooseNoise(tc.draw(sampled(others.toList())));
+        },
+      },
       if (there.isNotEmpty &&
           dragging == null &&
           (panel == Panel.places || screen.placesOffered))
         'take somebody': _take,
       if (panel == Panel.switches) ...{
+        if (screen.failure != null) 'try Strong again': _retry,
         'choose a way': () async {
           final to = tc.draw(sampled(Way.values));
           did('  ${to.words}');
@@ -680,11 +693,34 @@ class _World {
     await tester.pumpAndSettle();
     compare();
     if (screen.panel != Panel.places) {
+      if (screen.noise != Noise.strong) await _chooseNoise(Noise.strong);
+      final (first, second) = tc.draw(sampled([(2, 3), (3, 2)]));
+      await _noiseIs(first);
+      compare();
+      // An unrelated switch must neither retry Strong nor end the warning.
       did('press a switch twice');
       await _pressSwitch(twice: true);
       compare();
-      // While the panel is open.
-      await _noiseIs(tc.draw(integers(min: 2, max: 3)));
+      for (final (state, other) in [(first, second), (second, first)]) {
+        await _retry();
+        compare();
+        await _noiseIs(state == 2 ? 0 : 1);
+        compare();
+        await _noiseIs(state);
+        compare();
+        final choice = state == 2 ? Noise.simple : Noise.none;
+        await _chooseNoise(choice);
+        compare();
+        // A failure still in flight must not disable the next choice.
+        await _noiseIs(state);
+        compare();
+        await _chooseNoise(Noise.strong);
+        compare();
+        _reach('late failure after ${choice.words}');
+        await _noiseIs(other);
+        compare();
+      }
+      await _noiseIs(4);
       compare();
     }
     if (screen.movable.isEmpty) {
@@ -761,9 +797,26 @@ class _World {
     }
   }
 
+  Future<void> _chooseNoise(Noise choice) async {
+    if (screen.panel == Panel.closed) await _openPanel();
+    did('  noise suppression: ${choice.words}');
+    await _inPanel(find.text(choice.words));
+    screen.chooseNoise(choice);
+  }
+
+  Future<void> _retry() async {
+    final why = screen.failure!;
+    did('  try Strong again after ${why.name}');
+    final before = _effectCalls;
+    await _inPanel(tryStrong);
+    _tries++;
+    expect(_effectCalls, before, reason: 'retry leaves the wish alone');
+    _reach('retry Strong after ${why.name}');
+  }
+
   Future<void> _noiseIs(int state) async {
     did('  the strong noise suppression: $state');
-    screen.noise = state;
+    screen.hearNoise(state);
     await _tell(tester, 'noise', [state]);
     await tester.pumpAndSettle();
   }
@@ -809,7 +862,7 @@ class _World {
     screen.worker = (
       on: {
         for (final e in Effect.values)
-          if (inForce[e.index] == true) e,
+          if (inForce[e.bit] == true) e,
       },
       channels: channels,
       microphones: failed ? null : mic,
@@ -1111,7 +1164,7 @@ class _World {
           },
         if (screen.told?.mine != null)
           'the strong noise suppression runs or gives up': () =>
-              _noiseIs(tc.draw(integers(min: 0, max: 3))),
+              _noiseIs(tc.draw(integers(min: 0, max: 4))),
         if (screen.told?.mine case final here?)
           'somebody speaks or stops': () async {
             final there = [
@@ -1360,8 +1413,9 @@ class _World {
       );
     }
     expect(panelOn(tester), screen.panelWords(), reason: 'the panel');
+    expect(retries, List<Object?>.filled(_tries, null));
     if (screen.told?.mine != null) {
-      expect(wished, [for (final e in Effect.values) screen.on.contains(e)]);
+      expect(wished, screen.effects);
       expect(wishedMark, screen.mark);
     }
     if (screen.panel == Panel.places) {
@@ -1572,6 +1626,10 @@ void main() {
       debugPrint('$steps deeds, $_reached');
       expect(_reached.keys.toSet(), {
         'a second press before the worker has done the first',
+        'retry Strong after tooSlow',
+        'retry Strong after broken',
+        'late failure after Simple',
+        'late failure after None',
         'the focus goes during a drag',
         'a drag goes on without the focus',
         'another way while the key is held',
@@ -1586,6 +1644,46 @@ void main() {
     variant: onLinux,
     timeout: const Timeout(Duration(minutes: 20)),
   );
+
+  testWidgets('join words follow the microphone list', (tester) async {
+    final core = StagedVoice();
+    final store = await pumpApp(tester, core: core);
+    core.out.add(network(_chats));
+    core.told.add(viewOf(_nowhere));
+    await tester.pumpAndSettle();
+    const hold = 'Your microphone is on only while you hold F9.';
+    expect(find.byTooltip('Join voice. $hold'), findsOneWidget);
+    expect(store.state.joinFilmWords, hold);
+
+    store.dispatch(SelectChat(_dm));
+    const absent =
+        'You join without a microphone. '
+        'You hear the others, but they cannot hear you.';
+    for (final way in Way.values) {
+      store.dispatch(_audio(1, Mic.off, way: way));
+      await tester.pumpAndSettle();
+      final usual = switch (way) {
+        Way.hold => hold,
+        Way.speak =>
+          'You join with your microphone on. It sends when you speak.',
+        Way.always =>
+          'You join with your microphone on. It sends all the time.',
+      };
+      for (final (hasMic, words) in [
+        (null, usual),
+        (false, absent),
+        (true, usual),
+      ]) {
+        store.dispatch(DevicesListed(microphones: hasMic, speaker: true));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Join voice. $words'), findsOneWidget);
+        expect(
+          store.state.joinFilmWords,
+          'You leave the voice of General. $words',
+        );
+      }
+    }
+  }, variant: onLinux);
 
   testWidgets('Space holds only on the talk button', (tester) async {
     final core = StagedVoice();
@@ -1673,8 +1771,9 @@ void main() {
     muted: false,
   );
   testWidgets(
-    'only the Windows voice trial offers a call without the Linux player',
+    'only the Windows voice trial offers a call, with rooms if films ship',
     (tester) async {
+      const films = windowsVoice && bool.fromEnvironment('LALIA_WINDOWS_FILMS');
       final core = StagedVoice();
       final store = await pumpApp(tester, core: core);
       core.out.add(network(_chats));
@@ -1682,7 +1781,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.state.hasSound, windowsVoice);
       expect(store.state.canJoinVoice(_general), windowsVoice);
-      expect(store.state.canStartFilmIn(_general), isFalse);
+      expect(store.state.canStartFilmIn(_general), films);
       if (windowsVoice) {
         store.dispatch(_audio(1, Mic.off));
         await tester.pumpAndSettle();
@@ -1693,17 +1792,18 @@ void main() {
       core.told.add(viewOf(withMira, hasWorker: false));
       await tester.pumpAndSettle();
       expect(store.state.canJoinVoice(_general), isFalse);
+      expect(store.state.canStartFilmIn(_general), isFalse);
       expect(find.byType(VoiceAudio), findsNothing);
       expect(find.textContaining('cannot do voice yet'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
-  const macVoice = bool.fromEnvironment('LALIA_MAC_VOICE');
-  const films = macVoice && bool.fromEnvironment('LALIA_MAC_FILMS');
   testWidgets(
     'only the Mac voice trial offers a call, and only with a sound worker',
     (tester) async {
+      const macVoice = bool.fromEnvironment('LALIA_MAC_VOICE');
+      const films = macVoice && bool.fromEnvironment('LALIA_MAC_FILMS');
       final core = StagedVoice();
       final store = await pumpApp(tester, core: core);
       core.out.add(network(_chats));
@@ -1719,10 +1819,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(byId('voice:leave'), findsOneWidget);
         expect(find.byType(VoiceAudio), findsOneWidget);
-        expect(
-          byId('voice:share a screen or window'),
-          films ? findsOneWidget : findsNothing,
-        );
+        expect(byId('voice:share a screen or window'), findsNothing);
         expect(find.text('Watch'), films ? findsOneWidget : findsNothing);
         if (films) {
           await tester.tap(find.text('Watch'));
@@ -1746,56 +1843,6 @@ void main() {
       expect(byId(ident('voice-join', _general)), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
-  );
-
-  testWidgets(
-    'a picker failure stays visible until I try again, keeping my draft',
-    (tester) async {
-      const failure =
-          'macOS did not open the dialog for choosing a screen or window. '
-          'Try again';
-      final notice = VoiceNoticeDto(
-        number: BigInt.one,
-        kind: VoiceNoticeKindDto.shareFailed,
-        reason: failure,
-      );
-      final core = StagedVoice();
-      final store = await pumpApp(tester, core: core);
-      core.out.add(network(_chats));
-      store.dispatch(_audio(1, Mic.off));
-      await tester.pumpAndSettle();
-      await tester.enterText(composer(_general), 'unsent');
-      await tester.pumpAndSettle();
-
-      final start = byId('voice:share a screen or window');
-      final stop = byId('voice:stop sharing');
-      await tester.tap(start);
-      expect(core.done.last, isA<ShareScreen>());
-      store.dispatch(_audio(1, Mic.off, share: ''));
-      await tester.pumpAndSettle();
-      expect(stop, findsOneWidget);
-      expect(start, findsNothing);
-
-      store.dispatch(_audio(1, Mic.off, notice: notice));
-      await tester.pumpAndSettle();
-      final words = find.text('You are not sharing: $failure.');
-      expect(words, findsOneWidget);
-      store.dispatch(_audio(1, Mic.off));
-      await tester.pump(const Duration(minutes: 1));
-      expect(beginningOf(words), findsOneWidget);
-
-      await tester.tap(start);
-      store.dispatch(_audio(1, Mic.off, share: 'Jo watches', notice: notice));
-      await tester.pumpAndSettle();
-      expect(words, findsNothing);
-      expect(find.text('You are sharing · Jo watches'), findsOneWidget);
-      expect(byId('voice:share sound'), findsNothing);
-      await tester.tap(stop);
-      expect(core.done.map(_words), ['share', 'share', 'stop share']);
-      expect(store.state.conv(_general).draft, 'unsent');
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
-    skip: !films,
   );
 
   testWidgets('large words leave the buttons in sight', (tester) async {
@@ -2003,7 +2050,7 @@ void main() {
     await leave(Sound.running);
     await _tellDevices(
       tester,
-      _devicesOf(1, const [false, true, true, true], failed: true),
+      _devicesOf(1, const [false, true, true, true, true], failed: true),
     );
     final after = await leave(Sound.starting);
     expect(textsIn(byId('voice-status')).single, contains("Can't read"));
@@ -2166,7 +2213,7 @@ void main() {
           tester,
           _devicesOf(
             1,
-            const [false, true, true, true],
+            const [false, true, true, true, true],
             // None while the call waits for a speaker.
             channels: all || tc.draw(booleans()) ? 0 : 2,
           ),
@@ -2196,8 +2243,21 @@ void main() {
     (t) async {
       final messenger = t.binding.defaultBinaryMessenger;
       final applied = <Object?>[], effects = <Object?>[];
-      const allOn = [true, true, true, true];
-      const atFirst = [false, true, true, true];
+      const allOn = [true, true, true, true, true];
+      const atFirst = [false, true, true, true, true];
+      const simple = [false, true, true, true, false];
+      final older = _devicesOf(1, const [false, true, true, true]);
+      const usual = {
+        VoiceEffect.noise,
+        VoiceEffect.level,
+        VoiceEffect.positional,
+      };
+      expect(AudioDevices.read(older), isNull);
+      expect(AudioDevices.read(_devicesOf(1, atFirst))!.effects, {
+        ...usual,
+        VoiceEffect.strong,
+      });
+      expect(AudioDevices.read(_devicesOf(1, simple))!.effects, usual);
       List<Object?>? calls = _devicesOf(1, allOn);
       Future<void>? beforeDevices;
       Future<void> Function() beforeAnswer = () async {};
@@ -2254,7 +2314,7 @@ void main() {
       expect(applied, isEmpty);
       await press('Headset · USB');
       // Another switch in force is no other list, and the choice stays.
-      await update(_devicesOf(3, [false, true, true, true], mic: false));
+      await update(_devicesOf(3, simple, mic: false));
       expect(find.text('Hold to talk (F9)').hitTestable(), findsOneWidget);
       expect(find.byTooltip('Leave').hitTestable(), findsOneWidget);
       await press('Apply and mute');
@@ -2313,7 +2373,7 @@ void main() {
         false,
       ];
       store.dispatch(
-        SetVoiceEffect(store.state.channelScope, VoiceEffect.noise, false),
+        SetNoiseChoice(store.state.channelScope, NoiseChoice.none),
       );
       await t.pumpAndSettle();
       store.dispatch(_audio(2, Mic.off));
@@ -2323,7 +2383,7 @@ void main() {
       expect(find.byTooltip('Audio'), findsNothing);
       expect(applied, hasLength(2));
       // A switch acts at once, and the next join hears of it too.
-      const noiseOff = [false, false, true, true];
+      const noiseOff = [false, false, true, true, true];
       expect(effects, [atFirst, noiseOff, noiseOff]);
       // What came by itself is newer than the answer to a question.
       final asked = Completer<void>();
@@ -2336,7 +2396,9 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byTooltip('Voice settings'));
       await t.pumpAndSettle();
-      expect(panelOn(t), contains('Noise suppression off'));
+      expect(panelOn(t), contains('None chosen'));
+      // Unlike the noise choice, the switch shows which answer won.
+      expect(panelOn(t), contains('${Effect.echo.words} off'));
       // Another device mutes only where the microphone waits for a press.
       await t.tap(find.byTooltip('Voice settings'));
       store.dispatch(_audio(3, Mic.on, way: Way.speak));
@@ -2373,6 +2435,17 @@ void main() {
       await t.pumpAndSettle();
       await press('Apply');
       expect(applied.last, [1, 8, 0xffffffff, 0xffffffff]);
+      // Even if the last device list says Strong, a new join must never
+      // ask for it when the saved choice is Simple.
+      store.dispatch(
+        SetNoiseChoice(store.state.channelScope, NoiseChoice.simple),
+      );
+      await t.pumpAndSettle();
+      expect(effects.last, simple);
+      effects.clear();
+      store.dispatch(_audio(4, Mic.off));
+      await t.pumpAndSettle();
+      expect(effects, [simple]);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );

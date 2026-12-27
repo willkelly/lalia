@@ -11,6 +11,17 @@
 #include "wasapi_events.h"
 #include "wasapi_packets.h"
 
+namespace wasapi {
+static unsigned reports;
+static MicStage reported;
+static HRESULT failure;
+void mic_failure(MicStage stage, HRESULT result) {
+  ++reports;
+  reported = stage;
+  failure = result;
+}
+}  // namespace wasapi
+
 namespace {
 using namespace wasapi;
 using Microsoft::WRL::Make;
@@ -190,6 +201,68 @@ void playback() {
         "wrong delay after underrun");
 }
 
+struct Watch {
+  std::shared_ptr<AccessChange> change = std::make_shared<AccessChange>();
+  MicStage fault = MicStage::factory;
+  HRESULT error = S_OK;
+  bool active = false;
+
+  HRESULT step(MicStage stage) {
+    if (stage == fault && FAILED(error)) return error;
+    if (stage == MicStage::subscribe) active = true;
+    return S_OK;
+  }
+  void unwatch() { active = false; }
+  bool watching() const { return active; }
+};
+
+void microphone() {
+  for (const auto stage : {MicStage::factory, MicStage::information,
+                           MicStage::handler, MicStage::subscribe,
+                           MicStage::status}) {
+    for (const HRESULT result : {REGDB_E_CLASSNOTREG, E_NOTIMPL, E_FAIL,
+                                 E_OUTOFMEMORY, E_ACCESSDENIED}) {
+      Watch watch;
+      watch.fault = stage;
+      watch.error = result;
+      reports = 0;
+      unsigned opened = 0;
+      const auto answer = open_input(watch, [&] {
+        ++opened;
+        return S_OK;
+      });
+      const bool denied = result == E_ACCESSDENIED;
+      check(answer == (denied ? E_ACCESSDENIED : S_OK) &&
+                opened == (denied ? 0u : 1u) && !watch.watching(),
+            "watch decided an opening without a denial");
+      check(reports == 1 && reported == stage && failure == result,
+            "watch failure missing or repeated");
+    }
+  }
+  Watch broken;
+  broken.error = E_NOTIMPL;
+  check(open_input(broken, [] { return AUDCLNT_E_UNSUPPORTED_FORMAT; }) ==
+            AUDCLNT_E_UNSUPPORTED_FORMAT,
+        "lost the actual WASAPI result");
+  for (const auto status : {devices::DeviceAccessStatus_DeniedByUser,
+                            devices::DeviceAccessStatus_DeniedBySystem}) {
+    Watch watch;
+    check(open_input(watch, [] { return S_OK; }) == S_OK && watch.watching(),
+          "watch did not start");
+    watch.change->changed(S_OK, status);
+    check(access_update(watch) == E_ACCESSDENIED && watch.change->denied,
+          "late denial did not end capture");
+  }
+  Watch lost;
+  check(open_input(lost, [] { return S_OK; }) == S_OK, "watch failed");
+  reports = 0;
+  lost.change->changed(E_NOTIMPL, devices::DeviceAccessStatus_DeniedByUser);
+  check(access_update(lost) == S_OK && !lost.watching() &&
+            access_update(lost) == S_OK && reports == 1 &&
+            reported == MicStage::changed && failure == E_NOTIMPL,
+        "unreadable notification stopped capture or kept waking it");
+}
+
 void events() {
   AccessChange first, next;
   first.changed(S_OK, devices::DeviceAccessStatus_DeniedBySystem);
@@ -233,5 +306,6 @@ int main() {
   errors();
   playback();
   events();
+  microphone();
   std::puts("WASAPI: 12000 synthetic packet turns, errors, clocks and events");
 }

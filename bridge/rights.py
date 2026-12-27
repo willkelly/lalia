@@ -13,6 +13,7 @@ import json
 import sys
 
 
+USER_AGENT = "DiscordBot (https://discord.com/developers, Lalia-1.0)"
 # The application's flags for that right: for a bot on 100 servers or more, and for a smaller one.
 BITS = {18: "for a bot on 100 servers or more", 19: "for a smaller bot"}
 REFUSED = {
@@ -33,7 +34,7 @@ def request(token, path, *, connection=http.client.HTTPSConnection):
     with closing(connection("discord.com", timeout=20)) as client:
         client.request("GET", "/api/v10" + path, headers={
             "Authorization": "Bot " + token,
-            "User-Agent": "DiscordBot (https://discord.com/developers, Lalia-1.0)",
+            "User-Agent": USER_AGENT,
         })
         with client.getresponse() as response:
             limit = 16 * 1024 * 1024

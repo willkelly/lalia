@@ -1,5 +1,0 @@
-License: BSD-2-Clause and BSD-3-Clause
-Source: https://gstreamer.freedesktop.org/src/orc/orc-0.4.42.tar.xz SHA-256 7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c
-Files: liborc-0.4.0.dylib
-
-4f5dabb1b44bb6fc5cd53820b1f103147ad61b395a57903991325bd1b85d97bf orc/COPYING

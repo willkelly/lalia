@@ -1,11 +1,62 @@
 // Where the profiles are on each system. The workflow for the desktop apps runs
 // this on all three, because Windows keeps a file that is open somewhere.
+import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show FlutterError, PlatformDispatcher;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/open_io.dart';
+
+// The walk needs FILE_LIST_DIRECTORY. A handle that denies read sharing
+// blocks it even when the test process can restore access rules.
+Future<void> _hold(Directory folder, Future<void> Function() open) async {
+  final kernel = DynamicLibrary.open('kernel32.dll');
+  final create = kernel
+      .lookupFunction<
+        IntPtr Function(
+          Pointer<Utf16>,
+          Uint32,
+          Uint32,
+          Pointer<Void>,
+          Uint32,
+          Uint32,
+          IntPtr,
+        ),
+        int Function(Pointer<Utf16>, int, int, Pointer<Void>, int, int, int)
+      >('CreateFileW');
+  final close = kernel
+      .lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
+  const listDirectory = 1, openExisting = 3, backupSemantics = 0x02000000;
+  final handle = using(
+    (arena) => create(
+      folder.path.toNativeUtf16(allocator: arena),
+      listDirectory,
+      0,
+      nullptr,
+      openExisting,
+      backupSemantics,
+      0,
+    ),
+  );
+  expect(handle, isNot(-1));
+  try {
+    expect(
+      folder.listSync,
+      throwsA(
+        isA<FileSystemException>().having(
+          (e) => e.osError?.errorCode,
+          'sharing violation',
+          32,
+        ),
+      ),
+    );
+    await open();
+  } finally {
+    expect(close(handle), 1);
+  }
+}
 
 void main() {
   test('the profiles are in the data folder of each system', () {
@@ -33,103 +84,113 @@ void main() {
     }
   });
 
-  test(
-    'Windows protects profiles before the log opens',
-    () async {
-      final tmp = Directory.systemTemp.createTempSync('lalia_profiles_');
-      addTearDown(() => tmp.deleteSync(recursive: true));
-      final parent = Directory('${tmp.path}\\data')..createSync();
-      final view = Link('${tmp.path}\\view')..createSync(parent.path);
-      final local = '${view.path}\\Local';
-      final script = File(
-        '../backend/api/tests/support/profile-rights.ps1',
-      ).readAsStringSync();
-      void rights(String entries) {
-        final result = Process.runSync(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', script],
-          environment: {
-            'LALIA_TEST_LOCAL': local,
-            'LALIA_TEST_ENTRIES': entries,
-          },
-        );
-        expect(result.exitCode, 0, reason: '${result.stderr}');
-      }
-
-      rights('create');
-      final env = {'LOCALAPPDATA': local, 'LALIA_V2_LOCAL_ONLY': '1'};
-      final other = Directory('$local\\other')..createSync();
-      final explicit = {'LALIA_V2_PROFILE': other.path};
-      expect(startProfile({...env, ...explicit}), other.path);
-      expect(startProfile(explicit), other.path);
-      expect(other.listSync(), isEmpty);
-      final all = '$local/lalia-profiles';
-      expect(Directory(all).existsSync(), isFalse);
-      rights('shared:other');
-
-      final before = (
-        FlutterError.onError,
-        PlatformDispatcher.instance.onError,
+  final needsWindows = Platform.isWindows
+      ? false
+      : 'needs Windows profile permissions';
+  test('Windows protects profiles before the log opens', () async {
+    final tmp = Directory.systemTemp.createTempSync('lalia_profiles_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final parent = Directory('${tmp.path}\\data')..createSync();
+    final view = Link('${tmp.path}\\view')..createSync(parent.path);
+    final local = '${view.path}\\Local';
+    final script = File(
+      '../backend/api/tests/support/profile-rights.ps1',
+    ).readAsStringSync();
+    void rights(String entries) {
+      final result = Process.runSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        environment: {'LALIA_TEST_LOCAL': local, 'LALIA_TEST_ENTRIES': entries},
       );
-      addTearDown(() {
-        FlutterError.onError = before.$1;
-        PlatformDispatcher.instance.onError = before.$2;
-      });
-      Future<void> opensWithWarning() async {
-        expect(await openCore(environment: env), isNull);
-        final log = File('$all/default-log.txt').readAsStringSync();
-        expect(
-          'could not restrict profile access'.allMatches(log),
-          hasLength(1),
-        );
-        expect(log, isNot(contains('blocked')));
-        expect(log, isNot(contains(local)));
-      }
+      expect(result.exitCode, 0, reason: '$entries: ${result.stderr}');
+    }
 
+    rights('create');
+    final env = {'LOCALAPPDATA': local, 'LALIA_V2_LOCAL_ONLY': '1'};
+    final other = Directory('$local\\other')..createSync();
+    final explicit = {'LALIA_V2_PROFILE': other.path};
+    expect(startProfile({...env, ...explicit}), other.path);
+    expect(startProfile(explicit), other.path);
+    expect(other.listSync(), isEmpty);
+    final all = '$local/lalia-profiles';
+    expect(Directory(all).existsSync(), isFalse);
+    rights('shared:other');
+
+    final before = (FlutterError.onError, PlatformDispatcher.instance.onError);
+    addTearDown(() {
+      FlutterError.onError = before.$1;
+      PlatformDispatcher.instance.onError = before.$2;
+    });
+    Future<void> opensWithWarning(String cause, String entries) async {
+      expect(await openCore(environment: env), isNull, reason: cause);
+      // Check what actually happened to the permissions independently of
+      // the log. In particular, the blocked child must have stopped the
+      // repair of the root, but not the repair of its sibling.
+      rights(entries);
+      final log = File('$all/default-log.txt').readAsStringSync();
+      expect(log.contains(' app start '), isTrue, reason: '$cause: log start');
+      expect(
+        'could not restrict profile access'.allMatches(log),
+        hasLength(1),
+        reason: cause,
+      );
+      expect(log, isNot(contains('blocked')));
+      expect(log, isNot(contains(local)));
+    }
+
+    expect(startProfile(env), '$all/default');
+    expect(Directory(all).listSync(), isEmpty);
+    rights('lalia-profiles');
+    File('$all/nested/file').createSync(recursive: true);
+    rights('lalia-profiles/nested;lalia-profiles/nested/file');
+    Directory(all).deleteSync(recursive: true);
+    final redirected = Link(all)..createSync(other.path);
+    try {
+      await opensWithWarning(
+        'linked root',
+        'shared:other;shared:other/default-log.txt',
+      );
+    } finally {
+      redirected.deleteSync();
+    }
+    // Refuse the first entry in the directory's own enumeration order.
+    File('$all/blocked-a/file').createSync(recursive: true);
+    File('$all/blocked-b/file').createSync(recursive: true);
+    final [blocked, next] = Directory(all).listSync();
+    String name(FileSystemEntity dir) =>
+        dir.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
+    final first = 'lalia-profiles/${name(blocked)}';
+    final second = 'lalia-profiles/${name(next)}';
+    final unchanged = 'shared:lalia-profiles;shared:$first;shared:$first/file';
+    rights('$unchanged;shared:$second;shared:$second/file');
+    await _hold(
+      Directory(blocked.path),
+      () => opensWithWarning(
+        'blocked child',
+        'shared:lalia-profiles;$second;$second/file',
+      ),
+    );
+    rights(unchanged);
+    final old = File('$all/default/backup-old/data')
+      ..createSync(recursive: true);
+    final link = Link('$all/elsewhere')..createSync(other.path);
+    try {
       expect(startProfile(env), '$all/default');
-      expect(Directory(all).listSync(), isEmpty);
-      rights('lalia-profiles');
-      File('$all/nested/file').createSync(recursive: true);
-      rights('lalia-profiles/nested;lalia-profiles/nested/file');
-      Directory(all).deleteSync(recursive: true);
-      final redirected = Link(all)..createSync(other.path);
-      try {
-        await opensWithWarning();
-        rights('shared:other;shared:other/default-log.txt');
-      } finally {
-        redirected.deleteSync();
-      }
-      // Refuse the first entry in the directory's own enumeration order.
-      File('$all/blocked-a').createSync(recursive: true);
-      File('$all/blocked-b').createSync();
-      final [blocked, next] = Directory(all).listSync();
-      rights('block:${blocked.uri.pathSegments.last}');
-      await opensWithWarning();
       rights(
-        'shared:lalia-profiles;lalia-profiles/${next.uri.pathSegments.last}',
+        'shared:other;lalia-profiles;$first;$first/file;'
+        'lalia-profiles/default/backup-old/data',
       );
-      blocked.deleteSync();
-      final old = File('$all/default/backup-old/data')
-        ..createSync(recursive: true);
-      final link = Link('$all/elsewhere')..createSync(other.path);
-      try {
-        expect(startProfile(env), '$all/default');
-        rights(
-          'shared:other;lalia-profiles;lalia-profiles/default/backup-old/data',
-        );
-        expect(old.existsSync(), isTrue);
-      } finally {
-        link.deleteSync();
-      }
-      Directory('$all/second').createSync();
-      await chooseProfile(env, '$all/second');
-      rights(
-        'lalia-profiles;lalia-profiles/default;lalia-profiles/default-log.txt;'
-        'lalia-profiles/default/lalia.sqlite3.writer;lalia-profiles/current-1-second',
-      );
-    },
-    skip: Platform.isWindows ? false : 'needs Windows profile permissions',
-  );
+      expect(old.existsSync(), isTrue);
+    } finally {
+      link.deleteSync();
+    }
+    Directory('$all/second').createSync();
+    await chooseProfile(env, '$all/second');
+    rights(
+      'lalia-profiles;lalia-profiles/default;lalia-profiles/default-log.txt;'
+      'lalia-profiles/default/lalia.sqlite3.writer;lalia-profiles/current-1-second',
+    );
+  }, skip: needsWindows);
 
   test('only the default profiles directory becomes private', () {
     final home = Directory.systemTemp.createTempSync('lalia_profiles_');

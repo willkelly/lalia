@@ -122,7 +122,7 @@ class Pasting {
   Pasting(this.chat, this.start, this.end);
   final String chat;
   int start, end;
-  var sent = false;
+  var sent = false, gone = false;
 
   /// The text from [from] to [to] has made way for [length] characters.
   void moves(int from, int to, int length) {
@@ -168,12 +168,8 @@ class ChooseModel {
   /// The time in the name of what came without a valid one.
   final String at;
   String active;
-  var readOnly = false;
-  String? withdrawn;
-  bool mayWriteIn(String chat) => !readOnly && chat != withdrawn;
-  bool get mayWrite => mayWriteIn(active);
+  var mayWrite = true;
   final Map<String, String> draft = {};
-  final Map<String, List<String>> putAside = {};
   final List<Waits> all = [];
   final List<Question> open = [];
 
@@ -243,7 +239,7 @@ class ChooseModel {
     final problem = switch (thing.what) {
       What.tooMany => manyFiles,
       What.badName => nothingAdded,
-      _ when !mayWriteIn(chat) => notHere,
+      _ when !mayWrite => notHere,
       _ => null,
     };
     if (problem != null) return _none(chat, problem, stay: stay);
@@ -290,10 +286,8 @@ class ChooseModel {
 
   /// The desktop answers the oldest paste, whatever happened since it began.
   void paste(Thing thing) {
-    final Pasting(:chat, :start, :end, :sent) = pastings.removeAt(0);
-    // The history closes the pane and clears the field before withdrawing
-    // a chat other than the active one. A draft put aside keeps it available.
-    if (chat == withdrawn && chat != active && !putAside.containsKey(chat)) {
+    final Pasting(:chat, :start, :end, :sent, :gone) = pastings.removeAt(0);
+    if (gone) {
       said = goneMeanwhile;
       return;
     }
@@ -403,11 +397,7 @@ class ChooseModel {
     for (final q in sent.reading) {
       q.goes = null;
     }
-    if ((draft[sent.chat] ?? '').isEmpty) {
-      draft[sent.chat] = sent.text;
-    } else if (sent.text.isNotEmpty) {
-      (putAside[sent.chat] ??= []).add(sent.text);
-    }
+    if ((draft[sent.chat] ?? '').isEmpty) draft[sent.chat] = sent.text;
   }
 
   /// Whether the core can answer [q] now. A message waits for its files.

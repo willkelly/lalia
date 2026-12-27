@@ -184,55 +184,6 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 
-  testWidgets(
-    'Enter leaves the note candidate and its caret to the input method',
-    (t) async {
-      final (io, desk) = await open(t);
-      final field = t.widget<TextField>(find.byType(TextField));
-      const before = TextEditingValue(
-        text: 'abc',
-        selection: TextSelection(baseOffset: 2, extentOffset: 1),
-      );
-      const preview = TextEditingValue(
-        text: 'anic',
-        selection: TextSelection.collapsed(offset: 3),
-        composing: TextRange(start: 1, end: 3),
-      );
-      t.testTextInput.updateEditingValue(before);
-      // Windows reports VK_RETURN at both physical positions.
-      for (final key in [
-        PhysicalKeyboardKey.enter,
-        PhysicalKeyboardKey.numpadEnter,
-      ]) {
-        t.testTextInput.updateEditingValue(preview);
-        expect(field.controller!.value, preview);
-        const enter = LogicalKeyboardKey.enter;
-        expect(await simulateKeyDownEvent(enter, physicalKey: key), isFalse);
-        expect(await simulateKeyRepeatEvent(enter, physicalKey: key), isFalse);
-        await simulateKeyUpEvent(enter, physicalKey: key);
-        await t.pump();
-        expect(field.focusNode!.hasPrimaryFocus, isTrue);
-        expect(field.controller!.value, preview);
-        expect('${io.sent}', isEmpty);
-        final edit = key == PhysicalKeyboardKey.enter
-            ? before
-            : const TextEditingValue(
-                text: 'a你c',
-                selection: TextSelection.collapsed(offset: 2),
-              );
-        t.testTextInput.updateEditingValue(edit);
-        await t.pump();
-        expect(field.controller!.value, edit);
-        expect(desk.open!.text, edit.text);
-        expect('${io.sent}', isEmpty);
-      }
-    },
-    variant: TargetPlatformVariant({
-      TargetPlatform.windows,
-      TargetPlatform.macOS,
-    }),
-  );
-
   // How the person leaves the word, and what GTK then does with it.
   for (final leave in [
     'All notes',

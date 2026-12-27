@@ -9,10 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers, sampled;
-import 'package:lalia/core/core.dart' show DraftStore, SavedDraft;
 import 'package:lalia/core/protocol.dart' show Command, Snapshot;
-import 'package:lalia/core/reference_core.dart' show ReferenceCore;
-import 'package:lalia/ui/app.dart' show leaveChats;
 import 'package:lalia/ui/calendar_time.dart'
     show restOfDay, transcriptDivider, utcOffset;
 import 'package:lalia/ui/desktop_files.dart';
@@ -22,28 +19,8 @@ import 'package:lalia/ui/theme.dart' show Lalia;
 
 import 'support/app.dart';
 import 'support/hegel.dart';
-import 'support/time_zone.dart';
 
 const chat = '#general';
-
-/// Hold the shell in its closing state until the core refuses to leave.
-class _RefusingCore extends ReferenceCore implements DraftStore {
-  final answer = Completer<bool>();
-
-  @override
-  Future<bool> settled([Future<void> Function()? last]) => answer.future;
-  @override
-  Future<List<SavedDraft>> loadDrafts() async => [];
-  @override
-  Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {}
-  @override
-  Future<List<int>?> loadSettings() async => null;
-  @override
-  Future<void> saveSettings(
-    List<int> settings, {
-    required bool keepOld,
-  }) async {}
-}
 
 Future<void> drag(WidgetTester t, Offset from, Offset to) async {
   final g = await t.startGesture(from, kind: PointerDeviceKind.mouse);
@@ -187,139 +164,6 @@ void main() {
     expect(find.text('Yesterday, 15 Dec'), findsOneWidget);
     expect(find.text('Today, 15 Dec'), findsNothing);
   });
-
-  testWidgets(
-    'zone changes use each instant and replace the wake for midnight',
-    (t) async {
-      const hour = Duration.millisecondsPerHour;
-      final midnight = DateTime.utc(2026, 12, 15).millisecondsSinceEpoch;
-      final start = t.binding.clock.now();
-      var older = 0, current = 0;
-      final store = await pumpApp(
-        t,
-        calendarOffset: (ms) => ms < midnight ? older : current,
-        wallClock: () =>
-            midnight +
-            23 * hour -
-            10000 +
-            t.binding.clock.now().difference(start).inMilliseconds,
-      );
-      for (final (id, ts) in [('early', midnight - 1), ('late', midnight)]) {
-        store.dispatch(
-          Inject(
-            Command.incoming(
-              chat: chat,
-              id: id,
-              author: 'mira',
-              text: id,
-              ts: ts,
-            ),
-          ),
-        );
-      }
-      await t.pump();
-      await t.pump();
-      expect(find.text('Yesterday, 14 Dec'), findsOneWidget);
-      expect(find.text('Today, 15 Dec'), findsOneWidget);
-
-      // Today's rules are unchanged; only the earlier row moves.
-      older = hour;
-      await signalZone(t);
-      await signalZone(t);
-      await t.pump();
-      expect(find.text('00:59'), findsOneWidget);
-      expect(find.text('00:00'), findsOneWidget);
-      expect(find.text('Yesterday, 14 Dec'), findsNothing);
-      expect(find.text('Today, 15 Dec'), findsOneWidget);
-      older = -hour;
-      await signalZone(t);
-      older = 0;
-      await signalZone(t);
-      await t.pump();
-      expect(find.text('23:59'), findsOneWidget);
-      expect(find.text('Yesterday, 14 Dec'), findsOneWidget);
-
-      store.dispatch(const WindowFocusChanged(false));
-      await t.pump();
-      older = hour; // No notice while the window was away.
-      store.dispatch(const WindowFocusChanged(true));
-      await t.pump();
-      expect(find.text('00:59'), findsOneWidget);
-      expect(find.text('Yesterday, 14 Dec'), findsNothing);
-
-      current = hour;
-      await signalZone(t);
-      await t.pump();
-      expect(find.text('01:00'), findsOneWidget);
-      await t.pump(const Duration(seconds: 9));
-      expect(find.text('Today, 15 Dec'), findsOneWidget);
-      await t.pump(const Duration(seconds: 1));
-      await t.pump();
-      expect(find.text('Yesterday, 15 Dec'), findsOneWidget);
-      expect(find.text('Today, 15 Dec'), findsNothing);
-      expect(find.text('early'), findsOneWidget);
-      expect(find.text('late'), findsOneWidget);
-    },
-    variant: zonePlatforms,
-  );
-
-  testWidgets(
-    'a refused close rereads the zone and only the new shell gets later calls',
-    (t) async {
-      final core = _RefusingCore();
-      final noon = DateTime.utc(2026, 12, 15, 12).millisecondsSinceEpoch;
-      var offset = 0;
-      final old = await pumpApp(
-        t,
-        core: core,
-        calendarOffset: (_) => offset,
-        wallClock: () => noon,
-      );
-      final incoming = Inject(
-        Command.incoming(
-          chat: chat,
-          id: 'noon',
-          author: 'mira',
-          text: 'at noon',
-          ts: noon,
-        ),
-      );
-      old.dispatch(incoming);
-      await t.pumpAndSettle();
-      expect(find.text('12:00'), findsOneWidget);
-      final leaving = leaveChats(
-        old,
-        'Leave',
-        () => fail('Close should have been refused'),
-        restart: 'Restart',
-      );
-      await t.pump();
-      offset = Duration.millisecondsPerHour;
-      await signalZone(t);
-      expect(old.zoneRevision, 0);
-      core.answer.complete(false);
-      await t.pumpAndSettle();
-      await leaving;
-      expect(find.text('13:00'), findsOneWidget);
-
-      final live = await pumpApp(
-        t,
-        calendarOffset: (_) => offset,
-        wallClock: () => noon,
-      );
-      live.dispatch(incoming);
-      await t.pumpAndSettle();
-      expect(find.text('13:00'), findsOneWidget);
-      offset = 0;
-      await signalZone(t);
-      await t.pump();
-      expect(find.text('12:00'), findsOneWidget);
-      expect(find.text('13:00'), findsNothing);
-      expect(old.zoneRevision, 0);
-      expect(live.zoneRevision, 1);
-    },
-    variant: zonePlatforms,
-  );
 
   testWidgets(
     'a composer mouse selection owns PRIMARY until its draft changes',
@@ -531,14 +375,11 @@ void main() {
 
   testWidgets('a relative sign changes while its reader is idle', (t) async {
     final start = t.binding.clock.now();
-    var zone = 0;
     final store = await pumpApp(
       t,
-      calendarOffset: (_) => zone,
       wallClock: () => t.binding.clock.now().difference(start).inMilliseconds,
     );
     say(store, chat, 'soon', '<t:2:R>');
-    say(store, chat, 'local', '<t:3600:T>');
     final core = store.state.core;
     store.dispatch(
       CoreSnapshot(
@@ -561,12 +402,6 @@ void main() {
       ),
     );
     await t.pump();
-    expect(find.text('in 2 seconds'), findsOneWidget);
-    expect(find.text('01:00:00'), findsOneWidget);
-    zone = Duration.millisecondsPerHour;
-    await signalZone(t);
-    await t.pump();
-    expect(find.text('02:00:00'), findsOneWidget);
     expect(find.text('in 2 seconds'), findsOneWidget);
     await t.pump(const Duration(seconds: 2));
     expect(find.text('now'), findsOneWidget);

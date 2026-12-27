@@ -322,10 +322,7 @@ impl History {
     /// is given out again.
     async fn choose(&mut self, i: usize, app: Option<u8>, seen: &mut Seen) {
         let Peer { voice, node, .. } = &mut self.peers[i];
-        let send = |app: Option<u8>| {
-            node.voice()
-                .send(Command::ShareSound(app.map(program), None))
-        };
+        let send = |app: Option<u8>| node.voice().send(Command::ShareSound(app.map(program)));
         let mine = voice.mine.as_mut();
         let share = mine.and_then(|m| m.screens.share.as_mut());
         let Some(share) = share.filter(|s| s.painted.is_some()) else {

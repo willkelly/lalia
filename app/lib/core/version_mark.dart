@@ -115,7 +115,7 @@ class VersionMarks {
   VersionNotice? putAsideNotice() {
     final failed = [
       for (final entry in Directory(_versions).listSync())
-        if (entry.path.split('/').last.split('.') case [final name, 'failed'])
+        if (entry.uri.pathSegments.last.split('.') case [final name, 'failed'])
           if (int.tryParse(name) case final version? when version > _own)
             if (!_mark(version, 'chosen').existsSync() &&
                 File('$_versions/$version/start.sh').existsSync())

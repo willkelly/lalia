@@ -59,8 +59,8 @@ case "$*" in
 esac
 '''
 
-# Hold the store question open until the bridge stops. In the failure
-# case let the bridge try to save the answer, then wait for the signal.
+# Hold the store question open until the bridge stops. For either failure
+# wait for the signal once the bridge has begun closing.
 DRIVER = r'''
 import pathlib, signal, socket, sqlite3, sys
 said = socket.socket(socket.AF_UNIX)
@@ -70,11 +70,14 @@ def note(what):
 signal.signal(signal.SIGINT, lambda *_: note("interrupted"))
 note("begins")
 folder = pathlib.Path(sys.argv[2])
-fail = (folder / "fail").exists()
+failure = (folder / "failure").read_text()
 for line in sys.stdin:
     if line == "store\n":
         note("is up")
-        if not fail:
+        if not failure:
+            continue
+        if failure == "empty":
+            print("ok", flush=True)
             continue
         with sqlite3.connect(folder / "spool/spool.sqlite3") as db:
             db.execute("CREATE TRIGGER IF NOT EXISTS fail BEFORE INSERT ON store "
@@ -82,7 +85,7 @@ for line in sys.stdin:
         print("store synthetic 0\nok", flush=True)
     else:
         print("room 100\nok" if line == "room\n" else "ok", flush=True)
-if fail:
+if failure:
     note("closing")
     assert said.recv(1) == b"x"
 note("ends in order")
@@ -290,18 +293,20 @@ class BridgeScript(unittest.TestCase):
                 "flags": 0, "last_message_id": None, "permission_overwrites": []}),))
 
     def test_the_bridge_stops_in_order_and_goes_on(self):
-        self.stop_bridge(fail=False)
+        self.stop_bridge()
 
     def test_a_stop_while_closing_does_not_hide_a_store_failure(self):
-        self.stop_bridge(fail=True)
+        self.stop_bridge("write")
 
-    def stop_bridge(self, fail):
+    def test_a_missing_store_answer_is_explained(self):
+        self.stop_bridge("empty")
+
+    def stop_bridge(self, failure=""):
         directory = self.root / "bridge"
         directory.mkdir(mode=0o700)
         copy = self.root / "copy.sqlite3"
         self.history(copy, guild="1")
-        if fail:
-            (directory / "fail").touch()
+        (directory / "failure").write_text(failure)
         # Without a token it never asks Discord.
         for name, text in (("server", "1"), ("saved", str(copy))):
             (directory / name).write_text(text)
@@ -323,19 +328,23 @@ class BridgeScript(unittest.TestCase):
                     connection.settimeout(30)
                     lines = connection.makefile()
                     self.assertEqual([next(lines), next(lines)], ["begins\n", "is up\n"])
-                    if fail:
+                    if failure:
                         self.assertEqual(next(lines), "closing\n")
                     # As the terminal does it: to every process of the group.
                     os.killpg(running.pid, sent)
-                    if fail:
+                    if failure:
                         connection.sendall(b"x")
                     out, errors = running.communicate(timeout=30)
                 except BaseException:
                     running.kill()
                     self.fail("".join(running.communicate()))
-                if fail:
+                if failure:
                     self.assertEqual(running.returncode, 1, (out, errors))
-                    self.assertRegex(errors, r"^IntegrityError in places.py, line \d+\n\Z")
+                    if failure == "empty":
+                        self.assertEqual(errors, "Lalia did not say which store it has. "
+                                         "The bridge cannot start.\n")
+                    else:
+                        self.assertRegex(errors, r"^IntegrityError in places.py, line \d+\n\Z")
                     self.assertNotIn("Stopped. Nothing is lost", out)
                 else:
                     self.assertEqual((running.returncode, errors), (0, ""))

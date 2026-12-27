@@ -44,12 +44,17 @@ class AppLog {
   /// line. Dart finds the end of a file only when it opens it, so two writers
   /// would write over each other. Call it once the library is loaded.
   void includeBackend() {
-    final file = _file;
-    if (file == null) return;
+    if (_file == null) return;
     startLog(path: path);
     _backend = true;
+    close();
+  }
+
+  /// Release the Dart file handle. The backend owns its own handle.
+  void close() {
+    final file = _file;
     _file = null;
-    file.closeSync();
+    file?.closeSync();
   }
 
   void line(String text) {

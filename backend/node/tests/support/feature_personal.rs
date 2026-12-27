@@ -106,19 +106,19 @@ pub fn writer(key: &Key) -> DeviceId {
 }
 
 fn slots(tape: &Inputs, audience: AudienceId) -> personal::Slots {
+    slots_in(tape, audience, Order::Signed)
+}
+
+fn slots_in(tape: &Inputs, audience: AudienceId, order: Order) -> personal::Slots {
     personal::fold(
         of_feature(tape, FeatureLabel::Personal)
             .filter(|(id, _, value)| id.0 == audience && !PersonalFeature::later(value))
-            .map(|((_, id), _, value)| (id, fixture_author(id.device), meaning(value))),
+            .map(|((_, id), _, value)| (order.rank(id), fixture_author(id.device), meaning(value))),
     )
 }
 
-impl DecodeRow for PersonalFeature {
-    type Row = Payload;
+impl EncodeRequest for PersonalFeature {
     type Request = Request;
-    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
-        Some(decode::<PersonalPayload>(payload).unwrap().stamp_ms)
-    }
     fn action(request: &Request) -> Action {
         let operation = match request.value.field() {
             Field::Alert => "alert",
@@ -152,17 +152,6 @@ impl DecodeRow for PersonalFeature {
     fn refusal(_: Self::Refuse) -> saved::Refusal {
         panic!("Personal commands must use the typed core refusals")
     }
-    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Payload {
-        assert_eq!(r.status, ItemStatus::Shown);
-        assert_eq!(r.unread, 0);
-        assert!(r.text.is_none() && r.parent.is_none());
-        assert_eq!((r.place, r.time), (r.stamp, r.stamp));
-        assert_eq!(
-            r.stamp,
-            decode::<PersonalPayload>(&r.data).unwrap().stamp_ms
-        );
-        r.data.clone()
-    }
 }
 
 names!(COMMANDS, name_command, PersonalCommand, {
@@ -180,6 +169,11 @@ impl Exchange for PersonalFeature {
         ("command:missing", "a setting has no target"),
     ];
     const COMMANDS: &'static [&'static str] = COMMANDS;
+    const RULES: &'static [CommandRule] = &[
+        rule("alert", Reference::Slot, &["value", "chat"]),
+        rule("dim", Reference::Slot, &["value", "chat"]),
+        rule("read", Reference::Slot, &["value", "chat", "writer"]),
+    ];
     fn command(command: &PersonalCommand) -> &'static str {
         name_command(command)
     }
@@ -236,11 +230,6 @@ impl Exchange for PersonalFeature {
             base: None,
         }
     }
-    const PARTS: &'static [(&'static str, &'static [&'static str])] = &[
-        ("alert", &["value"]),
-        ("dim", &["value"]),
-        ("read", &["value"]),
-    ];
     fn others(req: &Request) -> Vec<(&'static str, Request, bool)> {
         let values = match req.value {
             // No choice, or another level.
@@ -256,10 +245,18 @@ impl Exchange for PersonalFeature {
             value,
             ..req.clone()
         };
-        values
+        let mut changes: Vec<_> = values
             .into_iter()
             .map(|v| ("value", other(v), false))
-            .collect()
+            .collect();
+        let mut chat = req.clone();
+        chat.chat = seed_aud(if req.chat == seed_aud(99) { 98 } else { 99 });
+        changes.push(("chat", chat, false));
+        if let Value::Read(writer, count) = req.value {
+            let device = seed_dev(if writer == seed_dev(1) { 2 } else { 1 });
+            changes.push(("writer", other(Value::Read(device, count)), false));
+        }
+        changes
     }
     fn propose_by(tape: &Inputs, req: &Request, by: Writer) -> Proposal {
         let slots = slots(tape, req.audience);
@@ -297,12 +294,30 @@ impl Exchange for PersonalFeature {
             write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
-    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<Payload> {
+}
+
+impl Reader for PersonalFeature {
+    type Row = Payload;
+    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
+        Some(decode::<PersonalPayload>(payload).unwrap().stamp_ms)
+    }
+    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> Payload {
+        assert_eq!(r.status, ItemStatus::Shown);
+        assert_eq!(r.unread, 0);
+        assert!(r.text.is_none() && r.parent.is_none());
+        assert_eq!((r.place, r.time), (r.stamp, r.stamp));
+        assert_eq!(
+            r.stamp,
+            decode::<PersonalPayload>(&r.data).unwrap().stamp_ms
+        );
+        r.data.clone()
+    }
+    fn project_in(tape: &Inputs, _: Option<AuthorId>, order: Order) -> Projection<Payload> {
         let entries = of_feature(tape, FeatureLabel::Personal);
         let audiences: BTreeSet<_> = entries.map(|(_, key, _)| key.0).collect();
         let mut rows = Items::new();
         for chat in audiences {
-            let mut values: Vec<_> = slots(tape, chat)
+            let mut values: Vec<_> = slots_in(tape, chat, order)
                 .into_values()
                 .map(|s| (Key(chat, FeatureLabel::Personal, s.slot()), s))
                 .collect();

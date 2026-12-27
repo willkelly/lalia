@@ -177,12 +177,29 @@ enum Panel { closed, switches, places }
 
 /// The switches, with the words beside each.
 enum Effect {
-  echo('Echo removal (experimental)'),
-  noise('Noise suppression'),
-  level('Automatic volume'),
-  positional('Positional audio');
+  echo(0, 'Echo removal (experimental)'),
+  level(2, 'Automatic volume'),
+  positional(3, 'Positional audio');
 
-  const Effect(this.words);
+  const Effect(this.bit, this.words);
+  final int bit;
+  final String words;
+}
+
+enum Noise {
+  none('None'),
+  simple('Simple'),
+  strong('Strong');
+
+  const Noise(this.words);
+  final String words;
+}
+
+enum NoiseFailure {
+  tooSlow('Using Simple. Your computer is too busy for Strong.'),
+  broken('Using Simple. Strong is not working.');
+
+  const NoiseFailure(this.words);
   final String words;
 }
 
@@ -271,7 +288,9 @@ class VoiceScreen {
   bool get _holds => told?.way == Way.hold;
 
   /// What the next join does with my microphone.
-  String get joining => _holds
+  String get joining => worker?.microphones == false
+      ? 'You join without a microphone. $_notHeard'
+      : _holds
       ? 'Your microphone is on only while you hold F9.'
       : told!.muted
       ? 'You join muted.'
@@ -304,9 +323,31 @@ class VoiceScreen {
   /// [missing]: the one that I chose, which is not connected.
   ({Set<Effect> on, int channels, bool? microphones, String? missing})? worker;
 
-  /// The worker's word on the strong noise suppression: 0 loading, 1 strong, 2
-  /// too slow, 3 broken.
-  var noise = 0;
+  /// Noise shows the wish even while the worker uses something else.
+  var noise = Noise.strong;
+  NoiseFailure? failure;
+
+  List<bool> get effects => [
+    on.contains(Effect.echo),
+    noise != Noise.none,
+    on.contains(Effect.level),
+    on.contains(Effect.positional),
+    noise != Noise.simple,
+  ];
+
+  void chooseNoise(Noise choice) {
+    noise = choice;
+    if (choice != Noise.strong) failure = null;
+  }
+
+  void hearNoise(int state) {
+    if (noise != Noise.strong) return;
+    failure = switch (state) {
+      2 => NoiseFailure.tooSlow,
+      3 => NoiseFailure.broken,
+      _ => null,
+    };
+  }
 
   /// What I tuned by hand, until the core has told it. A null place is the
   /// automatic one.
@@ -365,7 +406,7 @@ class VoiceScreen {
     if (now.mine?.join != told?.mine?.join) {
       letGo();
       worker = null;
-      noise = 0;
+      failure = null;
       speaking = {};
       close();
     }
@@ -390,7 +431,7 @@ class VoiceScreen {
   void end({required bool broken}) {
     letGo();
     worker = null;
-    noise = 0;
+    failure = null;
     speaking = {};
     close();
     told = null;
@@ -615,22 +656,16 @@ class VoiceScreen {
       ],
       for (final e in Effect.values) ...[
         '${e.words} ${_inForce.contains(e) ? 'on' : 'off'}',
-        if (e == Effect.echo)
+        if (e == Effect.echo) ...[
           'Turn this on if others hear themselves. With headphones you '
               "don't need it. While it is on, others sound softer when you "
               'talk.',
-        if (e == Effect.noise && _inForce.contains(e))
-          ...switch (noise) {
-            2 => [
-              'Your computer is too busy for the strong noise suppression. '
-                  'Switch it off and on to try again.',
-            ],
-            3 => [
-              'The strong noise suppression does not work. '
-                  'Switch it off and on to try again.',
-            ],
-            _ => const <String>[],
-          },
+          'Noise suppression',
+          for (final choice in Noise.values)
+            '${choice.words}${choice == noise ? ' chosen' : ''}'
+                '${choice == Noise.strong && failure != null ? ' disabled' : ''}',
+          if (failure case final why?) ...[why.words, 'Try again'],
+        ],
         if (e == Effect.positional && worker?.channels == 1)
           'This output has one channel.',
       ],

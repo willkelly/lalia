@@ -201,7 +201,9 @@ pub fn side_by_side<S: Default + Send, G>(
                         if red.load(Ordering::Relaxed) {
                             return;
                         }
-                        let _case = begin(base, n, history());
+                        let ordinal = history();
+                        let _case = begin(base, n, ordinal);
+                        // Catch before Hegel retries: the ordinal selects both actions and node bytes.
                         let end = catch_unwind(AssertUnwindSafe(|| run(tc, t, &mut own)));
                         let Err(why) = end else { return };
                         // Hegel itself ends a draw with other payloads.
@@ -209,6 +211,12 @@ pub fn side_by_side<S: Default + Send, G>(
                             resume_unwind(why);
                         }
                         red.store(true, Ordering::Relaxed);
+                        // Print now, before waiting for any other batch to end.
+                        writeln!(
+                            std::io::stderr(),
+                            "{name}: HEGEL_SEED={base} LALIA_BATCH={n} history {ordinal} failed"
+                        )
+                        .ok();
                         failure = Some(why);
                     });
                     // In a run that is killed, the batches without this line

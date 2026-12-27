@@ -173,7 +173,7 @@ struct World {
     seen: BTreeMap<&'static str, u32>,
 }
 
-type News = [watch::Receiver<u64>; 3];
+type News = [watch::Receiver<u64>; 2];
 
 async fn pass(from: &mut Device, to: &Device) {
     if let State::Waiting { due_ms } = from.contact(to) {
@@ -298,13 +298,12 @@ impl World {
 
     /// What has changed since then is news.
     fn news(&self) -> News {
-        let [a, b] = &self.givers;
-        [&self.watcher, a, b].map(|device| device.node.watch_files())
+        [&self.watcher, &self.givers[1]].map(|device| device.node.watch_files())
     }
 
     /// The devices go on until one of them has something new.
     async fn step(&mut self, files: &mut News) {
-        let [files, sender, other] = files;
+        let [files, other] = files;
         let [a, b] = &mut self.givers;
         let w = &mut self.watcher;
         pass(b, a).await;
@@ -322,7 +321,6 @@ impl World {
             () = b.changed() => {}
             () = w.changed() => {}
             r = files.changed() => r.unwrap(),
-            r = sender.changed() => r.unwrap(),
             r = other.changed() => r.unwrap(),
         }
     }
@@ -800,14 +798,13 @@ impl World {
         })
         .await;
         if self.is_here() {
-            // The last bytes can arrive before the sender shows that it gave them.
-            self.until("the sender says that it gave the film", |w| {
-                let sender = &w.givers[0].node;
-                let states = sender.files(&chats()).into_iter().map(|(_, state)| state);
-                let alone = states.filter(|state| *state == FileState::OnlyHere).count();
-                alone < 2
-            })
-            .await;
+            let sender = &self.givers[0].node;
+            let states = sender.files(&chats()).into_iter().map(|(_, state)| state);
+            let alone = states.filter(|state| *state == FileState::OnlyHere).count();
+            assert!(
+                alone < 2,
+                "it was given in full, and the sender does not say so"
+            );
         }
         if self.film.is_some() {
             for at in [0, size() / 2, size() - 1] {

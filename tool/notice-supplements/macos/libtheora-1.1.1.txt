@@ -1,6 +1,0 @@
-License: BSD-3-Clause and the On2 statement below
-Source: https://downloads.xiph.org/releases/theora/libtheora-1.1.1.tar.bz2 SHA-256 b6ae1ee2fa3d42ac489287d3ec34c5885730b1296f0801ae577a35193d3affbc
-Files: libtheoradec.1.dylib libtheoraenc.1.dylib
-
-8417fad7da775735564e209484a2e011e0fa201e94f01fdbee6e4977e478e6fc libtheora/COPYING
-654a0238f789f4435c4818f50005b141d013c5a09a31d861efc1d0d67ba975a4 libtheora/LICENSE

@@ -104,6 +104,21 @@ mod worker;
 #[cfg(target_os = "windows")]
 mod mf;
 
+/// The app does not link the capture backend. Take only its own foreground
+/// window, at the time of the request, for the picker in the helper.
+#[cfg(target_os = "windows")]
+pub fn picker_owner() -> Option<(u32, usize)> {
+	use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+	let mut pid = 0;
+	// SAFETY: these queries borrow no storage beyond the call.
+	let window = unsafe { GetForegroundWindow() };
+	if window.0.is_null() {
+		return None;
+	}
+	unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+	(pid == std::process::id()).then_some((pid, window.0.addr()))
+}
+
 #[cfg(apple)]
 mod vt;
 

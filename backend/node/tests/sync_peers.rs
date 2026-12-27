@@ -2316,6 +2316,7 @@ impl Drop for Schedule<'_> {
 
 #[test]
 fn commands_loss_and_restart() {
+    features::check_commands();
     // One history in four gets a helper as its hub. The others keep
     // the number of histories with a reading hub near one hundred.
     let owned = || {
@@ -2513,8 +2514,8 @@ fn commands_loss_and_restart() {
         "voice another app chosen",
     ];
     let seen = Seen::default();
-    let required = |seen: &Seen| {
-        let mut all = features::required(seen);
+    let required = || {
+        let mut all = features::required();
         all.extend(live::KINDS.map(live::cell));
         all.extend(folders::cells());
         all.extend(voice::CELLS.map(voice::cell));
@@ -2578,12 +2579,12 @@ fn commands_loss_and_restart() {
         let used = batches.end;
         for own in evidence::side_by_side("peer-history", batches, 20, first::start, run) {
             // So a planted fault can run in one batch that would show it.
-            let lacks = own.missing(required(&own));
+            let lacks = own.missing(required());
             eprintln!("peer-history: batch {ran} of this run lacks {lacks:?}");
             seen.add(&own);
             ran += 1;
         }
-        let missing = seen.missing(required(&seen));
+        let missing = seen.missing(required());
         let first_missed = first.get_or_insert_with(|| missing.clone());
         if missing.is_empty() {
             evidence::batches("peer-history", used, first_missed);
@@ -2597,7 +2598,7 @@ fn commands_loss_and_restart() {
     }
     // Only a whole run can be expected to reach every command.
     if std::env::var_os("LALIA_BATCH").is_none() {
-        seen.check(required(&seen));
+        seen.check(required());
         eprintln!("peer-history: nothing is missing after {ran} batches");
     }
 }

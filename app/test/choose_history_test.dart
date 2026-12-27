@@ -17,7 +17,6 @@ import 'package:lalia/ui/desktop_files.dart'
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/pane.dart' show ComposerBar;
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
@@ -423,26 +422,15 @@ void main() {
       'type', 'delete', 'chat', 'search', 'dialog', 'send', 'right', //
       'withdrawn', 'gone', 'twice',
     ];
-    final during = {
-      for (final what in whileOpen) 'choose $what': 0,
-      for (final what in const [
-        'type',
-        'front',
-        'within',
-        'swap',
-        'again',
-        'marked',
-        'delete',
-        'chat',
-        'search',
-        'dialog',
-        'send',
-        'right',
-        'withdrawn',
-        'gone', //
-      ])
-        what: 0,
-    };
+    // Counts can grow during a run, including on replay. Decide every
+    // opening before the first draw, even if nobody chose a file yet.
+    final openings = [
+      for (final what in whileOpen) 'choose $what',
+      'type', 'front', 'within', 'swap', 'again', 'marked', 'delete', //
+      'chat', 'search', 'dialog', 'send', 'right', 'withdrawn', 'gone', //
+      'choose nothing',
+    ];
+    final during = {for (final what in openings) what: 0};
 
     /// [opening] is what the history begins with, if not anything.
     Future<void> history(TestCase tc, {String? opening}) async {
@@ -933,7 +921,7 @@ void main() {
               },
               'right' => () async {
                 core.readOnly = 'Not now.';
-                model.readOnly = true;
+                model.mayWrite = false;
                 core.push();
               },
               // A chat that is open or has a draft stays on the screen without
@@ -944,9 +932,10 @@ void main() {
                   await show(other);
                   store.dispatch(CloseItem(chat));
                   await tester.pump();
-                  expect(store.state.isOpen(chat), isFalse);
+                  model.pastings.single.gone = true;
+                } else {
+                  model.mayWrite = false;
                 }
-                model.withdrawn = chat;
                 core.chats = [
                   for (final c in core.chats)
                     if (c.id != chat) c,
@@ -1038,8 +1027,8 @@ void main() {
             case 'chat':
               await show(other);
             case 'right':
-              model.readOnly = !model.readOnly;
-              core.readOnly = model.readOnly ? 'Not now.' : null;
+              model.mayWrite = !model.mayWrite;
+              core.readOnly = model.mayWrite ? null : 'Not now.';
               core.push();
             case 'answer':
               what = await answer();
@@ -1115,22 +1104,6 @@ void main() {
           }
           await tester.pumpAndSettle();
           world.check('$system step $step: $what');
-          if (meanwhile == 'gone') {
-            final copies = model.putAside[chat];
-            expect(
-              store.state.chat(chat) != null,
-              copies != null,
-              reason: what,
-            );
-            if (copies != null) {
-              // The answer belongs to the closed chat. Read it there.
-              await show(chat);
-              await tester.pumpAndSettle();
-              final saved = store.state.conv(chat).otherDrafts;
-              expect(saved.map((d) => d.text), copies, reason: what);
-              world.check('$system step $step: reopened after $what');
-            }
-          }
           // The other steps need both chats.
           if (meanwhile == 'withdrawn' || meanwhile == 'gone') break;
           checkSent(what);
@@ -1160,13 +1133,8 @@ void main() {
 
     await checkProperty(history, testCases: 120);
     // Drawn freely, any of these may be missing in a run.
-    for (final opening in [...during.keys, 'twins', 'outrun', 'leave out']) {
-      if (opening != 'nothing') {
-        await checkProperty(
-          (tc) => history(tc, opening: opening),
-          testCases: 3,
-        );
-      }
+    for (final opening in [...openings, 'twins', 'outrun', 'leave out']) {
+      await checkProperty((tc) => history(tc, opening: opening), testCases: 3);
     }
     expect(readOnTheWay, greaterThan(0));
     expect(cameBack, greaterThan(0));
@@ -1174,195 +1142,6 @@ void main() {
     expect(refusedGone, greaterThan(0));
     expect(leftOut, greaterThan(0));
     expect(during.values, everyElement(greaterThan(0)), reason: '$during');
-  });
-
-  group('a drop that takes time', () {
-    final mac = TargetPlatformVariant.only(TargetPlatform.macOS);
-    const reading = 'Reading dropped file…';
-    const file = NamedFile(hash: 'note', size: 5, name: 'note.txt');
-    final bytes = Uint8List.fromList([1, 2, 3, 4, 5]);
-
-    Future<Store> open(WidgetTester tester, PictureCore core) async {
-      core.chats = [
-        generalChannel,
-        Chat(id: _b, name: '#garden', kind: 'channel', encrypted: true),
-      ];
-      final store = await pumpApp(tester, key: core, core: core);
-      core.push();
-      store.dispatch(const SelectChat(_a));
-      await tester.pumpAndSettle();
-      return store;
-    }
-
-    Future<Object?> call(WidgetTester tester, MethodCall method) async {
-      final reply = await tester.binding.defaultBinaryMessenger
-          .handlePlatformMessage(
-            desktopPaths.name,
-            desktopPaths.codec.encodeMethodCall(method),
-            null,
-          );
-      return desktopPaths.codec.decodeEnvelope(reply!);
-    }
-
-    Future<int> start(WidgetTester tester) async {
-      expect(find.text(reading), findsNothing);
-      final at = tester.getCenter(pane(_a));
-      final id = await call(tester, MethodCall('startDrop', [at.dx, at.dy]));
-      if (id is! int) fail('Expected a drop number, got $id');
-      await tester.pump();
-      expect(composer(_a), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(ComposerBar),
-          matching: find.text(reading),
-        ),
-        findsOneWidget,
-      );
-      return id;
-    }
-
-    Future<void> finish(
-      WidgetTester tester,
-      int id, {
-      bool failed = false,
-    }) async {
-      await call(
-        tester,
-        MethodCall('finishDrop', [
-          id,
-          [
-            if (!failed) [file.name, bytes],
-          ],
-        ]),
-      );
-      await tester.pumpAndSettle();
-    }
-
-    testWidgets('outside a chat there is no drop to finish', (tester) async {
-      final core = PictureCore();
-      await open(tester, core);
-      const outside = MethodCall('startDrop', [3.0, 3.0]);
-      expect(await call(tester, outside), isNull);
-      await tester.pumpAndSettle();
-      expect(find.text(reading), findsNothing);
-      expect(core.asked, isEmpty);
-    }, variant: mac);
-
-    testWidgets('only the original draft takes the file, once', (tester) async {
-      final core = PictureCore();
-      final store = await open(tester, core);
-      final id = await start(tester);
-      await finish(tester, id + 1);
-      expect(core.asked, isEmpty);
-      expect(find.byType(SnackBar), findsNothing);
-      expect(find.text(reading), findsOneWidget);
-
-      store.dispatch(SelectChat(_b));
-      await tester.pumpAndSettle();
-      expect(find.text(reading), findsNothing);
-      await finish(tester, id);
-      expect(store.state.activeChat, _b);
-      final command = core.asked.single;
-      expect(command.op, 'add_picture');
-      expect(command.args['chat'], _a);
-      expect(command.args['name'], file.name);
-      expect(command.args['bytes'], bytes);
-      core.answer(waits: core.wait(command, file));
-      await tester.pumpAndSettle();
-      expect(composer(_b), findsOneWidget);
-      expect(find.byType(MessageFile), findsNothing);
-
-      store.dispatch(const SelectChat(_a));
-      await tester.pumpAndSettle();
-      expect(find.text(reading), findsNothing);
-      expect(tester.widget<MessageFile>(find.byType(MessageFile)).named, file);
-      await finish(tester, id);
-      expect(core.asked, hasLength(1));
-      expect(find.byType(SnackBar), findsNothing);
-    }, variant: mac);
-
-    testWidgets('a failed drop cannot later succeed', (tester) async {
-      final core = PictureCore();
-      await open(tester, core);
-      final id = await start(tester);
-      await finish(tester, id, failed: true);
-      expect(find.text(reading), findsNothing);
-      expect(find.text(cannotBeSent), findsOneWidget);
-      await finish(tester, id);
-      expect(core.asked, isEmpty);
-      expect(find.text(cannotBeSent), findsOneWidget);
-    }, variant: mac);
-
-    for (final edit in [false, true]) {
-      final action = edit ? 'an edit begins' : 'the draft is sent';
-      testWidgets('refused after $action', (tester) async {
-        final item = '0' * 64;
-        final core = PictureCore()
-          ..holdsMessages = true
-          ..rows = [
-            Row(
-              id: 'row-1',
-              chat: _a,
-              author: localMember,
-              text: 'said',
-              status: 'sent',
-              eventId: item,
-            ),
-          ];
-        final store = await open(tester, core);
-        await tester.enterText(composer(_a), 'mine');
-        await tester.pumpAndSettle();
-        final id = await start(tester);
-        if (edit) {
-          store.dispatch(EditPost(_a, item));
-          expect(store.state.conv(_a).editing?.msg, item);
-        } else {
-          store.dispatch(Submit(_a, nowMs: _now));
-          expect(core.open.single.$1.op, 'submit');
-          core.answer();
-        }
-        await tester.pumpAndSettle();
-        await finish(tester, id);
-        expect(core.asked, isEmpty);
-        expect(find.text(reading), findsNothing);
-        expect(find.text(otherMessage), findsOneWidget);
-        expect(store.state.conv(_a).draft, edit ? 'mine' : '');
-      }, variant: mac);
-    }
-
-    testWidgets('the chat has gone', (tester) async {
-      final core = PictureCore();
-      final store = await open(tester, core);
-      final id = await start(tester);
-      store.dispatch(SelectChat(_b));
-      await tester.pumpAndSettle();
-      store.dispatch(const CloseItem(_a));
-      core.chats = [core.chats.last];
-      core.push();
-      await tester.pumpAndSettle();
-      expect(store.state.chat(_a), isNull);
-      await finish(tester, id);
-      expect(core.asked, isEmpty);
-      expect(store.state.activeChat, _b);
-      expect(find.text(goneMeanwhile), findsOneWidget);
-    }, variant: mac);
-
-    testWidgets('a replacement window ignores the old drop', (tester) async {
-      final old = PictureCore();
-      await open(tester, old);
-      final late = await start(tester);
-      // A new profile can have a chat with the very same id.
-      final next = PictureCore();
-      await open(tester, next);
-      final id = await start(tester);
-      await finish(tester, late);
-      expect(old.asked, isEmpty);
-      expect(next.asked, isEmpty);
-      expect(find.text(reading), findsOneWidget);
-      await finish(tester, id);
-      expect(next.asked.single.args['chat'], _a);
-      expect(find.text(reading), findsNothing);
-    }, variant: mac);
   });
 
   // The rules of the table for the message field, with a text that is being

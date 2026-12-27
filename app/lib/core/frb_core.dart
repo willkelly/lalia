@@ -1451,8 +1451,8 @@ class FrbCore
         doShareScreen(sessionId: id);
       case StopShare():
         doStopShare(sessionId: id);
-      case ShareSound(:final app, :final picked):
-        doShareSound(sessionId: id, app: app, picked: picked);
+      case ShareSound(:final app):
+        doShareSound(sessionId: id, app: app);
       case SetAppVolume(:final device, :final percent):
         doSetAppVolume(sessionId: id, deviceHex: device, percent: percent);
       case WatchStream(:final device, :final stream):

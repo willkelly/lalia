@@ -42,9 +42,9 @@ LEFT_OUT = {
     "old-sync-tests/": "not in the build",
     KEPT_PROFILE: "NOT CHECKED in public builds: kept form 7 profiles",
     "bridge/IMPORT.md": "only for the owner's own import",
-    "app/macos/FilmChecks/README.md": "private trial notes",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
+    "tool/toast-probe/README.md": "private desktop trial instructions",
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
     "tool/private-linux.py": "only for the private build",
@@ -52,7 +52,7 @@ LEFT_OUT = {
 # Everything in doc/ and every Markdown file is refused until somebody has read it for the public and adds
 # it here. A private note looks like any other text, so no pattern finds it.
 DOCUMENTS = set("""
-    README.md app/README.md app/fonts/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
+    README.md app/README.md app/fonts/README.md app/macos/FilmChecks/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
     app/tool/toolchain/README.md backend/release/vectors/README.md backend/vendor/moq-video/LALIA.md
     backend/vendor/moq-video/README.md backend/vendor/netwatch/LALIA.md
     backend/vendor/netwatch/README.md backend/vendor/noq-proto/LALIA.md bridge/README.md
@@ -90,7 +90,7 @@ EXAMPLE_IDS = set("""123456789012345678 223456789012345678 323456789012345678 42
     523456789012345678 987654321098765432 9007199254740993 9223372036854775807 9223372036854775808
     9223372036249975808 9223372032016375808 9223372036854775806 18446744073709551615 18446744073709551616""".split())
 # Made-up keys for the tests, and the addresses of authors of parts.
-TEST_KEYS = {"app/test/discord_channels_test.dart", "doc/vectors/general-seal.json"}
+TEST_KEYS = {"app/test/discord_channels_test.dart", "app/test/trust_roots_test.dart", "doc/vectors/general-seal.json"}
 CREDITS = {"john@whatisaph.one", "kixelated@gmail.com"}
 
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\s*\w|\bgh[pousr]_\w{30}|\bgithub_pat_\w{20}"

@@ -1,5 +1,0 @@
-License: LGPL-2.0-or-later
-Source: https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz SHA-256 42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595
-Files: libglib-2.0.0.dylib libgmodule-2.0.0.dylib libgobject-2.0.0.dylib
-
-b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c glib/LGPL-2.0-or-later.txt

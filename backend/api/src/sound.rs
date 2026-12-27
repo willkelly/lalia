@@ -6,8 +6,15 @@ use std::mem::MaybeUninit;
 
 use lalia_node::voice::SoundLine;
 
-#[cfg(any(test, all(target_os = "macos", feature = "mac-films")))]
-mod picked;
+#[cfg(windows)]
+mod diagnostics;
+
+/// Stage numbers are MicStage in wasapi_events.h. No endpoint identifiers.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_log_microphone(stage: u32, result: u32) {
+    crate::log::line("microphone", &format!("stage={stage} hr=0x{result:08x}"));
+}
 
 // Taking an offer consumes it. Check the destination before even asking.
 fn give<T>(to: Option<&mut MaybeUninit<T>>, take: impl FnOnce() -> Option<T>) -> bool {
@@ -26,7 +33,10 @@ pub extern "C" fn lalia_take_voice(
     lines: Option<&mut MaybeUninit<[SoundLine; 2]>>,
 ) -> bool {
     give(lines, || {
-        crate::api::voice::take_voice(session, join).map(|ends| ends.map(SoundLine::from))
+        let ends = crate::api::voice::take_voice(session, join)?;
+        #[cfg(windows)]
+        diagnostics::start();
+        Some(ends.map(SoundLine::from))
     })
 }
 

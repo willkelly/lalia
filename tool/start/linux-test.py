@@ -6,21 +6,48 @@
 With --faults each rule is taken out once, in a copy, and a test must turn red.
 """
 from concurrent.futures import ProcessPoolExecutor
+import ctypes
+import hashlib
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 HERE = Path(__file__).parent
 program = None  # The built starter.
+PR_SET_PDEATHSIG = 1
+PR_SET_CHILD_SUBREAPER = 36
+libc = ctypes.CDLL(None, use_errno=True)
 
 
 def build(source, out):
     subprocess.run(["cc", "-static", "-Os", "-Wall", "-Wextra", "-Werror", "-o", out, source], check=True)
+
+
+def prctl(option, value):
+    if libc.prctl(option, value, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), f"prctl({option})")
+
+
+def stop(process, *, finished=False):
+    # The leader is still ours (even if dead): don't reap it before killing its
+    # private group. A version can hold the pipes open after the starter dies.
+    if process.returncode is None:
+        os.killpg(process.pid, signal.SIGKILL)
+        _, error = process.communicate()
+        adopted = []
+        try:
+            while True:
+                adopted.append(os.waitpid(-process.pid, 0))
+        except ChildProcessError:
+            pass
+        if finished and adopted:
+            raise AssertionError(f"starter left children behind: {adopted}")
+        return error.decode()
 
 
 class Profiles(unittest.TestCase):
@@ -50,6 +77,11 @@ class Profiles(unittest.TestCase):
 
 
 class Start(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A version outlives a killed starter. Reap it here, also in each pool worker.
+        prctl(PR_SET_CHILD_SUBREAPER, 1)
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="lälia start ")
         self.addCleanup(self.folder.cleanup)
@@ -64,8 +96,11 @@ class Start(unittest.TestCase):
         """A version that writes down its start and then does BODY. $me is its folder without a mark."""
         folder = self.app / "versions" / str(name)
         folder.mkdir()
+        # Record an illegal repeat, then stop it before a faulty starter can
+        # keep forking the same failing version. Each start has its own history.
         (folder / "start.sh").write_text(
-            f'me=${{0%/start.sh}}\necho "{name}${{LALIA_OLDER:+ older}}${{LALIA_FAILED:+ after $LALIA_FAILED}}${{1:+ $*}}" >> "{self.log}"\n{body}\n')
+            f'me=${{0%/start.sh}}\necho "{name}${{LALIA_OLDER:+ older}}${{LALIA_FAILED:+ after $LALIA_FAILED}}${{1:+ $*}}" >> "{self.log}"\n'
+            f'case " $LALIA_FAILED" in *" {name}:"*) exit 0 ;; esac\n{body}\n')
         for mark in marks:
             self.path(name, mark).touch()
 
@@ -75,26 +110,60 @@ class Start(unittest.TestCase):
     def marks(self):
         return sorted(p.name for p in (self.app / "versions").iterdir() if not p.is_dir())
 
-    def begin(self, *args, **more):
+    def begin(self, *args, link=None, ignore_child=False, **more):
+        owner = os.getpid()
+
+        def prepare():
+            # If this worker dies there is no unittest cleanup. Its pipe writers
+            # close (releasing blocked versions); the starter itself must die too.
+            prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+            if os.getppid() != owner:
+                os._exit(1)
+            if ignore_child:
+                signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
         # No window may open in a test.
         env = {key: value for key, value in os.environ.items() if "DISPLAY" not in key} | more.pop("env", {})
-        return subprocess.Popen([self.app / "lalia", *args], env=env, stderr=subprocess.PIPE, text=True, **more)
+        process = subprocess.Popen([link or self.app / "lalia", *args], env=env, start_new_session=True, preexec_fn=prepare,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **more)
+        self.addCleanup(stop, process)
+        return process
+
+    def ready(self, process):
+        # Only the version writes to stdout, once it has set up its signal handling.
+        if not select.select([process.stdout], [], [], 10)[0]:
+            raise TimeoutError("version did not report ready")
+        line = process.stdout.readline()
+        self.assertTrue(line, self.ran())
+        return int(line)
+
+    def release(self, process):
+        process.stdin.write(b"go\n")
+        process.stdin.flush()
+
+    def finish(self, process, *, sent_term=False):
+        # Keep stdin open while waiting for SIGTERM. Keep the PID reserved
+        # until stop(), also if the starter itself has died.
+        fd = os.pidfd_open(process.pid)
+        try:
+            if not select.select([fd], [], [], 10)[0]:
+                if sent_term:
+                    self.fail("the version never received SIGTERM")
+                raise TimeoutError("starter did not exit")
+        finally:
+            os.close(fd)
+        self.said = stop(process, finished=True)
+        return process.returncode
 
     def run_it(self, *args, **more):
         """The code, and the versions that ran."""
         before = len(self.ran())
         process = self.begin(*args, **more)
-        self.said = process.communicate(timeout=10)[1]
-        return process.returncode, self.ran()[before:]
+        code = self.finish(process)
+        return code, self.ran()[before:]
 
     def ran(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
-
-    def wait_for(self, *lines):
-        end = time.monotonic() + 10
-        while self.ran() != list(lines):
-            self.assertLess(time.monotonic(), end, self.ran())
-            time.sleep(0.01)
 
     def test_highest_with_a_mark(self):
         # The other tests install the oldest first. On tmpfs readdir then
@@ -189,35 +258,36 @@ class Start(unittest.TestCase):
         self.app = self.app.rename(self.top / "another place's \"é\" $x")
         self.assertEqual(self.run_it(cwd="/"), (0, ["1"]))
         (self.top / "link").symlink_to(self.app / "lalia")
-        self.assertEqual(subprocess.run([self.top / "link"]).returncode, 0)
+        self.assertEqual(self.finish(self.begin(link=self.top / "link")), 0)
         self.assertEqual(self.ran(), ["1"] * 3)
 
     def test_two_at_once(self):
         self.version(1, "", "opened")
-        self.version(2, f'until [ -e "{self.top}/go" ]; do sleep 0.01; done; exit 1', "chosen")
+        self.version(2, 'echo $$; read -r go; exit 1', "chosen")
         both = self.begin(), self.begin()
-        self.wait_for("2 older", "2 older")
-        (self.top / "go").touch()
         for one in both:
-            one.communicate(timeout=10)
-            self.assertEqual(one.returncode, 0)
+            self.ready(one)
+        self.assertEqual(self.ran(), ["2 older", "2 older"])
+        for one in both:
+            self.release(one)
+        for one in both:
+            self.assertEqual(self.finish(one), 0)
         self.assertEqual(sorted(self.ran()), ["1 after 2:1", "1 after 2:1", "2 older", "2 older"])
 
     def ends_with_sigterm(self, body, code):
         self.version(1, "", "opened")
-        self.version(2, body, "chosen")
+        self.version(2, body + 'echo $$; read -r go', "chosen")
         one = self.begin()
-        self.wait_for("2 older")
-        time.sleep(0.2)  # The line in the log comes before the body.
-        one.send_signal(signal.SIGTERM)
-        one.communicate(timeout=10)
-        self.assertEqual((one.returncode, self.ran(), self.marks()), (code, ["2 older"], ["1.opened", "2.chosen"]))
+        self.ready(one)
+        self.assertEqual(self.ran(), ["2 older"])
+        os.kill(one.pid, signal.SIGTERM)
+        self.assertEqual((self.finish(one, sent_term=True), self.ran(), self.marks()), (code, ["2 older"], ["1.opened", "2.chosen"]))
 
     def test_sigterm_that_the_version_handles(self):
-        self.ends_with_sigterm("trap 'exit 7' TERM; while :; do sleep 0.01; done", 7)
+        self.ends_with_sigterm("trap 'exit 7' TERM; ", 7)
 
     def test_sigterm_that_ends_the_version(self):
-        self.ends_with_sigterm("exec sleep 30", 128 + signal.SIGTERM)
+        self.ends_with_sigterm("", 128 + signal.SIGTERM)
 
     def test_only_the_version_hears_sigterm(self):
         self.version(1, "", "opened")
@@ -227,30 +297,50 @@ class Start(unittest.TestCase):
 
     def test_the_starter_is_killed(self):
         self.version(1, "", "opened")
-        self.version(2, f'until [ -e "{self.top}/go" ]; do sleep 0.01; done; echo end >> "{self.log}"; exit 1', "chosen")
+        self.version(2, f'echo $$; read -r go; echo end >> "{self.log}"; exit 1', "chosen")
         one = self.begin()
-        self.wait_for("2 older")
-        one.kill()
-        one.wait()
-        (self.top / "go").touch()
-        self.wait_for("2 older", "end")
-        one.stderr.close()
+        child = self.ready(one)
+        self.assertNotEqual(child, one.pid)
+        self.assertEqual(self.ran(), ["2 older"])
+        os.kill(one.pid, signal.SIGKILL)
+        os.waitid(os.P_PID, one.pid, os.WEXITED | os.WNOWAIT)
+        self.release(one)
+        end = os.waitid(os.P_PID, child, os.WEXITED)
+        self.assertEqual((end.si_code, end.si_status), (os.CLD_EXITED, 1))
+        self.assertEqual(self.finish(one), -signal.SIGKILL)
+        self.assertEqual(self.ran(), ["2 older", "end"])
         self.assertEqual(self.marks(), ["1.opened", "2.chosen"])
 
     def test_nobody_hands_on_an_ignored_signal(self):
         self.version(1, "", "opened")
-        self.version(2, "exit 1", "chosen")
-        ignore = {"preexec_fn": lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN)}
-        self.assertEqual(self.run_it(**ignore), (0, ["2 older", "1 after 2:1"]))
+        self.version(2, "echo $$; read -r go; exit 1", "chosen")
+        one = self.begin(ignore_child=True)
+        self.ready(one)
+        ignored = Path(f"/proc/{one.pid}/status").read_text().split("SigIgn:")[1].split()[0]
+        self.assertFalse(int(ignored, 16) & (1 << (signal.SIGCHLD - 1)))
+        self.release(one)
+        self.assertEqual((self.finish(one), self.ran()), (0, ["2 older", "1 after 2:1"]))
 
     def test_opened_leaves_no_starter(self):
-        self.version(1, 'exec sleep 30', "opened")
+        self.version(1, 'echo $$; read -r go', "opened")
         one = self.begin()
-        self.wait_for("1")
-        time.sleep(0.2)
-        self.assertIn("sleep", Path(f"/proc/{one.pid}/cmdline").read_text())
-        one.kill()
-        one.communicate()
+        self.assertEqual(self.ready(one), one.pid)
+        self.assertEqual(self.ran(), ["1"])
+
+    def test_cleanup_with_and_without_the_starter(self):
+        # Abandon two blocked versions as an assertion failure would. One
+        # starter is already dead; both groups must be gone, including zombies.
+        self.version(1, "echo $$; read -r go", "chosen")
+        both = self.begin(), self.begin()
+        for one in both:
+            self.assertNotEqual(self.ready(one), one.pid)
+        os.kill(both[0].pid, signal.SIGKILL)
+        os.waitid(os.P_PID, both[0].pid, os.WEXITED | os.WNOWAIT)
+        self.doCleanups()
+        for one in both:
+            self.assertEqual(one.returncode, -signal.SIGKILL)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(-one.pid, os.WNOHANG)
 
 
 FAULTS = {
@@ -271,7 +361,8 @@ FAULTS = {
     "a signal is an end in order": ("128 + WTERMSIG(status)", "0"),
     "it goes back after an end in order": ("if (code == 0 || ", "if ("),
     "it goes back after opened": (' || has(version, ".opened")) return code', ") return code"),
-    "it goes back to nothing": (" || !back", ""),
+    # Give the mutant a defined target when there is no older version.
+    "it goes back to nothing": ("if (code == 0 || told || !back", "if (!back) older = version;\n    if (code == 0 || told"),
     "only the last one is named": ("size_t length = strlen(failed);", "size_t length = 0;"),
     "an opened version is watched": ('while (!has(version, ".opened"))', "while (1)"),
     "without marks nothing starts": (" || highest(NULL, false, &version)", ""),
@@ -285,7 +376,9 @@ def red():
     """The tests that fail."""
     with open(os.devnull, "w") as nowhere:
         result = unittest.TextTestRunner(stream=nowhere).run(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
-    return sorted({str(test).split()[0] for test, _ in result.failures + result.errors})
+    if result.errors:
+        raise RuntimeError(result.errors[0][1])
+    return sorted({str(test).split()[0] for test, _ in result.failures})
 
 
 def without(folder, number, old, new):
@@ -295,7 +388,7 @@ def without(folder, number, old, new):
     source = program.with_suffix(".c")
     source.write_text((HERE / "linux.c").read_text().replace(old, new))
     subprocess.run(["cc", "-static", "-Os", "-w", "-o", program, source], check=True)
-    return red()
+    return hashlib.sha256(program.read_bytes()).hexdigest(), red()
 
 
 def faults(folder):
@@ -305,16 +398,17 @@ def faults(folder):
     for old, _ in FAULTS.values():
         if source.count(old) != 1:
             raise SystemExit(f"FAILED: not once in linux.c: {old}")
-    # Side by side, because most faults are only seen after a time limit. The last
-    # one is none: if it is red, the machine is too busy to say anything.
+    # The last one has no fault. It must stay green under the same load.
     with ProcessPoolExecutor(len(FAULTS) + 1) as at_once:
         runs = [at_once.submit(without, folder, number, *fault) for number, fault in enumerate(FAULTS.values())]
         control = at_once.submit(without, folder, len(FAULTS), "", "")
         for name, run in zip(FAULTS, runs):
-            seen = run.result()
-            print(f"{'red' if seen else 'NOT SEEN'}: {name}: {', '.join(seen)}", flush=True)
+            digest, seen = run.result()
+            print(f"{'red' if seen else 'NOT SEEN'}: {name}: {', '.join(seen)} ({digest})", flush=True)
             bad += not seen
-        if seen := control.result():
+        digest, seen = control.result()
+        print(f"control: {digest}", flush=True)
+        if seen:
             raise SystemExit(f"FAILED: red without a fault under load: {', '.join(seen)}")
     raise SystemExit(f"FAILED: {bad} faults were not seen" if bad else 0)
 

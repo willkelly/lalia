@@ -1266,7 +1266,7 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                 calls.append(host)
 
             def request(self, method, path, headers):
-                calls.append((method, path, headers["Authorization"]))
+                calls.append((method, path, headers))
 
             def getresponse(self):
                 return nullcontext(self)
@@ -1286,7 +1286,35 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(gateway.GatewayError) as error:
             await gateway._Rest("fake", request).get("/gateway/bot")
         self.assertNotIn("private", str(error.exception))
-        self.assertEqual(calls, ["discord.com", ("GET", "/api/v10/gateway/bot", "Bot fake")])
+        self.assertEqual(calls, ["discord.com", ("GET", "/api/v10/gateway/bot", {
+            "Authorization": "Bot fake", "User-Agent": gateway.rights.USER_AGENT})])
+
+    async def test_attachment_links_use_the_message_bucket_and_yield_after_failure(self):
+        item = {"id": "6", "size": 1, "url": "synthetic"}
+        reply = json.dumps({"channel_id": "2", "id": "4", "attachments": [item]}).encode()
+        answers = iter([(429, {"Retry-After": "60"}, b""), (200, {}, b"[]"), (503, {}, b""),
+                        (200, {}, reply), (403, {}, b"{}"), (404, {}, b'{"code":10008}')])
+        calls, sleep = [], AsyncMock()
+
+        def ask(token, path):
+            calls.append((token, path))
+            return next(answers)
+
+        rest = gateway._Rest("fake", ask, sleep)
+        client = gateway._Gateway("fake", "1", {}, rest)
+        collector = gateway._Collector(client, None, self.fail, asyncio.get_running_loop())
+        with self.assertRaises(gateway.Later):
+            await collector.attachments("2", "4")
+        self.assertEqual(await rest.get("/channels/2/messages"), [])
+        self.assertGreater(sleep.await_args.args[0], 55)
+        with self.assertRaises(gateway.Later):
+            await collector.attachments("2", "4")
+        self.assertEqual(await collector.attachments("2", "4"), {"6": item})
+        for reason in (gateway.REFUSED, gateway.GONE):
+            with self.assertRaisesRegex(gateway.Unavailable, reason):
+                await collector.attachments("2", "4")
+        self.assertEqual(calls, [("fake", "/channels/2/messages" + ("" if i == 1 else "/4"))
+                                 for i in range(6)])
 
     def test_nothing_but_a_read_reaches_discord(self):
         wire = []
@@ -1323,13 +1351,15 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire, [])
 
     def test_no_other_part_of_the_bridge_can_reach_a_server(self):
-        """`rights.py` asks, `gateway.py` listens. A second way out must fail here,
+        """`rights.py` asks, `gateway.py` listens, `attachments.py` reads the CDN.
+        Any additional way out must fail here,
         also one through asyncio or another program."""
         folder = Path(gateway.__file__).parent
         ways = {"aiohttp", "ftplib", "http", "httpx", "requests", "smtplib", "socket", "ssl",
                 "multiprocessing", "pty", "subprocess", "urllib", "urllib3", "websockets"}
         allowed = {
             "rights.py": {"http.client"},
+            "attachments.py": {"http.client", "urllib.parse"},
             # Of http.client only the name of its error, of urllib only the quoting.
             "gateway.py": {"http.client", "urllib.parse", "websockets.exceptions",
                            "websockets.legacy.client"},
@@ -1373,12 +1403,16 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                 calls = {ast.unparse(node) for node in ast.walk(tree)
                          if isinstance(node, ast.Attribute)
                          and ast.unparse(node).startswith("http.client.")}
+                reads = file.name in ("rights.py", "attachments.py")
                 self.assertLessEqual(calls, {"http.client.HTTPException"} | (
-                    {"http.client.HTTPSConnection"} if file.name == "rights.py" else set()))
+                    {"http.client.HTTPSConnection"} if reads else set()))
                 sends = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                          and ast.unparse(node.func) == "client.request"]
                 self.assertEqual([node.args[0].value for node in sends],
-                                 ["GET"] if file.name == "rights.py" else [])
+                                  ["GET"] if reads else [])
+                if file.name == "attachments.py":
+                    self.assertEqual(ast.unparse(sends[0]),
+                                     "client.request('GET', path, headers={'User-Agent': USER_AGENT})")
         self.assertLessEqual(set(allowed) | {"mirror.py", "places.py"}, checked)
 
     async def test_the_live_connection_says_only_that_it_listens(self):

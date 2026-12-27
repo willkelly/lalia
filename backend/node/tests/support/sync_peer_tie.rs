@@ -153,10 +153,10 @@ impl History {
         for (r, item) in items {
             let peers = pair.map(|i| &self.peers[i]);
             let (rooms, event) = (SHARED.map(Room::a), self.next_event());
-            let stamp = self.features.tie(peers, &rooms, &item, event, pick);
+            let (stamp, choices) = self.features.tie(peers, &rooms, &item, event, pick);
             let mut stamps = Vec::new();
-            for i in pair {
-                let ask = Ask::Change(&item, stamp);
+            for (n, i) in pair.into_iter().enumerate() {
+                let ask = Ask::Change(&item, stamp, choices.map(|p| p[n]));
                 let event = self.next_event();
                 let (_, written, _) = self.send(i, r, Some(event), ask, totals).await.unwrap();
                 stamps.push(written.stamp);

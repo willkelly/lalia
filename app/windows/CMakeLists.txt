@@ -49,9 +49,11 @@ endfunction()
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
-# One opt-in for the UI and runner. Flutter passes --dart-define entries
-# comma-separated in base64. Match exactly LALIA_WINDOWS_VOICE=true.
+# Flutter passes --dart-define entries comma-separated in base64. Match
+# LALIA_WINDOWS_VOICE=true and LALIA_WINDOWS_FILMS=true exactly. Films
+# share the voice worker's bus, so a films flag alone enables neither.
 set(LALIA_WINDOWS_VOICE OFF)
+set(LALIA_WINDOWS_FILMS OFF)
 get_directory_property(flutter_env DIRECTORY "${FLUTTER_MANAGED_DIR}"
   DEFINITION FLUTTER_TOOL_ENVIRONMENT)
 foreach(entry IN LISTS flutter_env)
@@ -59,6 +61,9 @@ foreach(entry IN LISTS flutter_env)
     string(REPLACE "," ";" defines "${CMAKE_MATCH_1}")
     if("TEFMSUFfV0lORE9XU19WT0lDRT10cnVl" IN_LIST defines)
       set(LALIA_WINDOWS_VOICE ON)
+      if("TEFMSUFfV0lORE9XU19GSUxNUz10cnVl" IN_LIST defines)
+        set(LALIA_WINDOWS_FILMS ON)
+      endif()
     endif()
   endif()
 endforeach()
@@ -112,9 +117,12 @@ if(DEFINED ENV{CARGO_TARGET_DIR})
 else()
   set(LALIA_CARGO_TARGET "${CMAKE_CURRENT_SOURCE_DIR}/../../target")
 endif()
-install(FILES
-  "${LALIA_CARGO_TARGET}/$<IF:$<CONFIG:Debug>,debug,release>/lalia_api.dll"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+set(LALIA_CORE_DLL
+  "${LALIA_CARGO_TARGET}/$<IF:$<CONFIG:Debug>,debug,release>/lalia_api.dll")
+install(FILES "${LALIA_CORE_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+if(TARGET voice_channel_check)
+  target_compile_definitions(voice_channel_check PRIVATE "LALIA_TEST_CORE=L\"${LALIA_CORE_DLL}\"")
+endif()
 
 # A new Windows may lack the Visual C++ runtime. Ship it beside the app, so
 # that nobody has to install anything first.

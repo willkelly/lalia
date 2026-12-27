@@ -13,6 +13,24 @@ use tracing::{Event, Level, Metadata, Subscriber};
 
 static FILE: OnceLock<File> = OnceLock::new();
 
+/// Windows sent a click to another running copy. Never log its arguments.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_log_other_notification() {
+    line("notification", "other_session=1");
+}
+
+/// Step numbers are in notify_setup.h. No shortcut paths or session IDs.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_log_notification_setup(step: u32, code: u32) -> bool {
+    if FILE.get().is_none() {
+        return false;
+    }
+    line("notification", &format!("step={step} code={code}"));
+    true
+}
+
 /// Adds a line of the `app` or of `rust`. Nobody else writes to the file while it is open here.
 pub(crate) fn line(who: &str, text: &str) {
     let Some(mut file) = FILE.get() else { return };

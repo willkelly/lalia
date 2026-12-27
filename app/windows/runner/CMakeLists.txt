@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME} WIN32
   "desktop_files.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "notify_channel.cpp"
   "pictures.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -44,14 +45,39 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
+# Only the SDK adapters need C++/WinRT and C++20. Keep Flutter's settings
+# (including its choice of C++ standard) on the rest of the runner.
+add_library(notifications STATIC notify_activation.cpp notify_setup.cpp
+  notify_toast.cpp)
+target_compile_features(notifications PRIVATE cxx_std_20)
+target_compile_options(notifications PRIVATE /W4 /WX /EHsc /permissive-)
+target_compile_definitions(notifications PRIVATE NOMINMAX
+  WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+target_link_libraries(notifications PRIVATE advapi32 ole32 propsys shell32
+  shlwapi uuid windowsapp)
+target_link_libraries(${BINARY_NAME} PRIVATE notifications)
+
+# Recording desktop and real Flutter messages. No registration or OS alerts.
+add_executable(notify_check EXCLUDE_FROM_ALL notify_channel.cpp
+  notify_channel_test.cpp notify_setup_test.cpp notify_click_test.cpp)
+target_compile_features(notify_check PRIVATE cxx_std_20)
+target_compile_options(notify_check PRIVATE /W4 /WX /EHsc /permissive-)
+target_compile_definitions(notify_check PRIVATE NOMINMAX)
+target_link_libraries(notify_check PRIVATE flutter_wrapper_app)
+set_target_properties(notify_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/notify_check")
+add_custom_command(TARGET notify_check POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
+          "$<TARGET_FILE_DIR:notify_check>" VERBATIM)
+
 # Only the build with the shared queue worker, media bus and WASAPI backend
 # can offer a worker to Dart. The ordinary runner has none of these.
 set(voice_sources "${CMAKE_CURRENT_SOURCE_DIR}/../../linux/runner")
 set(voice_headers "${CMAKE_CURRENT_SOURCE_DIR}/../../../backend/voice")
 if(TARGET voice_worker)
   # The worker links the recorder and Opus for both channels.
-  target_sources(${BINARY_NAME} PRIVATE voice_channel.cpp app_sound.cpp
-    app_sound_sources.cpp app_loopback.cpp)
+  target_sources(${BINARY_NAME} PRIVATE voice_channel.cpp voice_settings.cpp
+    app_sound.cpp app_sound_sources.cpp app_loopback.cpp)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_VOICE LALIA_APP_SOUND
     WINVER=0x0A00 _WIN32_WINNT=0x0A00)
   target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
@@ -59,11 +85,22 @@ if(TARGET voice_worker)
   target_link_libraries(${BINARY_NAME} PRIVATE voice_worker)
 endif()
 
-# Exercise Flutter's codec, the panel and the queue runner without an engine,
-# a core DLL or any device code.
+# The player DLL is optional at run time. Its control loop borrows the same
+# bus as the voice worker, even when no call is in progress.
+if(LALIA_WINDOWS_FILMS)
+  if(NOT TARGET voice_worker)
+    message(FATAL_ERROR "LALIA_WINDOWS_FILMS requires LALIA_WINDOWS_VOICE")
+  endif()
+  target_sources(${BINARY_NAME} PRIVATE player_channel.cpp player_library.cpp)
+  target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WINDOWS_FILMS)
+endif()
+
+# Only the settings test loads the core, to create a private directory.
+# No Flutter engine or device code.
 if(EXISTS "${voice_headers}/line.h")
   add_executable(voice_channel_check EXCLUDE_FROM_ALL
     "voice_channel.cpp" "voice_channel_test.cpp"
+    "voice_settings.cpp" "voice_settings_test.cpp" "utils.cpp"
     "${voice_sources}/voice_devices.cc" "${voice_sources}/voice_runner.cc")
   apply_standard_settings(voice_channel_check)
   target_compile_definitions(voice_channel_check PRIVATE NOMINMAX)
@@ -77,19 +114,20 @@ if(EXISTS "${voice_headers}/line.h")
             "$<TARGET_FILE_DIR:voice_channel_check>" VERBATIM)
 endif()
 
+# Synthetic library replies and Flutter messages. No engine, player or core.
+add_executable(player_channel_check EXCLUDE_FROM_ALL
+  "player_channel.cpp" "player_channel_test.cpp")
+apply_standard_settings(player_channel_check)
+target_compile_definitions(player_channel_check PRIVATE NOMINMAX)
+target_link_libraries(player_channel_check PRIVATE flutter_wrapper_app)
+set_target_properties(player_channel_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/player_channel_check")
+add_custom_command(TARGET player_channel_check POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
+          "$<TARGET_FILE_DIR:player_channel_check>" VERBATIM)
+
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
-
-# Synthetic broadcasts on the path channel, without creating a window.
-add_executable(time_zone_check EXCLUDE_FROM_ALL time_zone_test.cpp)
-apply_standard_settings(time_zone_check)
-target_compile_definitions(time_zone_check PRIVATE NOMINMAX)
-target_link_libraries(time_zone_check PRIVATE flutter_wrapper_app)
-set_target_properties(time_zone_check PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/time_zone_check")
-add_custom_command(TARGET time_zone_check POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
-          "$<TARGET_FILE_DIR:time_zone_check>" VERBATIM)
 
 # Compile the Windows adapter too, but run only synthetic processes, events
 # and samples. This check does not open an endpoint or load Flutter.

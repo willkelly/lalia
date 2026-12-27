@@ -1,5 +1,0 @@
-License: MIT
-Source: https://gitlab.freedesktop.org/gstreamer/meson-ports/libffi/-/archive/meson-3.2.9999.5/libffi-meson-3.2.9999.5.tar.bz2 SHA-256 b4d403932a8860589e571300e807e40bb4f7d9d2630c8ec19c29fb9e7b0fd227
-Files: libffi.7.dylib
-
-0f4d7a0bfb83c37465d42dc305f124189196cc0cc2cc8d6f8461103682aebbc5 libffi/LICENSE

@@ -52,14 +52,24 @@ void voice_run(const VoiceLines& lines, std::shared_ptr<MediaBus> bus,
   check(connection == 1, "wrong connection");
   self.handler = nil;
 }
-- (BOOL)joined:(NSArray*)pair {
+- (id)call:(NSString*)method arguments:(id)args {
   auto* codec = [FlutterStandardMethodCodec sharedInstance];
-  auto* call = [FlutterMethodCall methodCallWithMethodName:@"joined" arguments:pair];
-  __block NSNumber* answer;
+  auto* call = [FlutterMethodCall methodCallWithMethodName:method arguments:args];
+  __block NSData* reply;
   self.handler([codec encodeMethodCall:call], ^(NSData* data) {
-    check(!answer, "second reply");
-    answer = [codec decodeEnvelope:data];
+    check(data && !reply, "missing envelope or second reply");
+    reply = data;
   });
+  check(reply != nil, "missing reply");
+  return [codec decodeEnvelope:reply];
+}
+- (void)invalid:(NSString*)method arguments:(id)args {
+  FlutterError* error = [self call:method arguments:args];
+  check([error isKindOfClass:FlutterError.class] && [error.code isEqualToString:@"invalid"],
+        "expected invalid arguments");
+}
+- (BOOL)joined:(NSArray*)pair {
+  NSNumber* answer = [self call:@"joined" arguments:pair];
   check(answer && CFGetTypeID((__bridge CFTypeRef)answer) == CFBooleanGetTypeID(),
         "missing or non-boolean reply");
   return answer.boolValue;
@@ -72,6 +82,18 @@ int main() {
     Messenger* messenger = [Messenger new];
     auto* channel = [[LaliaVoiceChannel alloc] initWithMessenger:messenger];
     expected = [channel mediaBus];
+    NSArray* legacy = @[ @YES, @YES, @NO, @YES ];
+    check(![messenger call:@"effects" arguments:[legacy arrayByAddingObject:@NO]],
+          "five switches");
+    [messenger invalid:@"effects" arguments:legacy];
+    [messenger invalid:@"effects" arguments:nil];
+    [messenger invalid:@"effects" arguments:@[ @YES, @YES, @NO ]];
+    [messenger invalid:@"effects" arguments:@[ @YES, @1, @NO, @YES, @NO ]];
+    [messenger invalid:@"effects" arguments:[legacy arrayByAddingObject:@0]];
+    [messenger invalid:@"effects" arguments:@[ @YES, @YES, @NO, @YES, @NO, @YES ]];
+    [messenger invalid:@"tryStrong" arguments:@NO];
+    [messenger invalid:@"tryStrong" arguments:@[]];
+    check(![messenger call:@"tryStrong" arguments:nil], "retry strong");
     [channel drain];
     check(![messenger joined:@[ @42, @7 ]], "joined while draining");
     [channel show];

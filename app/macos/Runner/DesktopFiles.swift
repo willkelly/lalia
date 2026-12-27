@@ -1,41 +1,6 @@
 import Cocoa
 import FlutterMacOS
 
-/// One path channel per overlay. Only an attached overlay follows the clock.
-final class DesktopPath {
-  let channel: FlutterMethodChannel
-  private let center: NotificationCenter
-  private let reload: () -> Void
-  private var observer: NSObjectProtocol?
-
-  init(
-    messenger: FlutterBinaryMessenger, center: NotificationCenter = .default,
-    reload: @escaping () -> Void = tzset
-  ) {
-    channel = FlutterMethodChannel(name: "lalia/path", binaryMessenger: messenger)
-    self.center = center
-    self.reload = reload
-  }
-
-  func attach(while attached: @escaping () -> Bool) {
-    guard observer == nil else { return }
-    observer = center.addObserver(
-      forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main
-    ) { [weak self] _ in
-      guard let self = self, self.observer != nil, attached() else { return }
-      self.reload()
-      self.channel.invokeMethod("timeZoneChanged", arguments: nil)
-    }
-  }
-
-  func detach() {
-    if let observer = observer { center.removeObserver(observer) }
-    observer = nil
-  }
-
-  deinit { detach() }
-}
-
 /// Files and pictures from the clipboard and dropped on the window, behind the
 /// channel that the Linux runner has too (lib/ui/desktop_files.dart). It lies
 /// over the view of Flutter and only takes what is dragged.
@@ -49,11 +14,10 @@ class DesktopFiles: NSView {
     NSPasteboard.PasteboardType($0)
   }
   /// What is no file goes through memory, so all of it together has a limit.
-  private nonisolated static let limit = 64 * 1024 * 1024
+  private static let limit = 64 * 1024 * 1024
   /// Converts a picture and takes its size from the room that is left.
-  fileprivate typealias Picture = (inout Int) -> [Any]
-  private let path: DesktopPath
-  private var drops: Drops?
+  private typealias Picture = (inout Int) -> [Any]
+  private let channel: FlutterMethodChannel
   /// Reads and converts one after the other, beside the window.
   private let reading: OperationQueue = {
     let queue = OperationQueue()
@@ -62,12 +26,12 @@ class DesktopFiles: NSView {
   }()
 
   init(over view: NSView, messenger: FlutterBinaryMessenger) {
-    path = DesktopPath(messenger: messenger)
+    channel = FlutterMethodChannel(name: "lalia/path", binaryMessenger: messenger)
     super.init(frame: view.bounds)
     autoresizingMask = [.width, .height]
     registerForDraggedTypes(
       [.fileURL, .tiff] + DesktopFiles.pictureTypes + DesktopFiles.promised)
-    path.channel.setMethodCallHandler { [reading] call, result in
+    channel.setMethodCallHandler { [reading] call, result in
       let board = NSPasteboard.general
       switch call.method {
       case "clipboardFiles":
@@ -93,17 +57,6 @@ class DesktopFiles: NSView {
 
   required init?(coder: NSCoder) {
     fatalError("The window makes it")
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    drops?.detach()
-    drops = window.map { Drops(window: $0) }
-    if window == nil {
-      path.detach()
-    } else {
-      path.attach { [weak self] in self?.window != nil }
-    }
   }
 
   /// Clicks go to Flutter. Dragging does not ask this.
@@ -136,7 +89,7 @@ class DesktopFiles: NSView {
   }
 
   /// A name with the bytes, or with the reason why there are none.
-  private nonisolated static func loose(_ name: String, _ data: Data?, _ room: inout Int) -> [Any] {
+  private static func loose(_ name: String, _ data: Data?, _ room: inout Int) -> [Any] {
     guard let data = data else { return [name, "read"] }
     if data.count > room { return [name, "size"] }
     room -= data.count
@@ -153,11 +106,9 @@ class DesktopFiles: NSView {
     let board = sender.draggingPasteboard
     let paths = DesktopFiles.files(on: board)
     if !paths.isEmpty {
-      path.channel.invokeMethod("drop", arguments: [at[0], at[1], paths])
+      drop(at, paths)
       return true
     }
-    guard let drop = drops?.start(path, at) else { return false }
-
     let items = board.pasteboardItems ?? []
     let promises =
       board.readObjects(forClasses: [NSFilePromiseReceiver.self])
@@ -170,152 +121,53 @@ class DesktopFiles: NSView {
         ? items.filter { $0.availableType(from: DesktopFiles.promised) == nil }
         : items)
     if promises.isEmpty || !several && !pictures.isEmpty {
-      reading.addOperation { [weak drop] in
-        guard drop != nil else { return }
+      reading.addOperation {
         var room = DesktopFiles.limit
         let files = pictures.map { $0(&room) }
-        DispatchQueue.main.async { [weak drop] in drop?.complete(files) }
+        DispatchQueue.main.async { self.drop(at, files) }
       }
     } else {
-      // AppKit needs the request before we return, even if Dart hasn't replied.
-      drop.receive(promises, and: pictures, on: reading)
+      receive(promises, and: pictures, at)
     }
     return true
   }
 
-  /// One attachment of the overlay. Closing can leave the view in its window.
-  final class Drops: NSObject {
-    private let center: NotificationCenter
-    private var pending: [Drop]? = []
-
-    init(window: NSObject, center: NotificationCenter = .default) {
-      self.center = center
-      super.init()
-      center.addObserver(
-        self, selector: #selector(closing(_:)), name: NSWindow.willCloseNotification, object: window)
-      // The app can also quit with the window hidden and still attached.
-      center.addObserver(
-        self, selector: #selector(closing(_:)), name: NSApplication.willTerminateNotification,
-        object: nil)
-    }
-
-    func start(_ path: DesktopPath, _ at: [Double]) -> Drop? {
-      guard pending != nil else { return nil }
-      let drop = Drop(path: path) { [weak self] ended in
-        self?.pending?.removeAll { $0 === ended }
-      }
-      pending?.append(drop)
-      drop.start(at)
-      return drop
-    }
-
-    @objc private func closing(_ notification: Notification) { detach() }
-
-    func detach() {
-      guard let drops = pending else { return }
-      pending = nil
-      center.removeObserver(self)
-      for drop in drops { drop.end() }
-    }
-
-    deinit { detach() }
+  private func drop(_ at: [Double], _ what: [Any]) {
+    channel.invokeMethod("drop", arguments: [at[0], at[1], what])
   }
 
-  /// The overlay owns each drop until both halves arrive, in either order.
-  /// Only the main thread pairs them, ends the drop and owns its directory.
-  final class Drop {
-    private weak var path: DesktopPath?
-    private let ended: (Drop) -> Void
-    private var id: Int?
-    private var items: [[Any]]?
-    private var folder: URL?
-    private var batch: Batch?
-
-    fileprivate init(path: DesktopPath, ended: @escaping (Drop) -> Void) {
-      self.path = path
-      self.ended = ended
+  /// A program that only promises files, such as Photos, writes them into a
+  /// folder of ours. Only their bytes are kept, in the order of the promises,
+  /// and then the pictures that nobody promised.
+  private func receive(
+    _ promises: [NSFilePromiseReceiver], and pictures: [Picture], _ at: [Double]
+  ) {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    // The app refuses more than 32 and needs only one more to see that.
+    if promises.count > 32 {
+      drop(at, [[Any]](repeating: ["", "read"], count: 33))
+      return
     }
-
-    fileprivate func start(_ at: [Double]) {
-      guard let path = path else { return }
-      path.channel.invokeMethod("startDrop", arguments: at) { [weak self] reply in
-        let id = reply as? Int
-        if Thread.isMainThread {
-          self?.answered(id)
-        } else {
-          DispatchQueue.main.async { [weak self] in self?.answered(id) }
-        }
-      }
-    }
-
-    private func answered(_ id: Int?) {
-      guard path != nil, self.id == nil else { return }
-      guard let id = id else { return end() }
-      self.id = id
-      finishIfReady()
-    }
-
-    func complete(_ items: [[Any]]) {
-      guard path != nil, self.items == nil else { return }
-      clearFiles()
-      self.items = items
-      finishIfReady()
-    }
-
-    private func finishIfReady() {
-      guard let path = path, let id = id, let items = items else { return }
-      end()
-      path.channel.invokeMethod("finishDrop", arguments: [id, items])
-    }
-
-    fileprivate func end() {
-      guard path != nil else { return }
-      path = nil
-      items = nil
-      clearFiles()
-      ended(self)
-    }
-
-    private func clearFiles() {
-      batch = nil
-      if let folder = folder {
-        try? FileManager.default.removeItem(at: folder)
-        self.folder = nil
-      }
-    }
-
-    deinit { clearFiles() }
-
-    func destination(
-      for count: Int, in parent: URL = FileManager.default.temporaryDirectory
-    ) throws -> URL {
-      let files = FileManager.default
-      let folder = parent.appendingPathComponent(UUID().uuidString)
-      // Claim the directory only if we created it, even on a partial failure.
-      try files.createDirectory(at: folder, withIntermediateDirectories: false)
-      self.folder = folder
-      for i in 0..<count {
+    do {
+      for i in promises.indices {
         try files.createDirectory(
-          at: folder.appendingPathComponent("\(i)"), withIntermediateDirectories: false)
+          at: folder.appendingPathComponent("\(i)"), withIntermediateDirectories: true)
       }
-      return folder
+    } catch {
+      drop(at, [])
+      return
     }
-
-    /// Only the serial reading queue uses a batch. A sender that never
-    /// answers must not keep the other senders' bytes alive after cancellation.
-    private final class Batch {
-      var came: [[Any]?]
-      var room = DesktopFiles.limit
-      let pictures: [Picture]
-
-      init(count: Int, pictures: [Picture]) {
-        came = Array(repeating: nil, count: count)
-        self.pictures = pictures
-      }
-
-      func read(_ i: Int, _ url: URL, _ error: Error?) -> [[Any]]? {
+    // Only [reading] touches these, one operation after the other.
+    var came = [[Any]?](repeating: nil, count: promises.count)
+    var room = DesktopFiles.limit
+    for (i, promise) in promises.enumerated() {
+      promise.receivePromisedFiles(
+        atDestination: folder.appendingPathComponent("\(i)"), options: [:],
+        operationQueue: reading
+      ) { url, error in
         // A promise is one file; more is only known from very old programs.
-        guard came[i] == nil else { return nil }
+        guard came[i] == nil else { return }
         let name = url.lastPathComponent
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         if error != nil {
@@ -326,38 +178,10 @@ class DesktopFiles: NSView {
           came[i] = DesktopFiles.loose(name, try? Data(contentsOf: url), &room)
         }
         let all = came.compactMap { $0 }
-        guard all.count == came.count else { return nil }
-        return all + pictures.map { $0(&room) }
-      }
-    }
-
-    @MainActor fileprivate func receive(
-      _ promises: [NSFilePromiseReceiver], and pictures: [Picture], on reading: OperationQueue
-    ) {
-      guard path != nil else { return }
-      // The app refuses more than 32 and needs only one more to see that.
-      if promises.count > 32 {
-        complete([[Any]](repeating: ["", "read"], count: 33))
-        return
-      }
-      let folder: URL
-      do {
-        folder = try destination(for: promises.count)
-      } catch {
-        complete([])
-        return
-      }
-      let batch = Batch(count: promises.count, pictures: pictures)
-      self.batch = batch
-      for (i, promise) in promises.enumerated() {
-        guard path != nil else { return }
-        promise.receivePromisedFiles(
-          atDestination: folder.appendingPathComponent("\(i)"), options: [:],
-          operationQueue: reading
-        ) { [weak self, weak batch] url, error in
-          guard let items = batch?.read(i, url, error) else { return }
-          DispatchQueue.main.async { [weak self] in self?.complete(items) }
-        }
+        guard all.count == promises.count else { return }
+        try? files.removeItem(at: folder)
+        let what = all + pictures.map { $0(&room) }
+        DispatchQueue.main.async { self.drop(at, what) }
       }
     }
   }
