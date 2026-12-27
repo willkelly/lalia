@@ -218,6 +218,12 @@ def check_macos(app):
     return info
 
 
+def mac_entitlements(program, arch):
+    # Without --xml codesign writes a list for people, not a property list.
+    data = subprocess.check_output(["codesign", "-d", "--arch", arch, "--entitlements", "-", "--xml", program])
+    return plistlib.loads(data) if data else {}
+
+
 def check_macos_media(app):
     info = check_macos(app)
     contents = app / "Contents"
@@ -235,8 +241,7 @@ def check_macos_media(app):
             if "Signature=adhoc" not in signed.stderr.splitlines():
                 refuse(f"{path} ({arch}): expected an ad hoc signature")
     for arch in ("arm64", "x86_64"):
-        entitlements = plistlib.loads(subprocess.check_output(
-            ["codesign", "-d", "--arch", arch, "--entitlements", "-", runner]))
+        entitlements = mac_entitlements(runner, arch)
         if entitlements != {"com.apple.security.device.audio-input": True}:
             refuse(f"unexpected Mac trial entitlements: {entitlements}")
     subprocess.run([sys.executable, "-B", ROOT / "app/macos/Runner/embed-player.py", "--verify", app], check=True)

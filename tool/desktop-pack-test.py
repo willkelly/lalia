@@ -87,8 +87,14 @@ class Libraries(unittest.TestCase):
             subprocess.run([*clang, "-dynamiclib", main, library, "-o", plugins / "libgstapp.dylib"], check=True)
             subprocess.run([*clang, main, library, "-o", runner], check=True)
             self.mac_player().embed(sdk, runner, contents / "Frameworks", modules)
-            subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+            rights = ROOT / "app/macos/Runner/VoiceRelease.entitlements"
+            subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements", rights, app],
+                           check=True)
             subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures", app], check=True)
+            # The pack asks for the same rights, after an hour of building.
+            for arch in ("arm64", "x86_64"):
+                self.assertEqual(packing.mac_entitlements(runner, arch), plistlib.loads(rights.read_bytes()))
+            self.assertEqual(packing.mac_entitlements(library, "arm64"), {})
 
     def test_mac_media_needs_all_four_connections(self):
         check = self.mac_player().check_endpoints
