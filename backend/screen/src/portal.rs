@@ -4,6 +4,8 @@ use std::io;
 use moq_video::{FrameRate, capture};
 
 use crate::desk::{Capture, Refused, Source};
+#[cfg(windows)]
+use crate::program::wgc_failure;
 use crate::{Image, IoFuture, Setting};
 
 /// Each one asks. A saved permission is never used, so nothing opens without
@@ -54,10 +56,10 @@ impl Source for Wgc {
                     let (pid, window) = value.split_once(':')?;
                     Some((pid.parse().ok()?, window.parse().ok()?))
                 });
-            Ok(match capture::open_picked(rate, owner).await {
-                Ok(Some(stream)) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
-                Ok(None) => Err(Refused::Cancelled),
-                Err(error) => Err(Refused::Failed(error.to_string())),
+            let picked = capture::open_picked(rate, owner).await;
+            Ok(match picked.map_err(wgc_failure)? {
+                Some(stream) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
+                None => Err(Refused::Cancelled),
             })
         })
     }
@@ -76,8 +78,11 @@ impl Capture for Open {
 
     fn next(&mut self) -> IoFuture<'_, Option<Image>> {
         Box::pin(async {
-            let frame = self.0.read().await.map_err(io::Error::other)?;
-            Ok(frame.map(Image::captured))
+            let frame = self.0.read().await;
+            #[cfg(windows)]
+            return Ok(frame.map_err(wgc_failure)?.map(Image::wgc));
+            #[cfg(target_os = "linux")]
+            Ok(frame.map_err(io::Error::other)?.map(Image::captured))
         })
     }
 

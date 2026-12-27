@@ -24,7 +24,7 @@ features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/window
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 380
+passed = 384
 skipped = 1
 
 # Alone, because a call with any other package would turn on test-support.
@@ -117,7 +117,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
-passed = 56
+passed = 57
 skipped = 1
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).

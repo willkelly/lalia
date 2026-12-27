@@ -263,6 +263,8 @@ jobs:
       - *check-tools
       - name: Build the Rust library and profile tool
         run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
+      - name: Check screen capture conversion on Direct3D WARP
+        run: cargo test --release --locked -p lalia-screen --features capture --test wgc
       - name: Build the player DLL and check all six films with the pinned GStreamer SDK
         env:
           LALIA_WINDOWS_FILMS: "ON"

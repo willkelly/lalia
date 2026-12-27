@@ -196,7 +196,7 @@ async fn share(
             present = Some(shape);
             encoder = None;
             // A window may have been too small for the hardware.
-            codec = wanted_codec;
+            codec = image.codec(wanted_codec);
             if told != image.size() {
                 told = image.size();
                 if !tell(out, told).await {

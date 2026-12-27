@@ -274,8 +274,8 @@ class _History {
   bool get runs => core.step.playing && !atEnd;
   bool get moves => core.waits == null && pausedAt == null;
 
-  /// So long the last move of the player took. The next one goes ahead of the
-  /// others by twice that, and waits for them there.
+  /// So long the last move ahead of the others took. The next one goes
+  /// ahead by twice that, and waits for them there.
   int moved = 0;
 
   /// Until then it can wait for them after the last move, which went ahead by
@@ -518,8 +518,12 @@ class _History {
   void _arrive() {
     final deck = this.deck, target = deck?.target;
     if (deck == null || target == null || deck.there) return;
-    waitsTill = runner.now + 2 * moved;
-    moved = runner.now - deck.askedAt;
+    // A pause of my own can be quick even after a long wait for data.
+    // Returning to the room still uses the lead from before the pause.
+    if (pausedAt == null && runs && !target.playing) {
+      waitsTill = runner.now + 2 * moved;
+      moved = runner.now - deck.askedAt;
+    }
     deck
       ..there = true
       ..positionMs = target.positionMs;

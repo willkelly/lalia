@@ -337,6 +337,7 @@ impl Capture {
 		let mut opened = None;
 		let mut settle = None;
 		let mut pending: Option<Captured> = None;
+		let mut pictures = d3d11::Pictures::default();
 		// Limit GPU conversions even when the desktop changes every refresh.
 		// The channel enforces delivery spacing across both changes and repeats.
 		let mut pace = Pace::new(interval, Instant::now());
@@ -441,12 +442,19 @@ impl Capture {
 				let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(|e| error("query WGC surface", e))?;
 				let texture: ID3D11Texture2D =
 					unsafe { access.GetInterface() }.map_err(|e| error("read WGC texture", e))?;
-				// An owned NV12 copy, so the channel can hold it to repeat without
-				// keeping a WGC pool frame. It has the size the caller asked for,
-				// scaled on the GPU along with the conversion.
+				// A picked share converts at native size. Both paths own the
+				// picture so the channel can repeat it after WGC reuses the frame.
 				let native = opened.unwrap();
-				let texture = d3d11::Texture::capture(&self.device, &texture, native, scaled(config, native))?;
-				chan.push_native(Surface::Texture(texture), timestamp);
+				let surface = if matches!(config.source, Source::Picked(_)) && scaled(config, native).is_none() {
+					let surface = pictures.capture(&self.device, &texture, native)?;
+					if matches!(surface, Surface::I420(_)) {
+						pace.interval = interval.max(FrameRate::integer(30).interval());
+					}
+					surface
+				} else {
+					Surface::Texture(d3d11::Texture::capture(&self.device, &texture, native, scaled(config, native))?)
+				};
+				chan.push_native(surface, timestamp);
 				startup.delivered();
 			}
 		}

@@ -288,6 +288,17 @@ class TwoCopies(unittest.TestCase):
 
 
 class WindowsDownload(unittest.TestCase):
+    def test_capture_excludes_the_warp_fixture(self):
+        def video(*features):
+            return {"reason": "compiler-artifact", "target": {"name": "moq_video"},
+                    "features": features}
+
+        capture = video("capture", "openh264")
+        packing.check_capture([capture, {"reason": "build-finished"}])
+        for bad in ([], [video("openh264")], [video("capture", "lalia-test")], [capture, capture]):
+            with self.assertRaisesRegex(SystemExit, "moq-video"):
+                packing.check_capture(bad)
+
     # The light pixels of the 20-pixel Download icon on Windows Server.
     arrow = (
         "    #####   ",

@@ -34,11 +34,18 @@ tracing = "0.1"
 [dev-dependencies]
 ed25519-dalek = "3"
 hegeltest = "0.54.5"
-lalia-node = { path = "../node" }
 lalia-screen = { path = ".", features = ["drawn"] }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
+moq-video = { version = "=0.22.7", default-features = false, features = ["lalia-test"] }
 tempfile = "3"
 tokio = { version = "1", features = ["process", "rt-multi-thread", "test-util"] }
+
+# Match the desktop builds. Only Linux tests have the system libfido2.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+lalia-node = { path = "../node", default-features = false, features = ["bundled-sqlite"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dev-dependencies]
+lalia-node = { path = "../node" }
 
 [[bin]]
 name = "lalia-share"

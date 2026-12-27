@@ -1,11 +1,62 @@
 // Where the profiles are on each system. The workflow for the desktop apps runs
 // this on all three, because Windows keeps a file that is open somewhere.
+import 'dart:ffi';
 import 'dart:io';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show FlutterError, PlatformDispatcher;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/open_io.dart';
+
+// The walk needs FILE_LIST_DIRECTORY. A handle that denies read sharing
+// blocks it even when the test process can restore access rules.
+Future<void> _hold(Directory folder, Future<void> Function() open) async {
+  final kernel = DynamicLibrary.open('kernel32.dll');
+  final create = kernel
+      .lookupFunction<
+        IntPtr Function(
+          Pointer<Utf16>,
+          Uint32,
+          Uint32,
+          Pointer<Void>,
+          Uint32,
+          Uint32,
+          IntPtr,
+        ),
+        int Function(Pointer<Utf16>, int, int, Pointer<Void>, int, int, int)
+      >('CreateFileW');
+  final close = kernel
+      .lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle');
+  const listDirectory = 1, openExisting = 3, backupSemantics = 0x02000000;
+  final handle = using(
+    (arena) => create(
+      folder.path.toNativeUtf16(allocator: arena),
+      listDirectory,
+      0,
+      nullptr,
+      openExisting,
+      backupSemantics,
+      0,
+    ),
+  );
+  expect(handle, isNot(-1));
+  try {
+    expect(
+      folder.listSync,
+      throwsA(
+        isA<FileSystemException>().having(
+          (e) => e.osError?.errorCode,
+          'sharing violation',
+          32,
+        ),
+      ),
+    );
+    await open();
+  } finally {
+    expect(close(handle), 1);
+  }
+}
 
 void main() {
   test('the profiles are in the data folder of each system', () {
@@ -103,26 +154,31 @@ void main() {
       redirected.deleteSync();
     }
     // Refuse the first entry in the directory's own enumeration order.
-    File('$all/blocked-a').createSync(recursive: true);
-    File('$all/blocked-b').createSync();
+    File('$all/blocked-a/file').createSync(recursive: true);
+    File('$all/blocked-b/file').createSync(recursive: true);
     final [blocked, next] = Directory(all).listSync();
-    rights(
-      'shared:lalia-profiles;shared:lalia-profiles/blocked-a;'
-      'shared:lalia-profiles/blocked-b',
+    String name(FileSystemEntity dir) =>
+        dir.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
+    final first = 'lalia-profiles/${name(blocked)}';
+    final second = 'lalia-profiles/${name(next)}';
+    final unchanged = 'shared:lalia-profiles;shared:$first;shared:$first/file';
+    rights('$unchanged;shared:$second;shared:$second/file');
+    await _hold(
+      Directory(blocked.path),
+      () => opensWithWarning(
+        'blocked child',
+        'shared:lalia-profiles;$second;$second/file',
+      ),
     );
-    rights('block:${blocked.uri.pathSegments.last}');
-    await opensWithWarning(
-      'blocked child',
-      'shared:lalia-profiles;lalia-profiles/${next.uri.pathSegments.last}',
-    );
-    blocked.deleteSync();
+    rights(unchanged);
     final old = File('$all/default/backup-old/data')
       ..createSync(recursive: true);
     final link = Link('$all/elsewhere')..createSync(other.path);
     try {
       expect(startProfile(env), '$all/default');
       rights(
-        'shared:other;lalia-profiles;lalia-profiles/default/backup-old/data',
+        'shared:other;lalia-profiles;$first;$first/file;'
+        'lalia-profiles/default/backup-old/data',
       );
       expect(old.existsSync(), isTrue);
     } finally {

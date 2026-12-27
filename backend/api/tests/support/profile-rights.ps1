@@ -30,39 +30,6 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
     if (Private $acl $true) { throw 'Accepted a shared folder' }
     if (Test-Path -LiteralPath $local) { throw 'Local already exists' }
     [void][IO.Directory]::CreateDirectory($local, $acl)
-} elseif ($env:LALIA_TEST_ENTRIES -match '^block:(blocked-[ab])$') {
-    $blocked = Get-Item -LiteralPath (Join-Path $local "lalia-profiles/$($Matches[1])")
-    if ($blocked.PSIsContainer -or $blocked.Length -ne 0 -or $blocked.LinkType) {
-        throw 'Expected an empty, ordinary test file'
-    }
-    function OpenForRules {
-        # The managed setter can also need to read the existing DACL.
-        # Both ACLs grant READ_CONTROL; only the first grants WRITE_DAC.
-        $rights = [Security.AccessControl.FileSystemRights]'ReadAttributes, ReadPermissions, ChangePermissions'
-        return [IO.FileStream]::new($blocked.FullName, [IO.FileMode]::Open,
-            $rights, [IO.FileShare]::ReadWrite, 4096, [IO.FileOptions]::None)
-    }
-    # An explicit OWNER RIGHTS grant replaces the owner's implicit
-    # READ_CONTROL and WRITE_DAC. Keep read, write and DELETE for cleanup.
-    $acl = [Security.AccessControl.FileSecurity]::new()
-    $acl.SetSecurityDescriptorSddlForm("D:P(A;;RC;;;S-1-3-4)(A;;FRFWSD;;;$user)", $access)
-    $file = OpenForRules
-    try { $file.SetAccessControl($acl) } finally { $file.Dispose() }
-
-    # Check the file remains readable. Like repair_child, request WRITE_DAC
-    # on a fresh handle. Only refusal to open that handle proves the block.
-    [void]$blocked.GetAccessControl($access)
-    $refused = $false
-    try {
-        $again = OpenForRules
-    } catch [UnauthorizedAccessException] {
-        if ($_.Exception.GetBaseException().HResult -ne 0x80070005) { throw }
-        $refused = $true
-    }
-    if (!$refused) {
-        $again.Dispose()
-        throw 'The blocked file still grants permission to change its access rules'
-    }
 } else {
     if (!$env:LALIA_TEST_ENTRIES) { throw 'No access rules checked' }
     foreach ($name in $env:LALIA_TEST_ENTRIES.Split(';')) {

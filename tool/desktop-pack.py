@@ -8,6 +8,7 @@
 OUT gets the archive, its .sha256 and, in OUT/tools, lalia-profile.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -359,10 +360,21 @@ def add_start(app, version, startup):
                     ROOT / "tool/start/linux.c"], check=True)
 
 
+def check_capture(messages):
+    """Check the features of the actual library that Cargo built or reused."""
+    video = [item["features"] for item in messages if item["reason"] == "compiler-artifact"
+             and item["target"]["name"] == "moq_video"]
+    if len(video) != 1 or "capture" not in video[0] or "lalia-test" in video[0]:
+        refuse(f"unexpected moq-video features for lalia-share: {video}")
+    print("lalia-share: moq-video features:", ", ".join(video[0]))
+
+
 def add_windows_share(app):
     """A separate build keeps capture out of the Rust library loaded at startup."""
-    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "lalia-screen",
-                    "--bin", "lalia-share", "--features", "capture,drawn"], cwd=ROOT, check=True)
+    built = subprocess.check_output(["cargo", "build", "--release", "--locked", "-p", "lalia-screen",
+                                     "--bin", "lalia-share", "--features", "capture,drawn",
+                                     "--message-format=json-render-diagnostics"], cwd=ROOT)
+    check_capture(map(json.loads, built.splitlines()))
     shutil.copy(TARGET / "release/lalia-share.exe", app / "lalia-share.exe")
 
 
