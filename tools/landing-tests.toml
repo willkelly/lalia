@@ -101,7 +101,7 @@ skipped = 3
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py"]
 passed = 50
-skipped = 1
+skipped = 2
 
 # LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
 # Every step of both ways round counts. 0264c7482 does not know polls, notes and files at a post: skipped before its update.
@@ -154,7 +154,7 @@ skipped = 0
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
-"skip needs the compiler of macOS" = "the macOS job of .github/workflows/native.yml runs it by its name"
+"skip needs the compiler of macOS" = "the macOS jobs of .github/workflows/native.yml run these checks by name"
 "skip needs Windows profile permissions" = "the Windows job runs the profile rights test"
 "feature lalia-voice/strong" = "hides no test; the desktop build turns it on and its voice check runs it"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"

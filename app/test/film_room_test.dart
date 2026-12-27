@@ -251,7 +251,8 @@ class _History {
     _loads[deck.film.id]!.add((waits: false, at: 0, to: 1000));
     // What I waited for counts as a long move.
     moved = max(moved, runner.now - deck.askedAt);
-    waitsTill = runner.now + 2 * moved;
+    // If the picture was already ahead, it still waits for the room.
+    waitsTill = max(waitsTill, runner.now + 2 * moved);
   }
 
   FilmDeck? get deck => runner.decks.values.firstOrNull;

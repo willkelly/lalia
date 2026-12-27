@@ -206,7 +206,7 @@ FlutterError* invalid() {
 #ifdef LALIA_MAC_FILMS
   if (!_methods || _appSound) return;
   NSString* plugins = [NSBundle.mainBundle.privateFrameworksPath
-      stringByAppendingPathComponent:@"LaliaPlayer/gstreamer-1.0"];
+      stringByAppendingPathComponent:@"LaliaPlayer/plugins"];
   _films = [[LaliaFilms alloc] initWithMessenger:messenger
                                        registry:textures
                                           audio:[self mediaBus]
@@ -225,7 +225,7 @@ FlutterError* invalid() {
     // Dart displays the name and key. Only the core can match this
     // number to the selected owner and hand out the two endpoints.
     NSArray* items = list(call.arguments, 4);
-    uint64_t session, sound;
+    uint64_t session = 0, sound = 0;
     if (!items || !number(items[0], session) || !session ||
         !number(items[1], sound) || !sound ||
         ![items[2] isKindOfClass:NSString.class] || ![items[3] isKindOfClass:NSString.class]) {

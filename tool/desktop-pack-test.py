@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
@@ -54,6 +55,41 @@ class Libraries(unittest.TestCase):
         spec.loader.exec_module(player)
         return player
 
+    @unittest.skipUnless(sys.platform == "darwin", "needs the compiler of macOS")
+    def test_mac_player_signs_inside_the_app(self):
+        # Signing the individual libraries misses a folder that codesign
+        # mistakes for a nested bundle. Never start the app or load a plugin.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sdk, app = root / "sdk", root / "Lalia.app"
+            lib = sdk / "lib"
+            plugins = lib / "gstreamer-1.0"
+            plugins.mkdir(parents=True)
+            (lib / "pkgconfig").mkdir()
+            (lib / "pkgconfig/gstreamer-1.0.pc").write_text("Version: 1.28.9\n")
+            modules = root / "modules.txt"
+            modules.write_text("libgstapp.dylib\n")
+            contents = app / "Contents"
+            runner = contents / "MacOS/Lalia"
+            runner.parent.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleExecutable": "Lalia", "CFBundleIdentifier": "org.example.player",
+                "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+            }))
+            clang = ["clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=14.0",
+                     "-Wl,-headerpad_max_install_names"]
+            library = lib / "libgstreamer-1.0.dylib"
+            stub = root / "stub.c"
+            stub.write_text("int stub(void) { return 0; }\n")
+            subprocess.run([*clang, "-dynamiclib", stub, "-o", library], check=True)
+            main = root / "main.c"
+            main.write_text("int stub(void); int main(void) { return stub(); }\n")
+            subprocess.run([*clang, "-dynamiclib", main, library, "-o", plugins / "libgstapp.dylib"], check=True)
+            subprocess.run([*clang, main, library, "-o", runner], check=True)
+            self.mac_player().embed(sdk, runner, contents / "Frameworks", modules)
+            subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures", app], check=True)
+
     def test_mac_media_needs_all_four_connections(self):
         check = self.mac_player().check_endpoints
         takes = ["lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"]
@@ -88,7 +124,7 @@ class Libraries(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp) / "Lalia.app"
             runtime = app / "Contents/Frameworks/LaliaPlayer"
-            plugin = runtime / "gstreamer-1.0/libgstapp.dylib"
+            plugin = runtime / "plugins/libgstapp.dylib"
             plugin.parent.mkdir(parents=True)
             plugin.write_bytes(b"\xca\xfe\xba\xbe")
             folder = Path(tmp) / "notices"
@@ -98,7 +134,7 @@ class Libraries(unittest.TestCase):
             for part in ("player", "inside"):
                 (folder / f"{part}.txt").write_text(
                     f"License: MIT\nSource: https://example.org/{part} SHA-256 {'a' * 64}\n"
-                    f"Files: gstreamer-1.0/libgstapp.dylib\n\n{'b' * 64} {part}/LICENSE\n")
+                    f"Files: plugins/libgstapp.dylib\n\n{'b' * 64} {part}/LICENSE\n")
             gpl = folder / "GPL-3"
             with self.assertRaisesRegex(SystemExit, "GPL version 3"):
                 notices.mac_parts(app, folder, gpl)
@@ -152,8 +188,8 @@ class Libraries(unittest.TestCase):
         plugins = (ROOT / "app/linux/runner/gst-plugins.txt").read_text().splitlines()
         expected = {name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in plugins}
         expected.update(("libgstapplemedia.dylib", "libgstvideoparsersbad.dylib"))
-        self.assertEqual({Path(name).name for name in files if name.startswith("gstreamer-1.0/")}, expected)
-        self.assertEqual(files["gstreamer-1.0/libgstapplemedia.dylib"], ["Library gst-plugins-bad-1.28.9"])
+        self.assertEqual({name for name in files if "/" in name}, {f"plugins/{name}" for name in expected})
+        self.assertEqual(files["plugins/libgstapplemedia.dylib"], ["Library gst-plugins-bad-1.28.9"])
         self.assertIn("libgstgl-1.0.0.dylib", files)
         self.assertNotIn("libgstvulkan-1.0.0.dylib", files)
         self.assertNotIn("libMoltenVK.dylib", files)

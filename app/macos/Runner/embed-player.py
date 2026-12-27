@@ -17,7 +17,8 @@ import tempfile
 
 
 PLAYER = "LaliaPlayer"
-PLUGINS = "gstreamer-1.0"
+# Under Frameworks, codesign treats a dotted directory as a nested bundle.
+PLUGINS = "plugins"
 FROM_RUNNER = f"@executable_path/../Frameworks/{PLAYER}/"
 DYLIB = re.compile(r"lib[A-Za-z0-9_.+-]+\.dylib")
 # Only the direct links in Films.cmake belong to us in the runner.
@@ -172,7 +173,7 @@ def embed(prefix, executable, frameworks, modules):
         refuse("use absolute paths for the SDK, executable, Frameworks and module list")
     root = prefix.resolve(strict=True)
     lib = root / "lib"
-    plugins = lib / PLUGINS
+    plugins = lib / "gstreamer-1.0"
     if plugins.resolve(strict=True) != plugins:
         refuse(f"expected real SDK directories: {plugins}")
     # Extraction checks the package digests. Catch a different prefix here
