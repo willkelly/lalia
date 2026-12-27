@@ -169,7 +169,9 @@ impl<'a> FoldStmts<'a> {
             changes.capture_summary(tx, target)?;
         }
         self.remove(old.row_id)?;
-        let same = old.place == now.view.stamp && old.view() == now.view;
+        let same = old.generation == self.generation
+            && old.place == now.view.stamp
+            && old.view() == now.view;
         changes.shown_row(chat, now.primary, !same);
         Ok(())
     }
@@ -184,7 +186,8 @@ impl<'a> FoldStmts<'a> {
         item_key: &[u8],
         shown: &Projection,
     ) -> Result<bool> {
-        let mut corrected = crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
+        let (mut corrected, replaced) =
+            crate::files::correct(tx, chat, feature, item_key, &shown.files)?;
         if feature == FeatureLabel::Folders {
             corrected |= crate::folders::correct(tx, chat, item_key, shown)?;
         }
@@ -221,7 +224,7 @@ impl<'a> FoldStmts<'a> {
         if create.is_some_and(|nr| new.contains(&nr)) {
             new = named;
         }
-        let found = crate::files::find_strays(tx, chat, feature, item_key, shown, &new)?;
+        let found = crate::files::find_strays(tx, chat, feature, item_key, shown, &new, &replaced)?;
         Ok(corrected || found)
     }
 
@@ -325,6 +328,8 @@ impl<'a> FoldStmts<'a> {
                     ) && old.after == view.after
                         && old.data == view.data
                         && old.primary == primary;
+                    // An older row ends the page until this run has folded it.
+                    let stale = old.generation != self.generation;
                     if !meta_same || old.effect != effect || old.target != target {
                         let _ = self.upd_item.execute(params![
                             new_status,
@@ -344,12 +349,12 @@ impl<'a> FoldStmts<'a> {
                             old.row_id,
                             view.count,
                         ])?;
-                    } else if old.generation != self.generation {
+                    } else if stale {
                         self.stamp_generation
                             .execute([self.generation, old.row_id])?;
                     }
                     let text_changed = old.text != view.text;
-                    (old.row_id, old.text, !meta_same || text_changed)
+                    (old.row_id, old.text, stale || !meta_same || text_changed)
                 } else {
                     let _ = self.ins_item.execute(params![
                         self.chat,

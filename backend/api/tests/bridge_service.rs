@@ -18,6 +18,10 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+#[path = "support/house.rs"]
+mod house;
+
 const REMOVED: &str = "This bridge was removed. Its messages stay in Lalia.";
 const SAYS_REMOVED: &str = "The service says that this bridge was removed.";
 

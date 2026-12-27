@@ -5,7 +5,8 @@
 use lalia_proto::ids::{DeviceId, MemberId, NetworkId};
 use lalia_proto::roster::device_code;
 use lalia_proto::service::{
-    Access, Answer, BridgeLine, Change, Input, Login, Refusal, Request, Service, Unsigned,
+    Access, Answer, BridgeLine, Change, HouseLine, Input, Login, Refusal, Request, Service,
+    Unsigned,
 };
 use lalia_proto::wire::{self, SignedEnvelope};
 use std::cell::RefCell;
@@ -51,7 +52,7 @@ fn login(input: &mut &[u8]) -> Result<Login, Refusal> {
 }
 
 impl Rules {
-    /// The numbers are the places in `ops` of `network.mjs`.
+    /// The numbers are the places in `ops` of `rules.mjs`.
     fn call(&mut self, op: u32, mut input: &[u8]) -> Result<Output, Refusal> {
         if op == 0 {
             let network = NetworkId::from_bytes(id(&mut input)?);
@@ -61,6 +62,16 @@ impl Rules {
                 .transpose()?;
             self.service = Some(Service::new(network, signer, saved)?);
             return Ok(Output::Holds(Vec::new()));
+        }
+        // The command checks the line before asking for the network key.
+        if op == 16 || op == 17 {
+            let text = std::str::from_utf8(input).map_err(|_| Refusal::Wrong)?;
+            let house = HouseLine::read(text).ok_or(Refusal::Wrong)?;
+            if op == 16 {
+                return Ok(Output::Holds(house.network().as_bytes().to_vec()));
+            }
+            let service = self.service.as_ref().ok_or(Refusal::Wrong)?;
+            return Ok(self.answer(house.ask(service)?));
         }
         let service = self.service.as_mut().ok_or(Refusal::Wrong)?;
         let input = match op {
@@ -131,12 +142,17 @@ impl Rules {
             15 => return Ok(Output::Holds(service.line().to_string().into_bytes())),
             _ => return Err(Refusal::Wrong),
         };
-        match service.step(input)? {
-            Answer::Holds => Ok(Output::Holds(Vec::new())),
+        let answer = service.step(input)?;
+        Ok(self.answer(answer))
+    }
+
+    fn answer(&mut self, answer: Answer) -> Output {
+        match answer {
+            Answer::Holds => Output::Holds(Vec::new()),
             Answer::Sign(next) => {
                 let message = next.message();
                 self.unsigned = Some(next);
-                Ok(Output::Sign(message))
+                Output::Sign(message)
             }
         }
     }

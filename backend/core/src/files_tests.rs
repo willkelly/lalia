@@ -18,17 +18,20 @@ const CHATS: u8 = 3;
 const BARRED: u8 = CHATS - 1;
 const CONTENTS: u8 = 6;
 
-fn store() -> CoreStore {
+fn config() -> crate::sync::Config {
     use lalia_proto::ids::NetworkId;
     let device = device(2);
-    let config = crate::sync::Config {
+    crate::sync::Config {
         network: NetworkId::from_bytes([3; 32]),
         service: device,
         local: device,
         limits: Default::default(),
-    };
+    }
+}
+
+fn store() -> CoreStore {
     let registry = lalia_features::builtin_features();
-    let store = CoreStore::open(crate::CoreConfig::memory(registry), config).unwrap();
+    let store = CoreStore::open(crate::CoreConfig::memory(registry), config()).unwrap();
     for chat in 0..BARRED {
         let sql = "INSERT INTO chat_access(chat) VALUES(?1)";
         store.conn.execute(sql, [[chat; 32]]).unwrap();
@@ -134,17 +137,17 @@ fn fill(store: &mut CoreStore, tc: &TestCase) -> (BTreeSet<u8>, Vec<u8>, BTreeSe
 }
 
 /// The store has some contents that this table does not know.
-fn strays(store: &mut CoreStore, tc: &TestCase) -> BTreeSet<u8> {
+fn strays(store: &mut CoreStore, tc: &TestCase) -> (BTreeSet<u8>, Vec<(BlobHash, u64)>) {
     let stored: Vec<_> = (0..CONTENTS)
         .filter(|_| number(tc, 2) == 0)
         .map(|c| (BlobHash::from_bytes([c; 32]), size(c)))
         .collect();
     let any = store.set_stored_files(&stored).unwrap();
     let known = known(store);
-    let stored = stored.iter().map(|s| s.0.as_bytes()[0]);
-    let strays: BTreeSet<_> = stored.filter(|c| !known.contains(c)).collect();
+    let contents = stored.iter().map(|s| s.0.as_bytes()[0]);
+    let strays: BTreeSet<_> = contents.filter(|c| !known.contains(c)).collect();
     assert_eq!(any, !strays.is_empty());
-    strays
+    (strays, stored)
 }
 
 /// What the table knows or knew in full.
@@ -268,7 +271,9 @@ fn name_strays(store: &CoreStore, tc: &TestCase, strays: &BTreeSet<u8>) -> BTree
         let new = number(tc, 4) > 0;
         let all = shown.named_by.values().map(|by| by.nr);
         let nrs = all.filter(|_| new).collect();
-        find_strays(&store.conn, audience, Shared::LABEL, &[1], &shown, &nrs).unwrap();
+        let none = BTreeSet::new();
+        let db = &store.conn;
+        find_strays(db, audience, Shared::LABEL, &[1], &shown, &nrs, &none).unwrap();
         let rows = store.files().unwrap().into_iter();
         let rows = rows.filter(|row| row.key.chat == audience && row.key.feature == Shared::LABEL);
         let rows: BTreeMap<_, _> = rows.map(|row| (content(&row), row.bytes)).collect();
@@ -388,8 +393,10 @@ fn bridge_edit(before: &[u8], after: &[u8]) {
     let receive = |store: &CoreStore, n: usize| {
         let shown = (ops.fold_row)(&item, &entries[..n], None).unwrap();
         let new = BTreeSet::from([i64::try_from(n).unwrap()]);
-        correct(&store.conn, chat, FeatureLabel::Chat, &item, &shown.files).unwrap();
-        find_strays(&store.conn, chat, FeatureLabel::Chat, &item, &shown, &new).unwrap();
+        let db = &store.conn;
+        let label = FeatureLabel::Chat;
+        let (_, replaced) = correct(db, chat, label, &item, &shown.files).unwrap();
+        find_strays(db, chat, label, &item, &shown, &new, &replaced).unwrap();
         let rows = store.files().unwrap().into_iter();
         rows.map(|r| (r.key.part, r.file.hash))
             .collect::<BTreeMap<_, _>>()
@@ -467,7 +474,7 @@ fn only_what_may_go_goes_and_no_more_than_needed() {
 fn collect(tc: &TestCase) -> bool {
     let mut store = store();
     let (mut own, asked, lost) = fill(&mut store, tc);
-    let strays = strays(&mut store, tc);
+    let (strays, stored) = strays(&mut store, tc);
     own.extend(name_strays(&store, tc, &strays));
     own.retain(|c| whole(&store).contains(c));
     // A draft whose bytes were lost has no row any more. If they come back, they
@@ -533,6 +540,23 @@ fn collect(tc: &TestCase) -> bool {
         (!barred, !saved, asked)
     };
 
+    // Some of the strays have now been named. Open just the saved tables
+    // again, before catch-up, and let the store report the same bytes.
+    let dir;
+    if !caught_up && number(tc, 2) == 0 {
+        dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("again.sqlite3");
+        store
+            .conn
+            .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])
+            .unwrap();
+        let registry = lalia_features::builtin_features();
+        store = CoreStore::open(crate::CoreConfig::persistent(&path, registry), config()).unwrap();
+        assert_eq!(store.set_stored_files(&stored).unwrap(), !strays.is_empty());
+        let pending = store.strays().unwrap();
+        let expected = strays.iter().map(|&c| BlobHash::from_bytes([c; 32]));
+        assert_eq!(pending, expected.collect());
+    }
     let collected = store.collect_files(chosen, missing, &used_now).unwrap();
     let (after, left) = (store.files().unwrap(), whole(&store));
     let sum = |of: &BTreeSet<u8>| of.iter().map(|&c| size(c)).sum::<u64>();
@@ -1092,6 +1116,124 @@ fn what_changes_nothing_is_no_commit() {
     assert_eq!(commits(), 1, "nothing changed");
 }
 
+/// Losing access stops playback but does not move the original. Whether
+/// the right or the original changes next, this was only a Play.
+#[test]
+fn a_barred_film_keeps_its_original() {
+    let chat = AudienceId::from_bytes([0; 32]);
+    let key = FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![1],
+        part: 0,
+    };
+    let file = FileRef {
+        hash: BlobHash::from_bytes([1; 32]),
+        size: 8,
+        name: "film".into(),
+        shape: None,
+    };
+    let path = |name: &str| OwnPath {
+        path: name.into(),
+        disk: "/".into(),
+        size: file.size,
+        time: 1,
+    };
+    for restored in [true, false] {
+        let mut store = store();
+        let db = &store.conn;
+        for name in ["/a", "/b"] {
+            put_path(db, file.hash, &path(name)).unwrap();
+        }
+        watch(db, &key, &file).unwrap();
+        let bytes = |s: &CoreStore| s.file(&key).unwrap().unwrap().bytes;
+        assert_eq!(bytes(&store), Bytes::Local);
+        db.execute("DELETE FROM chat_access WHERE chat=?1", [chat.as_bytes()])
+            .unwrap();
+        assert_eq!(bytes(&store), Bytes::Barred);
+        assert!(store.stop_watching(&[]).unwrap().is_empty());
+        assert!(watch_marked(&store.conn, &key).unwrap());
+        let moved = store.path_seen(file.hash, "/a", PathState::Away, &[]);
+        assert!(moved.unwrap());
+        assert_eq!(bytes(&store), Bytes::Barred);
+        if restored {
+            let sql = "INSERT INTO chat_access(chat) VALUES(?1)";
+            store.conn.execute(sql, [chat.as_bytes()]).unwrap();
+            assert_eq!(bytes(&store), Bytes::Local);
+        }
+        let moved = store.path_seen(file.hash, "/b", PathState::Away, &[]);
+        assert!(moved.unwrap());
+        assert!(store.file(&key).unwrap().is_none());
+    }
+}
+
+/// All these messages name one film. Only the last original going matters,
+/// and each use that survives must have its own reason.
+#[test]
+fn a_move_ends_only_the_closed_plays() {
+    use PathState::{Away, Changed};
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let file = FileRef {
+        hash: BlobHash::from_bytes([3; 32]),
+        size: 8,
+        name: "a".into(),
+        shape: None,
+    };
+    let [closed, playing, download, saving, saved, mine] = [1, 2, 3, 4, 5, 6].map(|n| FileKey {
+        chat,
+        feature: FeatureLabel::Chat,
+        item: vec![n],
+        part: 0,
+    });
+    let db = &store.conn;
+    put(db, &saved, &file).unwrap();
+    set_save(db, &saved, Some(("d", "n")), true).unwrap();
+    // This message sent a stored copy. Losing that copy leaves it wanted.
+    hold(db, file.hash, file.size, None).unwrap();
+    let named = std::slice::from_ref(&file);
+    sent(db, (chat, mine.feature, &mine.item), None, named, &[]).unwrap();
+    store.file_lost(file.hash).unwrap();
+    let db = &store.conn;
+    for key in [&closed, &playing, &download, &saving, &saved, &mine] {
+        watch(db, key, &file).unwrap();
+    }
+    for path in ["/a", "/b"] {
+        let at = OwnPath {
+            path: path.into(),
+            disk: "/".into(),
+            size: file.size,
+            time: 1,
+        };
+        put_path(db, file.hash, &at).unwrap();
+    }
+    watch(db, &closed, &file).unwrap();
+    want(db, &download, &file, None, None).unwrap();
+    let to = SaveTo {
+        folder: "chosen".into(),
+        is_own: true,
+    };
+    want(db, &saving, &file, Some(&to), None).unwrap();
+    let open = std::slice::from_ref(&playing);
+    assert!(store.stop_watching(open).unwrap().is_empty());
+    assert!(store.path_seen(file.hash, "/a", Away, open).unwrap());
+    assert_eq!(store.file(&closed).unwrap().unwrap().bytes, Bytes::Here);
+    assert!(store.path_seen(file.hash, "/b", Changed, open).unwrap());
+    assert!(store.file(&closed).unwrap().is_none());
+    let kept = store.file(&saved).unwrap().unwrap();
+    assert_eq!(kept.bytes, Bytes::Gone);
+    assert!(matches!(kept.save, Save::Done { folder, name } if folder == "d" && name == "n"));
+    for key in [&playing, &download, &saving, &mine] {
+        assert_eq!(store.file(key).unwrap().unwrap().bytes, Bytes::Wanted);
+    }
+    let left = store.stop_watching(&[]).unwrap();
+    assert!(store.file(&playing).unwrap().is_none());
+    assert_eq!(left, [(playing, file.hash)]);
+    for key in [&download, &saving, &mine] {
+        assert_eq!(store.file(key).unwrap().unwrap().bytes, Bytes::Wanted);
+    }
+}
+
 /// A file that was sent without a copy (`doc/design/files.md` 6, "Files that
 /// stay where they are"), through the states of its place.
 #[test]
@@ -1162,8 +1304,8 @@ fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
     assert_eq!(collect(&mut store), [].into());
 
     for state in [Changed, Away] {
-        assert!(store.path_seen(file.hash, &at.path, state).unwrap());
-        assert!(!store.path_seen(file.hash, &at.path, state).unwrap());
+        assert!(store.path_seen(file.hash, &at.path, state, &[]).unwrap());
+        assert!(!store.path_seen(file.hash, &at.path, state, &[]).unwrap());
         assert_eq!(now(&store, &mine), (Bytes::Gone, false, state, true));
         assert_eq!(store.missing_on("/").unwrap(), [file.hash].into());
         // Its place and way stay known.
@@ -1174,13 +1316,13 @@ fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
         assert_eq!(now(&store, &mine).0, Bytes::Wanted);
         store.cancel_file(&mine).unwrap();
         assert_eq!(now(&store, &mine).0, Bytes::Gone);
-        assert!(store.path_seen(file.hash, &at.path, There).unwrap());
+        assert!(store.path_seen(file.hash, &at.path, There, &[]).unwrap());
         assert_eq!(now(&store, &mine).0, Bytes::Here);
         assert_eq!(store.missing_on("/").unwrap(), [].into());
     }
 
     // What came from others instead is a copy like any other.
-    store.path_seen(file.hash, &at.path, Changed).unwrap();
+    store.path_seen(file.hash, &at.path, Changed, &[]).unwrap();
     store
         .files_tx(|db| Ok((want(db, &mine, &file, None, None)?, true)))
         .unwrap();
@@ -1188,7 +1330,7 @@ fn a_file_that_stays_where_it_is_is_never_wanted_or_given_up_by_itself() {
     assert_eq!(now(&store, &mine), (Bytes::Here, true, Changed, true));
     assert_eq!(collect(&mut store), [file.hash].into());
     assert_eq!(now(&store, &mine).0, Bytes::Gone);
-    store.path_seen(file.hash, &at.path, There).unwrap();
+    store.path_seen(file.hash, &at.path, There, &[]).unwrap();
     assert_eq!(now(&store, &mine).0, Bytes::Here);
 
     // With the last use the place is forgotten.
@@ -1369,7 +1511,7 @@ fn an_equal_file_that_moves_up_brings_its_own_name() {
     ask_save(&store.conn, &key(0), "/a").unwrap();
     let named = |store: &mut CoreStore, now: &[FileRef]| {
         let told = store.files_tx(|db| {
-            let told = correct(db, chat, FeatureLabel::Chat, &[1], now)?;
+            let (told, _) = correct(db, chat, FeatureLabel::Chat, &[1], now)?;
             Ok((told, told))
         });
         let rows = store.files().unwrap().into_iter();
@@ -1479,6 +1621,38 @@ fn a_click_on_seen_outlasts_a_reading_that_began_before_it() {
     assert_eq!(seen(&store), Some((first, false)), "the click is lost");
 }
 
+#[test]
+fn a_disk_belongs_to_one_choice_and_then_to_its_share() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let share = [4; 48];
+    let disk = |s: &mut CoreStore, share: &[u8]| s.share_volume(share, None).unwrap();
+    store
+        .await_share(chat, "/films", Some(b"A"), &[], 1)
+        .unwrap();
+    store.drop_awaited_share().unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    store
+        .await_share(chat, "/films", Some(b"B"), &[], 2)
+        .unwrap();
+    crate::folders::shared(&store.conn, &share).unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    assert_eq!(disk(&mut store, &share), Some(b"B".to_vec()));
+    store
+        .await_share(chat, "/films", Some(b"C"), &[], 3)
+        .unwrap();
+    store
+        .conn
+        .raw()
+        .execute_batch(crate::folders::CLEAR)
+        .unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    let found = store.share_volume(&share, Some(b"C")).unwrap();
+    assert_eq!(found, Some(b"B".to_vec()));
+    let late = store.share_volume(&[5; 48], Some(b"D")).unwrap();
+    assert_eq!(late, None);
+}
+
 /// No message names a shared file, so only its folder keeps its place.
 #[test]
 fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
@@ -1498,7 +1672,7 @@ fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
     };
     let chat = AudienceId::from_bytes([0; 32]);
     let files = std::slice::from_ref(&file);
-    store.await_share(chat, "/films", files, 1).unwrap();
+    store.await_share(chat, "/films", None, files, 1).unwrap();
     assert!(store.own_file(chat, b"", "a").unwrap().is_none());
     // A player asks again for each piece. Neither the other shares nor
     // the other paths of this share may be walked for it.

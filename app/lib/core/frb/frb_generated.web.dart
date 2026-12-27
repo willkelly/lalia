@@ -343,6 +343,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowDto dco_decode_follow_dto(dynamic raw);
 
   @protected
+  FoundFileDto dco_decode_found_file_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -374,6 +377,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AudienceDeviceDto> dco_decode_list_audience_device_dto(dynamic raw);
+
+  @protected
+  List<bool> dco_decode_list_bool(dynamic raw);
 
   @protected
   List<ChannelSignDto> dco_decode_list_channel_sign_dto(dynamic raw);
@@ -418,10 +424,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FollowDto> dco_decode_list_follow_dto(dynamic raw);
 
   @protected
+  List<FoundFileDto> dco_decode_list_found_file_dto(dynamic raw);
+
+  @protected
   List<ItemRowDto> dco_decode_list_item_row_dto(dynamic raw);
 
   @protected
   List<KindCountDto> dco_decode_list_kind_count_dto(dynamic raw);
+
+  @protected
+  List<List<String>> dco_decode_list_list_String(dynamic raw);
 
   @protected
   List<ListSeenDto> dco_decode_list_list_seen_dto(dynamic raw);
@@ -743,6 +755,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SearchPageDto dco_decode_search_page_dto(dynamic raw);
+
+  @protected
+  SearchPlaceDto dco_decode_search_place_dto(dynamic raw);
 
   @protected
   SearchStateDto dco_decode_search_state_dto(dynamic raw);
@@ -1223,6 +1238,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FollowDto sse_decode_follow_dto(SseDeserializer deserializer);
 
   @protected
+  FoundFileDto sse_decode_found_file_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -1256,6 +1274,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<AudienceDeviceDto> sse_decode_list_audience_device_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<bool> sse_decode_list_bool(SseDeserializer deserializer);
 
   @protected
   List<ChannelSignDto> sse_decode_list_channel_sign_dto(
@@ -1320,12 +1341,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FollowDto> sse_decode_list_follow_dto(SseDeserializer deserializer);
 
   @protected
+  List<FoundFileDto> sse_decode_list_found_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ItemRowDto> sse_decode_list_item_row_dto(SseDeserializer deserializer);
 
   @protected
   List<KindCountDto> sse_decode_list_kind_count_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<List<String>> sse_decode_list_list_String(SseDeserializer deserializer);
 
   @protected
   List<ListSeenDto> sse_decode_list_list_seen_dto(SseDeserializer deserializer);
@@ -1757,6 +1786,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SearchPageDto sse_decode_search_page_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchPlaceDto sse_decode_search_place_dto(SseDeserializer deserializer);
 
   @protected
   SearchStateDto sse_decode_search_state_dto(SseDeserializer deserializer);
@@ -2353,6 +2385,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_follow_dto(FollowDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_found_file_dto(FoundFileDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -2387,6 +2422,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<AudienceDeviceDto> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_bool(List<bool> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_channel_sign_dto(
@@ -2467,6 +2505,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_found_file_dto(
+    List<FoundFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_item_row_dto(
     List<ItemRowDto> self,
     SseSerializer serializer,
@@ -2475,6 +2519,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_kind_count_dto(
     List<KindCountDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_String(
+    List<List<String>> self,
     SseSerializer serializer,
   );
 
@@ -3023,6 +3073,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_search_page_dto(SearchPageDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_place_dto(
+    SearchPlaceDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_search_state_dto(

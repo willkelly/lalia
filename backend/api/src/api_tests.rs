@@ -29,6 +29,7 @@ fn a_search_comes_in_answers() {
             number: last_number.get(),
             words: words.into(),
             chats: chats.iter().map(|&c| c.clone()).collect(),
+            place: SearchPlaceDto::Both,
             more,
         };
         search_messages(sid, search)

@@ -17,7 +17,7 @@ pub(super) fn since_boot_ns() -> u64 {
     unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 }
 
-pub(super) fn awake_ns() -> u64 {
+pub(in crate::link_timer) fn awake_ns() -> u64 {
     const CLOCK_UPTIME_RAW: u32 = 8;
     // SAFETY: likewise.
     unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }

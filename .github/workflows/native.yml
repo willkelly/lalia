@@ -290,6 +290,14 @@ jobs:
             --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" \
             --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true
           git diff --exit-code -- pubspec.lock ../Cargo.lock
+      - name: Compare the room clock with the player's GLib
+        working-directory: app
+        run: |
+          export LALIA_API_LIB=$(cygpath -m "$PWD/../target/release/lalia_api.dll")
+          libs=$PWD/../target/libs/player/bin
+          export PATH="$libs:$PATH"
+          export LALIA_PLAYER_GLIB=$(cygpath -m "$libs/glib-2.0-0.dll")
+          bash ../tool/parts/film-clock.sh
       - name: Pack the trial, check sharing and voice, play six films with the unpacked DLL
         run: python3 tool/desktop-pack.py windows-films out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

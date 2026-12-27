@@ -8,6 +8,12 @@ const newFilesPane = '$_files:new';
 const allFilesPane = '$_files:all';
 const filesHerePane = '$_files:here';
 
+/// What the palette finds. No pane shows it.
+const _foundFiles = '$_files:found';
+
+/// So many of them stand in the palette. The rest is in [allFilesPane].
+const _foundLimit = 5;
+
 /// So many rows more each time the reader comes near the end.
 const filesPage = 500;
 
@@ -22,7 +28,12 @@ bool isFilesPane(String key) => key.startsWith('$_files:');
 /// The folder of a pane, or null for a view of all folders and for a chat.
 FileSpot? folderAt(String key) {
   if (!isFilesPane(key) ||
-      const {newFilesPane, allFilesPane, filesHerePane}.contains(key)) {
+      const {
+        newFilesPane,
+        allFilesPane,
+        filesHerePane,
+        _foundFiles,
+      }.contains(key)) {
     return null;
   }
   final rest = key.substring(_files.length + 1), slash = rest.indexOf('/');
@@ -76,7 +87,11 @@ class FilesView {
     this.isDetailed = false,
     this.isTyping = false,
     this.tickedLast,
-  });
+    this.shows = 0,
+    FileSpot? seeks,
+    int? jump,
+  }) : _seeks = seeks,
+       _jump = jump;
 
   final String words;
   final FileKindDto? kind;
@@ -100,6 +115,18 @@ class FilesView {
   /// Where a tick with Shift begins.
   final FileSpot? tickedLast;
 
+  /// Rises when the line with the frame shall come on the screen, also if it
+  /// had the frame before.
+  final int shows;
+
+  /// Gets the frame as soon as it is among the lines.
+  final FileSpot? _seeks;
+
+  /// A jump starts a new subscription. Keep it for later pages and updates.
+  /// Pane keys all start with "files:", so these names cannot overlap.
+  final int? _jump;
+  String _requestKey(String pane) => _jump == null ? pane : 'jump:$_jump';
+
   bool get isFiltered => words.trim().isNotEmpty || kind != null || notHere;
 
   FilesView _with({
@@ -114,6 +141,9 @@ class FilesView {
     bool? isDetailed,
     bool? isTyping,
     FileSpot? tickedLast,
+    bool show = false,
+    (FileSpot?,)? seeks,
+    int? jump,
   }) => FilesView(
     words: words ?? this.words,
     kind: kind == null ? this.kind : kind.$1,
@@ -126,6 +156,9 @@ class FilesView {
     isDetailed: isDetailed ?? this.isDetailed,
     isTyping: isTyping ?? this.isTyping,
     tickedLast: tickedLast ?? this.tickedLast,
+    shows: show ? shows + 1 : shows,
+    seeks: seeks == null ? _seeks : seeks.$1,
+    jump: jump ?? _jump,
   );
 
   Map<String, Object?> toJson() => {
@@ -158,9 +191,11 @@ class FilesUi {
     this.problem,
     this.isGetting = false,
     int checks = 0,
+    int jumps = 0,
     List<FolderViewAskDto> asked = const [],
   }) : _waits = waits,
        _checks = checks,
+       _jumps = jumps,
        _asked = asked;
 
   /// This core has shared folders.
@@ -193,6 +228,9 @@ class FilesUi {
 
   /// 1 while the core looks at the ticks, and 2 if it has to do so again.
   final int _checks;
+
+  /// Across all panes, including ones that have since been closed.
+  final int _jumps;
   final List<FolderViewAskDto> _asked;
 
   FoldersCanDto get can => told.can;
@@ -237,6 +275,7 @@ class FilesUi {
     (String?,)? problem,
     bool? isGetting,
     int? checks,
+    int? jumps,
     List<FolderViewAskDto>? asked,
   }) => FilesUi(
     isOn: isOn ?? this.isOn,
@@ -251,6 +290,7 @@ class FilesUi {
     problem: problem == null ? this.problem : problem.$1,
     isGetting: isGetting ?? this.isGetting,
     checks: checks ?? _checks,
+    jumps: jumps ?? _jumps,
     asked: asked ?? _asked,
   );
 
@@ -397,11 +437,31 @@ class FoldersAnswered extends FilesEvent {
 
 /// Shows a view or a folder. [from] is the pane where it was clicked.
 class OpenFiles extends FilesEvent {
-  const OpenFiles(this.key, {this.beside = false, this.from, this.words});
+  const OpenFiles(
+    this.key, {
+    this.beside = false,
+    this.from,
+    this.words,
+    this.path,
+  });
+
+  /// Shows the folder of this file, and the file in it.
+  OpenFiles.at(FileSpot at, {bool beside = false})
+    : this(
+        folderPane(
+          at.share,
+          at.path.contains('/')
+              ? at.path.substring(0, at.path.lastIndexOf('/'))
+              : '',
+        ),
+        beside: beside,
+        path: at.path,
+      );
   final String key;
   final bool beside;
   final String? from;
   final String? words;
+  final String? path;
 }
 
 class FoldFiles extends FilesEvent {
@@ -637,6 +697,49 @@ extension FilesOnScreen on UiState {
       ),
   ];
 
+  /// What the palette asks the shared folders. Null if it does not.
+  FilesView? get _findsFiles => switch (dialog) {
+    PickerDialog(
+      :final query,
+      chat: null,
+      filter: PickerFilter.all || PickerFilter.files,
+    )
+        when files.isOn && coreStopped == null && query.trim().isNotEmpty =>
+      FilesView(
+        words: query,
+        order: FolderOrderDto.date,
+        descending: true,
+        limit: _foundLimit,
+        answer: files.views[_foundFiles]?.answer,
+      ),
+    _ => null,
+  };
+
+  /// The files of shared folders that the palette has found. Until the answer
+  /// is there, those of the question before that fit this one too.
+  ({FolderAnswerDto? answer, List<FolderFileDto> rows})? get foundFiles {
+    final view = _findsFiles, last = view?.answer;
+    if (view == null) return null;
+    if (last == null || last.question == filesQuestion(_foundFiles)) {
+      return (answer: last, rows: last?.rows ?? const []);
+    }
+    final words = wordsOf(view.words);
+    return (
+      answer: null,
+      rows: [
+        for (final row in last.rows)
+          if (hasWords(whereIsFile(row), words)) row,
+      ],
+    );
+  }
+
+  /// Everything of a file in a shared folder that a search looks at.
+  String whereIsFile(FolderFileDto row) {
+    final folder = files.folder(row.share);
+    final owner = folder == null ? '' : folderOwner(folder);
+    return '$owner · ${folder?.name}/${row.path}';
+  }
+
   FolderQuestionDto filesQuestion(String key) {
     final at = folderAt(key), view = files.views[key] ?? const FilesView();
     return FolderQuestionDto(
@@ -756,9 +859,9 @@ extension FilesOnScreen on UiState {
         _checkTicks(effects);
       case FoldersAnswered(:final answers):
         var isNew = false;
-        for (final MapEntry(:key, :value) in answers.entries) {
-          final view = files.views[key];
-          if (view == null ||
+        for (final MapEntry(:key, value: view) in files.views.entries) {
+          final value = answers[view._requestKey(key)];
+          if (value == null ||
               identical(view.answer, value) ||
               value.question != filesQuestion(key)) {
             continue;
@@ -767,18 +870,46 @@ extension FilesOnScreen on UiState {
           isNew = true;
         }
         if (isNew) _checkTicks(effects);
-      case OpenFiles(:final key, :final beside, :final from, :final words):
+      case OpenFiles(
+        :final key,
+        :final beside,
+        :final from,
+        :final words,
+        :final path,
+      ):
         if (page(key) == null || dialog != null && dialog is! PickerDialog) {
           return;
         }
+        final fromPicker = dialog is PickerDialog;
         dialog = null;
         if (from != null) _focus(this, from);
         _select(this, key, beside: beside);
         if (words != null) {
+          final old = files.views[key] ?? const FilesView();
           _view(
             key,
-            (files.views[key] ?? const FilesView())._with(words: words),
+            fromPicker
+                ? old._with(words: words, kind: (null,), notHere: false)
+                : old._with(words: words),
           );
+        }
+        if (path != null) {
+          final old = files.views[key] ?? const FilesView();
+          // The picker can be ahead of even an open folder. Ask under a
+          // fresh name so the core answers even if the rows are unchanged.
+          final jump = files._jumps + 1;
+          // What was looked for there could hide the file.
+          final view = old._with(
+            words: '',
+            kind: (null,),
+            notHere: false,
+            frame: (null,),
+            isDetailed: false,
+            isTyping: false,
+            seeks: ((share: folderAt(key)!.share, path: path),),
+            jump: jump,
+          );
+          files = files._with(jumps: jump, views: {...files.views, key: view});
         }
       case FoldFiles():
         files = files._with(isFolded: !files.isFolded);
@@ -828,6 +959,8 @@ extension FilesOnScreen on UiState {
           key,
           view._with(
             frame: ((spot: entry.spot, isFolder: entry.folder != null),),
+            // Even the same line may have scrolled out of sight.
+            show: true,
             isDetailed: view.isDetailed && entry.file != null,
             tickedLast: ticks && view.tickedLast == null && at >= 0
                 ? entries[at].spot
@@ -849,11 +982,13 @@ extension FilesOnScreen on UiState {
         }
         final view = files.views[key];
         if (view == null) return;
+        final same = entry.isAt(view.frame);
         _view(
           key,
           view._with(
             frame: ((spot: entry.spot, isFolder: false),),
-            isDetailed: !(view.isDetailed && entry.isAt(view.frame)),
+            show: !same,
+            isDetailed: !(view.isDetailed && same),
           ),
         );
       case CloseDetails(:final key):
@@ -864,11 +999,13 @@ extension FilesOnScreen on UiState {
         _filesEvent(TypeInFiles(key, on: false), effects);
         final view = files.views[key];
         if (view == null || files.isGetting || !canTick(entry)) return;
+        final same = entry.isAt(view.frame);
         _view(
           key,
           view._with(
             frame: ((spot: entry.spot, isFolder: entry.folder != null),),
-            isDetailed: view.isDetailed && entry.isAt(view.frame),
+            show: !same,
+            isDetailed: view.isDetailed && same,
           ),
         );
         if (entry.folder case final folder?) {
@@ -1132,12 +1269,29 @@ extension FilesOnScreen on UiState {
 
   void _answered(String key, FilesView view, FolderAnswerDto answer) {
     final now = _entriesOf(key, answer);
+    if (view._seeks case final spot?) {
+      final frame = (spot: spot, isFolder: false);
+      final isThere = now.any((entry) => entry.isAt(frame));
+      // It can be behind the first page.
+      final more = !isThere && view.limit < answer.files;
+      return _view(
+        key,
+        view._with(
+          answer: answer,
+          frame: (isThere ? frame : null,),
+          isDetailed: false,
+          show: isThere,
+          limit: more ? answer.files : null,
+          seeks: more ? null : (null,),
+        ),
+      );
+    }
     var frame = view.frame, details = view.isDetailed;
     if (frame != null && !now.any((entry) => entry.isAt(frame))) {
       final before = _entriesOf(key, view.answer);
       final at = before.indexWhere((entry) => entry.isAt(frame));
       // Another question has other lines. Under the same one the next line
-      // takes its place.
+      // takes its place, without scrolling away from what is being read.
       final next =
           now.isEmpty || at < 0 || view.answer?.question != answer.question
           ? null
@@ -1245,11 +1399,14 @@ extension FilesOnScreen on UiState {
       ...open,
       for (final item in items) ...item.visits.where(isFilesPane),
     };
-    if (kept.length != files.views.length ||
-        !kept.every(files.views.containsKey)) {
+    final found = _findsFiles, had = files.views[_foundFiles];
+    if (kept.length + (found == null ? 0 : 1) != files.views.length ||
+        !kept.every(files.views.containsKey) ||
+        found?.words != had?.words) {
       files = files._with(
         views: {
           for (final key in kept) key: files.views[key] ?? const FilesView(),
+          _foundFiles: ?found,
         },
       );
     }
@@ -1259,9 +1416,9 @@ extension FilesOnScreen on UiState {
       _ticks(const {});
     }
     final asked = [
-      for (final key in open)
+      for (final key in [...open, if (found != null) _foundFiles])
         FolderViewAskDto(
-          key: key,
+          key: files.views[key]!._requestKey(key),
           question: filesQuestion(key),
           limit: files.views[key]!.limit,
         ),

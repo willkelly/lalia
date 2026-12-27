@@ -39,6 +39,7 @@ pub struct LeftOut {
     /// Lalia's own: where it saves files, and its data.
     pub own: u32,
     pub hidden: u32,
+    pub libraries: u32,
     pub links: u32,
     pub disks: u32,
     pub names: u32,
@@ -98,7 +99,9 @@ pub enum NoWalk {
     Own,
     #[error("This folder is hidden, or inside a hidden one. Lalia never shares hidden files.")]
     Hidden,
-    #[error("This folder has more than 10,000 files. Share a folder inside it.")]
+    #[error("Lalia does not share photo libraries or apps. Choose a folder with ordinary files.")]
+    Library,
+    #[error("This folder has more than 20,000 files. Share a folder inside it.")]
     TooMany,
     #[error("The path of this folder leads to another place now. Share that place itself.")]
     Moved,
@@ -219,6 +222,27 @@ pub(super) fn is_private(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(b".")
 }
 
+/// A library can be on a shared drive, whichever system reads it.
+fn library(name: &OsStr) -> bool {
+    const ENDINGS: [&[u8]; 5] = [
+        b".app",
+        b".photoslibrary",
+        b".musiclibrary",
+        b".tvlibrary",
+        b".imovielibrary",
+    ];
+    let name = name.as_encoded_bytes();
+    ENDINGS.iter().any(|end| {
+        name.len() >= end.len() && name[name.len() - end.len()..].eq_ignore_ascii_case(end)
+    })
+}
+
+/// Only directories count. An ordinary file can have the same ending.
+pub(in crate::sync) fn in_library(path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|parent| parent.iter().any(library))
+}
+
 /// Browsers and other programs give these names to what they are loading.
 pub(super) fn is_unfinished(name: &OsStr) -> bool {
     const ENDINGS: [&str; 5] = ["part", "partial", "crdownload", "download", "!qB"];
@@ -285,6 +309,9 @@ fn look_at(path: &Path) -> Result<Metadata> {
 /// The size of a shared file and when it was changed. None if there is no file
 /// there now.
 pub(super) fn mark(path: &Path) -> Result<Option<(u64, i64)>> {
+    if in_library(path) {
+        return Ok(None);
+    }
     match located(path) {
         Ok((meta, _, false)) if meta.is_file() && !cloud_only(&meta) => {
             Ok(Some((meta.len(), nanos(meta.modified()?))))
@@ -347,6 +374,9 @@ pub fn root(chosen: &Path, own: &[PathBuf]) -> std::result::Result<PathBuf, NoWa
     if cloud_only(&meta) {
         return Err(NoWalk::Cloud);
     }
+    if root.iter().any(library) {
+        return Err(NoWalk::Library);
+    }
     if is_own(&root, own)? {
         return Err(NoWalk::Own);
     }
@@ -406,7 +436,7 @@ pub(super) fn walk_watching(
     walk_entering(root, own, watch, |_| {}, progress)
 }
 
-/// The Windows tests exchange a folder just before it is listed.
+/// Tests can check which folders are entered before their entries are read.
 fn walk_entering(
     root: &Path,
     own: &[PathBuf],
@@ -420,6 +450,9 @@ fn walk_entering(
     }
     if cloud_only(&meta) {
         return Err(NoWalk::Cloud);
+    }
+    if root.iter().any(library) {
+        return Err(NoWalk::Library);
     }
     let top = held.place();
     let mut walked = Walked::default();
@@ -563,7 +596,9 @@ fn look_into(
                 continue;
             }
         };
-        if is_private(&name) || is_marked_hidden(&meta) {
+        if meta.is_dir() && !link && library(&name) {
+            found.left_out.libraries += 1;
+        } else if is_private(&name) || is_marked_hidden(&meta) {
             found.left_out.hidden += 1;
         } else if is_unfinished(&name) {
             found.left_out.unfinished += 1;
@@ -603,12 +638,51 @@ impl LeftOut {
     fn add(&mut self, more: Self) {
         self.own += more.own;
         self.hidden += more.hidden;
+        self.libraries += more.libraries;
         self.links += more.links;
         self.disks += more.disks;
         self.names += more.names;
         self.special += more.special;
         self.unfinished += more.unfinished;
     }
+}
+
+#[test]
+fn only_library_folders_and_their_contents_are_left_out() {
+    let place = tempfile::tempdir().unwrap();
+    let at = place.path().canonicalize().unwrap();
+    let shared = at.join("shared");
+    let inside = shared.join("project.logicx");
+    std::fs::create_dir_all(&inside).unwrap();
+    for name in [
+        "a.ApP",
+        "b.PHOTOSLIBRARY",
+        "c.musicLibrary",
+        "d.tvLibrary",
+        "e.iMovieLibrary",
+    ] {
+        let library = inside.join(name);
+        let child = library.join("private");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(child.join("secret"), b"secret").unwrap();
+        for chosen in [&library, &child] {
+            assert!(matches!(root(chosen, &[]), Err(NoWalk::Library)));
+            assert!(matches!(walk(chosen, &[], |_| true), Err(NoWalk::Library)));
+        }
+        std::fs::write(shared.join(name), b"public").unwrap();
+    }
+    std::fs::create_dir(inside.join("work.fcpbundle")).unwrap();
+    std::fs::write(inside.join("work.fcpbundle/clip"), b"project").unwrap();
+    let mut entered = Vec::new();
+    let enter = |path: &Path| entered.push(path.to_owned());
+    let result = walk_entering(&shared, &[], None, enter, |_| true).unwrap();
+    assert_eq!(
+        entered,
+        [shared, inside.clone(), inside.join("work.fcpbundle")]
+    );
+    assert_eq!(result.files.len(), 6);
+    assert_eq!(result.left_out.libraries, 5);
+    assert!(result.unread.is_empty());
 }
 
 #[cfg(test)]

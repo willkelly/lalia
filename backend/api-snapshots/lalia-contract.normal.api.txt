@@ -11,6 +11,7 @@
   lalia_contract::FeatureDef::fn command_target(cmd: &<Self>::Command) -> CommandTarget
   lalia_contract::FeatureDef::fn count(_decoded: &<Self>::Decoded) -> Option<i64>
   lalia_contract::FeatureDef::fn decide(now: Option<&<Self>::State>, base: Option<&<Self>::State>, context: &CommandContext<'_>, cmd: &<Self>::Command) -> DecideResult<<Self>::Refuse>
+  lalia_contract::FeatureDef::fn file_names(_data: &[u8]) -> Option<Vec<String>>
   lalia_contract::FeatureDef::fn files(_state: &<Self>::State) -> Vec<FileRef>
   lalia_contract::FeatureDef::fn requested_time_ms(_cmd: &<Self>::Command) -> Option<i64>
   lalia_contract::FeatureDef::fn show(state: &<Self>::State, local_author: Option<AuthorId>) -> ItemRowView

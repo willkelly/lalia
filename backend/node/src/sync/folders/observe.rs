@@ -10,6 +10,10 @@ pub(in crate::sync) struct Probe;
 
 #[cfg(not(feature = "test-support"))]
 impl Folders {
+    pub(super) fn identity(&self, root: &Path) -> Option<Vec<u8>> {
+        volume::identity(root)
+    }
+
     pub(super) fn wait_if_held(&self) {
         let Probe = self.probe;
     }
@@ -119,6 +123,8 @@ mod drawn {
 
     #[derive(Default)]
     pub struct Probe {
+        /// An invented disk at this root. None means the system has no ID.
+        volumes: Mutex<BTreeMap<PathBuf, Option<Vec<u8>>>>,
         /// The system has told of these.
         pub(in crate::sync) heard: watch::Sender<BTreeSet<String>>,
         pub(in crate::sync) watches: Mutex<Option<Watches>>,
@@ -165,6 +171,11 @@ mod drawn {
 
     /// What the folders ask.
     impl Folders {
+        pub fn identity(&self, root: &Path) -> Option<Vec<u8>> {
+            let invented = locked(&self.probe.volumes).get(root).cloned();
+            invented.unwrap_or_else(|| volume::identity(root))
+        }
+
         /// As a drive that is gone does it.
         pub fn wait_if_held(&self) {
             let Some(hold) = locked(&self.probe.hold).take() else {
@@ -245,6 +256,11 @@ mod drawn {
     }
 
     impl Node {
+        pub fn set_folder_volume(&self, root: &Path, volume: Option<&[u8]>) {
+            let mut volumes = locked(&self.folders.probe.volumes);
+            volumes.insert(root.to_owned(), volume.map(<[u8]>::to_vec));
+        }
+
         /// While this is held, a click on a file or on Follow waits before it is
         /// saved, as on a slow disk.
         pub async fn hold_clicks(&self) -> impl Sized + '_ {
@@ -264,6 +280,34 @@ mod drawn {
             self.files.view_changed();
             held.wait_for(|&held| held).await.expect("the node is open");
             goes_on
+        }
+
+        /// The writer has stored the list but has not written its entry yet.
+        pub async fn offer_before_entry(
+            &self,
+            (chat, share): ShareKey,
+            bytes: Vec<u8>,
+        ) -> Result<()> {
+            let hash = BlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
+            let (_tag, size) = self.keep_list(bytes).await?;
+            self.save_input(move |s| s.store.offer_list(chat, &share, hash, size))
+                .await
+        }
+
+        /// Resume the reader with the list it decoded earlier.
+        pub async fn finish_list_read(
+            &self,
+            (chat, share): ShareKey,
+            hash: BlobHash,
+        ) -> Result<()> {
+            self.save_input(move |s| s.store.drop_older_lists(chat, &share, hash))
+                .await
+        }
+
+        /// An earlier version let go of the newest list by mistake.
+        pub async fn lose_list(&self, (chat, share): ShareKey, hash: BlobHash) -> Result<()> {
+            self.save_input(move |s| s.store.withdraw_list(chat, &share, hash))
+                .await
         }
 
         /// While this is held, nothing that is wanted follows this folder.

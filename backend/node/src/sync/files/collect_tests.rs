@@ -609,6 +609,50 @@ async fn files_rest_while_a_failed_store_waits() {
     node.shutdown().await.unwrap();
 }
 
+/// A collection has let go of a file, but a reader still holds its bytes.
+/// While the writer is stopped no collection can finish that deletion.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_rest_while_a_failed_database_waits() {
+    use n0_future::future::poll_once;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.files_ready().await.unwrap();
+    let chat = AudienceId::from_bytes([1; 32]);
+    let number = node.next_draft_file().await.unwrap();
+    let (name, bytes) = ("note.txt".into(), b"a pasted file".to_vec());
+    let (file, _) = node
+        .add_draft_picture(number, chat, FeatureLabel::Chat, name, bytes)
+        .await
+        .unwrap();
+    let store = node.files.store().await.unwrap();
+    let tag = store.tags().temp_tag(blob(file.hash)).await.unwrap();
+    node.remove_draft_file(number).await.unwrap();
+    node.files_loaded().await.unwrap();
+    let leaving = || locked(&node.files.view).collection.leaving.clone();
+    assert_eq!(node.stored_files().await.unwrap(), Some([file.hash].into()));
+    assert_eq!(leaving(), [file.hash].into());
+
+    node.files.stop("no room for this file");
+    // Let the last collection that could sweep finish with the tag.
+    assert_eq!(node.stored_files().await.unwrap(), Some([file.hash].into()));
+    drop(tag);
+    store.sync_db().await.unwrap();
+    assert_eq!(node.files_move(), None);
+    // Let two more collections start, the same as any quiet wait requires.
+    let mut rest = std::pin::pin!(node.files_rest());
+    let early = poll_once(&mut rest).await.transpose().unwrap();
+    assert_eq!(node.stored_files().await.unwrap(), Some([file.hash].into()));
+    let rested = early.is_some() || poll_once(&mut rest).await.transpose().unwrap().is_some();
+    assert_eq!(leaving(), [file.hash].into());
+    node.files.go_on();
+    node.files_rest().await.unwrap();
+    assert!(leaving().is_empty());
+    assert_eq!(node.stored_files().await.unwrap(), Some(BTreeSet::new()));
+    node.shutdown().await.unwrap();
+    assert!(rested, "nothing moves until the database resumes");
+}
+
 /// The person sees how far a chosen file is read, and can leave it out.
 #[tokio::test]
 async fn a_chosen_file_says_how_far_it_is_read_and_ends_when_it_is_left_out() {

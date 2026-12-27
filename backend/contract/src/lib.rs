@@ -754,6 +754,11 @@ pub trait FeatureDef: 'static {
     fn files(_state: &Self::State) -> Vec<FileRef> {
         Vec::new()
     }
+    /// The names of these files as they are shown, from what `show` has made of
+    /// the item. None if that cannot be read.
+    fn file_names(_data: &[u8]) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
 
     /// Canonical base-check fingerprint of a materialized item view (T2 step 5).
     fn view_fingerprint(view: &ItemRowView) -> [u8; 32] {

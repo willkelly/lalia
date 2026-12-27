@@ -19,6 +19,8 @@ mod membership;
 mod order;
 #[path = "support/sync_page_twin.rs"]
 mod page_twin;
+#[path = "support/sync_preparing.rs"]
+mod preparing;
 #[path = "support/saved_profile.rs"]
 pub mod profile;
 #[path = "support/sync_reads.rs"]
@@ -44,7 +46,7 @@ use lalia_core::{
     CommitError, CoreConfig, CoreSnapshot, CoreStore, RebuildWorker, SnapshotVersion,
     StepWorkerOutcome, StoreFault, TxPlan, WindowVerifyCtx, snapshot,
 };
-use lalia_node::search::{End, Pace, Search, Words};
+use lalia_node::search::{End, Pace, Place, Search, Words};
 use lalia_node::{
     AcceptedInput, ChatFeature, ItemRowView, WindowPart, WindowRow, builtin_features,
 };
@@ -420,7 +422,7 @@ fn frame_steps(store: &CoreStore, chat: AudienceId) -> [u64; 3] {
         none: 256,
         ..Pace::default()
     };
-    let mut search = Search::new(Words::new("nowhere"), [chat]);
+    let mut search = Search::new(Words::new("nowhere"), Place::Both, [chat]);
     let mut reader = store.search_source(network()).unwrap().open().unwrap();
     let ((hits, end), step) = reader
         .measured(|reader| reader.answer::<ChatFeature>(&mut search, pace, || true))

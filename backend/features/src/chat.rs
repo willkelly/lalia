@@ -11,6 +11,7 @@ use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, RETIRED_KINDS,
     ReactionState, poll_understood,
 };
+use lalia_proto::files::clean_name;
 use lalia_proto::ids::MemberId;
 use lalia_proto::origin::{Changing, Origin};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -555,6 +556,11 @@ impl FeatureDef for ChatFeature {
             shape: a.width.zip(a.height),
         };
         state.attachments.iter().map(file).collect()
+    }
+
+    fn file_names(data: &[u8]) -> Option<Vec<String>> {
+        let data: ChatItemData = decode(data).ok()?;
+        Some(data.files.iter().map(|f| clean_name(&f.name)).collect())
     }
 
     fn command_op(cmd: &Self::Command) -> &'static str {

@@ -73,12 +73,37 @@ impl LinkClock for System {
         blake3::keyed_hash(&self.seed, &index.to_le_bytes()).as_bytes()[0]
     }
 
-    // The clock of the players on Linux.
+    // Player::emit timestamps positions with GLib's g_get_monotonic_time.
+    // Use its origin too: elapsed time since opening the profile would
+    // make every picture look late. Only the time since joining goes out.
     #[cfg(target_os = "linux")]
     fn micros(&self) -> i64 {
         use rustix::time::{ClockId, clock_gettime};
         let now = clock_gettime(ClockId::Monotonic);
         now.tv_sec * 1_000_000 + now.tv_nsec / 1000
+    }
+
+    #[cfg(target_os = "macos")]
+    fn micros(&self) -> i64 {
+        // CLOCK_UPTIME_RAW is mach_absolute_time in nanoseconds.
+        i64::try_from(sleep::awake_ns() / 1000).unwrap()
+    }
+
+    #[cfg(windows)]
+    fn micros(&self) -> i64 {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceCounter(counter: *mut i64) -> i32;
+            fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+        }
+        let (mut ticks, mut frequency) = (0, 0);
+        // SAFETY: each output is a writable LARGE_INTEGER. Windows XP and
+        // later guarantee the counter and its frequency are available.
+        unsafe {
+            assert_ne!(QueryPerformanceFrequency(&mut frequency), 0);
+            assert_ne!(QueryPerformanceCounter(&mut ticks), 0);
+        }
+        i64::try_from(i128::from(ticks) * 1_000_000 / i128::from(frequency)).unwrap()
     }
 
     #[cfg(any(windows, target_os = "macos"))]

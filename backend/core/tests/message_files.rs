@@ -7,10 +7,10 @@ mod test_common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use lalia_contract::AcceptedInput;
+use lalia_contract::{AcceptedInput, FileRef};
 use lalia_core::sync::{Action, JobKind, Opened, Plaintext};
 use lalia_core::{
-    AcceptedEntryWrite, Asked, Bytes, CoreConfig, CoreStore, FileKey, RebuildWorker,
+    AcceptedEntryWrite, Asked, Bytes, Chosen, CoreConfig, CoreStore, FileKey, RebuildWorker,
     StepWorkerOutcome, TxPlan,
 };
 use lalia_features::{builtin_features, chat_item_key};
@@ -200,6 +200,163 @@ impl Feed {
         let rows = self.store.files().unwrap().into_iter();
         rows.map(|row| (row.key, row.file.hash, row.bytes))
             .collect()
+    }
+}
+
+/// Two parts named by the same entry. A different version replaces the
+/// first part. That must neither revive a cancelled second part nor start
+/// a download of somebody else's replacement.
+#[test]
+fn only_the_replaced_part_of_an_own_message_is_wanted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = Feed::open(&dir.path().join("a.sqlite3"));
+    let chat = seed_aud(1);
+    let pair = |first| {
+        let mut message = post(1, first);
+        let ChatPayload::Post {
+            attachments: Some(files),
+            ..
+        } = &mut message
+        else {
+            unreachable!()
+        };
+        files.push(AttachmentRef {
+            name: "b".into(),
+            blob_hash: hash(12),
+            size: 12,
+            ..files[0].clone()
+        });
+        message
+    };
+    for by in [OTHER, OWN] {
+        let first = key(chat, by, 1);
+        let second = FileKey {
+            part: 1,
+            ..first.clone()
+        };
+        feed.receive(chat, by, 1, &pair(11));
+        if by == OTHER {
+            assert_eq!(
+                feed.store.want_file(&first, None, None).unwrap(),
+                Asked::Done
+            );
+        } else {
+            assert_eq!(feed.rows().len(), 2);
+            feed.store.cancel_file(&second).unwrap();
+        }
+        assert_eq!(feed.rows(), [(first.clone(), hash(11), Bytes::Wanted)]);
+        feed.receive(chat, by, 1, &pair(13));
+        assert!(feed.store.file(&second).unwrap().is_none());
+        if by == OTHER {
+            assert!(feed.rows().is_empty());
+        } else {
+            assert_eq!(feed.rows(), [(first, hash(13), Bytes::Wanted)]);
+        }
+    }
+}
+
+/// A draft may still be there at the next start. Removing it then says
+/// nothing about messages that are still on their way back.
+#[test]
+fn a_stray_outlives_a_draft_that_crossed_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = seed_aud(1);
+    for stray in [false, true] {
+        let path = dir.path().join(format!("{stray}.sqlite3"));
+        let mut feed = Feed::open(&path);
+        if stray {
+            feed.look();
+        }
+        let file = FileRef {
+            hash: hash(11),
+            size: 11,
+            name: "a".into(),
+            shape: None,
+        };
+        let n = feed.store.next_draft_file().unwrap();
+        let added =
+            feed.store
+                .add_draft_file(n, chat, FeatureLabel::Chat, &file, Chosen::default());
+        assert!(added.unwrap());
+        feed = feed.again(&path);
+        feed.look();
+        assert_eq!(feed.rows().len(), 1);
+        feed.store.remove_draft_file(n).unwrap();
+        assert!(feed.rows().is_empty());
+        let pending = feed.store.strays().unwrap();
+        let run = feed.store.collect_files(Some(0), 11, &pending).unwrap();
+        assert_eq!(run.keep.contains(&file.hash), stray);
+        assert_eq!(run.given_up.contains(&file.hash), !stray);
+        // Once caught up, neither draft is a reason to keep it. A restart
+        // between the decision and the deletion must respect the decision.
+        let done = feed.store.collect_files(None, 0, &BTreeSet::new()).unwrap();
+        assert!(done.given_up.contains(&file.hash));
+        feed = feed.again(&path);
+        feed.look();
+        assert!(feed.store.strays().unwrap().is_empty());
+        feed.post(chat, OTHER, 1, 11);
+        assert!(feed.rows().is_empty());
+    }
+}
+
+#[test]
+fn a_stray_found_in_another_chat_is_still_only_local_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sqlite3");
+    let [chat, other] = [1, 2].map(seed_aud);
+    let mut feed = Feed::open(&path);
+    feed.look();
+    feed.post(other, OTHER, 1, 11);
+    let local = (key(other, OTHER, 1), hash(11), Bytes::Local);
+    assert_eq!(feed.rows(), std::slice::from_ref(&local));
+    feed = feed.again(&path);
+    feed.look();
+    assert_eq!(feed.rows(), std::slice::from_ref(&local));
+    let pending = feed.store.strays().unwrap();
+    let run = feed.store.collect_files(Some(0), 11, &pending).unwrap();
+    assert!(run.keep.contains(&hash(11)));
+    assert_eq!(feed.store.file_reached(other, hash(11)).unwrap(), 0);
+    feed.post(chat, OWN, 2, 11);
+    let here = (key(chat, OWN, 2), hash(11), Bytes::Here);
+    assert!(feed.rows().contains(&local));
+    assert!(feed.rows().contains(&here));
+    let done = feed
+        .store
+        .collect_files(Some(0), 11, &BTreeSet::new())
+        .unwrap();
+    assert!(done.keep.contains(&hash(11)));
+    feed = feed.again(&path);
+    feed.look();
+    assert!(feed.store.strays().unwrap().is_empty());
+    assert!(feed.rows().contains(&local));
+    assert!(feed.rows().contains(&here));
+}
+
+#[test]
+fn a_stray_that_was_lost_cannot_supply_a_message() {
+    for at_start in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sqlite3");
+        let chat = seed_aud(1);
+        let mut feed = Feed::open(&path);
+        feed.look();
+        feed.post(chat, OTHER, 1, 11);
+        if at_start {
+            feed = feed.again(&path);
+            assert!(!feed.store.set_stored_files(&[]).unwrap());
+        } else {
+            feed.store.file_lost(hash(11)).unwrap();
+        }
+        assert!(feed.store.strays().unwrap().is_empty());
+        feed.post(chat, OTHER, 2, 11);
+        assert!(feed.store.file(&key(chat, OTHER, 2)).unwrap().is_none());
+        feed = feed.again(&path);
+        // The old table knows the content in full. Even if the bytes come
+        // back later, the third message does not acquire them by itself.
+        feed.look();
+        assert!(feed.store.strays().unwrap().is_empty());
+        feed.post(chat, OTHER, 3, 11);
+        assert!(feed.store.file(&key(chat, OTHER, 3)).unwrap().is_none());
     }
 }
 

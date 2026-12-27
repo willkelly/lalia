@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use lalia_api::api::search::{SearchDto, search_messages};
+use lalia_api::api::search::{SearchDto, SearchPlaceDto, search_messages};
 use lalia_api::api::*;
 use lalia_node::{FIRST_FORM, STORE_FORM};
 
@@ -707,6 +707,7 @@ fn damage_that_a_search_finds_leads_to_the_question() {
             number,
             words,
             chats: Vec::new(),
+            place: SearchPlaceDto::Texts,
             more: false,
         };
         search_messages(id, search)

@@ -299,6 +299,9 @@ class World {
   /// The service of the network, where everybody has signed in.
   final online = SignInService()..role.add(1);
   final history = <String>[];
+
+  /// The names of the files that came with a line.
+  final fileNames = <Deed, String>{};
   late final Directory root;
   late final Windowed window;
   late final Headless other;

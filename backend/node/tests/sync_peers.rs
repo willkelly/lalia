@@ -1084,6 +1084,13 @@ impl History {
     async fn reopen(&mut self, i: usize, fault: Option<DiskCorruption>) {
         self.features.films.close(self.peers[i].seed).await;
         let p = &self.peers[i];
+        if self.features.files.get(&p.seed).is_some_and(|a| a.lose) {
+            // Shutdown cleared this keeper. Another leaf can still be linked.
+            let others = (1..self.peers.len()).filter(|&j| i != 0 && j != i && self.linked(j));
+            let leaves = others.map(|j| self.peers[j].seed);
+            let up = leaves.filter(|&d| self.peers[0].handle(id(d)).is_some());
+            self.check_ways_with(up.collect());
+        }
         if let Some(fault) = fault {
             let path = p.core.path.as_deref().unwrap();
             assert_eq!(apply_disk_corruption(path, fault).unwrap(), 1);
@@ -2563,7 +2570,9 @@ fn commands_loss_and_restart() {
         }
     }
     for own in evidence::side_by_side("peer-resume", 14..15, 4, first::start, disk::on_purpose) {
-        seen.add_of(&own, &disk::ROWS[0].join(" "));
+        let row = disk::ROWS[0].join(" ");
+        assert!(own.of(&row) > 0, "peer-resume never reached {row}");
+        seen.add_of(&own, &row);
     }
     // The first history always goes that far. By chance only few do: it needs
     // a file, and a version that reads all that is here.
@@ -2575,9 +2584,19 @@ fn commands_loss_and_restart() {
     let mut ran = 0;
     // A rare cell can be missing by chance. Then a few more batches run.
     let mut first = None;
+    // With a core per batch, start even the extra ones together. A red
+    // in any of them stops the run. Count only the same groups as below.
+    let together = std::env::var_os("LALIA_BATCH").is_none()
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 13);
+    let draw = |batches| evidence::side_by_side("peer-history", batches, 20, first::start, run);
+    let mut all = together.then(|| draw(0..13).into_iter());
     for batches in [0..7, 7..10, 10..13] {
         let used = batches.end;
-        for own in evidence::side_by_side("peer-history", batches, 20, first::start, run) {
+        let group = match &mut all {
+            Some(all) => all.take(batches.count()).collect(),
+            None => draw(batches),
+        };
+        for own in group {
             // So a planted fault can run in one batch that would show it.
             let lacks = own.missing(required());
             eprintln!("peer-history: batch {ran} of this run lacks {lacks:?}");

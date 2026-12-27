@@ -78,6 +78,68 @@ class FilesModel {
     _settle();
   }
 
+  /// What Ctrl+K finds of [words], newest first. It asks for five files.
+  FolderAnswerDto found(String words) => core.answerTo(
+    FolderQuestionDto(
+      place: FolderPlaceDto.all,
+      path: '',
+      words: words,
+      notHere: false,
+      order: FolderOrderDto.date,
+      descending: true,
+    ),
+    5,
+  );
+
+  /// The line of a found file, and its icon says that it is one.
+  String foundLine(FolderFileDto row) => [
+    '${row.path.split('/').last}, ${owner(row.share)} · '
+        '${name(row.share)}/${row.path}',
+    if (row.dateMs case final ms?) day(ms),
+  ].join(' · ');
+
+  /// What it says below the list. The palette has no other line if [none].
+  String? foundWords(FolderAnswerDto? found, {required bool none}) {
+    if (found == null) return 'Searching…';
+    String? of(String words, bool isOlder) {
+      final all = [
+        for (final MissingListDto(:share, :list) in found.missing)
+          if ((list == FolderListDto.older) == isOlder)
+            '${name(share)} from ${owner(share)}',
+      ];
+      final more = all.length > 3 ? ' and ${all.length - 3} more' : '';
+      return all.isEmpty ? null : '$words: ${all.take(3).join(', ')}$more.';
+    }
+
+    final left = [
+      ?of('Not searched yet', false),
+      ?of('Searched in an older list', true),
+    ];
+    final words = [
+      if (none) left.isEmpty ? 'Nothing found.' : 'Nothing found so far.',
+      ...left,
+    ];
+    return words.isEmpty ? null : words.join(' ');
+  }
+
+  /// A found file is shown in its folder, whatever was looked for there.
+  /// The answer is its folder.
+  String showFile(String share, String path, {bool beside = false}) {
+    final parts = path.split('/')..removeLast();
+    final key = ['files:$share', ...parts].join('/');
+    show(key, beside: beside);
+    views[key]!
+      ..words = ''
+      ..kind = null
+      ..notHere = false
+      ..isDetailed = false
+      ..isTyping = false
+      ..frame = null;
+    hear();
+    views[key]!.frame = (share, path, false);
+    return key;
+  }
+
   void close() {
     panes.removeAt(active);
     active = min(active, panes.length - 1);
@@ -105,9 +167,17 @@ class FilesModel {
     check();
   }
 
+  /// A folder request names its destination in the question. Its key is
+  /// opaque and can change even when the same folder stays open.
+  String paneFor(FolderViewAskDto request) {
+    final q = request.question, share = q.share;
+    if (share == null) return request.key;
+    return q.path.isEmpty ? 'files:$share' : 'files:$share/${q.path}';
+  }
+
   /// How many files the pane asked for: 500, and more near the end.
   int _asked(String key) =>
-      core.views.where((view) => view.key == key).firstOrNull?.limit ?? 500;
+      core.views.where((v) => paneFor(v) == key).firstOrNull?.limit ?? 500;
 
   /// The last line when all is loaded.
   Spot get lastOfAll {

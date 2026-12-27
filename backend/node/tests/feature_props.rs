@@ -975,41 +975,55 @@ fn follow_files(
         }
     }
     let found: Vec<_> = waiting.iter().map(|((chat, _), &nr)| (*chat, nr)).collect();
-    lalia_test_fixtures::other_files(path, &items, &found).unwrap();
-    let mut store = open(path, k, false);
-    store.set_stored_files(&stored).unwrap();
-    for &chat in chats {
-        store::rebuild(&mut store, chat).unwrap();
-    }
-    drop(store);
-    let mut expected = lalia_test_fixtures::FileTables {
-        files: BTreeSet::new(),
-        bytes: BTreeSet::new(),
-        found: 0,
-    };
-    for ((chat, id), message) in shown() {
-        for f in &message.files {
-            let hash = f.blob_hash.as_bytes().to_vec();
-            let here = stored.contains(&(f.blob_hash, f.size));
-            if !here && !waiting.contains_key(&(*chat, *id)) {
-                continue;
-            }
-            tc.event(match here {
-                true => "a file that no row knew",
-                false => "an own file that nobody has looked at",
-            });
-            expected.files.insert((hash.clone(), model::item(*id)));
-            let ways: &[&[u8]] = if own(id) {
-                &[b"", chat.as_bytes()]
-            } else {
-                &[b"?"]
-            };
-            let ways = ways.iter().map(|way| ((hash.clone(), way.to_vec()), here));
-            expected.bytes.extend(ways);
+    // The same messages and bytes, first with no rows (a download may
+    // have been cancelled), then with another file at part zero of each.
+    for old in [false, true] {
+        let rows = if old { items.as_slice() } else { &[] };
+        lalia_test_fixtures::other_files(path, rows, &found).unwrap();
+        let mut store = open(path, k, false);
+        store.set_stored_files(&stored).unwrap();
+        for &chat in chats {
+            store::rebuild(&mut store, chat).unwrap();
         }
+        drop(store);
+        let mut expected = lalia_test_fixtures::FileTables {
+            files: BTreeSet::new(),
+            bytes: BTreeSet::new(),
+            found: 0,
+        };
+        for ((chat, id), message) in shown() {
+            for (part, f) in message.files.iter().enumerate() {
+                let hash = f.blob_hash.as_bytes().to_vec();
+                let here = stored.contains(&(f.blob_hash, f.size));
+                if here {
+                    tc.event("a file that no row knew");
+                } else if !own(id) {
+                    tc.event("another device's file stays unasked");
+                    continue;
+                } else if waiting.contains_key(&(*chat, *id)) {
+                    tc.event("an own file that nobody has looked at");
+                } else if old && part == 0 {
+                    tc.event("an own file replaces another");
+                } else {
+                    tc.event("an own file stays cancelled");
+                    continue;
+                }
+                expected.files.insert((hash.clone(), model::item(*id)));
+                let ways: &[&[u8]] = if own(id) {
+                    &[b"", chat.as_bytes()]
+                } else {
+                    &[b"?"]
+                };
+                let ways = ways.iter().map(|way| ((hash.clone(), way.to_vec()), here));
+                expected.bytes.extend(ways);
+            }
+        }
+        let actual = lalia_test_fixtures::file_tables(path).unwrap();
+        assert_eq!(
+            actual, expected,
+            "the files after a rebuild, old rows: {old}"
+        );
     }
-    let actual = lalia_test_fixtures::file_tables(path).unwrap();
-    assert_eq!(actual, expected, "the files after a rebuild");
 }
 
 fn mixed(tc: &TestCase, damage: bool) -> Vec<Delivery> {

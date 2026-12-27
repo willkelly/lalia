@@ -134,7 +134,7 @@ fn a_later_part_of_one_file_does_not_touch_the_others() {
     }
 }
 
-// The walk and writer cannot make the larger lists yet.
+// Encode independently, including lists the writer must refuse.
 fn incoming(files: &[FolderFile]) -> Vec<u8> {
     encode(&BTreeMap::from([(0_u8, files)])).unwrap()
 }
@@ -149,17 +149,17 @@ fn both_limits_hold_on_both_sides() {
             date_ms: Some(5),
         })
         .collect();
-    let most = write_list(&files[..10_000]).unwrap();
-    assert!(most == incoming(&files[..10_000]));
-    assert!(matches!(write_list(&files[..10_001]), Err(TooMuch::Files)));
     for n in [10_000, 10_001, 12_103, 20_000] {
-        let read = read_list(&incoming(&files[..n])).expect("list within both limits");
+        let bytes = write_list(&files[..n]).unwrap();
+        assert!(bytes == incoming(&files[..n]));
+        let read = read_list(&bytes).expect("list within both limits");
         assert_eq!(read.len(), n);
         for (listed, file) in read.iter().zip(&files) {
             assert!(!listed.newer);
             assert_eq!(&listed.file, file);
         }
     }
+    assert!(matches!(write_list(&files), Err(TooMuch::Files)));
     assert!(read_list(&incoming(&files)).is_none());
     // Count before dropping duplicate paths. Reject even a bare huge count
     // before trying to allocate the array.
@@ -170,9 +170,9 @@ fn both_limits_hold_on_both_sides() {
     assert!(read_list(&header).is_none());
 
     // Fill the byte allowance with valid paths, then lengthen one by a byte.
-    let files = &mut files[..10_000];
+    let files = &mut files[..20_000];
     for file in files.iter_mut() {
-        file.path.push_str(&"/abc".repeat(75));
+        file.path.push_str(&"/abc".repeat(25));
     }
     let room = 4_000_000 - incoming(files).len();
     let (each, extra) = (room / files.len(), room % files.len());
@@ -182,7 +182,7 @@ fn both_limits_hold_on_both_sides() {
     }
     let full = write_list(files).unwrap();
     assert_eq!(full.len(), 4_000_000);
-    assert_eq!(read_list(&full).unwrap().len(), 10_000);
+    assert_eq!(read_list(&full).unwrap().len(), 20_000);
     files[0].path.push('x');
     assert!(matches!(write_list(files), Err(TooMuch::Names)));
     let over = incoming(files);

@@ -4,7 +4,9 @@ use super::*;
 use crate::link_io::{IoFuture, Opener, Socket, Transport};
 use crate::link_timer;
 use ed25519_dalek::Signer;
-use iroh::endpoint::{Builder, NetReportConfig, QuicTransportConfig, VarInt, presets};
+use iroh::endpoint::{
+    BindError, BindOpts, Builder, NetReportConfig, QuicTransportConfig, VarInt, presets,
+};
 use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 #[cfg(feature = "convert")]
 pub use lalia_core::convert;
@@ -24,10 +26,11 @@ use lalia_proto::signer;
 pub use lalia_proto::signer::{ChannelChange, ChannelRefusal, Mirror, Newcomer, Wish};
 use lalia_proto::wire::WireError;
 use std::collections::BTreeSet;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::pin::Pin;
 
 pub struct Relays {
+    port: Option<u16>,
     pub(crate) operators: [RelayUrl; 2],
     pub(crate) public: Vec<RelayUrl>,
     pub(super) map: RelayMap,
@@ -37,10 +40,24 @@ impl Relays {
     /// One home relay map per endpoint. The dial sets stay fixed as it changes.
     pub fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self {
         Self {
+            port: None,
             map: RelayMap::from_iter(operators.clone()),
             operators,
             public,
         }
+    }
+
+    /// Keep the app's fallback relays and use a port forwarded to this host.
+    pub fn listening(port: std::num::NonZeroU16, operators: Option<[&str; 2]>) -> Result<Self> {
+        let mut relays = match operators {
+            Some([a, b]) => Self::new(
+                [a.parse()?, b.parse()?],
+                RelayMode::Default.relay_map().urls(),
+            ),
+            None => Self::default(),
+        };
+        relays.port = Some(port.get());
+        Ok(relays)
     }
 
     /// The map of an endpoint that is not open yet: our own relays alone.
@@ -134,17 +151,47 @@ struct Recipe {
     peers: Vec<SocketAddrV4>,
 }
 
+/// The required IPv4 socket could not take the configured nonzero port.
+#[derive(Debug, thiserror::Error)]
+#[error("could not bind the requested UDP port")]
+pub struct PortUnavailable;
+
+async fn bind_port(
+    builder: Builder,
+    addr: SocketAddrV4,
+    ipv6: Option<Ipv6Addr>,
+) -> Result<Endpoint> {
+    let mut builder = builder.clear_ip_transports().bind_addr(addr)?;
+    if let Some(ip) = ipv6 {
+        let optional = BindOpts::default().set_is_required(false);
+        builder = builder.bind_addr_with_opts((ip, addr.port()), optional)?;
+    }
+    let endpoint = match builder.bind().await {
+        Err(error @ BindError::Sockets { .. }) if addr.port() != 0 => {
+            return Err(error).context(PortUnavailable);
+        }
+        result => result?,
+    };
+    if addr.port() != 0 && !endpoint.bound_sockets().contains(&addr.into()) {
+        endpoint.close().await;
+        return Err(PortUnavailable.into());
+    }
+    Ok(endpoint)
+}
+
 impl Opener for Recipe {
     fn open(self: Arc<Self>) -> IoFuture<'static, (Endpoint, Arc<dyn Transport>)> {
         Box::pin(async move {
             if let Some(relays) = &self.relays {
                 relays.start_over();
             }
-            let mut builder = endpoint_builder(self.relays.as_deref()).secret_key(self.key.clone());
-            if let Some(port) = self.port {
-                builder = builder.clear_ip_transports().bind_addr(port)?;
-            }
-            let endpoint = builder.bind().await?;
+            let builder = endpoint_builder(self.relays.as_deref()).secret_key(self.key.clone());
+            let endpoint = if let Some(addr) = self.port {
+                let ipv6 = self.relays.as_ref().map(|_| Ipv6Addr::UNSPECIFIED);
+                bind_port(builder, addr, ipv6).await?
+            } else {
+                builder.bind().await?
+            };
             let transport: Arc<dyn Transport> = Arc::new(Opened(endpoint.clone(), self));
             Ok((endpoint, transport))
         })
@@ -219,10 +266,13 @@ impl Member {
         screen: Arc<dyn lalia_screen::Screen>,
     ) -> Result<Arc<Node>> {
         let (relays, port, peers) = match reach {
-            Reach::Relays(relays) => (Some(Arc::new(relays)), None, Vec::new()),
+            Reach::Relays(relays) => {
+                let port = relays.port;
+                (Some(Arc::new(relays)), port, Vec::new())
+            }
             Reach::Local { port, peers } => (None, port, peers),
         };
-        let ours = if peers.iter().all(|peer| peer.ip().is_loopback()) {
+        let ours = if relays.is_none() && peers.iter().all(|peer| peer.ip().is_loopback()) {
             Ipv4Addr::LOCALHOST
         } else {
             Ipv4Addr::UNSPECIFIED
@@ -617,4 +667,66 @@ fn applied(effects: Vec<RosterEffect>) -> Result<(), Refusal> {
         }
     }
     applied.then_some(()).ok_or(refusal)
+}
+
+#[cfg(test)]
+mod ports {
+    use super::*;
+    use std::io::ErrorKind;
+    use std::net::{SocketAddr, UdpSocket};
+
+    #[tokio::test]
+    async fn both_families_take_the_same_port() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let v4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+        drop(socket);
+        let endpoint = bind_port(endpoint_builder(None), v4, Some(Ipv6Addr::LOCALHOST))
+            .await
+            .unwrap();
+        let bound = endpoint.bound_sockets();
+        assert_eq!(bound.len(), 2, "{bound:?}");
+        for addr in [SocketAddr::V4(v4), v6] {
+            assert!(bound.contains(&addr), "{bound:?}");
+            let error = UdpSocket::bind(addr).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        }
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_taken_ipv6_port_leaves_ipv4_working() {
+        let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let v4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port());
+        let endpoint = bind_port(endpoint_builder(None), v4, Some(Ipv6Addr::LOCALHOST))
+            .await
+            .unwrap();
+        assert_eq!(endpoint.bound_sockets(), [SocketAddr::V4(v4)]);
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_taken_ipv4_port_refuses_even_with_ipv6() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let v4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port());
+        for ipv6 in [None, Some(Ipv6Addr::LOCALHOST)] {
+            let result = bind_port(endpoint_builder(None), v4, ipv6).await;
+            let error = result.unwrap_err();
+            assert!(error.is::<PortUnavailable>(), "{error:#}");
+            assert!(matches!(
+                error.downcast_ref::<BindError>(),
+                Some(BindError::Sockets { source, .. }) if source.kind() == ErrorKind::AddrInUse
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_setup_failure_is_not_a_port_conflict() {
+        // No TLS provider.
+        let v4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 12345);
+        let error = bind_port(Builder::empty(), v4, None).await.unwrap_err();
+        assert!(error.is::<BindError>());
+        assert!(!error.is::<PortUnavailable>());
+    }
 }

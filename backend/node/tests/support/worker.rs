@@ -139,6 +139,7 @@ impl Device {
 
 struct Watch {
     case: Option<Mutex<first::Case>>,
+    history: Option<History>,
     panics: watch::Sender<()>,
     beats: watch::Sender<u64>,
     verdict: watch::Sender<Option<Verdict>>,
@@ -150,10 +151,18 @@ struct Watch {
     waits: Mutex<BTreeMap<u64, String>>,
 }
 
+/// During shrinking the next history runs in the same process. Keep the
+/// current nodes through unwinding so their stores can be closed first.
+struct History {
+    nodes: Mutex<BTreeMap<lalia_node::DeviceId, Arc<Node>>>,
+    reported: Once,
+}
+
 impl Watch {
     fn new() -> Self {
         Self {
             case: None,
+            history: None,
             panics: watch::Sender::new(()),
             beats: watch::Sender::new(0),
             verdict: watch::Sender::new(None),
@@ -351,6 +360,10 @@ fn owner() -> Arc<Watch> {
 /// From now on the watch of this test asks the device too.
 pub fn watch(node: &Arc<Node>) {
     let owner = owner();
+    if let Some(history) = &owner.history {
+        let mut nodes = history.nodes.lock().unwrap();
+        nodes.insert(node.device_id(), node.clone());
+    }
     let device = Device {
         node: Arc::downgrade(node),
         name: format!("device {:?}", node.device_id()),
@@ -458,7 +471,16 @@ fn install_hook() {
             eprintln!("{info}\n{}", Backtrace::force_capture());
             let owned = OWNER.try_with(|o| {
                 let owner = o.try_borrow().ok()?;
-                owner.as_ref().map(|owner| owner.panics.send_replace(()))
+                let owner = owner.as_ref()?;
+                if let Some(history) = &owner.history {
+                    // Even an abort during shutdown must leave this in the log.
+                    history.reported.call_once(|| {
+                        use std::io::Write;
+                        writeln!(std::io::stderr(), "first panic of this history: {info}").ok();
+                    });
+                }
+                owner.panics.send_replace(());
+                Some(())
             });
             if !matches!(owned, Ok(Some(()))) && std::thread::current().name().is_none() {
                 eprintln!("a thread without an owner panicked");
@@ -470,9 +492,23 @@ fn install_hook() {
 
 /// The tests of the watch itself have shorter beats.
 pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
-    install_hook();
     let owner = OWNER.with_borrow(|owner| owner.as_ref().filter(|w| w.case.is_some()).cloned());
     let owner = owner.unwrap_or_else(|| Arc::new(Watch::new()));
+    run_with(every, test, owner);
+}
+
+#[allow(dead_code, reason = "only folder histories keep nodes through a panic")]
+pub fn run_history(test: impl Future<Output = ()>) {
+    let mut owner = Watch::new();
+    owner.history = Some(History {
+        nodes: Mutex::default(),
+        reported: Once::new(),
+    });
+    run_with(BEAT, test, Arc::new(owner));
+}
+
+fn run_with(every: Duration, test: impl Future<Output = ()>, owner: Arc<Watch>) {
+    install_hook();
     let mut panics = owner.panics.subscribe();
     OWNER.set(Some(owner.clone()));
     // The watch ends when this is dropped, last of all.
@@ -490,7 +526,7 @@ pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
         .on_thread_start(move || OWNER.set(Some(threads.clone())))
         .build()
         .unwrap();
-    runtime.block_on(async {
+    let watched = async {
         let mut test = pin!(test);
         let test = std::future::poll_fn(|cx| {
             owner.polls.fetch_add(1, SeqCst);
@@ -508,7 +544,25 @@ pub fn run_at(every: Duration, test: impl Future<Output = ()>) {
             () = test => {}
             verdict = told(&mut verdict) => owner.fail(&verdict, &owner.waits_for(), String::new),
         }
-    });
+    };
+    if let Some(history) = &owner.history {
+        let result = catch_unwind(AssertUnwindSafe(|| runtime.block_on(watched)));
+        let nodes = std::mem::take(&mut *history.nodes.lock().unwrap());
+        if let Err(first) = result {
+            // The failed future has dropped its gates. The watch stays awake
+            // through shutdown; a second panic must not replace the first.
+            for node in nodes.into_values() {
+                match catch_unwind(AssertUnwindSafe(|| runtime.block_on(node.shutdown()))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("shutdown after panic: {error:#}"),
+                    Err(_) => eprintln!("shutdown also panicked"),
+                }
+            }
+            std::panic::resume_unwind(first);
+        }
+    } else {
+        runtime.block_on(watched);
+    }
     drop(runtime);
     assert!(
         !panics.has_changed().unwrap(),

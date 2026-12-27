@@ -43,7 +43,7 @@ mod sql;
 #[path = "saved_submit.rs"]
 mod submit;
 
-pub use adapters::chat::{FILES, content, own_file};
+pub use adapters::chat::{FILES, attachment, content, own_file};
 use adapters::*;
 pub use adapters::{Fact, Id, Key, Payload, Pick};
 pub use later::HALF_EDIT;
@@ -475,8 +475,15 @@ impl Device {
             };
             // A third version comes only after one of two is gone everywhere.
             assert!(losers.next().is_none());
-            // Without it, the row could tell of a version from before that.
-            assert!(node.record(e.chat, hash).unwrap().is_some());
+            // Without it, the row could tell of an earlier version. Only
+            // the exact record just removed by lose_sequence is known.
+            if node.record(e.chat, hash).unwrap().is_none() {
+                assert_eq!(
+                    kit.missing_loser,
+                    Some((node.device_id(), e.chat, hash)),
+                    "missing record of the replaced version"
+                );
+            }
             assert_eq!(old.item, facts[&id].item);
             let now = tape.winner(&id).unwrap().item.is_some();
             let item = old.item.clone().filter(|_| now);
@@ -2017,6 +2024,7 @@ pub fn required() -> Vec<String> {
     .chain(files::CASES)
     .chain(film::CASES)
     .chain(crate::search::PAGE_HITS)
+    .chain([crate::search::BY_FILE])
     .map(str::to_owned)
     .collect();
     let later = later::all().into_iter();
@@ -2074,6 +2082,7 @@ pub struct Kit {
     given: BTreeMap<u8, Vec<Given>>,
     // Of two entries with one event, the one that must lose everywhere.
     losers: BTreeMap<EntryHash, Written>,
+    pub(super) missing_loser: Option<(DeviceId, AudienceId, EntryHash)>,
     // The event of each such pair so far. The winner can get a new number.
     contests: Vec<Id>,
     /// What each device has asked for and sent itself.
@@ -2110,6 +2119,7 @@ impl Default for Kit {
             updated: false,
             given: BTreeMap::new(),
             losers: BTreeMap::new(),
+            missing_loser: None,
             contests: Vec::new(),
             files: BTreeMap::new(),
             films: Default::default(),

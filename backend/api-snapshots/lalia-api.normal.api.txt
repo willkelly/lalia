@@ -336,6 +336,7 @@
   pub field lalia_api::api::folders::KindCountDto.kind: FileKindDto
   pub field lalia_api::api::folders::LeftOutDto.disks: u32
   pub field lalia_api::api::folders::LeftOutDto.hidden: u32
+  pub field lalia_api::api::folders::LeftOutDto.libraries: u32
   pub field lalia_api::api::folders::LeftOutDto.links: u32
   pub field lalia_api::api::folders::LeftOutDto.names: u32
   pub field lalia_api::api::folders::LeftOutDto.own: u32
@@ -371,13 +372,17 @@
   pub field lalia_api::api::folders::SharedFolderDto.newer: bool
   pub field lalia_api::api::folders::SharedFolderDto.own: Option<OwnFolderDto>
   pub field lalia_api::api::folders::SharedFolderDto.share: String
+  pub field lalia_api::api::search::FoundFileDto.marks: Vec<MarkDto>
+  pub field lalia_api::api::search::FoundFileDto.name: String
   pub field lalia_api::api::search::MarkDto.end: u32
   pub field lalia_api::api::search::MarkDto.start: u32
   pub field lalia_api::api::search::SearchDto.chats: Vec<String>
   pub field lalia_api::api::search::SearchDto.more: bool
   pub field lalia_api::api::search::SearchDto.number: u64
+  pub field lalia_api::api::search::SearchDto.place: SearchPlaceDto
   pub field lalia_api::api::search::SearchDto.words: String
   pub field lalia_api::api::search::SearchHitDto.chat_id_hex: String
+  pub field lalia_api::api::search::SearchHitDto.files: Vec<FoundFileDto>
   pub field lalia_api::api::search::SearchHitDto.marks: Vec<MarkDto>
   pub field lalia_api::api::search::SearchHitDto.row: super::ItemRowDto
   pub field lalia_api::api::search::SearchPageDto.checked: u32
@@ -596,6 +601,9 @@
   variant lalia_api::api::folders::LookDto::Reading
   variant lalia_api::api::folders::WideDto::Disk
   variant lalia_api::api::folders::WideDto::Home
+  variant lalia_api::api::search::SearchPlaceDto::Both
+  variant lalia_api::api::search::SearchPlaceDto::Files
+  variant lalia_api::api::search::SearchPlaceDto::Texts
   variant lalia_api::api::search::SearchStateDto::Done
   variant lalia_api::api::search::SearchStateDto::Failed
   variant lalia_api::api::search::SearchStateDto::More
@@ -730,10 +738,12 @@ impl Clone for lalia_api::api::folders::MissingListDto
 impl Clone for lalia_api::api::folders::OwnFolderDto
 impl Clone for lalia_api::api::folders::SharedFolderDto
 impl Clone for lalia_api::api::folders::WideDto
+impl Clone for lalia_api::api::search::FoundFileDto
 impl Clone for lalia_api::api::search::MarkDto
 impl Clone for lalia_api::api::search::SearchDto
 impl Clone for lalia_api::api::search::SearchHitDto
 impl Clone for lalia_api::api::search::SearchPageDto
+impl Clone for lalia_api::api::search::SearchPlaceDto
 impl Clone for lalia_api::api::search::SearchStateDto
 impl Clone for lalia_api::api::voice::FilmIdDto
 impl Clone for lalia_api::api::voice::FilmSignDto
@@ -785,6 +795,7 @@ impl Copy for lalia_api::api::folders::LeftOutDto
 impl Copy for lalia_api::api::folders::LookDto
 impl Copy for lalia_api::api::folders::WideDto
 impl Copy for lalia_api::api::search::MarkDto
+impl Copy for lalia_api::api::search::SearchPlaceDto
 impl Copy for lalia_api::api::search::SearchStateDto
 impl Copy for lalia_api::api::voice::FilmSignDto
 impl Copy for lalia_api::api::voice::FilmWaitsDto
@@ -890,10 +901,12 @@ impl Debug for lalia_api::api::folders::MissingListDto
 impl Debug for lalia_api::api::folders::OwnFolderDto
 impl Debug for lalia_api::api::folders::SharedFolderDto
 impl Debug for lalia_api::api::folders::WideDto
+impl Debug for lalia_api::api::search::FoundFileDto
 impl Debug for lalia_api::api::search::MarkDto
 impl Debug for lalia_api::api::search::SearchDto
 impl Debug for lalia_api::api::search::SearchHitDto
 impl Debug for lalia_api::api::search::SearchPageDto
+impl Debug for lalia_api::api::search::SearchPlaceDto
 impl Debug for lalia_api::api::search::SearchStateDto
 impl Debug for lalia_api::api::voice::FilmIdDto
 impl Debug for lalia_api::api::voice::FilmSignDto
@@ -1004,8 +1017,10 @@ impl Eq for lalia_api::api::folders::MissingListDto
 impl Eq for lalia_api::api::folders::OwnFolderDto
 impl Eq for lalia_api::api::folders::SharedFolderDto
 impl Eq for lalia_api::api::folders::WideDto
+impl Eq for lalia_api::api::search::FoundFileDto
 impl Eq for lalia_api::api::search::MarkDto
 impl Eq for lalia_api::api::search::SearchDto
+impl Eq for lalia_api::api::search::SearchPlaceDto
 impl Eq for lalia_api::api::search::SearchStateDto
 impl Eq for lalia_api::api::voice::FilmIdDto
 impl Eq for lalia_api::api::voice::FilmSignDto
@@ -1047,6 +1062,7 @@ impl From<PickState> for lalia_api::api::folders::FolderPickStateDto
 impl From<Place> for lalia_api::api::folders::FolderPlaceDto
 impl From<Refusal> for lalia_api::api::ApiError
 impl From<RosterError> for lalia_api::api::ApiError
+impl From<SearchPlaceDto> for lalia_api::api::search::SearchPlaceDto
 impl From<String> for lalia_api::api::ApiError
 impl From<WireError> for lalia_api::api::ApiError
 impl IntoDart for lalia_api::api::AlertDto
@@ -1137,10 +1153,12 @@ impl IntoDart for lalia_api::api::folders::MissingListDto
 impl IntoDart for lalia_api::api::folders::OwnFolderDto
 impl IntoDart for lalia_api::api::folders::SharedFolderDto
 impl IntoDart for lalia_api::api::folders::WideDto
+impl IntoDart for lalia_api::api::search::FoundFileDto
 impl IntoDart for lalia_api::api::search::MarkDto
 impl IntoDart for lalia_api::api::search::SearchDto
 impl IntoDart for lalia_api::api::search::SearchHitDto
 impl IntoDart for lalia_api::api::search::SearchPageDto
+impl IntoDart for lalia_api::api::search::SearchPlaceDto
 impl IntoDart for lalia_api::api::search::SearchStateDto
 impl IntoDart for lalia_api::api::voice::FilmIdDto
 impl IntoDart for lalia_api::api::voice::FilmSignDto
@@ -1252,10 +1270,12 @@ impl IntoDartExceptPrimitive for lalia_api::api::folders::MissingListDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::OwnFolderDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::SharedFolderDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::WideDto
+impl IntoDartExceptPrimitive for lalia_api::api::search::FoundFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::MarkDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchHitDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchPageDto
+impl IntoDartExceptPrimitive for lalia_api::api::search::SearchPlaceDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchStateDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmIdDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmSignDto
@@ -1328,6 +1348,7 @@ impl IntoIntoDart<FolderViewDto> for lalia_api::api::folders::FolderViewDto
 impl IntoIntoDart<FoldersCanDto> for lalia_api::api::folders::FoldersCanDto
 impl IntoIntoDart<FoldersDto> for lalia_api::api::folders::FoldersDto
 impl IntoIntoDart<FollowDto> for lalia_api::api::folders::FollowDto
+impl IntoIntoDart<FoundFileDto> for lalia_api::api::search::FoundFileDto
 impl IntoIntoDart<ItemRowDto> for lalia_api::api::ItemRowDto
 impl IntoIntoDart<Join> for lalia_api::api::Join
 impl IntoIntoDart<JoinRequest> for lalia_api::api::JoinRequest
@@ -1365,6 +1386,7 @@ impl IntoIntoDart<SaveToDto> for lalia_api::api::files::SaveToDto
 impl IntoIntoDart<SearchDto> for lalia_api::api::search::SearchDto
 impl IntoIntoDart<SearchHitDto> for lalia_api::api::search::SearchHitDto
 impl IntoIntoDart<SearchPageDto> for lalia_api::api::search::SearchPageDto
+impl IntoIntoDart<SearchPlaceDto> for lalia_api::api::search::SearchPlaceDto
 impl IntoIntoDart<SearchStateDto> for lalia_api::api::search::SearchStateDto
 impl IntoIntoDart<SessionEndDto> for lalia_api::api::SessionEndDto
 impl IntoIntoDart<SessionFrameDto> for lalia_api::api::SessionFrameDto
@@ -1473,8 +1495,10 @@ impl PartialEq for lalia_api::api::folders::MissingListDto
 impl PartialEq for lalia_api::api::folders::OwnFolderDto
 impl PartialEq for lalia_api::api::folders::SharedFolderDto
 impl PartialEq for lalia_api::api::folders::WideDto
+impl PartialEq for lalia_api::api::search::FoundFileDto
 impl PartialEq for lalia_api::api::search::MarkDto
 impl PartialEq for lalia_api::api::search::SearchDto
+impl PartialEq for lalia_api::api::search::SearchPlaceDto
 impl PartialEq for lalia_api::api::search::SearchStateDto
 impl PartialEq for lalia_api::api::voice::FilmIdDto
 impl PartialEq for lalia_api::api::voice::FilmSignDto
@@ -1577,8 +1601,10 @@ impl StructuralPartialEq for lalia_api::api::folders::MissingListDto
 impl StructuralPartialEq for lalia_api::api::folders::OwnFolderDto
 impl StructuralPartialEq for lalia_api::api::folders::SharedFolderDto
 impl StructuralPartialEq for lalia_api::api::folders::WideDto
+impl StructuralPartialEq for lalia_api::api::search::FoundFileDto
 impl StructuralPartialEq for lalia_api::api::search::MarkDto
 impl StructuralPartialEq for lalia_api::api::search::SearchDto
+impl StructuralPartialEq for lalia_api::api::search::SearchPlaceDto
 impl StructuralPartialEq for lalia_api::api::search::SearchStateDto
 impl StructuralPartialEq for lalia_api::api::voice::FilmIdDto
 impl StructuralPartialEq for lalia_api::api::voice::FilmSignDto
@@ -1644,6 +1670,7 @@ pub enum lalia_api::api::folders::FolderPickStateDto
 pub enum lalia_api::api::folders::FolderPlaceDto
 pub enum lalia_api::api::folders::LookDto
 pub enum lalia_api::api::folders::WideDto
+pub enum lalia_api::api::search::SearchPlaceDto
 pub enum lalia_api::api::search::SearchStateDto
 pub enum lalia_api::api::voice::FilmSignDto
 pub enum lalia_api::api::voice::FilmWaitsDto
@@ -1727,6 +1754,8 @@ pub fn lalia_api::api::open_signed_in_session(data_dir: String, join: Join, serv
 pub fn lalia_api::api::prepare_bridge(dir: &str) -> Result<String, ApiError>
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
 pub fn lalia_api::api::prepare_sign_in(data_dir: String, member_name: String, member_id_hex: String, network_id_hex: String, service_signer_hex: String) -> Result<Option<Vec<u8>>, ApiError>
+pub fn lalia_api::api::run_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
+pub fn lalia_api::api::search::match_loaded(query: String, rows: Vec<Vec<String>>) -> Vec<bool>
 pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>, looking_at: Vec<String>) -> Result<(), String>
 pub fn lalia_api::api::show_writer_names(session_id: u64, number: u64, writers: Vec<String>) -> Result<(), String>
 pub fn lalia_api::api::sign_in_service() -> Result<lalia_node::service_client::ServiceClient, String>
@@ -1859,6 +1888,7 @@ pub struct lalia_api::api::folders::ListSeenDto
 pub struct lalia_api::api::folders::MissingListDto
 pub struct lalia_api::api::folders::OwnFolderDto
 pub struct lalia_api::api::folders::SharedFolderDto
+pub struct lalia_api::api::search::FoundFileDto
 pub struct lalia_api::api::search::MarkDto
 pub struct lalia_api::api::search::SearchDto
 pub struct lalia_api::api::search::SearchHitDto
@@ -1893,4 +1923,5 @@ pub use lalia_api::api::admit_bridge (= bridge::admit_bridge)
 pub use lalia_api::api::found_trial (= bridge::found_trial)
 pub use lalia_api::api::join_bridge (= bridge::join_bridge)
 pub use lalia_api::api::prepare_bridge (= bridge::prepare_bridge)
+pub use lalia_api::api::run_house (= house::run_house)
 pub use lalia_api::api::sign_in_service (= bridge::sign_in_service)

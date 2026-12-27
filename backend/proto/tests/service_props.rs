@@ -25,6 +25,7 @@ const PEOPLE: usize = 5;
 const DEVICES: usize = 2 * PEOPLE;
 /// After the devices that are kept for the end.
 const BRIDGES: [usize; 2] = [DEVICES + PEOPLE, DEVICES + PEOPLE + 1];
+const HOUSE: usize = DEVICES + PEOPLE + BRIDGES.len();
 
 type Done = Result<bool, Refusal>;
 
@@ -62,13 +63,25 @@ fn version(roster: Option<&SignedEnvelope>) -> u64 {
 
 /// The device made its proof for `owner`.
 fn request(d: usize, owner: usize, name: &str) -> Request {
+    for_member(d, member(owner), name)
+}
+
+fn for_member(d: usize, owner: MemberId, name: &str) -> Request {
     let encryption = X25519Secret::from_bytes([d as u8 + 1; 32]).public_key();
     Request {
         name: name.into(),
         device: device(d),
         key: encryption,
-        proof: sign_device_enrollment(&key(d), network(), member(owner), encryption).unwrap(),
+        proof: sign_device_enrollment(&key(d), network(), owner, encryption).unwrap(),
     }
+}
+
+fn house(d: usize) -> Change {
+    let member = HouseLine::member(network(), device(d));
+    let request = for_member(d, member, "House");
+    HouseLine::new(network(), request)
+        .change(network())
+        .unwrap()
 }
 
 fn start(saved: Option<SignedEnvelope>) -> Service {
@@ -108,6 +121,18 @@ struct World {
 }
 
 impl World {
+    fn new() -> Self {
+        let mut access = [Access::Role; PEOPLE];
+        access[0] = Access::Founder;
+        Self {
+            service: start(None),
+            access,
+            rosters: vec![None; HOUSE + 1],
+            stored: Vec::new(),
+            confirmed: HashMap::new(),
+        }
+    }
+
     fn newest(&self) -> Option<SignedEnvelope> {
         self.service.newest().cloned()
     }
@@ -380,7 +405,12 @@ impl World {
             "person {p} on device {d}, proof of {proven}"
         );
         if done == Ok(true) {
-            only_this_person(before.as_ref(), &body(&self.newest().unwrap()), p, d);
+            only_this_person(
+                before.as_ref(),
+                &body(&self.newest().unwrap()),
+                member(p),
+                d,
+            );
         } else {
             assert_eq!(self.newest(), before);
         }
@@ -430,8 +460,7 @@ impl World {
 }
 
 /// A login changes only its own person, and brings them into every channel.
-fn only_this_person(before: Option<&SignedEnvelope>, now: &RosterBody, p: usize, d: usize) {
-    let id = member(p);
+fn only_this_person(before: Option<&SignedEnvelope>, now: &RosterBody, id: MemberId, d: usize) {
     let person = now.members.iter().find(|m| m.member_id == id).unwrap();
     for channel in &now.audiences {
         assert!(channel.members.contains(&id), "not in every channel");
@@ -522,10 +551,13 @@ fn check_change(
             if !honest_yes(old, &by.key, *device, signature)
                 || !old.devices.iter().any(|r| r.device_id == *device
                     && matches!(r.kind, DeviceKind::MemberDevice { member_id, .. } if member_id == by.member)));
-        let bridges = matches!(wish, Change::LetBridgeIn { .. } | Change::Mirror { .. });
-        assert!(refused || stale || !bridges, "{wish:?}: {done:?}");
+        let special = matches!(
+            wish,
+            Change::LetBridgeIn { .. } | Change::LetHouseIn { .. } | Change::Mirror { .. }
+        );
+        assert!(refused || stale || !special, "{wish:?}: {done:?}");
         assert!(
-            !(refused && founder) || own || approves || bridges,
+            !(refused && founder) || own || approves || special,
             "{wish:?}"
         );
         assert!(*done != Err(Refusal::Unconfirmed) || !by.confirmed);
@@ -589,7 +621,7 @@ fn check_change(
                 });
                 founder || admin && owner.and_then(role) == Some(Role::Member)
             }
-            Change::LetBridgeIn { .. } | Change::Mirror { .. } => false,
+            Change::LetBridgeIn { .. } | Change::LetHouseIn { .. } | Change::Mirror { .. } => false,
         };
         assert!(may, "{wish:?} by somebody without the right");
         assert!(!stale, "{wish:?} on an old base");
@@ -625,7 +657,9 @@ fn check_change(
             assert!(found.is_some_and(|r| r.is_approved() || !signed));
             assert!(sure.has(*device));
         }
-        Change::LetBridgeIn { .. } | Change::Mirror { .. } => panic!("taken from a person"),
+        Change::LetBridgeIn { .. } | Change::LetHouseIn { .. } | Change::Mirror { .. } => {
+            panic!("taken from a person")
+        }
     }
 }
 
@@ -840,18 +874,53 @@ fn bridge_step(tc: &TestCase, w: &mut World, d: usize) {
     }
 }
 
+/// The key holder asks on a current or old roster. A person may remove
+/// House as usual, but even the founder's own device cannot admit it.
+fn house_step(tc: &TestCase, w: &mut World, d: usize) {
+    let member = HouseLine::member(network(), device(HOUSE));
+    let pick = tc.draw(gs::integers::<u8>().max_value(7));
+    let before = w.newest();
+    let version = version(before.as_ref());
+    let wish = house(HOUSE);
+    let done = match pick {
+        0 => w.change(d, &wish),
+        1 => w.change(0, &Change::Remove { member }),
+        2 => w.change(
+            0,
+            &Change::RemoveDevice {
+                device: device(HOUSE),
+            },
+        ),
+        _ => {
+            let base = version.saturating_sub(u64::from(pick == 3));
+            let sent = sign_change(&signer(), base, &wish);
+            let expected = match w.sender(HOUSE) {
+                Err(Refusal::NotSetUp) => Err(Refusal::NotSetUp),
+                _ if base != version => Err(Refusal::Stale),
+                Err(Refusal::DeviceUnknown) => Ok(true),
+                other => other.map(|_| false),
+            };
+            let done = w.give(Input::Change(sent.clone()));
+            assert_eq!(done, expected);
+            if done == Ok(true) {
+                let now = body(&w.newest().unwrap());
+                only_this_person(before.as_ref(), &now, member, HOUSE);
+                assert_eq!(w.sender(HOUSE), Ok(member));
+                assert_eq!(w.service.listed(device(HOUSE)), Ok(()));
+                assert_eq!(w.give(Input::Change(sent)), Err(Refusal::Stale));
+            } else {
+                assert_eq!(w.newest(), before);
+            }
+            done
+        }
+    };
+    tc.event(format!("House {pick}: {}", said(&done)));
+}
+
 #[hegel::test(test_cases = 1000, show_statistics = true)]
 fn the_service_follows_its_tables(tc: TestCase) {
     let pick = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
-    let mut access = [Access::Role; PEOPLE];
-    access[0] = Access::Founder;
-    let mut w = World {
-        service: start(None),
-        access,
-        rosters: vec![None; DEVICES + PEOPLE + BRIDGES.len()],
-        stored: Vec::new(),
-        confirmed: HashMap::new(),
-    };
+    let mut w = World::new();
     // Mostly a network that people are in already.
     if pick(4) > 0 {
         for p in 0..PEOPLE - 1 {
@@ -873,7 +942,8 @@ fn the_service_follows_its_tables(tc: TestCase) {
     }
     for _ in 0..pick(50) {
         let (p, mut d) = (pick(PEOPLE), pick(DEVICES));
-        match pick(27) {
+        match pick(29) {
+            27.. => house_step(&tc, &mut w, d),
             21.. => bridge_step(&tc, &mut w, d),
             0 => {
                 if p > 0 {
@@ -970,6 +1040,108 @@ fn settle(mut w: World) {
     }
 }
 
+#[test]
+fn only_the_key_holder_can_admit_house_and_only_on_the_roster_seen() {
+    let mut w = World::new();
+    let wish = house(HOUSE);
+    let ask = |base, wish: &Change| Input::Change(sign_change(&signer(), base, wish));
+    assert_eq!(w.give(ask(0, &wish)), Err(Refusal::NotSetUp));
+    assert_eq!(w.join(0, 0, 0, "Founder"), Ok(true));
+    let pending = ask(1, &wish);
+    assert_eq!(w.join(1, 1, 1, "Friend"), Ok(true));
+    assert_eq!(w.give(pending), Err(Refusal::Stale));
+    w.hear(0);
+    let admin = Change::SetAdmin {
+        member: member(1),
+        admin: true,
+    };
+    assert_eq!(w.change(0, &admin), Ok(true));
+    assert_eq!(w.bridge_by_key(BRIDGES[0], true), Ok(true));
+    assert_eq!(w.join(2, 2, 2, "House"), Ok(true));
+    let member = HouseLine::member(network(), device(HOUSE));
+    let before = w.newest();
+    let base = version(before.as_ref());
+    for d in [0, 1, 2, BRIDGES[0]] {
+        let asked = Input::Change(change(d, base, &wish));
+        assert_eq!(w.give(asked), Err(Refusal::NotAllowed));
+    }
+    // Both a device that belongs to someone and a wrong enrollment proof.
+    assert_eq!(w.give(ask(base, &house(2))), Err(Refusal::DeviceTaken));
+    let Request {
+        device, key, proof, ..
+    } = request(HOUSE, 2, "House");
+    let wrong = Change::LetHouseIn { device, key, proof };
+    assert_eq!(w.give(ask(base, &wrong)), Err(Refusal::Wrong));
+    assert_eq!(w.newest(), before);
+
+    let sent = ask(base, &wish);
+    assert_eq!(w.give(sent.clone()), Ok(true));
+    let joined = w.newest();
+    let now = body(joined.as_ref().unwrap());
+    only_this_person(before.as_ref(), &now, member, HOUSE);
+    assert_eq!(w.owner(HOUSE), Some((member, true)));
+    assert_eq!(w.give(sent), Err(Refusal::Stale));
+    assert_eq!(w.give(ask(now.version, &wish)), Ok(false));
+    assert!(w.give(ask(now.version, &wrong)).is_err());
+    assert_eq!(w.newest(), joined);
+    assert_eq!(w.give(Input::Read(read(HOUSE, None))), Ok(false));
+    // An admin removes it as an ordinary member. No old device comes back.
+    w.hear(1);
+    assert_eq!(w.change(1, &Change::Remove { member }), Ok(true));
+    assert_eq!(
+        w.give(ask(now.version + 1, &wish)),
+        Err(Refusal::PersonRemoved)
+    );
+    w.hear(1);
+    assert_eq!(w.change(1, &Change::LetIn { member }), Ok(true));
+    assert_eq!(
+        w.give(ask(now.version + 2, &wish)),
+        Err(Refusal::DeviceRemoved)
+    );
+}
+
+#[test]
+fn repeating_approval_preserves_a_later_display_name() {
+    let mut w = World::new();
+    assert_eq!(w.join(0, 0, 0, "Founder"), Ok(true));
+    let member = HouseLine::member(network(), device(HOUSE));
+    let line = HouseLine::new(network(), for_member(HOUSE, member, "House"));
+    let wish = line.change(network()).unwrap();
+    let ask = |base| Input::Change(sign_change(&signer(), base, &wish));
+    assert_eq!(w.give(ask(1)), Ok(true));
+    let mut next = body(w.service.newest().unwrap());
+    let person = next
+        .members
+        .iter_mut()
+        .find(|m| m.member_id == member)
+        .unwrap();
+    assert_eq!(person.display_name.as_deref(), Some("House"));
+    person.display_name = Some("Library".into());
+    next.version += 1;
+    let renamed = sign_roster(&signer(), &next).unwrap();
+    let mut service = start(Some(renamed.clone()));
+    assert!(matches!(line.ask(&service), Ok(Answer::Holds)));
+    assert!(matches!(service.step(ask(next.version)), Ok(Answer::Holds)));
+    assert_eq!(service.newest(), Some(&renamed));
+}
+
+#[test]
+fn a_house_device_cannot_join_an_existing_person_by_id() {
+    let mut w = World::new();
+    assert_eq!(w.join(0, 0, 0, "Founder"), Ok(true));
+    let member = HouseLine::member(network(), device(HOUSE));
+    let login = Login {
+        member,
+        access: Access::Role,
+    };
+    let join = Input::Join(login, for_member(1, member, "House"));
+    assert_eq!(w.give(join), Ok(true));
+    let before = w.newest();
+    let ask = Input::Change(sign_change(&signer(), 2, &house(HOUSE)));
+    assert_eq!(w.give(ask), Err(Refusal::DeviceTaken));
+    assert_eq!(w.newest(), before);
+}
+
 /// A change as an app writes it: the number of the wish, then its fields.
 fn written(number: u8, fields: &[u8]) -> Vec<u8> {
     let start: &[u8] = &[0x82, number];
@@ -1015,7 +1187,7 @@ fn the_changes_of_older_apps_keep_their_bytes() {
                 device,
                 signature: [3; 64].into(),
             },
-            array(&[bytes(2), signature]),
+            array(&[bytes(2), signature.clone()]),
         ),
         (
             Change::SetAdmin {
@@ -1024,6 +1196,14 @@ fn the_changes_of_older_apps_keep_their_bytes() {
             },
             array(&[bytes(2), yes]),
         ),
+        (
+            Change::LetBridgeIn {
+                device,
+                key: X25519Public::from_bytes([4; 32]),
+            },
+            array(&[bytes(2), bytes(4)]),
+        ),
+        (Change::Mirror { channels: vec![] }, array(&[array(&[])])),
     ];
     for (number, (change, fields)) in old.iter().enumerate() {
         assert_eq!(
@@ -1031,7 +1211,25 @@ fn the_changes_of_older_apps_keep_their_bytes() {
             written(number as u8, fields),
             "{change:?}"
         );
+        sign_change(&signer(), 1, change)
+            .verify_and_decode::<BeforeRequest>(DOMAIN_CHANGE)
+            .unwrap();
     }
+    let house = Change::LetHouseIn {
+        device,
+        key: X25519Public::from_bytes([4; 32]),
+        proof: DeviceEnrollmentProof {
+            signature: [3; 64].into(),
+        },
+    };
+    let proof = [vec![0xa1, 0], signature].concat();
+    let bytes = written(10, &array(&[bytes(2), bytes(4), proof]));
+    assert_eq!(wire::encode(&house).unwrap(), bytes);
+    let old = sign_change(&signer(), 1, &house)
+        .verify_and_decode::<BeforeRequest>(DOMAIN_CHANGE)
+        .map(drop)
+        .map_err(Refusal::from);
+    assert_eq!(old, Err(Refusal::Wrong));
     let mut service = start(None);
     let person = Login {
         member: member(0),
@@ -1056,8 +1254,46 @@ fn the_changes_of_older_apps_keep_their_bytes() {
     assert_eq!(service.newest().cloned(), newest);
 }
 
+#[derive(minicbor::Decode)]
+#[cbor(map)]
+struct BeforeRequest {
+    #[n(0)]
+    _network: NetworkId,
+    #[n(1)]
+    _base: u64,
+    #[n(2)]
+    _change: BeforeHouse,
+}
+
+/// The previous decoder knows these ten tags. It skips the fields of
+/// known changes, but has no variant for House.
+#[derive(minicbor::Decode)]
+enum BeforeHouse {
+    #[n(0)]
+    Create,
+    #[n(1)]
+    Rename,
+    #[n(2)]
+    Archive,
+    #[n(3)]
+    Remove,
+    #[n(4)]
+    LetIn,
+    #[n(5)]
+    RemoveDevice,
+    #[n(6)]
+    Approve,
+    #[n(7)]
+    SetAdmin,
+    #[n(8)]
+    LetBridgeIn,
+    #[n(9)]
+    Mirror,
+}
+
 /// `ChangeRequest` of a version that has one more change.
 #[derive(minicbor::Encode)]
+#[cbor(map)]
 struct LaterRequest {
     #[n(0)]
     network: NetworkId,
@@ -1069,6 +1305,6 @@ struct LaterRequest {
 
 #[derive(minicbor::Encode)]
 enum LaterChange {
-    #[n(10)]
+    #[n(11)]
     New,
 }

@@ -253,13 +253,18 @@ impl Changes {
         chat: AudienceId,
         device: DeviceId,
         event: EventId,
+        repaired_in_place: bool,
     ) {
+        // During a walk the page ends at an unreadable primary without
+        // reporting damage. Its repair can extend the page without an arrival.
+        let preparing = repaired_in_place
+            && matches!(self.before.get(&chat), Some(ChatStatus::Preparing { .. }));
         let damage = wakes.integrity.get_mut().unwrap_or_else(|e| e.into_inner());
-        if damage.is_empty() {
+        if !preparing && damage.is_empty() {
             return;
         }
         let key = identity(chat, device, event);
-        if damage.contains_key(&key) {
+        if preparing || damage.contains_key(&key) {
             self.repaired.insert(key);
         }
     }

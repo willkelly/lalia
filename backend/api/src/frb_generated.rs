@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -526461884;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 648838788;
 
 // Section: executor
 
@@ -3500,6 +3500,37 @@ fn wire__crate__api__log_line_impl(
         },
     )
 }
+fn wire__crate__api__search__match_loaded_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "match_loaded",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            let api_rows = <Vec<Vec<String>>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::search::match_loaded(api_query, api_rows))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__next_frame_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5055,6 +5086,18 @@ impl SseDecode for crate::api::folders::FollowDto {
     }
 }
 
+impl SseDecode for crate::api::search::FoundFileDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_marks = <Vec<crate::api::search::MarkDto>>::sse_decode(deserializer);
+        return crate::api::search::FoundFileDto {
+            name: var_name,
+            marks: var_marks,
+        };
+    }
+}
+
 impl SseDecode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5161,6 +5204,7 @@ impl SseDecode for crate::api::folders::LeftOutDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_own = <u32>::sse_decode(deserializer);
         let mut var_hidden = <u32>::sse_decode(deserializer);
+        let mut var_libraries = <u32>::sse_decode(deserializer);
         let mut var_links = <u32>::sse_decode(deserializer);
         let mut var_disks = <u32>::sse_decode(deserializer);
         let mut var_names = <u32>::sse_decode(deserializer);
@@ -5170,6 +5214,7 @@ impl SseDecode for crate::api::folders::LeftOutDto {
         return crate::api::folders::LeftOutDto {
             own: var_own,
             hidden: var_hidden,
+            libraries: var_libraries,
             links: var_links,
             disks: var_disks,
             names: var_names,
@@ -5211,6 +5256,18 @@ impl SseDecode for Vec<crate::api::AudienceDeviceDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::AudienceDeviceDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<bool>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -5398,6 +5455,18 @@ impl SseDecode for Vec<crate::api::folders::FollowDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::search::FoundFileDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::search::FoundFileDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::ItemRowDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5419,6 +5488,18 @@ impl SseDecode for Vec<crate::api::folders::KindCountDto> {
             ans_.push(<crate::api::folders::KindCountDto>::sse_decode(
                 deserializer,
             ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<Vec<String>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Vec<String>>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -6751,11 +6832,13 @@ impl SseDecode for crate::api::search::SearchDto {
         let mut var_number = <u64>::sse_decode(deserializer);
         let mut var_words = <String>::sse_decode(deserializer);
         let mut var_chats = <Vec<String>>::sse_decode(deserializer);
+        let mut var_place = <crate::api::search::SearchPlaceDto>::sse_decode(deserializer);
         let mut var_more = <bool>::sse_decode(deserializer);
         return crate::api::search::SearchDto {
             number: var_number,
             words: var_words,
             chats: var_chats,
+            place: var_place,
             more: var_more,
         };
     }
@@ -6767,10 +6850,12 @@ impl SseDecode for crate::api::search::SearchHitDto {
         let mut var_chatIdHex = <String>::sse_decode(deserializer);
         let mut var_row = <crate::api::ItemRowDto>::sse_decode(deserializer);
         let mut var_marks = <Vec<crate::api::search::MarkDto>>::sse_decode(deserializer);
+        let mut var_files = <Vec<crate::api::search::FoundFileDto>>::sse_decode(deserializer);
         return crate::api::search::SearchHitDto {
             chat_id_hex: var_chatIdHex,
             row: var_row,
             marks: var_marks,
+            files: var_files,
         };
     }
 }
@@ -6793,6 +6878,19 @@ impl SseDecode for crate::api::search::SearchPageDto {
             reached_ms: var_reachedMs,
             unreadable: var_unreadable,
             preparing: var_preparing,
+        };
+    }
+}
+
+impl SseDecode for crate::api::search::SearchPlaceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::search::SearchPlaceDto::Texts,
+            1 => crate::api::search::SearchPlaceDto::Files,
+            2 => crate::api::search::SearchPlaceDto::Both,
+            _ => unreachable!("Invalid variant for SearchPlaceDto: {}", inner),
         };
     }
 }
@@ -7417,20 +7515,20 @@ fn pde_ffi_dispatcher_primary_impl(
         94 => {
             wire__crate__api__folders__left_out_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        96 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
-        102 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7468,10 +7566,11 @@ fn pde_ffi_dispatcher_sync_impl(
         92 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
         93 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
         95 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8570,6 +8669,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::folders::FollowDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::search::FoundFileDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.marks.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::search::FoundFileDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::search::FoundFileDto>
+    for crate::api::search::FoundFileDto
+{
+    fn into_into_dart(self) -> crate::api::search::FoundFileDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::ItemRowDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -8660,6 +8780,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::folders::LeftOutDto {
         [
             self.own.into_into_dart().into_dart(),
             self.hidden.into_into_dart().into_dart(),
+            self.libraries.into_into_dart().into_dart(),
             self.links.into_into_dart().into_dart(),
             self.disks.into_into_dart().into_dart(),
             self.names.into_into_dart().into_dart(),
@@ -9262,6 +9383,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::search::SearchDto {
             self.number.into_into_dart().into_dart(),
             self.words.into_into_dart().into_dart(),
             self.chats.into_into_dart().into_dart(),
+            self.place.into_into_dart().into_dart(),
             self.more.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -9282,6 +9404,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::search::SearchHitDto {
             self.chat_id_hex.into_into_dart().into_dart(),
             self.row.into_into_dart().into_dart(),
             self.marks.into_into_dart().into_dart(),
+            self.files.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9320,6 +9443,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::search::SearchPageDto>
     for crate::api::search::SearchPageDto
 {
     fn into_into_dart(self) -> crate::api::search::SearchPageDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::search::SearchPlaceDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Texts => 0.into_dart(),
+            Self::Files => 1.into_dart(),
+            Self::Both => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::search::SearchPlaceDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::search::SearchPlaceDto>
+    for crate::api::search::SearchPlaceDto
+{
+    fn into_into_dart(self) -> crate::api::search::SearchPlaceDto {
         self
     }
 }
@@ -10611,6 +10756,14 @@ impl SseEncode for crate::api::folders::FollowDto {
     }
 }
 
+impl SseEncode for crate::api::search::FoundFileDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <Vec<crate::api::search::MarkDto>>::sse_encode(self.marks, serializer);
+    }
+}
+
 impl SseEncode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10685,6 +10838,7 @@ impl SseEncode for crate::api::folders::LeftOutDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.own, serializer);
         <u32>::sse_encode(self.hidden, serializer);
+        <u32>::sse_encode(self.libraries, serializer);
         <u32>::sse_encode(self.links, serializer);
         <u32>::sse_encode(self.disks, serializer);
         <u32>::sse_encode(self.names, serializer);
@@ -10720,6 +10874,16 @@ impl SseEncode for Vec<crate::api::AudienceDeviceDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::AudienceDeviceDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <bool>::sse_encode(item, serializer);
         }
     }
 }
@@ -10864,6 +11028,16 @@ impl SseEncode for Vec<crate::api::folders::FollowDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::search::FoundFileDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::search::FoundFileDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::ItemRowDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -10880,6 +11054,16 @@ impl SseEncode for Vec<crate::api::folders::KindCountDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::folders::KindCountDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<Vec<String>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Vec<String>>::sse_encode(item, serializer);
         }
     }
 }
@@ -11981,6 +12165,7 @@ impl SseEncode for crate::api::search::SearchDto {
         <u64>::sse_encode(self.number, serializer);
         <String>::sse_encode(self.words, serializer);
         <Vec<String>>::sse_encode(self.chats, serializer);
+        <crate::api::search::SearchPlaceDto>::sse_encode(self.place, serializer);
         <bool>::sse_encode(self.more, serializer);
     }
 }
@@ -11991,6 +12176,7 @@ impl SseEncode for crate::api::search::SearchHitDto {
         <String>::sse_encode(self.chat_id_hex, serializer);
         <crate::api::ItemRowDto>::sse_encode(self.row, serializer);
         <Vec<crate::api::search::MarkDto>>::sse_encode(self.marks, serializer);
+        <Vec<crate::api::search::FoundFileDto>>::sse_encode(self.files, serializer);
     }
 }
 
@@ -12004,6 +12190,23 @@ impl SseEncode for crate::api::search::SearchPageDto {
         <Option<i64>>::sse_encode(self.reached_ms, serializer);
         <u32>::sse_encode(self.unreadable, serializer);
         <u32>::sse_encode(self.preparing, serializer);
+    }
+}
+
+impl SseEncode for crate::api::search::SearchPlaceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::search::SearchPlaceDto::Texts => 0,
+                crate::api::search::SearchPlaceDto::Files => 1,
+                crate::api::search::SearchPlaceDto::Both => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

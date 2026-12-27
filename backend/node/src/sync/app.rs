@@ -161,8 +161,50 @@ impl Node {
         Ok(self.state.lock()?.devices.relay_refusals)
     }
 
+    /// The part of the channels view that the service watch needs.
+    pub(crate) fn service_state(&self) -> Result<(u64, bool, u32)> {
+        let s = self.state.lock()?;
+        Ok((
+            s.store.sync()?.trust().roster().version(),
+            !s.devices.routes.is_empty(),
+            s.devices.relay_refusals,
+        ))
+    }
+
     pub fn directory(&self) -> Result<Directory, Ended> {
         Ok(self.state.lock()?.directory())
+    }
+
+    /// Whether any peer is online, open channels caught up with at least
+    /// one peer, and all open channels we can read. An offline peer can
+    /// still have more.
+    pub fn channel_progress(&self) -> Result<(Directory, bool, usize, usize)> {
+        let s = self.state.lock()?;
+        let read = s.store.sync()?;
+        let trust = read.trust();
+        let roster = trust.roster();
+        let mut compared = BTreeSet::new();
+        for (&(_, a), pair) in &s.pairs.map {
+            if a.is_channel_id() && pair.in_sync(&s.devices.keeper, trust) {
+                compared.insert(a);
+            }
+        }
+        let (mut caught, mut total) = (0, 0);
+        for a in roster.audience_ids() {
+            if !a.is_channel_id() || roster.audience_archived(a) || !trust.rights(s.local, a).reads
+            {
+                continue;
+            }
+            total += 1;
+            if compared.contains(&a)
+                && matches!(s.worker.chat_status(&s.store, a)?, ChatStatus::Ready { .. })
+                && !read.holds_unread(a)?
+                && !s.store.holds_unshown(a)?
+            {
+                caught += 1;
+            }
+        }
+        Ok((s.directory(), !s.devices.routes.is_empty(), caught, total))
     }
 
     /// Capture tokens for just the requested windows. A different chat

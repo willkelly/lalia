@@ -21,6 +21,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+mod house;
+
 #[cfg(feature = "convert")]
 pub(crate) mod check;
 #[cfg(feature = "convert")]
@@ -204,6 +207,17 @@ impl Identity {
         self.dev_signer.as_ref().map(SigningKey::from_bytes)
     }
 
+    fn enrollment(&self, network: NetworkId, name: String) -> Result<ServiceJoin, ApiError> {
+        let device = SigningKey::from_bytes(&self.signing);
+        let key = X25519Secret::from_bytes(self.encryption).public_key();
+        Ok(ServiceJoin {
+            name,
+            device: DeviceId::from_bytes(device.verifying_key().to_bytes()),
+            key,
+            proof: sign_device_enrollment(&device, network, self.member, key)?,
+        })
+    }
+
     fn read(file: &File) -> Result<Self, ApiError> {
         let mut raw = Vec::new();
         file.take(4097).read_to_end(&mut raw).map_err(unreadable)?;
@@ -370,7 +384,7 @@ fn reach(local_only: bool) -> Result<Reach, ApiError> {
 /// Without a relay nobody knows the addresses. A developer gives each copy its
 /// own port and those of the others, with the address if it is on another
 /// machine: `41002,192.0.2.7:41001`.
-fn choose_reach(
+pub(super) fn choose_reach(
     local_only: bool,
     setting: impl Fn(&str) -> Option<String>,
 ) -> Result<Reach, ApiError> {
@@ -425,6 +439,27 @@ pub(super) struct Profile {
     lost: bool,
     /// Where what was left of a lost database is, or goes.
     backup: Option<String>,
+}
+
+/// A fixed port may still belong to the previous process. Keep that
+/// distinction until the caller decides whether a restart can help.
+pub(super) enum OpenError {
+    Port(ApiError),
+    Profile(ApiError),
+}
+
+impl From<ApiError> for OpenError {
+    fn from(error: ApiError) -> Self {
+        Self::Profile(error)
+    }
+}
+
+impl OpenError {
+    fn into_api(self) -> ApiError {
+        match self {
+            Self::Port(error) | Self::Profile(error) => error,
+        }
+    }
 }
 
 impl Profile {
@@ -759,14 +794,7 @@ impl Profile {
         if other || id.member != member {
             return Ok(None);
         }
-        let device = SigningKey::from_bytes(&id.signing);
-        let key = X25519Secret::from_bytes(id.encryption).public_key();
-        let request = ServiceJoin {
-            name,
-            device: DeviceId::from_bytes(device.verifying_key().to_bytes()),
-            key,
-            proof: sign_device_enrollment(&device, network, member, key)?,
-        };
+        let request = id.enrollment(network, name)?;
         Ok(Some(encode(&request).map_err(io)?))
     }
 
@@ -804,11 +832,22 @@ impl Profile {
 
     fn open(
         self,
-        mut id: Identity,
+        id: Identity,
         binding: Binding,
         offer: Option<Offer>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
+        self.try_open(id, binding, offer, reach)
+            .map_err(OpenError::into_api)
+    }
+
+    fn try_open(
+        self,
+        mut id: Identity,
+        binding: Binding,
+        offer: Option<Offer>,
+        reach: Reach,
+    ) -> Result<SessionOpenDto, OpenError> {
         // Beside the app. Without it only sharing fails, and says so. That
         // also goes for an app that cannot tell where it is: the bare name
         // finds nothing.
@@ -828,9 +867,14 @@ impl Profile {
         let node = runtime().block_on(open).map_err(|e| {
             let ended = e.downcast_ref() == Some(&Ended::Unreadable);
             if ended || Unreadable::is_in(&e) {
-                return ApiError::Damaged { way_back };
+                return OpenError::Profile(ApiError::Damaged { way_back });
             }
-            not_opened(&*e, ApiError::Other)
+            let error = not_opened(&*e, ApiError::Other);
+            if e.is::<lalia_node::sync::profile::PortUnavailable>() {
+                OpenError::Port(error)
+            } else {
+                OpenError::Profile(error)
+            }
         })?;
         let mut marked = Ok(());
         if id.opened != Some(true) {
@@ -846,7 +890,7 @@ impl Profile {
         }
         if let Err(error) = marked {
             runtime().block_on(node.shutdown()).map_err(io)?;
-            return Err(error);
+            return Err(error.into());
         }
         let (closed_tx, _) = tokio::sync::watch::channel(false);
         let (show_tx, _) = tokio::sync::watch::channel(ShowSpec::default());

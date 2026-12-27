@@ -9,7 +9,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `hit`, `new`, `search`, `waits`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Asked`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+
+/// Find in a loaded window. Each row contains the text and file names to
+/// check separately. No session, waiting or reading older messages.
+List<bool> matchLoaded({
+  required String query,
+  required List<List<String>> rows,
+}) => RustLib.instance.api.crateApiSearchMatchLoaded(query: query, rows: rows);
 
 /// Look for messages. The answer is empty once the session has closed or a
 /// call with a higher number has come. A call without words ends the one before.
@@ -20,6 +27,24 @@ Future<SearchPageDto?> searchMessages({
   sessionId: sessionId,
   search: search,
 );
+
+class FoundFileDto {
+  final String name;
+  final List<MarkDto> marks;
+
+  const FoundFileDto({required this.name, required this.marks});
+
+  @override
+  int get hashCode => name.hashCode ^ marks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FoundFileDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          marks == other.marks;
+}
 
 /// A stretch of a text, counted in UTF-16 units as Dart does.
 class MarkDto {
@@ -52,6 +77,7 @@ class SearchDto {
 
   /// Empty: all chats.
   final List<String> chats;
+  final SearchPlaceDto place;
 
   /// Go on from the last answer to the same question. False: begin with the newest message.
   final bool more;
@@ -60,12 +86,17 @@ class SearchDto {
     required this.number,
     required this.words,
     required this.chats,
+    required this.place,
     required this.more,
   });
 
   @override
   int get hashCode =>
-      number.hashCode ^ words.hashCode ^ chats.hashCode ^ more.hashCode;
+      number.hashCode ^
+      words.hashCode ^
+      chats.hashCode ^
+      place.hashCode ^
+      more.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -75,6 +106,7 @@ class SearchDto {
           number == other.number &&
           words == other.words &&
           chats == other.chats &&
+          place == other.place &&
           more == other.more;
 }
 
@@ -85,16 +117,22 @@ class SearchHitDto {
   final ItemRowDto row;
 
   /// Where the words stand in its text, from left to right, never overlapping.
+  /// None if the text was not asked for or does not have them all.
   final List<MarkDto> marks;
+
+  /// Its files whose names have the words, if names were asked for.
+  final List<FoundFileDto> files;
 
   const SearchHitDto({
     required this.chatIdHex,
     required this.row,
     required this.marks,
+    required this.files,
   });
 
   @override
-  int get hashCode => chatIdHex.hashCode ^ row.hashCode ^ marks.hashCode;
+  int get hashCode =>
+      chatIdHex.hashCode ^ row.hashCode ^ marks.hashCode ^ files.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -103,7 +141,8 @@ class SearchHitDto {
           runtimeType == other.runtimeType &&
           chatIdHex == other.chatIdHex &&
           row == other.row &&
-          marks == other.marks;
+          marks == other.marks &&
+          files == other.files;
 }
 
 /// The next hits, newest first.
@@ -159,6 +198,15 @@ class SearchPageDto {
           reachedMs == other.reachedMs &&
           unreadable == other.unreadable &&
           preparing == other.preparing;
+}
+
+/// Where the words may stand.
+enum SearchPlaceDto {
+  texts,
+
+  /// In the names of the files of a message.
+  files,
+  both,
 }
 
 enum SearchStateDto {

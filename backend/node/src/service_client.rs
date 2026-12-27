@@ -195,27 +195,25 @@ impl Node {
         }
     }
 
-    /// Asks the service once when a relay newly refuses this device, and tells
-    /// of each newer roster. It never asks by a clock. It holds no node open:
-    /// with the last other owner it ends, and says nothing.
+    /// The caller asks at startup. As in the app, ask again when the first
+    /// route comes or the last goes, and on each new relay refusal until the
+    /// service answers. Tell of each newer roster even without a service.
+    /// With the last other owner the watch ends, and says nothing.
     pub fn watch_service<T: FnMut(News) + Send + 'static>(
         self: Arc<Self>,
         service: Option<ServiceClient>,
         mut tell: T,
     ) -> anyhow::Result<impl Future<Output = ()> + Send + use<T>> {
-        let look = |node: &Self| -> anyhow::Result<_> {
-            Ok((node.trust()?.roster().version(), node.relay_refusals()?))
-        };
-        let (mut known, _) = look(&self)?;
+        let (mut known, mut online, mut refusals) = self.service_state()?;
         let mut state = self.watch_state();
         let node = Arc::downgrade(&self);
         drop(self);
         Ok(async move {
-            let mut refusals = 0;
+            let mut told = false;
             let end = loop {
                 state.borrow_and_update();
                 let Some(node) = node.upgrade() else { return };
-                let (newest, refused) = match look(&node) {
+                let (newest, connected, refused) = match node.service_state() {
                     Ok(now) => now,
                     Err(error) => break error.to_string(),
                 };
@@ -223,14 +221,21 @@ impl Node {
                     known = newest;
                     tell(News::Roster);
                 }
-                let newly = refusals == 0 && refused > 0;
+                if refused == 0 {
+                    told = false;
+                }
+                let ask = connected != online || refused > 0 && refused != refusals && !told;
+                online = connected;
                 refusals = refused;
-                if let Some(service) = service.as_ref().filter(|_| newly) {
-                    // Any other answer, or none, changes nothing here.
-                    if let Ok(Some(word)) = node.ask_service(service, Ask::Read).await
-                        && word == "device_removed"
-                    {
-                        break SAYS_REMOVED.into();
+                if let Some(service) = service.as_ref().filter(|_| ask) {
+                    if let Ok(word) = node.ask_service(service, Ask::Read).await {
+                        if matches!(word.as_deref(), Some("device_removed" | "person_removed")) {
+                            break SAYS_REMOVED.into();
+                        }
+                        // A question already on its way cannot answer a later refusal.
+                        if refused > 0 && node.relay_refusals().is_ok_and(|now| now == refused) {
+                            told = true;
+                        }
                     }
                     continue;
                 }

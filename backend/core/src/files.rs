@@ -40,6 +40,7 @@ pub(crate) const TABLE: &str = "CREATE TABLE IF NOT EXISTS files (row INTEGER PR
          CREATE TABLE IF NOT EXISTS chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS copy_parts (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS only_watched (chat BLOB, feature INTEGER, item BLOB, part INTEGER, PRIMARY KEY(chat, feature, item, part)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS pending_strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS strays (hash BLOB PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE IF NOT EXISTS this_device (id BLOB NOT NULL);";
 
@@ -415,6 +416,52 @@ fn only_watched(db: &Connection) -> Result<Vec<FileRow>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn watch_marked(db: &Connection, key: &FileKey) -> Result<bool> {
+    let mut stmt = db.prepare(
+        "SELECT 1 FROM only_watched JOIN files USING(chat,feature,item,part)
+         WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4 AND asked=0",
+    )?;
+    Ok(stmt.exists(params![
+        key.chat.as_bytes(),
+        key.feature.to_tag(),
+        key.item,
+        key.part
+    ])?)
+}
+
+fn uses_of_file(db: &Connection, hash: BlobHash) -> Result<Vec<FileRow>> {
+    let mut stmt = db.prepare(OF)?;
+    Ok(stmt
+        .query_map([hash.as_bytes()], file_row)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn unfinished(row: &FileRow) -> bool {
+    row.bytes == Bytes::Wanted
+        || row.bytes == Bytes::Barred && !row.stored && row.lies != Some(PathState::There)
+}
+
+/// Restore a saved copy or a sent original that Play asked for again.
+/// A path for the same bytes in another message is neither.
+fn end_watch(db: &Connection, key: &FileKey) -> Result<bool> {
+    let kept = db.execute(
+        "UPDATE files SET saved=?5
+         WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4 AND saved<>0",
+        params![
+            key.chat.as_bytes(),
+            key.feature.to_tag(),
+            key.item,
+            key.part,
+            SAVED
+        ],
+    )?;
+    if kept == 0 {
+        return remove(db, key);
+    }
+    unmark(db, key)?;
+    Ok(true)
+}
+
 /// Contents that may go, in the order in which they do.
 fn may_go(contents: &BTreeMap<BlobHash, Content>) -> Vec<(BlobHash, u64)> {
     let mut may_go: Vec<_> = contents
@@ -538,6 +585,15 @@ fn note_way(db: &Connection, hash: BlobHash, size: u64, chat: AudienceId) -> Res
     Ok(())
 }
 
+fn forget_stray(db: &Connection, hash: BlobHash) -> Result<()> {
+    db.execute("DELETE FROM strays WHERE hash=?1", [hash.as_bytes()])?;
+    db.execute(
+        "DELETE FROM pending_strays WHERE hash=?1",
+        [hash.as_bytes()],
+    )?;
+    Ok(())
+}
+
 fn lies_there(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
     let mut stmt = db.prepare("SELECT 1 FROM own_paths WHERE hash=?1 AND size=?2 AND state=1")?;
     Ok(stmt.exists(params![hash.as_bytes(), i64::try_from(size)?])?)
@@ -611,24 +667,26 @@ fn is_stored(db: &Connection, hash: BlobHash, size: u64) -> Result<bool> {
 
 /// Drop the rows of files that this item no longer names. The same content can
 /// have another name now, as when the first of two equal files goes.
+/// Report any change, and which parts lost their rows in this fold.
 pub(crate) fn correct(
     db: &Connection,
     chat: AudienceId,
     feature: FeatureLabel,
     item: &[u8],
     named: &[FileRef],
-) -> Result<bool> {
+) -> Result<(bool, BTreeSet<u32>)> {
     let mut stmt =
         db.prepare("SELECT part,hash,size FROM files WHERE chat=?1 AND feature=?2 AND item=?3")?;
     let mut rows = stmt.query(params![chat.as_bytes(), feature.to_tag(), item])?;
-    let (mut gone, mut stay) = (Vec::new(), Vec::new());
+    let (mut gone, mut stay) = (BTreeSet::new(), Vec::new());
     while let Some(r) = rows.next()? {
         let (part, hash, size) = (r.get::<_, u32>(0)?, r.get(1)?, read_u64(r, 2)?);
         let file = named.get(usize::try_from(part)?);
         let same = |f: &&FileRef| f.hash == BlobHash::from_bytes(hash) && f.size == size;
-        match file.filter(same) {
-            Some(file) => stay.push((part, file)),
-            None => gone.push(part),
+        if let Some(file) = file.filter(same) {
+            stay.push((part, file));
+        } else {
+            gone.insert(part);
         }
     }
     drop(rows);
@@ -662,7 +720,7 @@ pub(crate) fn correct(
             },
         )?;
     }
-    Ok(changed)
+    Ok((changed, gone))
 }
 
 /// A rebuild has understood an entry of this device that no version here could
@@ -708,6 +766,7 @@ pub(crate) fn find_strays(
     item: &[u8],
     shown: &Projection,
     new: &BTreeSet<i64>,
+    replaced: &BTreeSet<u32>,
 ) -> Result<bool> {
     let mut found = false;
     for (part, file) in (0..).zip(&shown.files) {
@@ -717,9 +776,12 @@ pub(crate) fn find_strays(
         // Two parts can name the same bytes. An own edit can move them
         // or add a copy without being the first to name them.
         let placed = shown.placed_by[usize::try_from(part)?];
-        let new = named.is_some_and(|by| {
-            new.contains(&by.nr) || (placed.device == by.device && new.contains(&placed.nr))
-        });
+        // A winning version can bring back an old name. Only the part
+        // that just lost its row is new: another may have been cancelled.
+        let new = replaced.contains(&part)
+            || named.is_some_and(|by| {
+                new.contains(&by.nr) || (placed.device == by.device && new.contains(&placed.nr))
+            });
         let (own, stray): (bool, bool) = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM this_device WHERE id=?3),
                 EXISTS(SELECT 1 FROM strays WHERE hash=?1 AND size=?2)",
@@ -866,10 +928,7 @@ impl CoreStore {
 
     /// Every use of this content.
     pub fn uses_of_file(&self, hash: BlobHash) -> Result<Vec<FileRow>> {
-        let mut stmt = self.conn.prepare(OF)?;
-        Ok(stmt
-            .query_map([hash.as_bytes()], file_row)?
-            .collect::<rusqlite::Result<_>>()?)
+        uses_of_file(&self.conn, hash)
     }
 
     /// Grows with changes to files and shared folders, including choices
@@ -1071,16 +1130,14 @@ impl CoreStore {
     /// Only these films are open now. What was wanted for watching another one
     /// is wanted no more, unless all of it is here. The answer names those files.
     pub fn stop_watching(&mut self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>> {
-        let left = |row: &FileRow| match row.bytes {
-            Bytes::Wanted => true,
-            Bytes::Barred => !row.stored,
-            Bytes::Draft | Bytes::Here | Bytes::Local | Bytes::Gone => false,
-        };
         let mut rows = only_watched(&self.conn)?;
+        // A complete film that only lies in place can still move. Keep
+        // its mark so that the move cannot turn Play into a Download.
+        rows.retain(|row| row.stored || row.lies != Some(PathState::There) || unfinished(row));
         // A folder film keeps its name long after it was last watched.
         // Only unfinished ones need that name to tell us to stop loading.
         for film in self.folder_films()? {
-            rows.extend(get(&self.conn, &film)?.filter(left));
+            rows.extend(get(&self.conn, &film)?.filter(unfinished));
         }
         rows.retain(|row| !open.contains(&row.key));
         if rows.is_empty() {
@@ -1089,22 +1146,19 @@ impl CoreStore {
         self.files_tx(|db| {
             let mut changed = false;
             for row in &rows {
-                unmark(db, &row.key)?;
-                if left(row) {
-                    changed |= match row.save {
-                        // The copy outside is not touched, so its place stays known.
-                        Save::Done { .. } => set_saved(db, &row.key, SAVED)?,
-                        _ if has_path(db, row.file.hash)? => set_save(db, &row.key, None, true)?,
-                        Save::No | Save::Asked { .. } => remove(db, &row.key)?,
-                    };
-                } else if row.stored {
-                    // So a small limit does not take it before older ones.
-                    touch(db, row.file.hash)?;
+                if unfinished(row) {
+                    changed |= end_watch(db, &row.key)?;
+                } else {
+                    unmark(db, &row.key)?;
+                    if row.stored {
+                        // So a small limit does not take it before older ones.
+                        touch(db, row.file.hash)?;
+                    }
                 }
             }
             Ok(((), changed))
         })?;
-        rows.retain(left);
+        rows.retain(unfinished);
         Ok(rows
             .into_iter()
             .map(|row| (row.key, row.file.hash))
@@ -1156,7 +1210,7 @@ impl CoreStore {
         Ok(own.filter_map(|c| c.held).sum())
     }
 
-    /// Contents of the store that this table never knew in full. Until every
+    /// Contents that were unknown when first found in the store. Until every
     /// chat has caught up, a message may come that shows one to be an own file.
     pub fn strays(&self) -> Result<BTreeSet<BlobHash>> {
         hashes(&self.conn, "SELECT hash FROM strays")
@@ -1258,7 +1312,7 @@ impl CoreStore {
                     db.execute("UPDATE file_bytes SET whole=0 WHERE hash=?1", id)?;
                 }
                 for hash in &forgotten {
-                    db.execute("DELETE FROM strays WHERE hash=?1", [hash.as_bytes()])?;
+                    forget_stray(db, *hash)?;
                 }
                 Ok(((), !goes.is_empty()))
             })?;
@@ -1290,18 +1344,29 @@ impl CoreStore {
         })
     }
 
-    /// The store has these in full. Those that this table never knew in full
-    /// are strays until everything has caught up, or the app ends. True if there
-    /// are any.
+    /// Only the store says which bytes are here. A draft or a returning
+    /// message may have written a full line since we found a stray. That
+    /// does not end the wait for the other messages, even across a restart.
     pub fn set_stored_files(&mut self, stored: &[(BlobHash, u64)]) -> Result<bool> {
         self.files_tx(|db| {
+            db.execute("DELETE FROM strays", [])?;
+            let mut check = db.prepare(
+                "INSERT OR IGNORE INTO strays(hash,size) SELECT ?1,?2
+                 WHERE NOT EXISTS(SELECT 1 FROM file_bytes WHERE hash=?1 AND reached=?2)
+                    OR EXISTS(SELECT 1 FROM pending_strays WHERE hash=?1 AND size=?2)",
+            )?;
             for (hash, size) in stored {
-                db.execute(
-                    "INSERT OR IGNORE INTO strays(hash,size) SELECT ?1,?2
-                     WHERE NOT EXISTS(SELECT 1 FROM file_bytes WHERE hash=?1 AND reached=?2)",
-                    params![hash.as_bytes(), i64::try_from(*size)?],
-                )?;
+                check.execute(params![hash.as_bytes(), i64::try_from(*size)?])?;
             }
+            db.execute(
+                "DELETE FROM pending_strays WHERE NOT EXISTS
+                 (SELECT 1 FROM strays s WHERE s.hash=pending_strays.hash AND s.size=pending_strays.size)",
+                [],
+            )?;
+            db.execute(
+                "INSERT OR IGNORE INTO pending_strays(hash,size) SELECT hash,size FROM strays",
+                [],
+            )?;
             let any = db.prepare("SELECT 1 FROM strays")?.exists([])?;
             Ok((any, false))
         })
@@ -1315,11 +1380,12 @@ impl CoreStore {
         let (page, next) = crate::ordinary::all_items(&tx, after, STRAY_PAGE)?;
         let mut reader = crate::effective::Statements::new(&tx);
         let mut found = false;
+        let (new, replaced) = (BTreeSet::new(), BTreeSet::new());
         for (chat, feature, item) in &page {
             let history = reader.load(&self.registry, *chat, *feature, item, None)?;
             let shown = history.project(&self.registry, *feature, item, local_author);
             if let Ok(Some(shown)) = shown {
-                found |= find_strays(&tx, *chat, *feature, item, &shown, &BTreeSet::new())?;
+                found |= find_strays(&tx, *chat, *feature, item, &shown, &new, &replaced)?;
             }
         }
         drop(reader);
@@ -1437,9 +1503,9 @@ impl CoreStore {
     /// that waited in the message field, so it goes.
     pub fn file_lost(&mut self, hash: BlobHash) -> Result<()> {
         self.files_tx(|db| {
+            forget_stray(db, hash)?;
             let hash = [hash.as_bytes()];
             db.execute("UPDATE file_bytes SET whole=0 WHERE hash=?1", hash)?;
-            db.execute("DELETE FROM strays WHERE hash=?1", hash)?;
             let sql = "DELETE FROM files WHERE hash=?1 AND item=x''
                  AND NOT EXISTS(SELECT 1 FROM own_paths p WHERE p.hash=files.hash AND p.size=files.size)";
             db.execute(sql, hash)?;
@@ -1510,9 +1576,26 @@ impl CoreStore {
     }
 
     /// What a look has found. True if that is news.
-    pub fn path_seen(&mut self, hash: BlobHash, path: &str, state: PathState) -> Result<bool> {
+    pub fn path_seen(
+        &mut self,
+        hash: BlobHash,
+        path: &str,
+        state: PathState,
+        open: &[FileKey],
+    ) -> Result<bool> {
         self.files_tx(|db| {
             let changed = set_path_state(db, hash, path, state)?;
+            if changed && state != PathState::There {
+                // End a closed Play before anybody can see a new wish.
+                for row in uses_of_file(db, hash)?.into_iter().filter(unfinished) {
+                    let key = &row.key;
+                    if !open.contains(key)
+                        && (crate::folders::film_of(key).is_some() || watch_marked(db, key)?)
+                    {
+                        end_watch(db, key)?;
+                    }
+                }
+            }
             Ok((changed, changed))
         })
     }
@@ -1659,7 +1742,7 @@ fn want(
 /// The same as `want`, but only as long as somebody plays it, unless it was
 /// wanted before.
 fn watch(db: &Connection, key: &FileKey, file: &FileRef) -> Result<bool> {
-    let marked = only_watched(db)?.iter().any(|row| row.key == *key);
+    let marked = watch_marked(db, key)?;
     let before = get(db, key)?;
     let changed = want(db, key, file, None, None)?;
     if marked || before.is_none_or(|row| row.bytes == Bytes::Gone) {

@@ -393,9 +393,10 @@ mod drawn {
                         hollow,
                         ..
                     } = &view.collection;
-                    // While a fault of the store waits for the timer, no new
-                    // run looks at the last two. `given_up` ends with any run.
-                    let waits = view.faults.store.is_some();
+                    // While the database or the file store refuses work,
+                    // collect clears `given_up` but skips the other two.
+                    let stopped = self.stopped.borrow().database.is_some();
+                    let waits = stopped || view.faults.store.is_some();
                     let left = !waits && !(leaving.is_empty() && hollow.is_empty());
                     if moves || !given_up.is_empty() || left {
                         from = self.runs();

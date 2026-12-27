@@ -885,7 +885,17 @@ void checkLayoutStep(UiState a, UiEvent e, UiState b, String why) {
     reason: why,
   );
   final kept = {for (final item in b.items) ...item.visits.where(isFilesPane)};
-  expect(b.files.views.keys.toSet(), kept, reason: 'views of files: $why');
+  final views = b.files.views.keys.toSet();
+  final picker = b.dialog;
+  final searches =
+      b.files.isOn &&
+      b.coreStopped == null &&
+      picker is PickerDialog &&
+      picker.chat == null &&
+      const {PickerFilter.all, PickerFilter.files}.contains(picker.filter) &&
+      picker.query.trim().isNotEmpty;
+  expect(views.remove('files:found'), searches, reason: 'picker: $why');
+  expect(views, kept, reason: 'views of files: $why');
   for (final key in kept) {
     expect(b.files.views[key], a.files.views[key], reason: '$key: $why');
   }
@@ -2298,6 +2308,25 @@ void main() {
     }
     expect(sim.conv(chat).draft, 'unsent');
   }, testCases: 80);
+
+  test('resizing keeps the file search only while the picker needs it', () {
+    final sim = Sim()
+      ..run(FoldersTold(_folders(['f1'])))
+      ..run(const OpenFiles('files:f1'))
+      ..run(const OpenPicker());
+    for (final query in const [
+      PickerQuery('wood'),
+      PickerQuery('wood', filter: PickerFilter.channels),
+      PickerQuery('wood', filter: PickerFilter.files),
+      PickerQuery('  '),
+    ]) {
+      sim.run(query);
+      final before = sim.s;
+      final resize = ViewportChanged(fit: before.narrow ? 2 : 1, lines: 40);
+      sim.fire(resize);
+      checkLayoutStep(before, resize, sim.s, describe(query));
+    }
+  });
 
   property('a restart brings back the folder panes in their places', (tc) {
     // Of a share that ended, and what no version has ever saved.

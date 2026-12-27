@@ -343,6 +343,7 @@ pub struct ChosenFolderDto {
 pub struct LeftOutDto {
     pub own: u32,
     pub hidden: u32,
+    pub libraries: u32,
     pub links: u32,
     pub disks: u32,
     pub names: u32,
@@ -664,6 +665,7 @@ fn chosen(look: FirstLook) -> ChosenFolderDto {
             left_out: LeftOutDto {
                 own: review.left_out.own,
                 hidden: review.left_out.hidden,
+                libraries: review.left_out.libraries,
                 links: review.left_out.links,
                 disks: review.left_out.disks,
                 names: review.left_out.names,

@@ -594,12 +594,18 @@ class Held {
       lines(line.chat).firstWhere((l) => l.first == line).words.firstOrNull;
 
   /// The lines that have every one of [words], newest first. What a spoiler
-  /// hides counts too.
-  List<Deed> found(Iterable<String> words) => [
+  /// hides counts too, and the names in [files], but not for a deleted line.
+  List<Deed> found(
+    Iterable<String> words, {
+    bool inText = true,
+    Map<Deed, String> files = const {},
+  }) => [
     for (final d in _deeds.reversed)
       if (!damaged.contains(d))
         if (const ChatFeature().state(d, _deeds)?.text?.toLowerCase()
-            case final text? when words.every(text.contains))
+            case final text?
+            when inText && words.every(text.contains) ||
+                files.containsKey(d) && words.every(files[d]!.contains))
           d,
   ];
 

@@ -10,7 +10,7 @@
 //! from where it lies, by the same code as a sent file (`files/in_place.rs`).
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use lalia_contract::{CommandOutcome, CommandRequest};
 use lalia_core::{OwnShare, ReadFile, SharedFile};
@@ -29,6 +29,7 @@ mod lists;
 mod notice;
 pub mod observe;
 pub mod view;
+mod volume;
 mod waits;
 pub mod walk;
 pub use get::{Pick, PickState, is_saved};
@@ -39,6 +40,14 @@ use walk::{LeftOut, NoWalk, Walked, Wide};
 
 /// The key of a share's item, and the chat in which it is shared.
 pub type ShareKey = (AudienceId, Vec<u8>);
+
+/// A person shares a folder on a particular disk. House shares whatever
+/// the operator mounts read-only at the configured path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChosenBy {
+    Person,
+    Operator,
+}
 
 /// The screen counts in steps.
 const SHOWN_EACH: usize = 50;
@@ -84,7 +93,7 @@ pub enum Look {
     },
     #[default]
     Quiet,
-    /// The system says that the folder is not there, or it is empty.
+    /// The folder or its disk is not there, or the folder is empty.
     Away,
 }
 
@@ -101,6 +110,20 @@ pub struct OwnFolder {
     pub silent: bool,
     /// Why the others may see something old.
     pub problem: Option<String>,
+    pub published: Option<Published>,
+}
+
+/// What went out in the last list in this process. Only newly read bytes
+/// count towards the rate, even when most checks survived a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Published {
+    pub hash: BlobHash,
+    pub files: usize,
+    pub ready: usize,
+    pub bytes: u64,
+    pub ready_bytes: u64,
+    pub read_bytes: u64,
+    pub elapsed: std::time::Duration,
 }
 
 struct First {
@@ -111,6 +134,9 @@ struct First {
 
 #[derive(Default)]
 struct Own {
+    first_read: Option<std::time::Instant>,
+    read_bytes: u64,
+    published: Option<Published>,
     look: Look,
     problem: Option<String>,
     /// The number of the last look that somebody wanted. An older one ends.
@@ -131,8 +157,7 @@ struct Own {
     notice: Option<u64>,
     watch: Option<notice::Watch>,
     is_told: bool,
-    /// A file of the last look is gone. Only another look can say whether it
-    /// was deleted or its disk is.
+    /// A file or its disk is gone. Only a new look can supply a list.
     is_old: bool,
     /// Somebody waits for the next list, also if the last one is new.
     at_once: bool,
@@ -157,6 +182,25 @@ struct Own {
     /// The list has not gone out, because the chat may not be written now, or
     /// is still being prepared.
     unsent: bool,
+    /// One task is already trying the unsent list.
+    retrying: bool,
+}
+
+impl Own {
+    /// Nothing more goes out from this look, even if the right disk returns
+    /// before a timer or the chat is ready. A fresh look starts again.
+    fn away(&mut self, problem: String) {
+        self.look = Look::Away;
+        self.problem = Some(problem);
+        self.is_old = true;
+        self.noted.clear();
+        self.left = 0;
+        self.list_at = None;
+        self.unsent = false;
+        self.hurry = false;
+        self.began = None;
+        self.at_once = false;
+    }
 }
 
 #[derive(Default)]
@@ -185,6 +229,7 @@ struct View {
 pub(crate) struct Folders {
     /// Never shared.
     profile: Option<PathBuf>,
+    chosen_by: OnceLock<ChosenBy>,
     view: Mutex<View>,
     sending: Lanes<ShareKey>,
     following: Lanes<ShareKey>,
@@ -203,6 +248,7 @@ impl Folders {
     pub(super) fn new(db: Option<&Path>) -> Self {
         Self {
             profile: db.and_then(Path::parent).map(walk::real),
+            chosen_by: OnceLock::new(),
             view: Mutex::default(),
             sending: Lanes::default(),
             following: Lanes::default(),
@@ -216,6 +262,14 @@ impl Folders {
 
     fn view(&self) -> MutexGuard<'_, View> {
         locked(&self.view)
+    }
+
+    /// Only on the thread asking the disk.
+    fn volume(&self, root: &Path) -> Option<Vec<u8>> {
+        if self.chosen_by.get() == Some(&ChosenBy::Operator) {
+            return None;
+        }
+        self.identity(root)
     }
 }
 
@@ -275,6 +329,15 @@ fn review_warnings(walked: &Walked) -> Result<Vec<String>> {
     Ok(warning.into_iter().collect())
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Away(String);
+
+fn folder_name(root: &Path) -> String {
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    clean_name(&name.to_string_lossy())
+}
+
 fn message_ref(share: &[u8]) -> Result<MessageRef> {
     lalia_features::decode_chat_item_key(share).context("not a share")
 }
@@ -283,6 +346,23 @@ impl Node {
     /// Lalia saves files in this folder from now on. The own folders are
     /// looked through once this is known.
     pub async fn start_folders(self: &Arc<Self>, downloads: String) -> Result<()> {
+        for share in self.prepare_folders(downloads, ChosenBy::Person).await? {
+            self.look_again(share);
+        }
+        Ok(())
+    }
+
+    /// Return the shares without starting their walks. House starts one at a
+    /// time on the same disk, including when resuming an interrupted read.
+    pub async fn prepare_folders(
+        &self,
+        downloads: String,
+        chosen_by: ChosenBy,
+    ) -> Result<Vec<ShareKey>> {
+        ensure!(
+            *self.folders.chosen_by.get_or_init(|| chosen_by) == chosen_by,
+            "cannot change who chose the shared folders"
+        );
         let folder = downloads.clone();
         let shares = self
             .save_input(move |s| {
@@ -291,12 +371,9 @@ impl Node {
             })
             .await?;
         self.folders.view().downloads = Some(downloads.into());
-        for share in shares {
-            self.look_again((share.chat, share.share));
-        }
         // A follow could not go on before this.
         self.files.view_changed();
-        Ok(())
+        Ok(shares.into_iter().map(|s| (s.chat, s.share)).collect())
     }
 
     /// Lalia's own folders, which are never shared, as far as their paths are
@@ -368,6 +445,7 @@ impl Node {
         drop(node);
         let answer = apart(move || {
             let root = walk::root(&chosen, &own)?;
+            let volume = folders.volume(&root);
             let walked = walk::walk(&root, &own, |files_so_far| {
                 let mut view = folders.view();
                 let Some(first) = view.first.as_mut().filter(|f| f.nr == nr) else {
@@ -383,9 +461,9 @@ impl Node {
                 true
             })?;
             let wide = walk::wide(&root, std::env::home_dir().as_deref())?;
-            Ok::<_, NoWalk>((root, walked, wide))
+            Ok::<_, NoWalk>((root, volume, walked, wide))
         });
-        let (root, walked, wide) = match answer.await? {
+        let (root, volume, walked, wide) = match answer.await? {
             Ok(looked) => looked,
             Err(NoWalk::Cancelled) => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -393,9 +471,8 @@ impl Node {
         let warnings = review_warnings(&walked)?;
         let files = found(&walked);
         list_of(&files)?;
-        let name = root.file_name().unwrap_or(root.as_os_str());
         let review = Review {
-            name: clean_name(&name.to_string_lossy()),
+            name: folder_name(&root),
             files: u64::try_from(files.len())?,
             bytes: sum(&files),
             left_out: walked.left_out,
@@ -412,7 +489,8 @@ impl Node {
             // Another one can be chosen by now.
             let waits = folders.view().first.as_ref().is_some_and(|f| f.nr == nr);
             if waits {
-                s.store.await_share(chat, &root, &files, now)?;
+                s.store
+                    .await_share(chat, &root, volume.as_deref(), &files, now)?;
             }
             Ok(waits)
         });
@@ -530,6 +608,7 @@ impl Node {
                 silent: own
                     .is_some_and(|own| own.look != Look::Away && own.looks > 0 && !own.is_told),
                 problem: own.and_then(|own| own.problem.clone()),
+                published: own.and_then(|own| own.published),
             }
         });
         Ok(shares.collect())
@@ -604,10 +683,12 @@ impl Node {
             };
             if own.nr == nr {
                 own.runs = false;
-                own.look = look;
-                own.problem = problem;
-                // This click has its answer.
-                own.at_once &= look != Look::Away;
+                if look == Look::Away {
+                    own.away(problem.unwrap_or_else(|| AWAY.into()));
+                } else {
+                    own.look = look;
+                    own.problem = problem;
+                }
                 own.names = false;
                 if own.notice.take().is_some() {
                     own.notice(node.driver.clock.now());
@@ -620,12 +701,60 @@ impl Node {
         again
     }
 
-    fn set_look(&self, key: &ShareKey, look: Look, problem: Option<String>) {
-        if let Some(own) = self.folders.view().own.get_mut(key) {
-            own.look = look;
-            own.problem = problem;
+    /// Ask on a disk thread, then compare on the writer. In particular an
+    /// older share learns its first ID before the walk can start.
+    async fn checked_root(
+        &self,
+        key: &ShareKey,
+        for_walk: bool,
+    ) -> Result<Option<(PathBuf, Vec<PathBuf>)>> {
+        let share = key.1.clone();
+        let Some(root) = self.input(move |s| s.store.share_root(&share)).await? else {
+            return Ok(None);
+        };
+        let own = self.own_places().await?;
+        let folders = self.folders.clone();
+        let looking = for_walk.then(|| key.clone());
+        let asked = apart(move || {
+            if let Some(key) = looking {
+                folders.wait_if_held();
+                // The system watches only so many folders.
+                folders.end_watch(&key);
+            }
+            let here = walk::root(Path::new(&root), &own).map_err(|error| {
+                if matches!(&error, NoWalk::Unreadable(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                    Away(AWAY.into())
+                } else {
+                    Away(error.to_string())
+                }
+            })?;
+            if here != Path::new(&root) {
+                return Err(Away(NoWalk::Moved.to_string()));
+            }
+            let found = folders.volume(&here);
+            Ok((here, own, found))
+        });
+        let (root, own, found) = asked.await??;
+        if self.folders.chosen_by.get() != Some(&ChosenBy::Operator) {
+            let share = key.1.clone();
+            let checked = self.save_input(move |s| {
+                let known = s.store.share_volume(&share, found.as_deref())?;
+                Ok((known, found))
+            });
+            let (known, found) = checked.await?;
+            if known.is_some() && known != found {
+                let why = if found.is_some() {
+                    let name = folder_name(&root);
+                    format!(
+                        "{name} is on another disk. Connect the disk you shared and choose Look again."
+                    )
+                } else {
+                    AWAY.into()
+                };
+                return Err(Away(why).into());
+            }
         }
-        self.files.view_changed();
+        Ok(Some((root, own)))
     }
 
     async fn begin_look(
@@ -633,22 +762,13 @@ impl Node {
         key: &ShareKey,
         nr: u64,
     ) -> Result<Option<impl Future<Output = Result<Result<Walked, NoWalk>>> + use<>>> {
-        let shares = self.input(|s| s.store.own_shares()).await?;
-        let Some(share) = shares.into_iter().find(|s| s.share == key.1) else {
+        let Some((root, own)) = self.checked_root(key, true).await? else {
             let _ended = self.folders.view().own.remove(key);
             return Ok(None);
         };
-        let own = self.own_places().await?;
         let (folders, files, key) = (self.folders.clone(), self.files.clone(), key.clone());
         let clock = self.driver.clock.clone();
         let begun = apart(move || {
-            folders.wait_if_held();
-            // The old watch ends first: a system watches only so many folders.
-            folders.end_watch(&key);
-            let root = walk::root(Path::new(&share.root), &own)?;
-            if root != Path::new(&share.root) {
-                return Err(NoWalk::Moved);
-            }
             let mut watch = folders.watch(&key, &root, &own, clock);
             let walked = walk::walk_watching(&root, &own, watch.as_mut(), |files_so_far| {
                 let mut view = folders.view();
@@ -680,7 +800,11 @@ impl Node {
         looked: Result<Walked>,
     ) -> (Look, Option<String>) {
         let walked = match looked {
-            Ok(walked) if walked.files.is_empty() && walked.unread.is_empty() => {
+            Ok(walked)
+                if walked.files.is_empty()
+                    && walked.unread.is_empty()
+                    && walked.left_out.libraries == 0 =>
+            {
                 return (Look::Away, Some(AWAY.into()));
             }
             Ok(walked) => walked,
@@ -723,6 +847,11 @@ impl Node {
                 } else {
                     Ok(())
                 };
+                if let Err(error) = &sent
+                    && error.is::<Away>()
+                {
+                    return (Look::Away, Some(error.to_string()));
+                }
                 self.read(key);
                 sent
             }
@@ -780,7 +909,10 @@ impl Node {
                 return false;
             };
             own.reads = own.looks != looks;
-            if let Err(error) = read {
+            if let Err(error) = read
+                && !own.reads
+                && own.look != Look::Away
+            {
                 own.problem = Some(format!("{error:#}"));
                 own.ask_later(node.driver.clock.now());
             }
@@ -864,7 +996,8 @@ impl Node {
             // The next round reads what the newest look has found.
             let is_over = || {
                 let now = node.driver.clock.now();
-                let is_other = |own: &Own| own.looks != looks || own.has_to_ask(now);
+                let is_other =
+                    |own: &Own| own.look == Look::Away || own.looks != looks || own.has_to_ask(now);
                 node.folders.view().own.get(key).is_none_or(is_other)
             };
             let Some(placed) = placed else {
@@ -913,6 +1046,7 @@ impl Node {
         let Some(own) = view.own.get_mut(key) else {
             return;
         };
+        own.first_read.get_or_insert_with(std::time::Instant::now);
         if own.at_once {
             own.began.get_or_insert(self.driver.clock.now());
         }
@@ -938,7 +1072,10 @@ impl Node {
             let (node, key, is_dropped) = (weak.clone(), key.clone(), is_dropped.clone());
             move || {
                 // Another look may have changed what is to be read.
-                let is_shared = |node: Arc<Self>| node.folders.view().own.contains_key(&key);
+                let is_shared = |node: Arc<Self>| {
+                    let view = node.folders.view();
+                    view.own.get(&key).is_some_and(|own| own.look != Look::Away)
+                };
                 !is_dropped.load(Ordering::Relaxed) && node.upgrade().is_some_and(is_shared)
             }
         };
@@ -1000,6 +1137,11 @@ impl Node {
         key: &ShareKey,
         read: Vec<(SharedFile, Option<Placed>)>,
     ) -> Result<()> {
+        // A later look can still use this hash. files_read checks the name,
+        // size and time; only the disk must be checked here.
+        if read.is_empty() || !self.check_before_save(key, None).await? {
+            return Ok(());
+        }
         // Nothing clears their check values before the commit.
         let mut guards = Vec::new();
         let mut files = Vec::new();
@@ -1022,8 +1164,34 @@ impl Node {
         }
         if let Some(own) = self.folders.view().own.get_mut(key) {
             own.left = own.left.saturating_sub(read.len());
+            for file in read {
+                own.read_bytes = own.read_bytes.saturating_add(file.file.size);
+            }
         }
         Ok(())
+    }
+
+    /// The disk can change after the walk, while a read or a list waits.
+    /// Only a list depends on a particular look.
+    async fn check_before_save(&self, key: &ShareKey, list_look: Option<u64>) -> Result<bool> {
+        let checked = self.checked_root(key, false).await;
+        let mut view = self.folders.view();
+        let Some(own) = view.own.get_mut(key) else {
+            return Ok(false);
+        };
+        if list_look.is_some_and(|looks| own.looks != looks || own.is_old) {
+            return Ok(false);
+        }
+        match checked {
+            Err(error) if error.is::<Away>() => {
+                own.away(error.to_string());
+                drop(view);
+                self.folders.wake.notify_one();
+                self.files.view_changed();
+                Err(error)
+            }
+            result => Ok(result?.is_some()),
+        }
     }
 
     /// Tell the others what is in the folder, if that differs from what they
@@ -1046,6 +1214,13 @@ impl Node {
 
     /// False if the chat takes no list now.
     async fn try_send_list(&self, key: &ShareKey, at_once: bool) -> Result<bool> {
+        let looks = {
+            let view = self.folders.view();
+            let Some(own) = view.own.get(key).filter(|own| own.looks > 0 && !own.is_old) else {
+                return Ok(true);
+            };
+            own.looks
+        };
         let (chat, share) = key.clone();
         let read = self.input(move |s| {
             Ok((
@@ -1062,13 +1237,15 @@ impl Node {
         let Some(state) = state.filter(|_| writes) else {
             return Ok(false);
         };
-        let files = {
+        let mut files = {
             let view = self.folders.view();
             match view.own.get(key) {
-                Some(own) if !own.is_old => notice::told(files, &own.noted),
+                Some(own) if !own.is_old && own.looks == looks => notice::told(files, &own.noted),
                 Some(_) | None => return Ok(true),
             }
         };
+        // An unread ancestor could retain entries from an earlier version.
+        files.retain(|file| !walk::in_library(Path::new(&file.path)));
         let bytes = list_of(&files)?;
         let hash = BlobHash::from_bytes(*blake3::hash(&bytes).as_bytes());
         let is_new = state.list.is_none_or(|list| list.hash != hash);
@@ -1093,21 +1270,39 @@ impl Node {
             self.folders.wake.notify_one();
             return Ok(true);
         }
+        // An earlier version could let go of the very list its entry names.
+        // A look makes the same bytes again, without another entry.
+        let kept = if is_new || !self.has_list(key, hash).await? {
+            Some(self.keep_list(bytes).await?)
+        } else {
+            None
+        };
+        if !self.check_before_save(key, Some(looks)).await? {
+            return Ok(true);
+        }
         let share = key.1.clone();
         if !is_new {
-            // It went out just before an end of Lalia.
             return self
-                .save_input(move |s| s.store.list_sent(&share, &files))
+                .save_input(move |s| {
+                    if let Some((_tag, size)) = kept {
+                        if s.store.folder(chat, &share)? != Some(state) {
+                            return Ok(());
+                        }
+                        s.store.offer_list(chat, &share, hash, size)?;
+                    }
+                    s.store.list_sent(&share, &files)
+                })
                 .await
                 .map(|()| true);
         }
-        let (_tag, size) = self.keep_list(bytes).await?;
+        let (_tag, size) = kept.expect("a new list is always stored");
+        let bytes = sum(&files);
         let command = FoldersCommand::List {
             share: message_ref(&share)?,
             hash,
             size,
             files: u64::try_from(files.len())?,
-            bytes: sum(&files),
+            bytes,
         };
         // The same list again after another one is another action.
         let before = state.list.map(|list| list.stamp_ms);
@@ -1131,15 +1326,51 @@ impl Node {
                 } else {
                     s.store.list_sent(&share, &files)?;
                 }
-                Ok(outcome)
+                Ok((outcome, files))
             })
             .await?;
+        let (outcome, files) = outcome;
         match outcome {
-            CommandOutcome::Done { .. }
-            | CommandOutcome::Refused(CommandRefusal::Feature(FoldersRefuse::Stopped)) => Ok(true),
+            CommandOutcome::Done { .. } => {
+                let mut ready = 0;
+                let mut ready_bytes = 0u64;
+                for file in files.iter().filter(|file| file.hash.is_some()) {
+                    ready += 1;
+                    ready_bytes = ready_bytes.saturating_add(file.size);
+                }
+                if let Some(own) = self.folders.view().own.get_mut(key) {
+                    own.published = Some(Published {
+                        hash,
+                        files: files.len(),
+                        ready,
+                        bytes,
+                        ready_bytes,
+                        read_bytes: own.read_bytes,
+                        elapsed: own
+                            .first_read
+                            .map(|start| start.elapsed())
+                            .unwrap_or_default(),
+                    });
+                }
+                self.files.view_changed();
+                Ok(true)
+            }
+            CommandOutcome::Refused(CommandRefusal::Feature(FoldersRefuse::Stopped)) => Ok(true),
             CommandOutcome::Refused(CommandRefusal::NotOpenYet { .. }) => Ok(false),
             CommandOutcome::Refused(refusal) => Err(anyhow::anyhow!("{refusal}")),
         }
+    }
+
+    /// Collection can have given up the list before the store deletes it.
+    async fn has_list(&self, key: &ShareKey, hash: BlobHash) -> Result<bool> {
+        let (chat, share) = key.clone();
+        let lists = self
+            .input(move |s| s.store.folder_lists(chat, &share))
+            .await?;
+        let offered = lists
+            .iter()
+            .any(|row| row.file.hash == hash && row.stored && row.bytes == lalia_core::Bytes::Here);
+        Ok(offered && self.files.whole(hash).await?.is_some())
     }
 
     /// Whether a file that is saved here can be seen by everybody. A share is
@@ -1162,7 +1393,7 @@ impl Node {
     }
 
     /// The chat could not be written when the last look ended.
-    async fn send_again(&self, key: &ShareKey) {
+    fn send_again(self: &Arc<Self>, key: ShareKey) {
         let writes = match self.directory() {
             Ok(directory) => directory.writes(key.0),
             Err(_) => return,
@@ -1170,19 +1401,36 @@ impl Node {
         if !writes {
             return;
         }
-        let _turn = self.folders.sending.enter(key.clone()).await;
-        // It may only have been on its way.
-        if !self
-            .folders
-            .view()
-            .own
-            .get(key)
-            .is_some_and(|own| own.unsent)
         {
-            return;
+            let mut view = self.folders.view();
+            let Some(own) = view.own.get_mut(&key) else {
+                return;
+            };
+            if !own.unsent || std::mem::replace(&mut own.retrying, true) {
+                return;
+            }
         }
-        if let Err(error) = self.send_in_turn(key, true).await {
-            self.set_look(key, Look::Quiet, Some(format!("{error:#}")));
-        }
+        // The disk may not answer. Reading all the other lists must go on.
+        let node = self.clone();
+        self.tasks.spawn(async move {
+            let _turn = node.folders.sending.enter(key.clone()).await;
+            let unsent = {
+                let mut view = node.folders.view();
+                let Some(own) = view.own.get_mut(&key) else {
+                    return;
+                };
+                own.retrying = false;
+                own.unsent
+            };
+            if unsent
+                && let Err(error) = node.send_in_turn(&key, true).await
+                && !error.is::<Away>()
+            {
+                if let Some(own) = node.folders.view().own.get_mut(&key) {
+                    own.problem = Some(format!("{error:#}"));
+                }
+                node.files.view_changed();
+            }
+        });
     }
 }

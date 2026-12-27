@@ -338,6 +338,194 @@ fn duplicate_file(
     post
 }
 
+/// One file replaces another in a mirror.
+fn replace_file(
+    mut post: features::Fact<features::Payload>,
+    id: MessageRef,
+    name: &str,
+) -> features::Fact<features::Payload> {
+    use lalia_proto::chat::ChatPayload;
+    use lalia_proto::wire::{decode, encode};
+    let ChatPayload::Post {
+        origin: Some(origin),
+        posted_time_ms,
+        ..
+    } = decode(&post.value).unwrap()
+    else {
+        unreachable!()
+    };
+    let mut change = origin.now;
+    let file = &mut change.fixed.insert(origin.fixed).files.as_mut().unwrap()[0];
+    let copy = &mut change.copies.as_mut().unwrap()[0];
+    let attachment = features::attachment(name);
+    if file.name != name {
+        file.id += 1;
+    }
+    file.name = name.into();
+    file.size = attachment.size;
+    copy.id = file.id;
+    copy.size = file.size;
+    copy.hash = attachment.blob_hash;
+    post.value = encode(&ChatPayload::Edit {
+        target: post.id.1,
+        text: name.into(),
+        posted_time_ms,
+        link_preview: None,
+        origin: Some(Box::new(change)),
+    })
+    .unwrap();
+    post.id.1 = id;
+    post
+}
+
+#[test]
+fn the_bridge_offers_the_returned_original() {
+    evidence::fixed(|| worker::run(returned(CopyOfFile::InPlace)));
+}
+
+#[test]
+fn the_bridge_fetches_the_returned_file() {
+    evidence::fixed(|| worker::run(returned(CopyOfFile::Member)));
+}
+
+#[test]
+fn the_returned_file_outlives_the_last_draft() {
+    evidence::fixed(|| worker::run(returned(CopyOfFile::Draft)));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CopyOfFile {
+    InPlace,
+    Member,
+    Draft,
+}
+
+/// HEGEL_SEED=322903388049 LALIA_BATCH=18. The bridge restores its
+/// table and sends two edits again, in reverse order. When the original
+/// last edit wins back, its file must come back with it.
+async fn returned(copy: CopyOfFile) {
+    use CopyOfFile::{Draft, InPlace, Member};
+    use lalia_core::{Bytes, PathState};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+    let (mut t, mut totals) = (Trace::default(), Seen::default());
+    h.bridge = true;
+    // The bridge (device 8) leaves these files in place without drafts.
+    h.features.keeps = Pick(if copy == InPlace { 1 | 1 << 8 } else { 0 });
+    h.connect().await;
+    h.add_peer(0, 3_600_000).await;
+    let event = h.next_event();
+    let id = (Bridged.a(), h.peers[2].message(event));
+    let post = features::with_file(features::post(id, "A".into()), "long.bin");
+    let ask = Ask::Again(&post, false);
+    let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+    let (_, sent, _) = send.await.unwrap();
+    let key = files::key(sent.fact.item.as_ref().unwrap(), 0);
+    let a = &sent.files[0];
+    let only = [(a.blob_hash, a.size)];
+    let row = |p: &Peer| {
+        let mut rows = p.node.file_table().unwrap().into_iter();
+        rows.find(|r| r.key == key)
+    };
+    h.drain(0).await;
+    h.disconnect(&mut t).await;
+    h.restore(Step::Copy(2), &mut t, &mut totals).await;
+    h.connect().await;
+    for (now, name) in [(3_600_100, "note.txt"), (3_600_300, "long.bin")] {
+        h.peers[2].set_clock(now);
+        let event = h.next_event();
+        let edit = replace_file(sent.fact.clone(), h.peers[2].message(event), name);
+        let ask = Ask::Again(&edit, false);
+        let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+        send.await.unwrap();
+        assert_eq!(row(&h.peers[2]).unwrap().file.name, name);
+        h.drain(0).await;
+    }
+    if copy == Member {
+        h.want_file(0, key.clone(), None).await;
+        h.files_done().await;
+        assert_eq!(h.peers[0].node.files_in_store().await.unwrap(), only);
+    }
+    h.disconnect(&mut t).await;
+    h.files_rest().await;
+    h.restore(Step::PutBack(2), &mut t, &mut totals).await;
+    // Pick 5 chooses the second of the two forgotten edits, then the
+    // only one left. The new B beats the old B, but not the original A.
+    for (now, name) in [(3_600_150, "long.bin"), (3_600_200, "note.txt")] {
+        h.peers[2].set_clock(now);
+        h.restore(Step::Resend(2, true, 5), &mut t, &mut totals)
+            .await;
+        let r = row(&h.peers[2]).unwrap();
+        assert_eq!(r.file.name, name);
+        assert_eq!(r.bytes, Bytes::Here);
+        assert_eq!(r.file.hash == a.blob_hash, name == a.name);
+    }
+    let n = &h.peers[2].node;
+    if copy != InPlace {
+        // While B is shown the bridge can give A up. Let that deletion
+        // finish before adding the same bytes again as a draft.
+        let kept = n.stored_files().await.unwrap().unwrap();
+        assert!(!kept.contains(&a.blob_hash));
+    }
+    let draft = if copy == Draft {
+        let path = dir.path().join(&a.name);
+        std::fs::write(&path, features::content(&a.name)).unwrap();
+        let number = n.next_draft_file().await.unwrap();
+        let add = n.add_draft_file(number, key.chat, key.feature, path.clone(), false);
+        assert_eq!(add.await.unwrap().unwrap().0.hash, a.blob_hash);
+        std::fs::remove_file(path).unwrap();
+        Some(number)
+    } else {
+        None
+    };
+    if copy == Member {
+        // Leave no room for a new copy until the test has seen the wish for it.
+        n.set_free_room(Some(0)).await.unwrap();
+    }
+    h.connect().await;
+    h.settle_edges(&[1, 2], &[]).await;
+    for p in &h.peers {
+        assert_eq!(p.node.posted_name(&key).await.unwrap().unwrap(), a.name);
+        if copy != Member && p.seed != profile::BRIDGE {
+            assert!(p.node.files_in_store().await.unwrap().is_empty());
+        }
+    }
+    let n = &h.peers[2].node;
+    if let Some(number) = draft {
+        assert!(n.files_in_store().await.unwrap().contains(&only[0]));
+        n.remove_draft_file(number).await.unwrap();
+        let kept = n.stored_files().await.unwrap().unwrap();
+        assert!(kept.contains(&a.blob_hash), "lost the only copy");
+    }
+    if copy == Member {
+        let back = row(&h.peers[2]).expect("the bridge wants A again");
+        assert_eq!((back.file.hash, back.bytes), (a.blob_hash, Bytes::Wanted));
+        n.set_free_room(None).await.unwrap();
+    }
+    for restart in [false, true] {
+        if restart {
+            h.disconnect(&mut t).await;
+            h.restart_as(2, h.peers[2].core.clone(), &mut t).await;
+            h.connect().await;
+            h.settle_edges(&[1, 2], &[]).await;
+        }
+        h.files_done().await;
+        let back = row(&h.peers[2]).expect("the bridge offers A");
+        assert_eq!((back.file.hash, back.bytes), (a.blob_hash, Bytes::Here));
+        assert_eq!(back.stored, copy != InPlace);
+        if copy == InPlace {
+            assert_eq!(back.lies, Some(PathState::There));
+        } else {
+            assert_eq!(h.peers[2].node.files_in_store().await.unwrap(), only);
+        }
+        h.take_files(0, 2).await;
+    }
+    h.disconnect(&mut t).await;
+    for p in &h.peers {
+        live::close(p).await;
+    }
+}
+
 /// HEGEL_SEED=1095044101487, LALIA_BATCH=17. After a complete loss the
 /// bridge must fetch its own file again, for both parts, without a click.
 #[test]

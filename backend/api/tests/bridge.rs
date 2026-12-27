@@ -1,5 +1,6 @@
 //! What a person has of a channel that the bridge's device writes.
 use lalia_api::api::files::*;
+use lalia_api::api::search::*;
 use lalia_api::api::*;
 use lalia_node::origin::{Changing, File, FileCopy, Fixed, Origin};
 use lalia_node::{AudienceId, DeviceId, MemberId, SignedEnvelope};
@@ -47,17 +48,17 @@ fn old(
     }
 }
 
-/// The id of the person's only mirrored channel, once it has this name.
+/// The id of the one channel with this name, once the person sees it.
 fn named(app: &mut App, name: &str) -> String {
     loop {
         let frame = app.next().unwrap();
-        let mut others = frame
+        let mut matches = frame
             .channels
             .channels
             .iter()
-            .filter(|c| c.kind == "channel" && c.name != "General");
-        if let Some(chat) = others.next().filter(|c| c.name == name) {
-            assert!(others.next().is_none());
+            .filter(|c| c.kind == "channel" && c.name == name);
+        if let Some(chat) = matches.next() {
+            assert!(matches.next().is_none(), "two channels called {name}");
             return chat.id_hex.clone();
         }
     }
@@ -478,6 +479,16 @@ fn give_to_person(dir: &std::path::Path, mirror: &Mirror, rows: usize, last: &st
     let person = open_local_session(person, true).unwrap();
     let mut app = App::open(person.session_id);
     connect_sessions(mirror.session_id(), person.session_id).unwrap();
+    // The person may be the only copy left. Rows in one window cannot
+    // tell us that the other channels and all the edits arrived too.
+    let node = session_node(mirror.session_id()).unwrap();
+    let directory = node.directory().unwrap();
+    let roster = directory.roster();
+    let chats = roster.audience_ids().into_iter();
+    let chats: Vec<_> = chats
+        .filter(|&a| roster.can_author(node.device_id(), a))
+        .collect();
+    until(mirror, || chats.iter().all(|&a| compared(mirror, a)));
     let chat = named(&mut app, "another name");
     let window = WindowRequestDto {
         chat_id_hex: chat.clone(),
@@ -703,6 +714,7 @@ fn a_store_that_came_back_has_another_name_and_the_same_first_counted_message() 
     assert_ne!(other, name);
     assert_eq!(mark, 0);
     assert_eq!(kept(&mirror), all);
+    assert_eq!(mirror.kept(CHANNEL + 1), Ok(vec![(nth(1), None, false)]));
     assert_eq!(mirror.first_counted(CHANNEL), first);
     assert_eq!(mirror.first_counted(CHANNEL + 1), Ok(None));
     mirror.close().unwrap();
@@ -1335,10 +1347,19 @@ fn files_by_edits(in_page: bool) {
 
     let second: &[u8] = b"another one";
     let both = [(11, FILE), (12, second)];
+    const SECOND: &str = "😺 Straße Cafe\u{301} 12.jpg";
     let message = id(NOW - 60_000);
     let write = |text: &str, there_now: &[(u64, &[u8])], copies| {
         let mut m = old(message, text, None, None, in_page);
         with_files(&mut m, there_now, copies);
+        let MirroredState::There { origin, .. } = &mut m.state else {
+            unreachable!()
+        };
+        for file in origin.fixed.files.iter_mut().flatten() {
+            if file.id == 12 {
+                file.name = SECOND.to_owned();
+            }
+        }
         // Only what is not here yet comes in a page.
         if in_page && text == "none" {
             return mirror.write_page(&[m], NOW).map(|lines| !lines.is_empty());
@@ -1394,9 +1415,39 @@ fn files_by_edits(in_page: bool) {
         (left, copy_of(id, hash, bytes.len()))
     };
 
+    // The names that a search for a word finds, and what is marked in each.
+    let number = std::cell::Cell::new(0);
+    let finds = |words: &str| -> Vec<(String, String)> {
+        number.set(number.get() + 1);
+        let search = SearchDto {
+            number: number.get(),
+            words: words.into(),
+            chats: Vec::new(),
+            place: SearchPlaceDto::Files,
+            more: false,
+        };
+        let page = block_on(search_messages(person.session_id, search)).unwrap();
+        assert_eq!(page.state, SearchStateDto::Done);
+        let files = page.hits.into_iter().flat_map(|hit| {
+            assert!(hit.marks.is_empty(), "its text was not asked for");
+            hit.files
+        });
+        let marked = |file: FoundFileDto| {
+            let units = file.name.encode_utf16().collect::<Vec<_>>();
+            let marked = file
+                .marks
+                .iter()
+                .map(|m| String::from_utf16(&units[m.start as usize..m.end as usize]).unwrap());
+            (marked.collect::<Vec<_>>().join(" "), file.name)
+        };
+        files.map(marked).collect()
+    };
+    let hit = |marked: &str, name: &str| (marked.to_owned(), name.to_owned());
+
     write("none", &both, None).unwrap();
     let (item, names, missing) = shows(&mut app, "none");
     assert_eq!((names.len(), missing), (0, 2));
+    assert_eq!(finds("jpg"), []);
     // One that is not here cannot be named, and nothing is written.
     let hash = lalia_node::BlobHash::from_bytes(lalia_node::blake3_hash(FILE));
     let unknown = Some(vec![copy_of(11, hash, FILE.len())]);
@@ -1430,15 +1481,21 @@ fn files_by_edits(in_page: bool) {
     let (held, late) = leave(12, second);
     write("two", &both, Some(vec![first, late])).unwrap();
     drop(held);
-    let two = vec!["11.jpg".to_owned(), "12.jpg".to_owned()];
+    let two = vec!["11.jpg".to_owned(), SECOND.to_owned()];
     assert_eq!(shows(&mut app, "two"), (item.clone(), two, 0));
+    assert_eq!(finds("JPG 2"), [hit("2 jpg", SECOND)]);
+    assert_eq!(finds("CAFÉ STRASSE"), [hit("Straße Cafe\u{301}", SECOND)]);
+    assert_eq!(finds("cafe"), []);
+    let both_found = [hit("1 1 jpg", "11.jpg"), hit("1 jpg", SECOND)];
+    assert_eq!(finds("jpg 1"), both_found);
     react(&mut app, &item, "🎉");
 
     // The first is taken out on Discord, so the second moves to its place.
     write("moved", &both[1..], None).unwrap();
-    let two = vec!["12.jpg".to_owned()];
+    let two = vec![SECOND.to_owned()];
     assert_eq!(shows(&mut app, "moved"), (item.clone(), two, 0));
-    let file = get(&mut app, &item, 0, "12.jpg", second);
+    assert_eq!(finds("jpg"), [hit("jpg", SECOND)]);
+    let file = get(&mut app, &item, 0, SECOND, second);
     assert_eq!((file.width, file.height), (Some(30), Some(20)));
     mirror.close().unwrap();
     close_session(person.session_id).unwrap();

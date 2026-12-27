@@ -429,6 +429,7 @@ final _read = Gesture<Deed>(
     await w.quiet();
     await w.stage(d, _ofDeleted, 'delete a note');
     await _shut(w, d, note);
+    if (!_live(d)) await w.stage(d, {typeInArchived}, typeInArchived);
   },
 );
 

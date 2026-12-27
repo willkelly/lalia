@@ -289,7 +289,6 @@ pub(crate) fn place(
         Some((Some(old), _, author)) if *old == incoming => decode(&names::id(tx, *author)?)?,
         _ => input.author,
     };
-    changes.verified(wakes, input.chat, input.device, input.event_id);
     changes.capture(tx, input.chat)?;
     tx.execute(
         "INSERT OR IGNORE INTO chats(chat,version) VALUES (?1,?2)",
@@ -320,7 +319,7 @@ pub(crate) fn place(
     });
     let record = crate::sync::find(tx, input.chat, version.id)?.context("missing version")?;
     let mode = if repair { Write::Repair } else { Write::Winner };
-    let (nr, _) = Entry {
+    let (nr, previous) = Entry {
         chat: input.chat,
         device: input.device,
         event: input.event_id,
@@ -331,6 +330,13 @@ pub(crate) fn place(
         count: count.filter(|_| Some(author) != local_author),
     }
     .save(tx, changes, mode, destination, touched, ranks)?;
+    changes.verified(
+        wakes,
+        input.chat,
+        input.device,
+        input.event_id,
+        repair && previous == Some(nr),
+    );
     Ok((!repair).then_some(nr))
 }
 

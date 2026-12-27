@@ -3,8 +3,9 @@
 use std::cell::Cell;
 
 use super::*;
-use lalia_node::search::{End, Pace, Search, Words};
-use lalia_node::{ChatFeature, FeatureDef, ItemStatus, WindowPart, WindowRow};
+use lalia_node::search::{End, Pace, Place, Search, Words};
+use lalia_node::{ChatFeature, ChatItemData, FeatureDef, ItemStatus, WindowPart, WindowRow};
+use lalia_proto::files::clean_name;
 use lalia_proto::roster::audience_kind_of;
 
 type Rows = BTreeMap<AudienceId, Vec<WindowRow>>;
@@ -22,6 +23,9 @@ pub(super) const PAGE_HITS: [&str; 4] = [
     "not found by search in a page, deleted",
     "search found a late key of a page",
 ];
+
+/// Messages that were found by the name of a file.
+pub(super) const BY_FILE: &str = "found by a file";
 
 const SMALL: Pace = Pace {
     turn: 2,
@@ -52,7 +56,9 @@ impl Asked {
     pub(super) fn look(&mut self, node: &Node) {
         let used = self.used.take();
         if used || self.search.as_ref().is_none_or(|s| s.checked < 3) {
-            let mut search = node.new_search(Words::new(OFTEN), &[]).unwrap();
+            let mut search = node
+                .new_search(Words::new(OFTEN), Place::Texts, &[])
+                .unwrap();
             let found = node.search::<ChatFeature>(&mut search, WAITING, || true);
             assert!(!matches!(found.unwrap().end, End::Failed(_)));
             self.search = Some(search);
@@ -99,7 +105,10 @@ impl History {
         self.post_text(i, r, text.clone(), totals).await;
         let p = &self.peers[i];
         let target = p.message(self.order.last().unwrap().2);
-        let mut search = p.node.new_search(Words::new(&text), &[r.a()]).unwrap();
+        let mut search = p
+            .node
+            .new_search(Words::new(&text), Place::Both, &[r.a()])
+            .unwrap();
         // Its worker can make it ready meanwhile, but never the other way.
         let status = p.node.chat_state(r.a()).unwrap().0;
         let one = Pace {
@@ -165,7 +174,7 @@ impl Late {
         if words.is_empty() || !chats.contains(&chat) || chats.last() == Some(&chat) {
             return None;
         }
-        let mut search = node.new_search(words, &[]).unwrap();
+        let mut search = node.new_search(words, Place::Both, &[]).unwrap();
         let one = Pace {
             some: 0,
             none: 0,
@@ -246,6 +255,16 @@ fn text(row: &WindowRow) -> Option<&str> {
     }
 }
 
+/// The files that a window shows below this message.
+fn files(row: &WindowRow) -> Vec<String> {
+    let (Some(_), WindowRow::Item { view, .. }) = (text(row), row) else {
+        return Vec::new();
+    };
+    let data: ChatItemData = lalia_proto::wire::decode(&view.data).unwrap();
+    let names = data.files.iter().map(|file| clean_name(&file.name));
+    names.collect()
+}
+
 fn all<F: FeatureDef>(node: &Node, search: &mut Search) -> Vec<(AudienceId, WindowRow)> {
     let mut hits = Vec::new();
     loop {
@@ -307,22 +326,38 @@ pub(super) fn check<F: FeatureDef>(
         });
         seen.many(PAGE_HITS[2], deleted.count());
     }
-    for question in questions {
+    let mut questions: Vec<_> = questions.into_iter().map(|q| (Place::Texts, q)).collect();
+    // Parts of names, in capitals too. "1" is in texts and in names of files,
+    // and no name has both words of the last one, though two of a message can.
+    for name in ["1", "TXT only", "bin", "note long"] {
+        questions.extend([Place::Files, Place::Both].map(|place| (place, name.to_owned())));
+    }
+    for (place, question) in questions {
         let words = Words::new(&question);
         if words.is_empty() {
             continue;
         }
-        let mut search = node.new_search(words, &chats).unwrap();
+        let mut search = node.new_search(words, place, &chats).unwrap();
         let hits = all::<F>(node, &mut search);
         let has = |text: &str| question.split_whitespace().all(|word| text.contains(word));
+        let in_text = |text: &str| place != Place::Files && has(text);
+        // The names in the kit have no capitals.
+        let small = question.to_lowercase();
+        let named = |name: &String| small.split_whitespace().all(|word| name.contains(word));
+        let in_file = |row| place != Place::Texts && files(row).iter().any(named);
         let wanted: Vec<_> = (rows.iter())
-            .filter(|(_, text, _)| has(text))
+            .filter(|(_, text, row)| in_text(text) || in_file(row))
             .map(|&((_, chat, _), _, row)| (chat, row.clone()))
             .collect();
-        assert_eq!(hits, wanted, "search for {question:?}");
+        assert_eq!(hits, wanted, "search for {question:?} in {place:?}");
         let count: usize = chats.iter().map(|a| all_rows[a].len()).sum();
         assert_eq!(search.checked, count as u64, "each message is read once");
         assert_eq!(search.preparing, 0);
+        if place != Place::Texts {
+            let by_file = hits.iter().filter(|(_, row)| in_file(row));
+            seen.many(BY_FILE, by_file.count());
+            continue;
+        }
         seen.many("found by search", hits.len());
         for (_, row) in hits.iter().filter(|(_, row)| in_page(&row)) {
             let first = text(row).is_some_and(|text| text.contains(IN_PAGE));

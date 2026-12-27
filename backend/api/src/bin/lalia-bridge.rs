@@ -15,6 +15,10 @@ usage: lalia-bridge found   DIR NAME
        lalia-bridge join    DIR LINE
        lalia-bridge devices DIR
        lalia-bridge run     DIR
+       lalia-bridge house   run DIR CONFIG  (Linux)
+
+house keeps one ordinary member in DIR/house. Give the printed line to
+founder.mjs --house, then restart. Stop with SIGTERM or SIGINT.
 
 found makes a throw-away network in DIR for the person NAME, with the profiles
 service, person and bridge. For a real one, prepare makes the keys of the bridge
@@ -283,16 +287,23 @@ fn told(mirror: &Mirror, files: &Files, looked: Option<LookedAt>) -> Result<Stri
     Ok(lines.collect())
 }
 
+fn lines(
+    input: impl BufRead + Send + 'static,
+) -> tokio::sync::mpsc::UnboundedReceiver<std::io::Result<String>> {
+    let (send, lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        let mut input = input.lines();
+        input.try_for_each(|line| send.send(line))
+    });
+    lines
+}
+
 pub fn serve(
     mirror: &Mirror,
     input: impl BufRead + Send + 'static,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let (send, mut lines) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        let mut input = input.lines();
-        input.try_for_each(|line| send.send(line))
-    });
+    let mut lines = lines(input);
     if let Some(word) = mirror.unasked() {
         writeln!(out, "start {word}").map_err(|e| e.to_string())?;
     }
@@ -391,6 +402,8 @@ fn run(args: &[&str]) -> Result<(), String> {
             }
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        ["house", "run", dir, config] => run_house(dir, config, &mut std::io::stdout().lock()),
         ["run", dir] => {
             let mirror = Mirror::open(dir)?;
             let input = std::io::BufReader::new(std::io::stdin());

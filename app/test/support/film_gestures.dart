@@ -504,6 +504,7 @@ class FilmGestures extends ScreenFeature {
       await w.quiet();
       expect(d.row(line).files.single.name, name);
       final place = filmPlace(d.chat, d.row(line).eventId!);
+      w.fileNames[line] = name;
       _films(w)[place] = Posted(line, name, filmMs);
       _poster[place] = d;
       await w.quiet();
@@ -519,7 +520,7 @@ class FilmGestures extends ScreenFeature {
 
   /// The requested film has the keyboard. Go back to the chat.
   Future<void> _appears(World w, Device d) async {
-    final held = d.held, chat = held.chat;
+    final held = d.held, previous = held.chat;
     final there = held.filmAway || held.panes.contains(filmPane);
     if (!there) held.open(filmPane, beside: true);
     expect(d.store.state.activeChat, filmPane);
@@ -530,17 +531,37 @@ class FilmGestures extends ScreenFeature {
       expect(held.showsFilm, isTrue);
     }
     if (d is! Windowed || held.narrow || held.filmAway) {
-      return _back(w, d, chat);
+      return _back(w, d, previous);
     }
     // The input line stays for the chat beside it, so nothing moves when the
     // person goes there, by the header or into the line itself.
+    // Returning to an existing film can scroll the previous chat away.
     final beside = held.onScreen.where((pane) => pane != filmPane);
+    final chat = beside.contains(previous) ? previous : beside.single;
     List<Rect> rects() => [
       d.tester.getRect(find.byType(ComposerBar)),
       for (final id in [filmPane, ...beside])
         d.tester.getRect(byId(ident('pane', id))),
     ];
+    final pane = d.tester.getRect(byId(ident('pane', chat)));
+    expect(pane.isEmpty, isFalse);
+    expect(pane.intersect(Offset.zero & d.size), pane);
+    expect(find.byType(TextField), findsOneWidget);
     expect(composer(chat), findsOneWidget);
+    if (!held.editing.containsKey(chat) && !held.archived(chat)) {
+      final name = w.isPrivate(chat)
+          ? plain(d.label(chat).split(', ').first)
+          : held.name(chat);
+      expect(
+        find.descendant(
+          of: composer(chat),
+          matching: find.byWidgetPredicate(
+            (it) => it is Text && plain(it.data ?? '') == 'Message $name',
+          ),
+        ),
+        findsOneWidget,
+      );
+    }
     final before = rects();
     if (w.wants(d, _input.name) || w.tc.draw(booleans())) {
       w.note('${d.name}: into the input line');
@@ -548,6 +569,16 @@ class FilmGestures extends ScreenFeature {
       held.chat = chat;
       await w.quiet();
       expect(d.store.state.activeChat, chat);
+      // A tap can move the caret. Leave it where the edit began.
+      if (held.edit case final edit?) {
+        w.note('${d.name}: move to the end of the edit with Ctrl+End');
+        await chord(d.tester, LogicalKeyboardKey.end, control: true);
+        await w.quiet();
+        final field = d.tester.widget<TextField>(composer(chat));
+        final selection = field.controller!.selection;
+        expect(selection.isCollapsed, isTrue);
+        expect(selection.extentOffset, edit.text.length);
+      }
     } else {
       await _back(w, d, chat);
     }

@@ -100,7 +100,7 @@ pub struct CoreStore {
     pub(crate) reader: crate::observe::IdleReader,
     pub(crate) conn: Connection,
     // Field order closes SQLite before releasing ownership on drop.
-    writer: Option<std::fs::File>,
+    writer: Option<crate::Writer>,
     view_version: u32,
     chunk_size: usize,
     pub(crate) unread_limit: u32,
@@ -138,21 +138,14 @@ impl CoreStore {
         held: Option<crate::Writer>,
     ) -> Result<Self> {
         crate::sqlite::check_version()?;
-        let (db_path, writer) = match &config.path {
-            Some(path) => {
-                let writer = match held {
-                    Some(writer) => writer,
-                    None => crate::Writer::acquire(path)?,
-                };
-                (Some(writer.path), Some(writer.file))
-            }
-            None => (None, None),
+        let writer = match (held, config.path.as_deref()) {
+            (None, Some(path)) => Some(crate::Writer::acquire(path)?),
+            (writer, _) => writer,
         };
+        let db_path = writer.as_ref().map(crate::Writer::path);
         // Asked before SQLite has the file: closing it gives up its locks.
-        let writable = db_path
-            .as_ref()
-            .is_some_and(|path| File::options().write(true).open(path).is_ok());
-        let mut conn = Connection::new(match &db_path {
+        let writable = db_path.is_some_and(|path| File::options().write(true).open(path).is_ok());
+        let mut conn = Connection::new(match db_path {
             Some(path) => rusqlite::Connection::open(path)?,
             None => rusqlite::Connection::open_in_memory()?,
         });

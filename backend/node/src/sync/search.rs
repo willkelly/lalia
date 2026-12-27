@@ -1,6 +1,6 @@
 //! Search in messages. Only its beginning needs the state of the node; the
 //! reading has a connection of its own (`doc/design/search.md`).
-use lalia_core::search::{End, Hit, Pace, Search, Words};
+use lalia_core::search::{End, Hit, Pace, Place, Search, Words};
 use lalia_proto::ids::AudienceId;
 
 use super::app::Directory;
@@ -16,11 +16,16 @@ pub struct Found {
 
 impl Node {
     /// A question for these chats, as far as this device lists them, or for all.
-    pub fn new_search(&self, words: Words, chats: &[AudienceId]) -> Result<Search, Ended> {
+    pub fn new_search(
+        &self,
+        words: Words,
+        place: Place,
+        chats: &[AudienceId],
+    ) -> Result<Search, Ended> {
         let state = self.state.lock()?;
         let listed = state.store.listed_chats().iter().copied();
         let asked = |a: &AudienceId| chats.is_empty() || chats.contains(a);
-        Ok(Search::new(words, listed.filter(asked)))
+        Ok(Search::new(words, place, listed.filter(asked)))
     }
 
     /// Go on with it. This reads for a while, so it is not for an async task.

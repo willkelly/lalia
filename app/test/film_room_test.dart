@@ -2,6 +2,8 @@
 // doc/design/watch-together.md: any history of the people, the clock and the
 // player. Two real devices are in screens_history_test.dart.
 import 'dart:async';
+import 'dart:ffi' as ffi;
+import 'dart:io' show Directory, Platform;
 import 'dart:math';
 
 import 'package:flutter/gestures.dart'
@@ -12,7 +14,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show TestCase, booleans, integers, sampled;
 import 'package:lalia/core/core.dart' show FilmStore;
-import 'package:lalia/core/frb/api.dart' show FeatureDto;
+import 'package:lalia/core/frb/api.dart'
+    show FeatureDto, closeSession, createProfile;
+import 'package:lalia/core/frb/api/voice.dart' show filmClockUs;
+import 'package:lalia/core/frb_core.dart' show ensureFrbInitialized;
 import 'package:lalia/core/player_device.dart';
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/core/voice.dart';
@@ -254,7 +259,8 @@ class _History {
     _loads[deck.film.id]!.add((waits: false, at: 0, to: 1000));
     // What I waited for counts as a long move.
     moved = max(moved, runner.now - deck.askedAt);
-    waitsTill = runner.now + 2 * moved;
+    // If the picture was already ahead, it still waits for the room.
+    waitsTill = max(waitsTill, runner.now + 2 * moved);
   }
 
   FilmDeck? get deck => runner.decks.values.firstOrNull;
@@ -1326,7 +1332,111 @@ Future<_History> _join(
   return history;
 }
 
+MyFilmDto _running(int since, int position, int speed) => MyFilmDto(
+  id: FilmIdDto(feature: FeatureDto.chat, item: _film.$2, part_: _film.$3),
+  step: FilmStepDto(
+    count: BigInt.two,
+    byHex: 'Bo',
+    byName: 'Bo',
+    join: BigInt.one,
+    mine: false,
+    playing: true,
+    positionMs: position,
+    atUs: since * 1000,
+    speedMilli: speed,
+  ),
+  withinUs: 0,
+);
+
+RoomFilm _watch(FilmRunner runner, MyFilmDto told) => RoomFilm(
+  name: 'Trip.mp4',
+  device: runner,
+  open: () async => (
+    session: 1,
+    id: 1,
+    size: 1000,
+    gone: Completer<void>().future,
+    drop: () {},
+    loads: const Stream<FilmLoad>.empty(),
+  ),
+  now: () => runner.now,
+  join: BigInt.one,
+  film: told,
+  tell: (_) => fail('the player moved everybody'),
+);
+
 void main() {
+  // Unlike the histories, the core and the player start with independent
+  // clocks. The desktop media builds supply their own copy of GLib.
+  const clocks = 'the player and room agree on when Play began';
+  final glib = Platform.environment['LALIA_PLAYER_GLIB'];
+  if (glib == null) {
+    test(clocks, () {}, skip: 'needs the player GLib library');
+  } else {
+    testWidgets(clocks, (tester) async {
+      final lib = ffi.DynamicLibrary.open(glib);
+      final player = lib.lookupFunction<ffi.Int64 Function(), int Function()>(
+        'g_get_monotonic_time',
+      );
+      final times = await tester.runAsync(() async {
+        await ensureFrbInitialized();
+        final dir = Directory.systemTemp.createTempSync('film-clock');
+        try {
+          final session = await createProfile(
+            dataDir: dir.path,
+            memberName: 'one',
+            localOnly: true,
+          );
+          try {
+            final before = player();
+            final room = filmClockUs(sessionId: session.sessionId);
+            return (before, room, player());
+          } finally {
+            await closeSession(sessionId: session.sessionId);
+          }
+        } finally {
+          dir.deleteSync(recursive: true);
+        }
+      });
+      final (before, room, after) = times!;
+      // Allow for preemption anywhere between the three calls.
+      final at = room.clamp(before, after);
+      final runner = FilmRunner()..now = room ~/ 1000;
+      final film = _watch(runner, _running(runner.now, 0, 1000));
+      await tester.pump();
+      final deck = runner.decks.values.single;
+      deck.opening.complete(
+        const PlayerSurface(
+          texture: 1,
+          durationMs: filmMs,
+          width: 640,
+          height: 360,
+        ),
+      );
+      await tester.pump();
+      final move = deck.target!;
+      deck.positionMs = move.positionMs;
+      runner.say(deck, PlayerAligned.new);
+      runner.now += move.positionMs;
+      await tester.pump(Duration(milliseconds: move.positionMs));
+      expect(deck.target!.playing, isTrue);
+      runner.said.add(
+        PlayerAligned(
+          deck.id,
+          deck.target!.revision,
+          positionMs: move.positionMs,
+          atMs: at ~/ 1000 + move.positionMs,
+          playing: true,
+        ),
+      );
+      final phase = film.phase;
+      film.dispose();
+      expect(phase, FilmPhase.playing, reason: 'clock gap ${room - at} us');
+      expect(room, inInclusiveRange(before - 2000, after + 2000));
+      expect(runner.wrong.all, isEmpty);
+    });
+  }
+
   testWidgets('only a requested room takes the keys', (tester) async {
     await loadFontsForPictures();
     final runner = FilmRunner();
@@ -1434,41 +1544,8 @@ void main() {
       final left = tc.draw(integers(min: 1, max: 20));
       final late = tc.draw(integers(min: -10, max: 10));
       final since = runner.now + late;
-      final told = MyFilmDto(
-        id: FilmIdDto(
-          feature: FeatureDto.chat,
-          item: _film.$2,
-          part_: _film.$3,
-        ),
-        step: FilmStepDto(
-          count: BigInt.two,
-          byHex: 'Bo',
-          byName: 'Bo',
-          join: BigInt.one,
-          mine: false,
-          playing: true,
-          positionMs: runner.lengthMs - left,
-          atUs: since * 1000,
-          speedMilli: speed,
-        ),
-        withinUs: 0,
-      );
-      final film = RoomFilm(
-        name: 'Trip.mp4',
-        device: runner,
-        open: () async => (
-          session: 1,
-          id: 1,
-          size: 1000,
-          gone: Completer<void>().future,
-          drop: () {},
-          loads: const Stream<FilmLoad>.empty(),
-        ),
-        now: () => runner.now,
-        join: BigInt.one,
-        film: told,
-        tell: (_) {},
-      );
+      final told = _running(since, runner.lengthMs - left, speed);
+      final film = _watch(runner, told);
       late bool shown;
       film.addListener(() => shown = film.runs);
       await tester.pump();

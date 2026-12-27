@@ -95,6 +95,7 @@ kinds! {
         service::Change::Approve { .. } => Not("approving a device", SERVICE),
         service::Change::LetBridgeIn { .. } => Not("letting a bridge in", BRIDGE),
         service::Change::Mirror { .. } => Not("a bridge's channels", BRIDGE),
+        service::Change::LetHouseIn { .. } => Not("letting House in", BRIDGE),
     }
     MEMBERSHIP: Control {
         Control::Attestation => Written("dm"),

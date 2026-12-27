@@ -20,6 +20,9 @@ use super::fetch::percent;
 use super::*;
 use crate::sync::folders::walk::Original;
 
+mod identity;
+use identity::Identity;
+
 /// So much is read while the file is open.
 const BLOCK: u64 = 1 << 20;
 /// So many reads of one disk may be out. If they all hang, only what lies on
@@ -94,6 +97,10 @@ impl Disks {
 
 /// Opening a pipe could wait for ever.
 pub(super) fn open_plain(path: &Path) -> io::Result<std::fs::File> {
+    plain(path).map(|(file, _)| file)
+}
+
+fn plain(path: &Path) -> io::Result<(std::fs::File, std::fs::Metadata)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -102,15 +109,19 @@ pub(super) fn open_plain(path: &Path) -> io::Result<std::fs::File> {
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
     }
     let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(ErrorKind::IsADirectory, "not a plain file"));
     }
-    Ok(file)
+    Ok((file, meta))
 }
 
 /// Size and time of change of the opened file.
 fn mark(file: &std::fs::File) -> io::Result<(u64, i64)> {
-    let meta = file.metadata()?;
+    marked(&file.metadata()?)
+}
+
+fn marked(meta: &std::fs::Metadata) -> io::Result<(u64, i64)> {
     Ok((meta.len(), modified(meta.modified()?)))
 }
 
@@ -145,23 +156,27 @@ pub(crate) fn disk_of(path: &Path) -> Option<PathBuf> {
     Some(root.to_owned())
 }
 
-fn open_saved(path: &Path) -> io::Result<std::fs::File> {
+fn open_saved(path: &Path) -> io::Result<(std::fs::File, std::fs::Metadata)> {
     #[cfg(windows)]
     {
-        folders::walk::open_local(path)
+        let file = folders::walk::open_local(path)?;
+        let meta = file.metadata()?;
+        Ok((file, meta))
     }
     #[cfg(unix)]
     {
-        open_plain(path)
+        plain(path)
     }
 }
 
-fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
+fn opened(at: &OwnPath) -> Result<(std::fs::File, std::fs::Metadata), PathState> {
     let path = Path::new(&at.path);
-    let opened = open_saved(path).and_then(|file| Ok((mark(&file)?, file)));
-    match opened {
-        Ok((mark, file)) if mark == (at.size, at.time) => Ok(file),
-        Ok(_) => Err(PathState::Changed),
+    // An earlier version could have indexed this path.
+    if folders::walk::in_library(path) {
+        return Err(PathState::Changed);
+    }
+    match open_saved(path) {
+        Ok(pair) => Ok(pair),
         Err(error) => {
             let kind = error.kind();
             let gone = matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory);
@@ -177,14 +192,69 @@ fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
     }
 }
 
-/// The encoder checks each piece against the published hash before sending it.
-fn read_block(at: &OwnPath, start: u64) -> Result<Buffer, PathState> {
-    let mut file = open_same(at)?;
+fn open_same(at: &OwnPath) -> Result<std::fs::File, PathState> {
+    let (file, meta) = opened(at)?;
+    if marked(&meta).map_err(|_| PathState::Away)? != (at.size, at.time) {
+        return Err(PathState::Changed);
+    }
+    Ok(file)
+}
+
+struct Version {
+    mark: (u64, i64),
+    identity: Identity,
+}
+
+/// One failed content proof per hash and path, for this run only.
+#[derive(Default)]
+pub(super) struct FailedProofs(Mutex<BTreeMap<BlobHash, BTreeMap<String, Version>>>);
+
+impl FailedProofs {
+    fn forget(&self, hash: BlobHash, path: &str) {
+        if let Some(paths) = locked(&self.0).get_mut(&hash) {
+            paths.remove(path);
+        }
+    }
+
+    fn open(&self, hash: BlobHash, at: &OwnPath) -> Result<(std::fs::File, Version), PathState> {
+        let (file, meta) = opened(at)?;
+        let mark = marked(&meta).map_err(|_| PathState::Away)?;
+        let identity = Identity::of(&file, &meta);
+        if let Some(paths) = locked(&self.0).get_mut(&hash)
+            && let Some(old) = paths.get(&at.path)
+        {
+            if old.mark == mark && !old.identity.differs(identity) {
+                return Err(PathState::Changed);
+            }
+            paths.remove(&at.path);
+        }
+        if mark != (at.size, at.time) {
+            return Err(PathState::Changed);
+        }
+        Ok((file, Version { mark, identity }))
+    }
+}
+
+struct Block {
+    bytes: Buffer,
+    version: Version,
+}
+
+fn read_block(
+    failed: &FailedProofs,
+    hash: BlobHash,
+    at: &OwnPath,
+    start: u64,
+) -> Result<Block, PathState> {
+    let (mut file, version) = failed.open(hash, at)?;
     let mut block = Vec::new();
     file.seek(SeekFrom::Start(start))
         .and_then(|_| file.take(BLOCK).read_to_end(&mut block))
         .map_err(|_| PathState::Away)?;
-    Ok(block.into())
+    Ok(Block {
+        bytes: block.into(),
+        version,
+    })
 }
 
 #[derive(Debug)]
@@ -209,14 +279,15 @@ fn state_of(error: &EncodeError) -> PathState {
     found.map_or(PathState::Changed, |found| found.0)
 }
 
-type Reading = JoinHandle<Result<Result<Buffer, PathState>>>;
+type Reading = JoinHandle<Result<Result<Block, PathState>>>;
 type OnWait = Box<dyn Fn(bool) + Send + Sync>;
 
 /// One file, block by block.
 struct Blocks {
     files: Arc<Files>,
+    hash: BlobHash,
     at: OwnPath,
-    block: Option<(u64, Buffer)>,
+    block: Option<(u64, Block)>,
     /// Only for somebody who gets it from its start to its end.
     ahead: Option<(u64, Reading)>,
     /// Hears that all that was read is used up and the disk has not answered,
@@ -226,19 +297,20 @@ struct Blocks {
 
 impl Blocks {
     fn begin(&self, start: u64) -> Reading {
-        let (files, at) = (self.files.clone(), self.at.clone());
+        let (files, hash, at) = (self.files.clone(), self.hash, self.at.clone());
         tokio::spawn(async move {
             let disk = at.disk.clone();
             let before = files.before_read(Path::new(&at.path));
+            let failed = files.failed_proofs.clone();
             let read = files
                 .disks
-                .on(&disk, before, move || read_block(&at, start));
+                .on(&disk, before, move || read_block(&failed, hash, &at, start));
             // The app may close meanwhile.
             read.await
         })
     }
 
-    async fn next(&mut self, start: u64) -> io::Result<Buffer> {
+    async fn next(&mut self, start: u64) -> io::Result<Block> {
         let reading = match self.ahead.take() {
             Some((at, reading)) if at == start => reading,
             _ => self.begin(start),
@@ -264,11 +336,10 @@ impl Blocks {
 impl AsyncSliceReader for Blocks {
     async fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Buffer> {
         let start = offset / BLOCK * BLOCK;
-        let block = match &self.block {
-            Some((at, block)) if *at == start => block.clone(),
-            _ => self.next(start).await?,
-        };
-        self.block = Some((start, block.clone()));
+        if self.block.as_ref().is_none_or(|(at, _)| *at != start) {
+            self.block = Some((start, self.next(start).await?));
+        }
+        let block = &self.block.as_ref().expect("just read").1.bytes;
         // A group never lies in two blocks.
         let from = usize::try_from(offset - start).map_err(io::Error::other)?;
         let from = from.min(block.len());
@@ -664,6 +735,11 @@ impl Files {
         let Some((path, disk)) = found.await?? else {
             return Ok(None);
         };
+        // A file chosen individually may be copied, but never serve it
+        // from a path inside a library.
+        if folders::walk::in_library(Path::new(&path)) {
+            return Ok(None);
+        }
         let guard = self.placing.clone().read_owned().await;
         self.before_copy();
         let before = self.before_read(Path::new(&path));
@@ -698,11 +774,15 @@ impl Files {
         (size, time): (u64, i64),
         goes_on: impl Fn() -> bool + Send + 'static,
     ) -> Result<Option<Placed>> {
+        ensure!(
+            !folders::walk::in_library(&path),
+            folders::walk::NoWalk::Library
+        );
         let before = self.before_read(&path);
         let on = disk.clone();
         let taken = self.disks.on(&on, before, move || {
-            let file = open_saved(&path)?;
-            ensure!(mark(&file)? == (size, time), CHANGED);
+            let (file, meta) = open_saved(&path)?;
+            ensure!(marked(&meta)? == (size, time), CHANGED);
             let opened = Original::check(&root, &path, &file, None)?;
             let name = path.to_str().context("not a shared file")?.to_owned();
             let taken = hash_file(&file, name, disk, mark(&file)?, None, |_| goes_on())?;
@@ -739,6 +819,9 @@ impl Files {
                 })
                 .await??;
         }
+        // Choosing it again or reading a shared file has proved the whole
+        // content, even on a system that cannot tell two versions apart.
+        self.failed_proofs.forget(hash, &at.path);
         Ok(Placed { hash, at, guard })
     }
 
@@ -749,6 +832,7 @@ impl Files {
         };
         let dir = self.checks_dir()?;
         let named = node.file_input(|s| s.store.forget_paths()).await?;
+        locked(&self.failed_proofs.0).retain(|hash, _| named.contains(hash));
         let cleared = node.tasks.blocking(move || {
             let names: BTreeSet<_> = named.iter().map(|h| hex::encode(h.as_bytes())).collect();
             let entries = match std::fs::read_dir(dir) {
@@ -804,7 +888,8 @@ impl Files {
         state: PathState,
     ) -> Result<()> {
         let path = at.path;
-        let noted = node.file_input(move |s| s.store.path_seen(hash, &path, state));
+        let noted =
+            node.file_input(move |s| s.store.path_seen(hash, &path, state, &s.files.open_films()));
         if !noted.await.map_err(Fault::error)? {
             return Ok(());
         }
@@ -837,7 +922,10 @@ impl Files {
         for at in self.own_paths(hash).await? {
             let (disk, look) = (at.0.disk.clone(), at.0.clone());
             let before = self.before_read(Path::new(&look.path));
-            let state = self.disks.on(&disk, before, move || open_same(&look).err());
+            let failed = self.failed_proofs.clone();
+            let state = self
+                .disks
+                .on(&disk, before, move || failed.open(hash, &look).err());
             let proven = checks == BaoTree::new(at.0.size, GROUP).outboard_size();
             let state = match state.await? {
                 Some(state) => state,
@@ -900,8 +988,9 @@ impl Files {
         on_wait: Option<OnWait>,
         to: impl AsyncStreamWriter,
     ) -> Result<(), EncodeError> {
-        let blocks = Blocks {
+        let mut blocks = Blocks {
             files: self.clone(),
+            hash,
             at: at.clone(),
             block: None,
             ahead: None,
@@ -917,7 +1006,18 @@ impl Files {
                 piece: None,
             },
         };
-        encode_ranges_validated(blocks, tree, ranges, to).await
+        let result = encode_ranges_validated(&mut blocks, tree, ranges, to).await;
+        // The encoder compares the leaf immediately after reading it. A
+        // prefetched block, or a new file at the path, may already differ.
+        if let Err(EncodeError::LeafHashMismatch(_)) = &result
+            && let Some((_, block)) = blocks.block
+        {
+            locked(&self.failed_proofs.0)
+                .entry(hash)
+                .or_default()
+                .insert(at.path.clone(), block.version);
+        }
+        result
     }
 
     /// These proven bytes of a file, from the store or from where it lies.
@@ -1099,7 +1199,9 @@ mod tests {
         let taken = take_in(here.path.clone(), here.disk.clone(), None, |_, _| true);
         let taken = taken.unwrap().unwrap();
         assert_eq!(taken.hash.as_bytes(), blake3::hash(b"one").as_bytes());
-        assert_eq!(&read_block(&taken.at, 0).unwrap()[..], b"one");
+        let failed = FailedProofs::default();
+        let block = read_block(&failed, taken.hash, &taken.at, 0).unwrap();
+        assert_eq!(&block.bytes[..], b"one");
 
         let replace = |_, _| {
             if !moved.exists() {
@@ -1180,7 +1282,9 @@ mod tests {
         fs::write(&path, b"one").unwrap();
         fs::write(root.join("other"), b"two").unwrap();
         let here = at(&path, &disk_of(&path).unwrap());
-        let read = || read_block(&here, 0);
+        let failed = FailedProofs::default();
+        let hash = BlobHash::from_bytes(*blake3::hash(b"one").as_bytes());
+        let read = || read_block(&failed, hash, &here, 0);
         let lock = File::options()
             .read(true)
             .share_mode(0)
@@ -1190,7 +1294,7 @@ mod tests {
         let walked = folders::walk::walk(&root, &[], |_| true).unwrap();
         assert!(walked.files.iter().any(|file| file.path == "other"));
         drop(lock);
-        assert_eq!(&read().unwrap()[..], b"one");
+        assert_eq!(&read().unwrap().bytes[..], b"one");
         for flag in ["+o", "-o"] {
             let set = std::process::Command::new("attrib")
                 .arg(flag)
@@ -1319,6 +1423,113 @@ mod tests {
         assert!(open.await.is_err());
         let later = files.own_bytes(&here, absent, Some(&first), 0..3);
         assert!(later.await.is_err());
+    }
+
+    #[test]
+    fn earlier_index_entries_cannot_serve_a_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Family.PhotosLibrary");
+        std::fs::create_dir(&library).unwrap();
+        let private = library.join("photo");
+        let public = dir.path().join("example.app");
+        for file in [&private, &public] {
+            std::fs::write(file, b"file").unwrap();
+        }
+        assert!(open_same(&at(&public, dir.path())).is_ok());
+        assert!(matches!(
+            open_same(&at(&private, dir.path())),
+            Err(PathState::Changed)
+        ));
+        let failed = FailedProofs::default();
+        let hash = BlobHash::from_bytes(*blake3::hash(b"file").as_bytes());
+        assert!(failed.open(hash, &at(&public, dir.path())).is_ok());
+        assert!(matches!(
+            failed.open(hash, &at(&private, dir.path())),
+            Err(PathState::Changed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_piece_belongs_to_the_block_that_was_read() {
+        // By the time the second piece fails, the path already names the
+        // original again. Reading ahead must not blame that file.
+        struct Restore(PathBuf);
+        impl AsyncStreamWriter for Restore {
+            async fn write(&mut self, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            async fn write_bytes(&mut self, piece: Buffer) -> io::Result<()> {
+                assert_eq!(piece.len() as u64, PIECE);
+                std::fs::rename(self.0.with_extension("old"), &self.0)
+            }
+
+            async fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let node = super::super::super::input_tests::open(&dir.path().join("db")).await;
+        let files = &node.files;
+        files.set_stays(true);
+        let path = dir.path().join("film");
+        let mut data = vec![1; SIZE];
+        std::fs::write(&path, &data).unwrap();
+        let placed = files
+            .leave(path.clone(), "", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let Placed { hash, at, .. } = &placed;
+        let (hash, all) = (*hash, ChunkRanges::all());
+        let checks = files
+            .checks_dir()
+            .unwrap()
+            .join(hex::encode(hash.as_bytes()));
+        let mut tree = std::fs::read(&checks).unwrap();
+        let read = || files.prove(hash, at, &all, None, Proven::default());
+        std::fs::remove_file(&checks).unwrap();
+        assert!(matches!(read().await, Err(EncodeError::Io(_))));
+        tree[0] ^= 1;
+        std::fs::write(&checks, &tree).unwrap();
+        assert!(matches!(
+            read().await,
+            Err(EncodeError::ParentHashMismatch(_))
+        ));
+        tree[0] ^= 1;
+        std::fs::write(&checks, tree).unwrap();
+        read().await.expect("a read or check value fault passed");
+
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        data[usize::try_from(PIECE).unwrap()] ^= 1;
+        std::fs::write(&path, &data).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        let ahead: OnWait = Box::new(|_| {});
+        let load = files.prove(hash, at, &all, Some(ahead), Restore(path.clone()));
+        assert!(matches!(load.await, Err(EncodeError::LeafHashMismatch(_))));
+        assert!(!path.with_extension("old").exists());
+        read().await.expect("the restored file was blamed");
+
+        // If neither field is available a new request proves nothing.
+        // Choosing the same file again reads it all, so that does.
+        let unknown = Version {
+            mark: (at.size, at.time),
+            identity: Identity::default(),
+        };
+        locked(&files.failed_proofs.0)
+            .entry(hash)
+            .or_default()
+            .insert(at.path.clone(), unknown);
+        assert_eq!(state_of(&read().await.unwrap_err()), PathState::Changed);
+        let chosen = files.leave(path, "", None, None).await.unwrap().unwrap();
+        assert_eq!(chosen.hash, hash);
+        read().await.expect("the person chose it again");
+        drop((chosen, placed));
+        node.shutdown().await.unwrap();
     }
 
     /// If the noted disk is there, the file was moved. If not, the disk is

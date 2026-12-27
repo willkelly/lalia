@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart' show WriterNames;
+import 'package:lalia/core/frb/api/search.dart' show matchLoaded;
+import 'package:lalia/core/frb_core.dart' show ensureFrbInitialized;
 import 'package:lalia/core/outside.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/search.dart';
@@ -14,6 +16,9 @@ import 'support/app.dart';
 
 /// It answers with [next], or throws it.
 class _Core implements SearchingCore, WriterNames {
+  @override
+  MatchWindow get matchWindow => matchLoaded;
+
   final _out = StreamController<Snapshot>.broadcast(sync: true);
 
   /// The calls, each with whether it wanted more of the same.
@@ -51,44 +56,43 @@ class _Core implements SearchingCore, WriterNames {
     String? alert,
     Map<String, String?>? writers,
   }) => _out.add(
-    Snapshot.fromJson({
-      'rev': rev,
-      'network_id': 'a' * 64,
-      'local_endpoint': 'b' * 64,
-      'network_member_count': 2,
-      'routes': <String, Object?>{},
-      'native_channels': true,
-      'finds_messages': true,
-      'writer_names': ?writers,
-      'preparing_chats': {for (final chat in preparing) chat: 'Preparing'},
-      'default_chat': generalChannel.id,
-      'chats': [
-        generalChannel.toJson(),
+    // Named attachments belong to the native snapshot. The JSON trial
+    // protocol only carries the older single file offer.
+    Snapshot(
+      rev: rev,
+      networkId: 'a' * 64,
+      localEndpoint: 'b' * 64,
+      defaultChat: generalChannel.id,
+      chats: [
+        generalChannel,
         if (rows.isNotEmpty)
-          const Chat(
-            id: '#elsewhere',
-            name: 'Elsewhere',
-            kind: 'channel',
-          ).toJson(),
+          const Chat(id: '#elsewhere', name: 'Elsewhere', kind: 'channel'),
       ],
-      'online': true,
-      'rows': [for (final row in rows) row.toJson()],
-      if (alert != null)
-        'alerts': {
-          'rings': 0,
-          'chats': [
-            {
-              'chat': generalChannel.id,
-              'number': 1,
-              'count': 1,
-              'item': 'e' * 64,
-              'author': 'c' * 64,
-              'outside': '',
-              'text': alert,
-            },
-          ],
-        },
-    }),
+      online: true,
+      rows: rows,
+      extensions: {
+        'network_member_count': 2,
+        'native_channels': true,
+        'finds_messages': true,
+        'writer_names': ?writers,
+        'preparing_chats': {for (final chat in preparing) chat: 'Preparing'},
+        if (alert != null)
+          'alerts': {
+            'rings': 0,
+            'chats': [
+              {
+                'chat': generalChannel.id,
+                'number': 1,
+                'count': 1,
+                'item': 'e' * 64,
+                'author': 'c' * 64,
+                'outside': '',
+                'text': alert,
+              },
+            ],
+          },
+      },
+    ),
   );
 }
 
@@ -105,10 +109,72 @@ List<FoundMessage> _hits(int first, int count) => [
         status: 'received',
       ),
       marks: const [(start: 0, end: 4)],
+      files: const [],
     ),
 ];
 
 void main() {
+  setUpAll(ensureFrbInitialized);
+
+  test('each field must have every word with its accents', () {
+    expect(
+      matchLoaded(
+        query: 'CAFÉ STRASSE',
+        rows: [
+          ['Straße Cafe\u0301'],
+          ['Straße', 'Café.pdf'],
+          ['', '😺 Straße Café.pdf'],
+          ['Strasse cafe'],
+        ],
+      ),
+      [true, false, true, false],
+    );
+  });
+
+  testWidgets('opening a file hit counts the current name in Find', (
+    tester,
+  ) async {
+    final core = _Core();
+    final store = await pumpApp(tester, core: core);
+    const name = '😺 Straße.pdf';
+    Row message(String name) => Row(
+      chat: generalChannel.id,
+      id: 'hit',
+      author: 'c' * 64,
+      text: '',
+      status: 'received',
+      files: [NamedFile(hash: 'd' * 64, size: 5, name: name)],
+    );
+    final row = message(name);
+    core.next = FoundPage(
+      hits: [
+        (
+          row: row,
+          marks: const [],
+          files: const [
+            (name: name, marks: [(start: 3, end: 9)]),
+          ],
+        ),
+      ],
+      more: false,
+    );
+    core.show(1, rows: [row]);
+    store.dispatch(const OpenPicker());
+    store.dispatch(const PickerQuery('STRASSE'));
+    await tester.pumpAndSettle();
+    final hit = find.text(name, findRichText: true).last;
+    await tester.tap(hit);
+    await tester.pumpAndSettle();
+    expect(store.state.finding?.target, store.state.positionOf(row));
+    expect(find.text('1 of 1'), findsOneWidget);
+    core.show(2, rows: [message('Other.pdf')]);
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+    core.show(3);
+    await tester.pumpAndSettle();
+    expect(find.text('No matches'), findsOneWidget);
+  });
+
   testWidgets('only the mentions in view ask for names', (tester) async {
     final core = _Core();
     final store = await pumpApp(tester, core: core);
@@ -149,7 +215,11 @@ void main() {
     core.next = FoundPage(
       more: false,
       hits: [
-        (row: row(3, 'word <@6> ||<@7>||'), marks: const [(start: 0, end: 4)]),
+        (
+          row: row(3, 'word <@6> ||<@7>||'),
+          marks: const [(start: 0, end: 4)],
+          files: const [],
+        ),
       ],
     );
     store.dispatch(const OpenPicker());
@@ -181,6 +251,7 @@ void main() {
       hits: [
         (
           row: row,
+          files: const [],
           marks: [
             for (final match in '123'.allMatches(text))
               (start: match.start, end: match.end),

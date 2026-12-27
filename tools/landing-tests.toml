@@ -24,8 +24,8 @@ features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/window
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 384
-skipped = 1
+passed = 409
+skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
 [suite.product]
@@ -36,7 +36,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 203
+passed = 234
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -49,7 +49,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 168
+passed = 204
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO
@@ -103,8 +103,8 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded test
 """
 files = ["app/test/*_test.dart"]
-passed = 1673
-skipped = 1
+passed = 1688
+skipped = 2
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
@@ -131,7 +131,7 @@ skipped = 6
 [suite.cloudflare]
 command = "cd cloudflare && node --test"
 files = ["cloudflare/*.test.mjs"]
-passed = 67
+passed = 71
 skipped = 0
 
 # FLUTTER_ENGINE names the engine folder of a Flutter SDK. Needs docker and the image of
@@ -168,12 +168,14 @@ skipped = 0
 [not_run]
 "skip started by a_killed_device_is_noticed" = "that test runs it, as a process to kill"
 "skip started by the histories" = "every_history_can_still_join runs it, as a process to cut off"
+"skip large House trial; see doc/design/house.md" = "resume_three_shares runs the same restart trial with fewer files"
 "skip set LALIA_PEER" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip set LALIA_PEER and LALIA_DISCORD" = "OPEN: needs lalia-peer, a program that no longer exists"
 "skip opt-in measurement on local disk" = "the 5,000-list timing needs local disk; see bridge/README.md"
 "skip the old trial program does not know them" = "0264c7482 has no command for polls, notes and files at a post; the update step writes them after its update"
 "skip needs the compiler of macOS" = "the macOS job of .github/workflows/native.yml runs it by its name"
 "skip needs Windows profile permissions" = "the Windows job runs the profile rights test"
+"skip needs the player GLib library" = "the desktop media builds compare the player and room clocks"
 "feature lalia-api/mac-films" = "the macOS film trial takes in-memory endpoints instead of Unix sockets"
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
 "feature lalia-screen/capture" = "OPEN: needs PipeWire and Docker, see README.md: tool/screen-trial/run.sh"

@@ -270,6 +270,9 @@ class SeenCore
   }
 
   @override
+  MatchWindow get matchWindow => inner.matchWindow;
+
+  @override
   Future<FoundPage?> findMessages(
     SearchQuestion question, {
     required bool more,

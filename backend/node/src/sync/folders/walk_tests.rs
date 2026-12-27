@@ -416,7 +416,7 @@ fn a_file_saved_during_a_look_stays_private() {
 fn a_look_ends_at_a_limit_or_a_click() {
     let dir = place();
     let at = fs::canonicalize(dir.path()).unwrap();
-    for n in 0..100 {
+    for n in 0..200 {
         fs::create_dir(at.join(format!("{n}"))).unwrap();
         for file in 0..100 {
             fs::write(at.join(format!("{n}/{file}")), "").unwrap();
@@ -427,8 +427,8 @@ fn a_look_ends_at_a_limit_or_a_click() {
         heard = files;
         true
     });
-    assert_eq!(all.unwrap().files.len(), 10_000);
-    assert!(heard > 9_900, "{heard}");
+    assert_eq!(all.unwrap().files.len(), 20_000);
+    assert!(heard > 19_900, "{heard}");
     fs::write(at.join("more"), "").unwrap();
     assert!(matches!(walk(&at, &[], |_| true), Err(NoWalk::TooMany)));
     let click = walk(&at, &[], |files| files < 500);

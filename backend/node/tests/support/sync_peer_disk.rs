@@ -28,13 +28,12 @@ pub(super) const ROWS: [[&str; 5]; 11] = [
     ["N", "resume", "drafts", "timer", "runs"],
 ];
 
-/// A short history in which an attestation fails and a later saved commit
-/// releases it. In the long histories chance alone brings that.
+/// Aim to fail an attestation and release it with a later saved commit.
+/// In the long histories chance alone brings that.
 pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) {
     let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
-    // The fault is placed by number: the third commit of the newcomer is its
-    // first attestation. It is the only one that fails, so if that number
-    // changes, the row below is not reached and the history is red.
+    // The newcomer's third commit is usually its first attestation. Other
+    // work can get there first, so the batch checks the row across all four.
     let fault = auto::Fault {
         peer: 2,
         after: 2,
@@ -58,9 +57,9 @@ pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) 
         totals.add(&history.features.seen);
     });
     let row = ROWS[0];
-    first::step("resume", 0, Some(2), format_args!("check {row:?}"));
-    assert!(t.rows().any(|&seen| seen == row), "never reached {row:?}");
-    totals.count(row.join(" "));
+    if t.rows().any(|&seen| seen == row) {
+        totals.count(row.join(" "));
+    }
 }
 
 /// The counter of the commit hook wraps after the last failure, so exactly

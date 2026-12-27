@@ -272,6 +272,7 @@ pub(crate) struct Files {
     /// Read between the check values of a file that stays where it is and the
     /// message or draft that names it.
     placing: Arc<tokio::sync::RwLock<()>>,
+    failed_proofs: Arc<in_place::FailedProofs>,
     disks: in_place::Disks,
     node: OnceLock<Weak<Node>>,
     probe: observe::Probe,
@@ -328,6 +329,7 @@ impl Files {
             copying: COPYING.get_or_init(Default::default),
             reading: Default::default(),
             placing: Default::default(),
+            failed_proofs: Default::default(),
             disks: Default::default(),
             node: OnceLock::new(),
             probe: Default::default(),
@@ -457,7 +459,7 @@ impl Files {
     /// The same, but the store does not have to read it. Right after a file
     /// was added again, the store can still have an older copy of it open that
     /// somebody has cut.
-    async fn whole(&self, hash: BlobHash) -> Result<Option<u64>> {
+    pub(super) async fn whole(&self, hash: BlobHash) -> Result<Option<u64>> {
         let blobs = self.store().await?.blobs();
         let size = match blobs.status(blob(hash)).await? {
             BlobStatus::Complete { size } => size,
@@ -1164,11 +1166,16 @@ impl Files {
     /// The table can be older than the store. Then it learns here which files
     /// its items name. True if there were any that it did not know.
     async fn find_strays(&self, node: &Arc<Node>) -> Result<bool, Fault> {
-        let made = |dir: &PathBuf| dir.join("blobs.db").exists();
-        if !self.dir.as_ref().is_some_and(made) {
+        let Some(dir) = &self.dir else {
             return Ok(false);
-        }
-        let stored = self.all_stored().await?;
+        };
+        // A missing store also settles any marks left in an older table.
+        // Do not create it just to look, or mistake an error for absence.
+        let stored = if dir.join("blobs.db").try_exists()? {
+            self.all_stored().await?
+        } else {
+            Vec::new()
+        };
         if !node
             .file_input(move |s| s.store.set_stored_files(&stored))
             .await?

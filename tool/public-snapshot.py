@@ -45,6 +45,7 @@ LEFT_OUT = {
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
     "tool/toast-probe/README.md": "private desktop trial instructions",
+    "deploy/house/": "only for the computers at home",
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
     "tool/private-linux.py": "only for the private build",
@@ -83,6 +84,7 @@ EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2
     192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0
     169.254.1.1 169.254.4.5 10.0.0.0 172.16.0.0 192.168.0.0 10.0.2.2""".split())
 EXAMPLE_FOLDERS = {"a", "x", "me", "you", "alice", "anna", "ada", "Ada",
+                   "/media/Calibre", "/media/Movies", "/media/TV", "/media/My",
                    "/media/backup", "/media/Backup", "/media/keys", "/mnt/big", "/mnt/disk", "/mnt/films",
                    "/mnt/gone", "/mnt/other"}
 # Made-up IDs, and the edges of what a number can hold.

@@ -47,6 +47,15 @@ impl Default for Pace {
     }
 }
 
+/// Where the words may stand. All of them have to be in one text or name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Texts,
+    /// The names of the files of a message.
+    Files,
+    Both,
+}
+
 /// Where the search stands in one chat.
 #[derive(Clone, Debug)]
 struct Walk {
@@ -61,6 +70,7 @@ struct Walk {
 #[derive(Clone, Debug)]
 pub struct Search {
     words: Words,
+    place: Place,
     /// Chats that nobody has looked at yet.
     fresh: Vec<AudienceId>,
     walks: Vec<Walk>,
@@ -75,9 +85,10 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn new(words: Words, chats: impl IntoIterator<Item = AudienceId>) -> Self {
+    pub fn new(words: Words, place: Place, chats: impl IntoIterator<Item = AudienceId>) -> Self {
         Self {
             words,
+            place,
             fresh: chats.into_iter().collect(),
             walks: Vec::new(),
             found: BTreeMap::new(),
@@ -85,6 +96,23 @@ impl Search {
             unreadable: 0,
             preparing: 0,
         }
+    }
+
+    /// Whether the words are in the text, or in the name of a file. The names
+    /// are only read if that still matters.
+    fn fits(
+        &self,
+        text: Option<&str>,
+        names: impl FnOnce() -> Option<Vec<String>>,
+    ) -> Result<bool, Unreadable> {
+        if self.place != Place::Files && text.is_some_and(|text| self.words.are_in(text)) {
+            return Ok(true);
+        }
+        if self.place == Place::Texts {
+            return Ok(false);
+        }
+        let names = names().ok_or(Unreadable)?;
+        Ok(names.iter().any(|name| self.words.are_in(name)))
     }
 
     /// All messages after this time are searched.
@@ -257,7 +285,7 @@ impl SearchReader {
                 search.close(chat, &status);
                 return Ok(Turn::Read);
             }
-            let hit = of.check::<F>(&tx, chat, status, item, &search.words)?;
+            let hit = of.check::<F>(&tx, chat, status, item, search)?;
             search.found.pop_last();
             return Ok(match hit {
                 Ok(Some(page)) => Turn::Hit(Box::new(Hit { chat, page })),
@@ -284,7 +312,7 @@ impl SearchReader {
         let checked = u64::try_from(page.len())?;
         let last = page.last().map(|(at, _)| at.clone());
         for (at, spot) in page {
-            match of.has::<F>(&tx, chat, spot, &search.words)? {
+            match of.has::<F>(&tx, chat, spot, search)? {
                 Ok(Some(item)) => found.push(((at.place, chat, at), item)),
                 Ok(None) => {}
                 Err(Unreadable) => unreadable += 1,
@@ -316,39 +344,47 @@ impl SearchSource {
         db: &Connection,
         chat: AudienceId,
         spot: Spot,
-        words: &Words,
+        search: &Search,
     ) -> Look<Vec<u8>> {
-        let (item, status, text) = match spot {
+        let fits =
+            |status, text: Option<&str>, names: &dyn Fn() -> Option<Vec<String>>| match status {
+                ItemStatus::Shown => search.fits(text, names),
+                ItemStatus::Deleted => Ok(false),
+                ItemStatus::Failed | ItemStatus::Newer | ItemStatus::Damaged => Err(Unreadable),
+            };
+        let (item, fits) = match spot {
             Spot::Row(row) => {
-                let (damage, item, status, text): (bool, _, i64, Option<String>) = db.query_row(
-                    "SELECT i.is_damage,i.item,i.status,t.text FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
-                    [row],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                let mut stmt = db.prepare(
+                    "SELECT i.is_damage,i.item,i.status,t.text,i.data FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
                 )?;
-                if damage {
+                let mut rows = stmt.query([row])?;
+                let r = rows.next()?.context("a row of the page")?;
+                if r.get(0)? {
                     return Ok(Err(Unreadable));
                 }
-                let status = ItemStatus::from_i64(status).unwrap_or(ItemStatus::Damaged);
-                (names::item_key(db, item)?, status, text)
+                let status = ItemStatus::from_i64(r.get(2)?).unwrap_or(ItemStatus::Damaged);
+                let text: Option<String> = r.get(3)?;
+                let data = r.get_ref(4)?.as_blob()?;
+                let fits = fits(status, text.as_deref(), &|| F::file_names(data));
+                (names::item_key(db, r.get(1)?)?, fits)
             }
             Spot::Ordinary(nr) => {
                 let Some(entry) = ordinary::by_number(db, chat, nr)? else {
                     return Ok(Err(Unreadable));
                 };
-                match ordinary::view(&self.registry, F::LABEL, &entry, self.local_author) {
-                    Some(p) => {
-                        let item = default_item_key(entry.device, entry.event_id);
-                        (item, p.view.status, p.view.text)
-                    }
-                    None => return Ok(Err(Unreadable)),
-                }
+                let Some(p) = ordinary::view(&self.registry, F::LABEL, &entry, self.local_author)
+                else {
+                    return Ok(Err(Unreadable));
+                };
+                let named = || match p.files.is_empty() {
+                    true => Some(Vec::new()),
+                    false => F::file_names(&p.view.data),
+                };
+                let item = default_item_key(entry.device, entry.event_id);
+                (item, fits(p.view.status, p.view.text.as_deref(), &named))
             }
         };
-        Ok(match status {
-            ItemStatus::Shown => Ok(text.is_some_and(|text| words.are_in(&text)).then_some(item)),
-            ItemStatus::Deleted => Ok(None),
-            ItemStatus::Failed | ItemStatus::Newer | ItemStatus::Damaged => Err(Unreadable),
-        })
+        Ok(fits.map(|fits| fits.then_some(item)))
     }
 
     /// The message as a window shows it, if it has the words there too.
@@ -358,7 +394,7 @@ impl SearchSource {
         chat: AudienceId,
         status: ChatStatus,
         item: &[u8],
-        words: &Words,
+        search: &Search,
     ) -> Look<WindowPage> {
         let context = WindowVerifyCtx {
             network_id: self.network,
@@ -383,9 +419,12 @@ impl SearchSource {
         ensure!(page.rows.len() <= 1, "one item with several rows");
         Ok(match page.rows.first() {
             Some(WindowRow::Item { view, .. }) => {
-                let text = view.text.as_deref().unwrap_or_default();
-                let shown = view.status == ItemStatus::Shown && words.are_in(text);
-                Ok(shown.then_some(page))
+                if view.status != ItemStatus::Shown {
+                    return Ok(Ok(None));
+                }
+                let names = || F::file_names(&view.data);
+                let fits = search.fits(view.text.as_deref(), names);
+                fits.map(|fits| fits.then_some(page))
             }
             Some(WindowRow::NotShown { .. }) => Err(Unreadable),
             None => Ok(None),

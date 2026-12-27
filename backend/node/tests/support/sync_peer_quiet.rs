@@ -732,7 +732,14 @@ impl History {
         }
         self.connect().await;
         let leaves: Vec<_> = (1..self.peers.len()).collect();
+        // A look at another chat reads the whole device during repair.
+        // The replaced version is known even while its sync record is gone.
+        self.features.missing_loser = gone
+            .as_ref()
+            .filter(|(hash, _)| self.features.loses(*hash))
+            .map(|(hash, _)| (self.peers[i].node.device_id(), a, *hash));
         self.settle_edges(&leaves, &[]).await;
+        self.features.missing_loser = None;
         for &hash in &hashes {
             let row = self.peers[i].node.record(a, hash).unwrap().unwrap();
             assert!(row.sequence.is_some_and(|n| n > high) && row.origin.is_none());

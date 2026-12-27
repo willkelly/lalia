@@ -813,6 +813,7 @@ class KindCountDto {
 class LeftOutDto {
   final int own;
   final int hidden;
+  final int libraries;
   final int links;
   final int disks;
   final int names;
@@ -825,6 +826,7 @@ class LeftOutDto {
   const LeftOutDto({
     required this.own,
     required this.hidden,
+    required this.libraries,
     required this.links,
     required this.disks,
     required this.names,
@@ -840,6 +842,7 @@ class LeftOutDto {
   int get hashCode =>
       own.hashCode ^
       hidden.hashCode ^
+      libraries.hashCode ^
       links.hashCode ^
       disks.hashCode ^
       names.hashCode ^
@@ -854,6 +857,7 @@ class LeftOutDto {
           runtimeType == other.runtimeType &&
           own == other.own &&
           hidden == other.hidden &&
+          libraries == other.libraries &&
           links == other.links &&
           disks == other.disks &&
           names == other.names &&

@@ -144,6 +144,13 @@ impl History {
     // Link. Deliver the signed service heads to every disconnected node.
     pub(super) async fn service(&mut self, head: Head) {
         assert!(self.connected.is_none() && self.secondary.is_none());
+        if self
+            .peers
+            .iter()
+            .any(|p| p.model.head.devices != head.devices)
+        {
+            self.check_ways_with(BTreeSet::new());
+        }
         for p in &mut self.peers {
             if p.model.head.version != head.version {
                 p.hear(&head).await;

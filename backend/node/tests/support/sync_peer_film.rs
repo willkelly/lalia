@@ -1,6 +1,5 @@
-//! Films that a person opens while the history goes on. A film can be read
-//! exactly as long as its row can, or as its bytes come, and whoever waits for
-//! one hears the end.
+//! Films that a person opens while the history goes on. A player can lose
+//! its file while a later click waits for another copy.
 #[path = "film_stream.rs"]
 mod film_stream;
 
@@ -8,15 +7,19 @@ use super::features::Pick;
 use super::files::{NO_ROOM, content_of, key};
 use super::worker::{waits, waits_or};
 use super::*;
-use lalia_core::{Bytes, FileKey, FileRow};
+use lalia_core::{Bytes, FileKey, FileRow, PathState};
 use lalia_node::film::{FilmSource, Loaded};
 use lalia_proto::ids::BlobHash;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-/// The stream, and what the core says of the loading.
-struct Player(film_stream::Stream, watch::Receiver<Loaded>);
+struct Player {
+    socket: film_stream::Stream,
+    loaded: watch::Receiver<Loaded>,
+    /// The person moved the original while this player was open.
+    moved: bool,
+}
 
 type Answer = Result<Option<Player>, String>;
 /// It holds the node, so it must end with the film.
@@ -39,6 +42,8 @@ struct Film {
     /// How often the disk of this device had refused a commit at the click.
     refused: usize,
     cancelled: bool,
+    /// The first read of this click can discover an undetected replacement.
+    swapped: bool,
 }
 
 impl Film {
@@ -77,6 +82,17 @@ pub struct Films {
 }
 
 impl Films {
+    pub(super) fn moved(&mut self, seed: u8, hash: BlobHash) {
+        for film in &mut self.open {
+            if film.seed == seed
+                && film.file == hash
+                && let Some(player) = &mut film.player
+            {
+                player.moved = true;
+            }
+        }
+    }
+
     /// The app closes, and every player with it. An ended task lets go of the
     /// node only at its next turn, so this waits for it.
     pub async fn close(&mut self, seed: u8) {
@@ -147,7 +163,7 @@ impl Films {
 /// All of it in two pieces, as a player asks. None if it is refused. False: it
 /// had to wait, and gave that up.
 async fn read(player: &mut Player, len: usize) -> Option<(Vec<u8>, bool)> {
-    let Player(player, loaded) = player;
+    let (player, loaded) = (&mut player.socket, &mut player.loaded);
     let (mut all, mut whole) = (Vec::new(), true);
     for piece in [0..len / 2, len / 2..len] {
         if piece.is_empty() {
@@ -181,7 +197,11 @@ async fn open(node: &Arc<Node>, key: &FileKey) -> Answer {
     let film = node.film_when_here(key).await.map_err(|e| e.to_string())?;
     Ok(film.map(|film| {
         let loaded = film.loaded();
-        Player(film_stream::open(film), loaded)
+        Player {
+            socket: film_stream::open(film),
+            loaded,
+            moved: false,
+        }
     }))
 }
 
@@ -261,6 +281,251 @@ fn row(node: &Node, key: &FileKey) -> Option<FileRow> {
     rows.find(|row| row.key == *key)
 }
 
+/// HEGEL_SEED=858632004785 LALIA_BATCH=5. A Play of somebody else's
+/// message was satisfied by an original on this disk. The player is gone
+/// before anybody finds out that the original has moved.
+#[test]
+fn a_finished_play_does_not_fetch_a_moved_original() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            h.features.keeps = Pick(1 << h.peers[0].seed);
+            h.connect().await;
+            for (i, room) in [(0, Bridged), (1, Channel)] {
+                let event = h.next_event();
+                let id = (room.a(), h.peers[i].message(event));
+                let post = features::post(id, "a file".to_owned());
+                let post = features::with_file(post, "note.txt");
+                let ask = features::Ask::Again(&post, false);
+                let mut totals = Seen::default();
+                let sent = h.send(i, room, Some(event), ask, &mut totals);
+                assert!(sent.await.is_some());
+            }
+            h.drain(0).await;
+            let mut trace = Trace::default();
+            h.disconnect(&mut trace).await;
+            let holder = h.peers[1].node.file_table().unwrap();
+            let [other] = &holder[..] else {
+                panic!("{holder:?}")
+            };
+            let target = &other.key;
+            assert!(other.stored && other.bytes == Bytes::Here);
+            let named = h.features.shown_files(&h.peers[0]);
+            let keys: Vec<_> = named.keys().map(|item| key(item, 0)).collect();
+            let pick = match &keys[..] {
+                [a, _] if a == target => Pick(1),
+                [_, b] if b == target => Pick(4),
+                _ => panic!("{keys:?}"),
+            };
+            assert!(row(&h.peers[0].node, target).is_none());
+            h.play_film(0, pick).await;
+            assert!(h.features.films.open[0].player.is_some());
+            let played = row(&h.peers[0].node, target).unwrap();
+            assert_eq!(played.bytes, Bytes::Local);
+            assert!(!played.stored);
+            h.features.films.close(h.peers[0].seed).await;
+            h.files_rest().await;
+            h.restart(0, &mut trace).await;
+            h.files_rest().await;
+            let node = &h.peers[0].node;
+            assert!(h.features.films.open.is_empty());
+            assert!(node.files_in_store().await.unwrap().is_empty());
+            assert_eq!(row(node, target).unwrap().bytes, Bytes::Local);
+            h.own_file(0, Pick(1));
+            let node = &h.peers[0].node;
+            node.look_at_files().await.unwrap();
+            h.files_rest().await;
+            assert!(row(node, target).is_none());
+            assert!(node.files_in_store().await.unwrap().is_empty());
+
+            h.connect().await;
+            h.drain(0).await;
+            h.files_rest().await;
+            let node = &h.peers[0].node;
+            let copied = node.files_in_store().await.unwrap();
+            assert!(copied.is_empty(), "closed Play copied {copied:?}");
+            assert!(row(node, target).is_none());
+            // A fresh click, in contrast, asks the holder for the bytes.
+            h.play_film(0, pick).await;
+            h.drain(0).await;
+            h.files_rest().await;
+            let played = row(&h.peers[0].node, target).unwrap();
+            assert_eq!(played.bytes, Bytes::Here);
+            assert!(played.stored);
+            h.look_at_films(0).await;
+            assert!(h.features.films.open[0].player.is_some());
+            h.features.films.close(h.peers[0].seed).await;
+            h.disconnect(&mut trace).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+/// HEGEL_SEED=145 LALIA_BATCH=3 history 6. Two players use the same
+/// original through another message. Both must stop on loss of the
+/// right, but that does not mean that the film went away.
+#[test]
+fn losing_access_closes_a_local_player() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut totals = Seen::default();
+            h.features.keeps = Pick(1 << h.peers[1].seed);
+            h.connect().await;
+            for (i, room) in [(0, Channel), (1, Bridged)] {
+                if i == 1 {
+                    h.drain(0).await;
+                    h.disconnect(&mut Trace::default()).await;
+                }
+                let event = h.next_event();
+                let id = (room.a(), h.peers[i].message(event));
+                let post = features::with_file(features::post(id, "film".into()), "note.txt");
+                let ask = Ask::Again(&post, false);
+                let send = h.send(i, room, Some(event), ask, &mut totals);
+                send.await.unwrap();
+            }
+            let key = h.peers[0].node.file_table().unwrap()[0].key.clone();
+            let node = h.peers[1].node.clone();
+            assert!(row(&node, &key).is_none());
+            for _ in 0..2 {
+                h.play_film(1, Pick(1)).await;
+            }
+            assert_eq!(h.features.films.open.len(), 2);
+            for film in &h.features.films.open {
+                assert_eq!(film.key, key);
+                assert!(film.player.is_some());
+            }
+            let local = row(&node, &key).unwrap();
+            assert_eq!(local.bytes, Bytes::Local);
+            assert!(!local.stored);
+            h.remove_writer(1, Bridged, &mut totals).await;
+            h.look_at_films(1).await;
+            assert!(h.features.films.open.is_empty());
+            h.files_rest().await;
+            let barred = row(&node, &key).expect("closing the players lost the row");
+            assert_eq!(barred.bytes, Bytes::Barred);
+            assert_eq!(barred.lies, Some(PathState::There));
+            assert!(node.files_in_store().await.unwrap().is_empty());
+            drop(node);
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+/// HEGEL_SEED=232483061613 LALIA_BATCH=10. The original goes away
+/// between two players. Only the first one can stop because of that.
+#[test]
+fn play_again_after_the_original_moves() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            h.features.keeps = Pick(1 << h.peers[0].seed);
+            h.connect().await;
+            h.post_file(0, Channel, &mut Seen::default()).await;
+            h.drain(0).await;
+            h.play_film(0, Pick(1)).await;
+            let node = h.peers[0].node.clone();
+            let seed = h.peers[0].seed;
+            let key = h.features.films.open[0].key.clone();
+            let file = || row(&node, &key).unwrap();
+            assert_eq!(file().lies, Some(PathState::There));
+            assert!(h.features.films.open[0].player.is_some());
+            h.own_file(0, Pick(0));
+            node.look_at_files().await.unwrap();
+            h.want_file(0, key.clone(), None).await;
+            node.files_loaded().await.unwrap();
+            assert_eq!(file().lies, Some(PathState::Changed));
+            assert_eq!(file().bytes, Bytes::Wanted);
+            h.look_at_films(0).await;
+            // An old player that can still give the right bytes may go on.
+            h.features.films.close(seed).await;
+
+            h.play_film(0, Pick(1)).await;
+            assert!(h.features.films.open[0].waits.is_some());
+            h.own_file(0, Pick(0));
+            node.look_at_files().await.unwrap();
+            assert_eq!(file().lies, Some(PathState::There));
+            h.look_at_films(0).await;
+            assert!(h.features.films.open[0].player.is_some());
+            h.features.films.close(seed).await;
+            h.disconnect(&mut Trace::default()).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+/// HEGEL_SEED=1024385907996 LALIA_BATCH=10. The same film is named
+/// twice. Only the first read finds out that the original was replaced.
+#[test]
+fn play_again_after_the_first_wrong_piece() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            h.features.keeps = Pick(1 << h.peers[0].seed);
+            h.connect().await;
+            for i in 0..2 {
+                h.post_file(i, Channel, &mut Seen::default()).await;
+            }
+            h.drain(0).await;
+            h.disconnect(&mut Trace::default()).await;
+            let node = h.peers[0].node.clone();
+            let key = h.peers[1].node.file_table().unwrap()[0].key.clone();
+            let named = h.features.shown_files(&h.peers[0]);
+            let keys: Vec<_> = named.keys().map(|item| files::key(item, 0)).collect();
+            let pick = match &keys[..] {
+                [a, _] if a == &key => Pick(1),
+                [_, b] if b == &key => Pick(4),
+                _ => panic!("{keys:?}"),
+            };
+            h.want_file(0, key.clone(), None).await;
+            let file = || row(&node, &key).unwrap();
+            assert!(!file().stored);
+            assert_eq!(file().lies, Some(PathState::There));
+            h.own_file(0, Pick(2));
+            h.play_film(0, pick).await;
+            assert!(h.features.films.open.is_empty());
+            assert_eq!(file().bytes, Bytes::Wanted);
+            assert_eq!(file().lies, Some(PathState::Changed));
+            assert!(!file().stored);
+
+            // Make the second click ask anew. Even after it has registered
+            // the request, it must get no socket before Cancel answers it.
+            h.cancel_file(0, key.clone()).await;
+            assert_eq!(file().bytes, Bytes::Gone);
+            h.play_film(0, pick).await;
+            h.files_rest().await;
+            assert_eq!(file().bytes, Bytes::Wanted);
+            let mut second = h.features.films.open.pop().unwrap();
+            assert_eq!(second.key, key);
+            let pending = second.waits.take().expect("the second Play must wait");
+            assert!(!pending.is_finished(), "the second Play got a socket");
+            h.cancel_file(0, key.clone()).await;
+            let answer = waits("Cancel after a wrong piece", pending).await.unwrap();
+            assert!(answer.unwrap().is_none(), "the second Play got a socket");
+
+            h.own_file(0, Pick(0));
+            node.look_at_files().await.unwrap();
+            assert_eq!(file().lies, Some(PathState::There));
+            h.play_film(0, pick).await;
+            assert!(h.features.films.open[0].player.is_some());
+            h.features.films.close(h.peers[0].seed).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
 /// Films that are open, or still wanted, when their device loses its rights.
 /// All other clicks on Play come after that part of the history.
 pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
@@ -304,6 +569,7 @@ impl History {
         let node = p.node.clone();
         let mut changed = node.watch_files();
         let mut refused = p.failures();
+        let swapped = self.features.ways.get_mut().first_play_after_swap(p, &file);
         let mut film = click(p, &key);
         // The click has done its work once the table has the row.
         while row(&node, &key).is_none() {
@@ -339,6 +605,7 @@ impl History {
             lost: lost(p, &key),
             refused,
             cancelled: false,
+            swapped,
         });
         if cancel {
             self.cancel_file(i, key).await;
@@ -359,12 +626,14 @@ impl History {
             let touched = film.touched(p);
             if let Some(waits) = &mut film.waits {
                 let Some(answer) = ended(p, &film.key, waits).await else {
+                    film.swapped = false;
                     seen.count(WAITS);
                     self.features.films.open.push(film);
                     continue;
                 };
                 film.waits = None;
                 if by_disk(p, film.refused, &answer) {
+                    film.swapped = false;
                     film.refused = p.failures();
                     film.waits = Some(click(p, &film.key));
                     seen.count(REFUSED);
@@ -407,7 +676,9 @@ impl History {
             let reads = rooms.any(|r| r.a() == film.key.chat && p.model.reads(r, p.seed));
             assert!(reads || !plays(&before), "plays a lost chat: {before:?}");
             let all = content_of(film.file);
-            let bytes = read(film.player.as_mut().unwrap(), all.len()).await;
+            let swapped = std::mem::take(&mut film.swapped);
+            let player = film.player.as_mut().unwrap();
+            let bytes = read(player, all.len()).await;
             let row = row(&p.node, &film.key);
             if let Some((bytes, whole)) = &bytes {
                 // An empty film has no piece that could be refused.
@@ -433,6 +704,23 @@ impl History {
             if plays(&before) && plays(&row) {
                 if bytes.is_some() {
                     self.features.films.open.push(film);
+                    continue;
+                }
+                // A new Play or Save can want the bytes again without
+                // making the old player's original readable.
+                let displaced = |r: &FileRow| {
+                    r.file.hash == film.file
+                        && r.bytes == Bytes::Wanted
+                        && r.lies == Some(PathState::Changed)
+                        && !r.stored
+                };
+                let found = swapped
+                    && before.as_ref().is_some_and(|r| {
+                        r.file.hash == film.file && r.lies == Some(PathState::There) && !r.stored
+                    })
+                    && row.as_ref().is_some_and(displaced);
+                if found || (player.moved && before.iter().chain(&row).any(displaced)) {
+                    seen.count(LOST);
                     continue;
                 }
                 let fails = self.features.ways.borrow().unread.contains(&p.seed);

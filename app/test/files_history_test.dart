@@ -154,6 +154,7 @@ const _rare = [
   _Opening('files:all', ['share a folder', 'a late answer of a dialog']),
   _Opening('files:all', [], tiny: false),
   _Opening('files:all', [], tiny: true),
+  _Opening('files:s0', ['find in Ctrl+K', 'scroll', 'find in Ctrl+K']),
 ];
 
 class _World {
@@ -432,10 +433,11 @@ class _World {
       reason: after,
     );
     expect(
-      {for (final view in core.views) view.key},
-      m.open.toSet(),
+      core.views.map(m.paneFor),
+      unorderedEquals(m.open),
       reason: 'asked for, $after',
     );
+    expect(core.views.map((v) => v.key).toSet(), hasLength(m.open.length));
     for (final key in open) {
       final view = m.views[key]!;
       final lines = m.lines(key);
@@ -705,6 +707,7 @@ class _World {
         leftOut: LeftOutDto(
           own: 0,
           hidden: 2,
+          libraries: 1,
           links: 0,
           disks: 0,
           names: 0,
@@ -725,6 +728,10 @@ class _World {
       return;
     }
     expect(notice, findsOneWidget);
+    expect(
+      find.textContaining('1 photo library or app was left out.'),
+      findsOneWidget,
+    );
     final text = tester.renderObject<RenderParagraph>(notice);
     expect(text.didExceedMaxLines, isFalse);
     expect(
@@ -1060,6 +1067,8 @@ class _World {
             }
           },
       },
+      if (!isTiny && !core.holds && core.shares.isNotEmpty)
+        'find in Ctrl+K': lookUp,
       if (isFiles)
         'Escape': () async {
           await key(LogicalKeyboardKey.escape);
@@ -1099,6 +1108,11 @@ class _World {
               core.calls.clear();
               core.busy = answer;
               await bar(get);
+              // Get clears the previous notices even while the core is busy.
+              m
+                ..lost = 0
+                ..problem = null;
+              compare();
               final other = pick(gettable).spot;
               await press(
                 find.descendant(
@@ -1113,16 +1127,12 @@ class _World {
                   core.calls.where((call) => call.startsWith('get '));
               expect(gets(), hasLength(1), reason: history.join('; '));
               await bar('Clear');
-              m
-                ..problem = null
-                ..hear();
+              m.hear();
               compare();
               answer.complete();
               await settle();
               expect(gets(), hasLength(2), reason: history.join('; '));
-              m
-                ..lost = 0
-                ..got();
+              m.got();
             },
         if (m.bar.isEmpty && gettable.length > 1)
           'a line beside a tick that waits': () async {
@@ -1519,6 +1529,212 @@ class _World {
     count(name);
   }
 
+  // Ctrl+K.
+
+  Future<void> _ask(String words) async {
+    tester.testTextInput.enterText(words);
+    await settle();
+  }
+
+  /// The palette shows [found], or what it had of the question before.
+  Future<void> _compareFound(
+    String words,
+    FolderAnswerDto? found, [
+    List<FolderFileDto>? old,
+  ]) async {
+    // These folders have no message hits. The last six lines fit the five
+    // files and the way to all of them, even after many matching folders.
+    final results = find.descendant(
+      of: byId('dialog'),
+      matching: find.byType(ListView),
+    );
+    if (results.evaluate().isNotEmpty) {
+      final list = tester.widget<ListView>(results).controller!;
+      if (list.position.extentAfter > 0) {
+        list.jumpTo(list.position.maxScrollExtent);
+        await tester.pump();
+      }
+    }
+    final why = 'Ctrl+K "$words", ${history.join('; ')}';
+    final rows = found?.rows ?? old!;
+    final said = _said(byId('dialog'), 'picker-found').map((p) => p.label);
+    expect(said, [for (final row in rows) m.foundLine(row)], reason: why);
+    final all = find.descendant(
+      of: byId('dialog'),
+      matching: byId('picker-found-all'),
+    );
+    final more = found != null && found.files > found.rows.length;
+    expect(all, more ? findsOneWidget : findsNothing, reason: why);
+    final others = [
+      for (final kind in const ['picker', 'picker-files'])
+        ..._said(byId('dialog'), kind),
+    ];
+    final progress = find.byKey(const ValueKey('progress'));
+    expect(
+      progress.evaluate().isEmpty ? null : tester.widget<Text>(progress).data,
+      m.foundWords(
+        found,
+        none:
+            rows.isEmpty &&
+            others.isEmpty &&
+            byId('picker-share-folder').evaluate().isEmpty,
+      ),
+      reason: why,
+    );
+  }
+
+  Future<void> lookUp() async {
+    final before = m.at;
+    if (m.views[before] case final left?) left.isTyping = false;
+    final lists = {for (final folder in core.shares) folder: folder.list};
+    if (chance(0.3)) {
+      await happens(() {
+        for (final folder in core.shares) {
+          if (!folder.mine) folder.list = pick(FolderListDto.values);
+        }
+      });
+    }
+    await chord(tester, LogicalKeyboardKey.keyK, control: true);
+    await settle();
+    if (chance(0.5)) {
+      await click(tester, byId('filter:files'));
+      await settle();
+    }
+    final names = [
+      for (final folder in core.shares)
+        for (final file in folder.shown.take(4)) file.path.split('/').last,
+    ];
+    String question() => pick([
+      // The first is behind the first 500, and of the others are too many.
+      if (isLong && chance(0.7)) ...const ['long 600', 'long'] else ...[
+        'f',
+        '.',
+        'xyzzy',
+        'SHARE mkv',
+        ' in/ f ',
+        for (final name in names) ...[name, name.substring(1).toUpperCase()],
+      ],
+    ]);
+    var words = question();
+    await _ask(words);
+    history.last += ' "$words"';
+    var found = m.found(words.trim());
+    await _compareFound(words, found);
+    if (found.missing.isNotEmpty) count('a list is not here');
+    if (chance(0.5)) {
+      // The answer to the next letter takes long, and then the one before it
+      // comes once more.
+      final asked = core.views, old = found.rows;
+      core.holds = true;
+      final next = chance(0.5) ? '$words${pick(const ['1', 'k'])}' : question();
+      if (next.trim() != words.trim()) {
+        await _ask(next);
+        history.last += ' "$next"';
+        final fit = [
+          for (final row in old)
+            if (next
+                .toLowerCase()
+                .trim()
+                .split(RegExp(r'\s+'))
+                .every(
+                  '${m.owner(row.share)}\n${m.name(row.share)}/${row.path}'
+                      .toLowerCase()
+                      .contains,
+                ))
+              row,
+        ];
+        await _compareFound(next, null, fit);
+        core.answer(asked);
+        await settle();
+        await _compareFound(next, null, fit);
+        core.holds = false;
+        await happens(() {});
+        words = next;
+        found = m.found(words.trim());
+        await _compareFound(words, found);
+        core.answer(asked);
+        await settle();
+        await _compareFound(words, found);
+        count('an old answer in Ctrl+K');
+        await happens(() {});
+      }
+      core.holds = false;
+    }
+    if (lists.entries.any((e) => e.key.list != e.value)) {
+      await happens(() => lists.forEach((folder, list) => folder.list = list));
+      found = m.found(words.trim());
+      await _compareFound(words, found);
+    }
+    final more = found.files > found.rows.length;
+    if (found.rows.isEmpty || chance(0.1)) {
+      await key(LogicalKeyboardKey.escape);
+      expect(byId('dialog'), findsNothing);
+      return m.hear();
+    }
+    final beside = isWide && m.panes.length < 2 && chance(0.3);
+    Future<void> tap(String id) async {
+      final line = byId(id);
+      await tester.ensureVisible(line);
+      Future<void> deed() => click(tester, line);
+      beside ? await shifted(deed) : await deed();
+      await settle();
+    }
+
+    if (more && chance(0.8)) {
+      await tap('picker-found-all');
+      m.show('files:all', beside: beside);
+      final all = m.views['files:all']!
+        ..words = words.trim()
+        ..kind = null
+        ..notHere = false;
+      m.hear();
+      compare();
+      count('all that was found');
+      if (m.at == 'files:all') {
+        // A filter in this pane must not hide part of the next result.
+        final chip = find.descendant(
+          of: pane(m.at),
+          matching: byId('files-filter:not-here'),
+        );
+        await tester.ensureVisible(chip);
+        await press(chip);
+        all.notHere = true;
+        m.hear();
+        compare();
+        FolderQuestionDto allQuestion() =>
+            core.views.singleWhere((v) => v.key == m.at).question;
+        expect(allQuestion(), m.question(m.at));
+        await chord(tester, LogicalKeyboardKey.keyK, control: true);
+        await settle();
+        await _ask(words);
+        await _compareFound(words, found);
+        await tap('picker-found-all');
+        all.notHere = false;
+        expect(allQuestion(), m.question(m.at));
+        m.hear();
+        compare();
+        count('all after a filter');
+      }
+      return;
+    }
+    final row = pick(found.rows);
+    history.last += ' opens ${row.path}';
+    await tap(ident('picker-found', row.share, row.path));
+    final at = m.showFile(row.share, row.path, beside: beside);
+    final view = m.views[at]!;
+    final asked = core.views.singleWhere((v) => m.paneFor(v) == at);
+    final why = '$at: ${history.join('; ')}';
+    expect(asked.question, m.question(at), reason: why);
+    // Only files count towards the limit. The model has the ordered prefix
+    // for this folder, so the index is the file's position in the full list.
+    final index = view.shown!.rows.indexWhere(
+      (file) => file.share == row.share && file.path == row.path,
+    );
+    expect(index, inInclusiveRange(0, asked.limit - 1), reason: why);
+    _expectFramed(tester, pane(at), view.frame!, why);
+    if (index >= 500) count('a found file behind the first 500');
+  }
+
   static final _byOthers = RegExp('^a (file|folder) (is|goes|changes)');
 
   Future<void> openView({required bool beside, String? given}) async {
@@ -1553,7 +1769,202 @@ class _World {
   }
 }
 
+/// A cached row can be built outside the viewport or behind the header.
+void _expectFramed(WidgetTester tester, Finder pane, Spot spot, String why) {
+  final id = ident('files-row', spot.$1, spot.$2);
+  final row = find.descendant(
+    of: pane,
+    matching: find.byWidgetPredicate(
+      (w) => w is Semantics && w.properties.identifier == id,
+    ),
+  );
+  expect(row, findsOneWidget, reason: why);
+  final selected = tester.widget<Semantics>(row).properties.selected;
+  expect(selected, isTrue, reason: why);
+  final bounds = tester.getRect(pane), line = tester.getRect(row);
+  expect(line.left, greaterThanOrEqualTo(bounds.left), reason: why);
+  expect(line.right, lessThanOrEqualTo(bounds.right), reason: why);
+  expect(line.top, greaterThanOrEqualTo(bounds.top), reason: why);
+  expect(line.bottom, lessThanOrEqualTo(bounds.bottom), reason: why);
+  expect(row.hitTestable(), findsOneWidget, reason: why);
+}
+
 void main() {
+  testWidgets(
+    'Ctrl+K and End show the whole file above the wrapped selection bar',
+    (tester) async {
+      final folder = StagedFolder(
+        's0',
+        files: [
+          for (var n = 0; n < 620; n++)
+            StagedFile('long $n.mkv', size: 1000 * (n + 1)),
+        ],
+      );
+      final core = _Core()..shares.add(folder);
+      const size = Size(1200, 900);
+      final store = await pumpApp(tester, core: core, size: size);
+      store.dispatch(const OpenFiles('files:s0'));
+      await tester.pumpAndSettle();
+      await chord(tester, LogicalKeyboardKey.keyA, control: true);
+      await tester.pumpAndSettle();
+      store.dispatch(const OpenFiles(allFilesPane, beside: true));
+      await tester.pumpAndSettle();
+      expect(find.byType(FilesPane), findsNWidgets(2));
+      final pane = find.byWidgetPredicate(
+        (w) => w is FilesPane && w.id == 'files:s0',
+      );
+      final bar = find.descendant(of: pane, matching: byId('files-bar'));
+      Rect inBar(String text) => tester.getRect(
+        find.descendant(of: bar, matching: find.textContaining(text)),
+      );
+
+      void expectAboveBar(String path) {
+        expect(inBar('620 files').bottom, lessThan(inBar('Get them').top));
+        _expectFramed(tester, pane, ('s0', path, false), path);
+        final row = find.descendant(
+          of: pane,
+          matching: byId(ident('files-row', 's0', path)),
+        );
+        expect(
+          tester.getRect(row).bottom,
+          lessThanOrEqualTo(tester.getRect(bar).top),
+          reason: path,
+        );
+      }
+
+      await chord(tester, LogicalKeyboardKey.keyK, control: true);
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('long 600');
+      await tester.pumpAndSettle();
+      await click(tester, byId(ident('picker-found', 's0', 'long 600.mkv')));
+      await tester.pumpAndSettle();
+      expectAboveBar('long 600.mkv');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.pumpAndSettle();
+      expectAboveBar('long 619.mkv');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'losing the framed file off screen keeps the visible rows in place',
+    (tester) async {
+      final folder = StagedFolder(
+        's0',
+        files: [for (var i = 0; i < 60; i++) StagedFile('file $i.pdf')],
+      );
+      final core = _Core()..shares.add(folder);
+      final store = await pumpApp(tester, core: core);
+      store.dispatch(const OpenFiles(allFilesPane, words: 'pdf'));
+      await tester.pumpAndSettle();
+      final pane = find.byType(FilesPane);
+      await click(tester, byId(ident('files-tick', 's0/file 0.pdf')));
+      await tester.pumpAndSettle();
+      _expectFramed(tester, pane, ('s0', 'file 0.pdf', false), 'tick');
+
+      final first = byId(ident('files-row', 's0', 'file 0.pdf'));
+      final reading = byId(ident('files-row', 's0', 'file 33.pdf'));
+      await tester.drag(first, Offset(0, -30 * tester.getSize(first).height));
+      await tester.pumpAndSettle();
+      expect(first.hitTestable(), findsNothing);
+      expect(reading.hitTestable(), findsOneWidget);
+      final top = tester.getRect(reading).top;
+      core.newList(folder, () {
+        folder.files.first.change = FileChangeDto.gone;
+      });
+      await tester.pumpAndSettle();
+      expect(reading.hitTestable(), findsOneWidget);
+      expect(tester.getRect(reading).top, closeTo(top, 1));
+
+      // The next file has the frame. Only the key brings it into view.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      _expectFramed(tester, pane, ('s0', 'file 1.pdf', false), 'Up');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  for (final (name, open, removed) in const [
+    ('revisits a folder: file added', false, false),
+    ('revisits a folder: file removed', false, true),
+    ('finds a file before its open folder does', true, false),
+    ('returns to an unchanged open folder after removal', true, true),
+  ]) {
+    testWidgets('Ctrl+K $name', (tester) async {
+      const key = 'files:s0', path = 'target.pdf';
+      final cached = !open && removed;
+      final target = StagedFile(path);
+      final folder = StagedFolder(
+        's0',
+        files: [
+          for (var i = 0; i < 30; i++) StagedFile('file $i.pdf'),
+          if (cached) target,
+        ],
+      );
+      final core = _Core()..shares.add(folder);
+      final store = await pumpApp(tester, core: core);
+      FilesView view() => store.state.files.views[key]!;
+      store.dispatch(const OpenFiles(key));
+      await tester.pumpAndSettle();
+      store.dispatch(const MoveFrame(key, 1));
+      expect(view().frame, isNotNull);
+      final old = core.views.single;
+      final late = core.answerTo(old.question, old.limit);
+      if (!open) {
+        store.dispatch(const SelectChat(FilesModel.chat));
+        await tester.pumpAndSettle();
+        expect(core.views, isEmpty);
+      }
+
+      // The core publishes one view at a time. Only the picker has caught
+      // up. Even an open folder can still have the answer from before.
+      core.holds = true;
+      if (!cached) core.change(() => folder.files.add(target));
+      await chord(tester, LogicalKeyboardKey.keyK, control: true);
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText(path);
+      await tester.pump();
+      core.answer([core.views.singleWhere((v) => v.key != old.key)]);
+      await tester.pumpAndSettle();
+      expect(view().answer!.rows.any((r) => r.path == path), cached);
+      await click(tester, byId(ident('picker-found', 's0', path)));
+      await tester.pumpAndSettle();
+      final jump = core.views.single;
+      expect(jump.question, old.question);
+      store.dispatch(FoldersAnswered({old.key: late}));
+      expect(view().frame, isNull);
+      if (removed) core.change(() => folder.files.remove(target));
+      // The bridge can coalesce closing and reopening a subscription.
+      // With the original key and unchanged rows the node says nothing.
+      if (!open || !removed || jump.key != old.key) core.answer();
+      await tester.pumpAndSettle();
+      if (removed) {
+        expect(view().frame, isNull);
+        // A complete miss ends the jump, even if the path returns.
+        core.holds = false;
+        core.newList(folder, () => folder.files.add(target));
+        await tester.pumpAndSettle();
+        expect(view().frame, isNull);
+        expect(core.views.single.key, jump.key);
+      } else {
+        const spot = ('s0', path, false);
+        _expectFramed(tester, find.byType(FilesPane), spot, path);
+        // Jump again to the same file. The previous answer has the file,
+        // but a late copy must not resolve this jump either.
+        store.dispatch(const MoveFrame(key, -1));
+        store.dispatch(OpenFiles.at((share: 's0', path: path)));
+        core.answer([jump]);
+        expect(view().frame, isNull);
+        expect(core.views.single.key, isNot(isIn([old.key, jump.key])));
+        core.answer();
+        await tester.pumpAndSettle();
+        _expectFramed(tester, find.byType(FilesPane), spot, path);
+      }
+      expect(jump.key, isNot(old.key));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
+
   testWidgets(
     'the shared folders show what people did',
     (tester) async {
@@ -1679,6 +2090,13 @@ const _required = [
   'a late list stays new',
   'follow',
   'an old answer comes',
+  'find in Ctrl+K',
+  'a list is not here',
+  'an old answer in Ctrl+K',
+  'all that was found',
+  'a found file behind the first 500',
+  'all after a filter',
+  'the core is slow',
   'the core answers',
   'share a folder',
   'narrow review',

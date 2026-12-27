@@ -5,8 +5,9 @@
 // Nobody else may let in the Discord bridge, and an admin cannot remove it:
 //   node founder.mjs --bridge LINE     lets in the bridge that printed the line
 //   node founder.mjs --remove-bridge   removes it, for good
+//   node founder.mjs --house LINE      admits House as an ordinary member
 // The key comes from `pass` and stays in this process. What it signs says only
-// "the newest roster, please", "remove this device" or "let this bridge in".
+// "the newest roster, please", "remove this device" or "let this bridge or House in".
 import { createPrivateKey, sign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -25,9 +26,13 @@ function asking(keys, module, post) {
     return call;
   };
   const ask = async (call, what, op, ...parts) => {
-    const { data } = call(op, ...parts);
-    const sealed = call("sealed", sign(null, data, key)).data;
-    const reply = await post(what, Buffer.from(sealed).toString("base64"));
+    const { kind, data } = call(op, ...parts);
+    if (kind === "refused") return { refused: text(data) };
+    if (kind === "holds") return { call, already: true };
+    if (kind !== "sign") throw new Error("The rules did not give a question to sign.");
+    const sealed = call("sealed", sign(null, data, key));
+    if (sealed.kind !== "holds") throw new Error("The question could not be signed.");
+    const reply = await post(what, Buffer.from(sealed.data).toString("base64"));
     if (reply.refused) return { refused: reply.refused };
     // Before the first login the service has nothing, and refuses its key nothing.
     if (!reply.roster) return { refused: "not_set_up" };
@@ -60,6 +65,45 @@ async function there(read, print) {
 
 const failed = refused => refused === "stale" ? "The network changed at the same moment. Nothing was changed by this. Run it again."
   : `The service refused it (${refused}). Nothing was changed.`;
+const older = "The service is older than this command. Deploy it first. Nothing was changed.";
+
+// Check the public line before asking for the PIN. Only the service signs a
+// roster. A concurrent change leaves this command to be run again by hand.
+export async function house(line, getKeys, module, post, print) {
+  const bytes = Buffer.from(line);
+  const checked = load(module)("check house", bytes);
+  if (checked.kind !== "holds") {
+    print("The House line or its enrollment proof is invalid. Nothing was changed.");
+    return false;
+  }
+  const keys = getKeys();
+  if (!keys) {
+    print(`Nothing was changed. ${absent(keys, entry)}`);
+    return false;
+  }
+  if (Buffer.from(checked.data).toString("hex") !== keys.network) {
+    print("This House line belongs to another network. Nothing was changed.");
+    return false;
+  }
+  const { ask, newest } = asking(keys, module, post);
+  const call = await there(newest, print);
+  if (!call) return false;
+  const done = await ask(call, "change", "let house in", bytes);
+  if (done.refused) {
+    if (done.refused === "stale") print("Somebody else joined at the same moment. Run this again.");
+    else if (done.refused === "wrong") print("The sign-in service is too old for this. Deploy the updated service first.");
+    else if (["device_removed", "person_removed"].includes(done.refused)) print("House was removed. Use a fresh profile.");
+    else if (done.refused === "device_taken") print("These keys conflict with a member or device. Nothing was changed.");
+    else print(failed(done.refused));
+    return false;
+  }
+  if (done.call("let house in", bytes).kind !== "holds") {
+    print("The signed roster does not confirm this House. Check the network and run this again.");
+    return false;
+  }
+  print(done.already ? "House is already in the network." : "Added House to the network as an ordinary member.");
+  return true;
+}
 
 // Lets in the bridge of this line, or without a line removes the one there is.
 export async function bridge(line, keys, module, post, print) {
@@ -67,7 +111,6 @@ export async function bridge(line, keys, module, post, print) {
   const call = await there(newest, print);
   if (!call) return false;
   const [known] = lines(call("bridges").data);
-  const older = "The service is older than this command. Deploy it first. Nothing was changed.";
   if (line === undefined) {
     if (!known) print("There is no bridge. Nothing was changed.");
     else if (!known.yes) print("The bridge is removed already.");
@@ -148,21 +191,24 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const print = line => console.log(line);
   const rules = new URL("rules.wasm", import.meta.url);
   process.exitCode = 1;
-  const sizes = { "--remove": 2, "--bridge": 2, "--remove-bridge": 1 };
+  const sizes = { "--remove": 2, "--bridge": 2, "--remove-bridge": 1, "--house": 2 };
   if (args.length && sizes[args[0]] !== args.length) {
-    print("Use: node founder.mjs [--remove CODE | --bridge LINE | --remove-bridge]");
+    print("Use: node founder.mjs [--remove CODE | --bridge LINE | --remove-bridge | --house LINE]");
   }
   else if (!existsSync(rules)) print("rules.wasm is missing here. Make it first: ../tool/service-rules");
   else {
-    const keys = read();
-    if (!keys) print(`Nothing was changed. ${absent(keys, entry)}`);
-    else {
-      try {
+    try {
+      const module = new WebAssembly.Module(readFileSync(rules));
+      if (args[0] === "--house") {
+        if (await house(args[1], read, module, post, print)) process.exitCode = 0;
+      } else {
+        const keys = read();
         const run = args[0]?.endsWith("bridge") ? bridge : founder;
-        if (await run(args[1], keys, new WebAssembly.Module(readFileSync(rules)), post, print)) process.exitCode = 0;
-      } catch (error) {
-        print(`No answer that counts: ${error.cause?.code ?? error.message}. Run it again: it changes nothing twice.`);
+        if (!keys) print(`Nothing was changed. ${absent(keys, entry)}`);
+        else if (await run(args[1], keys, module, post, print)) process.exitCode = 0;
       }
+    } catch (error) {
+      print(`No answer that counts: ${error.cause?.code ?? error.message}. Run it again: it changes nothing twice.`);
     }
   }
 }

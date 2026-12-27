@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
 import '../core/core.dart' show FileRoom;
+import '../core/frb/api/folders.dart' show FolderListDto, MissingListDto;
 import '../core/note_desk.dart' show NotesCore;
 import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show PeerRoute, Chat, FolderReshare;
@@ -1374,13 +1375,17 @@ class _Picker extends StatefulWidget {
   State<_Picker> createState() => _PickerState();
 }
 
+/// Where a hit comes from. They stand in this order.
+enum _From { here, folders, messages }
+
 typedef _Hit = ({
+  _From from,
   String id,
   String title,
   String detail,
   IconData icon,
   UiEvent event,
-  // The title of a message, with the words that were looked for.
+  // The title of a message or a file of one, with the words marked.
   List<({String text, bool marked})>? pieces,
 });
 
@@ -1391,7 +1396,6 @@ class _PickerState extends State<_Picker> {
   final _scroll = ScrollController();
   String? _choice;
   PickerDialog? _lastQuery;
-  String? _firstFound;
 
   /// How many hits stand before the first message.
   int _above = 0;
@@ -1422,6 +1426,7 @@ class _PickerState extends State<_Picker> {
   Iterable<_Hit> _hits(UiState s, PickerDialog d, List<Chat> chats) sync* {
     for (final c in chats) {
       yield (
+        from: _From.here,
         id: ident('picker', c.id),
         title: c.name,
         detail: '',
@@ -1430,28 +1435,15 @@ class _PickerState extends State<_Picker> {
         pieces: null,
       );
     }
-    final query = d.query.trim().toLowerCase();
+    final query = d.query.trim().toLowerCase(), words = wordsOf(query);
     final all = d.filter == PickerFilter.all;
     if (all && query.isEmpty) return;
     final names = {for (final c in s.chats) c.id: s.labelName(c.id, c.name)};
-    if (!d.beside && (all || d.filter == PickerFilter.files)) {
-      for (final f in s.searchableFiles) {
-        final name = names[f.chat];
-        if (name == null || !f.filename.toLowerCase().contains(query)) continue;
-        yield (
-          id: ident('picker-file', f.chat, f.sender, f.id),
-          title: f.filename,
-          detail: name,
-          icon: Icons.attach_file,
-          event: ShowFiles(f.chat, first: keyOf(f)),
-          pieces: null,
-        );
-      }
-    }
     if (s.files.isOn && (all || d.filter == PickerFilter.files)) {
       for (final (key, name, detail) in s.filesPlaces) {
-        if (!'$name $detail'.toLowerCase().contains(query)) continue;
+        if (!hasWords('$name $detail', words)) continue;
         yield (
+          from: _From.here,
           id: ident('picker-files', key),
           title: name,
           detail: detail,
@@ -1462,6 +1454,7 @@ class _PickerState extends State<_Picker> {
       }
       if (!d.beside && s.files.can.share && 'share a folder…'.contains(query)) {
         yield (
+          from: _From.here,
           id: 'picker-share-folder',
           title: 'Share a folder…',
           detail: 'Files',
@@ -1471,28 +1464,64 @@ class _PickerState extends State<_Picker> {
         );
       }
     }
-    _firstFound = null;
-    for (final (:row, :marks) in s.search?.hits ?? const <FoundMessage>[]) {
+    if (s.foundFiles case (:final answer, :final rows)?) {
+      for (final row in rows) {
+        yield (
+          from: _From.folders,
+          id: ident('picker-found', row.share, row.path),
+          title: row.path.split('/').last,
+          detail: [
+            s.whereIsFile(row),
+            if (row.dateMs case final ms?) _day(ms),
+          ].join(' · '),
+          icon: Icons.insert_drive_file_outlined,
+          event: OpenFiles.at((share: row.share, path: row.path)),
+          pieces: null,
+        );
+      }
+      if (answer != null && answer.files > rows.length) {
+        yield (
+          from: _From.folders,
+          id: 'picker-found-all',
+          title: 'All ${fileCount(answer.files, 'file')} in shared folders',
+          detail: '',
+          icon: Icons.folder_outlined,
+          event: OpenFiles(allFilesPane, words: d.query.trim()),
+          pieces: null,
+        );
+      }
+    }
+    for (final hit in s.search?.hits ?? const <FoundMessage>[]) {
+      final (:row, :marks, :files) = hit;
       final name = names[row.chat];
       if (name == null || d.beside && row.chat == s.activeChat) continue;
-      final pieces = snippet(store.messageText(row), marks);
-      final id = ident('picker-message', row.chat, row.eventId ?? row.id);
-      _firstFound ??= id;
+      final pieces = [
+        if (!hit.isByFile)
+          ...snippet(store.messageText(row), marks)
+        else
+          for (final (n, (:name, :marks)) in files.indexed) ...[
+            if (n > 0) (text: ', ', marked: false),
+            ...markedName(name, marks),
+          ],
+      ];
       yield (
-        id: id,
+        from: _From.messages,
+        id: ident('picker-message', row.chat, row.eventId ?? row.id),
         title: [for (final p in pieces) p.text].join(),
         detail: [
           name,
           s.writerName(row),
-          if (row.ts case final ms?)
-            shortDay(ms, store.calendarOffset, now: store.wallClock()),
+          if (row.ts case final ms?) _day(ms),
         ].join(' · '),
-        icon: Icons.chat_bubble_outline,
+        icon: hit.isByFile ? Icons.attach_file : Icons.chat_bubble_outline,
         event: OpenFound(row),
         pieces: pieces,
       );
     }
   }
+
+  String _day(int ms) =>
+      shortDay(ms, store.calendarOffset, now: store.wallClock());
 
   void _choose(_Hit hit) {
     final event = hit.event;
@@ -1501,7 +1530,12 @@ class _PickerState extends State<_Picker> {
     store.dispatch(switch (event) {
       PickerChoose(:final chat) => PickerChoose(chat: chat, beside: beside),
       OpenFound(:final row) => OpenFound(row, beside: beside),
-      OpenFiles(:final key) => OpenFiles(key, beside: beside),
+      OpenFiles(:final key, :final words, :final path) => OpenFiles(
+        key,
+        beside: beside,
+        words: words,
+        path: path,
+      ),
       _ => event,
     });
   }
@@ -1524,13 +1558,21 @@ class _PickerState extends State<_Picker> {
     if (d != _lastQuery) {
       _lastQuery = d;
       _choice = matches.isEmpty || d.query.isEmpty
-          ? hits.where((hit) => hit.pieces == null).firstOrNull?.id
+          ? hits.where((hit) => hit.from == _From.here).firstOrNull?.id
           : null;
     }
-    _above = hits.where((hit) => hit.pieces == null).length;
-    // Answers only add at the end, so this stays the newest one.
-    if (_choice == null && _above == 0 && s.search?.answer != null) {
-      _choice = _firstFound;
+    _above = hits.where((hit) => hit.from != _From.messages).length;
+    // Once everything above it is answered nothing comes before the first hit.
+    if (hits.firstOrNull case final first? when _choice == null) {
+      final folders = s.foundFiles;
+      final isFirst = switch (first.from) {
+        _From.here => false,
+        _From.folders => folders?.answer != null,
+        _From.messages =>
+          (folders == null || folders.answer != null) &&
+              s.search?.answer != null,
+      };
+      if (isFirst) _choice = first.id;
     }
     final target = s.pickerTarget(matches);
     final automatic = target == null ? null : ident('picker', target);
@@ -1638,19 +1680,44 @@ class _PickerState extends State<_Picker> {
     );
   }
 
-  /// How far the search in the messages has come.
+  /// The folders whose newest list was not searched.
+  List<String> _unsearched(UiState s, List<MissingListDto> missing) {
+    String? said(String words, bool Function(MissingListDto) which) {
+      final all = [
+        for (final list in missing.where(which))
+          if (s.files.folder(list.share) case final folder?)
+            '${folder.name} from ${s.folderOwner(folder)}',
+      ];
+      if (all.isEmpty) return null;
+      final more = all.length > 3 ? ' and ${all.length - 3} more' : '';
+      return '$words: ${all.take(3).join(', ')}$more.';
+    }
+
+    bool isOlder(MissingListDto list) => list.list == FolderListDto.older;
+    return [
+      ?said('Not searched yet', (list) => !isOlder(list)),
+      ?said('Searched in an older list', isOlder),
+    ];
+  }
+
+  /// How far the search has come, by the table in `doc/design/search.md`.
   String? _progress(UiState s, PickerDialog d, {required bool none}) {
-    final search = s.search;
-    if (search == null) {
+    final search = s.search, folders = s.foundFiles;
+    final lists = folders?.answer?.missing ?? const <MissingListDto>[];
+    final unsearched = _unsearched(s, lists);
+    if (search == null && folders == null) {
       if (!none) return null;
       return d.filter == PickerFilter.messages
           ? 'Type a word to search all messages.'
           : 'No matches';
     }
-    final answer = search.answer;
+    final answer = search?.answer;
     if (answer?.failure case final why?) {
       final said = 'Could not search all messages: $why';
-      return search.hits.isEmpty ? '$said\nType again to retry.' : said;
+      return [
+        search!.hits.isEmpty ? '$said\nType again to retry.' : said,
+        ...unsearched,
+      ].join(' ');
     }
     String many(int n, String one, String more) =>
         n == 1 ? '1 $one' : '$n $more';
@@ -1659,12 +1726,14 @@ class _PickerState extends State<_Picker> {
         '${many(n, 'chat is', 'chats are')} still being prepared.',
       if (answer?.unreadable case final n? when n > 0)
         '${many(n, 'message', 'messages')} could not be read.',
+      ...unsearched,
     ];
-    final on = search.asking ? '…' : '.';
+    final on = search?.asking ?? false ? '…' : '.';
     final words = [
-      if (answer == null)
+      if (search != null && answer == null ||
+          folders != null && folders.answer == null)
         'Searching…'
-      else if (answer.more)
+      else if (answer != null && answer.more)
         if (answer.reachedMs case final ms?)
           'Searched back to ${monthOf(ms, store.calendarOffset)}$on'
         else

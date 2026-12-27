@@ -110,6 +110,30 @@ enum _Room {
   bool get isNarrow => index <= narrow.index;
 }
 
+enum _Part { list, bar }
+
+/// The list fills the pane and scrolls behind the bar. Its minimum height
+/// tells the list how much is clear, even when the buttons wrap.
+class _FilesLayout extends MultiChildLayoutDelegate {
+  @override
+  void performLayout(Size size) {
+    final width = BoxConstraints.tightFor(width: size.width);
+    var clear = size.height;
+    if (hasChild(_Part.bar)) {
+      final bar = layoutChild(_Part.bar, width);
+      clear -= bar.height;
+      positionChild(_Part.bar, Offset(0, clear));
+    }
+    layoutChild(
+      _Part.list,
+      width.copyWith(minHeight: max(0, clear), maxHeight: size.height),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_FilesLayout oldDelegate) => false;
+}
+
 /// A view of the shared folders. The states are in `doc/design/folders.md`,
 /// section 12.
 class FilesPane extends StatefulWidget {
@@ -138,7 +162,7 @@ class _FilesPaneState extends State<FilesPane> {
   final _top = GlobalKey(), _framed = GlobalKey();
   List<_Line> _lines = const [];
   FolderAnswerDto? _shown;
-  FilesFrame? _frame;
+  int _shows = 0;
   bool _typing = false;
 
   /// So wide may the end of a narrow line be.
@@ -223,10 +247,7 @@ class _FilesPaneState extends State<FilesPane> {
     }
   }
 
-  /// The room that the bar takes at the bottom.
-  double get _underBar => s.files.hasBar ? 90 * lineScale(context) : 0;
-
-  void _showFrame(FilesFrame frame, {required bool pinned}) {
+  void _showFrame(FilesFrame frame, double clear, {required bool pinned}) {
     if (!mounted || !_scroll.hasClients) return;
     final row = _offset(
       _lines,
@@ -237,10 +258,7 @@ class _FilesPaneState extends State<FilesPane> {
     final at = _scroll.position;
     final first = pinned ? row : row + header;
     // Above the bar, where there is room for both.
-    final last = min(
-      row + header + _rowHeight + _underBar - at.viewportDimension,
-      first,
-    );
+    final last = min(row + header + _rowHeight - clear, first);
     if (at.pixels > first) {
       _scroll.jumpTo(max(0, first));
     } else if (at.pixels < last) {
@@ -286,8 +304,6 @@ class _FilesPaneState extends State<FilesPane> {
       if (isButton) node.requestFocus();
       final ticks = keys.isShiftPressed && by.abs() == 1;
       store.dispatch(MoveFrame(id, by, ticks: ticks));
-      // Also a line that has the frame already may be out of sight.
-      setState(() => _frame = null);
       return KeyEventResult.handled;
     }
     if (event.character == '/') {
@@ -376,34 +392,40 @@ class _FilesPaneState extends State<FilesPane> {
         _lineEnd = box.maxWidth * .4;
         // Else the part above scrolls away with the lines.
         final pinned = box.maxHeight >= (room.isNarrow ? 620 : 460) * scale;
-        if (view.frame != _frame) {
-          _frame = view.frame;
-          if (_frame case final frame?) {
-            WidgetsBinding.instance.addPostFrameCallback(
-              (_) => _showFrame(frame, pinned: pinned),
-            );
-          }
-        }
         final details = s.filesDetails(id);
         final panel = details == null ? null : _details(details);
+        final overlay = room == _Room.wide ? null : panel;
+        final body = CustomMultiChildLayout(
+          delegate: _FilesLayout(),
+          children: [
+            LayoutId(
+              id: _Part.list,
+              child: LayoutBuilder(
+                builder: (context, bounds) =>
+                    _list(view, room, bounds, pinned: pinned),
+              ),
+            ),
+            if (overlay == null && s.files.hasBar)
+              LayoutId(
+                id: _Part.bar,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+                  child: Center(child: _bar()),
+                ),
+              ),
+          ],
+        );
         final list = Stack(
           children: [
-            Positioned.fill(child: _list(view, room, pinned: pinned)),
-            if (panel != null && room != _Room.wide)
+            Positioned.fill(child: ClipRect(child: body)),
+            if (overlay != null)
               Positioned(
                 top: 0,
                 bottom: 0,
                 right: 0,
                 left: room.isNarrow ? 0 : null,
                 width: room == _Room.half ? 290 * scale : null,
-                child: panel,
-              )
-            else if (s.files.hasBar)
-              Positioned(
-                left: 10,
-                right: 10,
-                bottom: 12,
-                child: Center(child: _bar()),
+                child: overlay,
               ),
           ],
         );
@@ -446,7 +468,21 @@ class _FilesPaneState extends State<FilesPane> {
     null => 'Its owner',
   };
 
-  Widget _list(FilesView view, _Room room, {required bool pinned}) {
+  Widget _list(
+    FilesView view,
+    _Room room,
+    BoxConstraints bounds, {
+    required bool pinned,
+  }) {
+    final underBar = bounds.maxHeight - bounds.minHeight;
+    if (view.shows != _shows) {
+      _shows = view.shows;
+      if (view.frame case final frame?) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _showFrame(frame, bounds.minHeight, pinned: pinned),
+        );
+      }
+    }
     final top = ColoredBox(
       key: _top,
       color: s.activeChat == id ? Lalia.bg : Lalia.inactivePane,
@@ -485,7 +521,7 @@ class _FilesPaneState extends State<FilesPane> {
               ),
             ),
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(side, 0, side, max(16, _underBar)),
+          padding: EdgeInsets.fromLTRB(side, 0, side, max(16, underBar)),
           sliver: SliverVariedExtentList.builder(
             itemCount: _lines.length,
             itemExtentBuilder: (i, _) =>

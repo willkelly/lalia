@@ -19,6 +19,7 @@ import 'support/long_chat.dart';
 import 'support/menu_gestures.dart';
 import 'support/note_gestures.dart';
 import 'support/poll_gestures.dart';
+import 'support/screen_devices.dart';
 import 'support/screen_world.dart';
 import 'support/search_gestures.dart';
 import 'support/seen.dart';
@@ -181,7 +182,48 @@ World _world(
   return World(tc, tester, features, seen, aims);
 }
 
-/// One history of at most [most] deeds. It says how many it had.
+/// Keep the edit open and leave each next deed to the history itself.
+class _Directed extends World {
+  _Directed(
+    TestCase tc,
+    WidgetTester tester,
+    List<ScreenFeature> features,
+    Seen seen,
+  ) : super(tc, tester, features, seen, {});
+
+  @override
+  bool goesOn() => false;
+
+  Future<void> perform(Device d, String name) {
+    final gestures = features.expand((f) => f.gestures);
+    return act(gestures.singleWhere((g) => g.name == name), d);
+  }
+
+  Future<void> besideEdit(Device d) async {
+    // Creating a channel at the start leaves the window in an empty chat.
+    if (ownLines(d).isEmpty) {
+      await const ChatGestures().begin(this, d);
+      compare();
+    }
+    await perform(d, 'change');
+    await perform(d, 'change the text');
+    await perform(d, 'open the notes');
+    await perform(d, 'new note');
+    await perform(d, 'write in a note');
+    // A first piece may not have ended the sentence.
+    if (d.held.word != null) await perform(d, 'write in a note');
+  }
+
+  Future<void> takeAlong(Device d) async {
+    final from = across(d);
+    await perform(from, 'post a film');
+    await perform(from, 'watch together');
+    await perform(from, 'pause or play for everyone');
+    await perform(d, 'take the film along that plays');
+  }
+}
+
+/// One history. It says how many random deeds followed its opening.
 Future<int> _play(
   World world, {
   required int most,
@@ -191,6 +233,7 @@ Future<int> _play(
 }) async {
   final World(:tc, :features) = world;
   final ownDevice =
+      world is _Directed ||
       tc.draw(booleans()) ||
       wantsSamePerson(features, world.wanted) && tc.draw(booleans());
   var steps = 0;
@@ -198,6 +241,7 @@ Future<int> _play(
     await world.start(ownDevice: ownDevice);
     await first?.call();
     world.compare();
+    if (most == 0) return steps;
     for (var n = tc.draw(integers(min: 1, max: most)); n > 0; n--) {
       await world.step();
       steps++;
@@ -226,6 +270,38 @@ void _shows(String name, int seed, {required bool all}) {
       addTearDown(close);
       final required = requiredOf(features), seen = Seen();
       final red = _shortest(seed);
+      // The usual rounds have missed both of these. Prove each on both
+      // devices before drawing, without moving the seeds of the batches.
+      if (all) {
+        await checkProperty(
+          (tc) => _saysWhatNobodyAwaits(() async {
+            for (final window in [true, false]) {
+              for (final note in [true, false]) {
+                final world = _Directed(tc, tester, features, seen);
+                await _play(
+                  world,
+                  most: 0,
+                  red: red,
+                  first: () async {
+                    final d = window ? world.window : world.other;
+                    if (note) {
+                      await world.besideEdit(d);
+                    } else {
+                      await world.takeAlong(d);
+                    }
+                    final row = note
+                        ? noteBesideEdit
+                        : 'take the film along that plays';
+                    expect(seen.missing({'$row ${d.name}': 1}), isEmpty);
+                  },
+                );
+              }
+            }
+          }),
+          testCases: 1,
+          seed: seed,
+        );
+      }
       var runs = 0, steps = 0;
       Future<void> histories(int count, Set<String> wanted) => checkProperty(
         (tc) => _saysWhatNobodyAwaits(() async {

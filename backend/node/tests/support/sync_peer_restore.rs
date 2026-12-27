@@ -512,6 +512,7 @@ impl History {
         if up {
             self.disconnect(t).await;
         }
+        self.check_ways_with(BTreeSet::new());
         self.features.films.close(self.peers[i].seed).await;
         let auto = self.run.auto(i);
         let (reopened, wiring) = reopen(self.peers.remove(i), auto, disk).await;

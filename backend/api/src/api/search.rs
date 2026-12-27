@@ -3,12 +3,22 @@
 use std::sync::Arc;
 
 use flutter_rust_bridge::frb;
-use lalia_node::search::{End, Hit, Pace, Search, Words};
+use lalia_node::search::{End, Hit, Pace, Place, Search, Words};
 use lalia_node::sync::app::{Directory, Window};
 use lalia_node::{AudienceId, ChatFeature};
 
 use super::{ItemRowDto, SessionRuntime, get_session, parse_hex32};
 use crate::view::item_row;
+
+/// Find in a loaded window. Each row contains the text and file names to
+/// check separately. No session, waiting or reading older messages.
+#[frb(sync)]
+pub fn match_loaded(query: String, rows: Vec<Vec<String>>) -> Vec<bool> {
+    let words = Words::new(&query);
+    rows.iter()
+        .map(|row| row.iter().any(|text| words.are_in(text)))
+        .collect()
+}
 
 /// A question, or the wish for more hits of the one before.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +31,28 @@ pub struct SearchDto {
     pub words: String,
     /// Empty: all chats.
     pub chats: Vec<String>,
+    pub place: SearchPlaceDto,
     /// Go on from the last answer to the same question. False: begin with the newest message.
     pub more: bool,
+}
+
+/// Where the words may stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchPlaceDto {
+    Texts,
+    /// In the names of the files of a message.
+    Files,
+    Both,
+}
+
+impl From<SearchPlaceDto> for Place {
+    fn from(place: SearchPlaceDto) -> Self {
+        match place {
+            SearchPlaceDto::Texts => Self::Texts,
+            SearchPlaceDto::Files => Self::Files,
+            SearchPlaceDto::Both => Self::Both,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +89,15 @@ pub struct SearchHitDto {
     /// As a window shows it now.
     pub row: ItemRowDto,
     /// Where the words stand in its text, from left to right, never overlapping.
+    /// None if the text was not asked for or does not have them all.
+    pub marks: Vec<MarkDto>,
+    /// Its files whose names have the words, if names were asked for.
+    pub files: Vec<FoundFileDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundFileDto {
+    pub name: String,
     pub marks: Vec<MarkDto>,
 }
 
@@ -75,6 +114,7 @@ pub struct MarkDto {
 pub(super) struct Asked {
     words: String,
     chats: Vec<String>,
+    place: Place,
     search: Search,
 }
 
@@ -125,6 +165,7 @@ impl SessionRuntime {
 
     fn search(&self, call: u64, asked: SearchDto) -> Option<SearchPageDto> {
         let words = Words::new(&asked.words);
+        let place = asked.place.into();
         if words.is_empty() {
             return Some(SearchPageDto::new(SearchStateDto::Done, None));
         }
@@ -135,8 +176,10 @@ impl SessionRuntime {
         if !self.waits(call) {
             return None;
         }
-        let same =
-            |last: &&Asked| asked.more && last.words == asked.words && last.chats == asked.chats;
+        let same = |last: &&Asked| {
+            asked.more
+                && (&last.words, &last.chats, last.place) == (&asked.words, &asked.chats, place)
+        };
         let before = last.as_ref().filter(same).cloned();
         let mut now = match before {
             Some(before) => before,
@@ -149,13 +192,14 @@ impl SessionRuntime {
                     })
                     .collect();
                 let search = if chats.is_empty() && !asked.chats.is_empty() {
-                    Search::new(words.clone(), [])
+                    Search::new(words.clone(), place, [])
                 } else {
-                    self.node.new_search(words.clone(), &chats).ok()?
+                    self.node.new_search(words.clone(), place, &chats).ok()?
                 };
                 Asked {
                     words: asked.words,
                     chats: asked.chats,
+                    place,
                     search,
                 }
             }
@@ -174,7 +218,7 @@ impl SessionRuntime {
         let hits = found.hits.into_iter();
         let page = SearchPageDto {
             hits: hits
-                .filter_map(|hit| self.hit(hit, &found.directory, &words))
+                .filter_map(|hit| self.hit(hit, &found.directory, &words, place))
                 .collect(),
             checked: number(now.search.checked),
             reached_ms: now.search.reached(),
@@ -189,7 +233,13 @@ impl SessionRuntime {
         })
     }
 
-    fn hit(&self, hit: Hit, names: &Directory, words: &Words) -> Option<SearchHitDto> {
+    fn hit(
+        &self,
+        hit: Hit,
+        names: &Directory,
+        words: &Words,
+        place: Place,
+    ) -> Option<SearchHitDto> {
         let mut window = Window {
             page: hit.page,
             directory: names.clone(),
@@ -197,14 +247,32 @@ impl SessionRuntime {
         let (row, at) = (window.page.rows.pop()?, window.page.places.pop()?);
         let (network, member) = (self.network_id, self.member_id);
         let row = item_row::<ChatFeature>(row, &at, &window, network, member, false);
-        let text = row.body.chat.as_ref().map_or("", |chat| &chat.text);
-        let marks = words.marks(text).into_iter().map(|at| MarkDto {
-            start: at.start,
-            end: at.end,
-        });
+        let marks = |text: &str| -> Vec<_> {
+            let marks = words.marks(text).into_iter();
+            marks
+                .map(|at| MarkDto {
+                    start: at.start,
+                    end: at.end,
+                })
+                .collect()
+        };
+        let chat = row.body.chat.as_ref()?;
+        let in_text = place != Place::Files && words.are_in(&chat.text);
+        let named = chat.files.iter().map(|file| &file.name);
+        let named = named.filter(|name| place != Place::Texts && words.are_in(name));
         Some(SearchHitDto {
             chat_id_hex: hex::encode(hit.chat.as_bytes()),
-            marks: marks.collect(),
+            marks: if in_text {
+                marks(&chat.text)
+            } else {
+                Vec::new()
+            },
+            files: named
+                .map(|name| FoundFileDto {
+                    name: name.clone(),
+                    marks: marks(name),
+                })
+                .collect(),
             row,
         })
     }

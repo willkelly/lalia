@@ -72,9 +72,15 @@ List<String> _wordsIn(String text) => [
   for (final m in RegExp(r'[A-Za-z0-9]+|[^\x00-\x7F]+').allMatches(text)) m[0]!,
 ];
 
-/// One or two words of a line, as a part of a word and in capitals too.
+/// One or two words of a line or of the name of its file, as a part of a word
+/// and in capitals too.
 String _question(World w, Device d) {
-  final words = _wordsIn(d.held.text(w.pick(d.held.found(const [])))!);
+  final files = d.held.found(const [], inText: false, files: w.fileNames);
+  final words = _wordsIn(
+    files.isNotEmpty && w.tc.draw(booleans())
+        ? w.fileNames[w.pick(files)]!
+        : d.held.text(w.pick(d.held.found(const [])))!,
+  );
   String one() {
     final word = w.pick(words);
     return switch (w.tc.draw(sampled(const ['whole', 'part', 'capitals']))) {
@@ -110,6 +116,17 @@ Future<void> _type(Device d, String words) async {
   }
 }
 
+/// The shared folders say on their own that they have nothing.
+Future<void> _answered(World w, Device d) async {
+  await w.quiet();
+  await w.until(
+    () => switch (d.store.state.foundFiles) {
+      (answer: null, rows: _) => 'the shared folders',
+      _ => null,
+    },
+  );
+}
+
 /// Opens the palette and asks. Another question can take the place of the
 /// first before that has its answer.
 Future<List<Deed>> _search(World w, Device d) async {
@@ -126,9 +143,32 @@ Future<List<Deed>> _search(World w, Device d) async {
     await _type(d, question);
   }
   w.note('${d.name}: search "$question"');
-  await w.quiet();
+  await _answered(w, d);
+  _compare(w, d, question);
+  final filter = w.tc.draw(
+    sampled([PickerFilter.all, PickerFilter.messages, PickerFilter.files]),
+  );
+  // What is not found there leaves nothing to open.
+  if (filter != PickerFilter.all && _found(w, d, question, filter).isNotEmpty) {
+    w.note('${d.name}: only ${filter.name}');
+    switch (d) {
+      case Windowed():
+        await d.tap(byId(ident('filter', filter.name)));
+        await d.tester.pumpAndSettle();
+      case Headless():
+        d.store.dispatch(PickerQuery(question, filter: filter));
+    }
+    await _answered(w, d);
+  }
   return _compare(w, d, question);
 }
+
+List<Deed> _found(World w, Device d, String question, PickerFilter filter) =>
+    d.held.found(
+      question.toLowerCase().split(' '),
+      inText: filter != PickerFilter.files,
+      files: filter == PickerFilter.messages ? const {} : w.fileNames,
+    );
 
 /// The list has what the person can read, and nothing else.
 List<Deed> _compare(World w, Device d, String question) {
@@ -138,7 +178,8 @@ List<Deed> _compare(World w, Device d, String question) {
   // The app asks on by itself until there is enough to scroll.
   final more = search.answer!.more;
   if (more) expect(hits.length, greaterThanOrEqualTo(50));
-  final all = d.held.found(words);
+  final filter = (d.store.state.dialog! as PickerDialog).filter;
+  final all = _found(w, d, question, filter);
   final found = more ? all.take(hits.length).toList() : all;
   expect(
     [for (final hit in hits) '${hit.row.chat} ${hit.row.text}'],
@@ -146,6 +187,27 @@ List<Deed> _compare(World w, Device d, String question) {
     reason: 'what "$question" finds on ${d.name}',
   );
   for (final (n, line) in found.indexed) {
+    // By its text it is found as a message, whatever its file is called.
+    final inText = words.every(d.held.text(line)!.toLowerCase().contains);
+    if (filter == PickerFilter.files || !inText) {
+      final name = w.fileNames[line]!;
+      expect(hits[n].isByFile, isTrue, reason: name);
+      final marked = markedName(name, hits[n].files.single.marks);
+      expect([for (final p in marked) p.text].join(), name);
+      final parts = {
+        for (final p in marked)
+          if (p.marked) p.text.toLowerCase(),
+      };
+      expect(parts, isNotEmpty);
+      expect(parts.every((m) => words.any(m.contains)), isTrue);
+      if (d is! Windowed) continue;
+      final tile = byId(_id(hits[n]));
+      if (tile.evaluate().isEmpty) continue;
+      final label = d.tester.getSemantics(tile).label.replaceAll(unseen, '');
+      expect(label, startsWith('$name, '));
+      w.seen.count('found by a file');
+      continue;
+    }
     final pieces = snippet(d.store.messageText(hits[n].row), hits[n].marks);
     final excerpt = d.held.excerpt(line);
     expect(
@@ -268,8 +330,10 @@ final _deleted = Gesture<void>(
       for (final l in _canGo(w, d))
         if (d.held.onScreen.contains(l.chat)) l,
     ]);
-    final text = d.held.text(line)!;
-    final word = _wordsIn(text).first;
+    final text = d.held.text(line)!, file = w.fileNames[line];
+    final word = _wordsIn(
+      file != null && w.tc.draw(booleans()) ? file : text,
+    ).first;
     await _palette(d);
     w.note('${d.name}: search "$word"');
     await _type(d, word);

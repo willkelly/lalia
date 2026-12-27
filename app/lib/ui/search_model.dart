@@ -92,14 +92,36 @@ class Jumped extends UiEvent {
   final String chat;
 }
 
+extension on SearchPlace {
+  SearchQuestion asked(String words, String? chat) =>
+      (words: words, chat: chat, place: this);
+}
+
 extension _Searching on UiState {
+  List<T> _matching<T>(
+    String query,
+    List<T> rows,
+    List<String> Function(T) fields,
+  ) {
+    if (rows.isEmpty) return rows;
+    final fits = matchWindow(query: query, rows: rows.map(fields).toList());
+    return [
+      for (final (i, row) in rows.indexed)
+        if (fits[i]) row,
+    ];
+  }
+
   SearchQuestion? get _asked => switch (dialog) {
     PickerDialog(:final query, :final chat, :final filter)
         when coreStopped == null &&
             core.findsMessages &&
-            (filter == PickerFilter.all || filter == PickerFilter.messages) &&
             query.trim().isNotEmpty =>
-      (words: query.trim(), chat: chat),
+      switch (filter) {
+        PickerFilter.all => SearchPlace.both,
+        PickerFilter.messages => SearchPlace.texts,
+        PickerFilter.files => SearchPlace.files,
+        PickerFilter.people || PickerFilter.channels => null,
+      }?.asked(query.trim(), chat),
     _ => null,
   };
 
@@ -139,13 +161,19 @@ extension _Searching on UiState {
       return;
     }
     if (now?.question != question) {
-      final words = wordsOf(question.words);
-      final fit = [
-        for (final hit in now?.hits ?? const <FoundMessage>[])
-          if ((question.chat ?? hit.row.chat) == hit.row.chat &&
-              hasWords(hit.row.text, words))
-            hit,
-      ];
+      // Only bridge the first screenful while the new search starts. The
+      // previous search may have paged through the entire history.
+      final fit = _matching<FoundMessage>(
+        question.words,
+        [
+          if (now != null && now.question.place == question.place)
+            for (final hit in now.hits.take(_hitsAhead))
+              if ((question.chat ?? hit.row.chat) == hit.row.chat) hit,
+        ],
+        (hit) => hit.isByFile
+            ? [for (final file in hit.files) file.name]
+            : [hit.row.text],
+      );
       return _askAnew(effects, question, hits: fit);
     }
     var next = now!;

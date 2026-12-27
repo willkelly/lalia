@@ -921,7 +921,7 @@ void main() {
               },
               'right' => () async {
                 core.readOnly = 'Not now.';
-                model.mayWrite = false;
+                model.readOnly = true;
                 core.push();
               },
               // A chat that is open or has a draft stays on the screen without
@@ -932,10 +932,9 @@ void main() {
                   await show(other);
                   store.dispatch(CloseItem(chat));
                   await tester.pump();
-                  model.pastings.single.gone = true;
-                } else {
-                  model.mayWrite = false;
+                  expect(store.state.isOpen(chat), isFalse);
                 }
+                model.withdrawn = chat;
                 core.chats = [
                   for (final c in core.chats)
                     if (c.id != chat) c,
@@ -1027,8 +1026,8 @@ void main() {
             case 'chat':
               await show(other);
             case 'right':
-              model.mayWrite = !model.mayWrite;
-              core.readOnly = model.mayWrite ? null : 'Not now.';
+              model.readOnly = !model.readOnly;
+              core.readOnly = model.readOnly ? 'Not now.' : null;
               core.push();
             case 'answer':
               what = await answer();
@@ -1104,6 +1103,22 @@ void main() {
           }
           await tester.pumpAndSettle();
           world.check('$system step $step: $what');
+          if (meanwhile == 'gone') {
+            final copies = model.putAside[chat];
+            expect(
+              store.state.chat(chat) != null,
+              copies != null,
+              reason: what,
+            );
+            if (copies != null) {
+              // The answer belongs to the closed chat. Read it there.
+              await show(chat);
+              await tester.pumpAndSettle();
+              final saved = store.state.conv(chat).otherDrafts;
+              expect(saved.map((d) => d.text), copies, reason: what);
+              world.check('$system step $step: reopened after $what');
+            }
+          }
           // The other steps need both chats.
           if (meanwhile == 'withdrawn' || meanwhile == 'gone') break;
           checkSent(what);

@@ -141,6 +141,23 @@ fn message(op: u32, input: &[u8]) -> Vec<u8> {
             let key = X25519Public::from_bytes(point.to_bytes());
             BridgeLine::Bridge(device, key).to_string().into_bytes()
         }
+        // A House line, optionally with a proof for another account.
+        12 => {
+            let member = if rest.is_empty() {
+                HouseLine::member(network, device)
+            } else {
+                MemberId::from_bytes(id(rest, 0))
+            };
+            let point = curve25519_dalek::MontgomeryPoint::mul_base_clamped([input[0] + 1; 32]);
+            let encryption = X25519Public::from_bytes(point.to_bytes());
+            let request = Request {
+                name: "House".into(),
+                device,
+                key: encryption,
+                proof: sign_device_enrollment(&key, network, member, encryption).unwrap(),
+            };
+            HouseLine::new(network, request).to_string().into_bytes()
+        }
         // Number of the roster, Discord's number, whether it has a name
         // already, then the two names with a line end between them.
         11 => {

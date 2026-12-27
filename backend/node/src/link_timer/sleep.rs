@@ -8,6 +8,8 @@ use tokio::sync::Notify;
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as platform;
+#[cfg(target_os = "macos")]
+pub(super) use mac::awake_ns;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

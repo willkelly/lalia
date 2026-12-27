@@ -4,14 +4,26 @@ import 'core.dart';
 import 'links.dart';
 import 'protocol.dart';
 
+/// Where the words may stand: in the text of a message, in the name of one of
+/// its files, or in either.
+enum SearchPlace { texts, files, both }
+
 /// What is asked for. Without a [chat] all of them are searched.
-typedef SearchQuestion = ({String words, String? chat});
+typedef SearchQuestion = ({String words, String? chat, SearchPlace place});
 
 /// A stretch of a text, in the units of Dart.
 typedef Mark = ({int start, int end});
 
-/// A message as a window shows it, and where the words stand in its text.
-typedef FoundMessage = ({Row row, List<Mark> marks});
+/// A name with the words, and where they stand in it.
+typedef FoundName = ({String name, List<Mark> marks});
+
+/// A message as a window shows it, and where the words stand in its text. If
+/// it has no [marks] there, it was found by the names of its [files].
+typedef FoundMessage = ({Row row, List<Mark> marks, List<FoundName> files});
+
+extension FoundIn on FoundMessage {
+  bool get isByFile => marks.isEmpty && files.isNotEmpty;
+}
 
 /// The next hits, newest first.
 class FoundPage {
@@ -39,14 +51,33 @@ class FoundPage {
   final int unreadable, preparing;
 }
 
+/// One answer for each loaded row. The words must fit within one field.
+typedef MatchWindow =
+    List<bool> Function({
+      required String query,
+      required List<List<String>> rows,
+    });
+
 /// A core that finds messages.
 abstract interface class SearchingCore implements Core {
+  /// The same comparison as [findMessages], without accessing the store.
+  MatchWindow get matchWindow;
+
   /// Null once a newer call has come. A question without words ends the one
   /// before.
   Future<FoundPage?> findMessages(
     SearchQuestion question, {
     required bool more,
   });
+}
+
+/// For the reference model, which has no native search.
+List<bool> referenceMatches({
+  required String query,
+  required List<List<String>> rows,
+}) {
+  final words = wordsOf(query);
+  return [for (final row in rows) row.any((text) => hasWords(text, words))];
 }
 
 /// The words of a question as they are compared here.
@@ -69,8 +100,17 @@ const _before = 16;
 List<({String text, bool marked})> snippet(
   MessageText message,
   List<Mark> marks,
+) => _marked(message.text, marks, message);
+
+/// Keep the whole file name, including anything resembling message markup.
+List<({String text, bool marked})> markedName(String name, List<Mark> marks) =>
+    _marked(name, marks, null);
+
+List<({String text, bool marked})> _marked(
+  String text,
+  List<Mark> marks,
+  MessageText? message,
 ) {
-  final text = message.text;
   final pieces = <({String text, bool marked})>[];
   void add(String text, {required bool marked}) {
     final line = text.replaceAll(RegExp(r'\s+'), ' ');
@@ -101,7 +141,8 @@ List<({String text, bool marked})> snippet(
   }
 
   // A match in any part of a sign marks the entire displayed label.
-  for (final sign in message.signs(hideSpoilers: true)) {
+  final signs = message?.signs(hideSpoilers: true) ?? const <MessageSign>[];
+  for (final sign in signs) {
     plain(sign.start);
     add(
       sign.label,
@@ -114,7 +155,7 @@ List<({String text, bool marked})> snippet(
   plain(text.length);
 
   final first = pieces.indexWhere((p) => p.marked);
-  if (first < 0) return pieces;
+  if (first < 0 || message == null) return pieces;
   final lead = [for (final p in pieces.take(first)) p.text].join().runes;
   if (lead.length <= _before) return pieces;
   final kept = String.fromCharCodes(lead.skip(lead.length - _before));

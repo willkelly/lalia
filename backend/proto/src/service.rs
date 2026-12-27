@@ -17,6 +17,9 @@ use minicbor::{Decode, Encode};
 pub const DOMAIN_CHANGE: &str = "lalia/roster-change/v1";
 pub const DOMAIN_READ: &str = "lalia/roster-read/v1";
 
+mod house;
+pub use house::HouseLine;
+
 /// What the login proved. Nothing here comes from the request.
 #[derive(Debug, Clone)]
 pub struct Login {
@@ -134,6 +137,17 @@ pub enum Change {
     Mirror {
         #[n(0)]
         channels: Vec<Mirror>,
+    },
+    /// Only the holder of the service key may admit House. The service
+    /// derives its member; the request cannot name a person.
+    #[n(10)]
+    LetHouseIn {
+        #[n(0)]
+        device: DeviceId,
+        #[n(1)]
+        key: X25519Public,
+        #[n(2)]
+        proof: DeviceEnrollmentProof,
     },
 }
 
@@ -441,7 +455,7 @@ impl Service {
 
     /// What the holder of the key sends, as `founder.mjs` does: a question for
     /// the newest roster, the removal of a device of the founder or of the
-    /// bridge, or the admission of a bridge.
+    /// bridge, or the admission of a bridge or House.
     pub fn by_key(&self, change: Option<Change>) -> Result<Unsigned, Refusal> {
         let network = self.state.network_id();
         let Some(change) = change else {
@@ -610,6 +624,12 @@ impl Service {
                 Change::LetBridgeIn { device, key } => {
                     signer::let_bridge_in(saved, body, device, key).map_err(Refusal::from)
                 }
+                Change::LetHouseIn { device, key, proof } => {
+                    if request.base != body.version {
+                        return Err(Refusal::Stale);
+                    }
+                    return self.house(device, key, proof);
+                }
                 Change::Create { .. }
                 | Change::Rename { .. }
                 | Change::Archive { .. }
@@ -676,7 +696,7 @@ impl Service {
                 self.record(device)?;
                 Wish::Request(TypedRosterRequest::RevokeDevice { device_id: device })
             }
-            Change::LetBridgeIn { .. } | Change::Mirror { .. } => {
+            Change::LetBridgeIn { .. } | Change::LetHouseIn { .. } | Change::Mirror { .. } => {
                 return Err(Refusal::NotAllowed);
             }
             Change::Approve { device, signature } => {

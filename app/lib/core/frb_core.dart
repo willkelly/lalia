@@ -1729,6 +1729,9 @@ class FrbCore
   int _searches = 0;
 
   @override
+  MatchWindow get matchWindow => matchLoaded;
+
+  @override
   Future<FoundPage?> findMessages(
     SearchQuestion question, {
     required bool more,
@@ -1741,10 +1744,18 @@ class FrbCore
         chats: [
           if (question.chat case final chat?) _state.toBackendChatId(chat),
         ],
+        place: switch (question.place) {
+          SearchPlace.texts => SearchPlaceDto.texts,
+          SearchPlace.files => SearchPlaceDto.files,
+          SearchPlace.both => SearchPlaceDto.both,
+        },
         more: more,
       ),
     );
     if (page == null) return null;
+    List<Mark> marks(List<MarkDto> all) => [
+      for (final m in all) (start: m.start, end: m.end),
+    ];
     return FoundPage(
       hits: [
         for (final hit in page.hits)
@@ -1756,7 +1767,11 @@ class FrbCore
               case final row?)
             (
               row: row,
-              marks: [for (final m in hit.marks) (start: m.start, end: m.end)],
+              marks: marks(hit.marks),
+              files: [
+                for (final file in hit.files)
+                  (name: file.name, marks: marks(file.marks)),
+              ],
             ),
       ],
       more: page.state == SearchStateDto.more,
@@ -2277,16 +2292,37 @@ class FrbCore
   ValueListenable<Map<String, FolderAnswerDto>> get folderAnswers =>
       _folderAnswers;
 
+  // Each call replaces all views in arrival order. Wait for the node to
+  // accept one before sending the newest, even if that closes every view.
+  bool _sendingViews = false;
+  List<FolderViewAskDto>? _nextFolderViews;
+  bool get _canShowFolders =>
+      _state.phase == FrbAdapterPhase.live && _fault == null;
+
   @override
-  void showFolderViews(List<FolderViewAskDto> views) => unawaited(
-    doShowFolderViews(sessionId: opened.sessionId, views: views).onError((
-      error,
-      trace,
-    ) {
+  void showFolderViews(List<FolderViewAskDto> views) {
+    if (!_canShowFolders) return;
+    _nextFolderViews = List.of(views);
+    if (!_sendingViews) unawaited(_sendFolderViews());
+  }
+
+  Future<void> _sendFolderViews() async {
+    _sendingViews = true;
+    try {
+      while (_canShowFolders) {
+        final views = _nextFolderViews;
+        if (views == null) break;
+        _nextFolderViews = null;
+        await doShowFolderViews(sessionId: opened.sessionId, views: views);
+      }
+    } on Object catch (error, trace) {
       // The views are the app's own, so nothing the person does helps.
-      if (_closing == null) _failed(error ?? 'no reason', trace);
-    }),
-  );
+      if (_canShowFolders) _failed(error, trace);
+    } finally {
+      _nextFolderViews = null;
+      _sendingViews = false;
+    }
+  }
 
   @override
   FileUse? useOf(FolderFileDto row) => switch (row.file) {

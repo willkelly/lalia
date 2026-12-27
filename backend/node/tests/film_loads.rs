@@ -87,6 +87,8 @@ enum Op {
     GiveUp(u64, u32),
     /// So many jumps, each one before the last has ended.
     Restless(u64),
+    /// A fresh film and 65 interrupted reads, all beyond the first pieces.
+    Interrupted,
     Close,
     /// The film is closed and opened again.
     Reopen,
@@ -173,7 +175,7 @@ struct World {
     seen: BTreeMap<&'static str, u32>,
 }
 
-type News = [watch::Receiver<u64>; 2];
+type News = [watch::Receiver<u64>; 3];
 
 async fn pass(from: &mut Device, to: &Device) {
     if let State::Waiting { due_ms } = from.contact(to) {
@@ -298,12 +300,13 @@ impl World {
 
     /// What has changed since then is news.
     fn news(&self) -> News {
-        [&self.watcher, &self.givers[1]].map(|device| device.node.watch_files())
+        let [a, b] = &self.givers;
+        [&self.watcher, a, b].map(|device| device.node.watch_files())
     }
 
     /// The devices go on until one of them has something new.
     async fn step(&mut self, files: &mut News) {
-        let [files, other] = files;
+        let [files, sender, other] = files;
         let [a, b] = &mut self.givers;
         let w = &mut self.watcher;
         pass(b, a).await;
@@ -321,6 +324,7 @@ impl World {
             () = b.changed() => {}
             () = w.changed() => {}
             r = files.changed() => r.unwrap(),
+            r = sender.changed() => r.unwrap(),
             r = other.changed() => r.unwrap(),
         }
     }
@@ -661,6 +665,15 @@ impl World {
                     self.see("given up");
                 }
             }
+            Op::Interrupted => {
+                // Withhold the rest until every jump has actually waited.
+                for n in 1..=65 {
+                    let at = (5 << 20) - n * PIECE;
+                    assert!(self.give_up(at, 1).await, "jump {n} did not wait");
+                }
+                self.see("more jumps than one connection answers");
+                self.read(size() - 1, 1).await;
+            }
             Op::Restless(jumps) => {
                 if self.film.is_none() {
                     return;
@@ -798,13 +811,14 @@ impl World {
         })
         .await;
         if self.is_here() {
-            let sender = &self.givers[0].node;
-            let states = sender.files(&chats()).into_iter().map(|(_, state)| state);
-            let alone = states.filter(|state| *state == FileState::OnlyHere).count();
-            assert!(
-                alone < 2,
-                "it was given in full, and the sender does not say so"
-            );
+            // The last bytes can arrive before the sender shows that it gave them.
+            self.until("the sender says that it gave the film", |w| {
+                let sender = &w.givers[0].node;
+                let states = sender.files(&chats()).into_iter().map(|(_, state)| state);
+                let alone = states.filter(|state| *state == FileState::OnlyHere).count();
+                alone < 2
+            })
+            .await;
         }
         if self.film.is_some() {
             for at in [0, size() / 2, size() - 1] {
@@ -818,9 +832,7 @@ impl World {
 #[test]
 fn a_film_plays_while_it_loads() {
     let mut counts = BTreeMap::<&str, u32>::new();
-    Hegel::new(|tc| {
-        let both = tc.draw(gs::booleans());
-        let (first, ops) = draw(&tc, both);
+    let mut play = |both, first, ops: Vec<Op>| {
         let dir = tempfile::Builder::new().prefix("lalia").tempdir().unwrap();
         worker::run(async {
             let mut world = World::new(dir.path(), both, first).await;
@@ -847,6 +859,13 @@ fn a_film_plays_while_it_loads() {
                 worker::shutdown(&device.node, "device").await;
             }
         });
+    };
+    // Random jumps can all come after a close or find the bytes already here.
+    play(false, 0, vec![Op::Open(0), Op::Interrupted]);
+    Hegel::new(|tc| {
+        let both = tc.draw(gs::booleans());
+        let (first, ops) = draw(&tc, both);
+        play(both, first, ops);
     })
     .settings(Settings::new().test_cases(40))
     .run();

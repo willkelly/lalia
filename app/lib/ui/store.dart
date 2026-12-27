@@ -52,7 +52,12 @@ class Store extends ChangeNotifier {
     SessionDrafts? drafts,
   }) : klipy = klipy ?? Klipy.fromEnvironment(),
        _displayOnly = false,
-       _state = UiState(clientId: clientId),
+       _state = UiState(
+         clientId: clientId,
+         matchWindow: core is SearchingCore
+             ? core.matchWindow
+             : referenceMatches,
+       ),
        now = clock ?? _monotonic() {
     final storage = drafts ?? draftsFor(core);
     _drafts = storage == null ? null : _DraftQueue(this, storage);
@@ -206,7 +211,10 @@ class Store extends ChangeNotifier {
       wallClock = owner.wallClock,
       calendarOffset = owner.calendarOffset,
       player = null,
-      _state = UiState(clientId: owner.state.clientId) {
+      _state = UiState(
+        clientId: owner.state.clientId,
+        matchWindow: owner.state.matchWindow,
+      ) {
     _drafts = null;
     _state
       ..core = pane
@@ -1459,7 +1467,7 @@ class Store extends ChangeNotifier {
     FoundPage? page;
     try {
       page = await from.findMessages(
-        asked.question ?? (words: '', chat: null),
+        asked.question ?? (words: '', chat: null, place: SearchPlace.texts),
         more: asked.more,
       );
     } on Object catch (e) {

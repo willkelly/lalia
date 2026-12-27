@@ -690,67 +690,151 @@ async fn says(word: Option<&'static str>) -> (ServiceClient, watch::Receiver<u32
     (ServiceClient::new(&address, patience).unwrap(), asked)
 }
 
-/// The first refusal of a relay is a question to the service, and more of them
-/// are none. Only its word for a removed device ends the watch. A silent one does
-/// not hold it when the node closes.
+// Only a network that the service made has somebody to ask.
+fn service_roster(version: u64, devices: &[(u8, bool)]) -> lalia::SignedEnvelope {
+    let any = peers::roster(version, devices, &[1]);
+    let mut body: RosterBody = lalia::decode_cbor(&any.payload).unwrap();
+    body.audiences[0].audience_id = general(body.network_id);
+    sign_roster(&peers::key(peers::SERVICE), &body).unwrap()
+}
+
+/// A roster can be announced on the same turn that starts a question.
+/// The next announcement is always after that question has finished.
+async fn questions(
+    node: &Node,
+    devices: &[(u8, bool)],
+    news: &mut mpsc::UnboundedReceiver<News>,
+    asked: &watch::Receiver<u32>,
+) -> u32 {
+    for _ in 0..2 {
+        let next = node.trust().unwrap().roster().version() + 1;
+        node.apply_roster(service_roster(next, devices))
+            .await
+            .unwrap();
+        assert_eq!(news.recv().await, Some(News::Roster));
+    }
+    *asked.borrow()
+}
+
+/// The bridge and House ask on the first and last route and on each refusal
+/// until answered. Only the word for a removal ends the watch.
 #[test]
-fn a_bridge_asks_once_when_a_relay_refuses_it() {
+fn watching_the_service_for_bridge_and_house() {
+    block_on(async {
+        let site = Site::new([Mode::Works; 3]).await;
+        let relays = site.relays();
+        let endpoint = relay_only(&relays, 1).bind().await.unwrap();
+        let (transport, mut dials) = peers::transport();
+        let time = Arc::new(Time::default());
+        let setup = peers::setup(1, endpoint, transport, memory(), time.clone());
+        let node = Node::open_with_relays(setup, relays).await.unwrap();
+        let devices = &[(1, true), (2, true), (3, true)];
+        node.apply_roster(service_roster(1, devices)).await.unwrap();
+        let (service, asked) = says(Some("device_unknown")).await;
+        let (tell, mut news) = mpsc::unbounded_channel();
+        let watch = node.clone().watch_service(Some(service), move |new| {
+            tell.send(new).unwrap();
+        });
+        let watch = tokio::spawn(watch.unwrap());
+        let mut state = node.watch_state();
+        let routes = || {
+            node.channels(&[], |_| Default::default())
+                .unwrap()
+                .routes
+                .len()
+        };
+        let mut links = Vec::new();
+        assert_eq!(questions(&node, devices, &mut news, &asked).await, 0);
+        for (count, expected) in [(1, 1), (2, 1), (1, 1), (0, 2)] {
+            if count > links.len() {
+                let dial = dials.recv().await.unwrap();
+                let (socket, far) = peers::healthy(dial.handle.peer).await;
+                assert!(dial.reply.send(Ok(socket)).is_ok());
+                links.push(far);
+            } else {
+                drop(links.pop().unwrap());
+            }
+            while routes() != count {
+                state.changed().await.unwrap();
+            }
+            assert_eq!(questions(&node, devices, &mut news, &asked).await, expected);
+        }
+        peers::shutdown(&node, &time).await;
+        drop(node);
+        watch.await.unwrap();
+    });
     for (word, ends) in [
         (Some("device_unknown"), false),
         (Some("device_removed"), true),
+        (Some("person_removed"), true),
         (None, false),
     ] {
         block_on(async {
-            let site = Site::new([Mode::Refuses, Mode::Refuses, Mode::Works]).await;
+            let site = Site::new([Mode::Fails, Mode::Down, Mode::Works]).await;
             let (service, asked) = says(word).await;
             let relays = site.relays();
             let endpoint = relay_only(&relays, 1).bind().await.unwrap();
+            let (found, mut checks) = watch::channel(Vec::new());
             let transport = Arc::new(Checks {
                 endpoint: endpoint.clone(),
-                found: watch::channel(Vec::new()).0,
+                found,
                 fickle: Mutex::default(),
             });
             let time = Arc::new(Time::default());
-            let mut due = time.due.subscribe();
             let setup = peers::setup(1, endpoint, transport, memory(), time.clone());
             let node = Node::open_with_relays(setup, relays).await.unwrap();
-            // Only a network that the service made has somebody to ask.
-            let roster = |version| {
-                let any = peers::roster(version, &[(1, true)], &[1]);
-                let mut body: RosterBody = lalia::decode_cbor(&any.payload).unwrap();
-                body.audiences[0].audience_id = general(body.network_id);
-                sign_roster(&peers::key(peers::SERVICE), &body).unwrap()
-            };
-            node.apply_roster(roster(1)).await.unwrap();
+            let devices = &[(1, true)];
+            node.apply_roster(service_roster(1, devices)).await.unwrap();
+            checks.wait_for(|all| *all == [Some(false)]).await.unwrap();
             let (tell, mut news) = mpsc::unbounded_channel();
             let watch = node.clone().watch_service(Some(service), move |new| {
                 tell.send(new).unwrap();
             });
             let watch = tokio::spawn(watch.unwrap());
             let mut state = node.watch_state();
-            // The later ones come with the checks, so the clock goes to each.
-            while refusals(&node) < 3 {
-                tokio::select! {
-                    changed = state.changed() => changed.unwrap(),
-                    at = due.wait_for(|&at| at > *time.now.borrow()) => {
-                        let at = *at.unwrap();
-                        time.now.send_replace(at);
+            site.0[0].set(Mode::Refuses);
+            let mut expected = 1;
+            for count in 1..=3 {
+                node.device_registered();
+                while refusals(&node) < count {
+                    state.changed().await.unwrap();
+                }
+                if !ends {
+                    if word.is_none() {
+                        expected = count;
                     }
+                    assert_eq!(questions(&node, devices, &mut news, &asked).await, expected);
                 }
             }
             if ends {
                 let end = News::End(SAYS_REMOVED.into());
                 assert_eq!(news.recv().await, Some(end));
-            } else {
-                // It takes this after the answer, and has seen all refusals.
-                asked.clone().wait_for(|&asked| asked > 0).await.unwrap();
-                node.apply_roster(roster(2)).await.unwrap();
-                assert_eq!(news.recv().await, Some(News::Roster));
+            } else if word.is_some() {
+                // An admission clears the answer. Only a new refusal asks again.
+                site.0[0].set(Mode::Works);
+                node.device_registered();
+                while refusals(&node) != 0 {
+                    state.changed().await.unwrap();
+                }
+                assert_eq!(questions(&node, devices, &mut news, &asked).await, 1);
+                let mut maps = maps(&node);
+                site.0[0].set(Mode::Refuses);
+                maps.wait_for(|all| all.iter().any(|urls| !urls.contains(&site.url(0))))
+                    .await
+                    .unwrap();
+                if refusals(&node) == 0 {
+                    node.device_registered();
+                }
+                while refusals(&node) == 0 {
+                    state.changed().await.unwrap();
+                }
+                expected = 2;
+                assert_eq!(questions(&node, devices, &mut news, &asked).await, expected);
             }
             peers::shutdown(&node, &time).await;
             drop(node);
             watch.await.unwrap();
-            assert_eq!(*asked.borrow(), 1);
+            assert_eq!(*asked.borrow(), expected);
         });
     }
 }

@@ -654,6 +654,7 @@
   variant lalia_proto::service::Change::Archive { id: crate::ids::AudienceId, archived: bool }
   variant lalia_proto::service::Change::Create { id: crate::ids::AudienceId, name: String }
   variant lalia_proto::service::Change::LetBridgeIn { device: crate::ids::DeviceId, key: crate::ids::X25519Public }
+  variant lalia_proto::service::Change::LetHouseIn { device: crate::ids::DeviceId, key: crate::ids::X25519Public, proof: crate::roster::DeviceEnrollmentProof }
   variant lalia_proto::service::Change::LetIn { member: crate::ids::MemberId }
   variant lalia_proto::service::Change::Mirror { channels: Vec<crate::signer::Mirror> }
   variant lalia_proto::service::Change::Remove { member: crate::ids::MemberId }
@@ -984,6 +985,7 @@ impl Clone for lalia_proto::service::Access
 impl Clone for lalia_proto::service::BridgeLine
 impl Clone for lalia_proto::service::Change
 impl Clone for lalia_proto::service::ChangeRequest
+impl Clone for lalia_proto::service::HouseLine
 impl Clone for lalia_proto::service::Input
 impl Clone for lalia_proto::service::Login
 impl Clone for lalia_proto::service::ReadRequest
@@ -1287,6 +1289,7 @@ impl Debug for lalia_proto::service::Answer
 impl Debug for lalia_proto::service::BridgeLine
 impl Debug for lalia_proto::service::Change
 impl Debug for lalia_proto::service::ChangeRequest
+impl Debug for lalia_proto::service::HouseLine
 impl Debug for lalia_proto::service::Login
 impl Debug for lalia_proto::service::ReadRequest
 impl Debug for lalia_proto::service::Refusal
@@ -1462,6 +1465,7 @@ impl Display for lalia_proto::dm::DmError
 impl Display for lalia_proto::dm::DmRecoveryError
 impl Display for lalia_proto::link::FrameError
 impl Display for lalia_proto::service::BridgeLine
+impl Display for lalia_proto::service::HouseLine
 impl Display for lalia_proto::wire::RecordTooLarge
 impl Display for lalia_proto::wire::WireError
 impl Drop for lalia_proto::sender_keys::SymmetricKey
@@ -2687,6 +2691,12 @@ pub lalia_proto::sender_keys::SymmetricKey::fn key_id(self: &Self) -> KeyId
 pub lalia_proto::sender_keys::X25519Secret::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::sender_keys::X25519Secret::fn public_key(self: &Self) -> X25519Public
 pub lalia_proto::service::BridgeLine::fn read(text: &str) -> Option<Self>
+pub lalia_proto::service::HouseLine::fn ask(self: &Self, service: &Service) -> Result<Answer, Refusal>
+pub lalia_proto::service::HouseLine::fn change(self: &Self, network: NetworkId) -> Result<Change, Refusal>
+pub lalia_proto::service::HouseLine::fn member(network: NetworkId, device: DeviceId) -> MemberId
+pub lalia_proto::service::HouseLine::fn network(self: &Self) -> NetworkId
+pub lalia_proto::service::HouseLine::fn new(network: NetworkId, request: Request) -> Self
+pub lalia_proto::service::HouseLine::fn read(text: &str) -> Option<Self>
 pub lalia_proto::service::Refusal::fn word(self: &Self) -> &'static str
 pub lalia_proto::service::Service::fn ask(self: &Self, login: &Login) -> Result<Option<&str>, Refusal>
 pub lalia_proto::service::Service::fn bridges(self: &Self) -> Vec<(DeviceId, bool)>
@@ -2944,6 +2954,7 @@ pub struct lalia_proto::sender_keys::SenderKeyState
 pub struct lalia_proto::sender_keys::SymmetricKey
 pub struct lalia_proto::sender_keys::X25519Secret
 pub struct lalia_proto::service::ChangeRequest
+pub struct lalia_proto::service::HouseLine
 pub struct lalia_proto::service::Login
 pub struct lalia_proto::service::ReadRequest
 pub struct lalia_proto::service::Request
@@ -3040,6 +3051,7 @@ pub use lalia_proto::live::Told (= wire::Told)
 pub use lalia_proto::live::Voice (= wire::Voice)
 pub use lalia_proto::live::Waits (= film::Waits)
 pub use lalia_proto::live::What (= wire::What)
+pub use lalia_proto::service::HouseLine (= house::HouseLine)
 pub use lalia_proto::sync::Ack (= frame::Ack)
 pub use lalia_proto::sync::Credit (= transfer::Credit)
 pub use lalia_proto::sync::Head (= frame::Head)

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use lalia_contract::{FileRef, Projection};
+use lalia_proto::chat::AuthorId;
 use lalia_proto::files::{FolderFile, ListedFile, MAX_LIST_BYTES};
 use lalia_proto::folders::{FolderList, FolderState};
 use lalia_proto::ids::{AudienceId, BlobHash};
@@ -25,6 +26,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::CoreStore;
 use crate::db::{Connection, Statement};
 use crate::files::{self, Bytes, FileKey, FileRow, OwnPath, PathState};
+use crate::registry::FeatureRegistry;
 use crate::schema::read_u64;
 
 /// `listed`: the list that went out has the file with this hash.
@@ -33,6 +35,7 @@ use crate::schema::read_u64;
 /// `follow_skip` names what a follow leaves alone, by the path of the follow.
 /// The use in `files` with the letter of `SEEN` says which list was seen last.
 pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS shares (chat BLOB NOT NULL, share BLOB PRIMARY KEY, root TEXT NOT NULL, looked INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS share_volumes (share BLOB PRIMARY KEY, volume BLOB NOT NULL) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS shared_files (share BLOB NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, time INTEGER NOT NULL, hash BLOB, listed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(share,path)) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_shared_files_hash ON shared_files(hash) WHERE hash IS NOT NULL;
          CREATE TABLE IF NOT EXISTS loaded_folders (share BLOB PRIMARY KEY, folder TEXT NOT NULL) WITHOUT ROWID;
@@ -42,8 +45,9 @@ pub(crate) const TABLES: &str = "CREATE TABLE IF NOT EXISTS shares (chat BLOB NO
          CREATE TABLE IF NOT EXISTS folder_wishes (chat BLOB NOT NULL, share BLOB NOT NULL, path TEXT NOT NULL, PRIMARY KEY(share,path)) WITHOUT ROWID;";
 /// The share x'' is a folder that the person has looked at and not shared
 /// yet. It does not outlive the app.
-pub(crate) const CLEAR: &str =
-    "DELETE FROM shares WHERE share=x''; DELETE FROM shared_files WHERE share=x'';";
+pub(crate) const CLEAR: &str = "DELETE FROM shares WHERE share=x'';
+    DELETE FROM share_volumes WHERE share=x'';
+    DELETE FROM shared_files WHERE share=x'';";
 
 /// The length of the key of a share.
 const SHARE: usize = 48;
@@ -352,10 +356,31 @@ fn lists(db: &Connection, chat: AudienceId, share: &[u8]) -> Result<Vec<FileRow>
     files::uses_of_item(db, chat, FeatureLabel::Folders, &[share, &[LIST]].concat())
 }
 
+fn folder(
+    db: &Connection,
+    registry: &FeatureRegistry,
+    author: Option<AuthorId>,
+    chat: AudienceId,
+    share: &[u8],
+) -> Result<Option<FolderState>> {
+    if share.is_empty() || !crate::changes::is_readable(db, chat)? {
+        return Ok(None);
+    }
+    let label = FeatureLabel::Folders;
+    let mut reader = crate::effective::Statements::new(db);
+    let history = reader.load(registry, chat, label, share, None)?;
+    let shown = history.project(registry, label, share, author);
+    let Ok(Some(shown)) = shown else {
+        return Ok(None);
+    };
+    Ok(decode(&shown.view.data).ok())
+}
+
 /// Where the files lay is forgotten with the next clearing, unless something
 /// else names them.
 fn forget(db: &Connection, share: &[u8]) -> Result<bool> {
     let was = db.execute("DELETE FROM shares WHERE share=?1", [share])? > 0;
+    db.execute("DELETE FROM share_volumes WHERE share=?1", [share])?;
     db.execute("DELETE FROM shared_files WHERE share=?1", [share])?;
     Ok(was)
 }
@@ -363,6 +388,7 @@ fn forget(db: &Connection, share: &[u8]) -> Result<bool> {
 /// This device has just made this share: the folder that was looked at is it.
 pub(crate) fn shared(db: &Connection, share: &[u8]) -> Result<()> {
     db.execute("UPDATE shares SET share=?1 WHERE share=x''", [share])?;
+    db.execute("UPDATE share_volumes SET share=?1 WHERE share=x''", [share])?;
     db.execute("UPDATE shared_files SET share=?1 WHERE share=x''", [share])?;
     Ok(())
 }
@@ -405,6 +431,7 @@ impl CoreStore {
         &mut self,
         chat: AudienceId,
         root: &str,
+        volume: Option<&[u8]>,
         files: &[SharedFile],
         looked_ms: i64,
     ) -> Result<()> {
@@ -414,6 +441,12 @@ impl CoreStore {
             "INSERT INTO shares(chat,share,root,looked) VALUES(?1,x'',?2,?3)",
             params![chat.as_bytes(), root, looked_ms],
         )?;
+        if let Some(volume) = volume {
+            tx.execute(
+                "INSERT INTO share_volumes(share,volume) VALUES(x'',?1)",
+                [volume],
+            )?;
+        }
         save(&tx, b"", root, files, &[])?;
         self.wakes.commit(tx)
     }
@@ -437,6 +470,29 @@ impl CoreStore {
             })
         })?;
         Ok(shares.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn share_root(&self, share: &[u8]) -> Result<Option<String>> {
+        let sql = "SELECT root FROM shares WHERE share=?1 AND share<>x''";
+        Ok(self.conn.query_row(sql, [share], |r| r.get(0)).optional()?)
+    }
+
+    /// The first disk the system could identify, also for an older share.
+    /// A look and a list can both have asked, and the share may have ended
+    /// while the disk was answering.
+    pub fn share_volume(&mut self, share: &[u8], found: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT volume FROM share_volumes WHERE share=?1";
+        let known = self.conn.query_row(sql, [share], |r| r.get(0)).optional()?;
+        if known.is_none()
+            && let Some(volume) = found
+        {
+            let saved = self.conn.execute(
+                "INSERT INTO share_volumes(share,volume) SELECT share,?2 FROM shares WHERE share=?1",
+                params![share, volume],
+            )?;
+            return Ok((saved > 0).then(|| volume.to_vec()));
+        }
+        Ok(known)
     }
 
     /// Everything in a folder, sorted by path.
@@ -586,17 +642,7 @@ impl CoreStore {
     /// What this device knows of a share. None if it is not here or may not
     /// be read.
     pub fn folder(&self, chat: AudienceId, share: &[u8]) -> Result<Option<FolderState>> {
-        if share.is_empty() || !self.is_readable(chat)? {
-            return Ok(None);
-        }
-        let label = FeatureLabel::Folders;
-        let mut reader = crate::effective::Statements::new(&self.conn);
-        let history = reader.load(&self.registry, chat, label, share, None)?;
-        let shown = history.project(&self.registry, label, share, self.local_author());
-        let Ok(Some(shown)) = shown else {
-            return Ok(None);
-        };
-        Ok(decode(&shown.view.data).ok())
+        folder(&self.conn, &self.registry, self.local_author(), chat, share)
     }
 
     /// Every share that is known in a chat that may be read, also a stopped one.
@@ -1079,31 +1125,34 @@ impl CoreStore {
         share: &[u8],
         newest: BlobHash,
     ) -> Result<()> {
-        self.drop_lists(chat, share, |row| row.file.hash != newest)
+        let author = self.local_author();
+        let tx = self.conn.transaction()?;
+        let mut older = lists(&tx, chat, share)?;
+        older.retain(|row| row.file.hash != newest);
+        if older.is_empty() {
+            return Ok(());
+        }
+        // The entry may have changed while the list was being read. On the
+        // sharing device another list may even precede its entry: only
+        // `correct` can tell which lists that entry replaces.
+        let Some(state) = folder(&tx, &self.registry, author, chat, share)? else {
+            return Ok(());
+        };
+        if state.device == self.sync.local() || state.list.map(|l| l.hash) != Some(newest) {
+            return Ok(());
+        }
+        for row in older {
+            files::remove(&tx, &row.key)?;
+        }
+        self.wakes.commit(tx)?;
+        self.wakes.files_changed();
+        Ok(())
     }
 
     /// The entry that names this list was refused.
     pub fn withdraw_list(&mut self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()> {
-        self.drop_lists(chat, share, |row| row.file.hash == hash)
-    }
-
-    fn drop_lists(
-        &mut self,
-        chat: AudienceId,
-        share: &[u8],
-        goes: impl Fn(&FileRow) -> bool,
-    ) -> Result<()> {
-        let mut uses = lists(&self.conn, chat, share)?;
-        uses.retain(goes);
-        if uses.is_empty() {
-            return Ok(());
-        }
-        self.folder_tx(|db| {
-            for row in &uses {
-                files::remove(db, &row.key)?;
-            }
-            Ok(())
-        })
+        let key = list_key(chat, share, hash);
+        self.files_tx(|db| Ok(((), files::remove(db, &key)?)))
     }
 
     /// This device shares the folder already.

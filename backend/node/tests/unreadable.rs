@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
-use lalia_core::search::{End, Pace, Words};
+use lalia_core::search::{End, Pace, Place, Words};
 use lalia_core::{SnapshotVersion, Unreadable, Writer};
 use lalia_node::sync::profile::{Member, Offer, Reach};
 use lalia_node::sync::{Ended, Node};
@@ -243,7 +243,7 @@ async fn an_open_store_stops_at_the_first_sight_of_damage() {
         let node = open(&path, None).await;
         let mut ended = node.watch_ended();
         // Its beginning asks only for the chats that the node knows.
-        let mut search = node.new_search(Words::new("first"), &[]);
+        let mut search = node.new_search(Words::new("first"), Place::Both, &[]);
         if while_open {
             node.barrier().await.unwrap();
             match damage {
@@ -315,7 +315,9 @@ async fn a_key_that_comes_during_a_search_is_no_damage() {
     };
     let node = open(&dir.path().join("lalia.sqlite3"), Some(offer)).await;
     post(&node, first, "said before").await.unwrap();
-    let mut search = node.new_search(Words::new("said"), &chats).unwrap();
+    let mut search = node
+        .new_search(Words::new("said"), Place::Both, &chats)
+        .unwrap();
     let mut turns = 0;
     let found = node.search::<ChatFeature>(&mut search, Pace::default(), || {
         turns += 1;

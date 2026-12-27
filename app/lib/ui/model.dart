@@ -698,7 +698,9 @@ typedef Unsent = ({String title, String text});
 const filmPane = 'film';
 
 class UiState {
-  UiState({required this.clientId});
+  UiState({required this.clientId, this.matchWindow = referenceMatches});
+
+  final MatchWindow matchWindow;
 
   /// Prefix that makes this session's message and operation ids unique.
   final String clientId;
@@ -1108,6 +1110,7 @@ class UiState {
   FileKey? reveal;
   int revealToken = 0;
   ({String chat, String query, LogPosition? target})? finding;
+  ({String chat, String query, List<Row> rows, List<Row> hits})? _findResult;
 
   /// What the open palette asks the core, and what came back.
   MessageSearch? search;
@@ -1149,7 +1152,7 @@ class UiState {
   }
 
   UiState copy() {
-    final n = UiState(clientId: clientId)
+    final n = UiState(clientId: clientId, matchWindow: matchWindow)
       ..nextId = nextId
       ..recoveredPostIds = recoveredPostIds
       ..edits.addAll(edits)
@@ -1218,6 +1221,7 @@ class UiState {
       ..discordRequest = discordRequest
       ..reveal = reveal
       ..finding = finding
+      .._findResult = _findResult
       ..title = title
       ..revealToken = revealToken;
     n.filing.addAll(filing);
@@ -2216,16 +2220,24 @@ class UiState {
     return (event: event != null, id: event ?? row.id);
   }
 
-  /// The loaded messages of [chat] that have every word of [query].
+  /// The loaded messages of [chat] that have every word of [query], in their
+  /// text or in the name of a file.
   Iterable<Row> messageMatches(String query, String chat) {
-    final words = wordsOf(query);
-    return core.rows.reversed.where(
-      (r) =>
-          r.chat == chat &&
-          r.gap == null &&
-          r.file == null &&
-          hasWords(r.text, words),
-    );
+    // Find and the count in the header use the same immutable snapshot.
+    // A new list of loaded rows also covers edits, paging and removals.
+    final previous = _findResult;
+    if (previous != null &&
+        previous.chat == chat &&
+        previous.query == query &&
+        identical(previous.rows, core.rows)) {
+      return previous.hits;
+    }
+    final hits = _matching(query, [
+      for (final r in core.rows.reversed)
+        if (r.chat == chat && r.gap == null && r.file == null) r,
+    ], (r) => [r.text, for (final file in r.files) file.name]);
+    _findResult = (chat: chat, query: query, rows: core.rows, hits: hits);
+    return hits;
   }
 
   Row? row(String chat, String id) {
@@ -3761,6 +3773,12 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   // A dialog owns the keyboard, even if opened by a click mid-jump.
   // Its first Cancel or Escape must close it.
   if (s.dialog != null) s.jump = null;
+  if (s._findResult case final cached?
+      when s.finding?.chat != cached.chat ||
+          s.finding?.query != cached.query ||
+          !identical(s.core.rows, cached.rows)) {
+    s._findResult = null;
+  }
   s
     .._settleSearch(state, effects)
     .._settleFiles(effects);
