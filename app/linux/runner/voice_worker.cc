@@ -936,6 +936,7 @@ class Worker {
   VoicePort opening_;
   std::optional<VoicePort> refused_;
   std::optional<VoiceSystem> tried_;
+  VoiceEffects effects_;
   // A choice of the person, or a chosen device that came back, waits for its
   // interruption of the call.
   bool chosen_ = false;
@@ -945,7 +946,6 @@ class Worker {
   bool asked_ = false;
   // The menu says less than what is known.
   bool stale_ = false;
-  VoiceEffects effects_;
   bool switching_ = false;
   VoiceSigns signs_;
   float loudest_ = 0;

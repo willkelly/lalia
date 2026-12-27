@@ -680,9 +680,11 @@ class _History {
             );
             final chosen = only != null || tc.draw(booleans());
             if (chosen) {
-              await tester.tap(find.text(rateLabel(next)).last);
-              _mark(_Event.wish);
-              speed = next;
+              // The tap can already have sent the player to a new target.
+              await _wish(
+                () => tester.tap(find.text(rateLabel(next)).last),
+                () => speed = next,
+              );
             } else {
               await tester.sendKeyEvent(LogicalKeyboardKey.escape);
             }

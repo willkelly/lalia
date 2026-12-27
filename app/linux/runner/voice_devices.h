@@ -131,14 +131,14 @@ struct VoiceSigns {
 
 struct VoiceMenu {
   uint64_t revision = 0, generation = 0;
+  // What the worker does, not what was asked for.
+  VoiceEffects effects{};
   VoiceDevices outputs, inputs;
   // What is chosen: a device, kNoDevice for the system default, or
   // kNotConnected.
   uint32_t output = kNoDevice, input = kNoDevice;
   // The speaker in use.
   uint32_t plays = kNoDevice;
-  // What the worker does, not what was asked for.
-  VoiceEffects effects{};
   bool read_failed = false, fallback = false;
   // The names of the chosen devices that are not connected.
   std::string gone_output{}, gone_input{};
@@ -227,13 +227,13 @@ class VoicePanel {
   static inline std::mutex file_mutex_;
   std::mutex mutex_;
   VoiceSettings::Read read_;
-  // This window knows more than the file.
-  bool unsaved_output_ = false, unsaved_input_ = false;
   VoiceMenu menu_;
   VoiceChoice choice_;
-  bool pending_ = false;
   std::atomic<VoiceEffects> effects_{VoiceEffects{}};
   std::atomic<VoiceEar> ear_{VoiceEar{}};
+  // This window knows more than the file.
+  bool unsaved_output_ = false, unsaved_input_ = false;
+  bool pending_ = false;
   VoiceSigns signs_;
   std::map<std::string, float> gains_;
 };
