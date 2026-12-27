@@ -6,7 +6,9 @@
 #include <variant>
 
 #include "close_question.h"
+#include "core_library.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "notify_channel.h"
 
 #ifdef LALIA_VOICE
 #include "media_bus.h"
@@ -17,8 +19,27 @@
 #include "player_library.h"
 #endif
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+namespace {
+void OtherSession() {
+  const auto core = PinnedCore();
+  if (!core) return;
+  using Log = void (*)();
+  const auto log = reinterpret_cast<Log>(
+      GetProcAddress(core, "lalia_log_other_notification"));
+  if (log) log();
+}
+
+void Raise(HWND window) {
+  if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+  if (!SetForegroundWindow(window)) {
+    FLASHWINFO flash{sizeof(FLASHWINFO), window, FLASHW_TRAY, 3, 0};
+    FlashWindowEx(&flash);
+  }
+}
+}  // namespace
+
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool identified)
+    : project_(project), identified_(identified) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -38,6 +59,17 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  if (identified_) {
+    const auto window = GetHandle();
+    notifications_ = std::make_unique<notify::Channel>(
+        flutter_controller_->engine()->messenger(),
+        notify::Desktop{
+            notify::Setup, notify::Listen, notify::MakeToasts,
+            [window] {
+              return PostMessageW(window, notify::Channel::kChanged, 0, 0) != FALSE;
+            },
+            [window] { Raise(window); }, OtherSession});
+  }
 #ifdef LALIA_VOICE
   auto panel = std::make_shared<VoicePanel>();
   auto bus = std::make_shared<MediaBus>([panel] { panel->wake(); });
@@ -61,6 +93,7 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "drain") {
+      if (notifications_) notifications_->Detach();
 #ifdef LALIA_WINDOWS_FILMS
       KeepAwake(false);
 #endif
@@ -109,6 +142,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  notifications_.reset();
   if (window_channel_) window_channel_->SetMethodCallHandler(nullptr);
 #ifdef LALIA_WINDOWS_FILMS
   KeepAwake(false);
@@ -166,6 +200,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == notify::Channel::kChanged) {
+    if (notifications_) notifications_->Receive();
+    return 0;
+  }
 #ifdef LALIA_WINDOWS_FILMS
   if (message == kPlayerMessage) {
     if (player_) player_->Receive();
@@ -193,6 +231,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Windows ends the session now and may end this process too, so nothing waits
   // here. Lalia closes as far as Windows lets it (doc/design/app-layer.md 2).
   if (message == WM_ENDSESSION && wparam) {
+    if (notifications_) notifications_->Detach();
 #ifdef LALIA_VOICE
     if (voice_) voice_->Drain();
 #endif

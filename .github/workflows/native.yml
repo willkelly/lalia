@@ -201,6 +201,11 @@ jobs:
         run: |
           cmake --build app/build/windows/x64 --config Release --target desktop_data_test
           app/build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
+      - name: Check Windows notifications with a recording desktop
+        if: always() && matrix.system == 'windows'
+        run: |
+          cmake --build app/build/windows/x64 --config Release --target notify_check
+          app/build/windows/x64/notify_check/Release/notify_check.exe
       - name: Check Windows app sound with synthetic processes and samples
         if: always() && matrix.system == 'windows'
         run: |
@@ -297,6 +302,8 @@ jobs:
           build/windows/x64/player_channel_check/Release/player_channel_check.exe
           cmake --build build/windows/x64 --config Release --target desktop_data_test
           build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
+          cmake --build build/windows/x64 --config Release --target notify_check
+          build/windows/x64/notify_check/Release/notify_check.exe
       - name: Pack the trial, check sharing and voice, play six films with the unpacked DLL
         run: python3 tool/desktop-pack.py windows-films out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

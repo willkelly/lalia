@@ -45,6 +45,7 @@ import 'sidebar.dart'
 import 'store.dart';
 import 'theme.dart';
 import 'version_setting.dart';
+import 'windows_notifications.dart';
 
 /// Draws the model's current dialog over the window.  Dialogs are state,
 /// not routes: opening and closing them goes through [step] like
@@ -54,16 +55,26 @@ String setupButton({required bool alerts}) =>
     alerts ? 'Close chat and open alerts in setup' : 'Open account setup';
 
 class DialogLayer extends StatelessWidget {
-  const DialogLayer({super.key, required this.store, this.onOpenSetup});
+  const DialogLayer({
+    super.key,
+    required this.store,
+    this.onOpenSetup,
+    this.notifications,
+  });
 
   final Store store;
   final VoidCallback? onOpenSetup;
+  final WindowsNotifications? notifications;
 
   @override
   Widget build(BuildContext context) {
     final dialog = store.state.dialog!;
     final (String title, double width, Widget body) = switch (dialog) {
-      SettingsDialog() => ('Settings', 480.0, _Settings(store: store)),
+      SettingsDialog() => (
+        'Settings',
+        480.0,
+        _Settings(store: store, notifications: notifications),
+      ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
       NetworkSetupDialog(:final alerts) => (
@@ -375,9 +386,10 @@ class DialogLayer extends StatelessWidget {
 }
 
 class _Settings extends StatelessWidget {
-  const _Settings({required this.store});
+  const _Settings({required this.store, required this.notifications});
 
   final Store store;
+  final WindowsNotifications? notifications;
 
   @override
   Widget build(BuildContext context) {
@@ -472,6 +484,7 @@ class _Settings extends StatelessWidget {
                 store.dispatch(SetExternalMedia(s.channelScope, enabled)),
           ),
           if (s.core.alerts != null) ...[
+            if (notifications case final windows?) _NotificationSetup(windows),
             PopupMenuButton<void>(
               tooltip: '',
               position: PopupMenuPosition.under,
@@ -518,6 +531,70 @@ class _Settings extends StatelessWidget {
       ),
     );
   }
+}
+
+class _NotificationSetup extends StatelessWidget {
+  const _NotificationSetup(this.windows);
+  final WindowsNotifications windows;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: windows,
+    builder: (context, _) {
+      final status = windows.setup;
+      final message = windows.checking
+          ? 'Checking notifications…'
+          : switch (status) {
+              NotificationSetup.ready => 'Windows notifications are on.',
+              NotificationSetup.absent =>
+                'To show notifications, Lalia needs to add a shortcut to '
+                    'your Windows Start menu.',
+              NotificationSetup.damaged =>
+                'Remove the Start menu entry “Lalia” and try again.',
+              NotificationSetup.disabled =>
+                'Notifications are off. Turn them on in Windows Settings → '
+                    'System → Notifications (Windows 10: Notifications & actions).',
+              NotificationSetup.policy =>
+                'Your administrator has turned off notifications.',
+              NotificationSetup.unavailable => 'Notifications unavailable.',
+            };
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(liveRegion: true, child: Text(message)),
+          if (!windows.checking && windows.moved)
+            const Text('The Start menu opens another copy of Lalia.'),
+          if (!windows.checking)
+            Wrap(
+              spacing: Lalia.gap,
+              children: [
+                if (status == NotificationSetup.absent)
+                  OutlinedButton(
+                    onPressed: windows.enable,
+                    child: const Text('Enable notifications'),
+                  ),
+                if (windows.moved)
+                  OutlinedButton(
+                    onPressed: windows.repair,
+                    child: const Text('Use this copy'),
+                  ),
+                TextButton(
+                  onPressed: () {
+                    if (!windows.checking) windows.check();
+                  },
+                  child: const Text('Check again'),
+                ),
+                if (windows.installed)
+                  TextButton(
+                    onPressed: windows.remove,
+                    child: const Text('Remove notification setup'),
+                  ),
+              ],
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _CreationForm extends StatelessWidget {

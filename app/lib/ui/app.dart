@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show AppExitResponse, AppExitType;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Row, Dialog, Badge;
 import 'package:flutter/material.dart' as m show Row;
@@ -45,6 +47,7 @@ import 'sidebar.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'voice.dart';
+import 'windows_notifications.dart';
 
 part 'safe_mode_screen.dart';
 part 'title_bar.dart';
@@ -319,6 +322,8 @@ class ShellState extends State<Shell> {
     desktopPaths.setMethodCallHandler(_desktopEvent);
     if (usesGtk) {
       _listenToAlerts();
+    } else if (_windows) {
+      _notify.setMethodCallHandler(_windowsEvent);
     }
     store.addListener(_onState);
     // An early handler, so that a key it takes never also reaches the
@@ -327,6 +332,7 @@ class ShellState extends State<Shell> {
     FocusManager.instance.addListener(_onFocus);
     _lifecycle = AppLifecycleListener(
       onExitRequested: _requestExit,
+      onResume: () => _notifications?.check(),
       onStateChange: (s) =>
           store.dispatch(WindowFocusChanged(s == AppLifecycleState.resumed)),
     );
@@ -339,16 +345,53 @@ class ShellState extends State<Shell> {
   }
 
   static const _notify = OptionalMethodChannel('lalia/notify');
-  final _alerts = DesktopAlerts();
+  final _windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  late var _alerts = DesktopAlerts(bindItem: _windows);
+  WindowsNotifications? _notifications;
+  ChannelScope? _profile;
+  bool _inSettings = false;
   // Another profile can take this one's place in the same window.
   bool _gone = false;
 
+  void _windowsSession() {
+    if (state.baseline && _profile != state.channelScope) {
+      if (_profile != null) {
+        _detachNotifications();
+        _alerts = DesktopAlerts(bindItem: true);
+      }
+      _profile = state.channelScope;
+    }
+    if (_closing || _gone || store.closed || state.coreStopped != null) {
+      _detachNotifications();
+      return;
+    }
+    final settings = state.dialog is SettingsDialog;
+    if (_notifications == null) {
+      _notifications = WindowsNotifications();
+    } else if (settings && !_inSettings) {
+      _notifications!.check();
+    }
+    _inSettings = settings;
+  }
+
+  void _detachNotifications() {
+    _notifications?.dispose();
+    _notifications = null;
+  }
+
   void _announce() {
+    if (_windows) _windowsSession();
     final now = state.core.alerts;
-    if (!usesGtk || now == null) return;
+    if (now == null) {
+      _notifications?.withdraw();
+      return;
+    }
+    if (!usesGtk && !_windows) return;
+    // Windows consumes the numbers and rings even while detached or
+    // awaiting permission. A refused exit resumes with a new session.
     final calls = _alerts.follow(
       now,
-      open: !_closing && !_gone,
+      open: _windows || !_closing && !_gone,
       sound: state.channelPrefs.messageSound,
       showText: state.channelPrefs.messageText,
       title: state.alertTitle,
@@ -356,6 +399,14 @@ class ShellState extends State<Shell> {
       writers: state.core.writerNames,
       time: store.signTime,
     );
+    if (_windows) {
+      if (store.alertPreferencesReady) {
+        _notifications?.deliver(calls, listed: state.listed);
+      } else {
+        _notifications?.withdraw();
+      }
+      return;
+    }
     for (final call in calls) {
       unawaited(switch (call) {
         CloseAlert(:final chat) => _notify.invokeMethod<void>('close', {
@@ -377,6 +428,32 @@ class ShellState extends State<Shell> {
           }),
       });
     }
+  }
+
+  Future<Object?> _windowsEvent(MethodCall call) async {
+    if (!const {'opened', 'dismissed', 'failed'}.contains(call.method)) {
+      throw MissingPluginException();
+    }
+    final target = _notifications?.take(call.arguments);
+    if (call.method == 'failed') {
+      if (target != null) _notifications?.check();
+      return null;
+    }
+    if (call.method == 'dismissed') return null;
+    if (target == null || _closing || _gone || !mounted || store.closed) {
+      return false;
+    }
+    if (state.coreStopped != null || !state.listed(target.chat)) return false;
+    final current = state.core.alerts?.chats.any(
+      (a) =>
+          a.chat == target.chat &&
+          a.number == target.number &&
+          a.item == target.item,
+    );
+    if (current != true) return false;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    store.dispatch(OpenMessage(target.chat, target.item));
+    return true;
   }
 
   void _listenToAlerts() {
@@ -435,6 +512,10 @@ class ShellState extends State<Shell> {
       _gone = true;
       _announce();
       _notify.setMethodCallHandler(null);
+    } else if (_windows) {
+      _gone = true;
+      _detachNotifications();
+      _notify.setMethodCallHandler(null);
     }
     desktopPaths.setMethodCallHandler(null);
     super.deactivate();
@@ -448,6 +529,10 @@ class ShellState extends State<Shell> {
       _gone = false;
       _announce();
       _listenToAlerts();
+    } else if (_windows) {
+      _gone = false;
+      _notify.setMethodCallHandler(_windowsEvent);
+      _announce();
     }
   }
 
@@ -1077,6 +1162,7 @@ class ShellState extends State<Shell> {
             if (state.dialog != null && !friends)
               DialogLayer(
                 store: store,
+                notifications: _notifications,
                 onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
               ),
           ],

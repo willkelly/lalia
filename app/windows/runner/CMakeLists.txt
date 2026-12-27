@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME} WIN32
   "desktop_files.cpp"
   "flutter_window.cpp"
   "main.cpp"
+  "notify_channel.cpp"
   "pictures.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -43,6 +44,31 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+
+# Only the SDK adapters need C++/WinRT and C++20. Keep Flutter's settings
+# (including its choice of C++ standard) on the rest of the runner.
+add_library(notifications STATIC notify_activation.cpp notify_setup.cpp
+  notify_toast.cpp)
+target_compile_features(notifications PRIVATE cxx_std_20)
+target_compile_options(notifications PRIVATE /W4 /WX /EHsc /permissive-)
+target_compile_definitions(notifications PRIVATE NOMINMAX
+  WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+target_link_libraries(notifications PRIVATE advapi32 ole32 propsys shell32
+  shlwapi uuid windowsapp)
+target_link_libraries(${BINARY_NAME} PRIVATE notifications)
+
+# Recording desktop and real Flutter messages. No registration or OS alerts.
+add_executable(notify_check EXCLUDE_FROM_ALL notify_channel.cpp
+  notify_channel_test.cpp notify_setup_test.cpp notify_click_test.cpp)
+target_compile_features(notify_check PRIVATE cxx_std_20)
+target_compile_options(notify_check PRIVATE /W4 /WX /EHsc /permissive-)
+target_compile_definitions(notify_check PRIVATE NOMINMAX)
+target_link_libraries(notify_check PRIVATE flutter_wrapper_app)
+set_target_properties(notify_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/notify_check")
+add_custom_command(TARGET notify_check POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
+          "$<TARGET_FILE_DIR:notify_check>" VERBATIM)
 
 # Only the build with the shared queue worker, media bus and WASAPI backend
 # can offer a worker to Dart. The ordinary runner has none of these.

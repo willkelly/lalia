@@ -15,11 +15,15 @@ class ShowAlert extends DesktopCall {
     super.chat,
     this.title,
     this.body, {
+    required this.number,
+    required this.item,
     required this.fresh,
     required this.ring,
   });
   final String title;
   final String body;
+  final int number;
+  final String item;
   final bool fresh;
   final bool ring;
 }
@@ -69,7 +73,12 @@ String _same(String chat) => chat;
 /// Turns what the core announces into calls to the desktop. It remembers
 /// only what it asked for last, never what the desktop shows.
 class DesktopAlerts {
-  final _shown = <String, ({int number, String title, String body})>{};
+  DesktopAlerts({this.bindItem = false});
+
+  /// GTK opens the chat. Windows binds a click to one particular message.
+  final bool bindItem;
+  final _shown =
+      <String, ({int number, String? item, String title, String body})>{};
   int? _rings;
   bool _open = true;
 
@@ -109,17 +118,25 @@ class DesktopAlerts {
       final before = _shown[alert.chat];
       final next = (
         number: alert.number,
+        item: bindItem ? alert.item : null,
         title: alertLine(title(alert)),
         body: _body(alert, showText, channel, writers, time),
       );
       if (next == before) continue;
       _shown[alert.chat] = next;
+      final newer = next.number > (before?.number ?? 0);
+      if (!newer && before?.item != next.item) {
+        calls.add(CloseAlert(alert.chat));
+        continue;
+      }
       calls.add(
         ShowAlert(
           alert.chat,
           next.title,
           next.body,
-          fresh: next.number > (before?.number ?? 0),
+          number: alert.number,
+          item: alert.item,
+          fresh: newer,
           ring: ring && alert.chat == fresh?.chat,
         ),
       );

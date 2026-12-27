@@ -13,6 +13,13 @@ use tracing::{Event, Level, Metadata, Subscriber};
 
 static FILE: OnceLock<File> = OnceLock::new();
 
+/// Windows sent a click to another running copy. Never log its arguments.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn lalia_log_other_notification() {
+    line("notification", "other_session=1");
+}
+
 /// Adds a line of the `app` or of `rust`. Nobody else writes to the file while it is open here.
 pub(crate) fn line(who: &str, text: &str) {
     let Some(mut file) = FILE.get() else { return };

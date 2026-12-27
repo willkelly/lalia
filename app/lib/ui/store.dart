@@ -351,6 +351,13 @@ class Store extends ChangeNotifier {
   String? get channelError => _state.channelError;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
 
+  /// The initial defaults may reveal text the person chose to hide. Wait
+  /// until the saved choices have reached the UI, including any early edits.
+  bool get alertPreferencesReady =>
+      _state.baseline &&
+      !_state.core.recoveryHold &&
+      (_channelHistory?.alertsReady ?? true);
+
   /// Wait for the saved choice before asking the worker to load Strong.
   Set<VoiceEffect> get voiceEffectsOff {
     final off = _state.channelPrefs.effectsOff;
@@ -467,6 +474,7 @@ class Store extends ChangeNotifier {
       }
       history.busy = false;
       history.waitingForNoise = false;
+      history.alertsReady = history._choices != null && history._notice == null;
       if (_channelHistory == history && !_disposed) dispatch(result);
     });
   }
@@ -1618,6 +1626,7 @@ class _ChannelHistory {
   bool? pendingAdmin;
   final pendingEffects = <VoiceEffect, bool>{};
   bool waitingForNoise = true;
+  bool alertsReady = false;
   (int?,)? pendingMark;
   bool get hasPending =>
       pending.isNotEmpty ||
