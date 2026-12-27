@@ -12,7 +12,7 @@ void CheckNotifyChannel();
 
 namespace {
 using namespace notify;
-const std::string owner = "0123456789ABCDEF", token = "abcdefghij_K-Lmn";
+const std::string owner = "0123456789ABCDEF", known = "abcdefghij_K-Lmn";
 
 void Check(bool ok, const char* reason) {
   if (ok) return;
@@ -24,7 +24,7 @@ void Clicks() {
   constexpr auto app = L"org.lalia.lalia";
   const std::wstring args = L"0123456789ABCDEF:abcdefghij_K-Lmn";
   const auto click = Parse(app, args, 0);
-  Check(click && click->session == owner && click->token == token,
+  Check(click && click->session == owner && click->token == known,
         "only the opaque pair");
   Check(!Parse(L"another", args, 0) && !Parse(app, args, 1) &&
             !Parse(app, args + L"x", 0) && !Parse(app, args.substr(1), 0),
@@ -69,32 +69,32 @@ struct Recording : Notices<Notice> {
 void Submissions() {
   int calls = 0;
   Recording notices([&](std::string session, std::string id, ToastEvent) {
-    Check(session == owner && id == token, "callback pair");
+    Check(session == owner && id == known, "callback pair");
     ++calls;
   });
   for (const auto* failure : {"throw", "off"}) {
-    Check(notices.Show(owner, token, failure, "", true, false) == Delivery::failed,
+    Check(notices.Show(owner, known, failure, "", true, false) == Delivery::failed,
           "failure after Show");
     Check(Notice::visible == 0, "withdraw after failed submission");
     Notice::queued(ToastEvent::opened);
   }
   Check(calls == 0, "no queued callback after failed submission");
-  notices.Show(owner, token, "title", "", true, true);
-  notices.Close(token, token);
+  notices.Show(owner, known, "title", "", true, true);
+  notices.Close(known, known);
   Check(Notice::visible == 1, "other session cannot withdraw");
   auto late = Notice::queued;
   late(ToastEvent::opened);
-  notices.Close(owner, token);
+  notices.Close(owner, known);
   Check(Notice::visible == 0 && calls == 1, "close the live entry");
-  notices.Show(owner, token, "next", "", true, false);
+  notices.Show(owner, known, "next", "", true, false);
   late(ToastEvent::opened);
   late(ToastEvent::dismissed);
   late(ToastEvent::failed);
   Check(calls == 1, "late callbacks cannot reach a successor");
-  notices.Show(owner, token, "edit", "", false, true);
+  notices.Show(owner, known, "edit", "", false, true);
   Check(Notice::visible == 1 && Notice::rings == 1, "edits are silent");
-  notices.Show(owner, token, "gone", "", false, false);
-  notices.Show(owner, token, "edit", "", false, false);
+  notices.Show(owner, known, "gone", "", false, false);
+  notices.Show(owner, known, "edit", "", false, false);
   Check(Notice::visible == 0, "a missing update stays gone");
 }
 }  // namespace
