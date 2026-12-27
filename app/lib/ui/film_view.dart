@@ -633,6 +633,8 @@ class _FilmViewState extends State<FilmView> {
         Text(
           room == null
               ? tooMuchText(speed)
+              : speed == 1000
+              ? 'This computer can’t keep up with the film.'
               : 'This computer cannot follow at ${rateLabel(speed)}',
           style: const TextStyle(color: Lalia.soft),
         ),

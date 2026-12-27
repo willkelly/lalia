@@ -1,19 +1,23 @@
 //! A screen or a window that the person picks in their desktop's own dialog.
 use std::io;
 
-use moq_video::{FrameRate, capture};
+#[cfg(feature = "capture")]
+use moq_video::FrameRate;
+use moq_video::capture;
 
-use crate::desk::{Capture, Refused, Source};
+use crate::desk::Capture;
+#[cfg(feature = "capture")]
+use crate::desk::{Refused, Source};
 #[cfg(windows)]
 use crate::program::wgc_failure;
 use crate::{Image, IoFuture, Setting};
 
 /// Each one asks. A saved permission is never used, so nothing opens without
 /// a click.
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 pub struct Portal;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 impl Source for Portal {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
@@ -42,10 +46,10 @@ impl Source for Portal {
 
 /// The Windows picker returns the item itself. It gives neither a window
 /// handle nor a process, so never guess whose sound to share from its title.
-#[cfg(windows)]
+#[cfg(all(feature = "capture", windows))]
 pub struct Wgc;
 
-#[cfg(windows)]
+#[cfg(all(feature = "capture", windows))]
 impl Source for Wgc {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
@@ -65,7 +69,7 @@ impl Source for Wgc {
     }
 }
 
-struct Open(capture::Stream);
+pub(super) struct Open(pub(super) capture::Stream);
 
 impl Capture for Open {
     fn size(&self) -> (u32, u32) {
@@ -81,12 +85,12 @@ impl Capture for Open {
             let frame = self.0.read().await;
             #[cfg(windows)]
             return Ok(frame.map_err(wgc_failure)?.map(Image::wgc));
-            #[cfg(target_os = "linux")]
+            #[cfg(not(windows))]
             Ok(frame.map_err(io::Error::other)?.map(Image::captured))
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "capture", target_os = "linux"))]
     fn window(&self) -> Option<IoFuture<'static, Option<u32>>> {
         let node = self.0.window()?;
         Some(Box::pin(async move {

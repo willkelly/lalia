@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -47,6 +48,185 @@ LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.
 
 
 class Libraries(unittest.TestCase):
+    @staticmethod
+    def mac_player():
+        script = ROOT / "app/macos/Runner/embed-player.py"
+        spec = importlib.util.spec_from_file_location("embed_player", script)
+        player = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(player)
+        return player
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the compiler of macOS")
+    def test_mac_player_signs_inside_the_app(self):
+        # Signing the individual libraries misses a folder that codesign
+        # mistakes for a nested bundle. Never start the app or load a plugin.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sdk, app = root / "sdk", root / "Lalia.app"
+            lib = sdk / "lib"
+            plugins = lib / "gstreamer-1.0"
+            plugins.mkdir(parents=True)
+            (lib / "pkgconfig").mkdir()
+            (lib / "pkgconfig/gstreamer-1.0.pc").write_text("Version: 1.28.9\n")
+            modules = root / "modules.txt"
+            modules.write_text("libgstapp.dylib\n")
+            contents = app / "Contents"
+            runner = contents / "MacOS/Lalia"
+            runner.parent.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleExecutable": "Lalia", "CFBundleIdentifier": "org.example.player",
+                "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+            }))
+            clang = ["clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=14.0",
+                     "-Wl,-headerpad_max_install_names"]
+            library = lib / "libgstreamer-1.0.dylib"
+            stub = root / "stub.c"
+            stub.write_text("int stub(void) { return 0; }\n")
+            subprocess.run([*clang, "-dynamiclib", stub, "-o", library], check=True)
+            main = root / "main.c"
+            main.write_text("int stub(void); int main(void) { return stub(); }\n")
+            subprocess.run([*clang, "-dynamiclib", main, library, "-o", plugins / "libgstapp.dylib"], check=True)
+            subprocess.run([*clang, main, library, "-o", runner], check=True)
+            self.mac_player().embed(sdk, runner, contents / "Frameworks", modules)
+            rights = ROOT / "app/macos/Runner/VoiceRelease.entitlements"
+            subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements", rights, app],
+                           check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures", app], check=True)
+            # The pack asks for the same rights, after an hour of building.
+            for arch in ("arm64", "x86_64"):
+                self.assertEqual(packing.mac_entitlements(runner, arch), plistlib.loads(rights.read_bytes()))
+            self.assertEqual(packing.mac_entitlements(library, "arm64"), {})
+
+    def test_mac_runner_needs_frameworks_in_each_slice_with_rpath_loads(self):
+        check = self.mac_player().check_runner_rpaths
+        core = ("LC_LOAD_DYLIB", "@rpath/liblalia_api.dylib")
+        frameworks = ("LC_RPATH", "@executable_path/../Frameworks")
+        swift = ("LC_RPATH", "/usr/lib/swift")
+        direct = ("LC_LOAD_DYLIB", "@executable_path/../Frameworks/LaliaPlayer/libgstreamer-1.0.dylib")
+        for arch in ("arm64", "x86_64"):
+            check("Lalia", arch, [direct])
+            check("Lalia", arch, [direct, swift])
+            check("Lalia", arch, [core, frameworks])
+            check("Lalia", arch, [swift, frameworks, core])
+            for loads in ([core], [direct, swift, core]):
+                with self.subTest(arch=arch, loads=loads), self.assertRaisesRegex(
+                        SystemExit, rf"{arch}.*liblalia_api.*@executable_path/\.\./Frameworks"):
+                    check("Lalia", arch, loads)
+
+    def test_mac_media_needs_all_four_connections(self):
+        check = self.mac_player().check_endpoints
+        takes = ["lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"]
+        exports = {"_" + name for name in takes} | {"_frb_pde_ffi_dispatcher_sync"}
+        channels = [name.encode() + b"\0" for name in takes] + [b"lalia/pictures\0"]
+        runner = b"".join(channels)
+        core = b"stream_feed"
+        for arch in ("arm64", "x86_64"):
+            check(arch, exports, core, runner)
+            for missing in exports:
+                with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, arch):
+                    check(arch, exports - {missing}, core, runner)
+            for missing in channels:
+                with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, arch):
+                    check(arch, exports, core, runner.replace(missing, b""))
+            with self.assertRaisesRegex(SystemExit, "picture feed"):
+                check(arch, exports, b"do_share_screen", runner)
+
+    def test_mac_player_refuses_vulkan_before_and_after_relocation(self):
+        player = self.mac_player()
+        for base in ("@loader_path/../", "@loader_path/", player.FROM_RUNNER):
+            for prefix in ("@rpath/", base, "/usr/lib/"):
+                for name in ("libMoltenVK.dylib", "libvulkan.1.dylib", "libgstvulkan-1.0.0.dylib"):
+                    with self.subTest(base=base, load=prefix + name), self.assertRaisesRegex(
+                            SystemExit, "unexpected Vulkan dependency"):
+                        player.dependency(prefix + name, "player", base, set())
+        gl = "libgstgl-1.0.0.dylib"
+        self.assertEqual(player.dependency("@rpath/" + gl, "applemedia", "@loader_path/../", set()), gl)
+
+    def test_mac_player_needs_reviewed_notices_for_the_exact_runtime(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Lalia.app"
+            runtime = app / "Contents/Frameworks/LaliaPlayer"
+            plugin = runtime / "plugins/libgstapp.dylib"
+            plugin.parent.mkdir(parents=True)
+            plugin.write_bytes(b"\xca\xfe\xba\xbe")
+            folder = Path(tmp) / "notices"
+            folder.mkdir()
+            with self.assertRaisesRegex(SystemExit, "libgstapp"):
+                notices.mac_parts(app, folder)
+            for part in ("player", "inside"):
+                (folder / f"{part}.txt").write_text(
+                    f"License: MIT\nSource: https://example.org/{part} SHA-256 {'a' * 64}\n"
+                    f"Files: plugins/libgstapp.dylib\n\n{'b' * 64} {part}/LICENSE\n")
+            gpl = folder / "GPL-3"
+            with self.assertRaisesRegex(SystemExit, "GPL version 3"):
+                notices.mac_parts(app, folder, gpl)
+            gpl.write_text("Terms of version three")
+            with self.assertRaisesRegex(SystemExit, "GPL version 3"):
+                notices.mac_parts(app, folder, gpl)
+            player = notices.mac_parts(app, folder)
+            self.assertEqual(notices.about(plugin, player)[1], ["Library inside", "Library player"])
+            with self.assertRaisesRegex(SystemExit, "not in PARTS"):
+                notices.about(plugin)
+            (runtime / "libother.dylib").write_bytes(plugin.read_bytes())
+            with self.assertRaisesRegex(SystemExit, "libother"):
+                notices.mac_parts(app, folder)
+            plugin.unlink()
+            with self.assertRaisesRegex(SystemExit, "libgstapp"):
+                notices.mac_parts(app, folder)
+
+    def test_mac_sdk_notices_keep_the_reviewed_texts(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "part").mkdir()
+            reviewed = []
+            for name, data in (("LICENSE", b"\n  terms  \n\n"), ("PATENTS", b"patent grant\n")):
+                path = folder / "part" / name
+                path.write_bytes(data)
+                reviewed.append((hashlib.sha256(data).hexdigest(), f"part/{name}"))
+            self.assertEqual(notices.mac_text(reviewed, folder),
+                             "\n--- share/licenses/part/LICENSE\n\n  terms  \n\n"
+                             "\n--- share/licenses/part/PATENTS\npatent grant\n")
+            patents = folder / "part/PATENTS"
+            patents.write_bytes(b"other terms")
+            with self.assertRaisesRegex(SystemExit, "changed Mac SDK notice.*PATENTS"):
+                notices.mac_text(reviewed, folder)
+            patents.unlink()
+            with self.assertRaisesRegex(SystemExit, "missing Mac SDK notice.*PATENTS"):
+                notices.mac_text(reviewed, folder)
+
+    def test_mac_notices_cover_the_player_with_the_rebuilt_applemedia(self):
+        notices = packing.desktop_notices
+        files = {}
+        texts = {}
+        sources = dict(notices.mac_sources())
+        for part, _, address, paths, licenses in notices.mac_player():
+            self.assertEqual(sources[part], address)
+            texts[part] = {name for _, name in licenses}
+            for name in paths:
+                files.setdefault(name, []).append(part)
+        self.assertEqual(len(texts), 18)
+        self.assertEqual(len(files), 53)
+        plugins = (ROOT / "app/linux/runner/gst-plugins.txt").read_text().splitlines()
+        expected = {name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in plugins}
+        expected.update(("libgstapplemedia.dylib", "libgstvideoparsersbad.dylib"))
+        self.assertEqual({name for name in files if "/" in name}, {f"plugins/{name}" for name in expected})
+        self.assertEqual(files["plugins/libgstapplemedia.dylib"], ["Library gst-plugins-bad-1.28.9"])
+        self.assertIn("libgstgl-1.0.0.dylib", files)
+        self.assertNotIn("libgstvulkan-1.0.0.dylib", files)
+        self.assertNotIn("libMoltenVK.dylib", files)
+        self.assertEqual(files["libopus.0.dylib"], ["Library opus-1.5.2"])
+        self.assertEqual(files["libz.1.dylib"], ["Library zlib-1.3.1"])
+        self.assertEqual(files["libffi.7.dylib"], ["Library libffi-3.2.9999.5"])
+        for part in ("gst-plugins-good", "gst-libav", "gst-plugins-bad"):
+            self.assertIn("ffmpeg/LGPL-2.1-or-later.txt", texts[f"Library {part}-1.28.9"])
+        self.assertEqual(texts["Library libvpx-1.14.1"], {"libvpx/LICENSE", "libvpx/PATENTS"})
+        self.assertLessEqual(texts["Library libvpx-1.14.1"], texts["Library gst-plugins-bad-1.28.9"])
+        self.assertEqual(texts["Library libtheora-1.1.1"], {"libtheora/COPYING", "libtheora/LICENSE"})
+        self.assertIn("cerbero-1.28.9.tar.xz SHA-256 ", sources["GStreamer 1.28.9 source archives"])
+        self.assertTrue(sources["GStreamer 1.28.9 recipes and patches"].endswith("/tree/1.28.9/recipes"))
+
     def test_linux_licenses_follow_the_player(self):
         notices = packing.desktop_notices
         packages = notices.linux_licenses()
@@ -187,6 +367,35 @@ class Libraries(unittest.TestCase):
 
 
 class Names(unittest.TestCase):
+    def test_mac_exports_do_not_replace_the_list_of_programs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "Lalia.app"
+            contents = app / "Contents"
+            contents.mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({}))
+            runner, core = contents / "Lalia", contents / "liblalia_api.dylib"
+            for path in (runner, core):
+                path.write_bytes(b"\xca\xfe\xba\xbe")
+            checked, slices = [], []
+
+            def inspect(tool, *args):
+                if tool == "lipo":
+                    self.assertEqual(args[0], "-archs")
+                    checked.append(args[1])
+                    return "arm64 x86_64"
+                self.assertEqual(tool, "nm")
+                self.assertEqual(args, ("-arch", args[1], "-gUj", core))
+                slices.append(args[1])
+                return "_lalia_take_voice\n_lalia_take_app_sound\n"
+
+            def verify(command, *, check):
+                self.assertTrue(check)
+                self.assertEqual(command, ["codesign", "--verify", "--deep", "--strict", app])
+
+            self.assertEqual(packing.check_macos(app, inspect=inspect, oldest=lambda _: (14, 0), run=verify), {})
+            self.assertEqual(checked, [runner, core])
+            self.assertCountEqual(slices, ["arm64", "x86_64"])
+
     def test_the_rust_library_shows_only_names_that_may_be_shown(self):
         source = ROOT / "backend/api/src"
         # Only a build for tests has this module.
@@ -196,23 +405,52 @@ class Names(unittest.TestCase):
             r"no_mangle\)\]\s+(?:#\[.*\]\s+)*[^{(]*\bfn (\w+)", file.read_text())}
         self.assertEqual(len(shown), sum(file.read_text().count("no_mangle)]") for file in files))
         self.assertTrue(shown, "found none, so the source writes them in another way now")
-        # This scan also sees two entry points that Linux never builds.
+        # This scan also sees entry points absent from the Linux app.
         self.assertIn("#[cfg(windows)]\nmod windows_profiles;", (source / "lib.rs").read_text())
         self.assertIn('#[unsafe(no_mangle)]\nunsafe extern "C" fn lalia_private_profiles(',
                       (source / "windows_profiles.rs").read_text())
         self.assertIn('#[cfg(any(unix, all(windows, feature = "windows-films")))]\nmod film;',
                       (source / "lib.rs").read_text())
+        for file, name in (("sound.rs", "lalia_log_microphone"), ("log.rs", "lalia_log_other_notification"),
+                           ("log.rs", "lalia_log_notification_setup")):
+            self.assertIn(f'#[cfg(windows)]\n#[unsafe(no_mangle)]\npub extern "C" fn {name}(',
+                          (source / file).read_text())
+            shown.remove(name)
+        self.assertIn("#[cfg(windows)]\nmod diagnostics;", (source / "sound.rs").read_text())
+        self.assertIn('#[unsafe(no_mangle)]\nextern "C" fn lalia_log_voice(',
+                      (source / "sound/diagnostics.rs").read_text())
+        shown.remove("lalia_log_voice")
         self.assertIn('#[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]\n'
                       '#[unsafe(no_mangle)]\npub extern "C" fn lalia_take_film_stream(',
                       (source / "film/stream.rs").read_text())
+        self.assertIn('#[cfg(any(test, all(target_os = "macos", feature = "mac-films")))]\nmod picked;',
+                      (source / "sound.rs").read_text())
+        self.assertRegex((source / "sound/picked.rs").read_text(),
+                         r'#\[unsafe\(no_mangle\)\]\s+(?:pub )?(?:unsafe )?extern "C" fn lalia_take_picked_sound\(')
         shown.remove("lalia_private_profiles")
         shown.remove("lalia_take_film_stream")
+        shown.remove("lalia_take_picked_sound")
         self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 
+    def test_only_windows_exports_all_four_diagnostics(self):
+        logs = {"lalia_log_microphone", "lalia_log_voice", "lalia_log_other_notification",
+                "lalia_log_notification_setup"}
+        common = {"lalia_take_voice", "lalia_take_app_sound"}
+        with tempfile.TemporaryDirectory() as folder:
+            dll = Path(folder) / "lalia_api.dll"
+            dll.write_bytes(windows_program([], [], exports=sorted(common | logs)) + b"lalia_log_extra\0")
+            self.assertEqual(set(packing.windows_exports(dll)), common | logs)
+        for system in ("windows", "linux", "macos"):
+            valid = common | logs if system == "windows" else common
+            packing.check_diagnostics(system, valid)
+            for name in logs | {"lalia_log_extra"}:
+                with self.subTest(system=system, name=name), self.assertRaisesRegex(SystemExit, name):
+                    packing.check_diagnostics(system, valid ^ {name})
 
-def windows_program(at_start, later, machine=0x8664):
-    """As much of a program for Windows as says which libraries it loads."""
+
+def windows_program(at_start, later, machine=0x8664, exports=()):
+    """The import and export names of a Windows program."""
     start = 0x1000  # Where its one section lies, in the file and in memory.
     data = bytearray(0x2000)
 
@@ -228,6 +466,15 @@ def windows_program(at_start, later, machine=0x8664):
     for field in (8, 12, 16, 20):  # The sizes and the places.
         put(section + field, start)
     text = start + 0x800
+    if exports:
+        table, names = start + 0x600, start + 0x700
+        put(0x58 + 112, table)
+        put(table + 24, len(exports))
+        put(table + 32, names)
+        for i, name in enumerate(exports):
+            put(names + 4 * i, text)
+            put(text, name.encode() + b"\0", len(name) + 1)
+            text += len(name) + 1
     for directory, size, name, libraries in ((1, 20, 12, at_start), (13, 32, 4, later)):
         table = start + 0x40 * directory
         put(0x58 + 112 + 8 * directory, table)

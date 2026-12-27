@@ -514,13 +514,28 @@ impl Files {
         });
     }
 
-    fn state(&self, row: &FileRow, view: &View, exchange: &Exchange<Arc<Trust>>) -> FileState {
+    // The writer can stop or resume even while we hold the view and the
+    // exchange. That change belongs to the next answer, not the next row.
+    fn states(
+        &self,
+        view: &View,
+        exchange: &Exchange<Arc<Trust>>,
+    ) -> impl Fn(&FileRow) -> FileState {
         let database = self.stopped.borrow().database.clone();
-        if let Some(fault) = view.faults.store.clone().or(database)
+        move |row| Self::state(row, view, exchange, database.as_deref())
+    }
+
+    fn state(
+        row: &FileRow,
+        view: &View,
+        exchange: &Exchange<Arc<Trust>>,
+        database: Option<&str>,
+    ) -> FileState {
+        if let Some(fault) = view.faults.store.as_deref().or(database)
             && (row.bytes == Bytes::Wanted
                 || !view.checked && matches!(row.save, Save::Asked { .. }))
         {
-            return FileState::StoreFault(fault);
+            return FileState::StoreFault(fault.to_owned());
         }
         match (row.bytes, &row.save) {
             (Bytes::Draft, _) => FileState::Draft,
@@ -644,8 +659,8 @@ impl Node {
         let exchange = self.files.exchange();
         let view = locked(&self.files.view);
         let rows = view.rows.iter().filter(|r| chats.contains(&r.key.chat));
-        rows.map(|r| (r.clone(), self.files.state(r, &view, &exchange)))
-            .collect()
+        let state = self.files.states(&view, &exchange);
+        rows.map(|r| (r.clone(), state(r))).collect()
     }
 
     /// The chosen files that are being read, in the order of their numbers.

@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
 use crate::{Captured, Codec, Decoded, Decoder, Demand, Encoder, Feed, Image, Picture, Screen};
-use crate::{IoFuture, Setting, Shown};
+use crate::{IoFuture, PickedSound, Setting, Shown};
 
 pub enum Refused {
     /// The person closed the picker.
@@ -20,9 +20,16 @@ pub enum Refused {
 
 /// Something to share. `open` asks the person, so it may take for ever.
 /// Dropping the future closes the question.
-pub trait Source: Send {
+pub trait Source: Send + 'static {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>>;
+
+    /// Prepare a handle for the caller, leaving the opening on the worker.
+    fn opening(self: Box<Self>) -> (Opening, Option<PickedSound>) {
+        (Box::pin(async move { self.open().await }), None)
+    }
 }
+
+pub(crate) type Opening = IoFuture<'static, Result<Box<dyn Capture>, Refused>>;
 
 /// Dropping it closes the capture.
 pub trait Capture: Send {
@@ -72,10 +79,19 @@ fn thread(name: &str, job: impl FnOnce() + Send + 'static) {
 
 impl<F: Fn() -> Box<dyn Source> + Send + Sync> Screen for Desk<F> {
     fn share(&self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>) {
-        let (source, codec) = ((self.source)(), self.codec);
+        drop(self.share_with_sound(demand, out));
+    }
+
+    fn share_with_sound(
+        &self,
+        demand: watch::Receiver<Demand>,
+        out: mpsc::Sender<Captured>,
+    ) -> Option<PickedSound> {
+        let (opening, sound) = (self.source)().opening();
+        let codec = self.codec;
         let runtime = self.runtime.clone();
         thread("lalia-share", move || {
-            let end = runtime.block_on(share(source, codec, demand, &out));
+            let end = runtime.block_on(share(opening, codec, demand, &out));
             if let Err(end) = end {
                 let end = match end {
                     Refused::Cancelled => Captured::Cancelled,
@@ -85,6 +101,7 @@ impl<F: Fn() -> Box<dyn Source> + Send + Sync> Screen for Desk<F> {
                 out.blocking_send(end).ok();
             }
         });
+        sound
     }
 
     fn show(&self, pictures: mpsc::Receiver<Picture>, feed: Arc<Feed>, out: mpsc::Sender<Decoded>) {
@@ -132,12 +149,11 @@ async fn tell(out: &mpsc::Sender<Captured>, (width, height): (u32, u32)) -> bool
 
 /// Ok: nobody wants it any more.
 async fn share(
-    source: Box<dyn Source>,
+    mut opening: Opening,
     wanted_codec: Codec,
     mut demand: watch::Receiver<Demand>,
     out: &mpsc::Sender<Captured>,
 ) -> Result<(), Refused> {
-    let mut opening = source.open();
     let mut capture = loop {
         tokio::select! {
             // Stop wins over a simultaneous answer from the picker.

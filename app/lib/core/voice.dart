@@ -196,8 +196,11 @@ final class StopShare extends VoiceDeed {
 /// Let the viewers of my screen hear this app as well, instead of any other.
 /// Null: no sound.
 final class ShareSound extends VoiceDeed {
-  const ShareSound(this.app);
+  const ShareSound(this.app, {this.picked});
   final SoundAppDto? app;
+
+  /// For a window chosen in the Mac picker, its offer key even for no sound.
+  final String? picked;
 }
 
 /// How loud I hear the app that comes with the screen of [device], 0 to 200.

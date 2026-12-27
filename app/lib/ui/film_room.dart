@@ -21,6 +21,7 @@ class RoomFilm extends MyFilm {
     required this.join,
     required MyFilmDto film,
     required void Function(VoiceDeed) tell,
+    this.log,
     int beginMs = 0,
   }) : _step = film.step,
        _wait = film.waits,
@@ -43,6 +44,7 @@ class RoomFilm extends MyFilm {
   /// Of my voice. A later join has a player of its own.
   final BigInt join;
   final void Function(VoiceDeed) _tell;
+  final void Function(String)? log;
 
   FilmStepDto _step;
   FilmWaitsDto? _wait;
@@ -174,7 +176,7 @@ class RoomFilm extends MyFilm {
       return _begin();
     }
     _step = after;
-    _asked = _tooMuch = null;
+    _asked = null;
     _turnedMs = !after.mine && ran != runs ? _now() : null;
     // The step that I waited for as I came can be an hour old. And who has
     // pressed nothing only came.
@@ -233,6 +235,25 @@ class RoomFilm extends MyFilm {
   /// The last move began then, and the next one may take so long.
   int _movedMs = 0;
   int _leadMs = _nearMs;
+  int _playSentMs = 0;
+  int _delayMs = 0;
+  bool _starting = false;
+  bool _waitedForData = false;
+  int _corrections = 0;
+  int? _nearSince;
+
+  /// Only a new miss can cause a move. A player running too slowly can
+  /// be near for a few seconds after every move.
+  bool _correct() {
+    if (_tooMuch != null) return false;
+    if (_corrections == 3) {
+      _tooMuch = _speed;
+      return false;
+    }
+    _corrections++;
+    _prepare();
+    return true;
+  }
 
   /// Since then my picture stands while the film goes on for the others.
   int? _lagsSince;
@@ -244,6 +265,9 @@ class RoomFilm extends MyFilm {
   void _follow() {
     _start?.cancel();
     _start = null;
+    _starting = false;
+    _nearSince = _tooMuch = null;
+    _corrections = 0;
     _plays = !pausedForMe && runs;
     if (!_isOpen) return notifyListeners();
     if (!_plays) {
@@ -282,8 +306,12 @@ class RoomFilm extends MyFilm {
 
   /// Goes ahead of the others and holds the picture until they are there.
   void _prepare() {
+    _nearSince = null;
+    _starting = false;
+    _waitedForData = _starved || reads;
     _movedMs = _now();
-    _startMs = max(_sinceMs, _movedMs + _leadMs);
+    final ahead = min(_mostLeadMs, _leadMs + _delayMs);
+    _startMs = max(_sinceMs, _movedMs + ahead);
     // Seeking to the end would finish my film while the room still plays.
     if (_placeAt(_startMs) == _lengthMs) {
       _startMs = max(_sinceMs, _movedMs);
@@ -304,7 +332,13 @@ class RoomFilm extends MyFilm {
   /// plays, my player is there already.
   @override
   void _hold() {
-    if (_sentPlaying) return _prepare();
+    _nearSince = null;
+    _starting = false;
+    _waitedForData = true;
+    if (_sentPlaying) {
+      if (_tooMuch != null) return super._hold();
+      return _prepare();
+    }
     if (_start == null && _phase != FilmPhase.standing) return;
     _start?.cancel();
     _start = null;
@@ -323,6 +357,8 @@ class RoomFilm extends MyFilm {
       _start = null;
       _positionMs = place();
       _speed = speed;
+      _playSentMs = _now();
+      _starting = _tooMuch == null;
       _send(playing: true);
     });
     notifyListeners();
@@ -330,6 +366,8 @@ class RoomFilm extends MyFilm {
 
   @override
   void _opened() {
+    _delayMs = 0;
+    _leadMs = _nearMs;
     final length = _lengthMs = _surface!.durationMs;
     // I may have paused before anybody could tell me where it ends.
     if (_pausedAt case final at? when at > length) _pausedAt = length;
@@ -337,7 +375,37 @@ class RoomFilm extends MyFilm {
   }
 
   @override
-  int _saidAt(PlayerReport event) => event.atMs;
+  int _saidAt(PlayerReport event) {
+    if (event is PlayerStalled || reads || _starved) {
+      _starting = false;
+      _nearSince = null;
+      _waitedForData = true;
+    }
+    if (event.playing && (event is PlayerAligned || _starting)) {
+      final at = event.atMs;
+      final progress = (event.positionMs - _sentMs) * 1000 ~/ _speed;
+      final delay = at - _playSentMs - progress;
+      final behind = _placeAt(at) - event.positionMs;
+      if (event is PlayerAligned && log != null) {
+        final late = behind * 1000 ~/ _speed;
+        log!(
+          'play=$_revision start_ms=$delay late_ms=$late '
+          'delivery_ms=${_now() - at}',
+        );
+      }
+      // PLAYING can precede the first advance of the sound clock. The
+      // held picture alone cannot tell us that it started too early.
+      // After the longest lead even that picture must have advanced.
+      final late =
+          event is PlayerAligned && behind > mediaAdvance(_nearMs, speed);
+      if (_starting &&
+          (event.positionMs != _sentMs || delay >= _mostLeadMs || late)) {
+        if (progress >= 0) _delayMs = delay.clamp(0, _mostLeadMs);
+        _starting = false;
+      }
+    }
+    return event.atMs;
+  }
 
   @override
   void _came(FilmPhase next) {
@@ -347,21 +415,29 @@ class RoomFilm extends MyFilm {
       if (_starved && !_isFed) return _enter(next);
       _starved = false;
       final now = _now();
+      if (_tooMuch != null) return _playFrom(now, () => _sentMs);
       final took = now - _movedMs;
-      _leadMs = min(max(_nearMs, 2 * took), _mostLeadMs);
-      debugPrint(
-        'film: moved in $took ms, ${_startMs - now} ms before its time',
-      );
-      return now > _startMs + _nearMs
-          ? _prepare()
-          : _playFrom(_startMs, () => _sentMs);
+      if (!_waitedForData) {
+        _leadMs = min(max(_nearMs, 2 * took), _mostLeadMs);
+      }
+      log?.call('seek=$_revision took_ms=$took early_ms=${_startMs - now}');
+      // Near the end we may have taken the present place instead.
+      final ask = max(max(_sinceMs, _movedMs), _startMs - _delayMs);
+      if (now > ask + _nearMs) {
+        if (_waitedForData) return _prepare();
+        if (_correct()) return;
+      }
+      return _playFrom(ask, () => _sentMs);
     }
     // It never played for the person if it has to move on at once.
-    if (next == FilmPhase.playing &&
-        _start == null &&
-        _tooMuch == null &&
-        !_isNear(_now())) {
-      return _prepare();
+    if (next == FilmPhase.playing && _start == null && _tooMuch == null) {
+      if (_isNear(_heardMs)) {
+        _nearSince ??= _heardMs;
+        if (_heardMs - _nearSince! >= 60000) _corrections = 0;
+      } else {
+        _nearSince = null;
+        if (!_starting && _correct()) return;
+      }
     }
     _enter(next);
   }
@@ -376,8 +452,9 @@ class RoomFilm extends MyFilm {
         _plays &&
         _phase == FilmPhase.playing &&
         _playerAt(event.atMs) + mediaAdvance(_nearMs, _speed) >= _lengthMs! &&
-        _placeAt(_now() + _nearMs) < _lengthMs!) {
-      return _prepare();
+        _placeAt(_now() + _nearMs) < _lengthMs! &&
+        _correct()) {
+      return;
     }
     super._ended(event);
   }

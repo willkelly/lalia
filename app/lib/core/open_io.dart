@@ -191,6 +191,10 @@ Future<void> chooseProfile(
   }
 }
 
+// Like the backend writer, this log lasts across sign-ins.
+AppLog? _appLog;
+void logFilm(String numbers) => _appLog?.line('film: $numbers');
+
 /// Opens the profile in `LALIA_V2_PROFILE`, or the last one. Null means that
 /// it has not joined a network yet, a [LostCore] that it has to join again, a
 /// [LockedCore] that the person has to decide first. With [goOn] they did.
@@ -211,6 +215,7 @@ Future<Core?> openCore({
     if (accessFailed) log.line('could not restrict profile access');
     await ensureFrbInitialized();
     log.includeBackend();
+    _appLog = log;
     final (state, core) = await whenFree(
       profile,
       () => FrbCore.start(

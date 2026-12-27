@@ -107,8 +107,10 @@ VoiceTold _audio(
   Way way = Way.hold,
   Sound sound = Sound.running,
   List<Person>? there,
-}) => VoiceTold(
-  viewOf((
+  String? share,
+  VoiceNoticeDto? notice,
+}) {
+  final Told told = (
     mine: (
       join: join,
       place: _general,
@@ -117,7 +119,7 @@ VoiceTold _audio(
       unheard: null,
       muted: false,
       sound: sound,
-      share: null,
+      share: share,
       shareSound: null,
     ),
     people: {_general: ?there},
@@ -126,8 +128,9 @@ VoiceTold _audio(
     notice: null,
     way: way,
     muted: false,
-  )),
-);
+  );
+  return VoiceTold(viewOf(told, notice: notice));
+}
 
 const Told _nowhere = (
   mine: null,
@@ -1799,11 +1802,11 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
+  const macVoice = bool.fromEnvironment('LALIA_MAC_VOICE');
+  const films = macVoice && bool.fromEnvironment('LALIA_MAC_FILMS');
   testWidgets(
     'only the Mac voice trial offers a call, and only with a sound worker',
     (tester) async {
-      const macVoice = bool.fromEnvironment('LALIA_MAC_VOICE');
-      const films = macVoice && bool.fromEnvironment('LALIA_MAC_FILMS');
       final core = StagedVoice();
       final store = await pumpApp(tester, core: core);
       core.out.add(network(_chats));
@@ -1819,7 +1822,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(byId('voice:leave'), findsOneWidget);
         expect(find.byType(VoiceAudio), findsOneWidget);
-        expect(byId('voice:share a screen or window'), findsNothing);
+        expect(
+          byId('voice:share a screen or window'),
+          films ? findsOneWidget : findsNothing,
+        );
         expect(find.text('Watch'), films ? findsOneWidget : findsNothing);
         if (films) {
           await tester.tap(find.text('Watch'));
@@ -1843,6 +1849,56 @@ void main() {
       expect(byId(ident('voice-join', _general)), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'a picker failure stays visible until I try again, keeping my draft',
+    (tester) async {
+      const failure =
+          'macOS did not open the dialog for choosing a screen or window. '
+          'Try again';
+      final notice = VoiceNoticeDto(
+        number: BigInt.one,
+        kind: VoiceNoticeKindDto.shareFailed,
+        reason: failure,
+      );
+      final core = StagedVoice();
+      final store = await pumpApp(tester, core: core);
+      core.out.add(network(_chats));
+      store.dispatch(_audio(1, Mic.off));
+      await tester.pumpAndSettle();
+      await tester.enterText(composer(_general), 'unsent');
+      await tester.pumpAndSettle();
+
+      final start = byId('voice:share a screen or window');
+      final stop = byId('voice:stop sharing');
+      await tester.tap(start);
+      expect(core.done.last, isA<ShareScreen>());
+      store.dispatch(_audio(1, Mic.off, share: ''));
+      await tester.pumpAndSettle();
+      expect(stop, findsOneWidget);
+      expect(start, findsNothing);
+
+      store.dispatch(_audio(1, Mic.off, notice: notice));
+      await tester.pumpAndSettle();
+      final words = find.text('You are not sharing: $failure.');
+      expect(words, findsOneWidget);
+      store.dispatch(_audio(1, Mic.off));
+      await tester.pump(const Duration(minutes: 1));
+      expect(beginningOf(words), findsOneWidget);
+
+      await tester.tap(start);
+      store.dispatch(_audio(1, Mic.off, share: 'Jo watches', notice: notice));
+      await tester.pumpAndSettle();
+      expect(words, findsNothing);
+      expect(find.text('You are sharing · Jo watches'), findsOneWidget);
+      expect(byId('voice:share sound'), findsNothing);
+      await tester.tap(stop);
+      expect(core.done.map(_words), ['share', 'share', 'stop share']);
+      expect(store.state.conv(_general).draft, 'unsent');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    skip: !films,
   );
 
   testWidgets('large words leave the buttons in sight', (tester) async {

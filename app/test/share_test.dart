@@ -22,7 +22,155 @@ import 'support/voice_model.dart';
 
 class _Core extends StagedVoice with StagedFolders {}
 
+class _MacVoice extends StagedVoice {
+  @override
+  Future<List<ListedApp>?> soundApps({int? window}) =>
+      fail('Only the picker knows whose window it is');
+}
+
 void main() {
+  testWidgets(
+    'Mac offers each picked app once and remembers No sound for the share',
+    (tester) async {
+      final core = _MacVoice();
+      final store = await pumpApp(tester, core: core);
+      final chat = generalChannel.id;
+      core.out.add(network({chat: 'General'}));
+      const safari = SoundAppDto(name: 'Safari', program: 'pick-1');
+      const music = SoundAppDto(name: 'Music', program: 'pick-2');
+      const again = SoundAppDto(name: 'Music', program: 'pick-3');
+      const books = SoundAppDto(name: 'Books', program: 'pick-4');
+      const next = SoundAppDto(name: 'Safari', program: 'pick-5');
+      const fresh = SoundAppDto(name: 'Safari', program: 'pick-6');
+
+      Future<void> tell(SoundAppDto? app, {bool? plays, int? process}) async {
+        final window = app == null && process == null
+            ? null
+            : SharedWindowDto(process: process, picked: app);
+        core.told.add(
+          viewOf(window: window, (
+            mine: (
+              join: 1,
+              place: chat,
+              mic: Mic.off,
+              opening: null,
+              unheard: null,
+              muted: false,
+              sound: Sound.running,
+              share: 'nobody watches',
+              shareSound: plays == null ? null : (app!.name, plays),
+            ),
+            people: const {},
+            volumes: const {},
+            places: const {},
+            notice: null,
+            way: Way.speak,
+            muted: false,
+          )),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('All apps'), findsNothing);
+        expect(find.textContaining('programs it starts'), findsNothing);
+      }
+
+      void chosen(SoundAppDto app, {bool on = true}) {
+        final choice = core.done.single as ShareSound;
+        expect(choice.app, on ? app : null);
+        expect(choice.picked, app.program);
+        core.done.clear();
+      }
+
+      // Remount the tile without ending the share. Exercise the trial here
+      // even when the app above was built without it.
+      Future<void> mount() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: UniqueKey(),
+            home: Scaffold(
+              body: ListenableBuilder(
+                listenable: store,
+                builder: (context, _) => ScreenTiles(
+                  store: store,
+                  pictures: core.pictures,
+                  appSound: DesktopMedia.macFilms.appSound,
+                  height: 400,
+                  soundMenu: MenuController(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final control = byId('voice:share sound');
+      final off = find.text('No sound');
+      const films =
+          bool.fromEnvironment('LALIA_MAC_VOICE') &&
+          bool.fromEnvironment('LALIA_MAC_FILMS');
+      await tell(safari);
+      if (!films) {
+        expect(control, findsNothing);
+        expect(core.done, isEmpty);
+        await mount();
+      }
+      chosen(safari);
+      await mount();
+      await tell(safari);
+      expect(core.done, isEmpty, reason: 'the choice is still on its way');
+      for (final plays in [false, true]) {
+        await tell(safari, plays: plays);
+        expect(control, findsOneWidget);
+        expect(
+          find.text('Sound of Safari · includes its other windows'),
+          findsOneWidget,
+        );
+        expect(off.hitTestable(), findsOneWidget);
+        expect(find.textContaining('plays nothing'), findsNothing);
+        expect(core.done, isEmpty);
+      }
+
+      await tell(music);
+      chosen(music);
+      await tell(music, plays: false);
+      await tell(again);
+      chosen(again);
+      await tell(again, plays: false);
+      await tester.tap(off);
+      chosen(again, on: false);
+      await tell(again);
+      await mount();
+      await tell(null);
+      expect(control, findsNothing);
+      await tell(books);
+      await mount();
+      store.dispatch(const DoVoice(ShareSound(again, picked: 'pick-3')));
+      store.dispatch(const DoVoice(ShareSound(again, picked: 'pick-4')));
+      expect(core.done, isEmpty, reason: 'No sound survives a repick');
+      final on = find.text('Share sound of Books · includes its other windows');
+      await tester.tap(on);
+      chosen(books);
+      await tell(books, plays: true);
+
+      // An unproven window makes no choice. A press left over from Books
+      // cannot silence the next selection either.
+      await tell(null, process: 7);
+      expect(control, findsNothing);
+      store.dispatch(const DoVoice(ShareSound(null, picked: 'pick-4')));
+      expect(core.done, isEmpty);
+      await tell(next);
+      chosen(next);
+      await tell(next, plays: false);
+      await tester.tap(off);
+      chosen(next, on: false);
+      // The share may end and another begin between paints.
+      core.told.add(inVoice(chat));
+      await tell(fresh);
+      chosen(fresh);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
   testWidgets(
     'Windows offers a verified tree and All apps only by explicit choice',
     (tester) async {
@@ -95,6 +243,7 @@ void main() {
       await tester.tap(game);
       await tester.pumpAndSettle();
       expect((core.done.single as ShareSound).app?.name, 'Game');
+      expect((core.done.single as ShareSound).picked, isNull);
       core.done.clear();
       await tester.tap(find.text('Add sound'));
       await tester.pumpAndSettle();
@@ -394,6 +543,9 @@ void main() {
 
         /// The deeds since the last time. The core takes each of them.
         Future<List<String?>> asked() async {
+          for (final deed in core.done.cast<ShareSound>()) {
+            expect(deed.picked, isNull);
+          }
           final all = [
             for (final deed in core.done.cast<ShareSound>()) deed.app?.name,
           ];

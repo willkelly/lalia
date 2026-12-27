@@ -281,6 +281,14 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   if (!g_object_replace_data(G_OBJECT(demuxer), name, nullptr, demuxer,
                              nullptr, nullptr))
     return;
+  // Only our fixed names cross to the log, never the codec description.
+  if (video && decoder) {
+    const char* kind = decoder == openh264 || g_str_equal(decoder, "avdec_h264")
+                           ? "h264"
+                           : decoder;
+    g_object_set_data_full(G_OBJECT(demuxer), "lalia-codec", g_strdup(kind),
+                           g_free);
+  }
 #ifdef LALIA_MAC_FILMS
   // Flutter 3.41.4 renders NV12 with a fixed BT.601 matrix, even for
   // BT.709. Let VideoToolbox convert to BGRA or retry with libav.
@@ -521,6 +529,11 @@ struct Player {
   bool routing = false;
   bool aligned_once = false;
   int64_t duration = 0;
+  gint64 requested_us = 0;
+  gint64 starting_us = 0;
+  gint64 pictures_us = 0;
+  GstClockTime picture = GST_CLOCK_TIME_NONE;
+  int64_t worst_ms = 0;
 #ifdef LALIA_MAC_FILMS
   bool software = false;
   bool retry_video();
@@ -855,10 +868,40 @@ bool Player::emit(const char* event, const char* kind) {
           ns < 0)
         return false;
     }
-    value["at_us"] = int64_t(g_get_monotonic_time());
+    const auto now = g_get_monotonic_time();
+    value["at_us"] = int64_t(now);
     value["position_ms"] = int64_t(phase == Phase::Ended ? duration : ns / GST_MSECOND);
     value["rate_milli"] = int64_t(applied.rate);
     value["playing"] = phase == Phase::Playing;
+    if (g_str_equal(event, "aligned")) {
+      value["move_ms"] = int64_t((now - requested_us) / 1000);
+      value["mixed_output"] = media->mixed;
+      if (phase == Phase::Playing && starting_us)
+        value["play_ms"] = int64_t((now - starting_us) / 1000);
+    }
+    // Compare stream times at the texture handoff. The display compositor
+    // and decoder can drop further pictures which the sink cannot count.
+    if (phase == Phase::Playing && GST_CLOCK_TIME_IS_VALID(picture) &&
+        static_cast<GstClockTime>(ns) > picture) {
+      const auto late = gst_util_uint64_scale(ns - picture, 1000,
+                                             applied.rate * GST_MSECOND);
+      worst_ms = std::max<int64_t>(worst_ms, late);
+    }
+    if (now - pictures_us >= 5 * G_USEC_PER_SEC || phase == Phase::Ended ||
+        (phase == Phase::Paused && g_str_equal(event, "aligned"))) {
+      g_autoptr(GstElement) frames =
+          gst_bin_get_by_name(GST_BIN(media->pipeline), "frames");
+      g_autoptr(GstStructure) stats = gst_base_sink_get_stats(GST_BASE_SINK(frames));
+      guint64 dropped, rendered;
+      if (gst_structure_get_uint64(stats, "dropped", &dropped) &&
+          gst_structure_get_uint64(stats, "rendered", &rendered)) {
+        value["sink_dropped"] = int64_t(dropped);
+        value["sink_rendered"] = int64_t(rendered);
+        value["worst_ms"] = worst_ms;
+      }
+      pictures_us = now;
+      worst_ms = 0;
+    }
 #ifdef LALIA_PLAYER_CHECK
     if (phase == Phase::Playing) {
       if (media->mixed) {
@@ -902,6 +945,15 @@ bool Player::present(bool clear) {
   }
 #endif
   if (!clear && !sample) return false;
+  picture = GST_CLOCK_TIME_NONE;
+  if (!clear) {
+    const auto* segment = gst_sample_get_segment(sample);
+    auto* buffer = gst_sample_get_buffer(sample);
+    if (segment && segment->format == GST_FORMAT_TIME && buffer &&
+        GST_BUFFER_PTS_IS_VALID(buffer))
+      picture = gst_segment_to_stream_time(segment, GST_FORMAT_TIME,
+                                           GST_BUFFER_PTS(buffer));
+  }
   const bool shown = screen->show(clear ? nullptr : sample);
 #ifdef LALIA_WATCH_CHECK
   if (phase == Phase::Paused && !clear && shown) {
@@ -967,6 +1019,7 @@ bool Player::start(Phase transition) {
     }
   }
   phase = transition;
+  starting_us = g_get_monotonic_time();
   return gst_element_set_state(media->pipeline, GST_STATE_PLAYING) !=
          GST_STATE_CHANGE_FAILURE;
 }
@@ -1128,6 +1181,19 @@ bool Player::handle(GstMessage* message) {
             !gst_structure_get_int(gst_caps_get_structure(caps, 0), "height",
                                    &height))
           return false;
+        PlayerMap metadata;
+        metadata["pixel_width"] = int64_t(width);
+        gint numerator, denominator;
+        if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0),
+                                       "framerate", &numerator, &denominator)) {
+          metadata["fps_n"] = int64_t(numerator);
+          metadata["fps_d"] = int64_t(denominator);
+        }
+        g_autoptr(GstElement) demuxer =
+            gst_bin_get_by_name(GST_BIN(pipeline), "demux");
+        if (const auto* codec_name = static_cast<const char*>(
+                g_object_get_data(G_OBJECT(demuxer), "lalia-codec")))
+          metadata["video_codec"] = std::string(codec_name);
         // The picture of a DVD has pixels that are not square.
         gint across, down;
         if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0),
@@ -1137,7 +1203,6 @@ bool Player::handle(GstMessage* message) {
         duration = ns / GST_MSECOND;
         screen = owner->system.screen();
         if (!screen || !present()) return false;
-        PlayerMap metadata;
         metadata["texture"] = screen->id();
         metadata["width"] = int64_t(width);
         metadata["height"] = int64_t(height);
@@ -1145,8 +1210,6 @@ bool Player::handle(GstMessage* message) {
         const auto* status = audio_status(pipeline);
         if (g_str_equal(status, "none")) {
           media->mixed = false;
-          g_autoptr(GstElement) demuxer =
-              gst_bin_get_by_name(GST_BIN(pipeline), "demux");
           const auto* refused = static_cast<const char*>(
               g_object_get_data(G_OBJECT(demuxer), refused_sound));
           if (refused) {
@@ -1310,6 +1373,8 @@ void call_players(Players& players, const std::string& method,
       if (position < 0 || position > player->duration || rate < 250 ||
           rate > 4000 || !playing)
         return reject("invalid");
+      player->requested_us = g_get_monotonic_time();
+      player->starting_us = 0;
       player->desired = {revision, position, rate,
                          *playing};
       player->routing = false;

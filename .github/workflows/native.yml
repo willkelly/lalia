@@ -1,5 +1,5 @@
 # Builds the desktop apps and starts them. By hand only: Actions, "Desktop
-# apps", "Run workflow". It signs nothing and publishes nothing. The apps are
+# apps", "Run workflow". Only ad hoc signatures on macOS. The apps are
 # artifacts of the run and are deleted after a week.
 name: Desktop apps
 
@@ -12,12 +12,19 @@ on:
         description: Windows voice and films. Build only this x64 trial and leave release empty.
         type: boolean
         default: false
+      macos_media:
+        description: Build only the experimental Mac voice and film app. Leave release empty and Windows voice off.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
+  group: >-
+    ${{ inputs.macos_media && inputs.windows_voice && 'desktop-conflict' ||
+        inputs.macos_media && 'desktop-macos-media' ||
+        inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
   cancel-in-progress: true
 
 env:
@@ -36,7 +43,7 @@ defaults:
 jobs:
   build:
     name: Build for ${{ matrix.system }}
-    if: ${{ !inputs.windows_voice }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media }}
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +103,7 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         if: matrix.system == 'macos'
-        with:
+        with: &mac-flutter
           flutter-version: ${{ env.FLUTTER }}
       - &check-tools
         name: Check the tools
@@ -120,7 +127,7 @@ jobs:
         # For all three systems, and before the long build.
         run: python3 tool/desktop-notices-test.py
       - name: Build the Rust library
-        env:
+        env: &mac-target
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           targets=
@@ -206,6 +213,11 @@ jobs:
         run: |
           cmake --build app/build/windows/x64 --config Release --target notify_check
           app/build/windows/x64/notify_check/Release/notify_check.exe
+      - name: Test Windows time changes on the path channel
+        if: always() && matrix.system == 'windows'
+        run: |
+          cmake --build app/build/windows/x64 --config Release --target time_zone_check
+          app/build/windows/x64/time_zone_check/Release/time_zone_check.exe
       - name: Check Windows app sound with synthetic processes and samples
         if: always() && matrix.system == 'windows'
         run: |
@@ -238,7 +250,7 @@ jobs:
 
   windows-voice:
     name: Windows 10 and 11 x64 voice and films trial
-    if: inputs.windows_voice
+    if: inputs.windows_voice && !inputs.macos_media
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
@@ -328,11 +340,130 @@ jobs:
         if: success() || failure()
         run: cargo test --release --locked -p lalia-screen --features capture --test wgc
 
+  macos-media:
+    name: macOS 14 Apple and Intel voice and film trial
+    if: inputs.macos_media
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env: *mac-target
+    steps:
+      - name: Require a separate trial without updates
+        env:
+          RELEASE: ${{ inputs.release }}
+          WINDOWS: ${{ inputs.windows_voice }}
+        run: |
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the Mac trial"; exit 1; }
+          test "$WINDOWS" != true || { echo "::error::Dispatch the two trials separately"; exit 1; }
+      - *checkout
+      - name: Require the public snapshot
+        run: |
+          grep -qx dedcae88c backend/api/tests/omitted-profiles.txt
+          test ! -e backend/api/tests/profiles/dedcae88c
+          test ! -e tool/private-fonts.py
+          test -z "${LALIA_FONT_PACK:-}"
+      - name: Sign a small app with an embedded player
+        run: python3 tool/desktop-pack-test.py Libraries.test_mac_player_signs_inside_the_app
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with: *mac-flutter
+      - *check-tools
+      - name: Identify the Mac trial's native inputs
+        id: native
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          # The workflow includes the build commands. The .pc files keep absolute paths.
+          {
+            git ls-tree -r HEAD -- .cargo Cargo.toml Cargo.lock backend .github/workflows/native.yml \
+              tool/{fetch.py,voice-libs.sh,echo-factory.sh,rnnoise.cmake,noise-model.sh} \
+              tool/parts/{player-libs.sh,applemedia.sh}
+            echo "${ImageOS:?} ${ImageVersion:?} $GITHUB_WORKSPACE"
+            rustc -vV
+            xcodebuild -version
+            xcrun --show-sdk-build-version
+          } > "$RUNNER_TEMP/inputs"
+          key=$(shasum -a 256 "$RUNNER_TEMP/inputs")
+          echo "key=mac-trial-${key%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        with: &mac-native
+          path: ${{ runner.temp }}/native.tar
+          key: ${{ steps.native.outputs.key }}
+      - name: Unpack an exact match and fetch crate sources for the notices
+        if: steps.kept.outputs.cache-hit == 'true'
+        run: |
+          echo "native parts from key ${{ steps.native.outputs.key }}"
+          tar xf "$RUNNER_TEMP/native.tar"
+          cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Build the core and voice engine for both processors
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films $targets
+          cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
+            -output target/liblalia_voice.a
+      - name: Stage universal voice libraries, noise model and player SDK
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          voice=$PWD/target/libs/voice
+          arm=$PWD/target/voice-arm64
+          tool/voice-libs.sh "$voice" x86_64
+          tool/voice-libs.sh "$arm" arm64
+          diff -r "$voice/licenses" "$arm/licenses"
+          for lib in "$voice"/lib/*.a; do
+            lipo -create -arch x86_64 "$lib" -arch arm64 "$arm/lib/${lib##*/}" -output "$lib.fat"
+            mv "$lib.fat" "$lib"
+          done
+          tool/noise-model.sh "$PWD/target/libs/noise"
+          tool/parts/player-libs.sh "$PWD/target/libs/player"
+          bash tool/parts/applemedia.sh "$PWD/target/libs/player"
+      - name: Keep just the native inputs to the app and its notices
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          echo "native parts built new for key ${{ steps.native.outputs.key }}"
+          tar cf "$RUNNER_TEMP/native.tar" \
+            target/{aarch64,x86_64}-apple-darwin/release/{liblalia_api.dylib,lalia-profile} \
+            target/liblalia_voice.a target/libs/{voice,noise} \
+            target/libs/player/{include,lib,rubberband,licenses,share/licenses}
+          tar tf "$RUNNER_TEMP/native.tar" > "$RUNNER_TEMP/files"
+          if grep -Ei '\.(tt[fc]|ot[fc]|woff2?|dfont|pf[ab]|pack)$' "$RUNNER_TEMP/files"; then exit 1; fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.kept.outputs.cache-hit != 'true'
+        with: *mac-native
+      - name: Build the media app without starting it
+        working-directory: app
+        env:
+          LALIA_MAC_VOICE: "1"
+          LALIA_MAC_FILMS: "1"
+        run: |
+          target=$GITHUB_WORKSPACE/target
+          : "${FLUTTER_ROOT:?Expected the pinned Flutter installation}"
+          export LALIA_VOICE_LIBS=$target/libs/voice LALIA_VOICE_ARCHIVE=$target/liblalia_voice.a
+          export LALIA_NOISE_MODEL=$target/libs/noise/noise LALIA_PLAYER_LIBS=$target/libs/player
+          flutter pub get --enforce-lockfile
+          flutter precache --macos
+          bash macos/build-voice.sh --release --no-tree-shake-icons --dart-define=LALIA_BUILD="${GITHUB_SHA::12}"
+          git diff --exit-code -- pubspec.lock ../Cargo.lock
+      - name: Check the room clock against the embedded Mac player
+        working-directory: app
+        run: |
+          libs=$PWD/build/macos/Build/Products/Release/Lalia.app/Contents/Frameworks
+          export LALIA_API_LIB="$libs/liblalia_api.dylib"
+          export LALIA_PLAYER_GLIB="$libs/LaliaPlayer/libglib-2.0.0.dylib"
+          bash ../tool/parts/film-clock.sh
+      - name: Pack and inspect the Mac trial
+        run: python3 tool/desktop-pack.py macos-media out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lalia-macos-media
+          path: out/lalia-macos-media.zip*
+          if-no-files-found: error
+          retention-days: 7
+
   pictures:
     name: Files and pictures on ${{ matrix.runner }}
     # Apart from the two copies, so that neither hides the result of the other.
     needs: build
-    if: ${{ !inputs.windows_voice && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -381,7 +512,7 @@ jobs:
     name: Two copies on ${{ matrix.runner }}
     needs: build
     # A failed build of one system must not hide the others.
-    if: ${{ !inputs.windows_voice && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -459,7 +590,7 @@ jobs:
 
   windows-probes:
     name: Build the separate Windows ${{ matrix.target }}
-    if: inputs.windows_voice
+    if: inputs.windows_voice && !inputs.macos_media
     runs-on: windows-2025
     timeout-minutes: 15
     strategy:
@@ -486,14 +617,14 @@ jobs:
   unchecked:
     name: Say so if no Apple processor was free
     needs: [check, pictures]
-    if: ${{ !inputs.windows_voice && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."
 
   windows-flutter-tests:
     name: Flutter app tests on Windows x64
-    if: inputs.windows_voice
+    if: inputs.windows_voice && !inputs.macos_media
     runs-on: windows-2025
     timeout-minutes: 120
     env:

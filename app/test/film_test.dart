@@ -296,8 +296,7 @@ class _History {
     return free;
   }
 
-  Future<void> _click() async {
-    final at = await _point();
+  Future<void> _click(Offset at) async {
     // Each press has a number of its own, on the same mouse.
     final press = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await press.down(at);
@@ -770,14 +769,16 @@ class _History {
           tester.getSize(byId('film-picture')).height > 40) ...{
         'a click on the picture': () async {
           _mark(_Event.wish);
-          await _click();
+          await _click(await _point());
           await _settle();
           _toggle(before);
           expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
         },
         'a double click on the picture': () async {
+          // The first press can widen the pane. The mouse stays put.
+          final at = await _point();
           for (var i = 0; i < 2; i++) {
-            await _click();
+            await _click(at);
             await tester.pump(const Duration(milliseconds: 100));
           }
           full ^= isOpen;

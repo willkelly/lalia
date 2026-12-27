@@ -476,3 +476,297 @@ fn what_the_finder_hides_stays_private() {
     let secret = root(&films.join("secret"), &[]);
     assert!(matches!(secret, Err(NoWalk::Hidden)), "{secret:?}");
 }
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::fs::{self, File};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+
+    use super::super::{LeftOut, NoWalk, Original, Place, Walked, walk, walk_entering};
+    use super::place;
+    use crate::own_folder::{MARK, mark};
+
+    fn paths(walked: &Walked) -> Vec<&str> {
+        walked.files.iter().map(|file| file.path.as_str()).collect()
+    }
+
+    #[test]
+    fn an_open_file_follows_a_rename_but_not_a_replacement() {
+        let dir = place();
+        let at = fs::canonicalize(dir.path()).unwrap();
+        let first = at.join("first");
+        let next = at.join("next");
+        fs::write(&first, "old").unwrap();
+        let held = File::open(&first).unwrap();
+        let opened = Place::opened(&held).unwrap();
+        assert_eq!(Original::check(&at, &first, &held, None).unwrap(), opened);
+        fs::rename(&first, &next).unwrap();
+        assert_eq!(
+            Original::check(&at, &first, &held, Some(opened))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            Original::check(&at, &next, &held, Some(opened)).unwrap(),
+            opened
+        );
+
+        // Even size and modification time agree after saving over the file.
+        let time = held.metadata().unwrap().modified().unwrap();
+        fs::write(&first, "new").unwrap();
+        let new = File::options().write(true).open(&first).unwrap();
+        new.set_modified(time).unwrap();
+        fs::rename(&first, &next).unwrap();
+        assert_eq!(new.metadata().unwrap().modified().unwrap(), time);
+        assert_eq!(Place::opened(&held).unwrap(), opened);
+        for file in [&held, &new] {
+            assert_eq!(
+                Original::check(&at, &next, file, Some(opened))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Other
+            );
+        }
+        assert_eq!(
+            Original::check(&at, &next, &new, None).unwrap(),
+            Place::opened(&new).unwrap()
+        );
+    }
+
+    #[test]
+    fn links_are_left_out_even_when_they_lead_back_inside() {
+        let dir = place();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let at = base.join("shared");
+        fs::create_dir_all(at.join("real")).unwrap();
+        fs::write(at.join("real/file"), "visible").unwrap();
+        fs::write(base.join("private"), "outside").unwrap();
+        symlink("../private", at.join("outside")).unwrap();
+        symlink("missing", at.join("broken")).unwrap();
+        symlink("real/file", at.join("file")).unwrap();
+        symlink("real", at.join("folder")).unwrap();
+        let walked = walk(&at, &[], |_| true).unwrap();
+        assert_eq!(paths(&walked), ["real/file"]);
+        assert_eq!(walked.left_out.links, 4);
+        assert!(walked.unread.is_empty());
+
+        let held = File::open(at.join("real/file")).unwrap();
+        let opened = Place::opened(&held).unwrap();
+        assert_eq!(
+            Original::check(&at, &at.join("real/file"), &held, None).unwrap(),
+            opened
+        );
+        for link in ["file", "folder/file"] {
+            assert_eq!(
+                Original::check(&at, &at.join(link), &held, Some(opened))
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Other
+            );
+        }
+        // The hard link has the same Place. Its path is outside the root.
+        let outside = base.join("shared-copy");
+        fs::hard_link(at.join("real/file"), &outside).unwrap();
+        assert_eq!(Original::named(&outside, &held).unwrap(), opened);
+        assert!(!outside.starts_with(&at));
+        assert_eq!(
+            Original::check(&at, &outside, &held, Some(opened))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Other
+        );
+    }
+
+    // The only two files are in the folder being read. Change it after one
+    // result is pending, whichever entry the disk returned first.
+    fn during_read(at: &Path, change: impl FnOnce()) -> Result<Walked, NoWalk> {
+        let mut change = Some(change);
+        let result = walk(at, &[], |files| {
+            if files == 1
+                && let Some(change) = change.take()
+            {
+                change();
+            }
+            true
+        });
+        assert!(change.is_none(), "the change never happened");
+        result
+    }
+
+    #[test]
+    fn a_replaced_folder_is_unread_until_the_next_look() {
+        let dir = place();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let at = base.join("shared");
+        let child = at.join("child");
+        let new = base.join("new");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir(&new).unwrap();
+        for name in ["a", "b"] {
+            fs::write(child.join(name), "old").unwrap();
+            fs::write(new.join(name), "new copy").unwrap();
+        }
+        let walked = during_read(&at, || {
+            fs::rename(&child, base.join("old")).unwrap();
+            fs::rename(&new, &child).unwrap();
+        })
+        .unwrap();
+        assert_eq!(
+            walked,
+            Walked {
+                unread: vec!["child".into()],
+                ..Walked::default()
+            }
+        );
+        let again = walk(&at, &[], |_| true).unwrap();
+        assert_eq!(paths(&again), ["child/a", "child/b"]);
+        assert!(again.files.iter().all(|file| file.size == 8));
+        assert!(again.unread.is_empty());
+    }
+
+    #[test]
+    fn a_link_in_place_of_an_ancestor_discards_the_read() {
+        let dir = place();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let at = base.join("shared");
+        let above = at.join("above");
+        fs::create_dir_all(above.join("child")).unwrap();
+        for name in ["child/a", "child/b"] {
+            fs::write(above.join(name), "old").unwrap();
+        }
+        // The child itself and both files keep their identities.
+        let walked = during_read(&at, || {
+            let moved = base.join("moved");
+            fs::rename(&above, &moved).unwrap();
+            symlink(&moved, &above).unwrap();
+        })
+        .unwrap();
+        assert_eq!(walked.unread, ["above/child"]);
+        assert!(walked.files.is_empty());
+        let again = walk(&at, &[], |_| true).unwrap();
+        assert_eq!(again.left_out.links, 1);
+        assert!(again.files.is_empty() && again.unread.is_empty());
+    }
+
+    #[test]
+    fn replacing_the_root_between_looks_is_allowed_but_during_one_fails() {
+        let dir = place();
+        let at = dir.path().join("shared");
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("before"), "first").unwrap();
+        assert_eq!(paths(&walk(&at, &[], |_| true).unwrap()), ["before"]);
+        fs::rename(&at, dir.path().join("first")).unwrap();
+        fs::create_dir(&at).unwrap();
+        for name in ["a", "b"] {
+            fs::write(at.join(name), "second").unwrap();
+        }
+        assert_eq!(paths(&walk(&at, &[], |_| true).unwrap()), ["a", "b"]);
+        let result = during_read(&at, || {
+            fs::rename(&at, dir.path().join("second")).unwrap();
+            fs::create_dir(&at).unwrap();
+            fs::write(at.join("after"), "third").unwrap();
+        });
+        assert!(matches!(result, Err(NoWalk::Unreadable(_))), "{result:?}");
+    }
+
+    #[test]
+    fn a_different_case_cannot_expose_a_private_folder() {
+        let dir = place();
+        let at = fs::canonicalize(dir.path()).unwrap();
+        let own = at.join("Lalia");
+        let alias = at.join("lALIA");
+        fs::create_dir(&own).unwrap();
+        fs::write(own.join("private"), "chat").unwrap();
+        fs::write(at.join("Lalia.txt"), "visible").unwrap();
+        let known = mark(&alias).expect("use a case-insensitive APFS temporary directory");
+        assert_eq!(known, own);
+        let walked = walk(&at, &[], |_| true).unwrap();
+        assert_eq!(paths(&walked), ["Lalia.txt"]);
+        assert_eq!(walked.left_out.own, 1);
+        assert!(walked.unread.is_empty());
+        fs::remove_file(alias.join(MARK)).unwrap();
+        assert_eq!(walk(&at, &[known], |_| true).unwrap(), walked);
+    }
+
+    #[test]
+    fn apfs_keeps_the_spelling_of_both_composed_and_decomposed_names() {
+        let dir = place();
+        let at = fs::canonicalize(dir.path()).unwrap();
+        let nfc = "Caf\u{e9}.txt";
+        let nfd = "Cafe\u{301}.txt";
+        for (name, alias) in [(nfc, nfd), (nfd, nfc)] {
+            let file = at.join(name);
+            fs::write(&file, "one").unwrap();
+            let held = File::open(at.join(alias)).unwrap();
+            let walked = walk(&at, &[], |_| true).unwrap();
+            assert_eq!(paths(&walked), [name]);
+            assert!(walked.unread.is_empty());
+            assert_eq!(
+                Original::check(&at, &file, &held, None).unwrap(),
+                Place::opened(&held).unwrap()
+            );
+            fs::remove_file(&file).unwrap();
+        }
+    }
+
+    fn bundle_stays_private(bundle: &str, inside: &str) {
+        let dir = place();
+        let at = dir.path();
+        let contents = at.join(bundle).join(inside);
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(contents.join("private"), "private").unwrap();
+        fs::write(at.join("visible"), "shared").unwrap();
+        let mut entered = Vec::new();
+        let enter = |path: &Path| entered.push(path.to_owned());
+        let walked = walk_entering(at, &[], None, enter, |_| true).unwrap();
+        assert_eq!(paths(&walked), ["visible"], "{bundle}");
+        assert!(walked.unread.is_empty());
+        assert_eq!(entered, [at.to_owned()], "{bundle} must not be entered");
+    }
+
+    #[test]
+    fn application_bundles_stay_private() {
+        bundle_stays_private("Example.app", "Contents/Resources");
+        bundle_stays_private("Example.APP", "Contents/Resources");
+    }
+
+    #[test]
+    fn photo_libraries_stay_private() {
+        bundle_stays_private("Example.photoslibrary", "originals");
+        bundle_stays_private("Example.PhotosLibrary", "originals");
+    }
+
+    #[test]
+    fn an_unreadable_folder_is_reported_and_recovers() {
+        struct Closed(PathBuf, fs::Permissions);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                fs::set_permissions(&self.0, self.1.clone()).unwrap();
+            }
+        }
+
+        let dir = place();
+        let at = dir.path();
+        let child = at.join("closed");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("file"), "inside").unwrap();
+        fs::write(at.join("visible"), "outside").unwrap();
+        let restore = Closed(child.clone(), fs::metadata(&child).unwrap().permissions());
+        fs::set_permissions(&child, fs::Permissions::from_mode(0o000)).unwrap();
+        let walked = walk(at, &[], |_| true).unwrap();
+        assert_eq!(paths(&walked), ["visible"]);
+        assert_eq!(walked.unread, ["closed"]);
+        assert_eq!(walked.left_out, LeftOut::default());
+        let result = walk(&child, &[], |_| true);
+        assert!(
+            matches!(result, Err(NoWalk::Unreadable(e)) if e.kind() == ErrorKind::PermissionDenied)
+        );
+        drop(restore);
+        let again = walk(at, &[], |_| true).unwrap();
+        assert_eq!(paths(&again), ["closed/file", "visible"]);
+        assert!(again.unread.is_empty());
+    }
+}

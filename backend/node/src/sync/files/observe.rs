@@ -5,6 +5,14 @@ use std::time::Duration;
 
 use super::*;
 
+impl Files {
+    // Only a unit test can occupy the Internet mark on the unfinished copy.
+    pub(super) fn before_mark(&self) {
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        self.before_copy();
+    }
+}
+
 /// Also the longest wait of a file that is wanted again just after it was
 /// given up.
 pub(super) const INTERVAL: Duration = if cfg!(feature = "test-support") {
@@ -236,8 +244,11 @@ mod drawn {
         pub fn count_making_room(&self, rows: &[FileRow]) {
             let exchange = self.exchange();
             let view = locked(&self.view);
-            let says = |row: &&FileRow| self.state(row, &view, &exchange) == FileState::MakingRoom;
-            let made = rows.iter().filter(says).count();
+            let state = self.states(&view, &exchange);
+            let made = rows
+                .iter()
+                .filter(|row| state(row) == FileState::MakingRoom)
+                .count();
             self.probe.made_room.fetch_add(made, Ordering::SeqCst);
         }
     }

@@ -129,6 +129,17 @@ add_custom_command(TARGET player_channel_check POST_BUILD
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
+# Synthetic broadcasts on the path channel, without creating a window.
+add_executable(time_zone_check EXCLUDE_FROM_ALL time_zone_test.cpp)
+apply_standard_settings(time_zone_check)
+target_compile_definitions(time_zone_check PRIVATE NOMINMAX)
+target_link_libraries(time_zone_check PRIVATE flutter_wrapper_app)
+set_target_properties(time_zone_check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/time_zone_check")
+add_custom_command(TARGET time_zone_check POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUTTER_LIBRARY}"
+          "$<TARGET_FILE_DIR:time_zone_check>" VERBATIM)
+
 # Compile the Windows adapter too, but run only synthetic processes, events
 # and samples. This check does not open an endpoint or load Flutter.
 add_executable(app_sound_check EXCLUDE_FROM_ALL app_sound_test.cpp

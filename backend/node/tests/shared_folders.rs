@@ -1879,6 +1879,36 @@ fn a_library_replacing_the_last_file_empties_the_list() {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_with_a_composed_name_keeps_reporting_writes() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "Café/old", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        fs::rename(films.join("cafe\u{301}"), films.join("Été")).unwrap();
+        node.folder_noticed().await;
+        settled(&device).await;
+        write(&films, "e\u{301}te\u{301}/new", 2);
+        // A final move at the root gives the test an answer even if the
+        // parent of the preceding event was missed under another spelling.
+        write(&base, "last", 1);
+        fs::rename(base.join("last"), films.join("last")).unwrap();
+        let news = node.folder_news("last").await;
+        assert!(news.iter().any(|p| p.ends_with("/new")), "{news:?}");
+        settled(&device).await;
+        let files = ["Été/old", "Été/new", "last"].map(|p| (p.to_owned(), on_disk(&films.join(p))));
+        assert_eq!(
+            folder(&device).unwrap().list.unwrap().hash,
+            list_of(&files.into())
+        );
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
 const OTHER_DISK: &str =
     "Films is on another disk. Connect the disk you shared and choose Look again.";
 const MISSING: &str = "The folder is empty or its disk is not connected. The others still see the \

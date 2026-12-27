@@ -388,6 +388,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
   switch (event) {
     case VoiceTold(:final view):
       final moved = view.mine?.join != s.voice?.mine?.join;
+      if (moved || view.mine?.share == null) s.pickedChoice = null;
       s._voiceTold = view;
       _tune(s, s._tuning._without(view));
       s._micOpening = view.mine?.opening ?? s._micOpening;
@@ -412,6 +413,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
     case VoiceEnded(:final error):
       s.voice = s._voiceTold = null;
       s._microphones = null;
+      s.pickedChoice = null;
       s._tuning = const _Tuning();
       s.speaking = const {};
       s.noiseGaveUp = null;
@@ -430,6 +432,12 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
     case DoVoice(:final deed):
       final told = s._voiceTold;
       if (told == null) return;
+      if (deed case ShareSound(picked: final key?, :final app)) {
+        // A press for the previous window may arrive before the next paint.
+        final picked = told.mine?.share?.window?.picked;
+        if (key != picked?.program || app != null && app != picked) return;
+        s.pickedChoice = (key: key, off: app == null);
+      }
       _tune(s, s._tuning.after(deed, told));
       if (deed is ChooseWay) _letGo(s, effects);
       final tuning =

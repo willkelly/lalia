@@ -1,6 +1,7 @@
 """Embed the film SDK after linking the runner and before Xcode signs it.
 
     python3 embed-player.py PREFIX EXECUTABLE FRAMEWORKS MODULES
+    python3 embed-player.py --verify Lalia.app
 
 PREFIX is from tool/parts/player-libs.sh. MODULES lists the plugins selected
 by Films.cmake, one filename per line. Never run the runner or load a plugin.
@@ -16,8 +17,10 @@ import tempfile
 
 
 PLAYER = "LaliaPlayer"
-PLUGINS = "gstreamer-1.0"
-FROM_RUNNER = f"@executable_path/../Frameworks/{PLAYER}/"
+# Under Frameworks, codesign treats a dotted directory as a nested bundle.
+PLUGINS = "plugins"
+FRAMEWORKS = "@executable_path/../Frameworks"
+FROM_RUNNER = f"{FRAMEWORKS}/{PLAYER}/"
 DYLIB = re.compile(r"lib[A-Za-z0-9_.+-]+\.dylib")
 # Only the direct links in Films.cmake belong to us in the runner.
 DIRECT = re.compile(r"lib((gst(app|pbutils|audio|video|base)|gstreamer)-1\.0"
@@ -93,6 +96,8 @@ def sdk_file(folder, name):
 def dependency(old, origin, base, sdk_dirs):
     """Return an SDK basename, or None for a load we must leave alone."""
     name = Path(old).name
+    if name.lower().startswith(("libmoltenvk", "libvulkan", "libgstvulkan")):
+        refuse(f"{origin}: unexpected Vulkan dependency {old}")
     runner = base == FROM_RUNNER
     direct = DIRECT.fullmatch(name)
     if "GStreamer.framework" in Path(old).parts:
@@ -169,7 +174,7 @@ def embed(prefix, executable, frameworks, modules):
         refuse("use absolute paths for the SDK, executable, Frameworks and module list")
     root = prefix.resolve(strict=True)
     lib = root / "lib"
-    plugins = lib / PLUGINS
+    plugins = lib / "gstreamer-1.0"
     if plugins.resolve(strict=True) != plugins:
         refuse(f"expected real SDK directories: {plugins}")
     # Extraction checks the package digests. Catch a different prefix here
@@ -255,7 +260,99 @@ def embed(prefix, executable, frameworks, modules):
     print(f"Embedded {len(seen)} player libraries including {len(names)} plugins for {sorted(targets)}")
 
 
+def check_endpoints(arch, exports, core, runner):
+    """Check both ends in one architecture at a time."""
+    for name in ("lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"):
+        if "_" + name not in exports or name.encode() + b"\0" not in runner:
+            refuse(f"{arch}: missing {name} in the core or runner")
+    # The picture feed uses the generated synchronous dispatcher. Its method
+    # name is in the core, and the texture channel is in the runner.
+    if "_frb_pde_ffi_dispatcher_sync" not in exports or b"stream_feed" not in core:
+        refuse(f"{arch}: missing shared picture feed in the core")
+    if b"lalia/pictures\0" not in runner:
+        refuse(f"{arch}: missing shared picture channel in the runner")
+
+
+def check_runner_rpaths(path, arch, loads):
+    # A bundled file is reachable via @rpath only if this slice searches Frameworks.
+    if ("LC_RPATH", FRAMEWORKS) in loads:
+        return
+    for cmd, load in loads:
+        if cmd.endswith("_DYLIB") and load.startswith("@rpath/"):
+            refuse(f"{path} ({arch}): {load} needs LC_RPATH {FRAMEWORKS}")
+
+
+def verify(app):
+    """Walk the signed app again without access to the SDK or its symlinks."""
+    runner = app / "Contents/MacOS/Lalia"
+    runtime = app / "Contents/Frameworks" / PLAYER
+    plugins = runtime / PLUGINS
+    names = (Path(__file__).resolve().parents[2] / "linux/runner/gst-plugins.txt").read_text().splitlines()
+    names = [name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in names]
+    names.extend(("libgstvideoparsersbad.dylib", "libgstapplemedia.dylib"))
+    modules = {plugins / name for name in names}
+    if runtime.is_symlink() or plugins.is_symlink() or set(plugins.iterdir()) != modules:
+        refuse("expected the full production plugin list")
+    pending = modules | {runner}
+    seen = set()
+    while pending:
+        path = pending.pop()
+        seen.add(path)
+        if path.is_symlink() or not path.is_file():
+            refuse(f"missing or linked file: {path}")
+        if path == runner:
+            kinds, base = ("EXECUTE",), FROM_RUNNER
+        elif path in modules:
+            kinds, base = ("DYLIB", "BUNDLE"), "@loader_path/../"
+        else:
+            kinds, base = ("DYLIB",), "@loader_path/"
+        for arch in ("arm64", "x86_64"):
+            linked = False
+            loads = commands(path, arch, kinds)
+            if path == runner:
+                check_runner_rpaths(path, arch, loads)
+            for cmd, load in loads:
+                if cmd == "LC_ID_DYLIB" and load == "@loader_path/" + path.name:
+                    continue
+                if cmd in ("LC_RPATH", "LC_ID_DYLIB"):
+                    if path == runner and load in (FRAMEWORKS, "/usr/lib/swift"):
+                        continue
+                    refuse(f"{path}: unexpected {cmd}: {load}")
+                name = dependency(load, path, base, set())
+                if name is None:
+                    if load.startswith(("/System/Library/", "/usr/lib/")) and ".." not in Path(load).parts:
+                        continue
+                    if path == runner and load.startswith("@rpath/") and ".." not in Path(load).parts:
+                        target = runtime.parent / load.removeprefix("@rpath/")
+                        if target.is_file() and target.resolve().is_relative_to(runtime.parent.resolve()):
+                            continue
+                elif DYLIB.fullmatch(name) and load == base + name:
+                    if runtime / name not in seen:
+                        pending.add(runtime / name)
+                    linked |= name.startswith("libgstreamer-1.0")
+                    continue
+                refuse(f"{path} ({arch}): unrelocated dependency {load}")
+            if path == runner and not linked:
+                refuse(f"{path} ({arch}): missing player")
+    if set(runtime.iterdir()) != (seen - modules - {runner}) | {plugins}:
+        refuse("unexpected files in the player runtime")
+    for arch in ("arm64", "x86_64"):
+        with tempfile.TemporaryDirectory() as folder:
+            thin = Path(folder) / "runner"
+            apple("lipo", runner, "-thin", arch, "-output", thin)
+            data = thin.read_bytes()
+            if ":".join(names).encode() + b"\0" not in data:
+                refuse(f"{arch}: expected the full plugin list in the runner")
+            core = Path(folder) / "core"
+            apple("lipo", runtime.parent / "liblalia_api.dylib", "-thin", arch, "-output", core)
+            check_endpoints(arch, apple("nm", "-gU", core).split(), core.read_bytes(), data)
+    print(f"Verified {len(seen) - 1} player files including {len(modules)} plugins for Apple and Intel")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify":
+        verify(Path(sys.argv[2]))
+        sys.exit(0)
     if len(sys.argv) != 5:
         refuse("usage: embed-player.py PREFIX EXECUTABLE FRAMEWORKS MODULES")
     try:

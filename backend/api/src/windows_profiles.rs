@@ -251,22 +251,26 @@ fn repair(path: &Path, folder: &Rules, file: &Rules) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) fn everyone_can_read(path: &Path) -> bool {
-    use windows_sys::Win32::Security::Authorization::{
-        BuildTrusteeWithSidW, GetEffectiveRightsFromAclW, TRUSTEE_W,
-    };
-    let (entry, _) = open(path, READ_CONTROL).unwrap().unwrap();
-    read_acl(&entry, |acl| {
-        assert!(!acl.is_null());
-        let mut everyone = known(WinWorldSid)?;
-        let mut trustee = TRUSTEE_W::default();
-        let mut rights = 0;
-        // SAFETY: the SID, trustee and ACL are live for the query.
-        unsafe {
-            BuildTrusteeWithSidW(&mut trustee, everyone.as_mut_ptr().cast());
-            assert_eq!(GetEffectiveRightsFromAclW(acl, &trustee, &mut rights), 0);
-        }
-        Ok(rights & FILE_READ_DATA != 0)
-    })
-    .unwrap()
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn everyone_can_read(path: &Path) -> bool {
+        use windows_sys::Win32::Security::Authorization::{
+            BuildTrusteeWithSidW, GetEffectiveRightsFromAclW, TRUSTEE_W,
+        };
+        let (entry, _) = open(path, READ_CONTROL).unwrap().unwrap();
+        read_acl(&entry, |acl| {
+            assert!(!acl.is_null());
+            let mut everyone = known(WinWorldSid)?;
+            let mut trustee = TRUSTEE_W::default();
+            let mut rights = 0;
+            // SAFETY: the SID, trustee and ACL are live for the query.
+            unsafe {
+                BuildTrusteeWithSidW(&mut trustee, everyone.as_mut_ptr().cast());
+                assert_eq!(GetEffectiveRightsFromAclW(acl, &trustee, &mut rights), 0);
+            }
+            Ok(rights & FILE_READ_DATA != 0)
+        })
+        .unwrap()
+    }
 }

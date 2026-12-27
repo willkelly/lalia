@@ -84,6 +84,7 @@ class ChannelPreferences {
     this.filmVolume = 100,
     this.messageSound = true,
     this.messageText = true,
+    this.hideNotificationOffer = false,
     this.admin = false,
     this.effectsOff = VoiceEffect.offAtFirst,
     this.speechMark,
@@ -96,6 +97,7 @@ class ChannelPreferences {
   /// A sound with a notification, and the words of the message in it.
   final bool messageSound;
   final bool messageText;
+  final bool hideNotificationOffer;
 
   /// The person was an admin here, and has not yet closed the sentence that
   /// this is over.
@@ -125,6 +127,7 @@ class ChannelPreferences {
     int? filmVolume,
     bool? messageSound,
     bool? messageText,
+    bool? hideNotificationOffer,
     bool? admin,
     Set<VoiceEffect>? effectsOff,
     (int?,)? speechMark,
@@ -136,6 +139,7 @@ class ChannelPreferences {
     filmVolume: filmVolume ?? this.filmVolume,
     messageSound: messageSound ?? this.messageSound,
     messageText: messageText ?? this.messageText,
+    hideNotificationOffer: hideNotificationOffer ?? this.hideNotificationOffer,
     admin: admin ?? this.admin,
     effectsOff: effectsOff ?? this.effectsOff,
     speechMark: speechMark == null ? this.speechMark : speechMark.$1,
@@ -171,6 +175,7 @@ class ChannelPreferences {
     if (filmVolume != 100) 'filmVolume': filmVolume,
     if (!messageSound) 'messageSound': false,
     if (!messageText) 'messageText': false,
+    if (hideNotificationOffer) 'hideNotificationOffer': true,
     if (admin) 'admin': true,
     for (final effect in VoiceEffect.values)
       if (effectsOff.contains(effect) !=
@@ -1035,6 +1040,11 @@ class UiState {
   /// core has not told them yet.
   VoiceView? voice;
   VoiceView? _voiceTold;
+
+  /// Last choice for this share, even between offers or without a tile.
+  /// Only an explicit "No sound" carries over to a different window.
+  ({String key, bool off})? pickedChoice;
+
   _Tuning _tuning = const _Tuning();
   String? voiceNotice;
 
@@ -1183,6 +1193,7 @@ class UiState {
       .._blockRequest = _blockRequest
       ..voice = voice
       .._voiceTold = _voiceTold
+      ..pickedChoice = pickedChoice
       .._tuning = _tuning
       ..voiceNotice = voiceNotice
       ..voiceFailed = voiceFailed
@@ -1285,6 +1296,7 @@ class UiState {
         !channelPrefs.externalMedia ||
         !channelPrefs.messageSound ||
         !channelPrefs.messageText ||
+        channelPrefs.hideNotificationOffer ||
         channelPrefs.admin ||
         channelPrefs.lastChat != null)
       'channelPrefs': channelPrefs.toJson(),
@@ -3174,9 +3186,10 @@ class NoLongerAdminRead extends ChannelInput {
 
 /// What a notification does on this device. Only the given choice changes.
 class SetMessageAlerts extends ChannelInput {
-  const SetMessageAlerts(super.scope, {this.sound, this.text});
+  const SetMessageAlerts(super.scope, {this.sound, this.text, this.hideOffer});
   final bool? sound;
   final bool? text;
+  final bool? hideOffer;
 }
 
 /// The latest result for this opening of the profile. A failed read has
@@ -4965,11 +4978,17 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         s.channelPrefs = s.channelPrefs.copyWith(externalMedia: enabled);
         s.previewEpoch++;
       }
-    case SetMessageAlerts(:final scope, :final sound, :final text):
+    case SetMessageAlerts(
+      :final scope,
+      :final sound,
+      :final text,
+      :final hideOffer,
+    ):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.copyWith(
           messageSound: sound,
           messageText: text,
+          hideNotificationOffer: hideOffer,
         );
       }
     case NoLongerAdminRead(:final scope):

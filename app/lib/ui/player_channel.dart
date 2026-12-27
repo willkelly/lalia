@@ -29,8 +29,9 @@ abstract interface class LocalSound {
 /// wrong type is refused.  A runner without a player answers nothing,
 /// which is [PlayerFailure.absent].
 class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
-  ChannelPlayerDevice({BinaryMessenger? messenger})
-    : _messenger = messenger,
+  ChannelPlayerDevice({BinaryMessenger? messenger, void Function(String)? log})
+    : _log = log,
+      _messenger = messenger,
       _methods = MethodChannel(
         'lalia/player',
         const StandardMethodCodec(),
@@ -48,6 +49,7 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
   final BinaryMessenger? _messenger;
   final MethodChannel _methods;
   final MethodChannel _stream;
+  final void Function(String)? _log;
 
   // The room and the host preview share one player at a time. Keep this
   // preference on the device, separate from any room or playback target.
@@ -119,7 +121,26 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
       return null;
     }
     try {
-      final event = decodeEvent(_codec.decodeEnvelope(message));
+      final fields = _codec.decodeEnvelope(message);
+      final event = decodeEvent(fields);
+      if (_log != null && event is PlayerReport && fields is Map) {
+        final ms = fields['move_ms'];
+        if (event is PlayerAligned && ms is int) {
+          final play = fields['play_ms'];
+          _log(
+            'move=${event.revision} native_ms=$ms '
+            'mixed=${fields['mixed_output'] == true ? 1 : 0}'
+            '${play is int ? ' play_ms=$play' : ''}',
+          );
+        }
+        if (fields case {
+          'sink_rendered': final int rendered,
+          'sink_dropped': final int dropped,
+          'worst_ms': final int late,
+        }) {
+          _log('rendered=$rendered dropped=$dropped worst_ms=$late');
+        }
+      }
       if (event != null) _events.add(event);
     } on PlatformException catch (e) {
       _events.addError(PlayerFailure(_kind(e.code)));
@@ -201,6 +222,30 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
         audio: _need<String?>(answer, 'audio'),
         audioFormat: _need<String?>(answer, 'audio_format'),
       );
+      if (_log != null) {
+        // The channel can carry paths, tags and localized codec descriptions.
+        // Only these literal labels and integers belong in a profile log.
+        final codec = switch (answer?['video_codec']) {
+          'h264' => 'H.264',
+          'avdec_h265' => 'HEVC',
+          'vp8dec' => 'VP8',
+          'vp9dec' => 'VP9',
+          'theoradec' => 'Theora',
+          'avdec_mpeg4' => 'MPEG4',
+          'avdec_mpeg2video' => 'MPEG2',
+          _ => 'unknown',
+        };
+        final width = answer?['pixel_width'];
+        final fps = switch (answer) {
+          {'fps_n': final int n, 'fps_d': final int d} when n > 0 && d > 0 =>
+            '$n/$d',
+          _ => 'unknown',
+        };
+        _log(
+          'open=$codec width=${width is int ? width : surface.width} '
+          'height=${surface.height} fps=$fps',
+        );
+      }
       if (_opening == player && surface.audio == 'available') {
         _audible = player;
         // Restore before the first target can start playback.

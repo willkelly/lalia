@@ -267,7 +267,9 @@ class MyFilm extends ChangeNotifier {
       _starved = false;
       _fed();
     } else if (reads) {
-      _positionMs = positionMs;
+      // During a move or stall keep the player's own position. The room
+      // can be showing where everybody else has got to meanwhile.
+      if (_phase == FilmPhase.playing) _positionMs = positionMs;
       _starved = true;
       _hold();
     }

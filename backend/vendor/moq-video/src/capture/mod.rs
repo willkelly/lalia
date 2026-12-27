@@ -20,6 +20,8 @@ use crate::{Error, Frame, FrameRate, Output};
 
 mod channel;
 use channel::FrameChannel;
+#[cfg(feature = "mac-picker")]
+pub mod picker;
 
 /// Type-erased keep-alive for a capture backend, dropped to release the device.
 #[cfg(not(target_os = "ios"))]

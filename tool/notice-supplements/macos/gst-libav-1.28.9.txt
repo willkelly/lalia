@@ -1,0 +1,5 @@
+License: LGPL, used under version 2.1
+Source: https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.28.9.tar.xz SHA-256 4b3df21fa70972a80891d2298cf32c14a62c3db4483d545c7ac018230399186b
+Files: plugins/libgstlibav.dylib
+
+dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551 ffmpeg/LGPL-2.1-or-later.txt

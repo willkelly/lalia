@@ -41,6 +41,7 @@ resolver = "2"
 
 [features]
 lalia-test = []
+mac-picker = ["capture"]
 capture = [
     "windows/Win32_UI_Shell",
     "dep:kodecs-v4l",

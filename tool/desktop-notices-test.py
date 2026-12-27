@@ -11,8 +11,8 @@ import desktop_notices as notices
 
 class Licenses(unittest.TestCase):
     def test_all_three_systems(self):
-        packages = {system: notices.crates(system)
-                    for system in ("linux", "windows", "macos", "windows-voice", "windows-films")}
+        systems = ("linux", "windows", "macos", "windows-voice", "windows-films", "macos-media")
+        packages = {system: notices.crates(system) for system in systems}
         windows = {p["name"] for p in packages["windows"]}
         trial = {p["name"] for p in packages["windows-voice"]}
         self.assertLess(windows, trial)

@@ -8,6 +8,8 @@ use lalia_node::voice::SoundLine;
 
 #[cfg(windows)]
 mod diagnostics;
+#[cfg(any(test, all(target_os = "macos", feature = "mac-films")))]
+mod picked;
 
 /// Stage numbers are MicStage in wasapi_events.h. No endpoint identifiers.
 #[cfg(windows)]

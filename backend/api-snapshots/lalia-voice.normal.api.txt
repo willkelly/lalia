@@ -56,6 +56,7 @@
   variant lalia_voice::wire::Way::Open
   variant lalia_voice::wire::Way::Speak
 impl AsRef<[u8]> for lalia_voice::wire::Bytes
+impl Clone for lalia_voice::line::Line
 impl Clone for lalia_voice::mix::Source
 impl Clone for lalia_voice::noise::State
 impl Clone for lalia_voice::rate::Path
@@ -69,6 +70,7 @@ impl Clone for lalia_voice::wire::Packet
 impl Clone for lalia_voice::wire::Recovery
 impl Clone for lalia_voice::wire::Route
 impl Clone for lalia_voice::wire::Way
+impl Copy for lalia_voice::line::Line
 impl Copy for lalia_voice::mix::Source
 impl Copy for lalia_voice::noise::State
 impl Copy for lalia_voice::rate::Path
@@ -98,6 +100,7 @@ impl Default for lalia_voice::rate::Controller
 impl Default for lalia_voice::rate::Rate
 impl Default for lalia_voice::wire::DeviceOutput
 impl Default for lalia_voice::wire::PeerOutput
+impl Drop for lalia_voice::line::End
 impl Eq for lalia_voice::mix::Source
 impl Eq for lalia_voice::noise::State
 impl Eq for lalia_voice::rate::Rate
@@ -110,6 +113,8 @@ impl Eq for lalia_voice::wire::Packet
 impl Eq for lalia_voice::wire::Recovery
 impl Eq for lalia_voice::wire::Route
 impl Eq for lalia_voice::wire::Way
+impl From<End> for lalia_voice::line::End
+impl From<End> for lalia_voice::line::Line
 impl PartialEq for lalia_voice::mix::Source
 impl PartialEq for lalia_voice::noise::State
 impl PartialEq for lalia_voice::rate::Rate
@@ -122,6 +127,7 @@ impl PartialEq for lalia_voice::wire::Packet
 impl PartialEq for lalia_voice::wire::Recovery
 impl PartialEq for lalia_voice::wire::Route
 impl PartialEq for lalia_voice::wire::Way
+impl Read for lalia_voice::line::End
 impl StructuralPartialEq for lalia_voice::mix::Source
 impl StructuralPartialEq for lalia_voice::noise::State
 impl StructuralPartialEq for lalia_voice::rate::Rate
@@ -134,6 +140,7 @@ impl StructuralPartialEq for lalia_voice::wire::Packet
 impl StructuralPartialEq for lalia_voice::wire::Recovery
 impl StructuralPartialEq for lalia_voice::wire::Route
 impl StructuralPartialEq for lalia_voice::wire::Way
+impl Write for lalia_voice::line::End
 pub const lalia_voice::BLOCK: usize
 pub const lalia_voice::FRAME: usize
 pub const lalia_voice::RATE: usize
@@ -152,6 +159,12 @@ pub enum lalia_voice::wire::Message
 pub enum lalia_voice::wire::Microphone
 pub enum lalia_voice::wire::Route
 pub enum lalia_voice::wire::Way
+pub fn lalia_voice::line::pair() -> [End; 2]
+pub lalia_voice::line::End::fn again(self: &Self)
+pub lalia_voice::line::End::fn end(self: &Self)
+pub lalia_voice::line::End::fn ready(self: &Self, write: bool) -> bool
+pub lalia_voice::line::End::fn wakes(self: &Self, wake: Option<Box<dyn Fn() + Send>>)
+pub lalia_voice::line::Line::unsafe fn drop(self: Self)
 pub lalia_voice::mix::Limiter::fn flush(self: &mut Self)
 pub lalia_voice::mix::Limiter::fn process(self: &mut Self, bus: &mut Stereo)
 pub lalia_voice::mix::Mixer::fn rebuild<'a>(self: &mut Self, survivors: impl Iterator<Item = &'a Talker>)
@@ -202,10 +215,13 @@ pub lalia_voice::wire::Reader::fn buffer(self: &mut Self) -> &mut [u8]
 pub lalia_voice::wire::Reader::fn new(lane: Lane) -> Self
 pub lalia_voice::wire::Reader::fn read(self: &mut Self, input: impl Read) -> io::Result<Frame>
 pub mod lalia_voice
+pub mod lalia_voice::line
 pub mod lalia_voice::mix
 pub mod lalia_voice::noise
 pub mod lalia_voice::rate
 pub mod lalia_voice::wire
+pub struct lalia_voice::line::End
+pub struct lalia_voice::line::Line
 pub struct lalia_voice::mix::Limiter
 pub struct lalia_voice::mix::Mixer
 pub struct lalia_voice::mix::Talker

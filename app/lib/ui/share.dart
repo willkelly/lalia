@@ -62,6 +62,7 @@ class VolumeSlider extends StatelessWidget {
 /// The app that is heard with my screen.
 class _ShareSound extends StatefulWidget {
   const _ShareSound({
+    super.key,
     required this.capture,
     required this.store,
     required this.sound,
@@ -73,7 +74,7 @@ class _ShareSound extends StatefulWidget {
   final MySoundDto? sound;
   final MenuController menu;
 
-  /// The window that is shared, until a sound was chosen for it, or none.
+  /// The Mac picker keeps its offer after a choice. Other windows offer once.
   final SharedWindowDto? window;
 
   @override
@@ -118,14 +119,24 @@ class _ShareSoundState extends State<_ShareSound> {
     if (widget.window != null && old.window == null) unawaited(_offer());
   }
 
-  void _choose(SoundAppDto? app) {
+  void _choose(SoundAppDto? app, {String? picked}) {
     _chosen = true;
-    widget.store.dispatch(DoVoice(ShareSound(app)));
+    widget.store.dispatch(DoVoice(ShareSound(app, picked: picked)));
   }
 
   /// Once for a window: its own app if that is sure, else the list if there is
   /// something to hear, else no sound.
   Future<void> _offer() async {
+    if (widget.capture == AppCapture.picked) {
+      final app = widget.window?.picked;
+      if (app == null || widget.sound?.app.program == app.program) return;
+      // Choosing tells the store, so wait until the tile is built.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final last = widget.store.state.pickedChoice;
+      if (last != null && (last.off || last.key == app.program)) return;
+      return _choose(app, picked: app.program);
+    }
     await _look();
     // The person was faster, or shares nothing any more.
     if (!mounted || widget.window == null || _chosen || _menu.isOpen) return;
@@ -184,8 +195,35 @@ class _ShareSoundState extends State<_ShareSound> {
     }
   }
 
+  Widget _pickedSound() {
+    final app = widget.window?.picked;
+    if (app == null) return const SizedBox.shrink();
+    final on = widget.sound?.app.program == app.program;
+    final scope = '${app.name} · includes its other windows';
+    return Wrap(
+      spacing: Lalia.gap,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Semantics(
+          identifier: 'voice:share sound',
+          container: true,
+          child: TextButton.icon(
+            onPressed: () => _choose(on ? null : app, picked: app.program),
+            icon: Glyph(
+              on ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+              size: 18,
+            ),
+            label: Text(on ? 'No sound' : 'Share sound of $scope'),
+          ),
+        ),
+        if (on) Text('Sound of $scope'),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.capture == AppCapture.picked) return _pickedSound();
     final sound = widget.sound;
     final asks = _asks && widget.window != null;
     // A menu is as wide as its widest line, and the window may be narrow.
@@ -405,6 +443,9 @@ class ScreenTiles extends StatelessWidget {
                       !share.picking &&
                       appSound != AppCapture.none)
                     _ShareSound(
+                      key: appSound == AppCapture.picked
+                          ? ValueKey(share.window?.picked?.program)
+                          : null,
                       capture: appSound,
                       store: store,
                       sound: share.sound,

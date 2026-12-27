@@ -1,12 +1,15 @@
   lalia_screen::Group::fn arrived(self: Pin<&mut Self>) -> IoFuture<'_, ()>
   lalia_screen::Lane::fn open(self: &Self) -> IoFuture<'_, Box<dyn Group>>
   lalia_screen::Screen::fn share(self: &Self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>)
+  lalia_screen::Screen::fn share_with_sound(self: &Self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>) -> Option<PickedSound>
   lalia_screen::Screen::fn show(self: &Self, pictures: mpsc::Receiver<Picture>, feed: Arc<Feed>, out: mpsc::Sender<Decoded>)
   pub field lalia_screen::Demand.groups: u64
   pub field lalia_screen::Demand.quality: Option<lalia_proto::live::Quality>
   pub field lalia_screen::Header.group: u64
   pub field lalia_screen::Header.number: u64
   pub field lalia_screen::Header.stream: u64
+  pub field lalia_screen::PickedApp.key: String
+  pub field lalia_screen::PickedApp.name: String
   pub field lalia_screen::Picture.at: std::time::Duration
   pub field lalia_screen::Picture.data: bytes::Bytes
   pub field lalia_screen::Picture.starts_group: bool
@@ -31,8 +34,11 @@ impl Clone for lalia_screen::Captured
 impl Clone for lalia_screen::Decoded
 impl Clone for lalia_screen::Demand
 impl Clone for lalia_screen::Header
+impl Clone for lalia_screen::PickedApp
+impl Clone for lalia_screen::PickedSound
 impl Clone for lalia_screen::Picture
 impl Clone for lalia_screen::Said
+impl Clone for lalia_screen::SoundGate
 impl Copy for lalia_screen::Decoded
 impl Copy for lalia_screen::Demand
 impl Copy for lalia_screen::Header
@@ -40,20 +46,26 @@ impl Debug for lalia_screen::Captured
 impl Debug for lalia_screen::Decoded
 impl Debug for lalia_screen::Demand
 impl Debug for lalia_screen::Header
+impl Debug for lalia_screen::PickedApp
 impl Debug for lalia_screen::Picture
 impl Debug for lalia_screen::Said
 impl Default for lalia_screen::Demand
 impl Default for lalia_screen::Feed
+impl Drop for lalia_screen::PickedPcm
+impl Drop for lalia_screen::PickedSource
+impl Drop for lalia_screen::Share
 impl Eq for lalia_screen::Captured
 impl Eq for lalia_screen::Decoded
 impl Eq for lalia_screen::Demand
 impl Eq for lalia_screen::Header
+impl Eq for lalia_screen::PickedApp
 impl Eq for lalia_screen::Picture
 impl Eq for lalia_screen::Said
 impl PartialEq for lalia_screen::Captured
 impl PartialEq for lalia_screen::Decoded
 impl PartialEq for lalia_screen::Demand
 impl PartialEq for lalia_screen::Header
+impl PartialEq for lalia_screen::PickedApp
 impl PartialEq for lalia_screen::Picture
 impl PartialEq for lalia_screen::Said
 impl Screen for lalia_screen::NoScreen
@@ -61,6 +73,7 @@ impl StructuralPartialEq for lalia_screen::Captured
 impl StructuralPartialEq for lalia_screen::Decoded
 impl StructuralPartialEq for lalia_screen::Demand
 impl StructuralPartialEq for lalia_screen::Header
+impl StructuralPartialEq for lalia_screen::PickedApp
 impl StructuralPartialEq for lalia_screen::Picture
 impl StructuralPartialEq for lalia_screen::Said
 pub const lalia_screen::GROUP: std::time::Duration
@@ -74,9 +87,24 @@ pub lalia_screen::Feed::fn put(self: &Self, shown: Shown)
 pub lalia_screen::Feed::fn take(self: &Self) -> Option<Shown>
 pub lalia_screen::Header::async fn read(recv: &mut impl AsyncRead + Unpin) -> io::Result<Self>
 pub lalia_screen::Header::fn encode(self: Self) -> Bytes
+pub lalia_screen::PickedPcm::fn read(self: &Self, out: &mut [[f32; 2]]) -> Option<usize>
+pub lalia_screen::PickedPcm::fn wakes(self: &Self, wake: Option<Box<dyn Fn() + Send>>)
+pub lalia_screen::PickedSound::fn current(self: &Self) -> Option<PickedApp>
+pub lalia_screen::PickedSound::fn disable(self: &Self, key: &str) -> bool
+pub lalia_screen::PickedSound::fn enable(self: &Self, key: &str) -> Option<(SoundGate, PickedPcm)>
+pub lalia_screen::PickedSound::fn subscribe(self: &Self) -> watch::Receiver<Option<PickedApp>>
+pub lalia_screen::PickedSource::fn fail(self: &Self, id: u64)
+pub lalia_screen::PickedSource::fn push(self: &Self, id: u64, pairs: &[[f32; 2]])
+pub lalia_screen::PickedSource::fn replace(self: &Self, name: Option<&str>)
+pub lalia_screen::PickedSource::fn wanted(self: &Self) -> Option<u64>
 pub lalia_screen::RawFeed::fn give(feed: Arc<Feed>) -> *const Self
+pub lalia_screen::Share::fn picked_sound(self: &Self) -> Option<PickedSound>
 pub lalia_screen::Share::fn settle(self: &Self, quality: Option<Quality>, lanes: BTreeMap<K, Arc<dyn Lane>>)
 pub lalia_screen::Share::fn start(screen: &Arc<dyn Screen>, runtime: &Handle, number: u64, stream: u64, said: impl Fn(Said) + Send + 'static) -> Self
+pub lalia_screen::SoundGate::fn failed(self: &Self) -> bool
+pub lalia_screen::SoundGate::fn send(self: &Self, f: impl FnOnce()) -> bool
+pub lalia_screen::SoundGate::fn stop(self: &Self)
+pub lalia_screen::SoundGate::fn valid(self: &Self) -> bool
 pub lalia_screen::Watch::fn arrive(self: &Self, group: u64, recv: Reader)
 pub lalia_screen::Watch::fn feed(self: &Self) -> Arc<Feed>
 pub lalia_screen::Watch::fn start(screen: &Arc<dyn Screen>, runtime: &Handle, said: impl Fn(Pictures) + Send + 'static) -> Self
@@ -85,10 +113,15 @@ pub struct lalia_screen::Demand
 pub struct lalia_screen::Feed
 pub struct lalia_screen::Header
 pub struct lalia_screen::NoScreen
+pub struct lalia_screen::PickedApp
+pub struct lalia_screen::PickedPcm
+pub struct lalia_screen::PickedSound
+pub struct lalia_screen::PickedSource
 pub struct lalia_screen::Picture
 pub struct lalia_screen::RawFeed
 pub struct lalia_screen::Share<K>
 pub struct lalia_screen::Shown
+pub struct lalia_screen::SoundGate
 pub struct lalia_screen::Watch
 pub trait lalia_screen::Group
 pub trait lalia_screen::Lane
@@ -101,8 +134,13 @@ pub use lalia_screen::Header (= wire::Header)
 pub use lalia_screen::Lane (= send::Lane)
 pub use lalia_screen::MAX_PICTURE (= wire::MAX_PICTURE)
 pub use lalia_screen::PATIENCE (= patience::PATIENCE)
+pub use lalia_screen::PickedApp (= picked::PickedApp)
+pub use lalia_screen::PickedPcm (= picked::PickedPcm)
+pub use lalia_screen::PickedSound (= picked::PickedSound)
+pub use lalia_screen::PickedSource (= picked::PickedSource)
 pub use lalia_screen::RawFeed (= raw::RawFeed)
 pub use lalia_screen::Reader (= receive::Reader)
 pub use lalia_screen::Said (= share::Said)
 pub use lalia_screen::Share (= share::Share)
+pub use lalia_screen::SoundGate (= picked::SoundGate)
 pub use lalia_screen::Watch (= receive::Watch)

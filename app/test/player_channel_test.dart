@@ -98,6 +98,58 @@ void main() {
     expect(calls[2].$3, {'player': 3});
   });
 
+  test('only known codecs and player numbers reach the log', () async {
+    const private = 'a title\n/private/example';
+    final lines = <String>[];
+    final response = <String, Object>{
+      'texture': 12,
+      'duration_ms': 90000,
+      'width': 640,
+      'height': 480,
+      'audio_format': private,
+      'video_codec': private,
+      'pixel_width': private,
+      'fps_n': private,
+      'fps_d': 1,
+    };
+    runner((_) => response);
+    final device = ChannelPlayerDevice(log: lines.add);
+    final listening = device.events.listen((_) {});
+    addTearDown(listening.cancel);
+    await device.open(1, private, 0, stamp: private);
+    response.addAll({
+      'video_codec': 'avdec_h265',
+      'pixel_width': 720,
+      'fps_n': 24000,
+      'fps_d': 1001,
+    });
+    await device.open(2, private, 0);
+    const aligned = {
+      'event': 'aligned',
+      'player': 2,
+      'revision': 4,
+      'position_ms': 345,
+      'at_us': 5000000,
+      'playing': true,
+      'rate_milli': 1000,
+      'mixed_output': true,
+      'move_ms': 251,
+      'play_ms': 101,
+      'sink_rendered': 80,
+      'sink_dropped': 2,
+      'worst_ms': 73,
+      'tags': private,
+    };
+    await emit(aligned);
+    await emit({...aligned, 'move_ms': private, 'worst_ms': private});
+    expect(lines, [
+      'open=unknown width=640 height=480 fps=unknown',
+      'open=HEVC width=720 height=480 fps=24000/1001',
+      'move=4 native_ms=251 mixed=1 play_ms=101',
+      'rendered=80 dropped=2 worst_ms=73',
+    ]);
+  });
+
   test('a stamp goes out as it came, and none goes out as no key', () async {
     const good = {'texture': 12, 'duration_ms': 1, 'width': 1, 'height': 1};
     const odd = 'ü\n"\\{}\u0000 9 /store';

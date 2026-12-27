@@ -7,7 +7,12 @@ enum DesktopMedia {
   windows(sound: true, screens: true, appSound: AppCapture.tree),
   winFilms(sound: true, films: true, screens: true, appSound: AppCapture.tree),
   macVoice(sound: true),
-  macFilms(sound: true, films: true, screens: true);
+  macFilms(
+    sound: true,
+    films: true,
+    screens: true,
+    appSound: AppCapture.picked,
+  );
 
   const DesktopMedia({
     this.sound = false,
@@ -20,7 +25,7 @@ enum DesktopMedia {
   final AppCapture appSound;
 
   bool get filmRooms => sound && films;
-  bool get shareScreen => this == linux || this == windows || this == winFilms;
+  bool get shareScreen => screens;
 
   static const _windowsVoice = bool.fromEnvironment('LALIA_WINDOWS_VOICE');
   static DesktopMedia get current => switch (defaultTargetPlatform) {
@@ -34,4 +39,5 @@ enum DesktopMedia {
 }
 
 /// A process tree includes programs started by the app. Ask explicitly.
-enum AppCapture { none, app, tree }
+/// The Mac picker offers only the app of the selected window.
+enum AppCapture { none, app, tree, picked }

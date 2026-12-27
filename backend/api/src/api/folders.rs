@@ -370,7 +370,7 @@ pub(super) fn view(node: &Node) -> FoldersDto {
         known: shared.is_some(),
         can: FoldersCanDto {
             // Only where the walk checks identity and location on open handles.
-            share: cfg!(any(target_os = "linux", windows)),
+            share: cfg!(any(target_os = "linux", target_os = "macos", windows)),
             load: true,
             follow: true,
             // Where the player is.

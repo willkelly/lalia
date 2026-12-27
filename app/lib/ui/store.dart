@@ -49,6 +49,7 @@ class Store extends ChangeNotifier {
     this.wallClock = _wallClock,
     this.calendarOffset = deviceOffset,
     this.player,
+    this.filmLog,
     SessionDrafts? drafts,
   }) : klipy = klipy ?? Klipy.fromEnvironment(),
        _displayOnly = false,
@@ -211,6 +212,7 @@ class Store extends ChangeNotifier {
       wallClock = owner.wallClock,
       calendarOffset = owner.calendarOffset,
       player = null,
+      filmLog = null,
       _state = UiState(
         clientId: owner.state.clientId,
         matchWindow: owner.state.matchWindow,
@@ -364,6 +366,7 @@ class Store extends ChangeNotifier {
   bool get alertPreferencesReady =>
       _state.baseline &&
       !_state.core.recoveryHold &&
+      _state.coreStopped == null &&
       (_channelHistory?.alertsReady ?? true);
 
   /// Wait for the saved choice before asking the worker to load Strong.
@@ -440,6 +443,9 @@ class Store extends ChangeNotifier {
       final history = _channelHistory;
       history?.pendingSound = event.sound ?? history.pendingSound;
       history?.pendingText = event.text ?? history.pendingText;
+      if (event.scope == _state.channelScope && event.hideOffer != null) {
+        history?.pendingHideOffer = event.hideOffer;
+      }
     } else if (event is ToggleChannelOption &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pending[(event.chat, event.option)] = _state.channelPrefs
@@ -482,8 +488,10 @@ class Store extends ChangeNotifier {
       }
       history.busy = false;
       history.waitingForNoise = false;
-      history.alertsReady = history._choices != null && history._notice == null;
-      if (_channelHistory == history && !_disposed) dispatch(result);
+      if (_channelHistory == history && !_disposed) {
+        history.alertsReady = result.choices != null && history._notice == null;
+        dispatch(result);
+      }
     });
   }
 
@@ -628,6 +636,7 @@ class Store extends ChangeNotifier {
 
   /// The device a room's media is played with, if this build has one.
   final PlayerDevice? player;
+  final void Function(String)? filmLog;
 
   void _keepVolume() {
     if (player case LocalSound(chosen: ValueListenable(value: final sound))) {
@@ -751,6 +760,7 @@ class Store extends ChangeNotifier {
         device: device,
         open: () => store.film(chat, item, part),
         now: () => (core as VoiceCore).filmClock() ~/ 1000,
+        log: filmLog,
         join: mine.join,
         film: told,
         beginMs: begin,
@@ -1631,6 +1641,7 @@ class _ChannelHistory {
   int? pendingVolume;
   bool? pendingSound;
   bool? pendingText;
+  bool? pendingHideOffer;
   bool? pendingAdmin;
   final pendingEffects = <VoiceEffect, bool>{};
   bool waitingForNoise = true;
@@ -1644,6 +1655,7 @@ class _ChannelHistory {
       pendingVolume != null ||
       pendingSound != null ||
       pendingText != null ||
+      pendingHideOffer != null ||
       pendingAdmin != null ||
       pendingEffects.isNotEmpty ||
       pendingMark != null;
@@ -1685,6 +1697,8 @@ class _ChannelHistory {
     pendingSound = null;
     final text = pendingText;
     pendingText = null;
+    final hideOffer = pendingHideOffer;
+    pendingHideOffer = null;
     final admin = pendingAdmin;
     pendingAdmin = null;
     final effects = Map.of(pendingEffects);
@@ -1708,6 +1722,7 @@ class _ChannelHistory {
         volume != null && volume != loaded.filmVolume ||
         sound != null && sound != loaded.messageSound ||
         text != null && text != loaded.messageText ||
+        hideOffer != null && hideOffer != loaded.hideNotificationOffer ||
         admin != null && admin != loaded.admin ||
         effects.isNotEmpty ||
         mark != null) {
@@ -1719,6 +1734,7 @@ class _ChannelHistory {
             externalMedia: media,
             messageSound: sound,
             messageText: text,
+            hideNotificationOffer: hideOffer,
             admin: admin,
             speechMark: mark,
             filmVolume: volume,

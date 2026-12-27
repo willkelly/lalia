@@ -1,10 +1,114 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show KeyEventResult;
 
+import 'key_fence.dart' show focusedController;
 import 'model.dart';
 
 /// Hold it to talk. It types nothing and is in no shortcut, so the microphone
 /// never opens by accident.
 const talkKey = LogicalKeyboardKey.f9;
+
+/// A snapshot for one press. Only the focused editor can own a composition.
+class KeyContext {
+  const KeyContext(
+    this.platform, {
+    this.composing = false,
+    this.logical = const {},
+    this.physical = const {},
+  });
+
+  factory KeyContext.current() {
+    final keys = HardwareKeyboard.instance;
+    final platform = defaultTargetPlatform;
+    return KeyContext(
+      platform,
+      composing:
+          _protectsTyping(platform) &&
+          focusedController?.value.isComposingRangeValid == true,
+      logical: keys.logicalKeysPressed,
+      physical: keys.physicalKeysPressed,
+    );
+  }
+
+  final TargetPlatform platform;
+  final bool composing;
+  final Set<LogicalKeyboardKey> logical;
+  final Set<PhysicalKeyboardKey> physical;
+
+  static bool _protectsTyping(TargetPlatform platform) =>
+      platform == TargetPlatform.windows || platform == TargetPlatform.macOS;
+
+  bool get alt =>
+      logical.contains(LogicalKeyboardKey.altLeft) ||
+      logical.contains(LogicalKeyboardKey.altRight);
+  bool get control =>
+      logical.contains(LogicalKeyboardKey.controlLeft) ||
+      logical.contains(LogicalKeyboardKey.controlRight);
+  bool get meta =>
+      logical.contains(LogicalKeyboardKey.metaLeft) ||
+      logical.contains(LogicalKeyboardKey.metaRight);
+  bool get shift =>
+      logical.contains(LogicalKeyboardKey.shiftLeft) ||
+      logical.contains(LogicalKeyboardKey.shiftRight);
+
+  /// Null lets Lalia try its shortcuts. During composition even Flutter's
+  /// editing shortcuts must stand aside. Option and AltGr can use them.
+  KeyEventResult? get editor {
+    if (!_protectsTyping(platform)) return null;
+    if (composing) return KeyEventResult.skipRemainingHandlers;
+    final right =
+        logical.contains(LogicalKeyboardKey.altRight) ||
+        physical.contains(PhysicalKeyboardKey.altRight);
+    final option =
+        alt || right || physical.contains(PhysicalKeyboardKey.altLeft);
+    if (platform == TargetPlatform.macOS) {
+      return option ? KeyEventResult.ignored : null;
+    }
+    if (right ||
+        logical.contains(LogicalKeyboardKey.altGraph) ||
+        control && option) {
+      return KeyEventResult.ignored;
+    }
+    return null;
+  }
+}
+
+/// Decide before Escape closes a menu or a jump takes a digit. A repeat
+/// of a taken key stays consumed, without another action.
+({KeyEventResult result, UiEvent? action}) eventForKey(
+  UiState state,
+  KeyEvent event,
+  KeyContext keys, {
+  required bool talk,
+  bool closing = false,
+  bool recovering = false,
+  bool onTop = true,
+}) {
+  const handled = (result: KeyEventResult.handled, action: null);
+  const ignored = (result: KeyEventResult.ignored, action: null);
+  final talking = talk && event.logicalKey == talkKey;
+  // Even a synthesized release must close the microphone.
+  if (talking && event is KeyUpEvent) {
+    return (result: KeyEventResult.handled, action: const LetGo(talkKey));
+  }
+  // Keep the original talk-key priority on other platforms.
+  if (!talking || KeyContext._protectsTyping(keys.platform)) {
+    if (closing) return handled;
+    if (recovering) return ignored;
+  }
+  if (event is KeyUpEvent) return ignored;
+  if (keys.editor case final result?) return (result: result, action: null);
+  if (talking) {
+    if (event is! KeyDownEvent || event.synthesized) return handled;
+    return (result: KeyEventResult.handled, action: const HoldTalk(talkKey));
+  }
+  if (!onTop) return ignored;
+  final action = _shortcut(state, event, keys);
+  if (action == null) return ignored;
+  if (event is! KeyDownEvent) return handled;
+  return (result: KeyEventResult.handled, action: action);
+}
 
 const _digits = [
   PhysicalKeyboardKey.digit0, PhysicalKeyboardKey.digit1, //
@@ -40,15 +144,9 @@ final Set<LogicalKeyboardKey> _modifiers = {
 /// The window-level meaning of a key press in [state], or null when the
 /// key belongs to whatever has focus.  A key that maps to an event is
 /// consumed, so it can never also type into a draft.
-UiEvent? eventForKey(
-  UiState state, {
-  required PhysicalKeyboardKey physical,
-  required LogicalKeyboardKey logical,
-  bool alt = false,
-  bool control = false,
-  bool meta = false,
-  bool shift = false,
-}) {
+UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
+  final physical = event.physicalKey, logical = event.logicalKey;
+  final KeyContext(:alt, :control, :meta, :shift) = keys;
   if (state.jump != null) {
     // Waiting for jump digits: every key is ours.
     if (_modifiers.contains(logical)) return null;

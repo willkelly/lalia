@@ -42,6 +42,7 @@ LEFT_OUT = {
     "old-sync-tests/": "not in the build",
     KEPT_PROFILE: "NOT CHECKED in public builds: kept form 7 profiles",
     "bridge/IMPORT.md": "only for the owner's own import",
+    "app/macos/FilmChecks/README.md": "private trial notes",
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
     "tool/toast-probe/README.md": "private desktop trial instructions",

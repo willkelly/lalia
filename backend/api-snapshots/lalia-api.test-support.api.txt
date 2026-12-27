@@ -424,6 +424,7 @@
   pub field lalia_api::api::voice::MyVoiceDto.share: Option<MyShareDto>
   pub field lalia_api::api::voice::MyVoiceDto.sound: VoiceSoundDto
   pub field lalia_api::api::voice::MyVoiceDto.unheard: Option<VoiceUnheardDto>
+  pub field lalia_api::api::voice::SharedWindowDto.picked: Option<SoundAppDto>
   pub field lalia_api::api::voice::SharedWindowDto.process: Option<u32>
   pub field lalia_api::api::voice::SoundAppDto.name: String
   pub field lalia_api::api::voice::SoundAppDto.program: String
@@ -457,8 +458,6 @@
   pub field lalia_api::api::voice::VoicePlaceDto.chat_id_hex: String
   pub field lalia_api::api::voice::VoicePlaceDto.film: Option<FilmIdDto>
   pub field lalia_api::api::voice::VoicePlaceDto.people: Vec<VoicePersonDto>
-  pub field lalia_api::api::voice::VoiceSocketsDto.control: i32
-  pub field lalia_api::api::voice::VoiceSocketsDto.packets: i32
   variant lalia_api::api::AlertLevelDto::Everything
   variant lalia_api::api::AlertLevelDto::Mentions
   variant lalia_api::api::AlertLevelDto::Nothing
@@ -763,7 +762,6 @@ impl Clone for lalia_api::api::voice::VoiceNoticeDto
 impl Clone for lalia_api::api::voice::VoiceNoticeKindDto
 impl Clone for lalia_api::api::voice::VoicePersonDto
 impl Clone for lalia_api::api::voice::VoicePlaceDto
-impl Clone for lalia_api::api::voice::VoiceSocketsDto
 impl Clone for lalia_api::api::voice::VoiceSoundDto
 impl Clone for lalia_api::api::voice::VoiceUnheardDto
 impl Clone for lalia_api::api::voice::VoiceWayDto
@@ -802,7 +800,6 @@ impl Copy for lalia_api::api::voice::FilmWaitsDto
 impl Copy for lalia_api::api::voice::StreamStateDto
 impl Copy for lalia_api::api::voice::VoiceMicDto
 impl Copy for lalia_api::api::voice::VoiceNoticeKindDto
-impl Copy for lalia_api::api::voice::VoiceSocketsDto
 impl Copy for lalia_api::api::voice::VoiceSoundDto
 impl Copy for lalia_api::api::voice::VoiceUnheardDto
 impl Copy for lalia_api::api::voice::VoiceWayDto
@@ -926,7 +923,6 @@ impl Debug for lalia_api::api::voice::VoiceNoticeDto
 impl Debug for lalia_api::api::voice::VoiceNoticeKindDto
 impl Debug for lalia_api::api::voice::VoicePersonDto
 impl Debug for lalia_api::api::voice::VoicePlaceDto
-impl Debug for lalia_api::api::voice::VoiceSocketsDto
 impl Debug for lalia_api::api::voice::VoiceSoundDto
 impl Debug for lalia_api::api::voice::VoiceUnheardDto
 impl Debug for lalia_api::api::voice::VoiceWayDto
@@ -1040,7 +1036,6 @@ impl Eq for lalia_api::api::voice::VoiceNoticeDto
 impl Eq for lalia_api::api::voice::VoiceNoticeKindDto
 impl Eq for lalia_api::api::voice::VoicePersonDto
 impl Eq for lalia_api::api::voice::VoicePlaceDto
-impl Eq for lalia_api::api::voice::VoiceSocketsDto
 impl Eq for lalia_api::api::voice::VoiceSoundDto
 impl Eq for lalia_api::api::voice::VoiceUnheardDto
 impl Eq for lalia_api::api::voice::VoiceWayDto
@@ -1178,7 +1173,6 @@ impl IntoDart for lalia_api::api::voice::VoiceNoticeDto
 impl IntoDart for lalia_api::api::voice::VoiceNoticeKindDto
 impl IntoDart for lalia_api::api::voice::VoicePersonDto
 impl IntoDart for lalia_api::api::voice::VoicePlaceDto
-impl IntoDart for lalia_api::api::voice::VoiceSocketsDto
 impl IntoDart for lalia_api::api::voice::VoiceSoundDto
 impl IntoDart for lalia_api::api::voice::VoiceUnheardDto
 impl IntoDart for lalia_api::api::voice::VoiceWayDto
@@ -1295,7 +1289,6 @@ impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceNoticeDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceNoticeKindDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoicePersonDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoicePlaceDto
-impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceSocketsDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceSoundDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceUnheardDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::VoiceWayDto
@@ -1408,7 +1401,6 @@ impl IntoIntoDart<VoiceNoticeDto> for lalia_api::api::voice::VoiceNoticeDto
 impl IntoIntoDart<VoiceNoticeKindDto> for lalia_api::api::voice::VoiceNoticeKindDto
 impl IntoIntoDart<VoicePersonDto> for lalia_api::api::voice::VoicePersonDto
 impl IntoIntoDart<VoicePlaceDto> for lalia_api::api::voice::VoicePlaceDto
-impl IntoIntoDart<VoiceSocketsDto> for lalia_api::api::voice::VoiceSocketsDto
 impl IntoIntoDart<VoiceSoundDto> for lalia_api::api::voice::VoiceSoundDto
 impl IntoIntoDart<VoiceUnheardDto> for lalia_api::api::voice::VoiceUnheardDto
 impl IntoIntoDart<VoiceWayDto> for lalia_api::api::voice::VoiceWayDto
@@ -1518,7 +1510,6 @@ impl PartialEq for lalia_api::api::voice::VoiceNoticeDto
 impl PartialEq for lalia_api::api::voice::VoiceNoticeKindDto
 impl PartialEq for lalia_api::api::voice::VoicePersonDto
 impl PartialEq for lalia_api::api::voice::VoicePlaceDto
-impl PartialEq for lalia_api::api::voice::VoiceSocketsDto
 impl PartialEq for lalia_api::api::voice::VoiceSoundDto
 impl PartialEq for lalia_api::api::voice::VoiceUnheardDto
 impl PartialEq for lalia_api::api::voice::VoiceWayDto
@@ -1624,7 +1615,6 @@ impl StructuralPartialEq for lalia_api::api::voice::VoiceNoticeDto
 impl StructuralPartialEq for lalia_api::api::voice::VoiceNoticeKindDto
 impl StructuralPartialEq for lalia_api::api::voice::VoicePersonDto
 impl StructuralPartialEq for lalia_api::api::voice::VoicePlaceDto
-impl StructuralPartialEq for lalia_api::api::voice::VoiceSocketsDto
 impl StructuralPartialEq for lalia_api::api::voice::VoiceSoundDto
 impl StructuralPartialEq for lalia_api::api::voice::VoiceUnheardDto
 impl StructuralPartialEq for lalia_api::api::voice::VoiceWayDto
@@ -1785,16 +1775,16 @@ pub fn lalia_api::api::voice::do_reset_places(session_id: u64) -> Result<(), Str
 pub fn lalia_api::api::voice::do_set_app_volume(session_id: u64, device_hex: String, percent: u8) -> Result<(), String>
 pub fn lalia_api::api::voice::do_set_voice_volume(session_id: u64, member_id_hex: String, percent: u8) -> Result<(), String>
 pub fn lalia_api::api::voice::do_share_screen(session_id: u64) -> Result<(), String>
-pub fn lalia_api::api::voice::do_share_sound(session_id: u64, app: Option<SoundAppDto>) -> Result<(), String>
+pub fn lalia_api::api::voice::do_share_sound(session_id: u64, app: Option<SoundAppDto>, picked: Option<String>) -> Result<(), String>
 pub fn lalia_api::api::voice::do_sign_film(session_id: u64, join: u64, sign: Option<FilmSignDto>, loaded: u8) -> Result<(), String>
 pub fn lalia_api::api::voice::do_stop_share(session_id: u64) -> Result<(), String>
 pub fn lalia_api::api::voice::do_stop_watching(session_id: u64) -> Result<(), String>
 pub fn lalia_api::api::voice::do_talk(session_id: u64, join: u64) -> Result<(), String>
 pub fn lalia_api::api::voice::do_watch(session_id: u64, device_hex: String, stream: u64) -> Result<(), String>
 pub fn lalia_api::api::voice::film_clock_us(session_id: u64) -> Result<i64, String>
-pub fn lalia_api::api::voice::sound_socket(session_id: u64, number: u64) -> Result<Option<i32>, String>
+pub fn lalia_api::api::voice::refuse_app_sound(session_id: u64, number: u64)
+pub fn lalia_api::api::voice::refuse_voice(session_id: u64, join: u64)
 pub fn lalia_api::api::voice::stream_feed(session_id: u64, device_hex: String, stream: u64) -> Result<Option<i64>, String>
-pub fn lalia_api::api::voice::voice_sockets(session_id: u64, join: u64) -> Result<Option<VoiceSocketsDto>, String>
 pub fn lalia_api::api::wait<T>(work: impl Future<Output = T>) -> T
 pub fn lalia_api::api::wait_for_profile(data_dir: String) -> Result<(), ApiError>
 pub lalia_api::api::App::fn close(self: &mut Self) -> Result<(), String>
@@ -1925,7 +1915,6 @@ pub struct lalia_api::api::voice::VoiceFrameDto
 pub struct lalia_api::api::voice::VoiceNoticeDto
 pub struct lalia_api::api::voice::VoicePersonDto
 pub struct lalia_api::api::voice::VoicePlaceDto
-pub struct lalia_api::api::voice::VoiceSocketsDto
 pub type lalia_api::api::LookedAt = Vec<(u64, Result<(lalia_node::sync::files::LeftFiles, lalia_node::origin::FileCopy), &'static str>)>
 pub use lalia_api::api::Answered (= bridge::Answered)
 pub use lalia_api::api::ApiError (= crate::error::ApiError)

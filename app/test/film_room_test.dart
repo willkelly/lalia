@@ -257,8 +257,6 @@ class _History {
     if (dry == null) return;
     dry = null;
     _loads[deck.film.id]!.add((waits: false, at: 0, to: 1000));
-    // What I waited for counts as a long move.
-    moved = max(moved, runner.now - deck.askedAt);
     // If the picture was already ahead, it still waits for the room.
     waitsTill = max(waitsTill, runner.now + 2 * moved);
   }
@@ -283,6 +281,9 @@ class _History {
   /// So long the last move ahead of the others took. The next one goes
   /// ahead by twice that, and waits for them there.
   int moved = 0;
+
+  /// How long the player took to start on its last Play.
+  int startDelay = 0;
 
   /// Until then it can wait for them after the last move, which went ahead by
   /// the time of the one before.
@@ -530,6 +531,7 @@ class _History {
       waitsTill = runner.now + 2 * moved;
       moved = runner.now - deck.askedAt;
     }
+    if (target.playing) startDelay = runner.now - deck.askedAt;
     deck
       ..there = true
       ..positionMs = target.positionMs;
@@ -658,11 +660,22 @@ class _History {
     reached.add('ran dry in the last half second');
     await step('enough is here');
 
-    // A slow player ran nine seconds ahead. Its last word was a second ago,
-    // so it too is within 400 ms of the end on the clock.
+    // Once warned, it stays where it ended.
     await play(11450, 1750);
     runner.say(deck, PlayerSlow.new);
     deck.positionMs += 9000;
+    _report();
+    await pass(1000);
+    expect(deck.positionMs, lengthMs - 700);
+    final warned = deck.target;
+    deck.positionMs = lengthMs;
+    _report();
+    expect(deck.target, warned);
+
+    // The player is 400 ms ahead, and its last word was a second ago.
+    // It is within 400 ms of the end, with 800 ms left in the room.
+    await play(3150, 1750);
+    deck.positionMs += 700;
     _report();
     await pass(1000);
     expect(deck.positionMs, lengthMs - 700);
@@ -1026,6 +1039,7 @@ class _History {
   }
 
   void _opened() {
+    startDelay = 0;
     knowsLength = true;
     if (pausedAt case final at?) pausedAt = min(lengthMs, at);
     deck!.opening.complete(
@@ -1090,10 +1104,19 @@ class _History {
       final before = now.target;
       now.positionMs += line > lengthMs ~/ 2 ? -9000 : 9000;
       _report();
+      if (store.film!.tooMuch case final speed?) {
+        expect(speed, s.speed);
+        expect(now.target, before, reason: 'no more moves after the warning');
+        expect(now.moves, isTrue);
+        expect(core.sign, (null, 0));
+        return;
+      }
       expect(now.target, isNot(before), reason: 'it goes back to the others');
       reached.add('moved again after a drift');
-      // One that is there at once starts with the others.
+      // The player answered Play on a 250 ms grid above. Give it the
+      // same start delay here, even though we now move in 10 ms steps.
       while (!now.moves && !atEnd) {
+        if (now.target!.playing) await pass(startDelay);
         _arrive();
         await pass(10);
       }
@@ -1332,23 +1355,29 @@ Future<_History> _join(
   return history;
 }
 
-MyFilmDto _running(int since, int position, int speed) => MyFilmDto(
-  id: FilmIdDto(feature: FeatureDto.chat, item: _film.$2, part_: _film.$3),
-  step: FilmStepDto(
-    count: BigInt.two,
-    byHex: 'Bo',
-    byName: 'Bo',
-    join: BigInt.one,
-    mine: false,
-    playing: true,
-    positionMs: position,
-    atUs: since * 1000,
-    speedMilli: speed,
-  ),
-  withinUs: 0,
-);
+MyFilmDto _running(int since, int position, int speed, {int count = 2}) =>
+    MyFilmDto(
+      id: FilmIdDto(feature: FeatureDto.chat, item: _film.$2, part_: _film.$3),
+      step: FilmStepDto(
+        count: BigInt.from(count),
+        byHex: 'Bo',
+        byName: 'Bo',
+        join: BigInt.one,
+        mine: false,
+        playing: true,
+        positionMs: position,
+        atUs: since * 1000,
+        speedMilli: speed,
+      ),
+      withinUs: 0,
+    );
 
-RoomFilm _watch(FilmRunner runner, MyFilmDto told) => RoomFilm(
+RoomFilm _watch(
+  FilmRunner runner,
+  MyFilmDto told, {
+  void Function(String)? log,
+  Stream<FilmLoad> loads = const Stream<FilmLoad>.empty(),
+}) => RoomFilm(
   name: 'Trip.mp4',
   device: runner,
   open: () async => (
@@ -1357,15 +1386,397 @@ RoomFilm _watch(FilmRunner runner, MyFilmDto told) => RoomFilm(
     size: 1000,
     gone: Completer<void>().future,
     drop: () {},
-    loads: const Stream<FilmLoad>.empty(),
+    loads: loads,
   ),
   now: () => runner.now,
   join: BigInt.one,
   film: told,
+  log: log,
   tell: (_) => fail('the player moved everybody'),
 );
 
+/// A fed player. Its clock says when it measured a position, even if Dart
+/// hears it later. Each start can cost time after the seek has settled.
+class _TimedPlayer extends FilmRunner {
+  _TimedPlayer(this.tester, {this.delay = 0, this.rate = 1000})
+    : super(lengthMs: 7200000);
+
+  final WidgetTester tester;
+  late final _origin = tester.binding.clock.now();
+  @override
+  int get now => tester.binding.clock.now().difference(_origin).inMilliseconds;
+  @override
+  set now(int value) => fail('the clock belongs to the tester');
+
+  int delay, rate, delivery = 0, move = 100;
+  int? first;
+  bool earlyReport = false;
+  int seeks = 0, plays = 0;
+  Timer? _answer, _reports;
+  final loads = StreamController<FilmLoad>.broadcast(sync: true);
+  final lines = <String>[];
+  late final film = _watch(
+    this,
+    _running(now, 0, 1000),
+    loads: loads.stream,
+    log: lines.add,
+  );
+
+  Future<void> joinRoom() async {
+    expect(film.surface, isNull);
+    await tester.pump();
+    decks.values.single.opening.complete(
+      PlayerSurface(texture: 1, durationMs: lengthMs, width: 640, height: 360),
+    );
+    await tester.pump();
+  }
+
+  Future<void> pass(int ms) => tester.pump(Duration(milliseconds: ms));
+
+  void hiccup({bool stall = false, int drift = 750}) {
+    final deck = decks.values.single;
+    final what = stall ? PlayerStalled.new : PlayerPosition.new;
+    said.add(
+      what(
+        deck.id,
+        deck.target!.revision,
+        positionMs: film.roomMs + (stall ? 0 : drift),
+        atMs: now,
+        playing: true,
+      ),
+    );
+  }
+
+  @override
+  Future<void> target(int player, PlayerTarget target) async {
+    await super.target(player, target);
+    _answer?.cancel();
+    _reports?.cancel();
+    final play = target.playing;
+    if (play) {
+      plays++;
+    } else {
+      seeks++;
+    }
+    final start = play ? (plays == 1 ? first : null) ?? delay : move;
+    final from = now + start;
+    final transit = play ? delivery : 0;
+    void report(bool aligned) {
+      final at = now - transit;
+      final progress = max(0, at - from) * target.rateMilli * rate ~/ 1000000;
+      final say = aligned ? PlayerAligned.new : PlayerPosition.new;
+      said.add(
+        say(
+          player,
+          target.revision,
+          positionMs: target.positionMs + progress,
+          atMs: at,
+          rateMilli: target.rateMilli,
+          playing: play,
+        ),
+      );
+    }
+
+    final wait = play && earlyReport ? 0 : start;
+    _answer = Timer(Duration(milliseconds: wait + transit), () {
+      if (play) {
+        _reports = Timer.periodic(
+          const Duration(milliseconds: 100),
+          (_) => report(false),
+        );
+      }
+      report(true);
+    });
+  }
+
+  @override
+  Future<void> close(int player) {
+    _answer?.cancel();
+    _reports?.cancel();
+    return super.close(player);
+  }
+
+  void check({required bool slow}) {
+    expect(wrong.all, isEmpty);
+    expect(film.phase, FilmPhase.playing);
+    expect(film.catchingUp, isFalse);
+    expect(film.sign, isNull);
+    expect(film.tooMuch, slow ? film.speed : null);
+    if (!slow) {
+      expect(film.positionMs, closeTo(film.roomMs, film.speed ~/ 2));
+    }
+  }
+}
+
 void main() {
+  testWidgets('late starts need at most two corrections', (tester) async {
+    for (final (first, delay, corrections) in [
+      (0, 0, 0),
+      (500, 500, 0),
+      (600, 600, 1),
+      (1000, 1000, 1),
+      (2000, 2000, 1),
+      (2000, 0, 2),
+    ]) {
+      for (final early in [false, true]) {
+        final runner = _TimedPlayer(tester, delay: delay)
+          ..first = first
+          ..earlyReport = early;
+        try {
+          await runner.joinRoom();
+          await runner.pass(15000);
+          expect(runner.seeks, 1 + corrections, reason: '$first $delay $early');
+          runner.check(slow: false);
+        } finally {
+          runner.film.dispose();
+        }
+      }
+    }
+  });
+
+  testWidgets('late starts settle after a step', (tester) async {
+    await checkProperty(testCases: 100, (tc) async {
+      final slow = tc.draw(booleans());
+      final runner =
+          _TimedPlayer(
+              tester,
+              delay: tc.draw(integers(min: 0, max: 2000)),
+              rate: slow ? tc.draw(integers(min: 600, max: 900)) : 1000,
+            )
+            ..move = tc.draw(integers(min: 1, max: 500))
+            ..delivery = tc.draw(integers(min: 0, max: 1000))
+            ..earlyReport = tc.draw(booleans());
+      if (tc.draw(booleans())) runner.first = 2000;
+      try {
+        await runner.joinRoom();
+        await runner.pass(tc.draw(integers(min: 0, max: 15000)));
+        expect(runner.seeks, lessThanOrEqualTo(4));
+        final before = runner.seeks;
+        final speed = tc.draw(sampled([500, 1000, 2000]));
+        final step = _running(runner.now, 60000, speed, count: 3);
+        runner.film.told(step);
+        await runner.pass(50000);
+        runner.check(slow: slow);
+        expect(runner.seeks - before, lessThanOrEqualTo(4));
+        final settled = runner.seeks;
+        runner.film.told(step);
+        await runner.pass(10000);
+        expect(runner.seeks, settled);
+        runner.check(slow: slow);
+      } finally {
+        runner.film.dispose();
+      }
+    });
+  });
+
+  testWidgets('a good minute renews the three corrections', (tester) async {
+    for (final rate in [800, 995]) {
+      final runner = _TimedPlayer(tester, rate: rate);
+      try {
+        await runner.joinRoom();
+        await runner.pass(rate == 800 ? 30000 : 405000);
+        runner.check(slow: rate == 800);
+        expect(runner.seeks, rate == 800 ? 4 : 5);
+        if (rate == 800) {
+          runner.rate = 1000;
+          await runner.pass(61000);
+          runner.check(slow: true);
+          expect(runner.seeks, 4);
+          runner.film.pause();
+          await runner.pass(200);
+          expect(runner.film.sign, FilmSignDto.paused);
+          runner.film.play();
+          await runner.pass(3000);
+          runner.check(slow: false);
+        }
+      } finally {
+        runner.film.dispose();
+      }
+    }
+  });
+
+  testWidgets('misses close together and far apart', (tester) async {
+    await checkProperty(testCases: 24, (tc) async {
+      final gap = tc.draw(sampled([2000, 30000, 61000, 70000]));
+      final stall = tc.draw(booleans());
+      final runner = _TimedPlayer(tester);
+      try {
+        await runner.joinRoom();
+        for (var i = 0; i < 4; i++) {
+          await runner.pass(gap ~/ 2);
+          if (stall) runner.hiccup(stall: true);
+          await runner.pass(gap ~/ 2);
+          runner.hiccup();
+        }
+        final slow = stall || gap < 60000;
+        await runner.pass(2000);
+        expect(runner.seeks, slow ? 4 : 5);
+        runner.check(slow: slow);
+      } finally {
+        runner.film.dispose();
+      }
+    });
+  });
+
+  testWidgets('three corrections, then play on at 1.75x', (tester) async {
+    final runner = _TimedPlayer(tester);
+    try {
+      await runner.joinRoom();
+      runner.film.told(_running(runner.now, 20000, 1750, count: 3));
+      await runner.pass(5000);
+      final initial = runner.seeks;
+      final deck = runner.decks.values.single;
+      for (final drift in [9000, -9000, -9000]) {
+        final before = runner.seeks;
+        final playing = deck.target;
+        runner.hiccup(drift: drift);
+        expect(deck.target, isNot(playing));
+        expect(deck.target!.playing, isFalse);
+        await runner.pass(5000);
+        expect(runner.seeks, before + 1);
+        runner.check(slow: false);
+      }
+      final target = deck.target;
+      runner.hiccup(drift: -9000);
+      expect(deck.target, target);
+      await tester.pump();
+      expect(runner.seeks, initial + 3);
+      runner.check(slow: true);
+      final here = runner.film.positionMs;
+      runner.loads.add((waits: true, at: 500, to: 500));
+      await runner.pass(2000);
+      expect(runner.film.sign, FilmSignDto.loads);
+      expect(deck.target!.playing, isFalse);
+      expect(deck.target!.positionMs, here);
+      // Reusing the paused picture needs the exact target, even if the
+      // measured position differs by a millisecond.
+      runner.say(deck, PlayerPosition.new, positionMs: here + 1);
+      final held = deck.target, plays = runner.plays;
+      runner.loads.add((waits: false, at: 500, to: 600));
+      // A second read waits before the queued Play goes out.
+      runner.loads.add((waits: true, at: 600, to: 600));
+      await runner.pass(2000);
+      expect(deck.target, held);
+      expect(runner.plays, plays);
+      expect(runner.film.sign, FilmSignDto.loads);
+      runner.loads.add((waits: false, at: 0, to: 1000));
+      await runner.pass(2000);
+      expect(deck.target!.playing, isTrue);
+      expect(deck.target!.positionMs, here);
+      expect(runner.lines.last, contains(' start_ms=0 '));
+      expect(runner.seeks, initial + 4);
+      runner.check(slow: true);
+    } finally {
+      runner.film.dispose();
+    }
+  });
+
+  testWidgets('after the warning each read waits at my own position', (
+    tester,
+  ) async {
+    final runner = _TimedPlayer(tester, rate: 800);
+    try {
+      await runner.joinRoom();
+      await runner.pass(30000);
+      runner.check(slow: true);
+      final deck = runner.decks.values.single;
+      final here = runner.film.positionMs;
+      runner.delay = 800;
+      runner.loads.add((waits: true, at: 500, to: 500));
+      await runner.pass(2000);
+      runner.loads.add((waits: false, at: 500, to: 600));
+      await runner.pass(100);
+      expect(deck.target!.playing, isTrue);
+      // Play has gone out but has not answered yet.
+      runner.loads.add((waits: true, at: 600, to: 600));
+      await runner.pass(2000);
+      expect(deck.target!.playing, isFalse);
+      expect(deck.target!.positionMs, here);
+      expect(runner.film.sign, FilmSignDto.loads);
+      runner.loads.add((waits: false, at: 600, to: 700));
+      await runner.pass(3000);
+      runner.check(slow: true);
+      final at = runner.film.positionMs;
+      runner.say(deck, PlayerStalled.new, positionMs: at);
+      runner.loads.add((waits: true, at: 700, to: 700));
+      await runner.pass(2000);
+      expect(deck.target!.playing, isFalse);
+      expect(deck.target!.positionMs, at);
+      expect(runner.film.sign, FilmSignDto.loads);
+      runner.loads.add((waits: false, at: 700, to: 1000));
+      await runner.pass(2000);
+      expect(deck.target!.positionMs, at);
+      runner.check(slow: true);
+    } finally {
+      runner.film.dispose();
+    }
+  });
+
+  testWidgets('late starts cannot wait forever for progress', (tester) async {
+    final runner = _TimedPlayer(tester, rate: 0)..earlyReport = true;
+    try {
+      await runner.joinRoom();
+      await runner.pass(130000);
+      runner.check(slow: true);
+      expect(runner.seeks, 4);
+    } finally {
+      runner.film.dispose();
+    }
+  });
+
+  testWidgets('a data wait breaks a good minute without adding lead', (
+    tester,
+  ) async {
+    final runner = _TimedPlayer(tester);
+    try {
+      await runner.joinRoom();
+      for (var n = 0; n < 3; n++) {
+        await runner.pass(2000);
+        runner.hiccup();
+      }
+      await runner.pass(35000);
+      runner.loads.add((waits: true, at: 500, to: 500));
+      await runner.pass(10000);
+      expect(runner.film.sign, FilmSignDto.loads);
+      runner.loads.add((waits: false, at: 0, to: 1000));
+      await runner.pass(2000);
+      runner.check(slow: false);
+      await runner.pass(30000);
+      final before = runner.seeks;
+      runner.hiccup();
+      expect(runner.seeks, before);
+      runner.check(slow: true);
+    } finally {
+      runner.film.dispose();
+    }
+  });
+
+  testWidgets('every way back after the warning', (tester) async {
+    for (final action in ['step', 'speed', 'reopen']) {
+      final runner = _TimedPlayer(tester, rate: 800);
+      try {
+        await runner.joinRoom();
+        await runner.pass(30000);
+        runner.check(slow: true);
+        runner.rate = 1000;
+        final film = runner.film;
+        if (action == 'reopen') {
+          runner.breaks(runner.decks.values.single, 'playback');
+          expect(film.sign, FilmSignDto.cannotPlay);
+          film.tryAgain();
+          await runner.joinRoom();
+        } else {
+          final speed = action == 'speed' ? 2000 : 1000;
+          film.told(_running(runner.now, 5000, speed, count: 3));
+        }
+        await runner.pass(3000);
+        runner.check(slow: false);
+      } finally {
+        runner.film.dispose();
+      }
+    }
+  });
+
   // Unlike the histories, the core and the player start with independent
   // clocks. The desktop media builds supply their own copy of GLib.
   const clocks = 'the player and room agree on when Play began';
@@ -1436,6 +1847,47 @@ void main() {
       expect(runner.wrong.all, isEmpty);
     });
   }
+
+  testWidgets('the log separates start and delivery delays', (tester) async {
+    final lines = <String>[];
+    final runner = FilmRunner()..now = 50000;
+    final film = _watch(runner, _running(runner.now, 0, 2000), log: lines.add);
+    await tester.pump();
+    final deck = runner.decks.values.single;
+    deck.opening.complete(
+      const PlayerSurface(
+        texture: 1,
+        durationMs: filmMs,
+        width: 640,
+        height: 360,
+      ),
+    );
+    await tester.pump();
+    runner.now += 80;
+    deck.positionMs = deck.target!.positionMs;
+    runner.say(deck, PlayerAligned.new);
+    runner.now += 420;
+    await tester.pump(const Duration(milliseconds: 420));
+    final at = runner.now + 300;
+    runner.now = at + 800;
+    runner.said.add(
+      PlayerAligned(
+        deck.id,
+        deck.target!.revision,
+        positionMs: deck.positionMs + 200,
+        atMs: at,
+        rateMilli: 2000,
+        playing: true,
+      ),
+    );
+    expect(film.phase, FilmPhase.playing);
+    film.dispose();
+    expect(lines, [
+      'seek=1 took_ms=80 early_ms=420',
+      'play=2 start_ms=200 late_ms=200 delivery_ms=800',
+    ]);
+    expect(runner.wrong.all, isEmpty);
+  });
 
   testWidgets('only a requested room takes the keys', (tester) async {
     await loadFontsForPictures();

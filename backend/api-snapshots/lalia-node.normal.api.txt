@@ -130,6 +130,7 @@
   pub field lalia_node::sync::folders::Review.left_out: walk::LeftOut
   pub field lalia_node::sync::folders::Review.name: String
   pub field lalia_node::sync::folders::Review.unread: u64
+  pub field lalia_node::sync::folders::Review.warnings: Vec<String>
   pub field lalia_node::sync::folders::Review.wide: Option<walk::Wide>
   pub field lalia_node::sync::folders::view::Answer.bytes: u64
   pub field lalia_node::sync::folders::view::Answer.can_get: usize
@@ -213,6 +214,7 @@
   pub field lalia_node::voice::Mine.sound: Sound
   pub field lalia_node::voice::Mine.unheard: Option<Unheard>
   pub field lalia_node::voice::MyShare.offer: SoundOffer
+  pub field lalia_node::voice::MyShare.picked: Option<App>
   pub field lalia_node::voice::MyShare.picking: bool
   pub field lalia_node::voice::MyShare.sound: Option<MySound>
   pub field lalia_node::voice::MyShare.viewers: Vec<lalia_proto::ids::DeviceId>
@@ -337,6 +339,7 @@
   variant lalia_node::sync::folders::view::Place::Here
   variant lalia_node::sync::folders::view::Place::WhatsNew
   variant lalia_node::sync::folders::walk::NoWalk::Cancelled
+  variant lalia_node::sync::folders::walk::NoWalk::Cloud
   variant lalia_node::sync::folders::walk::NoWalk::Hidden
   variant lalia_node::sync::folders::walk::NoWalk::Library
   variant lalia_node::sync::folders::walk::NoWalk::Moved
@@ -375,7 +378,7 @@
   variant lalia_node::voice::Command::Press(u64, Press)
   variant lalia_node::voice::Command::ResetPlaces
   variant lalia_node::voice::Command::Share
-  variant lalia_node::voice::Command::ShareSound(Option<App>)
+  variant lalia_node::voice::Command::ShareSound(Option<App>, Option<String>)
   variant lalia_node::voice::Command::Sign(u64, Option<Sign>)
   variant lalia_node::voice::Command::StopShare
   variant lalia_node::voice::Command::StopWatching
@@ -588,6 +591,7 @@ impl Error for lalia_node::sync::folders::walk::NoWalk
 impl Error for lalia_node::sync::profile::PortUnavailable
 impl Fido2Provider for lalia_node::fido2::LibFido2Provider
 impl From<E> for lalia_node::service_client::AskError
+impl From<End> for lalia_node::voice::Near
 impl From<Ended> for lalia_node::sync::Ended
 impl From<Ended> for lalia_node::sync::profile::Refusal
 impl From<Error> for lalia_node::sync::folders::walk::NoWalk
@@ -878,11 +882,16 @@ pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer,
 pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
 pub lalia_node::sync::profile::Relays::fn listening(port: std::num::NonZeroU16, operators: Option<[&str; 2]>) -> Result<Self>
 pub lalia_node::sync::profile::Relays::fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self
+pub lalia_node::voice::Near::async fn changed(self: &Self)
+pub lalia_node::voice::Near::async fn ready(self: &Self, write: bool)
+pub lalia_node::voice::Near::fn end(self: &Self) -> &End
 pub lalia_node::voice::Voice::fn micros(self: &Self) -> i64
 pub lalia_node::voice::Voice::fn pictures(self: &Self, stream: Stream) -> Option<Arc<Feed>>
+pub lalia_node::voice::Voice::fn refuse_recording(self: &Self, number: u64)
 pub lalia_node::voice::Voice::fn send(self: &Self, command: Command)
-pub lalia_node::voice::Voice::fn take_recording(self: &Self, number: u64) -> Option<AppSocket>
-pub lalia_node::voice::Voice::fn take_sockets(self: &Self, join: u64) -> Option<Sockets>
+pub lalia_node::voice::Voice::fn take_lines(self: &Self, join: u64) -> Option<[End; 2]>
+pub lalia_node::voice::Voice::fn take_picked_recording(self: &Self, number: u64) -> Option<(End, PickedPcm)>
+pub lalia_node::voice::Voice::fn take_recording(self: &Self, number: u64) -> Option<End>
 pub lalia_node::voice::Voice::fn view(self: &Self) -> watch::Receiver<Arc<View>>
 pub mod lalia_node
 pub mod lalia_node::fido2
@@ -949,6 +958,7 @@ pub struct lalia_node::voice::Film
 pub struct lalia_node::voice::Mine
 pub struct lalia_node::voice::MyShare
 pub struct lalia_node::voice::MySound
+pub struct lalia_node::voice::Near
 pub struct lalia_node::voice::Person
 pub struct lalia_node::voice::Shared
 pub struct lalia_node::voice::View
@@ -966,7 +976,6 @@ pub type lalia_node::link_io::IoFuture<'a, T> = std::pin::Pin<Box<dyn Future<Out
 pub type lalia_node::link_io::Streams = (Box<dyn AsyncWrite + Unpin + Send>, Box<dyn AsyncRead + Unpin + Send>)
 pub type lalia_node::sync::RisenMarks = anyhow::Result<Vec<(lalia_proto::ids::DeviceId, i64)>, lalia_contract::CommandRefusal<std::convert::Infallible>>
 pub type lalia_node::sync::folders::ShareKey = (lalia_proto::ids::AudienceId, Vec<u8>)
-pub type lalia_node::voice::Sockets = [socket::AppSocket; 2]
 pub type lalia_node::voice::Stream = (lalia_proto::ids::DeviceId, u64)
 pub use lalia_node::AcceptedInput (= lalia_contract::AcceptedInput)
 pub use lalia_node::AimOutcome (= lalia_contract::AimOutcome)
@@ -1158,13 +1167,16 @@ pub use lalia_node::unread_film (= lalia_core::unread_film)
 pub use lalia_node::unread_of (= lalia_core::unread_of)
 pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)
 pub use lalia_node::voice::App (= lalia_proto::live::App)
+pub use lalia_node::voice::End (= lalia_voice::line::End)
 pub use lalia_node::voice::FilmId (= lalia_proto::live::FilmId)
 pub use lalia_node::voice::Mic (= lalia_proto::live::Mic)
+pub use lalia_node::voice::Near (= near::Near)
 pub use lalia_node::voice::Notice (= lalia_proto::live::Notice)
 pub use lalia_node::voice::Pictures (= lalia_proto::live::Pictures)
 pub use lalia_node::voice::Place (= lalia_proto::live::Place)
 pub use lalia_node::voice::Press (= lalia_proto::live::Press)
 pub use lalia_node::voice::Sign (= lalia_proto::live::Sign)
+pub use lalia_node::voice::SoundLine (= lalia_voice::line::Line)
 pub use lalia_node::voice::SoundOffer (= lalia_proto::live::SoundOffer)
 pub use lalia_node::voice::Step (= lalia_proto::live::Step)
 pub use lalia_node::voice::Stream (= screen::Stream)

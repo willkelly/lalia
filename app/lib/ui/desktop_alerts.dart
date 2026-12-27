@@ -73,20 +73,23 @@ String _same(String chat) => chat;
 /// Turns what the core announces into calls to the desktop. It remembers
 /// only what it asked for last, never what the desktop shows.
 class DesktopAlerts {
+  // GTK resolves the target at click time. A token instead names one item,
+  // even when the replacement has exactly the same excerpt.
   DesktopAlerts({this.bindItem = false});
-
-  /// GTK opens the chat. Windows binds a click to one particular message.
   final bool bindItem;
   final _shown =
-      <String, ({int number, String? item, String title, String body})>{};
+      <String, ({int number, String item, String? title, String body})>{};
   int? _rings;
   bool _open = true;
 
   /// Once [open] is false, all of it goes. While it stays so, nothing is
   /// announced. If Lalia stays open after all, only newer calls come back.
+  /// Without [describe], consume numbers and rings without preparing or
+  /// keeping a preview. Even after permission changes, skip those numbers.
   List<DesktopCall> follow(
     Alerts now, {
     required bool open,
+    bool describe = true,
     required bool sound,
     required bool showText,
     required String Function(Alert) title,
@@ -116,11 +119,16 @@ class DesktopAlerts {
         );
     for (final alert in now.chats) {
       final before = _shown[alert.chat];
+      if (before != null &&
+          before.title == null &&
+          alert.number <= before.number) {
+        continue;
+      }
       final next = (
         number: alert.number,
-        item: bindItem ? alert.item : null,
-        title: alertLine(title(alert)),
-        body: _body(alert, showText, channel, writers, time),
+        item: describe && bindItem ? alert.item : '',
+        title: describe ? alertLine(title(alert)) : null,
+        body: describe ? _body(alert, showText, channel, writers, time) : '',
       );
       if (next == before) continue;
       _shown[alert.chat] = next;
@@ -132,10 +140,10 @@ class DesktopAlerts {
       calls.add(
         ShowAlert(
           alert.chat,
-          next.title,
+          next.title ?? '',
           next.body,
           number: alert.number,
-          item: alert.item,
+          item: describe ? alert.item : '',
           fresh: newer,
           ring: ring && alert.chat == fresh?.chat,
         ),

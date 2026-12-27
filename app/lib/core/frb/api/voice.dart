@@ -7,7 +7,7 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `stream`, `take_app_sound`, `take_voice`
+// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `sound_app`, `stream`, `take_app_sound`, `take_voice`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Wait until voice differs from the frame `last_number`, 0 for none, and
@@ -148,11 +148,16 @@ void doStopShare({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiVoiceDoStopShare(sessionId: sessionId);
 
 /// Let the viewers of my screen hear this app as well, instead of any other.
-/// Empty: no sound.
-void doShareSound({required BigInt sessionId, SoundAppDto? app}) => RustLib
-    .instance
-    .api
-    .crateApiVoiceDoShareSound(sessionId: sessionId, app: app);
+/// Empty: no sound. For a picker offer pass its key even for no sound.
+void doShareSound({
+  required BigInt sessionId,
+  SoundAppDto? app,
+  String? picked,
+}) => RustLib.instance.api.crateApiVoiceDoShareSound(
+  sessionId: sessionId,
+  app: app,
+  picked: picked,
+);
 
 /// Nobody here records the app of [`MySoundDto`] with this number, so its
 /// sound ends. Nothing happens if somebody already does.
@@ -348,7 +353,7 @@ class MyShareDto {
   /// Empty: no sound.
   final MySoundDto? sound;
 
-  /// It is a window, and I have not chosen a sound for it yet, nor none.
+  /// A window awaiting a choice, or the current picker offer.
   final SharedWindowDto? window;
 
   const MyShareDto({
@@ -464,17 +469,21 @@ class SharedWindowDto {
   /// The process that has it, if the desktop says so.
   final int? process;
 
-  const SharedWindowDto({this.process});
+  /// The owner of this selection, even after a choice of sound or silence.
+  final SoundAppDto? picked;
+
+  const SharedWindowDto({this.process, this.picked});
 
   @override
-  int get hashCode => process.hashCode;
+  int get hashCode => process.hashCode ^ picked.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SharedWindowDto &&
           runtimeType == other.runtimeType &&
-          process == other.process;
+          process == other.process &&
+          picked == other.picked;
 }
 
 /// An app of this computer that plays something. It is the same one only if
@@ -482,7 +491,7 @@ class SharedWindowDto {
 class SoundAppDto {
   final String name;
 
-  /// The file name of the program.
+  /// The file name, or the opaque key of a picker selection.
   final String program;
 
   const SoundAppDto({required this.name, required this.program});

@@ -433,6 +433,8 @@ enum Step {
     },
 }
 
+const SAVE_WHILE_STOPPING: &str = "save while it stops";
+
 /// What a step sets out to do. A step that finds nothing to do says why.
 pub(super) const KINDS: [&str; 24] = [
     "make",
@@ -456,7 +458,7 @@ pub(super) const KINDS: [&str; 24] = [
     "reopen",
     "reopen after half a stop",
     "remove",
-    "save while it stops",
+    SAVE_WHILE_STOPPING,
     "refuse behind the stop",
     "folder",
 ];
@@ -656,6 +658,7 @@ pub(super) struct Live<'a> {
     counts: BTreeMap<(AudienceId, DeviceId), i64>,
     // Whether commands were saved and refused, for each `Stop::Crossing`.
     crossed: Vec<[bool; 2]>,
+    send_first: bool,
 }
 
 fn live_event(n: u64) -> EventId {
@@ -700,6 +703,7 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
         events: 0,
         counts: BTreeMap::new(),
         crossed: Vec::new(),
+        send_first: false,
     };
     live.settle().await;
     live.check();
@@ -709,6 +713,7 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
 pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
     first::step("live setup", 0, None, format_args!("settle"));
     let mut live = begin(h, first).await;
+    live.send_first = totals.of(&cell(SAVE_WHILE_STOPPING)) == 0;
     for (index, &(step, settle)) in plan.steps.iter().enumerate() {
         first::step(
             "live",
@@ -755,7 +760,7 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
         live.stop(i, plan.stops[i], quiet).await;
     }
     for [saved, refused] in live.crossed {
-        count(totals, "save while it stops", saved);
+        count(totals, SAVE_WHILE_STOPPING, saved);
         count(totals, "refuse behind the stop", refused);
     }
 }
@@ -1747,7 +1752,7 @@ impl Live<'_> {
         let (stamp, first) = (self.h.peers[i].now, self.events);
         let high = node.inclusion_page(a, 0, 1).unwrap().0;
         let other = node.clone();
-        let sending = tokio::spawn(async move {
+        let sending = async move {
             let (mut done, mut refused, mut n) = (Vec::new(), false, first);
             loop {
                 n += 1;
@@ -1767,9 +1772,19 @@ impl Live<'_> {
                     }
                 }
             }
-        });
-        node.shutdown().await.unwrap();
-        let (done, refused, last) = sending.await.unwrap();
+        };
+        // In the first crossing of the batch with a chat, put a command
+        // in the writer's queue before the stop. Race all the others.
+        let (done, refused, last) = if std::mem::take(&mut self.send_first) {
+            let (sent, stopped) = tokio::join!(biased; sending, node.shutdown());
+            stopped.unwrap();
+            assert!(!sent.0.is_empty());
+            sent
+        } else {
+            let sending = tokio::spawn(sending);
+            node.shutdown().await.unwrap();
+            sending.await.unwrap()
+        };
         self.events = last;
         eprintln!("peer-live-crossed {} of {}", done.len(), last - first);
         self.crossed.push([!done.is_empty(), refused]);

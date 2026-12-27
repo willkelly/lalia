@@ -442,7 +442,7 @@ class CrateInfo:
     root_dir: Path
     src_dir: Path
     has_lib: bool
-    has_test_support: bool
+    features: Set[str]
     dependencies: List[dict]
 
 
@@ -470,7 +470,6 @@ def load_workspace(manifest_path: Path) -> Tuple[Path, List[CrateInfo]]:
             "lib" in t["kind"] or "cdylib" in t["kind"] or "rlib" in t["kind"]
             for t in pkg.get("targets", [])
         )
-        has_ts = "test-support" in pkg.get("features", {})
         crates.append(
             CrateInfo(
                 name=pkg["name"],
@@ -479,7 +478,7 @@ def load_workspace(manifest_path: Path) -> Tuple[Path, List[CrateInfo]]:
                 root_dir=root_dir,
                 src_dir=root_dir / "src",
                 has_lib=has_lib,
-                has_test_support=has_ts,
+                features=set(pkg.get("features", {})),
                 dependencies=pkg.get("dependencies", []),
             )
         )
@@ -922,7 +921,7 @@ def check_b_public_surface(
         if not cr.has_lib:
             continue
         configs: List[Tuple[str, List[str]]] = [("normal", [])]
-        if cr.has_test_support:
+        if "test-support" in cr.features:
             configs.append(("test-support", ["--features", "test-support"]))
 
         for cfg_name, extra_args in configs:
@@ -1065,6 +1064,38 @@ def is_allowed_test_hook_path(rp: str) -> bool:
     return False
 
 
+def product_targets(expr: List[str], features: Set[str]) -> Set[str]:
+    """Desktop targets reachable through positive cfg terms without test or test-support."""
+    systems = {"linux", "macos", "windows"}
+    if expr == ["windows"]:
+        return {"windows"}
+    if expr == ["unix"]:
+        return systems - {"windows"}
+    if len(expr) == 3 and expr[1] == "=":
+        value = expr[2].strip('"')
+        if expr[0] == "target_os":
+            return systems & {value}
+        if expr[0] == "feature" and value in features and value != "test-support":
+            return systems
+    # Unknown and negated predicates cannot justify an exemption. In
+    # particular, all(windows, test) has no production alternative.
+    if len(expr) < 4 or expr[0] not in ("all", "any") or expr[1] != "(" or expr[-1] != ")":
+        return set()
+    parts = []
+    depth, start = 0, 2
+    for i in range(start, len(expr) - 1):
+        if expr[i] == "," and depth == 0:
+            parts.append(product_targets(expr[start:i], features))
+            start = i + 1
+        elif expr[i] == "(":
+            depth += 1
+        elif expr[i] == ")":
+            depth -= 1
+    if start < len(expr) - 1:
+        parts.append(product_targets(expr[start:-1], features))
+    return set.intersection(*parts) if expr[0] == "all" else set.union(*parts)
+
+
 def check_d_test_hooks(
     ws_root: Path,
     files: Sequence[Tuple[CrateInfo, Path]],
@@ -1074,7 +1105,7 @@ def check_d_test_hooks(
     disallowed: List[str] = []
     allowed_notes: List[str] = []
 
-    for _cr, path in files:
+    for cr, path in files:
         rp = rel_path(ws_root, path)
         src_lines, tokens = raw_tokens_by_file[path]
         test_mod_ranges = find_cfg_test_module_ranges(tokens)
@@ -1121,7 +1152,9 @@ def check_d_test_hooks(
                         or re.search(r"\bfn\s+observe_snapshot\b", item_snippet) is not None
                     )
                     entry = f"{rp}:{tokens[attr_start].line}: {attr_snippet}  ->  {item_snippet}"
-                    if is_observe_or_fault:
+                    if is_observe_or_fault or (
+                        attr_texts[0] == "cfg" and product_targets(attr_texts[2:-1], cr.features)
+                    ):
                         allowed_notes.append(f"  OK   {entry}")
                     else:
                         disallowed.append(f"  FAIL {entry}")

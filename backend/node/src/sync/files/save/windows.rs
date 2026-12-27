@@ -280,27 +280,25 @@ fn remove(file: &File) -> Result<()> {
 mod late_cancel;
 
 #[cfg(test)]
-pub(super) fn restore_times(copy: &Path, meta: &std::fs::Metadata) {
-    use std::fs::{FileTimes, metadata};
-    use std::os::windows::fs::FileTimesExt;
-
-    let times = FileTimes::new()
-        .set_created(meta.created().unwrap())
-        .set_modified(meta.modified().unwrap());
-    let file = File::options().write(true).open(copy).unwrap();
-    file.set_times(times).unwrap();
-    drop(file);
-    let now = metadata(copy).unwrap();
-    assert_eq!(now.created().unwrap(), meta.created().unwrap());
-    assert_eq!(now.modified().unwrap(), meta.modified().unwrap());
-}
-
-#[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{finish_part, publish};
     use super::*;
     use late_cancel::Then::*;
     use std::fs;
+
+    pub(in super::super) fn restore_times(copy: &Path, meta: &fs::Metadata) {
+        use std::os::windows::fs::FileTimesExt;
+
+        let times = fs::FileTimes::new()
+            .set_created(meta.created().unwrap())
+            .set_modified(meta.modified().unwrap());
+        let file = File::options().write(true).open(copy).unwrap();
+        file.set_times(times).unwrap();
+        drop(file);
+        let now = fs::metadata(copy).unwrap();
+        assert_eq!(now.created().unwrap(), meta.created().unwrap());
+        assert_eq!(now.modified().unwrap(), meta.modified().unwrap());
+    }
 
     #[test]
     fn only_a_complete_list_of_the_two_expected_streams_allows_cancel() {

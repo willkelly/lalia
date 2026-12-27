@@ -24,6 +24,7 @@ import '../core/protocol.dart'
         safeChannel,
         SavedPane,
         Snapshot;
+import 'alert_session.dart';
 import 'calendar_time.dart' show relativeTime, restOfDay;
 import 'desktop_alerts.dart';
 import 'desktop_files.dart';
@@ -180,6 +181,8 @@ class ShellState extends State<Shell> {
   Store get store => widget.store;
   UiState get state => store.state;
   bool _closing = false;
+  Map<int, PendingDrop> _drops = const {};
+  bool _missedDrop = false;
   final _soundMenu = MenuController();
   String? _closeError;
   bool _switching = false;
@@ -240,8 +243,19 @@ class ShellState extends State<Shell> {
   }
 
   void _resumeInput() {
+    // The save may have held frames back. Record the current one before
+    // reattaching; none of those arrivals is a new call.
+    if (_usesSessions) _announce();
     setState(() => _closing = false);
     _onState();
+    if (_missedDrop) {
+      _missedDrop = false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('The file was not added while closing. Try again.'),
+        ),
+      );
+    }
   }
 
   /// The window stays, for what comes next.
@@ -332,7 +346,7 @@ class ShellState extends State<Shell> {
     FocusManager.instance.addListener(_onFocus);
     _lifecycle = AppLifecycleListener(
       onExitRequested: _requestExit,
-      onResume: () => _notifications?.check(),
+      onResume: _checkNotifications,
       onStateChange: (s) =>
           store.dispatch(WindowFocusChanged(s == AppLifecycleState.resumed)),
     );
@@ -346,14 +360,22 @@ class ShellState extends State<Shell> {
 
   static const _notify = OptionalMethodChannel('lalia/notify');
   final _windows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-  late var _alerts = DesktopAlerts(bindItem: _windows);
+  final _mac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  bool get _usesSessions => _windows || _mac;
+  late var _alerts = DesktopAlerts(bindItem: _usesSessions);
   WindowsNotifications? _notifications;
+  AlertSession? _session;
   ChannelScope? _profile;
   bool _inSettings = false;
   // Another profile can take this one's place in the same window.
   bool _gone = false;
 
-  void _windowsSession() {
+  void _checkNotifications() {
+    _notifications?.check();
+    _session?.check();
+  }
+
+  void _notificationSession() {
     if (state.baseline && _profile != state.channelScope) {
       if (_profile != null) {
         _detachNotifications();
@@ -366,10 +388,12 @@ class ShellState extends State<Shell> {
       return;
     }
     final settings = state.dialog is SettingsDialog;
-    if (_notifications == null) {
+    if (_windows && _notifications == null) {
       _notifications = WindowsNotifications();
+    } else if (_mac && _session == null) {
+      _session = AlertSession(_openAlert);
     } else if (settings && !_inSettings) {
-      _notifications!.check();
+      _checkNotifications();
     }
     _inSettings = settings;
   }
@@ -377,21 +401,28 @@ class ShellState extends State<Shell> {
   void _detachNotifications() {
     _notifications?.dispose();
     _notifications = null;
+    _session?.dispose();
+    _session = null;
   }
 
   void _announce() {
-    if (_windows) _windowsSession();
+    if (_usesSessions) _notificationSession();
     final now = state.core.alerts;
-    if (now == null) {
+    if (now == null || !store.alertPreferencesReady) {
       _notifications?.withdraw();
-      return;
+      _session?.withdraw();
     }
-    if (!usesGtk && !_windows) return;
-    // Windows consumes the numbers and rings even while detached or
-    // awaiting permission. A refused exit resumes with a new session.
+    if (now == null || !usesGtk && !_usesSessions) return;
+    // Consume numbers and rings even while detached or awaiting permission.
+    // A refused exit resumes with a new session.
     final calls = _alerts.follow(
       now,
-      open: _windows || !_closing && !_gone,
+      open: _usesSessions || !_closing && !_gone,
+      describe:
+          !_usesSessions ||
+          store.alertPreferencesReady &&
+              (_notifications?.setup == NotificationSetup.ready ||
+                  _session?.status.permission == AlertPermission.ready),
       sound: state.channelPrefs.messageSound,
       showText: state.channelPrefs.messageText,
       title: state.alertTitle,
@@ -399,11 +430,10 @@ class ShellState extends State<Shell> {
       writers: state.core.writerNames,
       time: store.signTime,
     );
-    if (_windows) {
+    if (_usesSessions) {
       if (store.alertPreferencesReady) {
         _notifications?.deliver(calls, listed: state.listed);
-      } else {
-        _notifications?.withdraw();
+        _session?.deliver(calls, state.listed);
       }
       return;
     }
@@ -440,19 +470,25 @@ class ShellState extends State<Shell> {
       return null;
     }
     if (call.method == 'dismissed') return null;
-    if (target == null || _closing || _gone || !mounted || store.closed) {
+    return target != null &&
+        _openAlert(target.chat, target.number, target.item);
+  }
+
+  bool _openAlert(String chat, int number, String item) {
+    if (!mounted ||
+        _closing ||
+        _gone ||
+        store.closed ||
+        !store.alertPreferencesReady ||
+        !state.listed(chat) ||
+        state.core.alerts?.chats.any(
+              (a) => a.chat == chat && a.number == number && a.item == item,
+            ) !=
+            true) {
       return false;
     }
-    if (state.coreStopped != null || !state.listed(target.chat)) return false;
-    final current = state.core.alerts?.chats.any(
-      (a) =>
-          a.chat == target.chat &&
-          a.number == target.number &&
-          a.item == target.item,
-    );
-    if (current != true) return false;
     Navigator.of(context).popUntil((route) => route.isFirst);
-    store.dispatch(OpenMessage(target.chat, target.item));
+    store.dispatch(OpenMessage(chat, item));
     return true;
   }
 
@@ -508,16 +544,13 @@ class ShellState extends State<Shell> {
   void deactivate() {
     // A profile switch mounts the next shell before disposing this one.
     // Release the window channel before the new shell registers its handler.
-    if (usesGtk) {
+    if (usesGtk || _usesSessions) {
       _gone = true;
       _announce();
-      _notify.setMethodCallHandler(null);
-    } else if (_windows) {
-      _gone = true;
-      _detachNotifications();
-      _notify.setMethodCallHandler(null);
+      if (usesGtk || _windows) _notify.setMethodCallHandler(null);
     }
     desktopPaths.setMethodCallHandler(null);
+    _drops = const {};
     super.deactivate();
   }
 
@@ -525,14 +558,11 @@ class ShellState extends State<Shell> {
   void activate() {
     super.activate();
     desktopPaths.setMethodCallHandler(_desktopEvent);
-    if (usesGtk) {
+    if (usesGtk || _usesSessions) {
       _gone = false;
+      if (_windows) _notify.setMethodCallHandler(_windowsEvent);
       _announce();
-      _listenToAlerts();
-    } else if (_windows) {
-      _gone = false;
-      _notify.setMethodCallHandler(_windowsEvent);
-      _announce();
+      if (usesGtk) _listenToAlerts();
     }
   }
 
@@ -554,32 +584,61 @@ class ShellState extends State<Shell> {
     super.dispose();
   }
 
-  Future<void> _desktopEvent(MethodCall call) async {
-    if (_closing) return;
+  Future<int?> _desktopEvent(MethodCall call) async {
+    if (call.method == 'finishDrop') {
+      if (call.arguments case [int id, List<Object?> files]) {
+        final drop = _drops[id];
+        if (drop == null) return null;
+        setState(() => _drops = Map.of(_drops)..remove(id));
+        if (_closing) {
+          _missedDrop = true;
+        } else {
+          drop.finish(files);
+        }
+      }
+      return null;
+    }
+    if (_closing) return null;
     if (call.method == 'timeZoneChanged') {
       store.timeZoneChanged();
-      return;
+      return null;
     }
     // A window can contain several independent conversations. Target the
     // pane under the pointer, never a different one with keyboard focus.
-    if (call.method != 'drop') throw MissingPluginException();
-    if (call.arguments case [num x, num y, Object? data]) {
+    String? target(num x, num y) {
+      if (!_onTop || _covered) return null;
       final hit = HitTestResult();
       WidgetsBinding.instance.hitTestInView(
         hit,
         Offset(x.toDouble(), y.toDouble()),
         View.of(context).viewId,
       );
-      String? target;
       for (final entry in hit.path) {
         if (entry.target case RenderMetaData(
           metaData: (fileChat: String chat),
         )) {
-          target ??= chat;
+          return chat;
         }
       }
-      dropped(context, store, _onTop && !_covered ? target : null, data);
+      return null;
     }
+
+    switch ((call.method, call.arguments)) {
+      case ('drop', [num x, num y, Object? data]):
+        dropped(context, store, target(x, y), data);
+      case ('startDrop', [num x, num y]):
+        final chat = target(x, y);
+        if (chat == null || !state.canCompose(chat)) {
+          dropped(context, store, null, null);
+          return null;
+        }
+        final drop = PendingDrop(context, store, chat);
+        setState(() => _drops = {..._drops, drop.id: drop});
+        return drop.id;
+      default:
+        throw MissingPluginException();
+    }
+    return null;
   }
 
   DraftController controller(String chat) {
@@ -980,25 +1039,18 @@ class ShellState extends State<Shell> {
   }
 
   KeyEventResult _onKey(KeyEvent event) {
-    // Before all else: a menu, a dialog or a text box must not hold the
-    // microphone open.
-    if (event.logicalKey == talkKey &&
-        (state.talking == talkKey || state.voice?.mine != null)) {
-      if (event is KeyDownEvent && !event.synthesized) {
-        store.dispatch(const HoldTalk(talkKey));
-      } else if (event is KeyUpEvent) {
-        store.dispatch(const LetGo(talkKey));
-      }
-      return KeyEventResult.handled;
-    }
-    if (_closing) return KeyEventResult.handled;
-    if (store.historyRecovery case final notice?
-        when notice.status != RecoveryStatus.restored) {
-      return KeyEventResult.ignored;
-    }
-    if (event is KeyUpEvent || !_onTop) return KeyEventResult.ignored;
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
+    final notice = store.historyRecovery;
+    final (:result, action: e) = eventForKey(
+      state,
+      event,
+      KeyContext.current(),
+      talk: state.talking == talkKey || state.voice?.mine != null,
+      closing: _closing,
+      recovering: notice != null && notice.status != RecoveryStatus.restored,
+      onTop: _onTop,
+    );
+    if (e == null) return result;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
       final focus = FocusManager.instance.primaryFocus?.context;
       if (state.talking == null && focus != null) {
         final menu = MenuController.maybeOf(focus);
@@ -1014,26 +1066,12 @@ class ShellState extends State<Shell> {
       }
       resetPreedit();
     }
-    final keys = HardwareKeyboard.instance;
-    final e = eventForKey(
-      state,
-      physical: event.physicalKey,
-      logical: event.logicalKey,
-      alt: keys.isAltPressed,
-      control: keys.isControlPressed,
-      meta: keys.isMetaPressed,
-      shift: keys.isShiftPressed,
-    );
-    if (e == null) return KeyEventResult.ignored;
-    // A held key acts once, and its repeats go no further either.
-    if (event is KeyDownEvent) {
-      if (e is FindInChat && state.finding != null) {
-        _headerFocus.requestFocus();
-      } else {
-        store.dispatch(e);
-      }
+    if (e is FindInChat && state.finding != null) {
+      _headerFocus.requestFocus();
+    } else {
+      store.dispatch(e);
     }
-    return KeyEventResult.handled;
+    return result;
   }
 
   @override
@@ -1044,7 +1082,10 @@ class ShellState extends State<Shell> {
       // none may go meanwhile.
       ExcludeSemantics(
         excluding: _closing,
-        child: ExcludeFocus(excluding: _closing, child: _content()),
+        child: ExcludeFocus(
+          excluding: _closing,
+          child: PendingDrops(drops: _drops, child: _content()),
+        ),
       ),
       if (_closing)
         Positioned.fill(
@@ -1163,6 +1204,7 @@ class ShellState extends State<Shell> {
               DialogLayer(
                 store: store,
                 notifications: _notifications,
+                alerts: _session,
                 onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
               ),
           ],
@@ -1186,6 +1228,11 @@ class ShellState extends State<Shell> {
               fit: fit,
               height: box.maxHeight,
             ),
+            if (_session case final session?)
+              ListenableBuilder(
+                listenable: session,
+                builder: (_, _) => _notificationOffer(session, box.maxHeight),
+              ),
             // A drawer or dialog hides only what its barrier covers.
             Expanded(
               child: Semantics(
@@ -1219,6 +1266,50 @@ class ShellState extends State<Shell> {
       },
     ),
   );
+
+  Widget _notificationOffer(AlertSession session, double height) {
+    final scope = state.channelScope;
+    bool current() =>
+        session == _session &&
+        session.offering &&
+        !store.closed &&
+        store.alertPreferencesReady &&
+        state.channelScope == scope &&
+        !state.channelPrefs.hideNotificationOffer &&
+        state.core.alerts != null &&
+        !_covered;
+    if (!current()) return const SizedBox.shrink();
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: height / 4),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Lalia.gap,
+          children: [
+            const Text('Get desktop alerts for new messages.'),
+            TextButton(
+              onPressed: session.checking
+                  ? null
+                  : () {
+                      if (current()) session.enable();
+                    },
+              child: const Text('Enable notifications'),
+            ),
+            TextButton(
+              onPressed: () {
+                if (current()) {
+                  store.dispatch(SetMessageAlerts(scope, hideOffer: true));
+                }
+              },
+              child: const Text('Don’t ask again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _friends(MembersDialog directory) => FocusScope(
     node: _friendsFocus,

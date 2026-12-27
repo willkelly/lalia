@@ -9,10 +9,13 @@ description = "Pictures of a shared screen, from the picker to a texture"
 [features]
 # The encoder and the decoder.
 codec = ["dep:hang", "dep:moq-net", "dep:moq-video", "dep:serde_json", "dep:thiserror", "tokio/io-std", "tokio/net", "tokio/process", "tokio/rt-multi-thread"]
-# Only lalia-share captures. moq-video's pipewire feature enables capture
-# everywhere (WGC on Windows), and links libpipewire only on Linux.
+# The lalia-share helper uses PipeWire on Linux and WGC on Windows.
 # Building it on Linux needs libclang. The app must start without PipeWire.
 capture = ["codec", "moq-video/pipewire"]
+# The macOS picker belongs to the running app. No PipeWire dependency.
+mac-picker = ["codec", "moq-video/mac-picker"]
+# Drive a picked share without a display, sound device or codec.
+test-support = []
 # Invented pictures instead of a real screen.
 drawn = ["codec"]
 

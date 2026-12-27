@@ -1,0 +1,5 @@
+License: LGPL-2.0-or-later
+Source: https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz SHA-256 f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303
+Files: libintl.8.dylib
+
+b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c proxy-libintl/LGPL-2.0-or-later.txt

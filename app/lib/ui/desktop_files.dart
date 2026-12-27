@@ -13,6 +13,46 @@ import 'store.dart';
 
 const desktopPaths = MethodChannel('lalia/path');
 
+/// A delayed drop belongs to the window and draft where it began. The
+/// desktop only gets a number to return with the files.
+class PendingDrop {
+  PendingDrop(BuildContext context, this.store, this.chat)
+    : _takes = _asking(context, store, chat);
+
+  // A late answer can reach a new window on the same channel.
+  static int _last = 0;
+  final int id = ++_last;
+  final Store store;
+  final String chat;
+  final bool Function() _takes;
+
+  void finish(List<Object?> files) {
+    if (_takes()) addSelection(store, chat, files, afterwards: true);
+  }
+}
+
+/// Before the desktop has handed over the names, there is one progress
+/// line per drop, even for a group of files.
+class PendingDrops extends InheritedWidget {
+  const PendingDrops({required this.drops, required super.child, super.key});
+  final Map<int, PendingDrop> drops;
+
+  static Iterable<PendingDrop> inChat(
+    BuildContext context,
+    Store store,
+    String chat,
+  ) {
+    final scope = context.dependOnInheritedWidgetOfExactType<PendingDrops>();
+    return scope?.drops.values.where(
+          (d) => d.store == store && d.chat == chat,
+        ) ??
+        const [];
+  }
+
+  @override
+  bool updateShouldNotify(PendingDrops oldWidget) => drops != oldWidget.drops;
+}
+
 int _lastClaim = 0;
 
 // A log may be disposed after a different log has claimed PRIMARY.

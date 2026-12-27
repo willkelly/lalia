@@ -12,8 +12,8 @@ crate-type = ["cdylib", "rlib"]
 default = ["libfido2"]
 libfido2 = ["lalia-node/libfido2"]
 bundled-sqlite = ["lalia-node/bundled-sqlite"]
-# The optional macOS player takes film.h endpoints instead of Unix fds.
-mac-films = []
+# The macOS trial uses film.h endpoints and the in-process screen picker.
+mac-films = ["lalia-screen/mac-picker"]
 # The Windows player DLL takes the in-memory endpoint from the app's core.
 windows-films = []
 # The commands that convert a profile of the form before, and that say whether
@@ -55,6 +55,7 @@ iroh-blobs = { version = "=0.105.0", default-features = false, features = ["fs-s
 lalia-api = { path = ".", default-features = false, features = ["test-support"] }
 lalia-contract = { path = "../contract" }
 lalia-proto = { path = "../proto" }
+lalia-screen = { path = "../screen", features = ["test-support"] }
 postcard = { version = "1.1", features = ["use-std"] }
 ring = "0.17"
 rusqlite = { version = "=0.44.0", default-features = false }

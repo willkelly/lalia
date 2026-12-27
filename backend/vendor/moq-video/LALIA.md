@@ -6,6 +6,13 @@ Apache-2.0), without its examples, benches, development dependencies and the
 sample pictures and videos of its tests, so those tests do not compile here. The
 licence texts are from https://github.com/moq-dev/moq, since the package has none.
 
+`src/capture/picker` uses the macOS 14 system picker without listing the
+desktop. Each selection gets its own stream. From 15.2 a single window
+with a verified owner can also supply the sound of that app, including its
+other windows, on that very stream. Each enable gets its own audio output.
+Replacement, suspension, sleep and teardown revoke delivery immediately.
+`lalia-screen` exercises the picker with synthetic callbacks.
+
 In `src/capture/wgc`, the Windows system picker runs on a thread with its
 own window and message loop (`Win32_UI_Shell` in `windows` for
 `IInitializeWithWindow`). Dropping the question cancels it. `Source::Picked`

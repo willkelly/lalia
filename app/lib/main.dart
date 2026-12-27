@@ -119,7 +119,10 @@ class _LaliaStartState extends State<LaliaStart> {
       _store = Store(
         core,
         clientId: newClientId(),
-        player: DesktopMedia.current.films ? ChannelPlayerDevice() : null,
+        player: DesktopMedia.current.films
+            ? ChannelPlayerDevice(log: logFilm)
+            : null,
+        filmLog: logFilm,
       )..addListener(_showDevices);
       _devices = switch (widget.devices(core)) {
         null => null,

@@ -2561,9 +2561,11 @@ fn wire__crate__api__voice__do_share_sound_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_session_id = <u64>::sse_decode(&mut deserializer);
             let api_app = <Option<crate::api::voice::SoundAppDto>>::sse_decode(&mut deserializer);
+            let api_picked = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             transform_result_sse::<_, String>((move || {
-                let output_ok = crate::api::voice::do_share_sound(api_session_id, api_app)?;
+                let output_ok =
+                    crate::api::voice::do_share_sound(api_session_id, api_app, api_picked)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -7033,8 +7035,10 @@ impl SseDecode for crate::api::voice::SharedWindowDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_process = <Option<u32>>::sse_decode(deserializer);
+        let mut var_picked = <Option<crate::api::voice::SoundAppDto>>::sse_decode(deserializer);
         return crate::api::voice::SharedWindowDto {
             process: var_process,
+            picked: var_picked,
         };
     }
 }
@@ -9610,7 +9614,11 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::folders::SharedFolderDto>
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::voice::SharedWindowDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [self.process.into_into_dart().into_dart()].into_dart()
+        [
+            self.process.into_into_dart().into_dart(),
+            self.picked.into_into_dart().into_dart(),
+        ]
+        .into_dart()
     }
 }
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
@@ -12309,6 +12317,7 @@ impl SseEncode for crate::api::voice::SharedWindowDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Option<u32>>::sse_encode(self.process, serializer);
+        <Option<crate::api::voice::SoundAppDto>>::sse_encode(self.picked, serializer);
     }
 }
 

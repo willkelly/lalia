@@ -182,6 +182,21 @@ pub(super) fn identity(root: &Path) -> Option<Vec<u8>> {
     (answer.uuid != [0; 16]).then(|| answer.uuid.to_vec())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_on_apfs_has_the_same_volume_uuid() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("Films");
+    let after = dir.path().join("Movies");
+    std::fs::create_dir(&before).unwrap();
+    // Keep the actual UUID out of failure messages.
+    let volume = identity(dir.path());
+    assert!(volume.is_some());
+    assert!(identity(&before) == volume);
+    std::fs::rename(before, &after).unwrap();
+    assert!(identity(&after) == volume);
+}
+
 #[cfg(windows)]
 pub(super) fn identity(root: &Path) -> Option<Vec<u8>> {
     use std::os::windows::fs::OpenOptionsExt;

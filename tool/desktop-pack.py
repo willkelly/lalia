@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack a finished desktop app for download, or unpack one to test it.
 
-    python3 tool/desktop-pack.py linux|windows|windows-voice|macos OUT
+    python3 tool/desktop-pack.py linux|windows|windows-voice|macos|macos-media OUT
     python3 tool/desktop-pack.py windows-films OUT [SDK]
     python3 tool/desktop-pack.py --unpack FOLDER OUT
 
@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -117,6 +118,8 @@ def check_linux(app):
         # lalia-share shows none, and only uses those of others.
         if not names and (path != share or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
             refuse(f"no names found in {path.name}, so readelf writes them in another form now")
+        if path.name == "liblalia_api.so":
+            check_diagnostics("linux", names)
         if foreign := sorted({name for name in names if not SHOWN.fullmatch(name)}):
             refuse(f"{path.name} shows names to the system's libraries: {', '.join(foreign[:20])}\n"
                    "Hide them in the build (--exclude-libs for a static C library), or add them to SHOWN if they "
@@ -129,8 +132,8 @@ def check_linux(app):
     return startup_libraries(needs)
 
 
-def imports(path, *, x64=False):
-    """The names of the libraries that a 64-bit Windows program loads, and whether only at their first use."""
+def pe_tables(path, x64=False):
+    """Read a PE32+ directory and translate its addresses to file offsets."""
     data = path.read_bytes()
 
     def number(at, size=4):
@@ -147,16 +150,52 @@ def imports(path, *, x64=False):
         for at in sections:
             if number(at + 12) <= address < number(at + 12) + max(number(at + 8), number(at + 16)):
                 return address - number(at + 12) + number(at + 20)
-        refuse(f"{path.name} has a broken import table")
+        refuse(f"{path.name} has a broken address in a PE table")
+
+    return data, number, offset, header + 24 + 112
+
+
+def imports(path, *, x64=False):
+    """The names of the libraries that a 64-bit Windows program loads, and whether only at their first use."""
+    data, number, offset, directories = pe_tables(path, x64)
     # The ordinary imports have 20 bytes each and the name at 12, the
     # delayed ones have 32 and the name at 4.
     for directory, size, name in ((1, 20, 12), (13, 32, 4)):
-        table = number(header + 24 + 112 + 8 * directory)
+        table = number(directories + 8 * directory)
         at = offset(table) if table else None
         while at is not None and number(at + name):
             text = offset(number(at + name))
             yield data[text:data.index(b"\0", text)].decode("ascii").lower(), directory == 13
             at += size
+
+
+WINDOWS_LOGS = {"lalia_log_microphone", "lalia_log_voice", "lalia_log_other_notification",
+                "lalia_log_notification_setup"}
+
+
+def windows_exports(path):
+    data, number, offset, directories = pe_tables(path)
+    table = offset(number(directories))
+    count = number(table + 24)
+    names = offset(number(table + 32))
+    if not count or names + 4 * count > len(data):
+        refuse(f"{path.name}: invalid export name table")
+    for i in range(count):
+        at = offset(number(names + 4 * i))
+        yield data[at:data.index(b"\0", at)].decode("ascii")
+
+
+def check_diagnostics(system, exports):
+    """Only the Windows runner sends these four events to the core."""
+    names = set(exports)
+    if "lalia_take_voice" not in names:
+        refuse(f"{system}: cannot find lalia_take_voice in the core exports")
+    expected = WINDOWS_LOGS if system == "windows" else set()
+    ordinary = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_film", "lalia_take_film_stream",
+                "lalia_take_picked_sound", "lalia_private_profiles"}
+    actual = {name for name in names if name.startswith("lalia_")} - ordinary
+    if different := sorted(actual ^ expected):
+        refuse(f"{system}: wrong diagnostic exports: {', '.join(different)}")
 
 
 def player_plugins():
@@ -283,8 +322,12 @@ def check_windows_voice(app, model, edition="windows-voice"):
         refuse("lalia_take_voice is missing from lalia_api.dll")
     if "Windows.Devices.Enumeration.DeviceAccessInformation".encode("utf-16-le") not in runner:
         refuse("the WASAPI microphone access check is missing from lalia.exe")
+    check_noise(app / "data/noise", model)
+
+
+def check_noise(folder, model):
     for name in ("enc.onnx", "erb_dec.onnx", "df_dec.onnx"):
-        part = app / "data/noise" / name
+        part = folder / name
         if not part.is_file() or not part.stat().st_size or digest(part) != digest(model / name):
             refuse(f"missing or changed noise model: {name}")
 
@@ -298,18 +341,55 @@ def oldest_macos(path):
     return max(number(new or old) for new, old in asked)
 
 
-def check_macos(app):
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+def check_macos(app, *, inspect=output, oldest=oldest_macos, run=subprocess.run):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    if "LSFileQuarantineEnabled" in info:
+        refuse("omit LSFileQuarantineEnabled: Lalia marks its own downloads")
+    run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     names = []
     for path in desktop_notices.programs(app):
-        if set(output("lipo", "-archs", path).split()) != {"arm64", "x86_64"}:
+        if set(inspect("lipo", "-archs", path).split()) != {"arm64", "x86_64"}:
             refuse(f"{path.name} is not for both processors")
-        if oldest_macos(path) > MACOS:
+        if oldest(path) > MACOS:
             refuse(f"{path.name} needs a newer macOS than {'.'.join(map(str, MACOS))}")
+        if path.name == "liblalia_api.dylib":
+            for arch in ("arm64", "x86_64"):
+                exported = inspect("nm", "-arch", arch, "-gUj", path).split()
+                check_diagnostics("macos", (name.removeprefix("_") for name in exported))
         names.append(path.name)
     if missing := {"Lalia", "liblalia_api.dylib"}.difference(names):
         refuse(f"not in the app: {', '.join(missing)}")
     print("For Apple and Intel processors:", ", ".join(names))
+    return info
+
+
+def mac_entitlements(program, arch):
+    # Without --xml codesign writes a list for people, not a property list.
+    data = subprocess.check_output(["codesign", "-d", "--arch", arch, "--entitlements", "-", "--xml", program])
+    return plistlib.loads(data) if data else {}
+
+
+def check_macos_media(app):
+    info = check_macos(app)
+    contents = app / "Contents"
+    if info["LSMinimumSystemVersion"] not in ("14.0", "14.0.0") or not info.get("NSMicrophoneUsageDescription"):
+        refuse("expected macOS 14.0 and a microphone usage description")
+    if os.readlink(contents / "MacOS/data") != "../Resources":
+        refuse("the Mac voice engine must find the bundled noise model")
+    check_noise(contents / "MacOS/data/noise", ROOT / "target/libs/noise/noise")
+    runner = contents / "MacOS/Lalia"
+    for path in desktop_notices.programs(app):
+        subprocess.run(["codesign", "--verify", "--strict", "--all-architectures", path], check=True)
+        for arch in ("arm64", "x86_64"):
+            signed = subprocess.run(["codesign", "-dv", "--arch", arch, path], check=True,
+                                    stderr=subprocess.PIPE, text=True)
+            if "Signature=adhoc" not in signed.stderr.splitlines():
+                refuse(f"{path} ({arch}): expected an ad hoc signature")
+    for arch in ("arm64", "x86_64"):
+        entitlements = mac_entitlements(runner, arch)
+        if entitlements != {"com.apple.security.device.audio-input": True}:
+            refuse(f"unexpected Mac trial entitlements: {entitlements}")
+    subprocess.run([sys.executable, "-B", ROOT / "app/macos/Runner/embed-player.py", "--verify", app], check=True)
 
 
 def digest(path):
@@ -397,6 +477,10 @@ def write_sum(archive):
 
 def pack(edition, out, sdk=ROOT / "target/libs/player"):
     system = "windows" if desktop_notices.windows_has_voice(edition) else edition
+    if edition == "macos-media":
+        system = "macos"
+        if os.environ.get("LALIA_RELEASE") or os.environ.get("LALIA_FONT_PACK"):
+            refuse("the Mac media trial requires a public build without updates")
     build, check, suffix = {
         "linux": ("app/build/linux/x64/release/bundle", check_linux, ".tar.gz"),
         "windows": ("app/build/windows/x64/runner/Release", check_windows, ".zip"),
@@ -421,8 +505,11 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
         shutil.copy(TARGET / "release" / name, tools / name)
     if system == "windows":
         add_windows_share(inner)
+        check_diagnostics(system, windows_exports(inner / "lalia_api.dll"))
     player = stage_player(inner, sdk) if edition == "windows-films" else {}
     check_hooks(app, tools)
+    if edition == "macos-media":
+        check = check_macos_media
     startup = check(inner, player) if system == "windows" else check(inner)
     if system == "windows":
         subprocess.run([sys.executable, "-B", ROOT / "tool/share-check.py", inner], check=True)
@@ -456,6 +543,9 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
             check_player(unpacked / "lalia", player)
             check_windows(unpacked / "lalia", player)
             subprocess.run([sys.executable, "-B", ROOT / "tool/windows-player.py", unpacked / "lalia"], check=True)
+        elif edition == "macos-media":
+            check_fonts(unpacked / "Lalia.app")
+            check_macos_media(unpacked / "Lalia.app")
         desktop_notices.check(edition, unpacked, player=player, sdk=sdk)
 
 
@@ -482,7 +572,7 @@ if __name__ == "__main__":
             unpack(Path(folder), Path(out))
         case ["windows-films", out, sdk]:
             pack("windows-films", Path(out).resolve(), Path(sdk).resolve())
-        case [system, out] if system in ("linux", "windows", "macos") or desktop_notices.windows_has_voice(system):
+        case [system, out] if system in ("linux", "windows", "macos", "macos-media") or desktop_notices.windows_has_voice(system):
             pack(system, Path(out).resolve())
         case _:
             sys.exit(__doc__)

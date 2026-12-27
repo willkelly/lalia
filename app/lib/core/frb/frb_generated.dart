@@ -451,7 +451,11 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiVoiceDoShareScreen({required BigInt sessionId});
 
-  void crateApiVoiceDoShareSound({required BigInt sessionId, SoundAppDto? app});
+  void crateApiVoiceDoShareSound({
+    required BigInt sessionId,
+    SoundAppDto? app,
+    String? picked,
+  });
 
   Future<void> crateApiFoldersDoShowFolderViews({
     required BigInt sessionId,
@@ -3109,6 +3113,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void crateApiVoiceDoShareSound({
     required BigInt sessionId,
     SoundAppDto? app,
+    String? picked,
   }) {
     return handler.executeSync(
       SyncTask(
@@ -3116,6 +3121,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(sessionId, serializer);
           sse_encode_opt_box_autoadd_sound_app_dto(app, serializer);
+          sse_encode_opt_String(picked, serializer);
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 68)!;
         },
         codec: SseCodec(
@@ -3123,7 +3129,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiVoiceDoShareSoundConstMeta,
-        argValues: [sessionId, app],
+        argValues: [sessionId, app, picked],
         apiImpl: this,
       ),
     );
@@ -3131,7 +3137,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiVoiceDoShareSoundConstMeta => const TaskConstMeta(
     debugName: "do_share_sound",
-    argNames: ["sessionId", "app"],
+    argNames: ["sessionId", "app", "picked"],
   );
 
   @override
@@ -6817,9 +6823,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SharedWindowDto dco_decode_shared_window_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 1)
-      throw Exception('unexpected arr length: expect 1 but see ${arr.length}');
-    return SharedWindowDto(process: dco_decode_opt_box_autoadd_u_32(arr[0]));
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SharedWindowDto(
+      process: dco_decode_opt_box_autoadd_u_32(arr[0]),
+      picked: dco_decode_opt_box_autoadd_sound_app_dto(arr[1]),
+    );
   }
 
   @protected
@@ -10112,7 +10121,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SharedWindowDto sse_decode_shared_window_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_process = sse_decode_opt_box_autoadd_u_32(deserializer);
-    return SharedWindowDto(process: var_process);
+    var var_picked = sse_decode_opt_box_autoadd_sound_app_dto(deserializer);
+    return SharedWindowDto(process: var_process, picked: var_picked);
   }
 
   @protected
@@ -13076,6 +13086,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_opt_box_autoadd_u_32(self.process, serializer);
+    sse_encode_opt_box_autoadd_sound_app_dto(self.picked, serializer);
   }
 
   @protected

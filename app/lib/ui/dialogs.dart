@@ -11,6 +11,7 @@ import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show PeerRoute, Chat, FolderReshare;
 import '../core/search.dart';
 import 'account_screen.dart';
+import 'alert_session.dart';
 import 'calendar_screen.dart';
 import 'calendar_time.dart' show monthOf, shortDay;
 import 'catalog_screen.dart';
@@ -24,6 +25,7 @@ import 'shared_folders.dart';
 import 'general_watch.dart' show deviceLabels;
 import 'host_view.dart';
 import 'ident.dart';
+import 'keys.dart' show KeyContext;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
@@ -61,11 +63,13 @@ class DialogLayer extends StatelessWidget {
     required this.store,
     this.onOpenSetup,
     this.notifications,
+    this.alerts,
   });
 
   final Store store;
   final VoidCallback? onOpenSetup;
   final WindowsNotifications? notifications;
+  final AlertSession? alerts;
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +78,7 @@ class DialogLayer extends StatelessWidget {
       SettingsDialog() => (
         'Settings',
         480.0,
-        _Settings(store: store, notifications: notifications),
+        _Settings(store: store, notifications: notifications, alerts: alerts),
       ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
@@ -387,10 +391,15 @@ class DialogLayer extends StatelessWidget {
 }
 
 class _Settings extends StatelessWidget {
-  const _Settings({required this.store, required this.notifications});
+  const _Settings({
+    required this.store,
+    required this.notifications,
+    required this.alerts,
+  });
 
   final Store store;
   final WindowsNotifications? notifications;
+  final AlertSession? alerts;
 
   @override
   Widget build(BuildContext context) {
@@ -486,6 +495,11 @@ class _Settings extends StatelessWidget {
           ),
           if (s.core.alerts != null) ...[
             if (notifications case final windows?) _NotificationSetup(windows),
+            if (alerts case final session?)
+              ListenableBuilder(
+                listenable: session,
+                builder: (_, _) => _notificationAccess(session),
+              ),
             PopupMenuButton<void>(
               tooltip: '',
               position: PopupMenuPosition.under,
@@ -530,6 +544,38 @@ class _Settings extends StatelessWidget {
           const LicensesButton(),
         ],
       ),
+    );
+  }
+
+  Widget _notificationAccess(AlertSession session) {
+    final status = session.status;
+    final message = session.checking
+        ? 'Checking notifications…'
+        : switch (status.permission) {
+            AlertPermission.undecided =>
+              'macOS will ask for permission to show notifications and play sounds.',
+            AlertPermission.off =>
+              'Notifications are off. Check System Settings → Notifications → Lalia.',
+            AlertPermission.unavailable => 'Notifications unavailable.',
+            AlertPermission.ready => [
+              if (!status.banners)
+                'Notifications appear only in Notification Center.',
+              if (!status.history) 'Notification Center history is off.',
+              if (!status.sound) 'Notification sounds are off in macOS.',
+            ].join(' '),
+          };
+    if (message.isEmpty) return const SizedBox.shrink();
+    final enable = status.permission == AlertPermission.undecided;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(liveRegion: true, child: Text(message)),
+        if (!session.checking)
+          OutlinedButton(
+            onPressed: enable ? session.enable : session.check,
+            child: Text(enable ? 'Enable notifications' : 'Check again'),
+          ),
+      ],
     );
   }
 }
@@ -1608,6 +1654,7 @@ class _PickerState extends State<_Picker> {
           child: Focus(
             canRequestFocus: false,
             onKeyEvent: (_, event) {
+              if (KeyContext.current().editor case final result?) return result;
               final key = event.logicalKey;
               if (event is KeyUpEvent || _input.value.composing.isValid) {
                 return KeyEventResult.ignored;
@@ -1635,7 +1682,9 @@ class _PickerState extends State<_Picker> {
               ),
               onChanged: _query,
               onEditingComplete: () {
-                if (index >= 0) _choose(hits[index]);
+                if (KeyContext.current().editor == null && index >= 0) {
+                  _choose(hits[index]);
+                }
               },
             ),
           ),

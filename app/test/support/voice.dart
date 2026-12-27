@@ -56,7 +56,7 @@ VoiceView viewOf(
             null => null,
             (final app, final plays) => MySoundDto(
               number: BigInt.one,
-              app: soundApp(app),
+              app: window?.picked ?? soundApp(app),
               plays: plays,
             ),
           },

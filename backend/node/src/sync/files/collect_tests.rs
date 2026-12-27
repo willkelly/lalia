@@ -557,6 +557,52 @@ async fn an_unnoted_blob_is_collected_after_the_first_run() {
     node.shutdown().await.unwrap();
 }
 
+/// The writer can stop or resume between two rows even while the reader
+/// holds the exchange and the view. Only the next answer should change.
+#[test]
+fn one_answer_has_one_database_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let (files, _asked) = open(dir.path());
+    let exchange = files.exchange();
+    let view = locked(&files.view);
+    let wanted = |n| FileRow {
+        key: FileKey {
+            chat: AudienceId::from_bytes([1; 32]),
+            feature: FeatureLabel::Chat,
+            item: vec![n],
+            part: 0,
+        },
+        file: FileRef {
+            hash: BlobHash::from_bytes([n; 32]),
+            size: 1,
+            name: "note".into(),
+            shape: None,
+        },
+        bytes: Bytes::Wanted,
+        stored: false,
+        lies: None,
+        given: false,
+        save: Save::No,
+        place: None,
+        original_known: false,
+    };
+    let (a, b) = (wanted(1), wanted(2));
+    let answer = || files.states(&view, &exchange);
+    let before = answer();
+    let first = before(&a);
+    files.stop("no room");
+    let second = before(&b);
+    let stopped = answer();
+    let third = stopped(&a);
+    files.go_on();
+    let fourth = stopped(&b);
+    let after = answer();
+    let fault = FileState::StoreFault("no room".into());
+    assert_ne!(first, fault);
+    assert_eq!([after(&a), after(&b)], [first.clone(), first.clone()]);
+    assert_eq!([second, third, fourth], [first, fault.clone(), fault]);
+}
+
 /// Something can still be leaving when the store fails. Until the timer no run
 /// looks at it, so nothing moves, and whoever waits for that must hear it.
 #[tokio::test(flavor = "multi_thread")]

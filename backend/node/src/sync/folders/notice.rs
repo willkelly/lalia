@@ -258,7 +258,11 @@ fn may_be_remote(root: &Path) -> bool {
             unsafe { GetDriveTypeW(drive.as_ptr()) }
         })
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        !local_volume(rustix::fs::statfs(root).ok().map(|disk| disk.f_flags))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = root;
         false
@@ -278,6 +282,13 @@ fn windows_remote(root: &Path, drive_type: impl FnOnce([u16; 4]) -> u32) -> bool
     let drive = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // Only removable, fixed, CD-ROM and RAM drives are known to be local.
     !matches!(drive_type(drive), 2 | 3 | 5 | 6)
+}
+
+#[cfg(target_os = "macos")]
+fn local_volume(flags: Option<u32>) -> bool {
+    // Darwin sys/mount.h. An unknown volume may miss changes too.
+    const MNT_LOCAL: u32 = 0x1000;
+    flags.is_some_and(|flags| flags & MNT_LOCAL != 0)
 }
 
 impl Own {
@@ -576,6 +587,16 @@ mod tests {
                 assert_eq!(remote, matches!(kind, 0 | 1 | 4 | 7), "{path} {kind}");
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_known_local_disk_can_rely_on_notices() {
+        assert!(local_volume(Some(0x1001)));
+        assert!(!local_volume(Some(0x0001)));
+        assert!(!local_volume(None));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(may_be_remote(&dir.path().join("missing")));
     }
 
     /// Give even a non-recursive system the notices of a recursive one.
