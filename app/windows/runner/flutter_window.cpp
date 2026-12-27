@@ -111,6 +111,9 @@ bool FlutterWindow::OnCreate() {
 #endif
       ShowWindow(GetHandle(), SW_HIDE);
       result->Success();
+    } else if (call.method_name() == "raise") {
+      if (IsWindowVisible(GetHandle())) Raise(GetHandle());
+      result->Success();
     } else if (call.method_name() == "show") {
 #ifdef LALIA_VOICE
       voice_->Show();

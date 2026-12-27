@@ -1,5 +1,6 @@
 // No OS registration, notification service, foreground change or sound.
 #include "notify_toast.h"
+#include "notify_setup.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,37 @@ void Check(bool ok, const char* reason) {
   if (ok) return;
   std::fprintf(stderr, "FAILED: %s\n", reason);
   std::exit(1);
+}
+
+void ProgramsFolder() {
+  struct Profile {
+    std::uint32_t error = 0x80070003u;
+    int located = 0, created = 0;
+    void Find(Folder how) {
+      if (how == Folder::locate) {
+        ++located;
+      } else if (how == Folder::create) {
+        ++created;
+        error = 0;
+      } else if (error) {
+        throw Problem{Step::programs, error};
+      }
+    }
+  } profile;
+  Check(!FindPrograms(Action::status, profile) && profile.located == 1 &&
+            profile.created == 0, "missing Programs allows Enable without a write");
+  Check(FindPrograms(Action::enable, profile) && profile.created == 1 &&
+            FindPrograms(Action::status, profile), "Enable creates Programs");
+  for (auto code : {0x80070005u, 0x80070002u, 3u}) {
+    profile.error = code;
+    try {
+      FindPrograms(Action::enable, profile);
+      Check(false, "unexpected Programs error treated as absence");
+    } catch (const Problem& failure) {
+      Check(failure.step == Step::programs && failure.code == code &&
+                profile.created == 1, "lost Programs failure");
+    }
+  }
 }
 
 void Clicks() {
@@ -100,6 +132,7 @@ void Submissions() {
 }  // namespace
 
 int main() {
+  ProgramsFolder();
   Clicks();
   Submissions();
 #ifdef _WIN32

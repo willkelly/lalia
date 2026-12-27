@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
+
 import '../ui/launch.dart';
 import 'core.dart';
 import 'devices.dart';
@@ -69,6 +71,13 @@ class SignInIo extends ServiceIo implements SignInPort {
 
   @override
   Future<bool> launch(Uri page) => launchExternal(page);
+
+  @override
+  Future<void> bringToFront() async {
+    if (!Platform.isWindows) return;
+    const window = MethodChannel('lalia/window');
+    await window.invokeMethod<void>('raise');
+  }
 
   @override
   Iterable<String> folders(Account account) sync* {

@@ -38,12 +38,22 @@ struct Store {
   bool fail_remove = false;
   bool partial = false;
   bool register_server = false;
+  bool missing_folder = false;
+  std::uint32_t folder_error = 0;
   notify::Problem problem{notify::Step::shortcut, 0};
 
   bool NoServer() const { return !server; }
   std::wstring Executable() const { return executable; }
 
+  void Find(notify::Folder how) {
+    if (folder_error) throw notify::Problem{notify::Step::programs, folder_error};
+    if (how == notify::Folder::create) missing_folder = false;
+    if (missing_folder && how == notify::Folder::check)
+      throw notify::Problem{notify::Step::programs, 0x80070003u};
+  }
+
   std::optional<Shortcut> Read(Action action) {
+    Check(!missing_folder, "read in a missing folder");
     if (unreadable) throw notify::Problem{notify::Step::open, 5};
     if (damaged) throw notify::setup::Damaged{};
     if (action == Action::remove && replace_before_remove) file = foreign;
@@ -126,11 +136,21 @@ void Ownership() {
 
 void Changes() {
   Store store;
+  store.folder_error = 0x80070005u;
+  Check(store.Run(Action::status) == Link::unavailable &&
+            store.Run(Action::enable) == Link::unavailable &&
+            store.problem.step == notify::Step::programs &&
+            store.problem.code == store.folder_error && store.writes.empty(),
+        "lost the Programs lookup failure");
+  store.folder_error = 0;
+  store.missing_folder = true;
   Check(store.Run(Action::status) == Link::absent &&
             store.Run(Action::repair) == Link::absent &&
-            store.Run(Action::remove) == Link::absent && store.writes.empty(),
+            store.Run(Action::remove) == Link::absent && store.missing_folder &&
+            store.writes.empty(),
         "created without enable");
-  Check(store.Run(Action::enable) == Link::installed && store.file == current &&
+  Check(store.Run(Action::enable) == Link::installed && !store.missing_folder &&
+            store.file == current &&
             store.Run(Action::status) == Link::installed &&
             store.Run(Action::enable) == Link::installed &&
             store.Run(Action::repair) == Link::installed &&

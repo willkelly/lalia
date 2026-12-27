@@ -66,6 +66,7 @@ class _Outside implements SignInPort {
   bool other = false;
   Core? _core;
   Uri? page;
+  int raises = 0;
   _Browser? browser;
 
   /// Of the last request to join, and the folder that it came from.
@@ -153,6 +154,11 @@ class _Outside implements SignInPort {
     this.page = page;
     _wait();
     return true;
+  }
+
+  @override
+  Future<void> bringToFront() async {
+    raises++;
   }
 
   @override
@@ -281,8 +287,9 @@ const _refusals = {
   'cancelled': 'You cancelled at Discord. Nothing was changed.',
   'expired': 'This sign-in has expired. Sign in again.',
   'needs_role':
-      'You do not have access yet. Ask the person who invited you for access, '
-      'then sign in again.',
+      'You do not have access yet. Ask the person who invited you for the role '
+      'on Discord, and check that your browser uses the right Discord '
+      'account. Then sign in again.',
   'not_set_up': 'This network is not set up yet. Try again later.',
   'person_removed':
       'You were removed from this network. If that was a mistake, ask to be '
@@ -989,6 +996,53 @@ void main() {
           step.actions.contains(action) ? findsOneWidget : findsNothing,
           reason: '${step.name}: ${action.name}',
         );
+      }
+    }
+  });
+
+  test('only a current browser answer brings Lalia back, once', () async {
+    HttpOverrides.global = null;
+    for (final end in ['code', 'error', 'close', 'cancel']) {
+      final real = SignInIo(
+        environment: const {},
+        service: 'https://example.org',
+      );
+      final port = _Outside(real, SignInService());
+      final signIn = SignIn(port, onJoined: (_) => fail('unexpected join'));
+      final client = HttpClient();
+      try {
+        signIn.act(SignInAction.signIn);
+        await port.waits.future;
+        final asked = port.page!.queryParameters;
+        Future<int> send(String state) async {
+          final back = Uri.http('127.0.0.1:${asked['port']}', '/lalia', {
+            'state': state,
+            if (end == 'code') 'code': 'c' * 43 else 'error': 'needs_role',
+          });
+          final response = await (await client.getUrl(back)).close();
+          await response.drain<void>();
+          return response.statusCode;
+        }
+
+        expect(await send('wrong'), 400);
+        expect(port.raises, 0);
+        if (end == 'close') {
+          await signIn.close();
+        } else if (end == 'cancel') {
+          signIn.act(SignInAction.cancel);
+        } else {
+          expect(await send(asked['state']!), 200);
+        }
+        await signIn.ended;
+        final answered = end == 'code' || end == 'error';
+        expect(port.raises, answered ? 1 : 0, reason: end);
+        if (end == 'code') expect(port.refused, 'expired');
+        if (end == 'error') {
+          expect(signIn.state.value.text, _refusals['needs_role']);
+        }
+      } finally {
+        client.close(force: true);
+        await signIn.close();
       }
     }
   });

@@ -51,6 +51,7 @@ Link Apply(Action action, Store& store, Problem& problem) noexcept {
   try {
     if (!store.NoServer()) return Link::unavailable;
     const Shortcut wanted{store.Executable(), L"", kApp, kActivator};
+    if (!FindPrograms(action, store)) return Link::absent;
     const std::optional<Shortcut> found = store.Read(Action::status);
     if (!found) {
       if (action != Action::enable) return Link::absent;

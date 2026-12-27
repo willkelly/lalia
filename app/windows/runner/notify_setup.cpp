@@ -94,10 +94,10 @@ Bytes Encode(const Shortcut& shortcut) {
   return bytes;
 }
 
-std::wstring ShortcutPath() {
+std::wstring ShortcutPath(DWORD flags) {
   PWSTR folder = nullptr;
   const HRESULT result =
-      SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &folder);
+      SHGetKnownFolderPath(FOLDERID_Programs, flags, nullptr, &folder);
   std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path(folder, CoTaskMemFree);
   if (result != S_OK)
     throw Problem{Step::programs, static_cast<std::uint32_t>(result)};
@@ -146,8 +146,14 @@ class Programs {
     return {exe, length};
   }
 
+  void Find(Folder how) {
+    const DWORD flags = how == Folder::create ? KF_FLAG_CREATE
+                        : how == Folder::locate ? KF_FLAG_DONT_VERIFY
+                                               : KF_FLAG_DEFAULT;
+    path_ = ShortcutPath(flags);
+  }
+
   std::optional<Shortcut> Read(Action action) {
-    if (path_.empty()) path_ = ShortcutPath();
     const bool observe = action == Action::status;
     const DWORD access = observe ? GENERIC_READ : GENERIC_READ | DELETE;
     file_ = CreateFileW(path_.c_str(), access, observe ? FILE_SHARE_READ : 0,

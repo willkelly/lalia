@@ -56,8 +56,9 @@ String refusalText(String word) => switch (word) {
   'cancelled' => 'You cancelled at Discord. Nothing was changed.',
   'expired' => 'This sign-in has expired. Sign in again.',
   'needs_role' =>
-    'You do not have access yet. Ask the person who invited you for access, '
-        'then sign in again.',
+    'You do not have access yet. Ask the person who invited you for the role '
+        'on Discord, and check that your browser uses the right Discord '
+        'account. Then sign in again.',
   'not_set_up' => 'This network is not set up yet. Try again later.',
   'person_removed' =>
     'You were removed from this network. If that was a mistake, ask to be '
@@ -135,6 +136,9 @@ abstract interface class SignInPort implements ServicePort {
   Future<BrowserAnswer> listen(String state);
 
   Future<bool> launch(Uri page);
+
+  /// Ask the desktop to show this window when the browser has answered.
+  Future<void> bringToFront();
 
   /// Ends a [post], or a [prepare] or [join] that waits for another Lalia.
   @override
@@ -346,6 +350,8 @@ class SignIn {
     _waiting = null;
     await waiting.close();
     _check(run);
+    // The desktop can refuse focus. Sign-in never waits for it.
+    if (answer.isNotEmpty) _port.bringToFront().ignore();
     final code = answer['code'];
     if (code == null) return _refuse(answer['error'] ?? 'unavailable');
     _login = (code: code, secret: secret);
