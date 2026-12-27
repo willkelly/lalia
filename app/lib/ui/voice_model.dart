@@ -179,7 +179,7 @@ String? voiceListWords(UiState s) {
   return voice != null &&
           voice.mine == null &&
           voice.places.keys.any(s.canJoinVoice)
-      ? joinWords(s)
+      ? joinWords(voice)
       : null;
 }
 
@@ -224,7 +224,7 @@ extension FilmRooms on UiState {
   String joinFilmLabel(PostedFilm film) =>
       watchWords(film) == null ? 'Watch together' : 'Join';
 
-  String get joinFilmWords => [?leaveWords, joinWords(this)].join(' ');
+  String get joinFilmWords => [?leaveWords, joinWords(voice!)].join(' ');
 
   String filmName(PostedFilm film) =>
       voice?.filmNames[film] ?? 'A video that has not arrived yet';
@@ -254,13 +254,10 @@ bool joinOpens(VoiceView voice) =>
     !voice.muted && voice.way != VoiceWayDto.hold;
 
 /// Joining can open the microphone, so it is said before the click.
-String joinWords(UiState s) => switch (s.voice!.way) {
-  _ when s._microphones == false =>
-    'You join without a microphone. '
-        'You hear the others, but they cannot hear you.',
+String joinWords(VoiceView voice) => switch (voice.way) {
   VoiceWayDto.hold =>
     'Your microphone is on only while you hold ${talkKey.keyLabel}.',
-  _ when s.voice!.muted => 'You join muted.',
+  _ when voice.muted => 'You join muted.',
   VoiceWayDto.speak =>
     'You join with your microphone on. It sends when you speak.',
   VoiceWayDto.always =>
@@ -388,6 +385,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
   switch (event) {
     case VoiceTold(:final view):
       final moved = view.mine?.join != s.voice?.mine?.join;
+      if (moved || view.mine?.share == null) s.pickedChoice = null;
       s._voiceTold = view;
       _tune(s, s._tuning._without(view));
       s._micOpening = view.mine?.opening ?? s._micOpening;
@@ -411,7 +409,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       }
     case VoiceEnded(:final error):
       s.voice = s._voiceTold = null;
-      s._microphones = null;
+      s.pickedChoice = null;
       s._tuning = const _Tuning();
       s.speaking = const {};
       s.noiseGaveUp = null;
@@ -430,6 +428,12 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
     case DoVoice(:final deed):
       final told = s._voiceTold;
       if (told == null) return;
+      if (deed case ShareSound(picked: final key?, :final app)) {
+        // A press for the previous window may arrive before the next paint.
+        final picked = told.mine?.share?.window?.picked;
+        if (key != picked?.program || app != null && app != picked) return;
+        s.pickedChoice = (key: key, off: app == null);
+      }
       _tune(s, s._tuning.after(deed, told));
       if (deed is ChooseWay) _letGo(s, effects);
       final tuning =
@@ -459,9 +463,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       s.missingMicrophone = missing;
       s.waitsForSpeaker = !speaker;
     case NoiseTold(:final gaveUp):
-      if (s.voice?.mine != null && s.channelPrefs.noise == NoiseChoice.strong) {
-        s.noiseGaveUp = gaveUp;
-      }
+      s.noiseGaveUp = gaveUp;
     case MicrophoneMoved(:final name):
       s.voiceNotice = 'Now using $name.';
     case DismissVoiceNotice():

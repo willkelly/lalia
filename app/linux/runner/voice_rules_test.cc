@@ -12,7 +12,6 @@
 #include <cstring>
 #include <map>
 #include <memory>
-#include <vector>
 
 #include "../../../backend/voice/apm.h"
 #include "made_sound.h"
@@ -576,9 +575,6 @@ struct History {
   std::shared_ptr<MediaBus> bus =
       std::make_shared<MediaBus>([this] { panel->wake(); });
   Film film{bus};
-#ifdef _WIN32
-  std::map<VoiceEvent::Kind, std::vector<VoiceEvent>> events;
-#endif
   std::unique_ptr<Core> core;
   VoiceChoice choice;
   int64_t calm_from = 0, core_at = 0, storm_at = 0;
@@ -611,15 +607,6 @@ struct LaliaApm {
   int64_t next = 0;
 };
 struct LaliaNoise {};
-
-#ifdef _WIN32
-VoiceLog voice_log() {
-  return {[](const VoiceEvent* event) {
-            history->events[event->kind].push_back(*event);
-          },
-          [](const LaliaNoise*) { return history->counting; }};
-}
-#endif
 
 extern "C" {
 LaliaApm* lalia_apm_create(bool, bool, bool, float, LaliaNoise*) {
@@ -660,13 +647,7 @@ bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
   return true;
 }
 float lalia_apm_sure(const LaliaApm*) { return 1; }
-float lalia_apm_gain(const LaliaApm*) {
-#ifdef _WIN32
-  // A quiet voice before the refusal, no voice on the fresh press.
-  if (history->core->withdrawn) return history->counting ? NAN : 37.25f;
-#endif
-  return 20;
-}
+float lalia_apm_gain(const LaliaApm*) { return 20; }
 
 LaliaNoise* lalia_noise_create(const char*, LaliaNoiseClock) {
   return new LaliaNoise;
@@ -688,25 +669,6 @@ int main(int argc, char** argv) {
     denial.run();
     history = nullptr;
     check(seen["late refusal and fresh press"] == 1, "no withdrawal");
-#ifdef _WIN32
-    const auto& noise = denial.events[VoiceEvent::noise];
-    check(noise.size() == 2 && noise[0].fields[0] == LALIA_NOISE_STRONG &&
-              noise[0].fields[1] == 0 && noise[1].fields[1] == 1 &&
-              denial.events[VoiceEvent::noise_end].size() == 1,
-          "strong suppression ready, then heard, then final costs");
-    const auto& starts = denial.events[VoiceEvent::gain_start];
-    const auto& ends = denial.events[VoiceEvent::gain_end];
-    check(starts.size() == 2 && starts[0].fields[0] == 0 &&
-              starts[0].fields[1] == 150 && starts[1].fields[0] == 1 &&
-              starts[1].fields[1] == 300 && ends.size() == 2 &&
-              ends[0].fields[0] == 373 && ends[0].fields[1] == 300 &&
-              ends[1].fields[0] == INT32_MIN && ends[1].fields[1] == INT32_MIN,
-          "measured, clamped and remembered gain, then nothing learned");
-    const auto& presses = denial.events[VoiceEvent::press];
-    check(presses.size() == 2 && presses[0].fields[2] >= 0 &&
-              presses[1].fields[2] >= 0,
-          "first packet of both presses");
-#endif
     seen.clear();
     std::puts("late refusal and fresh press: ok");
   }
@@ -728,5 +690,4 @@ int main(int argc, char** argv) {
           "chosen anew", "speaker lost", "microphone failed",
           "microphone missing", "microphone refused"})
       check(seen[what] >= 5, std::string("hardly ever: ") + what);
-  std::puts("# pass 1");
 }

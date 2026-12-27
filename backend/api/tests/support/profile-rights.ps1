@@ -30,6 +30,12 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
     if (Private $acl $true) { throw 'Accepted a shared folder' }
     if (Test-Path -LiteralPath $local) { throw 'Local already exists' }
     [void][IO.Directory]::CreateDirectory($local, $acl)
+} elseif ($env:LALIA_TEST_ENTRIES -match '^block:(blocked-[ab])$') {
+    # Deny WRITE_DAC even to the owner; leave deletion and normal use alone.
+    $blocked = Get-Item -LiteralPath (Join-Path $local "lalia-profiles/$($Matches[1])")
+    $acl = $blocked.GetAccessControl($access)
+    $acl.SetSecurityDescriptorSddlForm("D:P(D;;WD;;;OW)(D;;WD;;;$user)(A;;FA;;;$user)", $access)
+    $blocked.SetAccessControl($acl)
 } else {
     if (!$env:LALIA_TEST_ENTRIES) { throw 'No access rules checked' }
     foreach ($name in $env:LALIA_TEST_ENTRIES.Split(';')) {
@@ -39,7 +45,7 @@ if ($env:LALIA_TEST_ENTRIES -eq 'create') {
             $read = $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and
                     $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band 1) }
-            if (!$read) { throw "Removed an expected inherited read grant on $name" }
+            if (!$read) { throw 'Removed an expected inherited read grant' }
         } elseif (($name -eq 'lalia-profiles' -and !$acl.AreAccessRulesProtected) -or
                   !(Private $acl $item.PSIsContainer)) {
             throw ('Unexpected access rules on ' + $name)

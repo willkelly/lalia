@@ -113,6 +113,7 @@ impl FrameRate {
 	#[cfg(all(
 		feature = "capture",
 		any(
+			feature = "mac-picker",
 			all(target_os = "linux", feature = "pipewire"),
 			target_os = "macos",
 			ios_capture,

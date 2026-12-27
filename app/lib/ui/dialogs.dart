@@ -10,6 +10,7 @@ import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show PeerRoute, Chat, FolderReshare;
 import '../core/search.dart';
 import 'account_screen.dart';
+import 'alert_session.dart';
 import 'calendar_screen.dart';
 import 'calendar_time.dart' show monthOf, shortDay;
 import 'catalog_screen.dart';
@@ -23,6 +24,7 @@ import 'shared_folders.dart';
 import 'general_watch.dart' show deviceLabels;
 import 'host_view.dart';
 import 'ident.dart';
+import 'keys.dart' show KeyContext;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
@@ -45,7 +47,6 @@ import 'sidebar.dart'
 import 'store.dart';
 import 'theme.dart';
 import 'version_setting.dart';
-import 'windows_notifications.dart';
 
 /// Draws the model's current dialog over the window.  Dialogs are state,
 /// not routes: opening and closing them goes through [step] like
@@ -59,12 +60,12 @@ class DialogLayer extends StatelessWidget {
     super.key,
     required this.store,
     this.onOpenSetup,
-    this.notifications,
+    this.alerts,
   });
 
   final Store store;
   final VoidCallback? onOpenSetup;
-  final WindowsNotifications? notifications;
+  final AlertSession? alerts;
 
   @override
   Widget build(BuildContext context) {
@@ -73,7 +74,7 @@ class DialogLayer extends StatelessWidget {
       SettingsDialog() => (
         'Settings',
         480.0,
-        _Settings(store: store, notifications: notifications),
+        _Settings(store: store, alerts: alerts),
       ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
@@ -386,10 +387,10 @@ class DialogLayer extends StatelessWidget {
 }
 
 class _Settings extends StatelessWidget {
-  const _Settings({required this.store, required this.notifications});
+  const _Settings({required this.store, required this.alerts});
 
   final Store store;
-  final WindowsNotifications? notifications;
+  final AlertSession? alerts;
 
   @override
   Widget build(BuildContext context) {
@@ -484,7 +485,11 @@ class _Settings extends StatelessWidget {
                 store.dispatch(SetExternalMedia(s.channelScope, enabled)),
           ),
           if (s.core.alerts != null) ...[
-            if (notifications case final windows?) _NotificationSetup(windows),
+            if (alerts case final session?)
+              ListenableBuilder(
+                listenable: session,
+                builder: (_, _) => _notificationAccess(session),
+              ),
             PopupMenuButton<void>(
               tooltip: '',
               position: PopupMenuPosition.under,
@@ -531,70 +536,38 @@ class _Settings extends StatelessWidget {
       ),
     );
   }
-}
 
-class _NotificationSetup extends StatelessWidget {
-  const _NotificationSetup(this.windows);
-  final WindowsNotifications windows;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: windows,
-    builder: (context, _) {
-      final status = windows.setup;
-      final message = windows.checking
-          ? 'Checking notifications…'
-          : switch (status) {
-              NotificationSetup.ready => 'Windows notifications are on.',
-              NotificationSetup.absent =>
-                'To show notifications, Lalia needs to add a shortcut to '
-                    'your Windows Start menu.',
-              NotificationSetup.damaged =>
-                'Remove the Start menu entry “Lalia” and try again.',
-              NotificationSetup.disabled =>
-                'Notifications are off. Turn them on in Windows Settings → '
-                    'System → Notifications (Windows 10: Notifications & actions).',
-              NotificationSetup.policy =>
-                'Your administrator has turned off notifications.',
-              NotificationSetup.unavailable => 'Notifications unavailable.',
-            };
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(liveRegion: true, child: Text(message)),
-          if (!windows.checking && windows.moved)
-            const Text('The Start menu opens another copy of Lalia.'),
-          if (!windows.checking)
-            Wrap(
-              spacing: Lalia.gap,
-              children: [
-                if (status == NotificationSetup.absent)
-                  OutlinedButton(
-                    onPressed: windows.enable,
-                    child: const Text('Enable notifications'),
-                  ),
-                if (windows.moved)
-                  OutlinedButton(
-                    onPressed: windows.repair,
-                    child: const Text('Use this copy'),
-                  ),
-                TextButton(
-                  onPressed: () {
-                    if (!windows.checking) windows.check();
-                  },
-                  child: const Text('Check again'),
-                ),
-                if (windows.installed)
-                  TextButton(
-                    onPressed: windows.remove,
-                    child: const Text('Remove notification setup'),
-                  ),
-              ],
-            ),
-        ],
-      );
-    },
-  );
+  Widget _notificationAccess(AlertSession session) {
+    final status = session.status;
+    final message = session.checking
+        ? 'Checking notifications…'
+        : switch (status.permission) {
+            AlertPermission.undecided =>
+              'macOS will ask for permission to show notifications and play sounds.',
+            AlertPermission.off =>
+              'Notifications are off. Check System Settings → Notifications → Lalia.',
+            AlertPermission.unavailable => 'Notifications unavailable.',
+            AlertPermission.ready => [
+              if (!status.banners)
+                'Notifications appear only in Notification Center.',
+              if (!status.history) 'Notification Center history is off.',
+              if (!status.sound) 'Notification sounds are off in macOS.',
+            ].join(' '),
+          };
+    if (message.isEmpty) return const SizedBox.shrink();
+    final enable = status.permission == AlertPermission.undecided;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(liveRegion: true, child: Text(message)),
+        if (!session.checking)
+          OutlinedButton(
+            onPressed: enable ? session.enable : session.check,
+            child: Text(enable ? 'Enable notifications' : 'Check again'),
+          ),
+      ],
+    );
+  }
 }
 
 class _CreationForm extends StatelessWidget {
@@ -1566,6 +1539,7 @@ class _PickerState extends State<_Picker> {
           child: Focus(
             canRequestFocus: false,
             onKeyEvent: (_, event) {
+              if (KeyContext.current().editor case final result?) return result;
               final key = event.logicalKey;
               if (event is KeyUpEvent || _input.value.composing.isValid) {
                 return KeyEventResult.ignored;
@@ -1593,7 +1567,9 @@ class _PickerState extends State<_Picker> {
               ),
               onChanged: _query,
               onEditingComplete: () {
-                if (index >= 0) _choose(hits[index]);
+                if (KeyContext.current().editor == null && index >= 0) {
+                  _choose(hits[index]);
+                }
               },
             ),
           ),

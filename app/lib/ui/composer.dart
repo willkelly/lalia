@@ -38,10 +38,12 @@ class ComposerBar extends StatelessWidget {
 
   /// The disk with it may not answer for as long as it likes. [id]: it can be
   /// left out here.
-  Widget _preparing(BuildContext context, UiState s, String name, int? id) {
+  Widget _preparing(BuildContext context, UiState s, String? name, int? id) {
     final reading = s.core.chosenFiles[id];
     final text = Text(
-      id == null
+      name == null
+          ? 'Reading dropped file…'
+          : id == null
           ? 'Preparing ${isolated(name)}…'
           : _reading(name, reading?.percent),
       maxLines: 1,
@@ -238,6 +240,8 @@ class ComposerBar extends StatelessWidget {
                         store: store,
                         held: held,
                       ),
+                    for (final _ in PendingDrops.inChat(context, store, chat))
+                      _preparing(context, s, null, null),
                     for (final MapEntry(:key, value: file) in s.readingFiles(
                       chat,
                     ))
@@ -1004,6 +1008,9 @@ class Composer extends StatelessWidget {
               canRequestFocus: false,
               skipTraversal: true,
               onKeyEvent: (_, event) {
+                if (KeyContext.current().editor case final result?) {
+                  return result;
+                }
                 final keyboard = HardwareKeyboard.instance;
                 if (const SingleActivator(
                   LogicalKeyboardKey.arrowUp,

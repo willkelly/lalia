@@ -37,7 +37,7 @@ struct Native {
     noise: Noise<Timed>,
     now: Clock,
     folder: Option<PathBuf>,
-    reading: Option<Receiver<Model>>,
+    reading: Receiver<Model>,
 }
 
 /// The model and its folder, kept from the first call on: the next one has the
@@ -79,12 +79,8 @@ fn load(folder: &Path) -> Option<Model> {
 impl Native {
     /// The model comes, or nothing does.
     fn arrive(&mut self) {
-        if self.noise.wished && self.noise.state() == State::Loading {
-            let Some(reading) = &self.reading else {
-                self.reading = Some(read(self.folder.as_deref()));
-                return;
-            };
-            match reading.try_recv() {
+        if self.noise.state() == State::Loading {
+            match self.reading.try_recv() {
                 Ok(model) => {
                     let now = self.now;
                     self.noise
@@ -93,21 +89,14 @@ impl Native {
                 Err(TryRecvError::Disconnected) => self.noise.loaded(None),
                 Err(TryRecvError::Empty) => {}
             }
-            if self.noise.state() != State::Loading {
-                self.reading = None;
-            }
         }
     }
 
     fn turn(&mut self, on: bool) {
-        self.noise.turn(on);
         self.arrive();
-    }
-
-    fn run(&mut self, on: bool, input: &Block, light: &Block, sure: f32, output: &mut Block) {
-        self.arrive();
-        self.noise
-            .run(on && self.noise.wished, input, light, sure, output);
+        if self.noise.turn(on) {
+            self.reading = read(self.folder.as_deref());
+        }
     }
 }
 
@@ -123,14 +112,9 @@ unsafe extern "C" fn lalia_noise_create(folder: *const c_char, now: Clock) -> Bo
         path(unsafe { CStr::from_ptr(folder) })
     };
     Box::new(Native {
-        // A caller without switches wants Strong on the first block. The
-        // worker tells us its choice before that. Do no work until then.
-        noise: Noise {
-            wished: true,
-            ..Noise::default()
-        },
+        noise: Noise::default(),
         now,
-        reading: None,
+        reading: read(folder.as_deref()),
         folder,
     })
 }
@@ -161,7 +145,8 @@ extern "C" fn lalia_noise_run(
     sure: f32,
     output: &mut Block,
 ) {
-    noise.run(on, input, light, sure, output);
+    noise.arrive();
+    noise.noise.run(on, input, light, sure, output);
 }
 
 #[unsafe(no_mangle)]
@@ -179,12 +164,6 @@ extern "C" fn lalia_noise_state(noise: &Native) -> State {
     noise.noise.state()
 }
 
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn lalia_noise_heard(noise: &Native) -> bool {
-    noise.noise.heard
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn lalia_noise_slowest(noise: &Native, us: &mut [u32; 4]) {
     *us = noise.noise.slowest();
@@ -194,25 +173,20 @@ extern "C" fn lalia_noise_slowest(noise: &Native, us: &mut [u32; 4]) {
 mod tests {
     use super::*;
 
-    /// A worker may choose Simple before the first block. Neither the
-    /// switch nor a block may even start reading the model.
+    /// "Switch it off and on to try again" is true while the microphone is
+    /// closed too, when no block comes by.
     #[test]
     fn off_and_on_tries_again_without_a_microphone() {
         extern "C" fn now() -> i64 {
             0
         }
-        let folder = c"/there is no model here";
-        // SAFETY: the static C string is terminated and lives past this call.
-        let mut native = unsafe { lalia_noise_create(folder.as_ptr(), now) };
-        assert!(native.reading.is_none());
-        native.turn(false);
-        let light = [0.25; BLOCK];
-        let mut out = [0.; BLOCK];
-        for on in [true, false, true] {
-            native.run(on, &[0.; BLOCK], &light, 1., &mut out);
-            assert_eq!(out, light);
-            assert!(native.reading.is_none());
-        }
+        let folder = PathBuf::from("/there is no model here");
+        let mut native = Native {
+            noise: Noise::default(),
+            now,
+            reading: read(Some(&folder)),
+            folder: Some(folder),
+        };
         native.turn(true);
         for _ in 0..3 {
             while native.noise.state() == State::Loading {

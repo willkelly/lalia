@@ -718,12 +718,7 @@ void main() {
     'the frames follow a shared folder from its choice to its end',
     () async {
       await ensureFrbInitialized();
-      // Windows TEMP can be under hidden AppData. A folder there cannot
-      // be shared, even when its own name and attributes are ordinary.
-      final scratch = Platform.isWindows
-          ? await Directory('build').absolute.create(recursive: true)
-          : Directory.systemTemp;
-      final dir = await scratch.createTemp('f');
+      final dir = await Directory.systemTemp.createTemp('f');
       final session = await createProfile(
         dataDir: '${dir.path}/profile',
         memberName: 'first',
@@ -789,13 +784,7 @@ void main() {
           ),
           isTrue,
         );
-        await until((f) {
-          final choice = f.folders!.chosen;
-          if (choice?.state == ChosenStateDto.refused) {
-            fail('Folder refused: ${choice!.reason}');
-          }
-          return choice?.state == ChosenStateDto.reviewed;
-        });
+        await until((f) => f.folders!.chosen?.state == ChosenStateDto.reviewed);
         final chosen = reader.frames.last.frame.folders!.chosen!;
         expect((chosen.name, chosen.files.toInt()), ('Films', 1));
         expect((chosen.bytes.toInt(), chosen.leftOut.hidden), (4, 1));

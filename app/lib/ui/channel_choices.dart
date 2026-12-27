@@ -67,6 +67,7 @@ SavedChoices readChoices(String? saved) {
       },
       messageSound: json['messageSound'] != false,
       messageText: json['messageText'] != false,
+      hideNotificationOffer: json['hideNotificationOffer'] == true,
       admin: json['admin'] == true,
       effectsOff: {
         for (final effect in VoiceEffect.values)
@@ -104,6 +105,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     'externalMedia' ||
     'messageSound' ||
     'messageText' ||
+    'hideNotificationOffer' ||
     'admin' => value is bool,
     _ when switches.contains(key) => value is bool,
     _ => _ids(value) != null,
@@ -119,6 +121,8 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     if (fields.containsKey('messageSound'))
       'messageSound': choices.messageSound,
     if (fields.containsKey('messageText')) 'messageText': choices.messageText,
+    if (fields.containsKey('hideNotificationOffer'))
+      'hideNotificationOffer': choices.hideNotificationOffer,
     if (fields.containsKey('admin')) 'admin': choices.admin,
     if (fields.containsKey('speechMark')) 'speechMark': choices.speechMark,
     for (final effect in VoiceEffect.values)

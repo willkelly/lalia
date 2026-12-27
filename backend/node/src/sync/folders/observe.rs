@@ -10,6 +10,10 @@ pub(in crate::sync) struct Probe;
 
 #[cfg(not(feature = "test-support"))]
 impl Folders {
+    pub(super) fn identity(&self, root: &Path) -> Option<Vec<u8>> {
+        volume::identity(root)
+    }
+
     pub(super) fn wait_if_held(&self) {
         let Probe = self.probe;
     }
@@ -119,6 +123,8 @@ mod drawn {
 
     #[derive(Default)]
     pub struct Probe {
+        /// An invented disk at this root. None means the system has no ID.
+        volumes: Mutex<BTreeMap<PathBuf, Option<Vec<u8>>>>,
         /// The system has told of these.
         pub(in crate::sync) heard: watch::Sender<BTreeSet<String>>,
         pub(in crate::sync) watches: Mutex<Option<Watches>>,
@@ -165,6 +171,11 @@ mod drawn {
 
     /// What the folders ask.
     impl Folders {
+        pub fn identity(&self, root: &Path) -> Option<Vec<u8>> {
+            let invented = locked(&self.probe.volumes).get(root).cloned();
+            invented.unwrap_or_else(|| volume::identity(root))
+        }
+
         /// As a drive that is gone does it.
         pub fn wait_if_held(&self) {
             let Some(hold) = locked(&self.probe.hold).take() else {
@@ -245,6 +256,16 @@ mod drawn {
     }
 
     impl Node {
+        pub fn set_folder_volume(&self, root: &Path, volume: Option<&[u8]>) {
+            let mut volumes = locked(&self.folders.probe.volumes);
+            volumes.insert(root.to_owned(), volume.map(<[u8]>::to_vec));
+        }
+
+        /// Like House, before the first folder is chosen or looked at.
+        pub fn use_operator_mounts(&self) {
+            self.folders.operator_mounts.store(true, Ordering::Relaxed);
+        }
+
         /// While this is held, a click on a file or on Follow waits before it is
         /// saved, as on a slow disk.
         pub async fn hold_clicks(&self) -> impl Sized + '_ {

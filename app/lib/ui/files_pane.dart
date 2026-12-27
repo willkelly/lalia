@@ -11,6 +11,7 @@ import '../core/voice.dart' show PostedFilm;
 import 'calendar_time.dart' show shortDay;
 import 'file_card.dart' show byteSize;
 import 'ident.dart';
+import 'keys.dart' show KeyContext;
 import 'message_file.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph, clock, iconScale, lineScale;
@@ -251,6 +252,7 @@ class _FilesPaneState extends State<FilesPane> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || _field.hasFocus) return KeyEventResult.ignored;
+    if (KeyContext.current().editor case final result?) return result;
     final keys = HardwareKeyboard.instance, key = event.logicalKey;
     // A button that was pressed keeps the keyboard. These keys are its own;
     // all others mean the list.
@@ -322,6 +324,7 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   KeyEventResult _onFieldKey(FocusNode node, KeyEvent event) {
+    if (KeyContext.current().editor case final result?) return result;
     final leaves = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowDown ||
       LogicalKeyboardKey.enter ||
@@ -835,7 +838,11 @@ class _FilesPaneState extends State<FilesPane> {
         ),
         onChanged: (words) => store.dispatch(FilterFiles(id, words: words)),
         onTapOutside: (_) {},
-        onEditingComplete: () => store.dispatch(TypeInFiles(id, on: false)),
+        onEditingComplete: () {
+          if (KeyContext.current().editor == null) {
+            store.dispatch(TypeInFiles(id, on: false));
+          }
+        },
       ),
     ),
   );

@@ -42,14 +42,16 @@ if [ "$films" = 1 ] && [ "$voice" != 1 ]; then
 fi
 for core in "$@"; do
     symbols=$(nm -gU "$core")
-    case "$symbols" in
-        *" _lalia_take_film_stream"*) endpoint=1 ;;
-        *) endpoint=0 ;;
-    esac
-    if [ "$endpoint" != "$films" ]; then
-        echo "error: mac-films must match the enabled player in $core" >&2
-        exit 1
-    fi
+    for name in lalia_take_film_stream lalia_take_picked_sound; do
+        case "$symbols" in
+            *" _$name"*) endpoint=1 ;;
+            *) endpoint=0 ;;
+        esac
+        if [ "$endpoint" != "$films" ]; then
+            echo "error: mac-films must match $name in $core" >&2
+            exit 1
+        fi
+    done
 done
 lipo -create "$@" -output "$library"
 install_name_tool -id @rpath/liblalia_api.dylib "$library"

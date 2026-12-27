@@ -104,85 +104,53 @@ class _VoiceSettingsState extends State<VoiceSettings> {
     ];
   }
 
-  List<Widget> _noise() {
-    final wished = _s.channelPrefs.noise;
-    final failure = wished == NoiseChoice.strong ? _s.noiseGaveUp : null;
-    return [
-      const Text('Noise suppression'),
-      const SizedBox(height: Lalia.gap),
-      Wrap(
-        spacing: Lalia.gap,
-        runSpacing: Lalia.gap,
-        children: [
-          for (final (choice, label) in const [
-            (NoiseChoice.none, 'None'),
-            (NoiseChoice.simple, 'Simple'),
-            (NoiseChoice.strong, 'Strong'),
-          ])
-            ChoiceChip(
-              label: Text(label),
-              selected: wished == choice,
-              onSelected: choice == NoiseChoice.strong && failure != null
-                  ? null
-                  : (_) => widget.store.dispatch(
-                      SetNoiseChoice(_s.channelScope, choice),
-                    ),
-            ),
-        ],
-      ),
-      if (failure != null) ...[
-        Text(switch (failure) {
-          NoiseGaveUp.tooSlow =>
-            'Using Simple. Your computer is too busy for Strong.',
-          NoiseGaveUp.broken => 'Using Simple. Strong is not working.',
-        }),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton(
-            onPressed: widget.runner.tryStrong,
-            child: const Text('Try again'),
-          ),
-        ),
-      ],
-    ];
-  }
-
-  Widget _switch(VoiceEffect effect, String title) => Semantics(
-    identifier: ident('voice-effect', effect.name),
-    container: true,
-    child: SwitchListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(title),
-      subtitle: switch (effect) {
-        VoiceEffect.echo => const Text(
-          'Turn this on if others hear themselves. With headphones you '
-          "don't need it. While it is on, others sound softer when you "
-          'talk.',
-        ),
-        VoiceEffect.positional when widget.devices?.channels == 1 => const Text(
-          'This output has one channel.',
-        ),
-        _ => null,
-      },
-      value: _on(effect),
-      // The worker may not have done the last press yet. This turns what
-      // was asked for then.
-      onChanged: (_) => widget.store.dispatch(
-        SetVoiceEffect(
-          _s.channelScope,
-          effect,
-          _s.channelPrefs.effectsOff.contains(effect),
-        ),
-      ),
-    ),
-  );
-
   List<Widget> _switches() => [
     ..._ways(),
-    _switch(VoiceEffect.echo, 'Echo removal (experimental)'),
-    ..._noise(),
-    _switch(VoiceEffect.level, 'Automatic volume'),
-    _switch(VoiceEffect.positional, 'Positional audio'),
+    for (final effect in VoiceEffect.values)
+      Semantics(
+        identifier: ident('voice-effect', effect.name),
+        container: true,
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(switch (effect) {
+            VoiceEffect.echo => 'Echo removal (experimental)',
+            VoiceEffect.noise => 'Noise suppression',
+            VoiceEffect.level => 'Automatic volume',
+            VoiceEffect.positional => 'Positional audio',
+          }),
+          subtitle: switch (effect) {
+            VoiceEffect.echo => const Text(
+              'Turn this on if others hear themselves. With headphones you '
+              "don't need it. While it is on, others sound softer when you "
+              'talk.',
+            ),
+            VoiceEffect.noise when _on(effect) => switch (_s.noiseGaveUp) {
+              NoiseGaveUp.tooSlow => const Text(
+                'Your computer is too busy for the strong noise suppression. '
+                'Switch it off and on to try again.',
+              ),
+              NoiseGaveUp.broken => const Text(
+                'The strong noise suppression does not work. '
+                'Switch it off and on to try again.',
+              ),
+              null => null,
+            },
+            VoiceEffect.positional when widget.devices?.channels == 1 =>
+              const Text('This output has one channel.'),
+            _ => null,
+          },
+          value: _on(effect),
+          // The worker may not have done the last press yet. This turns what
+          // was asked for then.
+          onChanged: (_) => widget.store.dispatch(
+            SetVoiceEffect(
+              _s.channelScope,
+              effect,
+              _s.channelPrefs.effectsOff.contains(effect),
+            ),
+          ),
+        ),
+      ),
     if (_on(VoiceEffect.positional))
       Align(
         alignment: Alignment.centerRight,

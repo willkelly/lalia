@@ -1546,6 +1546,7 @@ fn a_download_into_a_marked_folder_inside_a_share_starts_no_look_at_every_write(
     write(&films, "a.txt", 1);
     write(&films, "loaded/.lalia-loaded", 1);
     write(&films, "moved/.lalia-own", 1);
+    write(&films, "Library.PhotosLibrary/old", 1);
     worker::run(async {
         let device = sharing(&base, profiles.path(), None).await;
         let node = &device.node;
@@ -1553,6 +1554,7 @@ fn a_download_into_a_marked_folder_inside_a_share_starts_no_look_at_every_write(
         for n in 1..=3 {
             write(&films, "loaded/film.mkv", n);
             write(&films, "moved/sub/file.txt", n);
+            write(&films, "Library.PhotosLibrary/new", n);
             // Move in one visible file last, so there is just one notice
             // to wait for and no later write to it in the next round.
             let last = format!("{n}.txt");
@@ -1635,12 +1637,17 @@ fn a_look_that_hangs_holds_up_nothing_else() {
 
 /// One device that shares this folder. Every look at it has ended.
 async fn sharing(base: &Path, profiles: &Path, watches: Option<Watches>) -> Device {
+    let device = sharer(base, profiles, watches).await;
+    share_another(&device, &base.join("Films")).await;
+    device
+}
+
+async fn sharer(base: &Path, profiles: &Path, watches: Option<Watches>) -> Device {
     let device = Device::open(SHARER, profiles).await;
     device.apply(&roster(1, true)).await;
     device.node.set_watches(watches);
     let downloads = base.join("Lalia").to_str().unwrap().to_owned();
     device.node.start_folders(downloads).await.unwrap();
-    share_another(&device, &base.join("Films")).await;
     device
 }
 
@@ -1654,6 +1661,406 @@ async fn share_another(device: &Device, folder: &Path) {
     let action = folder.to_str().unwrap().to_owned();
     node.share_folder(action).await.unwrap();
     settled(device).await;
+}
+
+#[test]
+fn a_library_replacing_the_last_file_empties_the_list() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "project/clip", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        let list = || folder(&device).unwrap().list.unwrap();
+        assert_eq!(list().files, 1);
+        fs::rename(films.join("project"), films.join("project.app")).unwrap();
+        node.folder_news("project.app").await;
+        settled(&device).await;
+        assert_eq!(list().hash, list_of(&Files::new()));
+        fs::rename(films.join("project.app"), films.join("work")).unwrap();
+        node.folder_news("work").await;
+        settled(&device).await;
+        assert_eq!(list().files, 1);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_renamed_folder_with_a_composed_name_keeps_reporting_writes() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "Café/old", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        fs::rename(films.join("cafe\u{301}"), films.join("Été")).unwrap();
+        node.folder_noticed().await;
+        settled(&device).await;
+        write(&films, "e\u{301}te\u{301}/new", 2);
+        // A final move at the root gives the test an answer even if the
+        // parent of the preceding event was missed under another spelling.
+        write(&base, "last", 1);
+        fs::rename(base.join("last"), films.join("last")).unwrap();
+        let news = node.folder_news("last").await;
+        assert!(news.iter().any(|p| p.ends_with("/new")), "{news:?}");
+        settled(&device).await;
+        let files = ["Été/old", "Été/new", "last"].map(|p| (p.to_owned(), on_disk(&films.join(p))));
+        assert_eq!(
+            folder(&device).unwrap().list.unwrap().hash,
+            list_of(&files.into())
+        );
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+const OTHER_DISK: &str =
+    "Films is on another disk. Connect the disk you shared and choose Look again.";
+const MISSING: &str = "The folder is empty or its disk is not connected. The others still see the \
+                       list. Look again when it is there.";
+
+fn only_folder(device: &Device) -> OwnFolder {
+    device.node.own_folders().unwrap().remove(0)
+}
+
+fn away(device: &Device, why: &str) {
+    let own = only_folder(device);
+    assert_eq!(own.look, Look::Away);
+    assert_eq!(own.problem.as_deref(), Some(why));
+}
+
+/// Two invented disks take turns at one mount point. No real mounts.
+#[test]
+fn a_second_disk_at_the_same_path_is_not_shared() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let a = base.join("disk-A");
+    let b = base.join("disk-B");
+    let public = write(&a, "public.txt", 1);
+    let private = write(&b, "private.txt", 2);
+    let list = |name: &str, file| list_of(&[(name.to_owned(), file)].into());
+    fs::rename(&a, &root).unwrap();
+    worker::run(async {
+        let mut device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        device.node.set_folder_volume(&root, Some(b"A"));
+        share_another(&device, &root).await;
+        let published = |d: &Device| folder(d).unwrap().list.unwrap().hash;
+        let shared = list("public.txt", public);
+        assert_eq!(published(&device), shared);
+        // Pull the first disk out. An empty mount point on the system disk
+        // must not clear the old list.
+        fs::rename(&root, &a).unwrap();
+        fs::create_dir(&root).unwrap();
+        let key = (seed_aud(1), only_folder(&device).share.share);
+        device.node.set_folder_volume(&root, Some(b"system"));
+        device.node.look_again(key.clone());
+        settled(&device).await;
+        away(&device, OTHER_DISK);
+        assert_eq!(published(&device), shared);
+        // A is back. A change there is an ordinary update.
+        fs::remove_dir(&root).unwrap();
+        fs::rename(&a, &root).unwrap();
+        device.node.set_folder_volume(&root, Some(b"A"));
+        let changed = write(&root, "public.txt", 3);
+        device.node.look_again(key.clone());
+        settled(&device).await;
+        let last = list("public.txt", changed);
+        assert_eq!(published(&device), last);
+        assert_eq!(only_folder(&device).problem, None);
+        device.restart().await;
+        fs::rename(&root, &a).unwrap();
+        fs::rename(&b, &root).unwrap();
+        device.node.set_folder_volume(&root, Some(b"B"));
+        let downloads = base.join("Lalia").to_str().unwrap().to_owned();
+        device.node.start_folders(downloads).await.unwrap();
+        settled(&device).await;
+        let got = published(&device);
+        assert_ne!(
+            got,
+            list("private.txt", private),
+            "published disk B's private.txt"
+        );
+        assert_eq!(got, last);
+        away(&device, OTHER_DISK);
+        fs::rename(&root, &b).unwrap();
+        device.node.look_again(key.clone());
+        settled(&device).await;
+        away(&device, MISSING);
+        assert_eq!(published(&device), last);
+        // A different folder on the original disk at this path counts.
+        let new = write(&root, "new.txt", 4);
+        device.node.set_folder_volume(&root, Some(b"A"));
+        device.node.look_again(key);
+        settled(&device).await;
+        assert_eq!(published(&device), list("new.txt", new));
+        assert_eq!(only_folder(&device).look, Look::Quiet);
+        worker::shutdown(&device.node, "sharer").await;
+    });
+}
+
+#[test]
+fn a_known_disk_without_an_id_for_one_look_recovers_at_the_next() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let id = [0xa7; 16];
+    write(&root, "public.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        node.set_folder_volume(&root, Some(&id));
+        share_another(&device, &root).await;
+        let shared = only_folder(&device).share;
+        let key = (shared.chat, shared.share);
+        let before = folder(&device).unwrap().list.unwrap();
+        let changed = write(&root, "public.txt", 2);
+        device.wall_goes_on(1000);
+        node.set_folder_volume(&root, None);
+        node.look_again(key.clone());
+        settled(&device).await;
+        away(&device, MISSING);
+        assert_eq!(only_folder(&device).share.looked_ms, shared.looked_ms);
+        assert_eq!(folder(&device).unwrap().list, Some(before));
+
+        node.set_folder_volume(&root, Some(&id));
+        node.look_again(key);
+        settled(&device).await;
+        let own = only_folder(&device);
+        assert_eq!((own.look, own.problem), (Look::Quiet, None));
+        let updated = list_of(&[("public.txt".into(), changed)].into());
+        assert_eq!(folder(&device).unwrap().list.unwrap().hash, updated);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[test]
+fn the_disk_is_the_one_reviewed_before_the_click_on_share() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    write(&root, "public.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        node.set_folder_volume(&root, Some(b"A"));
+        assert!(node.choose_folder(seed_aud(1), root.clone()));
+        until(&device, |d| {
+            matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))
+        })
+        .await;
+        fs::rename(&root, base.join("away")).unwrap();
+        write(&root, "private.txt", 2);
+        node.set_folder_volume(&root, Some(b"B"));
+        node.share_folder("films".into()).await.unwrap();
+        settled(&device).await;
+        away(&device, OTHER_DISK);
+        assert_eq!(folder(&device).unwrap().list, None);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[test]
+fn an_older_share_works_without_an_id_and_learns_the_first_one() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let db =
+        || rusqlite::Connection::open(profiles.path().join(format!("{SHARER}.sqlite"))).unwrap();
+    write(&root, "public.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        device.node.set_folder_volume(&root, None);
+        share_another(&device, &root).await;
+        let first = folder(&device).unwrap().list.unwrap();
+        let key = (seed_aud(1), only_folder(&device).share.share);
+        worker::shutdown(&device.node, "sharer").await;
+        drop(device);
+        db().execute_batch("DROP TABLE share_volumes").unwrap();
+
+        let device = Device::open(SHARER, profiles.path()).await;
+        let node = &device.node;
+        node.set_watches(Some(Watches::None));
+        node.set_folder_volume(&root, None);
+        write(&root, "public.txt", 2);
+        let downloads = base.join("Lalia").to_str().unwrap().to_owned();
+        node.start_folders(downloads).await.unwrap();
+        settled(&device).await;
+        let last = folder(&device).unwrap().list.unwrap();
+        assert_ne!(first.hash, last.hash);
+        node.set_folder_volume(&root, Some(b"A"));
+        node.look_again(key.clone());
+        settled(&device).await;
+        assert_eq!(only_folder(&device).problem, None);
+        node.set_folder_volume(&root, Some(b"B"));
+        write(&root, "private.txt", 3);
+        node.look_again(key.clone());
+        settled(&device).await;
+        away(&device, OTHER_DISK);
+        assert_eq!(folder(&device).unwrap().list, Some(last));
+        node.stop_folder(key.0, key.1, "stop".into()).await.unwrap();
+        worker::shutdown(node, "sharer").await;
+        let count: i64 = db()
+            .query_row("SELECT count(*) FROM share_volumes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    });
+}
+
+#[test]
+fn a_list_waiting_for_the_hour_checks_the_disk_again() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), None).await;
+        let node = &device.node;
+        node.set_folder_volume(&root, Some(b"A"));
+        share_another(&device, &root).await;
+        let before = folder(&device);
+        // One notice. Let the look and the read finish, but not the hour.
+        write(&base, "later.txt", 2);
+        fs::rename(base.join("later.txt"), root.join("later.txt")).unwrap();
+        node.folder_news("later.txt").await;
+        for _ in 0..2 {
+            goes_on(&device);
+            node.looks_end().await.unwrap();
+        }
+        assert_eq!(folder(&device), before);
+        assert!(node.folders_due().unwrap() > device.now() + MINUTE);
+        node.set_folder_volume(&root, Some(b"B"));
+        settled(&device).await;
+        away(&device, OTHER_DISK);
+        assert_eq!(folder(&device), before);
+        node.set_folder_volume(&root, Some(b"A"));
+        assert_eq!(node.folders_due(), None);
+        node.look_again((seed_aud(1), only_folder(&device).share.share));
+        settled(&device).await;
+        assert_eq!(folder(&device).unwrap().list.unwrap().files, 2);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[test]
+fn a_long_read_counts_when_another_file_arrives() {
+    long_read_during_a_look(false);
+}
+
+#[test]
+fn a_long_read_counts_when_another_file_is_deleted() {
+    long_read_during_a_look(true);
+}
+
+fn long_read_during_a_look(delete: bool) {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let first = write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        node.set_folder_volume(&root, Some(b"A"));
+        share_another(&device, &root).await;
+        let key = (seed_aud(1), only_folder(&device).share.share);
+        let film = write(&root, "long.mkv", 3);
+        node.look_again(key.clone());
+        node.looks_end().await.unwrap();
+        // Pass the disk lookup and hold the read across another whole look.
+        let held = hold_disks(node.disk_holds());
+        let reads = node.only_hung(root.join("long.mkv"), 1);
+        goes_on(&device);
+        let reads = tokio::task::spawn_blocking(move || {
+            reads.recv().unwrap();
+            reads
+        })
+        .await
+        .unwrap();
+        let mut expected = Files::from([("long.mkv".into(), film)]);
+        if delete {
+            fs::remove_file(root.join("first.txt")).unwrap();
+        } else {
+            expected.insert("first.txt".into(), first);
+            expected.insert("new.txt".into(), write(&root, "new.txt", 2));
+        }
+        node.look_again(key);
+        until(&device, |d| {
+            !matches!(only_folder(d).look, Look::Looking { .. })
+        })
+        .await;
+        assert!(matches!(only_folder(&device).look, Look::Reading { .. }));
+        drop(held);
+        settled(&device).await;
+        assert_eq!(reads.try_iter().count(), 0, "the film was asked for again");
+        assert_eq!(
+            folder(&device).unwrap().list.unwrap().hash,
+            list_of(&expected)
+        );
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[test]
+fn a_read_on_another_disk_leaves_no_hash_for_the_next_look() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let first = write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        node.set_folder_volume(&root, Some(b"A"));
+        share_another(&device, &root).await;
+        let key = (seed_aud(1), only_folder(&device).share.share);
+        let public = write(&root, "later.txt", 2);
+        node.look_again(key.clone());
+        node.looks_end().await.unwrap();
+        let names = folder(&device);
+        assert_eq!(names.as_ref().unwrap().list.unwrap().files, 2);
+        // Same name, size and time. Only the bytes and the disk differ.
+        node.set_folder_volume(&root, Some(b"B"));
+        write_at(&root, "later.txt", 2, 9, 0);
+        settled(&device).await;
+        away(&device, OTHER_DISK);
+        assert_eq!(folder(&device), names);
+        node.set_folder_volume(&root, Some(b"A"));
+        write(&root, "later.txt", 2);
+        node.look_again(key);
+        settled(&device).await;
+        let files = [("first.txt".into(), first), ("later.txt".into(), public)];
+        let expected = list_of(&files.into());
+        assert_eq!(folder(&device).unwrap().list.unwrap().hash, expected);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+#[test]
+fn an_operator_mount_never_binds_a_disk() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        node.use_operator_mounts();
+        node.set_folder_volume(&root, Some(b"A"));
+        share_another(&device, &root).await;
+        node.set_folder_volume(&root, Some(b"B"));
+        write(&root, "second.txt", 2);
+        node.look_again((seed_aud(1), only_folder(&device).share.share));
+        settled(&device).await;
+        assert_eq!(folder(&device).unwrap().list.unwrap().files, 2);
+        worker::shutdown(node, "sharer").await;
+        let db = rusqlite::Connection::open(profiles.path().join(format!("{SHARER}.sqlite")));
+        let count: i64 = db
+            .unwrap()
+            .query_row("SELECT count(*) FROM share_volumes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    });
 }
 
 /// A chosen folder waits for the click on "Share", and another one gets a new

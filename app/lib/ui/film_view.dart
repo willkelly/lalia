@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
-import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
@@ -13,8 +12,7 @@ import '../core/voice.dart';
 import 'decoders.dart';
 import 'film.dart';
 import 'media_controls.dart';
-import 'model.dart'
-    show FilmRooms, FocusItem, ShowPage, filmPane, filmSignWords;
+import 'model.dart' show FilmRooms, ShowPage, filmPane, filmSignWords;
 import 'message_file.dart' show FileName, fileUseText;
 import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
 import 'player_channel.dart' show LocalSound;
@@ -325,7 +323,7 @@ class _FilmViewState extends State<FilmView> {
     FilmPhase.noFile => _waiting,
     FilmPhase.opening when film.reads => _waiting,
     FilmPhase.opening => 'Opening',
-    _ when film.starved => _loading,
+    FilmPhase.moving || FilmPhase.standing when film.starved => _loading,
     FilmPhase.moving when film.waits => 'Loading',
     FilmPhase.moving => 'Moving',
     FilmPhase.standing => 'Paused',
@@ -337,24 +335,13 @@ class _FilmViewState extends State<FilmView> {
     FilmPhase.closed => filmProblem(film.problem ?? '', film.format),
   };
 
-  Widget _presses(Widget child) => Listener(
-    // Take the keys at once. By the time a double click is ruled out the
-    // person may already have clicked back into the chat.
-    onPointerDown: (event) {
-      if (!widget.fullscreen &&
-          event.kind != PointerDeviceKind.touch &&
-          event.buttons == kPrimaryButton) {
-        widget.store.dispatch(const FocusItem(filmPane));
-        _picture.requestFocus();
-      }
-    },
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      excludeFromSemantics: true,
-      onDoubleTap: _toggleFullscreen,
-      onTapUp: _onPicture,
-      child: child,
-    ),
+  Widget _presses(Widget child) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    excludeFromSemantics: true,
+    onDoubleTap: _toggleFullscreen,
+    // It comes only when it can be no double click any more.
+    onTapUp: _onPicture,
+    child: child,
   );
 
   Widget _surface(PlayerSurface? surface) => Semantics(

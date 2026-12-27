@@ -32,22 +32,14 @@ List<String> menuOn(WidgetTester tester) => [
   ...textsIn(_named('voice-person:')),
 ];
 
-Finder get _switches => find.ancestor(
-  of: find.byType(SwitchListTile),
-  matching: find.byType(SingleChildScrollView),
-);
-
-Finder get tryStrong => find.descendant(
-  of: _switches.first,
-  matching: find.widgetWithText(TextButton, 'Try again'),
-);
-
 /// All of the panel, also what is scrolled away.
 List<String> panelOn(WidgetTester tester) {
-  final back = find.byTooltip('Back');
-  final menu = back.evaluate().isEmpty
-      ? _switches
-      : find.ancestor(of: back, matching: find.byType(SingleChildScrollView));
+  final menu = find.ancestor(
+    of: find.byTooltip('Back').evaluate().isEmpty
+        ? find.byType(SwitchListTile)
+        : find.byTooltip('Back'),
+    matching: find.byType(SingleChildScrollView),
+  );
   if (menu.evaluate().isEmpty) return const [];
   final spots = find.byType(VoicePlaces);
   bool inPicture(Element e) => find
@@ -66,9 +58,8 @@ List<String> panelOn(WidgetTester tester) {
         )) {
           (final tile?, _) when identical(tile.title, e.widget) =>
             '${(e.widget as Text).data} ${tile.value ? 'on' : 'off'}',
-          (_, final chip?) =>
-            '${(e.widget as Text).data}${chip.selected ? ' chosen' : ''}'
-                '${chip.onSelected == null ? ' disabled' : ''}',
+          (_, final chip?) when chip.selected =>
+            '${(e.widget as Text).data} chosen',
           _ => (e.widget as Text).data!,
         },
   ];
@@ -113,9 +104,6 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
   final ofFilm = find
       .descendant(of: byId('film-again'), matching: find.byType(Text))
       .evaluate();
-  late final ofNoise = find
-      .descendant(of: _switches, matching: find.text('Try again'))
-      .evaluate();
   return [
     ...textsIn(byId('voice-list-words')),
     for (final kind in const ['voice-place:', 'film-place:'])
@@ -134,7 +122,7 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
     ...textsIn(byId('voice-notice')),
     for (final way in const ['Try again', 'Dismiss'])
       for (final e in find.text(way).hitTestable().evaluate())
-        if (!ofFilm.contains(e) && !ofNoise.contains(e)) way,
+        if (!ofFilm.contains(e)) way,
     ..._sentence(tester, 'voice-speaker', wide: wide),
     ..._sentence(tester, 'voice-unheard', wide: wide),
     ...textsIn(byId('voice-status')),

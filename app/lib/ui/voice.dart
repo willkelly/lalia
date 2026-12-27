@@ -167,7 +167,7 @@ class VoiceTile extends StatelessWidget {
             ] else if (s.canJoinVoice(chat))
               // The line above the list may be scrolled away or not there.
               Tooltip(
-                message: joinWords(s),
+                message: joinWords(voice),
                 child: TextButton(
                   onPressed: () => store.dispatch(DoVoice(JoinVoice(chat))),
                   child: const Text('Join'),
@@ -587,7 +587,7 @@ class VoiceBar extends StatelessWidget {
           child: s.hasSound && mine != null
               ? VoiceAudio(
                   key: ValueKey(mine.join),
-                  effectsOff: store.voiceEffectsOff,
+                  effectsOff: s.channelPrefs.effectsOff,
                   mark: s.channelPrefs.speechMark,
                   applyMutes: s.holdsToTalk,
                   onEvent: store.dispatch,

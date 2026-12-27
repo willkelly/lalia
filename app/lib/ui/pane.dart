@@ -38,6 +38,7 @@ import 'gif_picker.dart';
 import 'ident.dart';
 import 'inline_image.dart';
 import 'key_fence.dart';
+import 'keys.dart' show KeyContext;
 import 'klipy.dart';
 import 'link_card.dart';
 import 'message_file.dart';
@@ -617,8 +618,8 @@ class PaneView extends StatelessWidget {
         if (s.canJoinVoice(id))
           _HeaderAction(
             switch (s.voice!.places[id]?.length) {
-              null => 'Join voice. ${joinWords(s)}',
-              final n => 'Join voice, $n there. ${joinWords(s)}',
+              null => 'Join voice. ${joinWords(s.voice!)}',
+              final n => 'Join voice, $n there. ${joinWords(s.voice!)}',
             },
             joinOpens(s.voice!)
                 ? Icons.headset_mic_outlined
@@ -1257,6 +1258,9 @@ class _FindBarState extends State<_FindBar> {
             child: Focus(
               canRequestFocus: false,
               onKeyEvent: (_, event) {
+                if (KeyContext.current().editor case final result?) {
+                  return result;
+                }
                 if (event is KeyUpEvent ||
                     _text.value.composing.isValid ||
                     event.logicalKey != LogicalKeyboardKey.enter &&
@@ -1279,7 +1283,9 @@ class _FindBarState extends State<_FindBar> {
                 onTapOutside: (_) {},
                 onChanged: (value) =>
                     store.dispatch(FindInChat(chat, query: value)),
-                onEditingComplete: () => move(-1),
+                onEditingComplete: () {
+                  if (KeyContext.current().editor == null) move(-1);
+                },
               ),
             ),
           ),

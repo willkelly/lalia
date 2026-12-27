@@ -8,7 +8,6 @@ import io
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -47,6 +46,128 @@ LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.
 
 
 class Libraries(unittest.TestCase):
+    @staticmethod
+    def mac_player():
+        script = ROOT / "app/macos/Runner/embed-player.py"
+        spec = importlib.util.spec_from_file_location("embed_player", script)
+        player = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(player)
+        return player
+
+    def test_mac_media_needs_all_four_connections(self):
+        check = self.mac_player().check_endpoints
+        takes = ["lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"]
+        exports = {"_" + name for name in takes} | {"_frb_pde_ffi_dispatcher_sync"}
+        channels = [name.encode() + b"\0" for name in takes] + [b"lalia/pictures\0"]
+        runner = b"".join(channels)
+        core = b"stream_feed"
+        for arch in ("arm64", "x86_64"):
+            check(arch, exports, core, runner)
+            for missing in exports:
+                with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, arch):
+                    check(arch, exports - {missing}, core, runner)
+            for missing in channels:
+                with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, arch):
+                    check(arch, exports, core, runner.replace(missing, b""))
+            with self.assertRaisesRegex(SystemExit, "picture feed"):
+                check(arch, exports, b"do_share_screen", runner)
+
+    def test_mac_player_refuses_vulkan_before_and_after_relocation(self):
+        player = self.mac_player()
+        for base in ("@loader_path/../", "@loader_path/", player.FROM_RUNNER):
+            for prefix in ("@rpath/", base, "/usr/lib/"):
+                for name in ("libMoltenVK.dylib", "libvulkan.1.dylib", "libgstvulkan-1.0.0.dylib"):
+                    with self.subTest(base=base, load=prefix + name), self.assertRaisesRegex(
+                            SystemExit, "unexpected Vulkan dependency"):
+                        player.dependency(prefix + name, "player", base, set())
+        gl = "libgstgl-1.0.0.dylib"
+        self.assertEqual(player.dependency("@rpath/" + gl, "applemedia", "@loader_path/../", set()), gl)
+
+    def test_mac_player_needs_reviewed_notices_for_the_exact_runtime(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Lalia.app"
+            runtime = app / "Contents/Frameworks/LaliaPlayer"
+            plugin = runtime / "gstreamer-1.0/libgstapp.dylib"
+            plugin.parent.mkdir(parents=True)
+            plugin.write_bytes(b"\xca\xfe\xba\xbe")
+            folder = Path(tmp) / "notices"
+            folder.mkdir()
+            with self.assertRaisesRegex(SystemExit, "libgstapp"):
+                notices.mac_parts(app, folder)
+            for part in ("player", "inside"):
+                (folder / f"{part}.txt").write_text(
+                    f"License: MIT\nSource: https://example.org/{part} SHA-256 {'a' * 64}\n"
+                    f"Files: gstreamer-1.0/libgstapp.dylib\n\n{'b' * 64} {part}/LICENSE\n")
+            gpl = folder / "GPL-3"
+            with self.assertRaisesRegex(SystemExit, "GPL version 3"):
+                notices.mac_parts(app, folder, gpl)
+            gpl.write_text("Terms of version three")
+            with self.assertRaisesRegex(SystemExit, "GPL version 3"):
+                notices.mac_parts(app, folder, gpl)
+            player = notices.mac_parts(app, folder)
+            self.assertEqual(notices.about(plugin, player)[1], ["Library inside", "Library player"])
+            with self.assertRaisesRegex(SystemExit, "not in PARTS"):
+                notices.about(plugin)
+            (runtime / "libother.dylib").write_bytes(plugin.read_bytes())
+            with self.assertRaisesRegex(SystemExit, "libother"):
+                notices.mac_parts(app, folder)
+            plugin.unlink()
+            with self.assertRaisesRegex(SystemExit, "libgstapp"):
+                notices.mac_parts(app, folder)
+
+    def test_mac_sdk_notices_keep_the_reviewed_texts(self):
+        notices = packing.desktop_notices
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "part").mkdir()
+            reviewed = []
+            for name, data in (("LICENSE", b"\n  terms  \n\n"), ("PATENTS", b"patent grant\n")):
+                path = folder / "part" / name
+                path.write_bytes(data)
+                reviewed.append((hashlib.sha256(data).hexdigest(), f"part/{name}"))
+            self.assertEqual(notices.mac_text(reviewed, folder),
+                             "\n--- share/licenses/part/LICENSE\n\n  terms  \n\n"
+                             "\n--- share/licenses/part/PATENTS\npatent grant\n")
+            patents = folder / "part/PATENTS"
+            patents.write_bytes(b"other terms")
+            with self.assertRaisesRegex(SystemExit, "changed Mac SDK notice.*PATENTS"):
+                notices.mac_text(reviewed, folder)
+            patents.unlink()
+            with self.assertRaisesRegex(SystemExit, "missing Mac SDK notice.*PATENTS"):
+                notices.mac_text(reviewed, folder)
+
+    def test_mac_notices_cover_the_player_with_the_rebuilt_applemedia(self):
+        notices = packing.desktop_notices
+        files = {}
+        texts = {}
+        sources = dict(notices.mac_sources())
+        for part, _, address, paths, licenses in notices.mac_player():
+            self.assertEqual(sources[part], address)
+            texts[part] = {name for _, name in licenses}
+            for name in paths:
+                files.setdefault(name, []).append(part)
+        self.assertEqual(len(texts), 18)
+        self.assertEqual(len(files), 53)
+        plugins = (ROOT / "app/linux/runner/gst-plugins.txt").read_text().splitlines()
+        expected = {name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in plugins}
+        expected.update(("libgstapplemedia.dylib", "libgstvideoparsersbad.dylib"))
+        self.assertEqual({Path(name).name for name in files if name.startswith("gstreamer-1.0/")}, expected)
+        self.assertEqual(files["gstreamer-1.0/libgstapplemedia.dylib"], ["Library gst-plugins-bad-1.28.9"])
+        self.assertIn("libgstgl-1.0.0.dylib", files)
+        self.assertNotIn("libgstvulkan-1.0.0.dylib", files)
+        self.assertNotIn("libMoltenVK.dylib", files)
+        self.assertEqual(files["libopus.0.dylib"], ["Library opus-1.5.2"])
+        self.assertEqual(files["libz.1.dylib"], ["Library zlib-1.3.1"])
+        self.assertEqual(files["libffi.7.dylib"], ["Library libffi-3.2.9999.5"])
+        for part in ("gst-plugins-good", "gst-libav", "gst-plugins-bad"):
+            self.assertIn("ffmpeg/LGPL-2.1-or-later.txt", texts[f"Library {part}-1.28.9"])
+        self.assertEqual(texts["Library libvpx-1.14.1"], {"libvpx/LICENSE", "libvpx/PATENTS"})
+        self.assertLessEqual(texts["Library libvpx-1.14.1"], texts["Library gst-plugins-bad-1.28.9"])
+        self.assertEqual(texts["Library libtheora-1.1.1"], {"libtheora/COPYING", "libtheora/LICENSE"})
+        self.assertIn("cerbero-1.28.9.tar.xz SHA-256 ", sources["GStreamer 1.28.9 source archives"])
+        self.assertTrue(sources["GStreamer 1.28.9 recipes and patches"].endswith("/tree/1.28.9/recipes"))
+
     def test_linux_licenses_follow_the_player(self):
         notices = packing.desktop_notices
         packages = notices.linux_licenses()
@@ -113,7 +234,7 @@ class Libraries(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "linux.txt differ: Library rubberband-4.0.0"):
                 notices.libraries(root)
 
-    def test_both_windows_trials_require_the_voice_and_model_notices(self):
+    def test_windows_voice_requires_just_the_voice_and_model_notices(self):
         notices = packing.desktop_notices
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -132,45 +253,9 @@ class Libraries(unittest.TestCase):
             reviewed = notices.linux_licenses()
             with self.assertRaisesRegex(SystemExit, "changed upstream notices"):
                 notices.check_libraries(root, "", entries, {name: reviewed[name] for name in notices.VOICE})
-            voice = {f"Library {name}": f"https://example.org/{name}" for name in names}
-            self.assertEqual(dict(notices.library_sources("windows", root)), {})
-            self.assertEqual(dict(notices.library_sources("windows-voice", root)), voice)
-            places = dict(notices.library_sources("windows-films", root))
-            self.assertEqual(places, voice | notices.FILM_SOURCES)
-            app = root / "unpacked/lalia"
-            app.mkdir(parents=True)
-            self.check_kit_sources(app, places)
-            (app / "LICENSE.txt").write_text("Lalia")
-            (app / "RUST-LIBRARY.html").write_text("Rust")
-            missing = notices.VOICE[0]
-            (app / "THIRD-PARTY.txt").write_text("".join(
-                notices.section(part) + entry for part, entry in entries.items() if part != missing))
-            for edition in ("windows-voice", "windows-films"):
-                with self.subTest(edition), self.assertRaisesRegex(SystemExit, f"{missing}: missing or wrong license"):
-                    notices.texts_in(app.parent, edition)
             (root / "noise").rename(root / "voice/omitted")
             with self.assertRaisesRegex(SystemExit, "DeepFilterNet3-model"):
                 notices.libraries(root, voice_only=True)
-
-    def check_kit_sources(self, app, places):
-        notices = packing.desktop_notices
-        kit = "Library GStreamer 1.28.9 source kit"
-        recipes = "GStreamer 1.28.9 recipes and patches"
-        self.assertTrue(places[kit].endswith("cerbero-1.28.9.tar.xz SHA-256 "
-                                            "42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595"))
-        self.assertTrue(places[recipes].endswith("/cerbero/-/tree/1.28.9/recipes"))
-        sources = app / "SOURCES.txt"
-        lines = {name: f"{name}: {address}\n" for name, address in places.items()}
-        whole = "".join(lines.values())
-        sources.write_text(whole)
-        self.assertEqual(notices.sources_in(app.parent, "windows-films"), places)
-        for part in (kit, recipes):
-            for replacement, reason in (("", "missing"), (f"{part}: https://example.org/wrong\n", "changed"),
-                                        (lines[part] * 2, "duplicate")):
-                sources.write_text(whole.replace(lines[part], replacement))
-                with self.subTest(part, reason=reason), self.assertRaisesRegex(SystemExit, reason):
-                    notices.sources_in(app.parent, "windows-films")
-        sources.write_text(whole)
 
     def test_the_download_brings_what_the_build_asks_for(self):
         asked = set()
@@ -196,17 +281,20 @@ class Names(unittest.TestCase):
             r"no_mangle\)\]\s+(?:#\[.*\]\s+)*[^{(]*\bfn (\w+)", file.read_text())}
         self.assertEqual(len(shown), sum(file.read_text().count("no_mangle)]") for file in files))
         self.assertTrue(shown, "found none, so the source writes them in another way now")
-        # This scan also sees two entry points that Linux never builds.
+        # This scan also sees entry points absent from the Linux app.
         self.assertIn("#[cfg(windows)]\nmod windows_profiles;", (source / "lib.rs").read_text())
         self.assertIn('#[unsafe(no_mangle)]\nunsafe extern "C" fn lalia_private_profiles(',
                       (source / "windows_profiles.rs").read_text())
-        self.assertIn('#[cfg(any(unix, all(windows, feature = "windows-films")))]\nmod film;',
-                      (source / "lib.rs").read_text())
         self.assertIn('#[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]\n'
                       '#[unsafe(no_mangle)]\npub extern "C" fn lalia_take_film_stream(',
                       (source / "film/stream.rs").read_text())
+        self.assertIn('#[cfg(any(test, all(target_os = "macos", feature = "mac-films")))]\nmod picked;',
+                      (source / "sound.rs").read_text())
+        self.assertRegex((source / "sound/picked.rs").read_text(),
+                         r'#\[unsafe\(no_mangle\)\]\s+(?:pub )?(?:unsafe )?extern "C" fn lalia_take_picked_sound\(')
         shown.remove("lalia_private_profiles")
         shown.remove("lalia_take_film_stream")
+        shown.remove("lalia_take_picked_sound")
         self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 
@@ -288,17 +376,6 @@ class TwoCopies(unittest.TestCase):
 
 
 class WindowsDownload(unittest.TestCase):
-    def test_capture_excludes_the_warp_fixture(self):
-        def video(*features):
-            return {"reason": "compiler-artifact", "target": {"name": "moq_video"},
-                    "features": features}
-
-        capture = video("capture", "openh264")
-        packing.check_capture([capture, {"reason": "build-finished"}])
-        for bad in ([], [video("openh264")], [video("capture", "lalia-test")], [capture, capture]):
-            with self.assertRaisesRegex(SystemExit, "moq-video"):
-                packing.check_capture(bad)
-
     # The light pixels of the 20-pixel Download icon on Windows Server.
     arrow = (
         "    #####   ",
@@ -344,120 +421,6 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
-    def test_windows_leaves_build_files_behind(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            build, app = Path(tmp, "Release"), Path(tmp, "app")
-            (build / "data").mkdir(parents=True)
-            for name in ("lalia.exe", "lalia_api.dll", "lalia-share.exe", "vcruntime140.dll"):
-                (build / name).write_bytes(windows_program([], []))
-            extra = ("lalia.lib", "lalia.exp", "voice_worker.lib", "data/symbols.PDB")
-            for name in extra:
-                (build / name).write_bytes(b"build output")
-            shutil.copytree(build, app, ignore=packing.windows_build_files)
-            packing.check_windows(app)
-            for name in extra:
-                with self.subTest(name=name):
-                    self.assertFalse((app / name).exists())
-                    shutil.copyfile(build / name, app / name)
-                    with self.assertRaisesRegex(SystemExit, "Windows build file"):
-                        packing.check_windows(app)
-                    (app / name).unlink()
-
-    def test_windows_films_ship_only_the_listed_plugins_and_their_imports(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app, sdk, player = (Path(tmp, name) for name in ("lalia", "sdk", "player"))
-            plugins = sdk / "lib/gstreamer-1.0"
-            for folder in (app, player, plugins, sdk / "bin", sdk / "lib/pkgconfig"):
-                folder.mkdir(parents=True)
-            (sdk / "lib/pkgconfig/gstreamer-1.0.pc").write_text("Version: 1.28.9\n")
-            (app / "lalia.exe").write_bytes(windows_program(["lalia_player.dll"], []))
-            for name in ("lalia_api.dll", "lalia-share.exe", "vcruntime140.dll"):
-                (app / name).write_bytes(windows_program([], []))
-            (player / "lalia_player.dll").write_bytes(windows_program(["GST.dll", "vcruntime140.dll"], []))
-            (sdk / "bin/gst.dll").write_bytes(windows_program(["kernel32.dll"], []))
-            (sdk / "bin/unused.dll").write_bytes(b"unused")
-            (plugins / "gstother.dll").write_bytes(b"unlisted")
-            names = {line[3:-3] + ".dll" for line in packing.PLUGINS.read_text().splitlines()}
-            names.remove("gstpulseaudio.dll")
-            names.add("gstwasapi2.dll")
-            for name in names - {"gstlibav.dll"}:
-                (plugins / name).write_bytes(windows_program([], []))
-            with self.assertRaisesRegex(SystemExit, "missing plug-in gstlibav"):
-                packing.stage_player(app, sdk, player)
-            (plugins / "gstlibav.dll").write_bytes(windows_program([], ["codec.dll"]))
-            (sdk / "bin/codec.dll").write_bytes(windows_program(["helper.dll"], []))
-            with self.assertRaisesRegex(SystemExit, "codec.dll needs helper.dll"):
-                packing.stage_player(app, sdk, player)
-            helper = sdk / "bin/helper.dll"
-            helper.write_bytes(windows_program([], ["mfplat.dll"]))
-            with self.assertRaisesRegex(SystemExit, "mfplat.dll"):
-                packing.stage_player(app, sdk, player)
-            helper.write_bytes(windows_program(["codec.dll"], []))
-            duplicate = app / "GsT.dll"
-            duplicate.write_bytes(b"other")
-            with self.assertRaisesRegex(SystemExit, "duplicate DLL"):
-                packing.stage_player(app, sdk, player)
-            duplicate.unlink()
-            files = packing.stage_player(app, sdk, player)
-            self.assertEqual(set(files), {"lalia_player.dll", "gst.dll", "codec.dll", "helper.dll"} |
-                             {"gstreamer-1.0/" + name for name in names})
-            self.assertFalse((app / "unused.dll").exists())
-            packing.check_windows(app, files)
-            packing.check_player(app, files)
-            (app / "helper.dll").write_bytes(b"changed")
-            with self.assertRaisesRegex(SystemExit, "changed player file: helper"):
-                packing.check_player(app, files)
-
-    def test_windows_film_notices_are_from_the_kit(self):
-        notices = packing.desktop_notices
-        with tempfile.TemporaryDirectory() as tmp:
-            sdk = Path(tmp)
-            (sdk / "rubberband").mkdir()
-            (sdk / "rubberband/COPYING").write_text("Rubber Band terms")
-            licenses = sdk / "share/licenses"
-            licenses.mkdir(parents=True)
-            for name in notices.KIT_LICENSES:
-                path = licenses / name
-                path.parent.mkdir(exist_ok=True)
-                path.write_text(f"Terms of {name}")
-            with self.assertRaisesRegex(SystemExit, "missing LGPL 2.1"):
-                notices.sdk_notices(sdk)
-            (licenses / notices.LGPL21).write_text("GNU LESSER GENERAL PUBLIC LICENSE\nVersion 2.1, February 1999")
-            # A name in another notice cannot replace the actual text.
-            (licenses / "README").write_text("GNU Lesser General Public License\n" + "\n".join(notices.KIT_LICENSES))
-            for name in ("ffmpeg/LGPL-2.1-or-later.txt", "libvpx/LICENSE", "libvpx/PATENTS",
-                         "libtheora/LICENSE", "proxy-libintl/LGPL-2.0-or-later.txt", "pcre2/LICENCE"):
-                with self.subTest(name=name):
-                    path = licenses / name
-                    terms = path.read_text()
-                    path.write_text("  \n")
-                    with self.assertRaisesRegex(SystemExit, f"missing GStreamer SDK notices for {name}"):
-                        notices.sdk_notices(sdk)
-                    path.write_text(terms)
-            text = "".join(notices.film_notices(sdk))
-            self.assertIn("Rubber Band terms", text)
-            self.assertIn("Version 3, 29 June 2007", text)
-            self.assertIn("--- ffmpeg/LGPL-2.1-or-later.txt\n    GNU LESSER GENERAL PUBLIC LICENSE", text)
-            self.assertNotIn("Decoders:", text)
-
-    def test_windows_names_the_plugins_without_their_own_kit_notice(self):
-        notices = packing.desktop_notices
-        app = Path("app")
-        plugins = {"gstreamer-1.0/" + name for name in packing.player_plugins()}
-        for name in plugins:
-            text, sources = notices.describe(app / name, app, plugins)
-            self.assertEqual(sources, [notices.WINDOWS_GST])
-            if Path(name).stem in ("gstaudioparsers", "gstautodetect", "gstavi", "gstisomp4",
-                                   "gstmatroska", "gstvpx", "gstlibav"):
-                self.assertIn("gst-libav" if name.endswith("gstlibav.dll") else "gst-plugins-good", text)
-                self.assertIn("ffmpeg/LGPL-2.1-or-later.txt", text)
-            if name.endswith("gstvpx.dll"):
-                self.assertIn("libvpx/LICENSE", text)
-                self.assertIn("libvpx/PATENTS", text)
-        for name in ("other.dll", "gstreamer-1.0/gstother.dll", "gstvpx.dll", "avcodec-62.dll"):
-            with self.assertRaisesRegex(SystemExit, "no reviewed GStreamer kit component"):
-                notices.describe(app / name, app, {name})
-
     def test_windows_voice_requires_the_linked_runner_and_all_three_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = Path(tmp, "lalia")
@@ -486,46 +449,36 @@ class Archive(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, error):
                     packing.check_windows_voice(app, model)
             runner.write_bytes(program + channel + access)
-            for edition in ("windows-voice", "windows-films"):
-                packing.check_windows_voice(app, model, edition)
+            packing.check_windows_voice(app, model)
             for part in list(bundled.iterdir()):
                 part.write_bytes(b"changed")
                 with self.assertRaisesRegex(SystemExit, part.name):
                     packing.check_windows_voice(app, model)
                 part.unlink()
-                packing.check_windows_voice(app, model, "windows")
-                for edition in ("windows-voice", "windows-films"):
-                    with self.subTest(edition, weight=part.name), self.assertRaisesRegex(SystemExit, part.name):
-                        packing.check_windows_voice(app, model, edition)
+                with self.assertRaisesRegex(SystemExit, part.name):
+                    packing.check_windows_voice(app, model)
                 part.write_text(part.name)
 
     @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")
     def test_late_failure_keeps_the_archive_unchecked(self):
         private = importlib.import_module("private-linux")
-        for failed in [None, *sorted(private.BESIDE)]:
-            script = ["set -eo pipefail", "exec 3>&1 >&2"]
-            for name in sorted(private.BESIDE):
-                test = "false | cat" if name == failed else "true"
-                script += private.beside_step(name, ["(", test, "echo finished", ")"])
-            result = subprocess.run(["bash", "-c", "\n".join(script)], capture_output=True, text=True)
-            self.assertEqual(result.returncode, int(failed is not None), result)
-            self.assertEqual(result.stdout, f"{failed}\n" if failed else "")
-        for release, failed in [(True, ""), (False, ""), *((False, name) for name in private.BESIDE)]:
-            with self.subTest(release=release, failed=failed), tempfile.TemporaryDirectory() as folder:
+        for release in (True, False):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as folder:
                 unchecked = Path(folder) / "not-checked.tar.gz"
                 unchecked.write_bytes(b"sample")
                 with self.assertRaises(SystemExit) as refused:
-                    private.finish_archive(packing, unchecked, release, failed)
+                    private.finish_archive(packing, unchecked, release, build_ok=False)
                 message = str(refused.exception)
                 self.assertIn(str(unchecked), message)
                 self.assertEqual(list(Path(folder).iterdir()), [unchecked])
-                if failed:
-                    self.assertIn("a test beside", message)
+                if release:
+                    self.assertIn("release build process failed after returning the archive", message)
+                    self.assertNotIn("a test beside", message)
                 else:
-                    kind = "release" if release else "trial"
-                    self.assertIn(f"{kind} build process failed after returning the archive", message)
+                    self.assertIn("a test beside", message)
+                    self.assertNotIn("release build", message)
                 for test in private.BESIDE:
-                    self.assertEqual(test in message, test == failed, message)
+                    self.assertEqual(test in message, not release, message)
 
     def test_marks_after_falling_back_across_9_and_10(self):
         starter = importlib.import_module("start.linux-app-test")

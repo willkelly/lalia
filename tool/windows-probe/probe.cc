@@ -265,13 +265,7 @@ void GraphicsCapture(const char* question, HWND window) {
   ComPtr<ID3D11Device> device;
   try {
     device = Device(nullptr, D3D_DRIVER_TYPE_HARDWARE);
-#ifdef PICKER_PROBE
-    std::puts("CreateForWindow OK, D3D11 hardware");
-#endif
   } catch (const Failure&) {
-#ifdef PICKER_PROBE
-    std::puts("CreateForWindow OK, no D3D11 hardware; trying WARP");
-#endif
     device = Device(nullptr, D3D_DRIVER_TYPE_WARP);
   }
   ComPtr<IDXGIDevice> plain;
@@ -610,16 +604,6 @@ void Encoders(const char* question, UINT32 flags) {
 
 }  // namespace
 
-#ifdef PICKER_PROBE
-// The interactive probe exercises only WGC, on a window created here.
-void CaptureControl() {
-  Ask("Windows Graphics Capture", [] {
-    HWND window = OpenWindow();
-    GraphicsCapture("Windows Graphics Capture", window);
-    DestroyWindow(window);
-  });
-}
-#else
 int main(int count, char** words) {
   SetProcessDPIAware();
   if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
@@ -679,4 +663,3 @@ int main(int count, char** words) {
   });
   return 0;
 }
-#endif

@@ -2,6 +2,7 @@
 // are left to whatever has focus.
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show KeyEventResult;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/ui/keys.dart';
 import 'package:lalia/ui/model.dart';
@@ -53,18 +54,25 @@ class Press {
     shift: shift ?? this.shift,
   );
 
-  /// What the press means in [state], in words.
-  String? on(UiState state) => show(
-    eventForKey(
-      state,
-      physical: physical,
-      logical: logical,
-      alt: alt,
-      control: control,
-      meta: meta,
-      shift: shift,
-    ),
+  KeyDownEvent get down => KeyDownEvent(
+    physicalKey: physical,
+    logicalKey: logical,
+    timeStamp: Duration.zero,
   );
+
+  /// What the press means in [state], in words.
+  String? on(UiState state, [TargetPlatform platform = TargetPlatform.linux]) {
+    final keys = KeyContext(
+      platform,
+      logical: {
+        if (alt) LogicalKeyboardKey.altLeft,
+        if (control) LogicalKeyboardKey.controlLeft,
+        if (meta) LogicalKeyboardKey.metaLeft,
+        if (shift) LogicalKeyboardKey.shiftLeft,
+      },
+    );
+    return show(eventForKey(state, down, keys, talk: false).action);
+  }
 }
 
 String? show(UiEvent? e) => switch (e) {
@@ -398,6 +406,149 @@ void main() {
   UiState idle() => UiState(clientId: 'k');
   UiState jumping([String typed = '']) => idle()..jump = typed;
   UiState inDialog(Dialog dialog) => idle()..dialog = dialog;
+
+  for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
+    final mac = platform == TargetPlatform.macOS;
+    test('$platform leaves typing alone, even between jump digits', () {
+      for (final state in [idle(), jumping(), jumping('1')]) {
+        for (final shift in [false, true]) {
+          final modifiers = {if (shift) LogicalKeyboardKey.shiftRight};
+          final inputs = [
+            KeyContext(platform, composing: true, logical: modifiers),
+            KeyContext(
+              platform,
+              composing: true,
+              logical: {
+                ...modifiers,
+                if (mac)
+                  LogicalKeyboardKey.metaLeft
+                else
+                  LogicalKeyboardKey.controlRight,
+              },
+            ),
+            KeyContext(
+              platform,
+              logical: {...modifiers, LogicalKeyboardKey.altRight},
+            ),
+            KeyContext(
+              platform,
+              logical: {...modifiers, LogicalKeyboardKey.altLeft},
+              physical: {PhysicalKeyboardKey.altRight},
+            ),
+            if (mac)
+              KeyContext(
+                platform,
+                logical: {...modifiers, LogicalKeyboardKey.altLeft},
+              )
+            else
+              KeyContext(
+                platform,
+                logical: {...modifiers, LogicalKeyboardKey.altGraph},
+              ),
+            for (final control in [
+              LogicalKeyboardKey.controlLeft,
+              LogicalKeyboardKey.controlRight,
+            ])
+              KeyContext(
+                platform,
+                logical: {...modifiers, control, LogicalKeyboardKey.altLeft},
+              ),
+            KeyContext(
+              platform,
+              logical: {
+                ...modifiers,
+                LogicalKeyboardKey.metaLeft,
+                LogicalKeyboardKey.altRight,
+              },
+            ),
+          ];
+          for (final keys in inputs) {
+            for (final press in [
+              escape,
+              for (final (press, _) in shortcuts) press,
+              for (var d = 0; d < 10; d++) digit(d, shift: shift),
+              const Press(
+                '2 as Q',
+                PhysicalKeyboardKey.digit2,
+                LogicalKeyboardKey.keyQ,
+              ),
+              const Press(
+                'Q as 2',
+                PhysicalKeyboardKey.keyQ,
+                LogicalKeyboardKey.digit2,
+              ),
+              const Press('talk', PhysicalKeyboardKey.f9, talkKey),
+            ]) {
+              final decision = eventForKey(state, press.down, keys, talk: true);
+              expect(decision.action, isNull, reason: press.name);
+              expect(
+                decision.result,
+                keys.composing
+                    ? KeyEventResult.skipRemainingHandlers
+                    : KeyEventResult.ignored,
+                reason: press.name,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('$platform keeps ordinary commands and releases a held talk key', () {
+      for (final (press, meaning) in shortcuts) {
+        expect(press.on(idle(), platform), mac && press.alt ? null : meaning);
+      }
+      expect(escape.on(idle(), platform), 'escape');
+      expect(digit(2).on(jumping('1'), platform), 'digit 2 beside=false');
+      const talk = Press('talk', PhysicalKeyboardKey.f9, talkKey);
+      final plain = KeyContext(platform);
+      final preview = KeyContext(platform, composing: true);
+      final down = eventForKey(idle(), talk.down, plain, talk: true);
+      expect(down.action, isA<HoldTalk>());
+      for (final synthesized in [true, false]) {
+        final release = KeyUpEvent(
+          physicalKey: talk.physical,
+          logicalKey: talkKey,
+          timeStamp: Duration.zero,
+          synthesized: synthesized,
+        );
+        final result = eventForKey(
+          idle(),
+          release,
+          preview,
+          talk: true,
+          closing: true,
+          recovering: true,
+          onTop: false,
+        );
+        expect(result.action, isA<LetGo>().having((e) => e.by, 'key', talkKey));
+        expect(result.result, KeyEventResult.handled);
+      }
+      for (final press in [escape, talk]) {
+        final repeat = KeyRepeatEvent(
+          physicalKey: press.physical,
+          logicalKey: press.logical,
+          timeStamp: Duration.zero,
+        );
+        final taken = eventForKey(idle(), repeat, plain, talk: true);
+        expect(taken.action, isNull);
+        expect(taken.result, KeyEventResult.handled);
+        final left = eventForKey(idle(), repeat, preview, talk: true);
+        expect(left.action, isNull);
+        expect(left.result, KeyEventResult.skipRemainingHandlers);
+      }
+    });
+  }
+
+  test('GTK keeps its own composition and jump handling', () {
+    final keys = KeyContext(
+      TargetPlatform.linux,
+      composing: true,
+      logical: {LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.altRight},
+    );
+    final result = eventForKey(jumping(), digit(3).down, keys, talk: false);
+    expect(show(result.action), 'digit 3 beside=false');
+  });
 
   group('with nothing in the way', () {
     test('Escape is always the window\'s', () {

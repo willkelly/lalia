@@ -48,12 +48,6 @@ use crate::{Color, Error, Size};
 #[cfg(any(target_os = "windows", test))]
 mod processor;
 
-#[cfg(any(all(windows, feature = "capture"), feature = "lalia-test"))]
-pub(crate) mod wgc;
-#[cfg(feature = "lalia-test")]
-#[doc(hidden)]
-pub use wgc::check_conversion;
-
 /// One raw (uncompressed) video frame: the pixels plus when they are shown.
 ///
 /// The currency of the crate's raw side: capture sources and
@@ -2245,14 +2239,6 @@ pub mod d3d11 {
 	use super::{Cache, I420};
 	use crate::{Color, Error, Size};
 
-	#[cfg(feature = "capture")]
-	mod readback;
-	#[cfg(feature = "capture")]
-	pub(crate) use readback::Pictures;
-	#[cfg(all(feature = "capture", feature = "lalia-test"))]
-	#[doc(hidden)]
-	pub use readback::check_warp;
-
 	fn err(ctx: &str, e: windows::core::Error) -> Error {
 		Error::codec(anyhow::anyhow!("{ctx}: {e}"))
 	}
@@ -2586,21 +2572,27 @@ pub mod d3d11 {
 			let mut scalers = SCALERS
 				.lock()
 				.map_err(|_| Error::codec(anyhow::anyhow!("video-processor cache lock poisoned")))?;
-			scalers.get_or_insert_with(key, || ScalerState::discover(device, plan))?
+			scalers
+				.get_or_insert_with(key, || {
+					Ok::<_, std::convert::Infallible>(ScalerState::discover(device, plan))
+				})
+				.expect("processor discovery is infallible")
 		};
 		let mut state = scaler
 			.lock()
 			.map_err(|_| Error::codec(anyhow::anyhow!("video processor lock poisoned")))?;
 		let result = match &*state {
 			ScalerState::Ready(scaler) => scaler.scale(source),
-			ScalerState::Unsupported { reason, .. } => return Err(reason.clone()),
+			ScalerState::Unsupported { reason, .. } => {
+				return Err(Error::codec(anyhow::anyhow!("GPU processing is unsupported: {reason}")));
+			}
 		};
 		let texture = match result {
 			Ok(texture) => texture,
 			Err(ScaleError::Unsupported(err)) => {
 				*state = ScalerState::Unsupported {
 					_device: device.clone(),
-					reason: err.clone(),
+					reason: err.to_string(),
 				};
 				return Err(err);
 			}
@@ -2651,30 +2643,19 @@ pub mod d3d11 {
 		Unsupported {
 			/// Keeps the pointer in the cache key unique while this marker exists.
 			_device: ID3D11Device,
-			reason: Error,
+			reason: String,
 		},
 	}
 
 	impl ScalerState {
-		fn discover(device: &ID3D11Device, plan: Plan) -> Result<Self, Error> {
+		fn discover(device: &ID3D11Device, plan: Plan) -> Self {
 			match Scaler::new(device, plan) {
-				Ok(scaler) => Ok(Self::Ready(scaler)),
-				Err(reason @ Error::Unsupported(_)) => Ok(Self::Unsupported {
+				Ok(scaler) => Self::Ready(scaler),
+				Err(err) => Self::Unsupported {
 					_device: device.clone(),
-					reason,
-				}),
-				// Device loss or a resource failure says nothing about support.
-				Err(err) => Err(err),
+					reason: err.to_string(),
+				},
 			}
-		}
-	}
-
-	fn discovery(ctx: &str, error: windows::core::Error) -> Error {
-		use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
-		use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
-		match error.code() {
-			E_NOINTERFACE | E_NOTIMPL | DXGI_ERROR_UNSUPPORTED => Error::Unsupported(format!("{ctx}: {error}")),
-			_ => err(ctx, error),
 		}
 	}
 
@@ -2714,11 +2695,11 @@ pub mod d3d11 {
 			let (source, target) = (plan.source, plan.target);
 			let video = device
 				.cast::<ID3D11VideoDevice>()
-				.map_err(|e| discovery("query ID3D11VideoDevice", e))?;
+				.map_err(|e| err("query ID3D11VideoDevice", e))?;
 			let immediate = unsafe { device.GetImmediateContext() }.map_err(|e| err("GetImmediateContext", e))?;
 			let context = immediate
 				.cast::<ID3D11VideoContext>()
-				.map_err(|e| discovery("query ID3D11VideoContext", e))?;
+				.map_err(|e| err("query ID3D11VideoContext", e))?;
 
 			// The frame rates are what a processor uses to decide it should
 			// deinterlace or interpolate; matching them says neither.
@@ -2738,7 +2719,7 @@ pub mod d3d11 {
 			};
 
 			let enumerator = unsafe { video.CreateVideoProcessorEnumerator(&desc) }
-				.map_err(|e| discovery("CreateVideoProcessorEnumerator", e))?;
+				.map_err(|e| err("CreateVideoProcessorEnumerator", e))?;
 			let input_format = if plan.bgra {
 				DXGI_FORMAT_B8G8R8A8_UNORM
 			} else {
@@ -2749,15 +2730,15 @@ pub mod d3d11 {
 				(DXGI_FORMAT_NV12, D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT),
 			] {
 				let support = unsafe { enumerator.CheckVideoProcessorFormat(format) }
-					.map_err(|e| discovery("CheckVideoProcessorFormat", e))?;
+					.map_err(|e| err("CheckVideoProcessorFormat", e))?;
 				if support & required.0 as u32 == 0 {
-					return Err(Error::Unsupported(format!(
+					return Err(Error::codec(anyhow::anyhow!(
 						"video processor does not support {format:?} as {required:?}"
 					)));
 				}
 			}
 			let processor =
-				unsafe { video.CreateVideoProcessor(&enumerator, 0) }.map_err(|e| discovery("CreateVideoProcessor", e))?;
+				unsafe { video.CreateVideoProcessor(&enumerator, 0) }.map_err(|e| err("CreateVideoProcessor", e))?;
 
 			let full = RECT {
 				left: 0,
@@ -2935,7 +2916,7 @@ pub mod d3d11 {
 	}
 
 	/// A synthetic pool surface for the opt-in WGC conversion/encoding tests.
-	#[cfg(all(any(test, feature = "lalia-test"), feature = "capture"))]
+	#[cfg(all(test, feature = "capture"))]
 	pub(crate) fn upload_bgra(device: &ID3D11Device, size: Size, pixels: &[u8]) -> ID3D11Texture2D {
 		assert_eq!(pixels.len(), size.pixels() as usize * 4);
 		let texture = alloc(device, size.width, size.height, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
@@ -3110,7 +3091,7 @@ pub mod d3d11 {
 				.get_or_insert_with(key(Plan::resize(stage, target, Some(color)).unwrap()), || {
 					Ok::<_, std::convert::Infallible>(ScalerState::Unsupported {
 						_device: device.clone(),
-						reason: Error::Unsupported("refused in a test".into()),
+						reason: "refused in a test".into(),
 					})
 				})
 				.unwrap();

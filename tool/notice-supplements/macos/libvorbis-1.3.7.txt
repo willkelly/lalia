@@ -1,0 +1,5 @@
+License: BSD-3-Clause
+Source: https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz SHA-256 b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b
+Files: libvorbis.0.dylib libvorbisenc.2.dylib
+
+ec1815db59fcd302846df949d7424876cb2e2dc5ed1606c5fb0b36787b1cf43a libvorbis/COPYING

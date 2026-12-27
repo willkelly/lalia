@@ -1,7 +1,7 @@
 mod alerts;
 pub mod api;
 mod error;
-#[cfg(any(unix, all(windows, feature = "windows-films")))]
+#[cfg(any(unix, all(windows, feature = "test-support")))]
 mod film;
 mod frb_generated;
 mod log;

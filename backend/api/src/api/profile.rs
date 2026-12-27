@@ -14,7 +14,6 @@ use lalia_node::{
     create_initial_roster, decode_cbor as decode, derive_channel_id, encode_cbor as encode,
     sign_device_enrollment, sign_roster,
 };
-use lalia_screen::Program;
 use minicbor::{Decode, Decoder, Encode, Encoder, bytes::ByteVec};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -809,12 +808,21 @@ impl Profile {
         offer: Option<Offer>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
-        // Beside the app. Without it only sharing fails, and says so. That
-        // also goes for an app that cannot tell where it is: the bare name
-        // finds nothing.
-        let program = std::env::current_exe().unwrap_or_default();
-        let program = program.with_file_name("lalia-share");
-        let screen = Program::new(runtime().handle().clone(), program, Vec::new());
+        let handle = runtime().handle().clone();
+        #[cfg(all(target_os = "macos", feature = "mac-films"))]
+        let screen = {
+            use lalia_screen::{Codec, Desk, MacSource};
+            Desk::new(handle, Codec::Any, || Box::new(MacSource))
+        };
+        #[cfg(not(all(target_os = "macos", feature = "mac-films")))]
+        let screen = {
+            // Beside the app. Without it only sharing fails, and says so. That
+            // also goes for an app that cannot tell where it is: the bare name
+            // finds nothing.
+            let program = std::env::current_exe().unwrap_or_default();
+            let program = program.with_file_name("lalia-share");
+            lalia_screen::Program::new(handle, program, Vec::new())
+        };
         let mark = self.writer.mark_path().map_err(io)?;
         if id.form < Some(STORE_FORM) {
             // Its database has today's form after this start. The number comes
@@ -864,7 +872,7 @@ impl Profile {
             calls: tokio::sync::watch::Sender::default(),
             searches: tokio::sync::watch::Sender::default(),
             asked: Mutex::default(),
-            #[cfg(any(unix, all(windows, feature = "windows-films")))]
+            #[cfg(any(unix, all(windows, feature = "test-support")))]
             films: Default::default(),
         });
         // Its worker is at work already, and can have met damage.

@@ -66,63 +66,43 @@ pub enum Codec {
 }
 
 /// One picture of a screen, before the encoder.
-pub struct Image {
-    frame: Frame,
-    software_only: bool,
-}
+pub struct Image(Frame);
 
 impl Image {
     /// Packed RGBA of an even size.
     pub fn rgba(at: Duration, width: u32, height: u32, rgba: &[u8]) -> Result<Self, Error> {
         let size = Size::new(width, height);
         let surface = I420::from_rgba(rgba, width * 4, size, Color::infer(size))?;
-        let frame = Frame::new(time(at)?, Surface::I420(surface));
-        Ok(Self::captured(frame))
+        Ok(Self(Frame::new(time(at)?, Surface::I420(surface))))
     }
 
+    #[cfg(any(
+        feature = "capture",
+        all(feature = "mac-picker", any(target_os = "macos", test))
+    ))]
     pub(crate) fn captured(frame: Frame) -> Self {
-        Self {
-            frame,
-            software_only: false,
-        }
-    }
-
-    #[cfg(any(all(windows, feature = "capture"), test))]
-    pub(crate) fn wgc(frame: Frame) -> Self {
-        // Only WGC uses I420 to signal that the hardware path failed.
-        Self {
-            software_only: matches!(frame.surface, Surface::I420(_)),
-            frame,
-        }
-    }
-
-    pub(crate) fn codec(&self, wanted: Codec) -> Codec {
-        if self.software_only {
-            Codec::Software
-        } else {
-            wanted
-        }
+        Self(frame)
     }
 
     pub fn at(&self) -> Result<Duration, Error> {
-        span(self.frame.timestamp)
+        span(self.0.timestamp)
     }
 
     pub fn size(&self) -> (u32, u32) {
-        let size = self.frame.size();
+        let size = self.0.size();
         (size.width, size.height)
     }
 
     /// An encoder takes pictures of one shape only.
     pub(crate) fn shape(&self) -> (Size, Color) {
-        (self.frame.size(), self.color())
+        (self.0.size(), self.color())
     }
 
     /// The encoder must label the colours as the picture has them. They would
     /// else be guessed from the size, and a stream is smaller than its screen.
     fn color(&self) -> Color {
-        let color = self.frame.surface.color();
-        color.unwrap_or_else(|| Color::infer(self.frame.size()))
+        let color = self.0.surface.color();
+        color.unwrap_or_else(|| Color::infer(self.0.size()))
     }
 }
 
@@ -161,7 +141,7 @@ impl Encoder {
     pub fn best(quality: Quality, codec: Codec, first: &Image) -> Result<(Self, Setting), Error> {
         let (width, height) = first.size();
         let [normal, light] = [Setting::NORMAL, Setting::LIGHT].map(|s| s.fit(width, height));
-        if quality == Quality::Normal && !first.software_only {
+        if quality == Quality::Normal {
             let encoder = Self::new(normal, codec, first)?;
             if encoder.name() != "openh264" {
                 return Ok((encoder, normal));
@@ -181,7 +161,7 @@ impl Encoder {
 
     /// The rate control may drop a picture, and hardware may hold one back.
     pub fn encode(&mut self, image: &Image) -> Result<Vec<Picture>, Error> {
-        self.0.encode(&image.frame)?;
+        self.0.encode(&image.0)?;
         let mut pictures = Vec::new();
         while let Some(unit) = self.0.receive()? {
             pictures.push(Picture {
@@ -239,25 +219,5 @@ impl Decoder {
             });
         }
         Ok(shown)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_wgc_cpu_pictures_require_the_light_software_encoder() {
-        let rgba = vec![120; 1600 * 800 * 4];
-        let drawn = Image::rgba(Duration::ZERO, 1600, 800, &rgba).unwrap();
-        assert_eq!(drawn.codec(Codec::Any), Codec::Any);
-        let image = Image::wgc(drawn.frame);
-        let codec = image.codec(Codec::Any);
-        assert_eq!(codec, Codec::Software);
-        let (mut encoder, setting) = Encoder::best(Quality::Normal, codec, &image).unwrap();
-        assert_eq!(encoder.name(), "openh264");
-        assert_eq!((setting.width, setting.height), (1280, 640));
-        assert_eq!((setting.per_second, setting.kbit), (30, 3000));
-        assert!(encoder.encode(&image).unwrap()[0].starts_group);
     }
 }

@@ -40,7 +40,7 @@ repository = "https://github.com/moq-dev/moq"
 resolver = "2"
 
 [features]
-lalia-test = []
+mac-picker = ["capture"]
 capture = [
     "windows/Win32_UI_Shell",
     "dep:kodecs-v4l",
@@ -357,7 +357,6 @@ features = [
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_System_Com",
-    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_Media_MediaFoundation",
     "Win32_Security",

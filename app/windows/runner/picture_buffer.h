@@ -5,41 +5,28 @@
 #include <utility>
 
 #include "../../../backend/screen/feed.h"
-#include "picture_sink.h"
 
 class PictureBuffer {
  public:
-  explicit PictureBuffer(const LaliaFeed* feed) : feed_(feed) {}
+  explicit PictureBuffer(const LaliaFeed* feed)
+      : feed_(feed), drop_(feed->drop) {}
   PictureBuffer(const PictureBuffer&) = delete;
   PictureBuffer& operator=(const PictureBuffer&) = delete;
-  ~PictureBuffer() { Close(); }
+  ~PictureBuffer() {
+    Close();
+    if (picture_.owner) drop_(picture_);
+  }
 
   // Only the render thread replaces pixels. They live until its next draw
   // or the end of the texture, even if the platform thread closes the feed.
-  const PictureSink::Frame& Newest() {
-    LaliaPicture next{};
-    void (*drop)(LaliaPicture) = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (!feed_) return shown_;
-      if (feed_->take(feed_, &next)) drop = feed_->drop;
+  LaliaPicture Newest() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    LaliaPicture next;
+    if (feed_ && feed_->take(feed_, &next)) {
+      if (picture_.owner) drop_(picture_);
+      picture_ = next;
     }
-    if (drop) {
-      // A successful take owns one picture, independent of the feed.
-      // The packed ABI gives no timestamps or strides. Count takes only.
-      PictureSink::Frame frame;
-      frame.sequence = ++sequence_;
-      frame.width = next.width;
-      frame.height = next.height;
-      if (frame.validSize()) {
-        frame.stride = size_t(next.width) * 4;
-        frame.length = frame.stride * next.height;
-      }
-      frame.rgba = {next.rgba, [drop, next](const uint8_t*) { drop(next); }};
-      sink_.submit(std::move(frame));
-    }
-    if (auto frame = sink_.draw(); frame.rgba) shown_ = std::move(frame);
-    return shown_;
+    return picture_;
   }
 
   // Release ends the stream's listener. Do it before another texture can
@@ -50,18 +37,14 @@ class PictureBuffer {
       std::lock_guard<std::mutex> lock(mutex_);
       feed = std::exchange(feed_, nullptr);
     }
-    if (feed) {
-      sink_.close();
-      feed->release(feed);
-    }
+    if (feed) feed->release(feed);
   }
 
  private:
   std::mutex mutex_;
   const LaliaFeed* feed_;
-  PictureSink sink_;
-  uint64_t sequence_ = 0;
-  PictureSink::Frame shown_;
+  void (*const drop_)(LaliaPicture);
+  LaliaPicture picture_{};
 };
 
 #endif  // RUNNER_PICTURE_BUFFER_H_

@@ -98,7 +98,6 @@ def verdict(suite, code, output, not_run):
         end = FAILED.search(output)
         passed, skipped = passed + int(end[1]) + len(known), skipped + int(end[2] or 0)
     wrong = [f"exit {code}"] if code != (1 if known else 0) else []
-    wrong += [f"output contains {text!r}" for text in suite.get("reject", []) if text in output]
     for word, number in (("passed", passed), ("skipped", skipped)):
         if number != suite[word]:
             wrong.append(f"{number} {word}, the list says {suite[word]}")
@@ -171,8 +170,7 @@ def main(arguments):
         case ["write", name] if name in suites:
             output = sys.stdin.read()
             passed, skipped, _ = counted(output)
-            expected = {"passed": passed, "skipped": skipped, "reject": suites[name].get("reject", [])}
-            wrong = verdict(expected, 0, output, not_run)
+            wrong = verdict({"passed": passed, "skipped": skipped}, 0, output, not_run)
             if wrong or not re.search(rf"^SUITE {re.escape(name)} (GREEN|RED: (?!exit ))", output, re.M):
                 print("; ".join(wrong) or f"this is no finished run of {name} that ended with exit 0")
                 return 1

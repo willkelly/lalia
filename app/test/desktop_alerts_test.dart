@@ -8,48 +8,6 @@ import 'package:lalia/ui/desktop_alerts.dart';
 import 'support/hegel.dart';
 
 void main() {
-  test('only the newest fresh call can ring, once per frame', () {
-    var alerts = DesktopAlerts(bindItem: true);
-    Alert message(String chat, int n, [String text = 'hello']) => (
-      chat: chat,
-      number: n,
-      count: 1,
-      item: 'item $n',
-      author: 'Mira',
-      outside: null,
-      text: text,
-      channels: const {},
-    );
-    List<(String, bool, bool)> follow(
-      int rings,
-      List<Alert> chats, {
-      bool sound = true,
-    }) => [
-      for (final call in alerts.follow(
-        (rings: rings, chats: chats),
-        open: true,
-        sound: sound,
-        showText: true,
-        title: (_) => 'Mira',
-        channel: (chat) => chat,
-      ))
-        if (call is ShowAlert) (call.chat, call.fresh, call.ring),
-    ];
-
-    final a = message('A', 5), b = message('B', 6);
-    expect(follow(4, []), isEmpty);
-    expect(follow(7, [b, a]), [('B', true, true), ('A', true, false)]);
-    expect(follow(7, [b, a]), isEmpty);
-    final edit = message('A', 5, 'edited');
-    expect(follow(7, [edit, b]), [('A', false, false)]);
-    final next = [edit, message('B', 7)];
-    expect(follow(8, next, sound: false), [('B', true, false)]);
-    expect(follow(8, next), isEmpty);
-    expect(follow(9, [a, next.last]), [('A', false, false)]);
-    alerts = DesktopAlerts(bindItem: true);
-    expect(follow(7, [a]), [('A', true, false)]);
-  });
-
   test(
     'a mirrored alert hides spoilers before naming writers and updates silently',
     () {

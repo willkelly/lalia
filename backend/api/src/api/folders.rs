@@ -343,6 +343,7 @@ pub struct ChosenFolderDto {
 pub struct LeftOutDto {
     pub own: u32,
     pub hidden: u32,
+    pub libraries: u32,
     pub links: u32,
     pub disks: u32,
     pub names: u32,
@@ -368,12 +369,12 @@ pub(super) fn view(node: &Node) -> FoldersDto {
     FoldersDto {
         known: shared.is_some(),
         can: FoldersCanDto {
-            // Only where the walk checks identity and location on open handles.
-            share: cfg!(any(target_os = "linux", windows)),
+            // Not before the rules for it are proven there.
+            share: cfg!(any(target_os = "linux", target_os = "macos")),
             load: true,
             follow: true,
             // Where the player is.
-            watch: cfg!(any(unix, all(windows, feature = "windows-films"))),
+            watch: cfg!(unix),
         },
         new_files: (shared.iter().flatten()).fold(0, |sum, f| sum.saturating_add(f.new_files)),
         shared: shared.unwrap_or_default(),
@@ -657,13 +658,13 @@ fn chosen(look: FirstLook) -> ChosenFolderDto {
         },
         FirstLook::Reviewed(review) => ChosenFolderDto {
             state: ChosenStateDto::Reviewed,
-            warnings: review.warnings,
             name: review.name,
             files: review.files,
             bytes: review.bytes,
             left_out: LeftOutDto {
                 own: review.left_out.own,
                 hidden: review.left_out.hidden,
+                libraries: review.left_out.libraries,
                 links: review.left_out.links,
                 disks: review.left_out.disks,
                 names: review.left_out.names,

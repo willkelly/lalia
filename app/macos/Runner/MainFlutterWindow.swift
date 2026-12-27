@@ -9,6 +9,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       private var pictures: LaliaPictures?
     #endif
   #endif
+  private var notifications: DesktopNotifications?
+
+  func withdrawNotifications() { notifications?.detach() }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -32,6 +35,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         pictures = LaliaPictures(messenger: engine.binaryMessenger, textures: engine)
       #endif
     #endif
+    notifications = DesktopNotifications(
+      window: self, messenger: flutterViewController.engine.binaryMessenger)
     _ = DesktopFiles(
       over: flutterViewController.view,
       messenger: flutterViewController.engine.binaryMessenger)

@@ -18,52 +18,25 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://github.com/willkelly/lalia"
 EXTRA = ROOT / "tool/notice-supplements"
+MAC = EXTRA / "macos"
+MAC_GPL3 = EXTRA / "GPL-3.0.txt"
+MAC_GPL3_SHA = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+# Each source digest in macos/ identifies an archive inside the source kit,
+# except for GLib where we link to the kit itself. Cerbero distributes its
+# build recipes and patches separately. Use share/versions.txt and those
+# recipes for zlib 1.3.1 and the libffi Meson port 3.2.9999.5: their .pc
+# files report 1.2.11 and 3.2.9999 respectively.
+MAC_SDK_SOURCES = {
+    "GStreamer 1.28.9 source archives": "https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz "
+                                       "SHA-256 42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595",
+    "GStreamer 1.28.9 recipes and patches": "https://gitlab.freedesktop.org/gstreamer/cerbero/-/tree/1.28.9/recipes",
+    "FFmpeg build recipe for GStreamer 1.28.9": "https://gitlab.freedesktop.org/gstreamer/cerbero/-/blob/1.28.9/recipes/ffmpeg.recipe",
+}
 FLUTTER = "Its license is in the app: Settings, Licenses and source."
 APACHE = "The Apache License is at the end."
 LALIA, RUST, ENGINE, GLIBC = "Lalia", "Rust standard library", "Flutter engine", "GNU C library"
 GPL3 = Path("/usr/share/common-licenses/GPL-3")
 BAND = "Library rubberband-4.0.0"
-WINDOWS_GST = "Library GStreamer 1.28.9 source kit"
-WINDOWS_GPL3 = EXTRA / "GPL-3.0.txt"
-# The Windows kit's share/licenses omits Good and Libav. Both source
-# archives contain LGPL 2.1 in COPYING. The kit's copy differs only in
-# whitespace and “Franklin Street” for “Franklin St” in the FSF address.
-LGPL21 = "ffmpeg/LGPL-2.1-or-later.txt"
-LGPL21_SHA = "fc6926266b1023645b8fc4ec8709cbfed48e5bf8e3444519b4cc8fbeb8b69614"
-KIT_LICENSES = """
-    gstreamer-1.0/LGPL-2.0-or-later.txt gst-plugins-base-1.0/LGPL-2.0-or-later.txt
-    gst-plugins-bad-1.0/LGPL-2.0-or-later.txt libvpx/LICENSE libvpx/PATENTS
-    bzip2/LICENSE libffi/LICENSE glib/LGPL-2.0-or-later.txt proxy-libintl/LGPL-2.0-or-later.txt
-    libogg/COPYING opus/COPYING orc/COPYING pcre2/LICENCE libtheora/COPYING
-    libtheora/LICENSE libvorbis/COPYING zlib/README
-""".split() + [LGPL21]
-KIT_LIBRARIES = {
-    "gstreamer-1.0": "gstreamer-1.0-0 gstbase-1.0-0",
-    "gst-plugins-base-1.0": ("gstapp-1.0-0 gstaudio-1.0-0 gstpbutils-1.0-0 gstriff-1.0-0 "
-                            "gstrtp-1.0-0 gsttag-1.0-0 gstvideo-1.0-0"),
-    "ffmpeg": "avcodec-61 avfilter-10 avformat-61 avutil-59 swresample-5 swscale-8",
-    "bzip2": "bz2", "libffi": "ffi-7", "glib": "glib-2.0-0 gmodule-2.0-0 gobject-2.0-0",
-    "proxy-libintl": "intl-8", "libogg": "ogg-0", "opus": "opus-0", "orc": "orc-0.4-0",
-    "pcre2": "pcre2-8-0", "libtheora": "theoradec-1 theoraenc-1",
-    "libvorbis": "vorbis-0 vorbisenc-2", "zlib": "z-1",
-}
-KIT_PLUGINS = {
-    "gstreamer-1.0": "coreelements",
-    "gst-plugins-base-1.0": "app audioconvert audioresample ogg opus theora videoconvertscale volume vorbis",
-    "gst-plugins-bad-1.0": "wasapi2",
-    "gst-plugins-good-1.0": "audioparsers autodetect avi isomp4 matroska vpx",
-    "gst-libav-1.0": "libav",
-}
-KIT_DLLS = {f"{name}.dll": part for part, names in KIT_LIBRARIES.items() for name in names.split()}
-KIT_DLLS.update({f"gstreamer-1.0/gst{name}.dll": part for part, names in KIT_PLUGINS.items() for name in names.split()})
-FILM_SOURCES = {
-    BAND: "https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 "
-          "SHA-256 af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9",
-    # The source kit includes FFmpeg and GLib, but omits the recipes and patches.
-    WINDOWS_GST: "https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz "
-                 "SHA-256 42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595",
-    "GStreamer 1.28.9 recipes and patches": "https://gitlab.freedesktop.org/gstreamer/cerbero/-/tree/1.28.9/recipes",
-}
 VOICE = ["Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
          "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]
 NOTIFY = "Rust crate notify 8.2.2"
@@ -129,8 +102,66 @@ def programs(app):
                 yield path
 
 
-def about(path):
+def mac_player(folder=MAC):
+    """Reviewed SDK components, including code compiled into another library.
+
+    Files are relative to LaliaPlayer. Each line after the blank gives the
+    SHA-256 and path of an upstream text in the pinned SDK's share/licenses.
+    """
+    for path in sorted(folder.glob("*.txt")):
+        header, _, text = path.read_text("utf-8").partition("\n\n")
+        entry = re.fullmatch(r"License: (.+)\nSource: (https://\S+ SHA-256 [0-9a-f]{64})\nFiles: (.+)", header)
+        if not entry or not text.strip() or not entry[3].split():
+            refuse(f"incomplete Mac player notice: {path}")
+        notices = []
+        for line in text.splitlines():
+            match = re.fullmatch(r"([0-9a-f]{64}) (\w[\w.-]*/\w[\w.-]*)", line)
+            if not match:
+                refuse(f"invalid Mac SDK notice in {path}: {line}")
+            notices.append(match.groups())
+        yield library(path.with_suffix("")), entry[1], entry[2], entry[3].split(), notices
+
+
+def mac_text(notices, folder=ROOT / "target/libs/player/share/licenses"):
+    """Keep the SDK's attribution, whitespace and patent notices intact."""
+    body = []
+    for digest, name in notices:
+        path = folder / name
+        if not path.is_file():
+            refuse(f"missing Mac SDK notice: {path}")
+        data = path.read_bytes()
+        if not data.strip() or hashlib.sha256(data).hexdigest() != digest:
+            refuse(f"changed Mac SDK notice: {path}")
+        body.append(f"\n--- share/licenses/{name}\n" + data.decode("utf-8"))
+    return "".join(body)
+
+
+def mac_sources():
+    yield from MAC_SDK_SOURCES.items()
+    for part, _, address, _, _ in mac_player():
+        yield part, address
+
+
+def mac_parts(app, folder=MAC, gpl3=MAC_GPL3):
+    runtime = app / "Contents/Frameworks/LaliaPlayer"
+    mapped = {}
+    for part, _, _, files, _ in mac_player(folder):
+        for name in files:
+            mapped.setdefault(runtime / name, []).append(part)
+    if different := sorted(set(programs(runtime)) ^ mapped.keys()):
+        refuse("Mac player files and reviewed notices differ: " +
+               ", ".join(str(path.relative_to(runtime)) for path in different))
+    if not mapped or not gpl3.is_file() or hashlib.sha256(gpl3.read_bytes()).hexdigest() != MAC_GPL3_SHA:
+        refuse("the Mac trial needs reviewed SDK notices and the GPL version 3 text for Rubber Band")
+    return mapped
+
+
+def about(path, player=None):
     """What a program or library is, and the parts in it."""
+    if player and path in player:
+        return "Mac player: " + ", with ".join(player[path]), player[path]
+    if player and path.name == "Lalia":
+        return "Lalia with the Rust voice engine, noise model and Rubber Band.", [LALIA, RUST, *VOICE, BAND]
     found = [(match, *part) for name, part in PARTS.items() if (match := re.fullmatch(name, path.name))]
     if len(found) != 1:
         refuse(f"{path.name} is in the app, but not in PARTS of tool/desktop_notices.py")
@@ -138,45 +169,23 @@ def about(path):
     return text, [match.expand(name) for name in names]
 
 
-def describe(path, app, player):
-    # Only files traced to the pinned kit by stage_player(), never an
-    # arbitrary DLL with a similar name already in the app.
-    name = path.relative_to(app).as_posix()
-    if name in player:
-        if name == "lalia_player.dll":
-            return "Lalia's film player, including Rubber Band.", [LALIA, BAND]
-        if name not in KIT_DLLS:
-            refuse(f"{name}: no reviewed GStreamer kit component")
-        part = KIT_DLLS[name]
-        text = f"GStreamer 1.28.9 for Windows: {part}."
-        if part in ("gst-plugins-good-1.0", "gst-libav-1.0"):
-            text += f" For the LGPL 2.1 in COPYING, see {LGPL21} below."
-        if name == "gstreamer-1.0/gstvpx.dll":
-            text += " Includes libvpx; see libvpx/LICENSE and libvpx/PATENTS below."
-        return text, [WINDOWS_GST]
-    return about(path)
-
-
-def parts(app, player=()):
+def parts(app, player=None):
     """What each program and library in the app is."""
     for path in programs(app):
-        yield f"{path.relative_to(app).as_posix()}\n    {describe(path, app, player)[0]}\n"
-
-
-def windows_has_voice(system):
-    return system in ("windows-voice", "windows-films")
+        yield f"{path.relative_to(app).as_posix()}\n    {about(path, player)[0]}\n"
 
 
 def crates(system):
     """Every Rust crate inside the app for this system."""
-    voice = windows_has_voice(system)
-    if voice:
-        system = "windows"
+    trial = system in ("windows-voice", "macos-media")
+    films = system == "macos-media"
+    if trial:
+        system = "macos" if films else "windows"
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
     # Voice is in the app itself, and sharing a screen has a program of its own.
-    roots = [("api", "bundled-sqlite")]
-    if system == "linux" or voice:
+    roots = [("api", "bundled-sqlite,mac-films" if films else "bundled-sqlite")]
+    if system == "linux" or trial:
         roots.append(("voice", "opus,strong"))
     if system in ("linux", "windows"):
         roots.append(("screen", "capture,drawn"))
@@ -228,7 +237,7 @@ def linux_licenses():
     return reviewed
 
 
-def libraries(root=ROOT / "target/libs", *, voice_only=False):
+def libraries(root=ROOT / "target/libs", *, voice_only=False, macos_media=False):
     """Every library that voice-libs.sh, noise-model.sh and player-libs.sh have
     left for the app: the folder with its license texts, and its source."""
     built = {}
@@ -242,6 +251,8 @@ def libraries(root=ROOT / "target/libs", *, voice_only=False):
                 refuse(f"two copies of {name} in {root}")
             built[library(folder)] = folder, places[name]
     expected = set(VOICE) if voice_only else linux_licenses().keys()
+    if macos_media:
+        expected = {*VOICE, BAND}
     if different := sorted(built.keys() ^ expected):
         refuse("the libraries built and those in linux.txt differ: " + ", ".join(different))
     return built.values()
@@ -262,14 +273,6 @@ def dart_packages():
     return [(name, version, sha256) for name, sha256, version in found]
 
 
-def library_sources(system, root=ROOT / "target/libs"):
-    if system == "linux" or windows_has_voice(system):
-        for folder, address in libraries(root, voice_only=windows_has_voice(system)):
-            yield library(folder), address
-    if system == "windows-films":
-        yield from FILM_SOURCES.items()
-
-
 def sources(system):
     """Where the source of each part is, as (part, address)."""
     revision = f"{SOURCE}/tree/{os.environ.get('GITHUB_SHA', 'main')}"
@@ -281,7 +284,13 @@ def sources(system):
     if system == "linux":
         version = output("dpkg-query", "--show", "--showformat=${source:Version}", "libc6-dev")
         yield GLIBC, f"https://launchpad.net/ubuntu/+source/glibc/{version}"
-    yield from library_sources(system)
+    if system in ("linux", "windows-voice"):
+        for folder, address in libraries(voice_only=system == "windows-voice"):
+            yield library(folder), address
+    if system == "macos-media":
+        for folder, address in libraries(macos_media=True):
+            yield library(folder), address
+        yield from mac_sources()
     for name, version, sha256 in dart_packages():
         yield f"Dart package {name}", f"https://pub.dev/api/archives/{name}-{version}.tar.gz SHA-256 {sha256}"
     yield from crate_sources(crates(system), revision)
@@ -317,11 +326,11 @@ def check_notify(entry):
         refuse(f"{NOTIFY}: missing or changed CC0 notice")
 
 
-def check_libraries(app, header, sections, reviewed, gpl3=None, player=()):
+def check_libraries(app, header, sections, reviewed, gpl3=None, player=None):
     """Check the actual download even when an entire source folder was left out."""
     for path in programs(app):
         name = path.relative_to(app).as_posix()
-        if f"\n{name}\n    {describe(path, app, player)[0]}\n" not in header:
+        if f"\n{name}\n    {about(path, player)[0]}\n" not in header:
             refuse(f"{name}: missing entry in THIRD-PARTY.txt")
     for part, (digest, terms) in reviewed.items():
         label, _, text = sections.get(part, "").partition("\n")
@@ -335,7 +344,7 @@ def check_libraries(app, header, sections, reviewed, gpl3=None, player=()):
             refuse(f"{part}: missing or changed upstream notices")
 
 
-def texts_in(folder, system=None, *, player=(), sdk=None):
+def texts_in(folder, system=None):
     """The license text of each part in an unpacked archive."""
     found = {LALIA: one(folder, "LICENSE.txt").read_text("utf-8"),
              RUST: one(folder, "RUST-LIBRARY.html").read_text("utf-8")}
@@ -350,16 +359,16 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
     if system == "linux":
         check_notify(entries.get(NOTIFY, ""))
         check_libraries(folder / "lalia", header, entries, linux_licenses(), text_of(GPL3))
-    elif windows_has_voice(system):
+    elif system == "windows-voice":
         reviewed = linux_licenses()
-        check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE}, player=player)
-    if system == "windows-films":
-        terms, text = sdk_notices(sdk)
-        lgpl = (sdk / "share/licenses" / LGPL21).read_text("utf-8").strip()
-        if hashlib.sha256(lgpl.encode()).hexdigest() != LGPL21_SHA:
-            refuse(f"{LGPL21}: changed LGPL 2.1 text")
-        expected = {BAND: linux_licenses()[BAND], WINDOWS_GST: (hashlib.sha256(text.encode()).hexdigest(), terms)}
-        check_libraries(folder / "lalia", header, entries, expected, text_of(WINDOWS_GPL3), player)
+        check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE})
+    elif system == "macos-media":
+        app = folder / "Lalia.app"
+        known = linux_licenses()
+        reviewed = {name: known[name] for name in (*VOICE, BAND)}
+        for part, terms, _, _, notices in mac_player():
+            reviewed[part] = hashlib.sha256(mac_text(notices).encode()).hexdigest(), terms
+        check_libraries(app, header, entries, reviewed, text_of(MAC_GPL3), mac_parts(app))
     if not found.get("Rust crate Apache License", "").strip():
         found = {part: text for part, text in found.items() if APACHE not in text}
     notices = gzip.decompress(one(folder, "NOTICES.Z").read_bytes()).decode("utf-8")
@@ -369,8 +378,13 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
     return found
 
 
-def sources_in(folder, system):
-    """Check each source address in the unpacked archive."""
+def unnamed(folder, parts, system=None):
+    """What an unpacked archive does not say about its programs, its libraries and these other parts."""
+    parts = set(parts)
+    player = mac_parts(folder / "Lalia.app") if system == "macos-media" else None
+    for path in programs(folder):
+        parts.update(about(path, player)[1])
+    texts = texts_in(folder, system)
     places = {}
     for line in one(folder, "SOURCES.txt").read_text("utf-8").splitlines():
         part, address = line.split(": ", 1)
@@ -379,20 +393,10 @@ def sources_in(folder, system):
         if not re.fullmatch(r"https://[^/\s]+/\S+(?: SHA-256 [a-f0-9]{64})?", address):
             refuse(f"{part}: invalid source in SOURCES.txt")
         places[part] = address
-    if system == "windows-films":
-        for part, address in FILM_SOURCES.items():
+    if player:
+        for part, address in mac_sources():
             if places.get(part) != address:
-                refuse(f"{part}: missing or changed source in SOURCES.txt")
-    return places
-
-
-def unnamed(folder, parts, system=None, *, player=(), sdk=None):
-    """What an unpacked archive does not say about its programs, its libraries and these other parts."""
-    parts = set(parts)
-    for path in programs(folder):
-        parts.update(describe(path, folder / "lalia" if player else folder, player)[1])
-    texts = texts_in(folder, system, player=player, sdk=sdk)
-    places = sources_in(folder, system)
+                refuse(f"{part}: missing or changed Mac player source")
     fonts = {path.name.removesuffix("-LICENSE.txt"): path.read_text("utf-8") for path in folder.rglob("*-LICENSE.txt")}
     return [f"{part}: no license text" for part in sorted(parts) if not texts.get(part, "").strip()] + \
         [f"{part}: not in SOURCES.txt" for part in sorted(parts) if not places.get(part, "").strip()] + \
@@ -400,16 +404,13 @@ def unnamed(folder, parts, system=None, *, player=(), sdk=None):
          if not any(family and path.name.startswith(family) and text.strip() for family, text in fonts.items())]
 
 
-def check(system, folder, *, player=(), sdk=None):
+def check(system, folder):
     parts = [*map(crate, crates(system)), *(f"Dart package {name}" for name, _, _ in dart_packages())]
     if system == "linux":
         parts += linux_licenses()
-    elif windows_has_voice(system):
+    elif system == "windows-voice":
         parts += VOICE
-    if system == "windows-films":
-        # The kit's recipes are build instructions, not another library.
-        parts += [BAND, WINDOWS_GST]
-    if missing := unnamed(folder, parts, system, player=player, sdk=sdk):
+    if missing := unnamed(folder, parts, system):
         refuse("the finished archive is not complete:\n  " + "\n  ".join(missing))
     print("License text and source are there for each program and library, and for", len(parts), "parts inside them")
 
@@ -443,49 +444,21 @@ def library_notices(built, gpl3=None):
             yield text_of(gpl3)
 
 
-def sdk_notices(sdk):
-    """Keep the kit's full notices, including code linked into plug-ins.
-
-    The Cerbero recipes identify the source archives and local patches.
-    Linux's custom build and decoder list do not describe these binaries.
-    """
-    folder = sdk / "share/licenses"
-    files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.parts)
-    notices = {}
-    for path in files:
-        text = path.read_text("utf-8", "replace").strip()
-        if text:
-            # Keep upstream rules of '=' characters apart from our section breaks.
-            name = path.relative_to(folder).as_posix()
-            notices[name] = f"\n--- {name}\n    " + text.replace("\n", "\n    ") + "\n"
-    for name in KIT_LICENSES:
-        if name not in notices:
-            refuse(f"{folder}: missing GStreamer SDK notices for {name}")
-    if "GNU LESSER GENERAL PUBLIC LICENSE" not in notices[LGPL21] or "Version 2.1, February 1999" not in notices[LGPL21]:
-        refuse(f"{folder}: missing LGPL 2.1 in {LGPL21}")
-    body = "".join(notices.values())
-    return "GStreamer under the LGPL and accompanying libraries under the terms below.", body
-
-
-def film_notices(sdk):
-    yield section(BAND, f"License: {linux_licenses()[BAND][1]}")
-    # The same pinned tarball and selection of upstream texts as on Linux.
-    for file in sorted((sdk / "rubberband").iterdir(), key=lambda p: p.name):
-        if file.is_file() and file.name.startswith(("LICENSE", "COPYING", "PATENTS", "AUTHORS")):
-            yield text_of(file)
-    yield text_of(WINDOWS_GPL3)
-    terms, text = sdk_notices(sdk)
-    yield section(WINDOWS_GST, f"License: {terms}")
-    yield text
-
-
-def third_party(system, app, *, player=(), sdk=None):
+def third_party(system, app):
     commit = os.environ.get("GITHUB_SHA")
     yield f"The source code of Lalia: {SOURCE}{f'/tree/{commit}' if commit else ''}\n\n"
     yield "Where the source of every other part is: SOURCES.txt\n\nThe programs and libraries here:\n\n"
-    yield from parts(app, player)
-    if windows_has_voice(system):
+    yield from parts(app, mac_parts(app) if system == "macos-media" else None)
+    if system == "windows-voice":
         yield "\nThe Windows trial includes the Rust voice engine, the voice libraries and the noise model below.\n"
+    if system == "macos-media":
+        yield ("\nFor the Mac player, see the GStreamer 1.28.9 source archives, recipes and patches in SOURCES.txt.\n"
+               "GLib is in cerbero-1.28.9/sources/glib-2.82.4/glib-2.82.4.tar.xz\n"
+               "(SHA-256 37dd0877fe964cd15e9a2710b044a1830fb1bd93652a6d0cb6b8b2dff187c709).\n"
+               "Lalia rebuilds the applemedia plug-in with GL and without Vulkan (tool/parts/applemedia.sh).\n"
+               "The SDK has no separate license files for gst-plugins-good and gst-libav. Their COPYING files\n"
+               "give LGPL 2.1. The LGPL 2.1 text below comes from the SDK's ffmpeg directory and also\n"
+               "matches COPYING in gst-plugins-bad, the source of applemedia.\n")
     yield ("\nThe standard library of Rust is inside Lalia too, see RUST-LIBRARY.html.\n"
            "The fonts and their licenses are in the app as well.\n")
     general = False
@@ -501,10 +474,13 @@ def third_party(system, app, *, player=(), sdk=None):
         if not texts:
             general = True
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
-    if windows_has_voice(system):
+    if system == "windows-voice":
         yield from library_notices(libraries(voice_only=True))
-    if system == "windows-films":
-        yield from film_notices(sdk)
+    if system == "macos-media":
+        yield from library_notices(libraries(macos_media=True), MAC_GPL3)
+        for part, terms, _, _, notices in mac_player():
+            yield section(part, f"License: {terms}")
+            yield mac_text(notices)
     if system == "linux":
         yield from library_notices(libraries(), GPL3)
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")

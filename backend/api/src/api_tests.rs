@@ -634,7 +634,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_reset_places", said(do_reset_places(sid))),
         ("do_share_screen", said(do_share_screen(sid))),
         ("do_stop_share", said(do_stop_share(sid))),
-        ("do_share_sound", said(do_share_sound(sid, None))),
+        ("do_share_sound", said(do_share_sound(sid, None, None))),
         (
             "do_set_app_volume",
             said(do_set_app_volume(sid, someone(), 50)),

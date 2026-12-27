@@ -1479,6 +1479,38 @@ fn a_click_on_seen_outlasts_a_reading_that_began_before_it() {
     assert_eq!(seen(&store), Some((first, false)), "the click is lost");
 }
 
+#[test]
+fn a_disk_belongs_to_one_choice_and_then_to_its_share() {
+    let mut store = store();
+    let chat = AudienceId::from_bytes([0; 32]);
+    let share = [4; 48];
+    let disk = |s: &mut CoreStore, share: &[u8]| s.share_volume(share, None).unwrap();
+    store
+        .await_share(chat, "/films", Some(b"A"), &[], 1)
+        .unwrap();
+    store.drop_awaited_share().unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    store
+        .await_share(chat, "/films", Some(b"B"), &[], 2)
+        .unwrap();
+    crate::folders::shared(&store.conn, &share).unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    assert_eq!(disk(&mut store, &share), Some(b"B".to_vec()));
+    store
+        .await_share(chat, "/films", Some(b"C"), &[], 3)
+        .unwrap();
+    store
+        .conn
+        .raw()
+        .execute_batch(crate::folders::CLEAR)
+        .unwrap();
+    assert_eq!(disk(&mut store, b""), None);
+    let found = store.share_volume(&share, Some(b"C")).unwrap();
+    assert_eq!(found, Some(b"B".to_vec()));
+    let late = store.share_volume(&[5; 48], Some(b"D")).unwrap();
+    assert_eq!(late, None);
+}
+
 /// No message names a shared file, so only its folder keeps its place.
 #[test]
 fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
@@ -1498,7 +1530,7 @@ fn the_place_of_a_shared_file_stays_as_long_as_its_folder() {
     };
     let chat = AudienceId::from_bytes([0; 32]);
     let files = std::slice::from_ref(&file);
-    store.await_share(chat, "/films", files, 1).unwrap();
+    store.await_share(chat, "/films", None, files, 1).unwrap();
     assert!(store.own_file(chat, b"", "a").unwrap().is_none());
     // A player asks again for each piece. Neither the other shares nor
     // the other paths of this share may be walked for it.

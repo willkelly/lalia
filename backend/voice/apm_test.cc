@@ -1237,7 +1237,6 @@ int main(int argc, char** argv) {
       const std::chrono::duration<double> took =
           std::chrono::steady_clock::now() - start;
       std::printf("%s: %.0f s\n", one.name, took.count());
-      std::puts("# pass 1");
       return 0;
     }
     std::fprintf(stderr, "voice: there is no case %s\n", argv[1]);

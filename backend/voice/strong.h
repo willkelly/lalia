@@ -23,9 +23,8 @@ void lalia_noise_destroy(LaliaNoise* noise);
 // so is OUTPUT. SURE is how sure that one is of a voice in INPUT.
 void lalia_noise_run(LaliaNoise* noise, bool on, const float* input,
                      const float* light, float sure, float* output);
-// Whether Strong is wanted, also while no microphone is open. False before
-// the first block leaves the model unloaded. The light one still runs.
-// Off and on again tries again what was too slow or broken.
+// What the person's switch says, also while no microphone is open. Off and on
+// again tries again what was too slow or broken.
 void lalia_noise_turn(LaliaNoise* noise, bool on);
 // The microphone was closed: nothing of it is heard later.
 void lalia_noise_pause(LaliaNoise* noise);
@@ -37,11 +36,6 @@ enum {
   LALIA_NOISE_BROKEN,
 };
 unsigned char lalia_noise_state(const LaliaNoise* noise);
-#ifdef _WIN32
-// Whether the last block used the strong suppressor. It can be ready but
-// waiting for a pause before it is heard.
-bool lalia_noise_heard(const LaliaNoise* noise);
-#endif
 // The work on the four slowest blocks of the last 5 s, in us. A block that
 // takes more than 10 ms is late, and the fourth makes it too slow.
 void lalia_noise_slowest(const LaliaNoise* noise, uint32_t us[4]);

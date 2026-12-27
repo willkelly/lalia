@@ -2,6 +2,10 @@
 
 #import "VoiceChannel.h"
 #import "LaliaFilms.h"
+#ifdef LALIA_MAC_FILMS
+#import <AppKit/AppKit.h>
+#include "PickedSound.h"
+#endif
 
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -21,7 +25,7 @@ using TakeVoice = bool (*)(uint64_t, uint64_t, LaliaLine*);
 
 void* loadedCore() {
   // Follow frb_core.dart. Never load a second core or search its dependencies.
-  // Keep the handle for the lifetime of both lines' callbacks.
+  // Keep the handle for the lifetime of all the streams' callbacks.
   constexpr int flags = RTLD_NOLOAD | RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST;
   void* core = nullptr;
   if (const char* path = std::getenv("LALIA_API_LIB"))
@@ -41,7 +45,7 @@ void* loadedCore() {
   return core;
 }
 
-// The window is made before Dart loads the core. Look up both endpoints
+// The window is made before Dart loads the core. Look up the endpoints
 // lazily, on the first request for a stream, and keep a single handle.
 void* endpoint(const char* name) {
   static void* const core = loadedCore();
@@ -113,7 +117,7 @@ NSArray* menu(const VoiceMenu& current) {
   const bool mono = speaker != current.outputs.end() && !speaker->second.stereo;
   return @[
     integer(current.revision), integer(current.generation), integer(current.output),
-    integer(current.input), @[ @(e.echo), @(e.noise), @(e.level), @(e.positional), @(e.strong) ],
+    integer(current.input), @[ @(e.echo), @(e.noise), @(e.level), @(e.positional) ],
     @(waits ? 0 : mono ? 1 : 2), devices(current.outputs), devices(current.inputs),
     text(current.gone_output), text(current.gone_input), @(current.missing),
     @(current.read_failed), @(current.fallback)
@@ -146,6 +150,9 @@ FlutterError* invalid() {
   std::shared_ptr<MediaBus> _bus;
 #ifdef LALIA_MAC_FILMS
   LaliaFilms* _films;
+  FlutterMethodChannel* _appSound;
+  std::unique_ptr<PickedSound> _picked;
+  bool _sleeping;
 #endif
   std::unique_ptr<VoiceRunner> _runner;
   bool _draining;
@@ -197,7 +204,7 @@ FlutterError* invalid() {
 - (void)attachFilms:(id<FlutterBinaryMessenger>)messenger
            textures:(id<FlutterTextureRegistry>)textures {
 #ifdef LALIA_MAC_FILMS
-  if (!_methods || _films) return;
+  if (!_methods || _appSound) return;
   NSString* plugins = [NSBundle.mainBundle.privateFrameworksPath
       stringByAppendingPathComponent:@"LaliaPlayer/gstreamer-1.0"];
   _films = [[LaliaFilms alloc] initWithMessenger:messenger
@@ -205,8 +212,53 @@ FlutterError* invalid() {
                                           audio:[self mediaBus]
                                            take:takeFilm
                                         plugins:plugins];
+  _picked = std::make_unique<PickedSound>();
+  _appSound = [FlutterMethodChannel methodChannelWithName:@"lalia/app_sound"
+                                         binaryMessenger:messenger];
+  __weak LaliaVoiceChannel* weakSelf = self;
+  [_appSound setMethodCallHandler:^(FlutterMethodCall* call, FlutterResult result) {
+    LaliaVoiceChannel* channel = weakSelf;
+    if (!channel || !channel->_appSound || ![call.method isEqualToString:@"record"]) {
+      result(FlutterMethodNotImplemented);
+      return;
+    }
+    // Dart displays the name and key. Only the core can match this
+    // number to the selected owner and hand out the two endpoints.
+    NSArray* items = list(call.arguments, 4);
+    uint64_t session, sound;
+    if (!items || !number(items[0], session) || !session ||
+        !number(items[1], sound) || !sound ||
+        ![items[2] isKindOfClass:NSString.class] || ![items[3] isKindOfClass:NSString.class]) {
+      result(invalid());
+      return;
+    }
+    static const auto take =
+        reinterpret_cast<decltype(&lalia_take_picked_sound)>(endpoint("lalia_take_picked_sound"));
+    if (channel->_draining || channel->_sleeping ||
+        !channel->_picked->record(take, session, sound)) {
+      result([FlutterError errorWithCode:@"refused" message:nil details:nil]);
+      return;
+    }
+    result(nil);
+  }];
+  auto center = NSWorkspace.sharedWorkspace.notificationCenter;
+  [center addObserver:self selector:@selector(sleep:)
+                 name:NSWorkspaceWillSleepNotification object:nil];
+  [center addObserver:self selector:@selector(wake:)
+                 name:NSWorkspaceDidWakeNotification object:nil];
 #endif
 }
+
+#ifdef LALIA_MAC_FILMS
+- (void)sleep:(NSNotification*)notification {
+  _sleeping = true;
+  if (_picked) _picked->stop();
+}
+
+- (void)wake:(NSNotification*)notification {
+  _sleeping = false;
+}
+#endif
 
 - (void)setFilmAwake:(BOOL)awake {
 #ifdef LALIA_MAC_FILMS
@@ -216,6 +268,9 @@ FlutterError* invalid() {
 
 - (void)drain {
   _draining = true;
+#ifdef LALIA_MAC_FILMS
+  if (_picked) _picked->stop();
+#endif
   [self setFilmAwake:NO];
   if (_runner) _runner->stop();
 }
@@ -227,6 +282,10 @@ FlutterError* invalid() {
 - (void)finish {
   if (!_methods) return;
 #ifdef LALIA_MAC_FILMS
+  [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+  [_appSound setMethodCallHandler:nil];
+  _appSound = nil;
+  _picked.reset();
   [_films close];
   _films = nil;
 #endif
@@ -247,7 +306,6 @@ FlutterError* invalid() {
   static const auto take = reinterpret_cast<TakeVoice>(endpoint("lalia_take_voice"));
   VoiceLines lines;
   if (!take || !take(ids[0], ids[1], lines.data())) return false;
-  _panel->await_effects();
   _runner->start(lines);  // Owns both ends now, even if its thread cannot start.
   return true;
 }
@@ -276,22 +334,14 @@ FlutterError* invalid() {
     _told = {};
     [self tellSigns];
   } else if ([method isEqualToString:@"effects"]) {
-    NSArray<NSNumber*>* switches = list(args, 5);
+    NSArray<NSNumber*>* switches = list(args, 4);
     if (!switches || !boolean(switches[0]) || !boolean(switches[1]) ||
-        !boolean(switches[2]) || !boolean(switches[3]) ||
-        !boolean(switches[4])) {
+        !boolean(switches[2]) || !boolean(switches[3])) {
       result(invalid());
       return;
     }
     _panel->choose({switches[0].boolValue != NO, switches[1].boolValue != NO,
-                    switches[2].boolValue != NO, switches[3].boolValue != NO,
-                    switches[4].boolValue != NO});
-  } else if ([method isEqualToString:@"tryStrong"]) {
-    if (args && args != NSNull.null) {
-      result(invalid());
-      return;
-    }
-    _panel->retry_strong();
+                    switches[2].boolValue != NO, switches[3].boolValue != NO});
   } else if ([method isEqualToString:@"threshold"]) {
     uint64_t sure = VoiceEar{}.sure;
     if (args && args != NSNull.null && (!number(args, sure) || sure > 100)) {

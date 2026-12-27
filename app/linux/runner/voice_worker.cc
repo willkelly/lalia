@@ -54,14 +54,6 @@ int64_t now_us() {
       .count();
 }
 
-#ifdef _WIN32
-// The measured gain can be negative. Reserve a value outside its range for
-// no voice (or no gain saved).
-int64_t tenths(float db) {
-  return std::isfinite(db) ? std::llround(db * 10) : INT32_MIN;
-}
-#endif
-
 // Why the sound of an open microphone broke off.
 enum Break { kDry, kBusy, kHole, kClocks, kBreaks };
 
@@ -157,9 +149,6 @@ class Worker {
     panel_.wakes(nullptr);
     close_output();
     tell_call();
-#ifdef _WIN32
-    log_noise(noise_state(), true);
-#endif
     lalia_device_destroy(device_);
   }
 
@@ -283,17 +272,13 @@ class Worker {
     if (hears_input()) return true;
     heard_ = input_.index;
     heard_device_ = input_.device;
-    // It would raise what the echo control leaves of the echo as well.
-    const auto remembered = effects_.echo ? std::nullopt : panel_.gain(source());
-    const float initial =
-        effects_.echo ? 0.f : remembered.value_or(LALIA_VOICE_FIRST_GAIN_DB);
-    apm_.reset(lalia_apm_create(!effects_.echo, !effects_.noise, !effects_.level,
-                                initial, noise_.get()));
-#ifdef _WIN32
-    if (apm_)
-      log({VoiceEvent::gain_start, elapsed_ms(),
-           {remembered.has_value(), tenths(initial)}});
-#endif
+    apm_.reset(lalia_apm_create(
+        !effects_.echo, !effects_.noise, !effects_.level,
+        // It would raise what the echo control leaves of the echo as well.
+        effects_.echo
+            ? 0
+            : panel_.gain(source()).value_or(LALIA_VOICE_FIRST_GAIN_DB),
+        noise_.get()));
     return apm_ != nullptr;
   }
 
@@ -308,13 +293,11 @@ class Worker {
 
   // Not even a press ends when a switch moves. Only what is done is shown.
   void follow_switches() {
-    const auto attempt = effects_.attempt;
     effects_ = panel_.chosen();
     if (apm_)
       lalia_apm_switch(apm_.get(), effects_.echo, effects_.noise,
                        effects_.level);
-    if (attempt != effects_.attempt) lalia_noise_turn(noise_.get(), false);
-    lalia_noise_turn(noise_.get(), effects_.wants_strong());
+    lalia_noise_turn(noise_.get(), effects_.noise);
     lalia_device_sure(device_, panel_.ear().sure / 100.f);
     lalia_device_echoes(device_, effects_.echo);
     lalia_device_positional(device_,
@@ -322,41 +305,15 @@ class Worker {
     panel_.show(effects_);
   }
 
-  int noise_state() const {
-    return effects_.wants_strong() ? lalia_noise_state(noise_.get()) : 4;
-  }
-
-#ifdef _WIN32
-  int64_t elapsed_ms() const { return (now_us() - joined_) / 1000; }
-
-  void log(const VoiceEvent& event) const {
-    if (log_.write) log_.write(&event);
-  }
-
-  void log_noise(int state, bool end) {
-    if (!log_.write) return;
-    const bool heard = effects_.wants_strong() && log_.heard(noise_.get());
-    if (!end && state == signs_.noise && heard == strong_heard_) return;
-    strong_heard_ = heard;
-    uint32_t us[4];
-    lalia_noise_slowest(noise_.get(), us);
-    log({end ? VoiceEvent::noise_end : VoiceEvent::noise, elapsed_ms(),
-         {state, heard, us[0], us[1], us[2], us[3]}});
-  }
-#endif
-
   void show_signs() {
     VoiceSigns now;
     if (state_.live) now.generation = state_.generation;
     if (state_.capture) now.request = state_.request;
     now.sending = state_.sending;
-    now.noise = noise_state();
-#ifdef _WIN32
-    log_noise(now.noise, false);
-#else
+    now.noise = lalia_noise_state(noise_.get());
     if (now.noise != signs_.noise) {
       constexpr const char* names[] = {"loading", "strong", "too slow",
-                                       "broken", "idle"};
+                                       "broken"};
       uint32_t us[4];
       lalia_noise_slowest(noise_.get(), us);
       message(
@@ -364,7 +321,6 @@ class Worker {
           "%u us)",
           names[now.noise], us[0], us[1], us[2], us[3]);
     }
-#endif
     if (now.generation && now.generation == signs_.generation)
       now.microphone = signs_.microphone;
     if (state_.capture && input_.open) {
@@ -429,11 +385,6 @@ class Worker {
       std::abort();
     }
 #endif
-#ifdef _WIN32
-    log({VoiceEvent::press, elapsed_ms(),
-         {press_.open, press_.block, press_.packet,
-          static_cast<int64_t>(press_.dropped)}});
-#else
     const auto ms = [](int64_t at) {
       return at < 0 ? std::string("never") : std::to_string(at) + " ms";
     };
@@ -445,7 +396,6 @@ class Worker {
             block.c_str(),
             press_.packet < 0 ? "no packet"
                               : ("first packet " + ms(press_.packet)).c_str());
-#endif
     call_.started += press_.dropped;
     press_ = {};
   }
@@ -456,19 +406,8 @@ class Worker {
     tell_breaks();
     gate_ = {};
     waiting_.clear();
-    if (input_.open && hears_input()) {
-      const auto name = effects_.level ? source() : std::string{};
-      const float measured = lalia_apm_gain(apm_.get());
-      if (effects_.level) panel_.learned(name, measured);
-#ifdef _WIN32
-      // A press without a word leaves the previous gain in the panel.
-      const auto saved = effects_.level && std::isfinite(measured)
-                             ? panel_.gain(name)
-                             : std::nullopt;
-      log({VoiceEvent::gain_end, elapsed_ms(),
-           {tenths(measured), tenths(saved.value_or(NAN))}});
-#endif
-    }
+    if (input_.open && hears_input() && effects_.level)
+      panel_.learned(source(), lalia_apm_gain(apm_.get()));
     if (apm_ && !lalia_apm_pause(apm_.get())) apm_.reset();
   }
 
@@ -920,12 +859,6 @@ class Worker {
     }
   };
 
-#ifdef _WIN32
-  // One worker per join, including any device changes or recoveries.
-  const int64_t joined_ = now_us();
-  const VoiceLog log_ = voice_log();
-  bool strong_heard_ = false;
-#endif
   MediaBus& bus_;
   VoicePanel& panel_;
   VoiceChoice wanted_;
@@ -936,7 +869,6 @@ class Worker {
   VoicePort opening_;
   std::optional<VoicePort> refused_;
   std::optional<VoiceSystem> tried_;
-  VoiceEffects effects_;
   // A choice of the person, or a chosen device that came back, waits for its
   // interruption of the call.
   bool chosen_ = false;
@@ -946,6 +878,7 @@ class Worker {
   bool asked_ = false;
   // The menu says less than what is known.
   bool stale_ = false;
+  VoiceEffects effects_;
   bool switching_ = false;
   VoiceSigns signs_;
   float loudest_ = 0;
@@ -987,7 +920,7 @@ class Worker {
   uint32_t heard_ = kNoDevice;
   VoiceDevice heard_device_{};
   Press press_;
-  // It loads on the first request for Strong and outlives the processors.
+  // It loads from the start, and outlives the processors that use it.
   std::unique_ptr<LaliaNoise, decltype(&lalia_noise_destroy)> noise_{
       lalia_noise_create(nullptr, now_us), lalia_noise_destroy};
   std::unique_ptr<LaliaApm, decltype(&lalia_apm_destroy)> apm_{

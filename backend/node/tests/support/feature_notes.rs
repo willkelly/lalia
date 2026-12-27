@@ -193,10 +193,6 @@ fn key((chat, note): Id) -> Key {
 }
 
 fn notes(tape: &Inputs) -> BTreeMap<Id, Note> {
-    notes_in(tape, Order::Signed)
-}
-
-fn notes_in(tape: &Inputs, order: Order) -> BTreeMap<Id, Note> {
     let mut notes = BTreeMap::<_, Note>::new();
     for ((chat, id), item, value) in of_feature(tape, FeatureLabel::Notes) {
         if let Some((note, stamp)) = later(value) {
@@ -216,7 +212,7 @@ fn notes_in(tape: &Inputs, order: Order) -> BTreeMap<Id, Note> {
         });
     }
     for note in notes.values_mut() {
-        note.0.sort_by_key(|w| (w.stamp, order.rank(w.key)));
+        note.0.sort_by_key(|w| (w.stamp, w.key));
     }
     notes
 }
@@ -275,75 +271,8 @@ impl Exchange for NotesFeature {
     ];
     const NAMES_VERSION: bool = true;
     const COMMANDS: &'static [&'static str] = COMMANDS;
-    const RULES: &'static [CommandRule] = {
-        use Reference::Change;
-        const ON_NOTE: Reference = Change(Writers::Anyone, Deleted::Allow);
-        &[
-            rule("new", Reference::New, &["text"]),
-            rule(
-                "edit",
-                ON_NOTE,
-                &[
-                    "note",
-                    "entries",
-                    "at",
-                    "out",
-                    "text",
-                    "base",
-                    "fingerprint",
-                ],
-            ),
-            rule("delete", ON_NOTE, &["note"]),
-            rule("restore", ON_NOTE, &["note"]),
-        ]
-    };
     fn command(command: &NoteCommand) -> &'static str {
         name_command(command)
-    }
-    fn others(req: &Request) -> Vec<(&'static str, Request, bool)> {
-        use NoteCommand::{Delete, Edit, New, Restore};
-        let with = |field, change: fn(&mut Request)| {
-            let mut other = req.clone();
-            change(&mut other);
-            (field, other, false)
-        };
-        let note = || {
-            with("note", |r| match &mut r.command {
-                Edit { note, .. } | Delete { note } | Restore { note } => change_target(note),
-                New { .. } => unreachable!(),
-            })
-        };
-        let text = || {
-            with("text", |r| match &mut r.command {
-                New { text } | Edit { text, .. } => text.push('!'),
-                Delete { .. } | Restore { .. } => unreachable!(),
-            })
-        };
-        match req.command {
-            New { .. } => vec![text()],
-            Delete { .. } | Restore { .. } => vec![note()],
-            Edit { .. } => vec![
-                note(),
-                with("entries", |r| {
-                    if let Edit { entries, .. } = &mut r.command {
-                        entries.push(r.id);
-                    }
-                }),
-                with("at", |r| {
-                    if let Edit { at, .. } = &mut r.command {
-                        *at ^= 1;
-                    }
-                }),
-                with("out", |r| {
-                    if let Edit { out, .. } = &mut r.command {
-                        *out ^= 1;
-                    }
-                }),
-                text(),
-                with("base", |r| r.base.as_mut().unwrap().0 ^= 1),
-                with("fingerprint", |r| r.base.as_mut().unwrap().1[0] ^= 1),
-            ],
-        }
     }
     fn choose(
         mut pick: Pick,
@@ -579,28 +508,9 @@ impl Exchange for NotesFeature {
             write_error: next.is_none().then_some(saved::Refusal::StampOverflow),
         }
     }
-}
-
-impl Reader for NotesFeature {
-    type Row = NoteRow;
-    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
-        Some(later(payload).map_or_else(|| meaning(payload).1, |(_, at)| at))
-    }
-    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> NoteRow {
-        assert_eq!(r.unread, 0);
-        assert_eq!(r.place, r.stamp);
-        assert!(r.parent.is_none());
-        NoteRow {
-            place: r.place,
-            time: r.time,
-            deleted: r.status == ItemStatus::Deleted,
-            data: decode(&r.data).unwrap(),
-            text: r.text.clone().unwrap(),
-        }
-    }
-    fn project_in(tape: &Inputs, _: Option<AuthorId>, order: Order) -> Projection<NoteRow> {
+    fn project(tape: &Inputs, _: Option<AuthorId>) -> Projection<NoteRow> {
         let mut rows = Items::new();
-        for (id, note) in notes_in(tape, order) {
+        for (id, note) in notes(tape) {
             rows.entry(id.0).or_default().push((key(id), note.row()));
         }
         for list in rows.values_mut() {
@@ -627,8 +537,12 @@ impl Reader for NotesFeature {
     }
 }
 
-impl EncodeRequest for NotesFeature {
+impl DecodeRow for NotesFeature {
+    type Row = NoteRow;
     type Request = Request;
+    fn wire_stamp(_: MessageRef, payload: &[u8]) -> Option<i64> {
+        Some(later(payload).map_or_else(|| meaning(payload).1, |(_, at)| at))
+    }
     fn action(req: &Request) -> Action {
         (
             req.chat,
@@ -658,6 +572,18 @@ impl EncodeRequest for NotesFeature {
             NoteRefuse::NoBeginning | NoteRefuse::Outside | NoteRefuse::EncodeFailed => {
                 panic!("unexpected feature refusal {reason:?}")
             }
+        }
+    }
+    fn row(r: &sql::Item, _: &[(Id, Key, Membership)]) -> NoteRow {
+        assert_eq!(r.unread, 0);
+        assert_eq!(r.place, r.stamp);
+        assert!(r.parent.is_none());
+        NoteRow {
+            place: r.place,
+            time: r.time,
+            deleted: r.status == ItemStatus::Deleted,
+            data: decode(&r.data).unwrap(),
+            text: r.text.clone().unwrap(),
         }
     }
 }

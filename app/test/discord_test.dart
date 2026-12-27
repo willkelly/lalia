@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, kSecondaryButton;
-import 'package:flutter/material.dart' show SizedBox, Text;
+import 'package:flutter/material.dart' show SizedBox, Text, TextField;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ import 'package:lalia/ui/theme.dart';
 import 'support/app.dart';
 import 'support/hegel.dart';
 import 'support/room.dart' show checkReach, pressKey, tabTo;
+import 'support/time_zone.dart';
 import 'support/wire.dart';
 
 const _chat = '#general';
@@ -1218,6 +1220,104 @@ void main() {
   );
 
   testWidgets(
+    'a zone notice keeps the selected rows, bottom line and focused draft',
+    (t) async {
+      final wire = Wire(ReferenceMachine())..hold = true;
+      var zone = 0;
+      final midnight = DateTime.utc(2026, 12, 15).millisecondsSinceEpoch;
+      final store = await pumpApp(
+        t,
+        core: wire,
+        calendarOffset: (_) => zone,
+        wallClock: () => midnight + 5 * Duration.millisecondsPerDay,
+      );
+      store.dispatch(
+        _snapshot([
+          {..._post, 'ts': midnight - 1},
+          {..._native.toJson(), 'ts': midnight},
+        ]),
+      );
+      store.dispatch(const SelectChat(_chat));
+      await t.pumpAndSettle();
+      final input = t.widget<TextField>(composer(_chat));
+      const draft = TextEditingValue(
+        text: 'to ni',
+        selection: TextSelection.collapsed(offset: 5),
+      );
+      t.testTextInput.updateEditingValue(draft);
+      await t.pumpAndSettle();
+      final copies = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copies.add(call.arguments['text']);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(desktopPaths, (call) async {
+        fail('Unexpected path request: ${call.method}');
+      });
+      final modifier = defaultTargetPlatform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      Future<void> copy({bool taken = true}) async {
+        await t.sendKeyDownEvent(modifier);
+        expect(await t.sendKeyDownEvent(LogicalKeyboardKey.keyC), taken);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.keyC);
+        await t.sendKeyUpEvent(modifier);
+        await t.pump();
+      }
+
+      const monday = 'Monday, 14 December 2026';
+      const tuesday = 'Tuesday, 15 December 2026';
+      const utc = '23:59 [Sam] Hello\n-- $tuesday --\n00:00 <Sam> Native';
+      const east = '00:59 [Sam] Hello\n01:00 <Sam> Native';
+      final last = find.text('Native');
+      final bottom = t.getBottomLeft(last).dy;
+      final drag = await t.startGesture(
+        t.getCenter(last),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(t.getCenter(find.text('Hello')));
+      await drag.up();
+      await drag.removePointer();
+      await t.pump();
+      await copy();
+      expect(copies, [utc]);
+
+      Future<void> change(int offset, TextEditingValue value) async {
+        zone = offset;
+        await signalZone(t);
+        await t.pumpAndSettle();
+        expect(find.text(monday), zone == 0 ? findsOneWidget : findsNothing);
+        expect(find.text(tuesday), findsOneWidget);
+        expect(find.text(zone == 0 ? '23:59' : '00:59'), findsOneWidget);
+        expect(find.text(zone == 0 ? '00:00' : '01:00'), findsOneWidget);
+        expect(t.getBottomLeft(last).dy, closeTo(bottom, 0.1));
+        expect(input.focusNode!.hasPrimaryFocus, isTrue);
+        expect(input.controller!.value, value);
+      }
+
+      await change(Duration.millisecondsPerHour, draft);
+      expect(copies, [utc]);
+      await copy();
+      expect(copies, [utc, east]);
+      final preview = draft.copyWith(
+        composing: const TextRange(start: 3, end: 5),
+      );
+      t.testTextInput.updateEditingValue(preview);
+      await change(0, preview);
+      await copy(taken: false);
+      expect(copies, [utc, east]);
+      t.testTextInput.updateEditingValue(draft);
+      await copy();
+      expect(copies, [utc, east, utc]);
+      expect(wire.ops('submit'), isEmpty);
+    },
+    variant: zonePlatforms,
+  );
+
+  testWidgets(
     'midnight dividers follow prepends and the live zone without shifting a drag',
     (t) async {
       final wire = Wire(ReferenceMachine())..hold = true;
@@ -1319,14 +1419,7 @@ void main() {
       await copy();
       expect(copied, expected);
       zone = Duration.millisecondsPerHour;
-      Future<void> refreshZone() => messenger.handlePlatformMessage(
-        desktopPaths.name,
-        desktopPaths.codec.encodeMethodCall(
-          const MethodCall('timeZoneChanged'),
-        ),
-        null,
-      );
-      await refreshZone();
+      await signalZone(t);
       await t.pumpAndSettle();
       expect(find.text(monday), findsNothing);
       expect(find.text(tuesday), findsOneWidget);
@@ -1346,7 +1439,7 @@ void main() {
       await t.pump();
       expect(primary, '01:00 <Sam> Native');
       zone = 0;
-      await refreshZone();
+      await signalZone(t);
       await t.pumpAndSettle();
       expect(primary, '00:00 <Sam> Native');
       expect(copied, '00:59 [Sam] Hello\n01:00 <Sam> Native');

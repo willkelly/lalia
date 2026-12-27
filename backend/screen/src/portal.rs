@@ -1,19 +1,21 @@
 //! A screen or a window that the person picks in their desktop's own dialog.
 use std::io;
 
-use moq_video::{FrameRate, capture};
+#[cfg(feature = "capture")]
+use moq_video::FrameRate;
+use moq_video::capture;
 
-use crate::desk::{Capture, Refused, Source};
-#[cfg(windows)]
-use crate::program::wgc_failure;
+use crate::desk::Capture;
+#[cfg(feature = "capture")]
+use crate::desk::{Refused, Source};
 use crate::{Image, IoFuture, Setting};
 
 /// Each one asks. A saved permission is never used, so nothing opens without
 /// a click.
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 pub struct Portal;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "capture", target_os = "linux"))]
 impl Source for Portal {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
@@ -42,30 +44,24 @@ impl Source for Portal {
 
 /// The Windows picker returns the item itself. It gives neither a window
 /// handle nor a process, so never guess whose sound to share from its title.
-#[cfg(windows)]
+#[cfg(all(feature = "capture", windows))]
 pub struct Wgc;
 
-#[cfg(windows)]
+#[cfg(all(feature = "capture", windows))]
 impl Source for Wgc {
     fn open(self: Box<Self>) -> IoFuture<'static, Result<Box<dyn Capture>, Refused>> {
         Box::pin(async {
             let rate = FrameRate::new(Setting::NORMAL.per_second, 1).map_err(io::Error::other)?;
-            let owner = std::env::var(crate::program::PICKER_OWNER)
-                .ok()
-                .and_then(|value| {
-                    let (pid, window) = value.split_once(':')?;
-                    Some((pid.parse().ok()?, window.parse().ok()?))
-                });
-            let picked = capture::open_picked(rate, owner).await;
-            Ok(match picked.map_err(wgc_failure)? {
-                Some(stream) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
-                None => Err(Refused::Cancelled),
+            Ok(match capture::open_picked(rate).await {
+                Ok(Some(stream)) => Ok(Box::new(Open(stream)) as Box<dyn Capture>),
+                Ok(None) => Err(Refused::Cancelled),
+                Err(error) => Err(Refused::Failed(error.to_string())),
             })
         })
     }
 }
 
-struct Open(capture::Stream);
+pub(super) struct Open(pub(super) capture::Stream);
 
 impl Capture for Open {
     fn size(&self) -> (u32, u32) {
@@ -78,15 +74,12 @@ impl Capture for Open {
 
     fn next(&mut self) -> IoFuture<'_, Option<Image>> {
         Box::pin(async {
-            let frame = self.0.read().await;
-            #[cfg(windows)]
-            return Ok(frame.map_err(wgc_failure)?.map(Image::wgc));
-            #[cfg(target_os = "linux")]
-            Ok(frame.map_err(io::Error::other)?.map(Image::captured))
+            let frame = self.0.read().await.map_err(io::Error::other)?;
+            Ok(frame.map(Image::captured))
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "capture", target_os = "linux"))]
     fn window(&self) -> Option<IoFuture<'static, Option<u32>>> {
         let node = self.0.window()?;
         Some(Box::pin(async move {

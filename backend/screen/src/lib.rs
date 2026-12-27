@@ -27,10 +27,16 @@ mod desk;
 #[cfg(feature = "drawn")]
 mod drawn;
 mod feed;
+#[cfg(all(feature = "mac-picker", any(target_os = "macos", test)))]
+mod mac;
 #[cfg(all(feature = "codec", unix))]
 mod niri;
 mod patience;
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
+mod picked;
+#[cfg(any(
+    all(feature = "capture", any(target_os = "linux", windows)),
+    all(feature = "mac-picker", any(target_os = "macos", test))
+))]
 mod portal;
 #[cfg(feature = "codec")]
 mod program;
@@ -47,9 +53,12 @@ pub use desk::{Capture, Desk, Refused, Source};
 #[cfg(feature = "drawn")]
 pub use drawn::Drawn;
 pub use feed::Feed;
+#[cfg(all(feature = "mac-picker", target_os = "macos"))]
+pub use mac::MacSource;
 #[cfg(all(feature = "codec", unix))]
 pub use niri::window_process;
 pub use patience::PATIENCE;
+pub use picked::{PickedApp, PickedPcm, PickedSound, PickedSource, SoundGate};
 #[cfg(all(feature = "capture", target_os = "linux"))]
 pub use portal::Portal;
 #[cfg(all(feature = "capture", windows))]
@@ -123,6 +132,18 @@ pub trait Screen: Send + Sync {
     /// Open the picker, and then capture until the sender of `demand` is
     /// gone. That also closes the picker.
     fn share(&self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>);
+
+    /// A source with its own sound supplies a fresh handle for this share.
+    /// Others keep their existing sound chooser, if any.
+    fn share_with_sound(
+        &self,
+        demand: watch::Receiver<Demand>,
+        out: mpsc::Sender<Captured>,
+    ) -> Option<PickedSound> {
+        self.share(demand, out);
+        None
+    }
+
     /// Put the pictures into the feed until their sender is gone, and answer
     /// each one, also those that are skipped after a refused one.
     fn show(&self, pictures: mpsc::Receiver<Picture>, feed: Arc<Feed>, out: mpsc::Sender<Decoded>);

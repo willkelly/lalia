@@ -175,10 +175,12 @@ class DraftController extends TextEditingController {
   }
 }
 
+TextEditingController? get focusedController => primaryFocus?.context
+    ?.findAncestorWidgetOfExactType<EditableText>()
+    ?.controller;
+
 DraftController? get _focusedDraft {
-  final input = primaryFocus?.context
-      ?.findAncestorWidgetOfExactType<EditableText>();
-  final c = input?.controller;
+  final c = focusedController;
   return c is DraftController ? c : null;
 }
 

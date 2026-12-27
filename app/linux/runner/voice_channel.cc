@@ -33,8 +33,8 @@ FlValue* menu(const VoiceMenu& current) {
   fl_value_append_take(result, fl_value_new_int(current.input));
   const auto& effects = current.effects;
   auto* switches = fl_value_new_list();
-  for (bool on : {effects.echo, effects.noise, effects.level, effects.positional,
-                  effects.strong})
+  for (bool on :
+       {effects.echo, effects.noise, effects.level, effects.positional})
     fl_value_append_take(switches, fl_value_new_bool(on));
   fl_value_append_take(result, switches);
   const auto speaker = current.outputs.find(current.plays);
@@ -88,11 +88,11 @@ bool apply(VoicePanel& panel, FlValue* args) {
 
 bool switches(FlValue* args, VoiceEffects& effects) {
   bool* const fields[] = {&effects.echo, &effects.noise, &effects.level,
-                          &effects.positional, &effects.strong};
+                          &effects.positional};
   if (fl_value_get_type(args) != FL_VALUE_TYPE_LIST ||
-      fl_value_get_length(args) != 5)
+      fl_value_get_length(args) != 4)
     return false;
-  for (size_t i = 0; i < 5; ++i) {
+  for (size_t i = 0; i < 4; ++i) {
     auto* field = fl_value_get_list_value(args, i);
     if (fl_value_get_type(field) != FL_VALUE_TYPE_BOOL) return false;
     *fields[i] = fl_value_get_bool(field);
@@ -222,13 +222,6 @@ struct Channel {
         return;
       }
       self.panel->choose(effects);
-    } else if (g_str_equal(method, "tryStrong")) {
-      if (fl_value_get_type(args) != FL_VALUE_TYPE_NULL) {
-        fl_method_call_respond_error(call, "invalid", nullptr, nullptr,
-                                     nullptr);
-        return;
-      }
-      self.panel->retry_strong();
     } else if (g_str_equal(method, "threshold")) {
       // Null leaves it to the app.
       const bool own = fl_value_get_type(args) == FL_VALUE_TYPE_INT;
@@ -248,10 +241,7 @@ struct Channel {
     } else if (g_str_equal(method, "joined")) {
       VoiceLines lines;
       const bool taken = self.watch && take(args, lines);
-      if (taken) {
-        self.panel->await_effects();
-        self.runner.start(lines);
-      }
+      if (taken) self.runner.start(lines);
       result = fl_value_new_bool(taken);
     } else {
       fl_method_call_respond_not_implemented(call, nullptr);

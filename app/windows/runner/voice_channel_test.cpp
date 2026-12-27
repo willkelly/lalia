@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <mutex>
 #include <thread>
-#include <variant>
 
 namespace {
 using List = flutter::EncodableList;
@@ -97,24 +96,13 @@ void Panel() {
     app.Call("levels", Value(false));
     Check(!panel->ear().levels, "levels off");
 
-    const List legacy{Value(true), Value(true), Value(false), Value(true)};
-    List switches = legacy;
-    switches.emplace_back(false);
-    app.Call("effects", Value(switches));
-    Check(panel->chosen() == VoiceEffects{true, true, false, true, false},
-          "light noise suppression");
-    app.Invalid("effects", Value(legacy));
-    app.Invalid("tryStrong", Value(false));
-    app.Invalid("tryStrong", Value(List{}));
-    app.Call("tryStrong");
-    app.Invalid("effects", Value());
+    const Value switches(
+        List{Value(true), Value(false), Value(false), Value(true)});
+    app.Call("effects", switches);
     app.Invalid("effects", Value(List{Value(true)}));
     app.Invalid("effects",
                 Value(List{Value(false), Value(true), Value(true), Value(0)}));
-    app.Invalid("effects", Value(List{Value(false), Value(true), Value(true),
-                                      Value(false), Value(1)}));
-    app.Invalid("effects", Value(List(6, Value(true))));
-    Check(panel->chosen() == VoiceEffects{true, true, false, true, false},
+    Check(panel->chosen() == VoiceEffects{true, false, false, true},
           "keep effects");
 
     VoiceMenu menu;
@@ -141,7 +129,7 @@ void Panel() {
     Check(posts == 2 && app.sent.empty(), "coalesce changes");
     const Value devices(List{
         Value(int64_t{1}), Value(kJoin), Value(kDefault), Value(kAbsent),
-        Value(switches), Value(1),
+        switches, Value(1),
         Value(List{
             Value(List{Value(int64_t{6}), Value("Écoute"), Value("USB")})}),
         Value(List{Value(List{Value(int64_t{7}), Value("声"), Value("")})}),
@@ -166,25 +154,6 @@ void Panel() {
     app.Call("signs");
     Check(app.sent == std::vector<Bytes>(expected.begin() + 1, expected.end()),
           "new listener");
-    app.sent.clear();
-    signs.level = -1;
-    signs.noise = 4;
-    panel->sign(signs);
-    channel.Changed();
-    Check(app.sent == std::vector<Bytes>{
-                          app.Message("noise", Value(List{Value(4)}))},
-          "idle noise state");
-
-    app.sent.clear();
-    switches.back() = Value(true);
-    app.Call("effects", Value(switches));
-    panel->show(panel->chosen());
-    channel.Changed();
-    auto changed = std::get<List>(devices);
-    changed[4] = Value(switches);
-    Check(app.sent ==
-              std::vector<Bytes>{app.Message("devices", Value(changed))},
-          "strong alone updates devices at the same revision");
 
     const auto apply = [&](int64_t generation, int revision, int64_t input,
                            bool accepted) {
@@ -315,15 +284,8 @@ void Joins() {
 }
 }  // namespace
 
-#ifdef _WIN32
-void VoiceSettingsTest();
-#endif
-
 int main() {
   Panel();
   Joins();
-#ifdef _WIN32
-  VoiceSettingsTest();
-#endif
   std::puts("Windows voice channel: methods, notices and joins passed");
 }

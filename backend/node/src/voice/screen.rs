@@ -11,10 +11,11 @@ use lalia_proto::link::Handle;
 use lalia_proto::live::{Event, Live, Pictures, Wanted};
 use lalia_proto::note::Kind;
 use lalia_screen::{Feed, Group, Header, IoFuture, Lane, Reader, Said, Screen, Share, Watch};
+use lalia_screen::{PickedApp, PickedSound};
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncWrite;
 use tokio::runtime;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::link_io::{OneWay, Socket};
 
@@ -60,6 +61,7 @@ pub(super) struct Screens {
     screen: Arc<dyn Screen>,
     said: mpsc::UnboundedSender<FromScreen>,
     share: Option<(u64, Share<Handle>)>,
+    picks: Option<watch::Receiver<Option<PickedApp>>>,
     watch: Option<(Stream, Watch)>,
     watched: Watched,
 }
@@ -74,10 +76,26 @@ impl Screens {
             screen,
             said,
             share: None,
+            picks: None,
             watch: None,
             watched,
         };
         (new, says)
+    }
+
+    pub fn picker(&self) -> Option<PickedSound> {
+        self.share.as_ref()?.1.picked_sound()
+    }
+
+    /// A new owner, retirement or audio failure. Read the latest state in
+    /// settle, also on the first picture if an offer preceded it.
+    pub async fn changed(&mut self) {
+        if let Some(picks) = &mut self.picks
+            && picks.changed().await.is_ok()
+        {
+            return;
+        }
+        std::future::pending().await
     }
 
     /// `path` finds the one of a Link.
@@ -95,6 +113,7 @@ impl Screens {
                 let share = Share::start(&self.screen, &runtime, mine.number, stream, say);
                 (stream, share)
             });
+            self.picks = self.picker().map(|picker| picker.subscribe());
         }
         if let Some((_, share)) = &self.share {
             let lane = |&link| Some((link, Arc::new(path(link)?) as Arc<dyn Lane>));

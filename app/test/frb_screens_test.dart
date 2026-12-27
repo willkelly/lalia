@@ -2,7 +2,6 @@
 // come from outside and a test clock would not let them in.
 import 'dart:io';
 
-import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
@@ -15,7 +14,6 @@ import 'package:lalia/ui/desktop_files.dart' show desktopPaths;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/path.dart' show selectionProblem;
 import 'package:lalia/ui/store.dart';
 
 import 'support/app.dart';
@@ -37,17 +35,6 @@ class _Asked extends HttpOverrides {
     times++;
     return super.createHttpClient(context);
   }
-}
-
-class _Files extends FileSelectorPlatform {
-  late String chosen;
-
-  @override
-  Future<List<XFile>> openFiles({
-    List<XTypeGroup>? acceptedTypeGroups,
-    String? initialDirectory,
-    String? confirmButtonText,
-  }) async => [XFile(chosen)];
 }
 
 void main() {
@@ -344,21 +331,14 @@ void main() {
     final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
     final other = Store(bob, clientId: 'bob');
     final messenger = tester.binding.defaultBinaryMessenger;
-    final before = FileSelectorPlatform.instance;
-    final files = _Files();
-    if (Platform.isWindows) {
-      FileSelectorPlatform.instance = files;
-    } else {
-      messenger.setMockMethodCallHandler(
-        desktopPaths,
-        (call) async => call.method == 'openFiles' ? [files.chosen] : null,
-      );
-    }
+    String? chosen;
+    messenger.setMockMethodCallHandler(
+      desktopPaths,
+      (call) async => call.method == 'openFiles' ? [?chosen] : null,
+    );
     final paperclip = byId(ident('attach', _general));
-    // The real temporary path must pass the chooser's platform checks.
-    debugDefaultTargetPlatformOverride = Platform.isWindows
-        ? TargetPlatform.windows
-        : TargetPlatform.linux;
+    // As in the packed app.
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     try {
       var core = alice;
       for (final start in ['first', 'second', 'third']) {
@@ -372,9 +352,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(paperclip, findsOneWidget, reason: '$start start');
         final name = '$start list.txt';
-        files.chosen = '${root.path}${Platform.pathSeparator}$name';
-        expect(selectionProblem([files.chosen]), isNull);
-        await File(files.chosen).writeAsString(start);
+        chosen = '${root.path}/$name';
+        await File(chosen).writeAsString(start);
         await clickButton(tester, ident('attach', _general));
         await until(mine, (s) => s.waitingFiles(_general).isNotEmpty);
         await tester.pumpAndSettle();
@@ -405,11 +384,7 @@ void main() {
       }
     } finally {
       debugDefaultTargetPlatformOverride = null;
-      if (Platform.isWindows) {
-        FileSelectorPlatform.instance = before;
-      } else {
-        messenger.setMockMethodCallHandler(desktopPaths, null);
-      }
+      messenger.setMockMethodCallHandler(desktopPaths, null);
     }
     await other.core.close();
     other.dispose();

@@ -15,6 +15,10 @@ use crate::sync::folders::walk::Place;
 
 #[cfg(windows)]
 mod publish;
+#[cfg(target_os = "macos")]
+mod quarantine;
+#[cfg(target_os = "macos")]
+use quarantine::finish_part;
 #[cfg(windows)]
 mod windows;
 
@@ -226,15 +230,17 @@ impl Files {
             path
         };
         self.export(node, &row.file, &part).await?;
-        // A test can occupy the zone stream after the export has made the part.
-        #[cfg(all(test, windows))]
+        // A test can occupy the Internet mark on the unfinished copy.
+        #[cfg(all(test, any(windows, target_os = "macos")))]
         self.before_copy();
         let finish = node.tasks.blocking({
             let source = part.clone();
             move || finish_part(&source)
         });
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         finish.await??;
+        #[cfg(target_os = "macos")]
+        let marked = Arc::new(finish.await??);
         #[cfg(windows)]
         let (mut file, origin) = finish.await??;
         // The disk may have gone before the part began. From here on only the
@@ -267,11 +273,15 @@ impl Files {
             let (copy, files) = (target.clone(), self.clone());
             #[cfg(windows)]
             let source = part.clone();
+            #[cfg(target_os = "macos")]
+            let check = marked.clone();
             let moved = node
                 .tasks
                 .blocking(move || {
                     #[cfg(unix)]
                     let written = Written::of(&file)?;
+                    #[cfg(target_os = "macos")]
+                    check.verify(written.place)?;
                     #[cfg(windows)]
                     let written = windows::pin(&source, &file, origin);
                     #[cfg(unix)]
@@ -588,7 +598,7 @@ fn finish_part(path: &Path) -> std::io::Result<(std::fs::File, Origin)> {
     Ok((file, origin))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn finish_part(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let file = std::fs::OpenOptions::new().write(true).open(path)?;
@@ -947,7 +957,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn a_refused_internet_zone_allows_saving_elsewhere() {
         let dir = tempfile::tempdir().unwrap();
@@ -955,11 +965,17 @@ mod tests {
         let (from, key) = ask_for_letter(&node, dir.path()).await;
         let chat = key.chat;
         let part = from.join(part_name(&key));
-        let mut zone = part.as_os_str().to_owned();
-        zone.push(":Zone.Identifier");
         let (send, mut made) = tokio::sync::oneshot::channel();
+        let source = part.clone();
         node.before_next_copy(move || {
-            let occupied = fs::write(zone, b"[ZoneTransfer]\r\nZoneId=0\r\n");
+            #[cfg(windows)]
+            let occupied = {
+                let mut zone = source.into_os_string();
+                zone.push(":Zone.Identifier");
+                fs::write(zone, b"[ZoneTransfer]\r\nZoneId=0\r\n")
+            };
+            #[cfg(target_os = "macos")]
+            let occupied = finish_part(&source).map(drop);
             send.send(occupied).ok();
         });
         deliver_letter(&node, chat).await;
@@ -987,9 +1003,13 @@ mod tests {
         let to = dir.path().join("other");
         fs::create_dir(&to).unwrap();
         fs::write(to.join("letter.txt"), b"mine").unwrap();
-        let mine = to.join("letter.txt:Zone.Identifier");
-        let old = b"[ZoneTransfer]\r\nZoneId=2\r\n";
-        fs::write(&mine, old).unwrap();
+        #[cfg(windows)]
+        let (mine, old) = {
+            let mine = to.join("letter.txt:Zone.Identifier");
+            let old = b"[ZoneTransfer]\r\nZoneId=2\r\n";
+            fs::write(&mine, old).unwrap();
+            (mine, old)
+        };
         let choice = SaveTo {
             folder: to.to_str().unwrap().to_owned(),
             is_own: false,
@@ -1001,11 +1021,20 @@ mod tests {
         node.files_rest().await.unwrap();
         let saved = to.join("letter (2).txt");
         assert_eq!(node.files(&[chat])[0].1, FileState::Saved(saved.clone()));
-        assert_eq!(fs::read(saved).unwrap(), LETTER);
-        let mark = to.join("letter (2).txt:Zone.Identifier");
-        assert_eq!(fs::read(mark).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(fs::read(&saved).unwrap(), LETTER);
+        #[cfg(windows)]
+        {
+            let mark = to.join("letter (2).txt:Zone.Identifier");
+            assert_eq!(fs::read(mark).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+            assert_eq!(fs::read(mine).unwrap(), old);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mark = quarantine::read(&fs::File::open(saved).unwrap()).unwrap();
+            assert!(mark.starts_with(b"0081;") && mark.ends_with(b";Lalia;"));
+            assert!(quarantine::read(&fs::File::open(to.join("letter.txt")).unwrap()).is_err());
+        }
         assert_eq!(fs::read(to.join("letter.txt")).unwrap(), b"mine");
-        assert_eq!(fs::read(mine).unwrap(), old);
         assert_eq!(fs::read_dir(to).unwrap().count(), 2);
         node.shutdown().await.unwrap();
     }

@@ -7,26 +7,8 @@
 #include <variant>
 
 #ifdef LALIA_VOICE
-#include "core_library.h"
-#include "strong.h"
-#include "voice_settings.h"
 #include "voice_worker.h"
 #include "wasapi_sound.h"
-#include "wasapi_events.h"
-
-// TakeVoice pinned this instance before starting the worker.
-void wasapi::mic_failure(MicStage stage, HRESULT result) {
-  using Log = void (*)(uint32_t, uint32_t);
-  static const auto log = reinterpret_cast<Log>(
-      GetProcAddress(PinnedCore(), "lalia_log_microphone"));
-  if (log) log(static_cast<uint32_t>(stage), static_cast<uint32_t>(result));
-}
-
-VoiceLog voice_log() {
-  static const auto write = reinterpret_cast<VoiceLog::Write>(
-      GetProcAddress(PinnedCore(), "lalia_log_voice"));
-  return {write, lalia_noise_heard};
-}
 #endif
 
 namespace {
@@ -34,12 +16,26 @@ using List = flutter::EncodableList;
 using Value = flutter::EncodableValue;
 
 #ifdef LALIA_VOICE
+// Dart loads the API before the first join. Keep that same module alive
+// for the callbacks on both lines, even during engine shutdown.
 bool TakeVoice(uint64_t session, uint64_t join, VoiceLines& lines) {
   using TakeSound = bool (*)(uint64_t, uint64_t, LaliaLine*);
-  const auto core = PinnedCore();
-  if (!core) return false;
-  static const auto take =
-      reinterpret_cast<TakeSound>(GetProcAddress(core, "lalia_take_voice"));
+  static const auto take = []() -> TakeSound {
+    HMODULE core = nullptr;
+    constexpr auto pin = GET_MODULE_HANDLE_EX_FLAG_PIN;
+    constexpr auto path = L"LALIA_API_LIB";
+    std::wstring name(GetEnvironmentVariableW(path, nullptr, 0), L'\0');
+    if (!name.empty()) {
+      const auto size = GetEnvironmentVariableW(
+          path, name.data(), static_cast<DWORD>(name.size()));
+      if (size && size < name.size())
+        GetModuleHandleExW(pin, name.c_str(), &core);
+    }
+    if (!core && !GetModuleHandleExW(pin, L"lalia_api.dll", &core))
+      return nullptr;
+    return reinterpret_cast<TakeSound>(
+        GetProcAddress(core, "lalia_take_voice"));
+  }();
   return take && take(session, join, lines.data());
 }
 #endif
@@ -69,8 +65,7 @@ List Menu(const VoiceMenu& menu) {
           Number(menu.output),
           Number(menu.input),
           Value(List{Value(effects.echo), Value(effects.noise),
-                     Value(effects.level), Value(effects.positional),
-                     Value(effects.strong)}),
+                     Value(effects.level), Value(effects.positional)}),
           Value(waits  ? 0
                 : mono ? 1
                        : 2),
@@ -117,11 +112,8 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger, HWND window,
           messenger, panel,
           [window] { return PostMessageW(window, kChanged, 0, 0) != 0; },
           TakeVoice,
-          [bus, panel, ini = VoiceIni{VoiceIniPath()}](
-              const VoiceLines& lines) mutable {
-            const auto read = ini.recall(*panel);
+          [bus, panel](const VoiceLines& lines) {
             voice_run(lines, bus, panel, *wasapi_sound());
-            if (read) panel->write_down(read);
           }) {}
 #endif
 
@@ -151,10 +143,7 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger,
       VoiceLines lines;
       const bool taken = !draining_ && Numbers(args, ids) && ids[0] && ids[1] &&
                          take(ids[0], ids[1], lines);
-      if (taken) {
-        panel_->await_effects();
-        runner_.start(lines);
-      }
+      if (taken) runner_.start(lines);
       return result->Success(Value(taken));
     }
     if (method == "devices")
@@ -171,16 +160,12 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger,
       told_ = {};
       Signs();
     } else if (method == "effects") {
-      if (!args || args->size() != 5) return result->Error("invalid");
+      if (!args || args->size() != 4) return result->Error("invalid");
       for (const auto& item : *args)
         if (!std::holds_alternative<bool>(item))
           return result->Error("invalid");
       panel_->choose({std::get<bool>((*args)[0]), std::get<bool>((*args)[1]),
-                      std::get<bool>((*args)[2]), std::get<bool>((*args)[3]),
-                      std::get<bool>((*args)[4])});
-    } else if (method == "tryStrong") {
-      if (arg && !arg->IsNull()) return result->Error("invalid");
-      panel_->retry_strong();
+                      std::get<bool>((*args)[2]), std::get<bool>((*args)[3])});
     } else if (method == "threshold") {
       const auto sure = !arg || arg->IsNull()
                             ? VoiceEar{}.sure

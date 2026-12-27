@@ -1,5 +1,5 @@
 # Builds the desktop apps and starts them. By hand only: Actions, "Desktop
-# apps", "Run workflow". It signs nothing and publishes nothing. The apps are
+# apps", "Run workflow". Only ad hoc signatures on macOS. The apps are
 # artifacts of the run and are deleted after a week.
 name: Desktop apps
 
@@ -9,7 +9,11 @@ on:
       release:
         description: Number and version of a release, like "7 0.3.0". Empty for a build without updates.
       windows_voice:
-        description: Windows voice and films. Build only this x64 trial and leave release empty.
+        description: Build only the experimental Windows x64 voice app. Leave release empty.
+        type: boolean
+        default: false
+      macos_media:
+        description: Build only the experimental Mac voice and film app. Leave release empty and Windows voice off.
         type: boolean
         default: false
 
@@ -17,7 +21,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
+  group: >-
+    ${{ inputs.macos_media && inputs.windows_voice && 'desktop-conflict' ||
+        inputs.macos_media && 'desktop-macos-media' ||
+        inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
   cancel-in-progress: true
 
 env:
@@ -36,7 +43,7 @@ defaults:
 jobs:
   build:
     name: Build for ${{ matrix.system }}
-    if: ${{ !inputs.windows_voice }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media }}
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +103,7 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         if: matrix.system == 'macos'
-        with:
+        with: &mac-flutter
           flutter-version: ${{ env.FLUTTER }}
       - &check-tools
         name: Check the tools
@@ -120,7 +127,7 @@ jobs:
         # For all three systems, and before the long build.
         run: python3 tool/desktop-notices-test.py
       - name: Build the Rust library
-        env:
+        env: &mac-target
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           targets=
@@ -201,11 +208,6 @@ jobs:
         run: |
           cmake --build app/build/windows/x64 --config Release --target desktop_data_test
           app/build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
-      - name: Check Windows notifications with a recording desktop
-        if: always() && matrix.system == 'windows'
-        run: |
-          cmake --build app/build/windows/x64 --config Release --target notify_check
-          app/build/windows/x64/notify_check/Release/notify_check.exe
       - name: Check Windows app sound with synthetic processes and samples
         if: always() && matrix.system == 'windows'
         run: |
@@ -237,8 +239,8 @@ jobs:
           retention-days: 7
 
   windows-voice:
-    name: Windows 10 and 11 x64 voice and films trial
-    if: inputs.windows_voice
+    name: Windows 10 and 11 x64 voice trial
+    if: inputs.windows_voice && !inputs.macos_media
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
@@ -247,38 +249,18 @@ jobs:
           RELEASE: ${{ inputs.release }}
         run: |
           test "$RUNNER_ARCH" = X64
-          test -z "$RELEASE" || { echo "::error::Leave release empty for the Windows trial"; exit 1; }
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the voice trial"; exit 1; }
       - *checkout
-      - name: Check WASAPI with the Windows SDK before fetching dependencies
-        run: python3 tool/parts/sound/wasapi-fault.py control
-      - name: Check the voice worker with MSVC
-        shell: cmd
-        run: |
-          set "VSROOT="
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
-          if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 -no_logo || exit /b 1
-          set "common=app\linux\runner"
-          cl /nologo /Zs /TP /std:c++17 /utf-8 /EHsc /MD /DNDEBUG /DNOMINMAX /DUNICODE /D_UNICODE ^
-            /DWINVER=0x0A00 /D_WIN32_WINNT=0x0A00 /I%common% /Ibackend\voice ^
-            app\windows\runner\wasapi_sound.cpp %common%\voice_worker.cc %common%\voice_runner.cc ^
-            %common%\voice_devices.cc %common%\media_bus.cc
       - name: Install Flutter on Windows
         run: *windows-flutter
       - *check-tools
       - name: Build the Rust library and profile tool
-        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
-      - name: Build the player DLL and check all six films with the pinned GStreamer SDK
-        env:
-          LALIA_WINDOWS_FILMS: "ON"
-        run: |
-          tool/parts/player-libs.sh "$PWD/target/libs/player"
-          tool/parts/player.sh "$PWD/target/libs/player"
+        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES
       - name: Build the static voice libraries and fetch the noise model
         run: |
           tool/voice-libs.sh "$PWD/target/libs/voice"
           tool/noise-model.sh "$PWD/target/libs/noise"
-      - name: Build the joint app
+      - name: Build the voice app and check WASAPI with synthetic packets
         working-directory: app
         run: |
           libs=$(cygpath -m "$PWD/../target/libs")
@@ -287,44 +269,97 @@ jobs:
           export LALIA_NOISE_MODEL="$libs/noise/noise"
           flutter pub get --enforce-lockfile
           flutter build windows --release --no-tree-shake-icons \
-            --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" \
-            --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true
+            --dart-define=LALIA_BUILD="${GITHUB_SHA::12}" --dart-define=LALIA_WINDOWS_VOICE=true
           git diff --exit-code -- pubspec.lock ../Cargo.lock
-      - name: Pack the trial, check sharing and voice, play six films with the unpacked DLL
-        run: python3 tool/desktop-pack.py windows-films out
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: lalia-windows-films
-          path: out/lalia-windows-films.zip*
-          if-no-files-found: error
-          retention-days: 7
-      # After the pack, so that a fault in a check does not cost the app. The job
-      # is red all the same.
-      - name: Check WASAPI, app sound, channels, pictures and notifications
-        if: success() || failure()
-        working-directory: app
-        run: |
           cmake --build build/windows/x64 --config Release --target wasapi_check
           build/windows/x64/wasapi_check/Release/wasapi_check.exe
           cmake --build build/windows/x64 --config Release --target voice_channel_check
           build/windows/x64/voice_channel_check/Release/voice_channel_check.exe
           cmake --build build/windows/x64 --config Release --target app_sound_check
           build/windows/x64/app_sound_check/Release/app_sound_check.exe
-          cmake --build build/windows/x64 --config Release --target player_channel_check
-          build/windows/x64/player_channel_check/Release/player_channel_check.exe
-          cmake --build build/windows/x64 --config Release --target desktop_data_test
-          build/windows/x64/desktop_data_test/Release/desktop_data_test.exe
-          cmake --build build/windows/x64 --config Release --target notify_check
-          build/windows/x64/notify_check/Release/notify_check.exe
-      - name: Check screen capture conversion on Direct3D WARP
-        if: success() || failure()
-        run: cargo test --release --locked -p lalia-screen --features capture --test wgc
+      - name: Pack and check the trial
+        run: python3 tool/desktop-pack.py windows-voice out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lalia-windows-voice
+          path: out/lalia-windows-voice.zip*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-media:
+    name: macOS 14 Apple and Intel voice and film trial
+    if: inputs.macos_media
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env: *mac-target
+    steps:
+      - name: Require a separate trial without updates
+        env:
+          RELEASE: ${{ inputs.release }}
+          WINDOWS: ${{ inputs.windows_voice }}
+        run: |
+          test -z "$RELEASE" || { echo "::error::Leave release empty for the Mac trial"; exit 1; }
+          test "$WINDOWS" != true || { echo "::error::Dispatch the two trials separately"; exit 1; }
+      - *checkout
+      - name: Require the public snapshot
+        run: |
+          grep -qx dedcae88c backend/api/tests/omitted-profiles.txt
+          test ! -e backend/api/tests/profiles/dedcae88c
+          test ! -e tool/private-fonts.py
+          test -z "${LALIA_FONT_PACK:-}"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with: *mac-flutter
+      - *check-tools
+      - name: Build the core and voice engine for both processors
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films $targets
+          cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
+            -output target/liblalia_voice.a
+      - name: Stage universal voice libraries, noise model and player SDK
+        run: |
+          voice=$PWD/target/libs/voice
+          arm=$PWD/target/voice-arm64
+          tool/voice-libs.sh "$voice" x86_64
+          tool/voice-libs.sh "$arm" arm64
+          diff -r "$voice/licenses" "$arm/licenses"
+          for lib in "$voice"/lib/*.a; do
+            lipo -create -arch x86_64 "$lib" -arch arm64 "$arm/lib/${lib##*/}" -output "$lib.fat"
+            mv "$lib.fat" "$lib"
+          done
+          tool/noise-model.sh "$PWD/target/libs/noise"
+          tool/parts/player-libs.sh "$PWD/target/libs/player"
+          bash tool/parts/applemedia.sh "$PWD/target/libs/player"
+      - name: Build the media app without starting it
+        working-directory: app
+        env:
+          LALIA_MAC_VOICE: "1"
+          LALIA_MAC_FILMS: "1"
+        run: |
+          target=$GITHUB_WORKSPACE/target
+          : "${FLUTTER_ROOT:?Expected the pinned Flutter installation}"
+          export LALIA_VOICE_LIBS=$target/libs/voice LALIA_VOICE_ARCHIVE=$target/liblalia_voice.a
+          export LALIA_NOISE_MODEL=$target/libs/noise/noise LALIA_PLAYER_LIBS=$target/libs/player
+          flutter pub get --enforce-lockfile
+          flutter precache --macos
+          bash macos/build-voice.sh --release --no-tree-shake-icons --dart-define=LALIA_BUILD="${GITHUB_SHA::12}"
+          git diff --exit-code -- pubspec.lock ../Cargo.lock
+      - name: Pack and inspect the Mac trial
+        run: python3 tool/desktop-pack.py macos-media out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lalia-macos-media
+          path: out/lalia-macos-media.zip*
+          if-no-files-found: error
+          retention-days: 7
 
   pictures:
     name: Files and pictures on ${{ matrix.runner }}
     # Apart from the two copies, so that neither hides the result of the other.
     needs: build
-    if: ${{ !inputs.windows_voice && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -373,7 +408,7 @@ jobs:
     name: Two copies on ${{ matrix.runner }}
     needs: build
     # A failed build of one system must not hide the others.
-    if: ${{ !inputs.windows_voice && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -449,98 +484,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  windows-probes:
-    name: Build the separate Windows ${{ matrix.target }}
-    if: inputs.windows_voice
-    runs-on: windows-2025
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {folder: toast-probe, target: toast-probe}
-          - {folder: windows-probe, target: picker-probe}
-    steps:
-      - *checkout
-      - name: Build without running or installing
-        run: |
-          cmake -S tool/${{ matrix.folder }} -B out/probe -A x64
-          cmake --build out/probe --config Release --target ${{ matrix.target }}
-          cd out/probe/Release
-          sha256sum ${{ matrix.target }}.exe > ${{ matrix.target }}.exe.sha256
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-${{ matrix.target }}
-          path: out/probe/Release/${{ matrix.target }}.exe*
-          if-no-files-found: error
-          retention-days: 7
-
   unchecked:
     name: Say so if no Apple processor was free
     needs: [check, pictures]
-    if: ${{ !inputs.windows_voice && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."
-
-  windows-flutter-tests:
-    name: Flutter app tests on Windows x64
-    if: inputs.windows_voice
-    runs-on: windows-2025
-    timeout-minutes: 120
-    env:
-      FLUTTER_SUPPRESS_ANALYTICS: "true"
-      DART_SUPPRESS_ANALYTICS: "true"
-    steps:
-      - name: Require an x64 trial without updates
-        env:
-          RELEASE: ${{ inputs.release }}
-        run: |
-          test "$RUNNER_ARCH" = X64
-          test -z "$RELEASE" || { echo "::error::Leave release empty for the trial"; exit 1; }
-      - *checkout
-      - name: Install Flutter on Windows
-        run: *windows-flutter
-      - *check-tools
-      # Keep the test entry points out of the app that goes to friends.
-      - name: Build the core and the test sign-in service
-        run: |
-          cargo build --release --locked -p lalia-api --lib $FEATURES,windows-films,test-support
-          cargo build --release --locked -p lalia-service --lib --example devices
-          # test/support/sign_in_service.dart opens these exact names beside the core.
-          cp target/release/lalia_service.dll target/release/liblalia_service.so
-          cp target/release/examples/devices.dll target/release/libdevices.so
-      - name: Prepare the app tests
-        id: prepare
-        working-directory: app
-        run: |
-          flutter pub get --enforce-lockfile
-          test -s .dart_tool/package_config.json
-          dart format --output=none --set-exit-if-changed lib test tool
-      - name: Keep the test peers and sign-in on this machine
-        shell: pwsh
-        run: |
-          $tester = Get-Item "$env:RUNNER_TEMP\flutter\bin\cache\artifacts\engine\windows-x64\flutter_tester.exe"
-          New-NetFirewallRule -DisplayName 'Lalia Flutter tests' -Program $tester.FullName `
-            -Direction Outbound -RemoteAddress Internet -Action Block
-      - name: Run the app suite with voice and films
-        id: suite
-        timeout-minutes: 60
-        working-directory: app
-        env:
-          LALIA_API_LIB: ${{ github.workspace }}\target\release\lalia_api.dll
-          LALIA_V2_LOCAL_ONLY: "1"
-        run: |
-          flutter test --no-pub --concurrency=4 --reporter expanded \
-            --file-reporter=json:windows-flutter.json \
-            --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true test
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.suite.outcome != 'skipped'
-        with:
-          name: windows-flutter-results
-          path: app/windows-flutter.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check the lockfiles even if the tests failed
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: git diff --exit-code -- app/pubspec.lock Cargo.lock

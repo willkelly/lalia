@@ -4,7 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import http.client
@@ -21,13 +21,11 @@ from websockets.legacy.client import Connect
 
 if __package__:
     from . import rights
-    from .attachments import GONE, REFUSED, Later, Unavailable
     from .channels import (
         CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, milliseconds, webhook_echo)
     from .saved import Alone
 else:
     import rights
-    from attachments import GONE, REFUSED, Later, Unavailable
     from channels import (
         CHANNEL_NAME_CHANGE, ChannelTitles, discord_id, milliseconds, webhook_echo)
     from saved import Alone
@@ -103,25 +101,7 @@ class _Rest:
         self.request = request
         self.sleep = _Wait(sleep, tell)
         self.lock = asyncio.Lock()
-        self.idle = asyncio.Event()
-        self.idle.set()
-        self.queued = 0
         self.next_request = 0
-
-    @asynccontextmanager
-    async def _turn(self, files=False):
-        """One bucket. A file lookup yields to every waiting message."""
-        while files and self.queued:
-            await self.idle.wait()
-        self.queued += 1
-        self.idle.clear()
-        try:
-            async with self.lock:
-                yield
-        finally:
-            self.queued -= 1
-            if not self.queued:
-                self.idle.set()
 
     async def dated(self, path):
         """The answer, and when Discord gave it: the end of the second that it
@@ -138,24 +118,24 @@ class _Rest:
 
     async def answer(self, path, *, message=False):
         # One conservative bucket for the whole bot, including global 429s.
-        async with self._turn():
+        async with self.lock:
             return await self.locked(path, message)
 
-    async def messages(self, path, *, message=False, files=False):
+    async def messages(self, path, *, message=False):
         """One message or a page of them, with all that they say. An empty one
         counts only if it was empty twice, and the bot had the right to read
         it between the two and after them. The right can be gone for one answer."""
-        async with self._turn(files):
+        async with self.lock:
             before = None
             while True:
-                data, _ = await self.locked(path, message, files=files)
+                data, _ = await self.locked(path, message)
                 if not message and not isinstance(data, list):
                     raise GatewayError("Invalid Discord history page")
                 silent = {str(one.get("id")) for one in ([data] if message else data) if _silent(one)}
                 if not silent:
                     return data
                 try:
-                    application, _ = await self.locked("/applications/@me", False, files=files)
+                    application, _ = await self.locked("/applications/@me", False)
                 except _Closed:
                     raise GatewayError("Discord did not name the rights of the bot") from None
                 if (found := rights.bits(application)) is None:
@@ -166,7 +146,7 @@ class _Rest:
                     return data
                 before = silent
 
-    async def locked(self, path, message, *, files=False):
+    async def locked(self, path, message):
         failures = 0
         while True:
             wait = self.next_request - time.monotonic()
@@ -182,8 +162,6 @@ class _Rest:
                 raise GatewayError("Oversized Discord response") from None
             if status is None or status >= 500:
                 # No connection, or a fault at Discord. Both end by themselves.
-                if files:
-                    raise Later  # Release the turn to messages before trying this file again.
                 failures += 1
                 await self.sleep(_pause(failures))
                 continue
@@ -198,13 +176,8 @@ class _Rest:
                 delay = max(delay, _seconds(retry, 86400))
             self.next_request = time.monotonic() + delay
             if status == 429:
-                if files:
-                    raise Later(delay)
                 continue
             self.sleep.told = False
-            if files and message and status in (403, 404):
-                # File availability needs only the status. It never hides a message.
-                raise Unavailable(REFUSED if status == 403 else GONE)
             if status == 404 and message:
                 error = json.loads(body)
                 if (isinstance(error, dict) and type(error.get("code")) is int
@@ -525,19 +498,6 @@ class _Collector:
         if full is not None and self.check(channel, full) != message_id:
             raise GatewayError("Unexpected Discord message ID")
         return full
-
-    async def attachments(self, channel, message):
-        """Fresh links only. A question about a file can never edit a message."""
-        try:
-            full = await self.gateway.rest.messages(
-                f"/channels/{_id(channel)}/messages/{_id(message)}", message=True, files=True)
-            if full is None:
-                raise Unavailable(GONE)
-            if self.check(channel, full) != message or not isinstance(full["attachments"], list):
-                raise Later
-            return {_id(item["id"]): item for item in full["attachments"]}
-        except (GatewayError, KeyError, TypeError, ValueError):
-            raise Later from None
 
     async def store_fetch(self, channel, full, through=None):
         if (not await self.call(self.spool.ingest, channel, full, through=through)
@@ -974,7 +934,7 @@ class _Collector:
 
 async def collect(token: str | None, guild: str, baselines: dict[str, str], spool,
                   notify: Callable[[], None], *, channel_titles=False, full_history=False,
-                  tell: Callable[[str], None] | None = None, places=None, saved=None, links=None):
+                  tell: Callable[[str], None] | None = None, places=None, saved=None):
     """Run until cancelled or failed. Baseline keys are the entire allowlist,
     unless there are places: then they say what is read, and from which line on.
 
@@ -999,10 +959,10 @@ async def collect(token: str | None, guild: str, baselines: dict[str, str], spoo
                        _Rest(token, tell=tell), places=places,
                        channel_titles=channel_titles, full_history=full_history,
                        tell=tell, saved=saved)
-    await _run(gateway, spool, notify, look=look, links=links)
+    await _run(gateway, spool, notify, look=look)
 
 
-async def _run(gateway, spool, notify, *, look=False, links=None):
+async def _run(gateway, spool, notify, *, look=False):
     owner = asyncio.get_running_loop()
     if gateway.saved and gateway.places and gateway.places.reads_history():
         gateway.saved.resume(gateway.places)
@@ -1012,16 +972,6 @@ async def _run(gateway, spool, notify, *, look=False, links=None):
     async def network():
         try:
             async with asyncio.TaskGroup() as group:
-                if links is not None:
-                    # Like call(), in the other direction: the REST lock and rate
-                    # limits belong to this loop. No token goes to a file worker.
-                    loop = asyncio.get_running_loop()
-
-                    async def fresh(channel, message):
-                        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
-                            collector.attachments(channel, message), loop))
-
-                    owner.call_soon_threadsafe(links, fresh)
                 group.create_task(gateway.run())
                 group.create_task(collector.history())
                 group.create_task(collector.live())

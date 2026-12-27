@@ -117,11 +117,10 @@ class Caller {
     leave();
     _notice = null;
     _notices = 0;
-    final before = screen;
+    final on = screen.on;
     screen = VoiceScreen(screen.chats, archived: held.archived)
       ..on.clear()
-      ..on.addAll(before.on)
-      ..chooseNoise(before.noise);
+      ..on.addAll(on);
   }
 }
 
