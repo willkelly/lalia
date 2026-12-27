@@ -160,8 +160,25 @@ void VoicePanel::write_down(const VoiceSettings::Read& read) {
 }
 
 void VoicePanel::choose(VoiceEffects effects) {
+  const auto before = chosen();
+  effects.attempt = before.attempt;
+  if (!before.wants_strong() && effects.wants_strong()) ++effects.attempt;
   effects_ = effects;
   wake();
+}
+
+void VoicePanel::retry_strong() {
+  auto effects = chosen();
+  if (!effects.wants_strong()) return;
+  ++effects.attempt;
+  effects_ = effects;
+  wake();
+}
+
+void VoicePanel::await_effects() {
+  auto effects = chosen();
+  effects.strong = false;
+  effects_ = effects;
 }
 
 void VoicePanel::wake() { wake_(); }

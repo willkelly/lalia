@@ -69,8 +69,8 @@ if(LALIA_WINDOWS_FILMS)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WINDOWS_FILMS)
 endif()
 
-# Exercise Flutter's codec, the panel and the queue runner without an engine,
-# a core DLL or any device code.
+# Only the settings test loads the core, to create a private directory.
+# No Flutter engine or device code.
 if(EXISTS "${voice_headers}/line.h")
   add_executable(voice_channel_check EXCLUDE_FROM_ALL
     "voice_channel.cpp" "voice_channel_test.cpp"

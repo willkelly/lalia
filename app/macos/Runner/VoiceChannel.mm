@@ -113,7 +113,7 @@ NSArray* menu(const VoiceMenu& current) {
   const bool mono = speaker != current.outputs.end() && !speaker->second.stereo;
   return @[
     integer(current.revision), integer(current.generation), integer(current.output),
-    integer(current.input), @[ @(e.echo), @(e.noise), @(e.level), @(e.positional) ],
+    integer(current.input), @[ @(e.echo), @(e.noise), @(e.level), @(e.positional), @(e.strong) ],
     @(waits ? 0 : mono ? 1 : 2), devices(current.outputs), devices(current.inputs),
     text(current.gone_output), text(current.gone_input), @(current.missing),
     @(current.read_failed), @(current.fallback)
@@ -247,6 +247,7 @@ FlutterError* invalid() {
   static const auto take = reinterpret_cast<TakeVoice>(endpoint("lalia_take_voice"));
   VoiceLines lines;
   if (!take || !take(ids[0], ids[1], lines.data())) return false;
+  _panel->await_effects();
   _runner->start(lines);  // Owns both ends now, even if its thread cannot start.
   return true;
 }
@@ -275,14 +276,22 @@ FlutterError* invalid() {
     _told = {};
     [self tellSigns];
   } else if ([method isEqualToString:@"effects"]) {
-    NSArray<NSNumber*>* switches = list(args, 4);
+    NSArray<NSNumber*>* switches = list(args, 5);
     if (!switches || !boolean(switches[0]) || !boolean(switches[1]) ||
-        !boolean(switches[2]) || !boolean(switches[3])) {
+        !boolean(switches[2]) || !boolean(switches[3]) ||
+        !boolean(switches[4])) {
       result(invalid());
       return;
     }
     _panel->choose({switches[0].boolValue != NO, switches[1].boolValue != NO,
-                    switches[2].boolValue != NO, switches[3].boolValue != NO});
+                    switches[2].boolValue != NO, switches[3].boolValue != NO,
+                    switches[4].boolValue != NO});
+  } else if ([method isEqualToString:@"tryStrong"]) {
+    if (args && args != NSNull.null) {
+      result(invalid());
+      return;
+    }
+    _panel->retry_strong();
   } else if ([method isEqualToString:@"threshold"]) {
     uint64_t sure = VoiceEar{}.sure;
     if (args && args != NSNull.null && (!number(args, sure) || sure > 100)) {

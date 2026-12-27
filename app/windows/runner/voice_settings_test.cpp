@@ -1,6 +1,7 @@
 #include "voice_settings.h"
 
 #include <windows.h>
+#include <aclapi.h>
 
 #include <condition_variable>
 #include <cstdio>
@@ -76,6 +77,33 @@ void Changes(const fs::path& file) {
   VoicePanel next;
   VoiceIni{file.native()}.recall(next);
   Check(next.gain(kName) == 21.5f, "gain with escaped name");
+}
+
+void FirstSave(const fs::path& file) {
+  VoicePanel panel;
+  const auto read = VoiceIni{file.native()}.recall(panel);
+  const auto folder = file.parent_path();
+  Check(read && !fs::exists(folder), "read should leave missing folder alone");
+  Check(LoadLibraryExW(LALIA_TEST_CORE, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                      LOAD_LIBRARY_SEARCH_SYSTEM32) != nullptr,
+        "load core for profile permissions");
+  panel.learned(kName, 12.5f);
+  panel.write_down(read);
+  VoicePanel next;
+  VoiceIni{file.native()}.recall(next);
+  Check(next.gain(kName) == 12.5f, "first gain after restart");
+
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  Check(GetNamedSecurityInfoW(folder.c_str(), SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                              nullptr, nullptr, &descriptor) == ERROR_SUCCESS,
+        "read profiles folder permissions");
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  Check(GetSecurityDescriptorControl(descriptor, &control, &revision) &&
+            (control & SE_DACL_PROTECTED),
+        "profiles folder inherited the parent's permissions");
+  LocalFree(descriptor);
 }
 
 void Locked(const fs::path& file) {
@@ -167,9 +195,7 @@ void VoiceSettingsTest() {
   Check(fs::create_directory(root), "disposable local folder");
   const auto folder = root / L"lalia-profiles";
   const auto file = folder / L"microphones.ini";
-  Choose(file);
-  Check(!fs::exists(folder), "created missing profiles folder");
-  Check(fs::create_directory(folder), "disposable profiles folder");
+  FirstSave(file);
   Choose(file);
   Restart(file);
   Damaged(file, "");

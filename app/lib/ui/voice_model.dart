@@ -459,7 +459,9 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       s.missingMicrophone = missing;
       s.waitsForSpeaker = !speaker;
     case NoiseTold(:final gaveUp):
-      s.noiseGaveUp = gaveUp;
+      if (s.voice?.mine != null && s.channelPrefs.noise == NoiseChoice.strong) {
+        s.noiseGaveUp = gaveUp;
+      }
     case MicrophoneMoved(:final name):
       s.voiceNotice = 'Now using $name.';
     case DismissVoiceNotice():

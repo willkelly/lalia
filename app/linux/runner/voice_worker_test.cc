@@ -624,6 +624,22 @@ static void choices() {
   panel.show(quiet);
   g_assert_true(panel.read().effects == quiet);
   g_assert_cmpuint(panel.read().revision, ==, shown.revision);
+  panel.await_effects();
+  g_assert_false(panel.chosen().wants_strong());
+  const auto attempt = panel.chosen().attempt;
+  panel.choose({false, true, true, false, false});
+  panel.retry_strong();
+  g_assert_true(panel.chosen().noise);
+  g_assert_false(panel.chosen().wants_strong());
+  g_assert_cmpuint(panel.chosen().attempt, ==, attempt);
+  panel.choose(quiet);
+  g_assert_true(panel.chosen().wants_strong());
+  panel.choose(quiet);
+  g_assert_cmpuint(panel.chosen().attempt, ==, attempt + 1);
+  panel.retry_strong();
+  g_assert_cmpuint(panel.chosen().attempt, ==, attempt + 2);
+  g_assert_true(panel.chosen() == quiet);
+  g_assert_cmpuint(panel.read().revision, ==, shown.revision);
 }
 
 static void unreadable_settings(const char* file, VoiceMenu menu) {

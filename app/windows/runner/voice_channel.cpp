@@ -8,6 +8,7 @@
 
 #ifdef LALIA_VOICE
 #include "core_library.h"
+#include "strong.h"
 #include "voice_settings.h"
 #include "voice_worker.h"
 #include "wasapi_sound.h"
@@ -19,6 +20,12 @@ void wasapi::mic_failure(MicStage stage, HRESULT result) {
   static const auto log = reinterpret_cast<Log>(
       GetProcAddress(PinnedCore(), "lalia_log_microphone"));
   if (log) log(static_cast<uint32_t>(stage), static_cast<uint32_t>(result));
+}
+
+VoiceLog voice_log() {
+  static const auto write = reinterpret_cast<VoiceLog::Write>(
+      GetProcAddress(PinnedCore(), "lalia_log_voice"));
+  return {write, lalia_noise_heard};
 }
 #endif
 
@@ -62,7 +69,8 @@ List Menu(const VoiceMenu& menu) {
           Number(menu.output),
           Number(menu.input),
           Value(List{Value(effects.echo), Value(effects.noise),
-                     Value(effects.level), Value(effects.positional)}),
+                     Value(effects.level), Value(effects.positional),
+                     Value(effects.strong)}),
           Value(waits  ? 0
                 : mono ? 1
                        : 2),
@@ -143,7 +151,10 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger,
       VoiceLines lines;
       const bool taken = !draining_ && Numbers(args, ids) && ids[0] && ids[1] &&
                          take(ids[0], ids[1], lines);
-      if (taken) runner_.start(lines);
+      if (taken) {
+        panel_->await_effects();
+        runner_.start(lines);
+      }
       return result->Success(Value(taken));
     }
     if (method == "devices")
@@ -160,12 +171,16 @@ VoiceChannel::VoiceChannel(flutter::BinaryMessenger* messenger,
       told_ = {};
       Signs();
     } else if (method == "effects") {
-      if (!args || args->size() != 4) return result->Error("invalid");
+      if (!args || args->size() != 5) return result->Error("invalid");
       for (const auto& item : *args)
         if (!std::holds_alternative<bool>(item))
           return result->Error("invalid");
       panel_->choose({std::get<bool>((*args)[0]), std::get<bool>((*args)[1]),
-                      std::get<bool>((*args)[2]), std::get<bool>((*args)[3])});
+                      std::get<bool>((*args)[2]), std::get<bool>((*args)[3]),
+                      std::get<bool>((*args)[4])});
+    } else if (method == "tryStrong") {
+      if (arg && !arg->IsNull()) return result->Error("invalid");
+      panel_->retry_strong();
     } else if (method == "threshold") {
       const auto sure = !arg || arg->IsNull()
                             ? VoiceEar{}.sure

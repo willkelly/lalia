@@ -90,12 +90,18 @@ VoiceRoute voice_route(const VoiceChoice& wanted, const VoiceSystem& system,
 // The switches of the person. None changes another, and a change of device
 // changes none. The echo control is experimental, so it is off until chosen.
 // Clang 14 takes the alignment for an atomic access from here.
-struct alignas(4) VoiceEffects {
+struct alignas(8) VoiceEffects {
   bool echo = false, noise = true, level = true, positional = true;
+  bool strong = true;
+  // An explicit retry, or another choice and back, between worker turns.
+  // This number is local to the panel and is never shown or saved.
+  uint16_t attempt = 0;
+
+  bool wants_strong() const { return noise && strong; }
 
   bool operator==(const VoiceEffects& other) const {
     return echo == other.echo && noise == other.noise && level == other.level &&
-           positional == other.positional;
+           positional == other.positional && strong == other.strong;
   }
 };
 
@@ -113,7 +119,7 @@ struct VoiceSigns {
   // The opening of the microphone, and whether my voice goes out.
   uint64_t request = 0;
   bool sending = false;
-  // Of the strong noise suppression, as in strong.h.
+  // Of the strong noise suppression, as in strong.h, or 4 when idle.
   int noise = 0;
   // The microphone that really records, or did last in this join.
   std::string microphone{};
@@ -166,6 +172,9 @@ class VoicePanel {
              uint32_t input);
   // They belong to no device and no join, so they take effect at once.
   void choose(VoiceEffects effects);
+  void retry_strong();
+  // The new join's choices arrive from Dart after it takes the lines.
+  void await_effects();
   // Any thread. The worker looks again at all that it waits for.
   void wake();
   // Worker thread. Who is woken from now on, or nobody. The same holds for it.

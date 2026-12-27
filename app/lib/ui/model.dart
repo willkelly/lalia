@@ -104,6 +104,12 @@ class ChannelPreferences {
   /// The switches of voice that are off.
   final Set<VoiceEffect> effectsOff;
 
+  NoiseChoice get noise {
+    if (effectsOff.contains(VoiceEffect.noise)) return NoiseChoice.none;
+    if (effectsOff.contains(VoiceEffect.strong)) return NoiseChoice.simple;
+    return NoiseChoice.strong;
+  }
+
   /// How sure it must be that I speak before my microphone sends, 0 to 100.
   /// Null: automatic.
   final int? speechMark;
@@ -3126,6 +3132,12 @@ class SetVoiceEffect extends ChannelInput {
   final bool enabled;
 }
 
+/// Both switches change together, including when the first read comes late.
+class SetNoiseChoice extends ChannelInput {
+  const SetNoiseChoice(super.scope, this.choice);
+  final NoiseChoice choice;
+}
+
 class SetFilmVolume extends ChannelInput {
   const SetFilmVolume(super.scope, this.level);
   final int level;
@@ -4949,6 +4961,11 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case SetVoiceEffect(:final scope, :final effect, :final enabled):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.switched({effect: enabled});
+      }
+    case SetNoiseChoice(:final scope, :final choice):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.switched(choice.switches);
+        if (choice != NoiseChoice.strong) s.noiseGaveUp = null;
       }
     case SetSpeechMark(:final scope, :final mark):
       if (scope == s.channelScope && mark != s.channelPrefs.speechMark) {

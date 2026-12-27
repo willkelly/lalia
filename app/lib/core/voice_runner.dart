@@ -79,6 +79,7 @@ class AudioDevices {
       final outputs = all(sinks, goneOutput);
       final inputs = all(sources, goneInput);
       if (effects.length == VoiceEffect.values.length &&
+          effects.every((item) => item is bool) &&
           outputs.where((d) => d.index == output).length == 1 &&
           inputs.where((d) => d.index == input).length == 1) {
         return AudioDevices(
@@ -183,6 +184,8 @@ class VoiceRunner {
     'effects',
     [for (final effect in VoiceEffect.values) !off.contains(effect)],
   );
+
+  Future<void> tryStrong() => _call<void>('tryStrong');
 
   /// How sure the detector must be that I speak, 0 to 100. Null: as it thinks
   /// best.

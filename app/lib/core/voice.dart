@@ -69,19 +69,30 @@ extension VoicePeople on VoiceView {
       places.values.followedBy(films.values).expand((there) => there);
 }
 
-/// What the sound worker can do to the sound, in its order. Each has a switch
-/// of its own, which this device keeps under [key].
+/// In the order used by the local sound worker. Keep new fields at the end.
 enum VoiceEffect {
   echo('echoControl'),
   noise('suppressNoise'),
   level('automaticVolume'),
-  positional('positionalAudio');
+  positional('positionalAudio'),
+  strong('strongNoise');
 
   const VoiceEffect(this.key);
   final String key;
 
   /// What is off until somebody switches it on.
   static const offAtFirst = {echo};
+}
+
+enum NoiseChoice {
+  none,
+  simple,
+  strong;
+
+  Map<VoiceEffect, bool> get switches => {
+    VoiceEffect.noise: this != none,
+    VoiceEffect.strong: this != simple,
+  };
 }
 
 /// What a person can do. The next view says what came of it.

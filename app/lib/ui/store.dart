@@ -350,6 +350,16 @@ class Store extends ChangeNotifier {
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
+
+  /// Wait for the saved choice before asking the worker to load Strong.
+  Set<VoiceEffect> get voiceEffectsOff {
+    final off = _state.channelPrefs.effectsOff;
+    if (_channelHistory?.waitingForNoise == true) {
+      return {...off, VoiceEffect.strong};
+    }
+    return off;
+  }
+
   // Never fetch on the default while a saved opt-out is being loaded.
   bool get externalMedia =>
       !_displayOnly &&
@@ -395,6 +405,10 @@ class Store extends ChangeNotifier {
     } else if (event is SetVoiceEffect &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingEffects[event.effect] = event.enabled;
+    } else if (event is SetNoiseChoice &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.waitingForNoise = false;
+      _channelHistory?.pendingEffects.addAll(event.choice.switches);
     } else if (event is SetFilmVolume &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingVolume = event.level;
@@ -452,6 +466,7 @@ class Store extends ChangeNotifier {
         result = await history.drain();
       }
       history.busy = false;
+      history.waitingForNoise = false;
       if (_channelHistory == history && !_disposed) dispatch(result);
     });
   }
@@ -1602,6 +1617,7 @@ class _ChannelHistory {
   bool? pendingText;
   bool? pendingAdmin;
   final pendingEffects = <VoiceEffect, bool>{};
+  bool waitingForNoise = true;
   (int?,)? pendingMark;
   bool get hasPending =>
       pending.isNotEmpty ||

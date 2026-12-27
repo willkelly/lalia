@@ -6,12 +6,13 @@
 #include <filesystem>
 
 #include "apm.h"
+#include "core_library.h"
 #include "utils.h"
 
 namespace {
 constexpr DWORD kSize = 32768;
 
-enum class Contents { unavailable, missing, damaged, ini };
+enum class Contents { unavailable, no_folder, missing, damaged, ini };
 constexpr wchar_t kBom = L'\xfeff';
 
 // Profile reads alone cannot distinguish a locked file from missing keys.
@@ -37,9 +38,12 @@ Contents Inspect(const std::wstring& file) {
   auto handle = CreateFileW(file.c_str(), GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_EXISTING, 0, nullptr);
-  if (handle == INVALID_HANDLE_VALUE)
-    return GetLastError() == ERROR_FILE_NOT_FOUND ? Contents::missing
-                                                 : Contents::unavailable;
+  if (handle == INVALID_HANDLE_VALUE) {
+    const auto error = GetLastError();
+    if (error == ERROR_PATH_NOT_FOUND) return Contents::no_folder;
+    if (error == ERROR_FILE_NOT_FOUND) return Contents::missing;
+    return Contents::unavailable;
+  }
   const auto state = Inspect(handle);
   return CloseHandle(handle) ? state : Contents::unavailable;
 }
@@ -47,9 +51,23 @@ Contents Inspect(const std::wstring& file) {
 // Only a save may make a new Unicode file. Recheck damage with exclusive
 // access so another copy's intervening repair survives.
 bool Ready(const std::wstring& file) {
-  const auto state = Inspect(file);
+  auto state = Inspect(file);
   if (state == Contents::unavailable) return false;
   if (state == Contents::ini) return true;
+  if (state == Contents::no_folder) {
+    // A custom profile can leave the default folder absent. Use the same
+    // protected, inheritable permissions as a first start there.
+    const auto folder = std::filesystem::path(file).parent_path();
+    if (folder.filename() != L"lalia-profiles") return false;
+    const auto local = folder.parent_path();
+    const auto core = PinnedCore();
+    if (!core || !local.is_absolute()) return false;
+    using Prepare = int (*)(const wchar_t*, size_t);
+    const auto prepare = reinterpret_cast<Prepare>(
+        GetProcAddress(core, "lalia_private_profiles"));
+    if (!prepare || !prepare(local.c_str(), local.native().size())) return false;
+    state = Contents::missing;
+  }
   const auto mode = state == Contents::missing ? CREATE_NEW : OPEN_EXISTING;
   const auto handle = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE,
                                   0, nullptr, mode, 0, nullptr);

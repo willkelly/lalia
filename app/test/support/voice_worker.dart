@@ -127,6 +127,7 @@ class VoiceWorkers {
       if (call.method == 'effects') {
         effects = [for (final on in call.arguments as List) on as bool];
       }
+      if (call.method == 'tryStrong') retries.add(call.arguments);
       if (call case MethodCall(
         method: 'joined',
         arguments: [final int session, final int join],
@@ -152,6 +153,7 @@ class VoiceWorkers {
 
   /// Which effects the app asked for last, in the order of the worker.
   List<bool>? effects;
+  final retries = <Object?>[];
 
   /// Whether the app has a runner at all.
   var present = true;
