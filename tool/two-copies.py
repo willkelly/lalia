@@ -13,6 +13,9 @@ new app must open the profile of the old one and have all its messages. Only the
 first copy proves that by itself: nobody who could send them again runs then. Its
 new app starts while the old one still runs.
 
+With --close-series on Windows, check only closing the first window at different
+times. Each start gets a new, unjoined profile.
+
 On Linux this needs DISPLAY, xdotool, xclip, wmctrl, ImageMagick and openbox. A
 program that ends in .exe is started there with Wine. On Windows and macOS it
 needs a desktop session, as the machines of GitHub have one.
@@ -289,7 +292,36 @@ class Windows:
             $i.Save($env:PICTURE)"""], check=True, env={**os.environ, "PICTURE": str(path)})
 
     def close(self, window, process):
-        self.u.PostMessageW(self.w.HWND(window), 0x10, 0, 0)  # WM_CLOSE
+        if not self.u.PostMessageW(self.w.HWND(window), 0x10, 0, 0):  # WM_CLOSE
+            raise self.c.WinError(self.c.get_last_error())
+
+    def stacks(self, process, out):
+        """Only the unjoined copy started by the close check."""
+        import msvcrt
+
+        cdb = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/Debuggers/x64/cdb.exe"
+        if cdb.is_file():
+            with (out / "threads.txt").open("x+b") as log:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    done = subprocess.run([cdb, "-pv", "-p", str(process.pid), "-c", "~* kb; q"],
+                                          stdout=log, stderr=subprocess.STDOUT, timeout=60)
+                    log.seek(0)
+                    if not done.returncode and b"Child-SP" in log.read():
+                        return
+        # MiniDumpNormal includes the thread stacks and loaded modules.
+        kernel = self.c.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = self.w.HANDLE
+        dbg = self.c.WinDLL("dbghelp", use_last_error=True)
+        handle = kernel.OpenProcess(0x0400 | 0x0010, False, process.pid)  # QUERY_INFORMATION | VM_READ
+        if not handle:
+            raise self.c.WinError(self.c.get_last_error())
+        try:
+            with (out / "close.dmp").open("xb") as dump:
+                file = self.w.HANDLE(msvcrt.get_osfhandle(dump.fileno()))
+                if not dbg.MiniDumpWriteDump(self.w.HANDLE(handle), process.pid, file, 0, None, None, None):
+                    raise self.c.WinError(self.c.get_last_error())
+        finally:
+            kernel.CloseHandle(self.w.HANDLE(handle))
 
 
 class Mac:
@@ -605,13 +637,47 @@ def log_off(copy, peer):
     print("The log off kept the message and the words", flush=True)
 
 
+def close_series(desk, app, out):
+    for i in range(40):
+        name = f"close-{i + 1}"
+        home = out / "data" / name
+        home.mkdir()
+        copy = Copy(desk, [str(app)], out, name, {"LOCALAPPDATA": str(home), "USERPROFILE": str(home)},
+                    home / "lalia-profiles/default")
+        try:
+            copy.start()
+            visible = time.monotonic()
+            time.sleep(3 * i / 39)  # Sweep from immediate close to three seconds after discovery.
+            start = time.monotonic()
+            print(f"{name}: closing after {start - visible:.3f} s, pid {copy.process.pid}", flush=True)
+            desk.close(copy.window, copy.process)
+            try:
+                code = copy.process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                print(f"FAILED: {name} still running after 20 s", flush=True)
+                desk.stacks(copy.process, out)
+                raise
+            print(f"{name}: exit {code} after {time.monotonic() - start:.3f} s", flush=True)
+            if code or "app open" in copy.log():
+                raise SystemExit(f"FAILED: {name} opened a profile or did not exit cleanly")
+        finally:
+            if copy.process and copy.process.poll() is None:
+                copy.process.kill()
+                copy.process.wait()
+            (out / f"{name}-log.txt").write_text(copy.log(), "utf-8")
+    print("GREEN: all 40 first windows closed and their processes ended")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("app", type=lambda p: Path(p).resolve())
     parser.add_argument("tool", type=lambda p: Path(p).resolve())
     parser.add_argument("out", type=lambda p: Path(p).resolve())
     parser.add_argument("--old", nargs=2, type=lambda p: Path(p).resolve(), metavar=("APP", "PROFILE_TOOL"))
+    parser.add_argument("--close-series", action="store_true")
     args = parser.parse_args()
+    if args.close_series and (sys.platform != "win32" or args.old):
+        parser.error("--close-series requires Windows and a single app")
     args.out.mkdir(parents=True)
     wine = ["wine"] if sys.platform == "linux" and args.app.suffix == ".exe" else []
     desk = {"linux": X11, "win32": Windows, "darwin": Mac}[sys.platform]()
@@ -620,6 +686,8 @@ def main():
     if sys.platform == "win32":
         args.app = windows_app(args.app, data)
         print(f"Testing {args.app}", flush=True)
+        if args.close_series:
+            return close_series(desk, args.app, args.out)
 
     def native(path):
         # Wine shows the whole file system as drive Z:.

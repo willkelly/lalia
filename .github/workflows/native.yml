@@ -375,6 +375,9 @@ jobs:
         run: |
           python3 tool/desktop-pack.py --unpack out unpacked
           python3 tool/two-copies.py unpacked/lalia/lalia.exe out/tools/lalia-profile.exe result
+      - name: Close 40 first windows at different times and wait for each process
+        if: ${{ !cancelled() && hashFiles('unpacked/lalia/lalia.exe') != '' }}
+        run: python3 tool/two-copies.py unpacked/lalia/lalia.exe out/tools/lalia-profile.exe result/closes --close-series
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && hashFiles('result/**') != ''
         with:
@@ -383,6 +386,8 @@ jobs:
             result/*.png
             result/*.txt
             result/*.json
+            result/closes/*.txt
+            result/closes/*.dmp
           if-no-files-found: error
           retention-days: 7
 
