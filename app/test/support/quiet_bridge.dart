@@ -29,6 +29,8 @@ ItemRowDto quietMessage(int n, String text, {required bool mine}) => ItemRowDto(
     chat: ChatBodyDto(
       newer: false,
       textNewer: false,
+      namesMe: false,
+      answersMe: false,
       text: text,
       postedMs: n,
       edited: false,

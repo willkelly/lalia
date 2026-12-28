@@ -55,9 +55,11 @@
   pub field lalia_api::api::ChannelsViewDto.relay_refusals: u32
   pub field lalia_api::api::ChannelsViewDto.routes: Vec<PeerRouteDto>
   pub field lalia_api::api::ChannelsViewDto.waiting: Vec<AudienceDeviceDto>
+  pub field lalia_api::api::ChatBodyDto.answers_me: bool
   pub field lalia_api::api::ChatBodyDto.channels: Vec<ChannelSignDto>
   pub field lalia_api::api::ChatBodyDto.edited: bool
   pub field lalia_api::api::ChatBodyDto.files: Vec<FileRefDto>
+  pub field lalia_api::api::ChatBodyDto.names_me: bool
   pub field lalia_api::api::ChatBodyDto.newer: bool
   pub field lalia_api::api::ChatBodyDto.outside: Option<OutsideDto>
   pub field lalia_api::api::ChatBodyDto.poll: Option<PollBodyDto>

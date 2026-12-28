@@ -35,6 +35,7 @@ import 'film.dart';
 import 'general_watch.dart';
 import 'klipy.dart';
 import 'launch.dart';
+import 'mention_names.dart';
 import 'model.dart';
 import 'path.dart';
 import 'path_io.dart' show downloadPath;
@@ -383,6 +384,15 @@ class Store extends ChangeNotifier {
   UiState _state;
 
   UiState get state => _state;
+
+  MentionNames? _mentionNames;
+  MentionNames get mentionNames {
+    final names = _mentionNames;
+    if (names != null && names.roster == mentionRoster(state.core)) {
+      return names;
+    }
+    return _mentionNames = MentionNames(state.core);
+  }
 
   // Geometry is sampled from the painted log, never guessed from a row
   // index. Capture only the currently visible logs at clean shutdown.

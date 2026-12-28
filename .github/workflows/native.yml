@@ -340,6 +340,23 @@ jobs:
       - name: Check screen capture conversion on Direct3D WARP
         if: success() || failure()
         run: cargo test --release --locked -p lalia-screen --features capture --test wgc
+      - name: Build the two speaker trials for an offline Windows guest
+        run: |
+          libs=$(cygpath -m "$PWD/target/libs/voice")
+          export PKG_CONFIG="$libs/bin/pkgconf.exe"
+          export PKG_CONFIG_PATH="$libs/lib/pkgconfig"
+          cmake -S tool/parts/sound -B target/speaker -A x64 -DSPEAKER_TRIAL=ON
+          cmake --build target/speaker --config Release --target speaker_trials
+          git diff --exit-code -- Cargo.lock
+          sha256sum target/speaker/Release/{speaker_trial,speaker_fault}.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lalia-wasapi-trial
+          path: |
+            target/speaker/Release/speaker_trial.exe
+            target/speaker/Release/speaker_fault.exe
+          if-no-files-found: error
+          retention-days: 7
 
   macos-media:
     name: macOS 14 Apple and Intel voice and film trial

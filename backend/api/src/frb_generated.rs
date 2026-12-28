@@ -4934,6 +4934,8 @@ impl SseDecode for crate::api::ChatBodyDto {
         let mut var_newer = <bool>::sse_decode(deserializer);
         let mut var_textNewer = <bool>::sse_decode(deserializer);
         let mut var_replyTo = <Option<String>>::sse_decode(deserializer);
+        let mut var_namesMe = <bool>::sse_decode(deserializer);
+        let mut var_answersMe = <bool>::sse_decode(deserializer);
         let mut var_reactions = <Vec<crate::api::ReactionViewDto>>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::api::FileRefDto>>::sse_decode(deserializer);
         let mut var_poll = <Option<crate::api::PollBodyDto>>::sse_decode(deserializer);
@@ -4946,6 +4948,8 @@ impl SseDecode for crate::api::ChatBodyDto {
             newer: var_newer,
             text_newer: var_textNewer,
             reply_to: var_replyTo,
+            names_me: var_namesMe,
+            answers_me: var_answersMe,
             reactions: var_reactions,
             files: var_files,
             poll: var_poll,
@@ -8620,6 +8624,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChatBodyDto {
             self.newer.into_into_dart().into_dart(),
             self.text_newer.into_into_dart().into_dart(),
             self.reply_to.into_into_dart().into_dart(),
+            self.names_me.into_into_dart().into_dart(),
+            self.answers_me.into_into_dart().into_dart(),
             self.reactions.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
             self.poll.into_into_dart().into_dart(),
@@ -11292,6 +11298,8 @@ impl SseEncode for crate::api::ChatBodyDto {
         <bool>::sse_encode(self.newer, serializer);
         <bool>::sse_encode(self.text_newer, serializer);
         <Option<String>>::sse_encode(self.reply_to, serializer);
+        <bool>::sse_encode(self.names_me, serializer);
+        <bool>::sse_encode(self.answers_me, serializer);
         <Vec<crate::api::ReactionViewDto>>::sse_encode(self.reactions, serializer);
         <Vec<crate::api::FileRefDto>>::sse_encode(self.files, serializer);
         <Option<crate::api::PollBodyDto>>::sse_encode(self.poll, serializer);

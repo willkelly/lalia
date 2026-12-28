@@ -48,6 +48,16 @@ class MadeSound final : public SoundSystem {
   // OTHERS act after each millisecond.
   MadeSound(Draw& draw, std::function<void()> others);
 
+  // The two-worker trial uses a common real clock and no random delays.
+  // Only the talker can borrow a real output. Input is always made here.
+  struct Trial {
+    SoundSystem* output = nullptr;
+    std::function<void()> wait, wake;
+    std::function<float(int64_t)> sample;
+    std::function<void(const float (&)[480][2])> hear;
+  };
+  Trial* trial = nullptr;
+
   int64_t now() const { return now_; }
 
   // The devices as they are. The worker is told a little later.
@@ -95,7 +105,10 @@ class MadeSound final : public SoundSystem {
   bool connect() override;
   void disconnect() override;
   Link link() const override { return link_; }
-  Speaker& speaker() override { return speaker_; }
+  Speaker& speaker() override {
+    if (trial && trial->output) return trial->output->speaker();
+    return speaker_;
+  }
   Microphone& microphone() override { return microphone_; }
   List list() const override {
     return known_ && !reading_ ? List::kCurrent : List::kReading;
@@ -114,8 +127,10 @@ class MadeSound final : public SoundSystem {
   int64_t due = 0;
   bool idle = false;
 #endif
-  // Here nobody has another thread.
-  void wake() override { woken_ = true; }
+  void wake() override {
+    if (trial) return trial->wake();
+    woken_ = true;
+  }
 
  private:
   template <class Kind>

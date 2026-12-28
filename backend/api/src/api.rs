@@ -373,6 +373,10 @@ pub struct ChatBodyDto {
     /// The part belongs to the text, so the message cannot be edited here.
     pub text_newer: bool,
     pub reply_to: Option<String>,
+    /// The signed post named me. A later rename cannot transfer it.
+    pub names_me: bool,
+    /// The reply is to one of my devices.
+    pub answers_me: bool,
     pub reactions: Vec<ReactionViewDto>,
     /// How far a download is, and where the file is, stands in the frame.
     pub files: Vec<FileRefDto>,

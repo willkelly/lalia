@@ -54,6 +54,8 @@ class Post {
         edited: edited,
         newer: false,
         textNewer: false,
+        namesMe: false,
+        answersMe: false,
         files: const [],
         reactions: [
           if (reacted && !withdrawn)

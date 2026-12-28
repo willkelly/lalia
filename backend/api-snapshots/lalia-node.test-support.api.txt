@@ -1068,6 +1068,7 @@ pub lalia_node::sync::Node::fn written_elsewhere(self: &Self) -> Result<bool, En
 pub lalia_node::sync::Pulse::fn ask(self: &Self) -> SignOfLife
 pub lalia_node::sync::RecoveryRun::async fn recover(self: Self, assertions: Vec<HmacSecretOutput>) -> Result<ReaderReport, DmRecoveryError>
 pub lalia_node::sync::SignOfLife::fn open_at(self: &Self) -> Option<&'static str>
+pub lalia_node::sync::alerts::Facts::fn chat(roster: &RosterState, me: Option<MemberId>, data: &ChatItemData, after: Option<&[u8]>) -> Self
 pub lalia_node::sync::app::Directory::fn default_channel(self: &Self, preferred: Option<AudienceId>) -> Option<AudienceId>
 pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: DeviceId) -> String
 pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_

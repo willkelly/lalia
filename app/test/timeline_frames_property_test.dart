@@ -139,6 +139,8 @@ ItemRowDto _row(ItemRowDto r) {
         edited: c.edited,
         newer: c.newer,
         textNewer: c.textNewer,
+        namesMe: c.namesMe,
+        answersMe: c.answersMe,
         replyTo: c.replyTo,
         reactions: _Values(c.reactions),
         files: _Values(c.files),

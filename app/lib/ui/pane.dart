@@ -41,6 +41,7 @@ import 'key_fence.dart';
 import 'keys.dart' show KeyContext;
 import 'klipy.dart';
 import 'link_card.dart';
+import 'mention_names.dart';
 import 'message_file.dart';
 import 'message_menu.dart';
 import 'message_picture.dart';
@@ -63,6 +64,7 @@ import 'watch.dart' show PanelOpened;
 
 part 'composer.dart';
 part 'image_post.dart';
+part 'mention_box.dart';
 part 'message_log.dart';
 part 'message_row.dart';
 part 'poll_view.dart';

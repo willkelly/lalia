@@ -95,6 +95,8 @@ class ExtensionBridge extends QuietBridge {
           edited: revision > 1,
           newer: false,
           textNewer: false,
+          namesMe: false,
+          answersMe: false,
           channels: const [],
           reactions: const [],
           files: [for (final f in parts) f.file],

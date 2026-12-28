@@ -175,6 +175,8 @@ ItemRowDto _line({
   body: BodyDto(
     chat: ChatBodyDto(
       textNewer: textNewer,
+      namesMe: false,
+      answersMe: false,
       text: deleted ? '' : 'the message',
       postedMs: 1,
       edited: false,

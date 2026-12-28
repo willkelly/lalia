@@ -9,6 +9,7 @@ bool _continues(Row previous, Row row) {
       r.file == null &&
       r.reply == null &&
       r.replyEvent == null &&
+      !r.namesMe &&
       !r.replyUnavailable &&
       !r.late &&
       !r.disputed &&
@@ -217,6 +218,19 @@ class _MessageLineState extends State<MessageLine> {
     super.dispose();
   }
 
+  // A signed mention has no offsets. Never decorate the contents of a
+  // closed spoiler, or part of a name replaced by a link or a sign.
+  Iterable<TextRange> _visibleNames() sync* {
+    final parts = widget._parts;
+    var i = 0;
+    for (final range in store.mentionNames.matches(row.text, onlyMe: true)) {
+      while (i < parts.length && parts[i].end <= range.start) {
+        i++;
+      }
+      if (i == parts.length || parts[i].start >= range.end) yield range;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final time = clock(row.ts, store.calendarOffset);
@@ -250,6 +264,10 @@ class _MessageLineState extends State<MessageLine> {
     final empty = blank && row.files.isEmpty && notes.isEmpty;
     // Something else stands in for the text.
     final bare = file != null || blank;
+    final names = row.namesMe && !bare && row.text.contains('@')
+        ? _visibleNames().toList()
+        : const <TextRange>[];
+    final called = row.namesMe || row.answersMe;
     final gif =
         store.externalMedia &&
             row.chat != safeChannel.id &&
@@ -335,6 +353,11 @@ class _MessageLineState extends State<MessageLine> {
     );
     return Semantics(
       identifier: ident('msg', row.chat, row.id),
+      label: row.namesMe
+          ? 'Mentioned you'
+          : row.answersMe
+          ? 'Replied to you'
+          : null,
       container: true,
       explicitChildNodes: true,
       child: LayoutBuilder(
@@ -424,6 +447,13 @@ class _MessageLineState extends State<MessageLine> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (above) author,
+                    if (row.namesMe && names.isEmpty)
+                      const ExcludeSemantics(
+                        child: Text(
+                          'Mentioned you',
+                          style: TextStyle(fontSize: 13, color: Lalia.accent),
+                        ),
+                      ),
                     if (network && row.disputed)
                       Text(
                         'Disputed order: '
@@ -459,7 +489,7 @@ class _MessageLineState extends State<MessageLine> {
                           ),
                         ),
                       ),
-                    if (!bare) _text(label, unsent, scale),
+                    if (!bare) _text(label, unsent, scale, names: names),
                     ?block,
                     for (final (part, named) in row.files.indexed)
                       if (showsPicture(store, named))
@@ -519,7 +549,11 @@ class _MessageLineState extends State<MessageLine> {
             onEnter: (_) => _hovered.value = true,
             onExit: (_) => _hovered.value = false,
             child: ColoredBox(
-              color: edited ? Lalia.quote : Colors.transparent,
+              color: called
+                  ? Lalia.accentTint
+                  : edited
+                  ? Lalia.quote
+                  : Colors.transparent,
               child: line,
             ),
           );
@@ -593,7 +627,13 @@ class _MessageLineState extends State<MessageLine> {
   ///
   /// Without [body] only the delivery is said: a file's card stands in
   /// for the text.
-  Widget _text(String? label, bool unsent, double scale, {bool body = true}) {
+  Widget _text(
+    String? label,
+    bool unsent,
+    double scale, {
+    bool body = true,
+    List<TextRange> names = const [],
+  }) {
     final spans = <InlineSpan>[];
     final insets = body ? widget._parts : const <_Inset>[];
     final open = [
@@ -602,22 +642,38 @@ class _MessageLineState extends State<MessageLine> {
     ];
     // Text up to [end]. That of an open spoiler has a ground of its own.
     var at = 0;
+    var name = 0;
+    void write(int end, TextStyle? style) {
+      while (name < names.length && names[name].end <= end) {
+        final match = names[name++];
+        if (at < match.start) {
+          spans.add(
+            TextSpan(text: row.text.substring(at, match.start), style: style),
+          );
+        }
+        spans.add(
+          TextSpan(
+            text: match.textInside(row.text),
+            style: const TextStyle(fontWeight: FontWeight.bold).merge(style),
+          ),
+        );
+        at = match.end;
+      }
+      if (at < end) {
+        spans.add(TextSpan(text: row.text.substring(at, end), style: style));
+        at = end;
+      }
+    }
+
     void plain(int end) {
       for (final (start: from, end: to) in open) {
         for (final (edge, inside) in [(from, false), (to, true)]) {
           final cut = min(edge, end);
           if (cut <= at) continue;
-          spans.add(
-            TextSpan(
-              text: row.text.substring(at, cut),
-              style: inside ? _openSpoiler : null,
-            ),
-          );
-          at = cut;
+          write(cut, inside ? _openSpoiler : null);
         }
       }
-      if (end > at) spans.add(TextSpan(text: row.text.substring(at, end)));
-      at = max(at, end);
+      write(end, null);
     }
 
     for (final _Inset(:start, :end, :link, :label, :closing) in insets) {

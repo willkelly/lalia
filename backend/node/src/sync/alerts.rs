@@ -4,6 +4,8 @@ use super::*;
 use lalia_contract::UnreadCount;
 pub use lalia_core::Place;
 use lalia_features::{ChatItemData, decode_chat_item_key};
+use lalia_proto::ids::MemberId;
+use lalia_proto::roster::RosterState;
 use lalia_proto::sync_gate::FeatureLabel;
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -34,6 +36,23 @@ pub struct Unread {
 pub struct Facts {
     pub names_me: bool,
     pub answers_me: bool,
+}
+
+impl Facts {
+    /// A reply names a device. Its owner can be me even when the parent
+    /// is outside the window or was written on my other computer.
+    pub fn chat(
+        roster: &RosterState,
+        me: Option<MemberId>,
+        data: &ChatItemData,
+        after: Option<&[u8]>,
+    ) -> Self {
+        let answered = after.and_then(decode_chat_item_key);
+        Self {
+            names_me: data.mentions_me,
+            answers_me: me.is_some() && answered.and_then(|m| roster.device_owner(m.device)) == me,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,17 +145,11 @@ impl State {
         // Another feature has to say these facts for its own items.
         self.store
             .unread_above(a, FeatureLabel::Chat, above, |row| {
-                let answered = row.after.and_then(decode_chat_item_key);
-                let answers_me = answered
-                    .is_some_and(|m| me.is_some() && trust.roster().device_owner(m.device) == me);
                 let data: ChatItemData = lalia_proto::wire::decode(row.data)?;
                 new.push(NewItem {
                     nr: row.nr,
                     at: row.at,
-                    facts: Facts {
-                        names_me: data.mentions_me,
-                        answers_me,
-                    },
+                    facts: Facts::chat(trust.roster(), me, &data, row.after),
                     caught_up: self.catch_up.of(row.nr),
                 });
                 Ok(())

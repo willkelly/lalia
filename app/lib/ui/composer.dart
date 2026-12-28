@@ -1004,13 +1004,10 @@ class Composer extends StatelessWidget {
               child: Glyph(Icons.lock_outline, size: 14, color: Lalia.soft),
             ),
           Expanded(
-            child: Focus(
-              canRequestFocus: false,
-              skipTraversal: true,
+            child: _MentionBox(
+              key: ValueKey((s.core.identity, chat)),
+              composer: this,
               onKeyEvent: (_, event) {
-                if (KeyContext.current().editor case final result?) {
-                  return result;
-                }
                 final keyboard = HardwareKeyboard.instance;
                 if (const SingleActivator(
                   LogicalKeyboardKey.arrowUp,

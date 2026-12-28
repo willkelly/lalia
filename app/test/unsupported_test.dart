@@ -52,6 +52,8 @@ ItemRowDto _row(
             replyTo: replyTo,
             newer: newer,
             textNewer: false,
+            namesMe: false,
+            answersMe: false,
             files: const [],
             reactions: const [],
             channels: const [],

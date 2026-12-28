@@ -421,6 +421,8 @@ class Row {
     required this.text,
     this.reply,
     this.replyEvent,
+    this.namesMe = false,
+    this.answersMe = false,
     this.replyUnavailable = false,
     this.ts,
     this.edited = false,
@@ -497,6 +499,8 @@ class Row {
   /// Signed General replies refer only to the immutable parent event.
   /// The body remains readable even while the parent cannot be verified.
   final String? replyEvent;
+  final bool namesMe;
+  final bool answersMe;
   final bool replyUnavailable;
 
   /// The message has a part that this version cannot show.

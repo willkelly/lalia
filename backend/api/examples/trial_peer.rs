@@ -247,6 +247,8 @@ fn row(r: &ItemRowDto) -> String {
         posted_ms: r.place,
         edited: false,
         reply_to: None,
+        names_me: false,
+        answers_me: false,
         reactions: Vec::new(),
         outside: None,
         poll: None,

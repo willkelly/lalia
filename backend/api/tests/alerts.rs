@@ -19,8 +19,8 @@ struct Post {
     text: String,
     /// By the other member.
     foreign: bool,
-    /// It names the member or answers them.
-    mentions: bool,
+    names: bool,
+    answers_us: bool,
     deleted: bool,
 }
 
@@ -225,7 +225,8 @@ impl World {
             id: answer.item.unwrap(),
             chat,
             foreign,
-            mentions: names || answers_us,
+            names,
+            answers_us,
             text,
             deleted: false,
         });
@@ -258,7 +259,7 @@ impl World {
         self.unread(at, n)
             && match self.level(at, post.chat) {
                 AlertLevelDto::Nothing => false,
-                AlertLevelDto::Mentions => post.mentions,
+                AlertLevelDto::Mentions => post.names || post.answers_us,
                 AlertLevelDto::Everything => true,
             }
     }
@@ -281,7 +282,19 @@ impl World {
                         let text = row.body.chat.as_ref().map(|chat| &chat.text);
                         (&row.id, text.filter(|_| row.status == RowStatusDto::Shown))
                     });
-                    shown.collect::<BTreeMap<_, _>>() == wanted
+                    if shown.collect::<BTreeMap<_, _>>() != wanted {
+                        return false;
+                    }
+                    if device != self.mira {
+                        for row in rows {
+                            let post = self.posts.iter().find(|p| p.id == row.id).unwrap();
+                            let other = post.foreign && !post.deleted;
+                            let body = row.body.chat.as_ref().unwrap();
+                            assert_eq!(body.names_me, other && post.names, "{post:?}");
+                            assert_eq!(body.answers_me, other && post.answers_us, "{post:?}");
+                        }
+                    }
+                    true
                 });
             }
         }

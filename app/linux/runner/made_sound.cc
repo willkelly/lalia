@@ -60,6 +60,18 @@ int64_t MadeSound::speaker_delay() const {
 
 bool MadeSound::connect() {
   if (link_ != Link::kNone) wrong("connected twice");
+  if (trial) {
+    now_ = read_clock();
+    if (trial->output) {
+      world_.outputs = trial->output->devices().outputs;
+      world_.output = trial->output->devices().output;
+    }
+    list_ = world_;
+    link_ = Link::kReady;
+    known_ = changed_ = true;
+    wake();
+    return true;
+  }
   link_ = Link::kComing;
   links_ = now_ + draw_.up_to(20 * kMs);
   return true;
@@ -85,6 +97,15 @@ void MadeSound::read() {
 
 bool MadeSound::wait(bool sleeps) {
   ++turns_;
+  if (trial) {
+    if (trial->output) {
+      if (!trial->output->wait(sleeps)) return false;
+    } else if (sleeps) {
+      trial->wait();
+    }
+    step(read_clock() - now_);
+    return true;
+  }
   // Its own work takes time as well, and at times the computer is busy.
   step(20 + std::exchange(stall_, 0));
   if (sleeps)
@@ -145,6 +166,7 @@ void MadeSound::opens(Stream& at, const VoiceDevices& all,
     at.state = Stream::State::kReady;
     at.index = found->first;
     at.name = found->second.name;
+    if (trial) return;
     at.latency = 5 * kMs + draw_.up_to(40) * kMs;
     if (draw_.one_in(4)) at.wakes = now_ + draw_.up_to(500 * kMs);
   }
@@ -207,6 +229,10 @@ bool MadeSound::Made<Kind>::open(const char* name) {
   if (all_.link_ != Link::kReady) wrong("opened without a connection");
   at.state = Stream::State::kOpening;
   if (name) at.asked = name;
+  if (all_.trial) {
+    all_.wake();
+    return true;
+  }
   const bool slow = all_.draw_.one_in(5);
   at.opens = all_.now_ + kMs + all_.draw_.up_to(slow ? 400 : 20) * kMs;
   return true;
@@ -237,9 +263,10 @@ std::optional<size_t> MadeSound::MadeSpeaker::room() {
   return static_cast<size_t>(kHeld - held);
 }
 
-bool MadeSound::MadeSpeaker::write(const float (&)[480][2]) {
+bool MadeSound::MadeSpeaker::write(const float (&block)[480][2]) {
   used("write");
   if (held + 480 > kHeld) wrong("the speaker was given more than it takes");
+  if (all_.trial && all_.trial->hear) all_.trial->hear(block);
   held += 480;
   ++written;
   plays |= held >= kBegins;
@@ -288,8 +315,10 @@ std::optional<Microphone::Piece> MadeSound::MadeMicrophone::piece() {
   lent = true;
   const auto& part = parts.front();
   sound.resize(part.samples);
-  for (size_t i = 0; i < part.samples; ++i)
-    sound[i] = sound_of(part.first + static_cast<int64_t>(i));
+  for (size_t i = 0; i < part.samples; ++i) {
+    const auto n = part.first + static_cast<int64_t>(i);
+    sound[i] = all_.trial ? all_.trial->sample(n) : sound_of(n);
+  }
   return Piece{part.hole ? nullptr : sound.data(), part.samples};
 }
 

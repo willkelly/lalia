@@ -581,6 +581,8 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         text: body.text,
         channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
         replyEvent: body.replyTo,
+        namesMe: body.namesMe,
+        answersMe: body.answersMe,
         // The author's own clock. The order comes from `place` alone.
         ts: body.postedMs.toInt(),
         place: head.at,

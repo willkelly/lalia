@@ -646,7 +646,7 @@ class ShellState extends State<Shell> {
     return _controllers.putIfAbsent((chat, edit), () {
       // With the draft it already has: one passed on to an item that
       // has not been on screen yet, say.
-      final c = DraftController();
+      final c = ComposerController();
       _show(chat, edit, c);
       c.addListener(() => _onTyped(chat, edit, c));
       return c;
@@ -1052,6 +1052,13 @@ class ShellState extends State<Shell> {
       onTop: _onTop,
     );
     if (e == null) return result;
+    // Talk takes priority, even during preedit. Otherwise Escape dismisses
+    // suggestions before cancelling the reply or edit under them.
+    if (state.talking == null && e is! HoldTalk) {
+      if (focusedController case final ComposerController input) {
+        if (input.mentionShortcut(e) case final answer?) return answer;
+      }
+    }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       final focus = FocusManager.instance.primaryFocus?.context;
       if (state.talking == null && focus != null) {

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use lalia_node::origin::Origin;
+use lalia_node::sync::alerts::Facts;
 use lalia_node::sync::app::{Directory, Window};
 use lalia_node::sync::files::FileState;
 use lalia_node::{
@@ -48,6 +49,8 @@ impl View for ChatFeature {
         id(key)?;
         let data: ChatItemData =
             lalia_node::decode_cbor(&item.data).map_err(|_| "bad message data")?;
+        let facts = Facts::chat(names.roster(), Some(me), &data, item.after.as_deref());
+        let other = item.status == ItemStatus::Shown && data.author != AuthorId::Member(me);
         let reaction = |(emoji, by): (String, Vec<AuthorId>)| ReactionViewDto {
             emoji,
             authors: by.iter().map(|&a| author_name(names, a)).collect(),
@@ -77,6 +80,8 @@ impl View for ChatFeature {
                 newer: data.newer,
                 text_newer: data.text_newer,
                 reply_to: item.after.as_deref().map(id).transpose()?,
+                names_me: other && facts.names_me,
+                answers_me: other && facts.answers_me,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
                 files: (data.files.iter())
                     .map(|f| FileRefDto::new(f.blob_hash, f.size, &f.name, f.width.zip(f.height)))

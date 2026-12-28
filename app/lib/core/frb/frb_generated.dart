@@ -5747,8 +5747,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatBodyDto dco_decode_chat_body_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return ChatBodyDto(
       text: dco_decode_String(arr[0]),
       channels: dco_decode_list_channel_sign_dto(arr[1]),
@@ -5757,10 +5757,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       newer: dco_decode_bool(arr[4]),
       textNewer: dco_decode_bool(arr[5]),
       replyTo: dco_decode_opt_String(arr[6]),
-      reactions: dco_decode_list_reaction_view_dto(arr[7]),
-      files: dco_decode_list_file_ref_dto(arr[8]),
-      poll: dco_decode_opt_box_autoadd_poll_body_dto(arr[9]),
-      outside: dco_decode_opt_box_autoadd_outside_dto(arr[10]),
+      namesMe: dco_decode_bool(arr[7]),
+      answersMe: dco_decode_bool(arr[8]),
+      reactions: dco_decode_list_reaction_view_dto(arr[9]),
+      files: dco_decode_list_file_ref_dto(arr[10]),
+      poll: dco_decode_opt_box_autoadd_poll_body_dto(arr[11]),
+      outside: dco_decode_opt_box_autoadd_outside_dto(arr[12]),
     );
   }
 
@@ -8449,6 +8451,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_newer = sse_decode_bool(deserializer);
     var var_textNewer = sse_decode_bool(deserializer);
     var var_replyTo = sse_decode_opt_String(deserializer);
+    var var_namesMe = sse_decode_bool(deserializer);
+    var var_answersMe = sse_decode_bool(deserializer);
     var var_reactions = sse_decode_list_reaction_view_dto(deserializer);
     var var_files = sse_decode_list_file_ref_dto(deserializer);
     var var_poll = sse_decode_opt_box_autoadd_poll_body_dto(deserializer);
@@ -8461,6 +8465,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       newer: var_newer,
       textNewer: var_textNewer,
       replyTo: var_replyTo,
+      namesMe: var_namesMe,
+      answersMe: var_answersMe,
       reactions: var_reactions,
       files: var_files,
       poll: var_poll,
@@ -12021,6 +12027,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.newer, serializer);
     sse_encode_bool(self.textNewer, serializer);
     sse_encode_opt_String(self.replyTo, serializer);
+    sse_encode_bool(self.namesMe, serializer);
+    sse_encode_bool(self.answersMe, serializer);
     sse_encode_list_reaction_view_dto(self.reactions, serializer);
     sse_encode_list_file_ref_dto(self.files, serializer);
     sse_encode_opt_box_autoadd_poll_body_dto(self.poll, serializer);

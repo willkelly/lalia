@@ -1001,6 +1001,12 @@ class ChatBodyDto {
   /// The part belongs to the text, so the message cannot be edited here.
   final bool textNewer;
   final String? replyTo;
+
+  /// The signed post named me. A later rename cannot transfer it.
+  final bool namesMe;
+
+  /// The reply is to one of my devices.
+  final bool answersMe;
   final List<ReactionViewDto> reactions;
 
   /// How far a download is, and where the file is, stands in the frame.
@@ -1020,6 +1026,8 @@ class ChatBodyDto {
     required this.newer,
     required this.textNewer,
     this.replyTo,
+    required this.namesMe,
+    required this.answersMe,
     required this.reactions,
     required this.files,
     this.poll,
@@ -1035,6 +1043,8 @@ class ChatBodyDto {
       newer.hashCode ^
       textNewer.hashCode ^
       replyTo.hashCode ^
+      namesMe.hashCode ^
+      answersMe.hashCode ^
       reactions.hashCode ^
       files.hashCode ^
       poll.hashCode ^
@@ -1052,6 +1062,8 @@ class ChatBodyDto {
           newer == other.newer &&
           textNewer == other.textNewer &&
           replyTo == other.replyTo &&
+          namesMe == other.namesMe &&
+          answersMe == other.answersMe &&
           reactions == other.reactions &&
           files == other.files &&
           poll == other.poll &&
