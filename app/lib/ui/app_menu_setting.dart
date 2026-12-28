@@ -3,12 +3,8 @@ import 'package:flutter/material.dart';
 import '../core/app_menu.dart';
 import 'key_fence.dart' show usesGtk;
 
-/// The same choice in Settings and when setting up a desktop shortcut.
 class AppMenuSetting extends StatefulWidget {
-  const AppMenuSetting({super.key, this.below});
-
-  /// Use the same answer for the talk shortcut, including after a change.
-  final Widget Function(bool absent)? below;
+  const AppMenuSetting({super.key});
 
   @override
   State<AppMenuSetting> createState() => _AppMenuSettingState();
@@ -41,12 +37,7 @@ class _AppMenuSettingState extends State<AppMenuSetting> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [_setting(), ?widget.below?.call(_state == AppMenuState.absent)],
-  );
-
-  Widget _setting() => switch (_state) {
+  Widget build(BuildContext context) => switch (_state) {
     AppMenuState.unavailable => const SizedBox(),
     AppMenuState.failed || AppMenuState.conflict => ListTile(
       contentPadding: EdgeInsets.zero,

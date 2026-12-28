@@ -59,7 +59,12 @@ fn mounts(paths: &[&str]) -> Result<Vec<Mount>, String> {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| share_error(i, "check the folder path"))?;
-        if !root.is_absolute() || clean_name(name) != name {
+        if !root.is_absolute()
+            || root
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || clean_name(name) != name
+        {
             return Err(share_error(i, "check the folder path"));
         }
         if mounts
@@ -203,18 +208,7 @@ impl Config {
             _ => return Err(invalid("relay1 and relay2")),
         };
         let (service, reach) = connect(port, fields.get("service").copied(), relays)?;
-        let info = fs::read_to_string("/proc/self/mountinfo")
-            .map_err(|_| "House: cannot check mounts.")?;
         let mounts = mounts(&shares)?;
-        for (i, (mount, value)) in mounts.iter().zip(shares).enumerate() {
-            let path = &mount.root;
-            if path.read_dir().is_err() || path.canonicalize().ok().as_ref() != Some(path) {
-                return Err(share_error(i, "check the folder path and read access"));
-            }
-            if !mounted(&info, value) && !observe::stand_in(&reach, path) {
-                return Err(share_error(i, "each share needs its own read-only mount"));
-            }
-        }
         Ok(Self {
             network,
             signer,
@@ -223,6 +217,25 @@ impl Config {
             mounts,
             keep,
         })
+    }
+
+    /// Check the live mounts only when running. Recovery needs the
+    /// configured paths even when the disks themselves are gone.
+    pub(super) fn check_mounts(&self) -> Result<(), String> {
+        let info = fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|_| "House: cannot check mounts.")?;
+        for (i, mount) in self.mounts.iter().enumerate() {
+            let path = &mount.root;
+            if path.read_dir().is_err() || path.canonicalize().ok().as_ref() != Some(path) {
+                return Err(share_error(i, "check the folder path and read access"));
+            }
+            if !mounted(&info, path.to_str().expect("path from config"))
+                && !observe::stand_in(&self.reach, path)
+            {
+                return Err(share_error(i, "each share needs its own read-only mount"));
+            }
+        }
+        Ok(())
     }
 }
 

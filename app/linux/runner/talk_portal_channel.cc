@@ -46,15 +46,14 @@ std::string preferred(GdkKeymap* map, int64_t number) {
   return {};
 }
 
-// The number is only a suggestion for another silent test. Resolve the
-// reserved keys for the explanation, but never request them in preferred().
+// Resolve reserved keys for an explanation, never for a binding.
 FlValue* changed_key(GdkKeymap* map, const char* trigger) {
   if (!trigger || !*trigger) return fl_value_new_null();
-  for (int n = 1; n <= 24; ++n) {
-    const auto key = n == 1 || n == 10 ? "F" + std::to_string(n)
-                                       : preferred(map, n);
-    if (TalkPortal::matches(trigger, key)) return fl_value_new_int(n);
-  }
+  if (TalkPortal::matches(trigger, "F1")) return fl_value_new_int(1);
+  if (TalkPortal::matches(trigger, "F10")) return fl_value_new_int(10);
+  const auto key = TalkPortal::key_for(
+      trigger, [map](int n) { return preferred(map, n); });
+  if (key) return fl_value_new_int(key);
   return fl_value_new_null();
 }
 
@@ -130,17 +129,22 @@ struct Channel {
       return;
     }
     const char* restore = setup ? "" : fl_value_get_string(saved);
-    const auto number = setup || *restore ? fl_value_get_int(key) : 0;
+    const auto requested = fl_value_get_int(key);
+    const int number = (setup || *restore) && requested >= 2 && requested <= 24
+                           ? static_cast<int>(requested)
+                           : 0;
     g_object_ref(call);
     portal.bind(
-        fl_value_get_int(generation),
-        [this, number] { return preferred(map, number); }, restore,
+        fl_value_get_int(generation), number,
+        [this](int n) { return preferred(map, n); }, restore,
         [this, call](const char* error, const char* trigger) {
           if (error) {
             g_autoptr(FlValue) actual = changed_key(map, trigger);
             fl_method_call_respond_error(call, error, nullptr, actual, nullptr);
           } else {
-            g_autoptr(FlValue) actual = fl_value_new_string(trigger);
+            g_autoptr(FlValue) actual = fl_value_new_list();
+            fl_value_append_take(actual, changed_key(map, trigger));
+            fl_value_append_take(actual, fl_value_new_string(trigger));
             fl_method_call_respond_success(call, actual, nullptr);
           }
           g_object_unref(call);

@@ -375,12 +375,8 @@ impl Kit {
         saved
     }
 
-    fn learn_feature(&self, core: &mut CoreConfig, label: FeatureLabel) {
+    fn learn_feature(&self, core: &mut CoreConfig) {
         core.features = ops();
-        // Learning App alone must schedule the rebuild.
-        if label != FeatureLabel::App {
-            core.view_version += 1;
-        }
         core.chunk_size = self.chunk();
     }
 
@@ -427,7 +423,7 @@ impl Kit {
             None,
         ));
         drop(store);
-        self.learn_feature(&mut core, label);
+        self.learn_feature(&mut core);
         let chunk = core.chunk_size;
         let mut part = Self {
             app_ids: records
@@ -560,7 +556,7 @@ impl Kit {
             self.receive(&mut store, &record);
         }
         drop((older, store));
-        self.learn_feature(&mut core, label);
+        self.learn_feature(&mut core);
         let rooms = ROOMS.map(Room::a);
         let mut fresh = Self {
             facts: self.facts.clone(),
@@ -591,14 +587,11 @@ impl Kit {
         self.updated(current, fresh, source.now).await;
     }
 
-    /// The device gets the version that knows what this one only keeps. Then
-    /// each note must be whole.
+    /// Change a drawn subset of digests in either direction. The later
+    /// reader of notes also understands entries this version only keeps.
     async fn updated(&self, mut core: CoreConfig, mut kit: Self, now: i64) {
         let new = |f: &Fact<Payload>| (later::updated(f) != *f).then_some(f.id);
         let new: BTreeSet<_> = kit.facts.values().filter_map(new).collect();
-        if new.is_empty() {
-            return;
-        }
         let begins = |id: &&Id| kit.facts[*id].item.as_ref().is_some_and(|k| k.2.is_empty());
         let begun = new.iter().filter(begins).count();
         self.seen.many(NOTE_BEGUN, begun);
@@ -607,23 +600,65 @@ impl Kit {
         let cursor = lalia_core::snapshot(&store, None).unwrap();
         let saved = sql::read(sql::pages(cursor, 1000, None));
         drop(store);
+        let mut changed = BTreeSet::new();
+        let index = self.pick(0).next(saved.entries.len().max(1));
+        let chosen = saved.entries.get(index).map(|e| e.feature);
+        for (i, feature) in core.features.iter_mut().enumerate() {
+            let mut pick = self.pick(i + 1);
+            if feature.label == FeatureLabel::Notes && !new.is_empty() {
+                *feature = later::note_rules();
+            } else if pick.next(2) == 0 && Some(feature.label) != chosen {
+                continue;
+            } else if pick.next(2) == 0 {
+                feature.view_version = feature.view_version.wrapping_add(1);
+            } else {
+                feature.view_version = feature.view_version.wrapping_sub(1);
+            }
+            changed.insert(feature.label);
+        }
+        let affected: BTreeSet<_> = saved
+            .entries
+            .iter()
+            .filter(|e| changed.contains(&e.feature))
+            .map(|e| e.chat)
+            .collect();
+        first::step("older", 1, None, format_args!("changed {changed:?}"));
         // What had a row of its own is read again and gets a new number.
         let known = |e: &sql::Entry| !e.item.is_empty() || !new.contains(&(e.chat, e.id));
         kit.before = BTreeMap::from([(id(1), Before::of(&saved, known))]);
-        kit.updated = true;
-        for fact in kit.facts.values_mut() {
-            *fact = later::updated(fact);
+        if !new.is_empty() {
+            kit.updated = true;
+            for fact in kit.facts.values_mut() {
+                *fact = later::updated(fact);
+            }
+            for w in kit.losers.values_mut() {
+                w.fact = later::updated(&w.fact);
+            }
         }
-        for w in kit.losers.values_mut() {
-            w.fact = later::updated(&w.fact);
-        }
-        core.features.retain(|f| f.label != FeatureLabel::Notes);
-        core.features.push(later::note_rules());
-        core.view_version += 1;
         core.chunk_size = self.chunk();
-        let p = Peer::open(1, core, now).await;
-        while p.node.step_due(None).await.unwrap() {}
-        kit.check(&p, Personal.a(), &ROOMS.map(Room::a), &BTreeSet::new());
-        p.node.shutdown().await.unwrap();
+        // Copy the closed database before either reader starts. The other
+        // copy has a changed core version so every chat must be rebuilt.
+        let path = core.path.as_ref().unwrap();
+        let copy = path.with_extension("full");
+        std::fs::copy(path, &copy).unwrap();
+        let mut full = core.clone();
+        full.path = Some(copy);
+        full.view_version += 1;
+        let replay = async |config: CoreConfig, expected: BTreeSet<AudienceId>| {
+            let pending = open(&config).pending_rebuild_chats().unwrap();
+            assert_eq!(pending, Vec::from_iter(expected), "changed {changed:?}");
+            let p = Peer::open(1, config, now).await;
+            while p.node.step_due(None).await.unwrap() {}
+            // Both must also match the independent window, count and
+            // search models, including searches by attachment name.
+            kit.check(&p, Personal.a(), &ROOMS.map(Room::a), &BTreeSet::new());
+            let view = sql::read(sql::collect(p.node.observe_snapshot().unwrap()));
+            let counts = ROOMS.map(|room| p.node.chat_state(room.a()).unwrap().1);
+            p.node.shutdown().await.unwrap();
+            (view.items, view.settings, counts)
+        };
+        let selective = replay(core, affected).await;
+        let all = replay(full, saved.chats.keys().copied().collect()).await;
+        assert!(selective == all, "changed {changed:?}");
     }
 }

@@ -174,6 +174,13 @@
   pub field lalia_core::folders::SharedFile.path: String
   pub field lalia_core::folders::SharedFile.size: u64
   pub field lalia_core::folders::SharedFile.time: i64
+  pub field lalia_core::house::ChannelFile.channel: String
+  pub field lalia_core::house::ChannelFile.chat: lalia_proto::ids::AudienceId
+  pub field lalia_core::house::ChannelFile.copy: CopyState
+  pub field lalia_core::house::ChannelFile.hash: lalia_proto::ids::BlobHash
+  pub field lalia_core::house::ChannelFile.name: String
+  pub field lalia_core::house::ChannelFile.size: u64
+  pub field lalia_core::house::ChannelFile.withdrawn: bool
   pub field lalia_core::house::Inventory.complete: Total
   pub field lalia_core::house::Inventory.damaged: usize
   pub field lalia_core::house::Inventory.lists: Total
@@ -400,6 +407,11 @@
   variant lalia_core::files::Save::Asked { folder: String, name: Option<String> }
   variant lalia_core::files::Save::Done { folder: String, name: String }
   variant lalia_core::files::Save::No
+  variant lalia_core::house::CopyState::Bridge
+  variant lalia_core::house::CopyState::Damaged(i64)
+  variant lalia_core::house::CopyState::Kept(i64)
+  variant lalia_core::house::CopyState::Missing
+  variant lalia_core::house::CopyState::Mount(std::path::PathBuf)
   variant lalia_core::house::Decision::Bridge
   variant lalia_core::house::Decision::Conflict
   variant lalia_core::house::Decision::Full
@@ -1023,6 +1035,7 @@ pub enum lalia_core::files::Bytes
 pub enum lalia_core::files::PathState
 pub enum lalia_core::files::PlaceData
 pub enum lalia_core::files::Save
+pub enum lalia_core::house::CopyState
 pub enum lalia_core::house::Decision
 pub enum lalia_core::house::Stored
 pub enum lalia_core::search::End
@@ -1251,6 +1264,7 @@ pub lalia_core::RebuildWorker::fn stalled_error(self: &Self, aud: AudienceId) ->
 pub lalia_core::RebuildWorker::fn step_once(self: &mut Self, store: &mut CoreStore, now_ms: u64) -> (StepWorkerOutcome, Vec<AudienceId>)
 pub lalia_core::Unreadable::fn is_in(error: &anyhow::Error) -> bool
 pub lalia_core::Writer::fn acquire(path: &Path) -> Result<Self>
+pub lalia_core::Writer::fn house_files(self: &Self, config: Config, only: Option<BlobHash>, visit: impl FnMut(ChannelFile) -> Result<()>) -> Result<Vec<PathBuf>>
 pub lalia_core::Writer::fn inspect_sync(self: &Self, config: Config) -> Result<bool>
 pub lalia_core::Writer::fn lost(self: &Self) -> Result<Option<String>>
 pub lalia_core::Writer::fn mark_lost(self: &Self, folder: &str) -> Result<()>
@@ -1568,6 +1582,7 @@ pub struct lalia_core::folders::OwnShare
 pub struct lalia_core::folders::ReadFile
 pub struct lalia_core::folders::SharedContent
 pub struct lalia_core::folders::SharedFile
+pub struct lalia_core::house::ChannelFile
 pub struct lalia_core::house::Inventory
 pub struct lalia_core::house::Progress
 pub struct lalia_core::house::Total
@@ -1693,6 +1708,8 @@ pub use lalia_core::fitting (= page::fitting)
 pub use lalia_core::flush (= lost::flush)
 pub use lalia_core::folder_film (= folders::folder_film)
 pub use lalia_core::guarded (= registry::guarded)
+pub use lalia_core::house::ChannelFile (= offline::ChannelFile)
+pub use lalia_core::house::CopyState (= offline::CopyState)
 pub use lalia_core::is_below (= folders::is_below)
 pub use lalia_core::is_disk_full (= sqlite::is_disk_full)
 pub use lalia_core::search::Tally (= unread::Tally)

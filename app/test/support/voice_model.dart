@@ -294,16 +294,21 @@ class VoiceScreen {
       !told!.muted;
   bool get _holds => told?.way == Way.hold;
 
-  /// What the next join does with my microphone.
-  String get joining => worker?.microphones == false
-      ? 'You join without a microphone. $_notHeard'
-      : _holds
-      ? 'Your microphone is on only while you hold F9.'
-      : told!.muted
-      ? 'You join muted.'
-      : told!.way == Way.speak
-      ? 'You join with your microphone on. It sends when you speak.'
-      : 'You join with your microphone on. It sends all the time.';
+  /// Only a live device list says whether there is a microphone.
+  String get joining => switch ((worker?.microphones, told!.way)) {
+    (false, _) => 'No microphone found: you can listen.',
+    (null, Way.hold) => 'If you have a microphone, hold F9 to talk.',
+    (true, Way.hold) => 'Your microphone is on only while you hold F9.',
+    _ when told!.muted => 'You join muted.',
+    (null, Way.speak) =>
+      'If you have a microphone, it turns on. It sends when you speak.',
+    (null, Way.always) =>
+      'If you have a microphone, it turns on. It sends all the time.',
+    (true, Way.speak) =>
+      'You join with your microphone on. It sends when you speak.',
+    (true, Way.always) =>
+      'You join with your microphone on. It sends all the time.',
+  };
 
   /// A late word about an earlier opening changes nothing.
   void hearSent(int opening, {required bool on}) {
@@ -663,7 +668,10 @@ class VoiceScreen {
       'Your microphone sends',
       for (final way in Way.values)
         '${way.words}${told!.way == way ? ' chosen' : ''}',
-      if (_holds) 'Change talk key',
+      if (_holds) ...[
+        'Works only while Lalia is in front.',
+        if (!stopped) 'Change key',
+      ],
       if (told!.way == Way.speak) ...[
         'It sends while the bar is past the mark.',
         [

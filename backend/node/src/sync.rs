@@ -204,7 +204,7 @@ impl Node {
 
     async fn launch_with_writer(
         mut setup: Setup,
-        writer: Option<lalia_core::Writer>,
+        writer: Option<(lalia_core::Writer, profile::Opening)>,
         relays: Option<Arc<profile::Relays>>,
     ) -> Result<Arc<Self>> {
         NodeTasks::launch(move |tasks| async move {
@@ -231,9 +231,15 @@ impl Node {
             };
             let path = setup.store.path.clone();
             let house = setup.store.house;
-            let mut store = match writer {
-                Some(writer) => CoreStore::open_locked(setup.store, config, writer)?,
-                None => CoreStore::open(setup.store, config)?,
+            let (mut store, opening) = match writer {
+                Some((writer, opening)) => (
+                    CoreStore::open_locked(setup.store, config, writer)?,
+                    opening,
+                ),
+                None => (
+                    CoreStore::open(setup.store, config)?,
+                    profile::Opening::Peer,
+                ),
             };
             let stream_id = store.load_or_create_stream_id(|| setup.entropy.bytes())?;
             let driver = Driver {
@@ -296,6 +302,11 @@ impl Node {
                     .devices
                     .keeper
                     .declare(lalia_proto::link::Capabilities::house());
+            } else if opening == profile::Opening::AppWithLists {
+                state
+                    .devices
+                    .keeper
+                    .declare(lalia_proto::link::Capabilities::lists());
             }
             state.authority_changed(true);
             state.cached_keys = state.keys()?;

@@ -26,17 +26,26 @@ pub const MAX_SENT_FRAME_BYTES: usize = MAX_RECORD_BYTES + 77;
 pub struct Capabilities(Vec<(u64, u64)>);
 
 impl Capabilities {
-    // 1 and 2 are reserved for shared lists and groups.
+    pub const LISTS: u64 = 1;
+    pub const GROUPS: u64 = 2;
     const KEEP_FILES: u64 = 3;
+
+    pub fn lists() -> Self {
+        Self(vec![(Self::LISTS, 1)])
+    }
 
     pub fn house() -> Self {
         Self(vec![(Self::KEEP_FILES, 1)])
     }
 
     pub fn keeps_files(&self) -> bool {
+        self.supports(Self::KEEP_FILES, 1)
+    }
+
+    pub fn supports(&self, id: u64, revision: u64) -> bool {
         self.0
             .iter()
-            .any(|&(id, rev)| id == Self::KEEP_FILES && rev >= 1)
+            .any(|&(kind, rev)| kind == id && rev >= revision)
     }
 
     pub fn encode(&self) -> Vec<u8> {

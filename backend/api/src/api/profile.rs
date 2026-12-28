@@ -96,6 +96,9 @@ pub(super) struct Identity {
     /// before the database is changed, so an older version keeps out.
     #[n(7)]
     form: Option<u32>,
+    /// Form 8 itself meant opt-in. Later forms are shared with ordinary apps.
+    #[n(8)]
+    keep: Option<bool>,
 }
 
 fn io(error: impl std::fmt::Display) -> ApiError {
@@ -143,7 +146,7 @@ fn exists(path: &Path) -> Result<bool, ApiError> {
 }
 
 /// The highest key of `Identity`.
-const LAST_KEY: u32 = 7;
+const LAST_KEY: u32 = 8;
 
 // An older House must not collect the files kept by a newer one. This
 // number is reserved in the identity only; SQLite keeps its usual form.
@@ -191,6 +194,7 @@ impl Identity {
             dev_signer: None,
             opened: None,
             form: Some(STORE_FORM),
+            keep: None,
         })
     }
 
@@ -272,6 +276,9 @@ impl Identity {
             .is_some_and(|b| id.member == id.house_member(b.network));
         if newer || id.form > Some(STORE_FORM) && !(house && id.form == Some(HOUSE_FORM)) {
             return Err(ApiError::NewerProfile);
+        }
+        if id.keep.is_some() && (!house || id.form <= Some(HOUSE_FORM) || id.keep != Some(true)) {
+            return Err(ApiError::InvalidIdentity);
         }
         if house && !matches!(opening, Opening::House { .. }) {
             return Err(io("This folder belongs to House."));
@@ -894,15 +901,18 @@ impl Profile {
             lalia_screen::Program::new(handle, program, Vec::new())
         };
         let mark = self.writer.mark_path().map_err(io)?;
-        let form = if matches!(opening, Opening::House { keep: true }) {
+        let keeping = matches!(opening, Opening::House { keep: true });
+        let form = if keeping {
             HOUSE_FORM.max(STORE_FORM)
         } else {
             STORE_FORM
         };
-        if id.form < Some(form) {
-            // Its database has today's form after this start. The number comes
-            // first, so that no older version opens it from here on.
+        // Keep form 8 readable by the first retaining House. From then on
+        // save the opt-in with the form, even on a first keep at the same form.
+        let keep = (keeping && form > HOUSE_FORM).then_some(true);
+        if id.form < Some(form) || id.keep != keep {
             id.form = Some(form);
+            id.keep = keep;
             id.save(&self.dir, true)?;
         }
         let member = id.member(binding);
@@ -924,6 +934,17 @@ impl Profile {
             && matches!(reach, Reach::Local { .. })
             && self.dir.is_absolute())
         .then(|| packages::dialog::Controls::new(self.dir.join("extensions")));
+        // The first Hello can go out before SessionRuntime exists. Promise
+        // a list pane only when this session will actually have one.
+        #[cfg(all(
+            feature = "installed-extensions",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
+        let opening = if opening == Opening::App && extensions.is_some() {
+            Opening::AppWithLists
+        } else {
+            opening
+        };
         let open = member.open(
             self.writer,
             reach,

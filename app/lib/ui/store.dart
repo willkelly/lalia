@@ -5,6 +5,7 @@ import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 
+import '../core/app_menu.dart';
 import '../core/core.dart';
 import '../core/extensions.dart';
 import '../core/frb/api/extension_window.dart'

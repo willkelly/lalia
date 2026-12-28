@@ -81,7 +81,6 @@ impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
     type Refuse = &'static str;
     const LABEL: FeatureLabel = F::LABEL;
     const VIEW_VERSION: u32 = F::VIEW_VERSION.wrapping_add(READS as u32);
-    const EXTENDS_VIEW: Option<u32> = if READS { None } else { F::EXTENDS_VIEW };
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
     const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
     const COUNTS_CREATES: bool = F::COUNTS_CREATES;

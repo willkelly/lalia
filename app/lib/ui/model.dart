@@ -3789,7 +3789,10 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   if (!s.windowFocused && s._talking?.press.source != HoldSource.global) {
     _letGo(s, effects);
   }
-  if (state.dialog is SettingsDialog && s.dialog is! SettingsDialog) {
+  if (state.voice?.mine?.join != s.voice?.mine?.join ||
+      !s.holdsToTalk ||
+      event is DoVoice &&
+          (event.deed is LeaveVoice || event.deed is ChooseWay)) {
     s._choosingTalk = false;
   }
   // The path typed for a file to share is dropped with its dialog, and

@@ -583,6 +583,7 @@ class VoiceBar extends StatelessWidget {
           child: s.hasSound && mine != null
               ? VoiceAudio(
                   key: ValueKey(mine.join),
+                  join: mine.join,
                   effectsOff: store.voiceEffectsOff,
                   mark: s.channelPrefs.speechMark,
                   applyMutes: s.holdsToTalk,

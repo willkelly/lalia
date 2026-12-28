@@ -11,6 +11,10 @@ use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 #[cfg(feature = "convert")]
 pub use lalia_core::convert;
 pub use lalia_core::{StoreInUse, Writer};
+#[cfg(target_os = "linux")]
+mod house;
+#[cfg(target_os = "linux")]
+pub use lalia_core::house::{ChannelFile, CopyState};
 use lalia_proto::dm::derive_fido2_reader_device_id;
 use lalia_proto::ids::{MemberId, X25519Public};
 use lalia_proto::link::Handle;
@@ -235,6 +239,7 @@ pub struct Member {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     App,
+    AppWithLists,
     House { keep: bool },
     Peer,
 }
@@ -310,7 +315,7 @@ impl Member {
             screen,
             entropy: Entropy::system(),
         };
-        let node = Node::launch_with_writer(setup, Some(writer), relays).await?;
+        let node = Node::launch_with_writer(setup, Some((writer, opening)), relays).await?;
         let result = async {
             if let Some(offer) = offer {
                 // A duplicate, stale or losing head is harmless on rejoin.
@@ -321,7 +326,7 @@ impl Member {
                     s.store.sync()?.trust().roster().body_hash().is_some(),
                     "missing roster"
                 );
-                if opening == Opening::App {
+                if matches!(opening, Opening::App | Opening::AppWithLists) {
                     s.store.watch_edits();
                 }
                 Ok(())

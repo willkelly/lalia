@@ -21,24 +21,18 @@ void main() {
         return answer;
       });
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AppMenuSetting(
-              below: (absent) => Text(absent ? 'Missing' : 'No hint'),
-            ),
-          ),
-        ),
+        const MaterialApp(home: Scaffold(body: AppMenuSetting())),
       );
       await tester.pumpAndSettle();
       final tile = find.byType(SwitchListTile);
       expect(tester.widget<SwitchListTile>(tile).value, isFalse);
-      expect(find.text('Missing'), findsOneWidget);
+      expect(find.text('Use in other apps'), findsNothing);
       expect(changes, isEmpty);
       answer = 'installed';
       await tester.tap(tile);
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
-      expect(find.text('Missing'), findsNothing);
+      expect(find.text('Change key'), findsNothing);
       answer = 'conflict';
       await tester.tap(tile);
       await tester.pumpAndSettle();

@@ -18,7 +18,6 @@ import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart'
     show
         ChoosingTalk,
-        DevicesListed,
         DismissVoiceNotice,
         DoVoice,
         FilmRooms,
@@ -1727,13 +1726,14 @@ void main() {
     core.told.add(viewOf(_nowhere));
     await tester.pumpAndSettle();
     const hold = 'Your microphone is on only while you hold F9.';
-    expect(find.byTooltip('Join voice. $hold'), findsOneWidget);
-    expect(store.state.joinFilmWords, hold);
+    const unknownHold = 'If you have a microphone, hold F9 to talk.';
+    expect(find.byTooltip('Join voice. $unknownHold'), findsOneWidget);
+    expect(store.state.joinFilmWords, unknownHold);
 
     store.dispatch(SelectChat(_dm));
-    const absent =
-        'You join without a microphone. '
-        'You hear the others, but they cannot hear you.';
+    const absent = 'No microphone found: you can listen.';
+    const effects = [false, true, true, true, true];
+    var revision = 0;
     for (final way in Way.values) {
       store.dispatch(_audio(1, Mic.off, way: way));
       await tester.pumpAndSettle();
@@ -1744,19 +1744,55 @@ void main() {
         Way.always =>
           'You join with your microphone on. It sends all the time.',
       };
+      final unknown = switch (way) {
+        Way.hold => unknownHold,
+        Way.speak =>
+          'If you have a microphone, it turns on. It sends when you speak.',
+        Way.always =>
+          'If you have a microphone, it turns on. It sends all the time.',
+      };
       for (final (hasMic, words) in [
-        (null, usual),
-        (false, absent),
         (true, usual),
+        (null, unknown),
+        (false, absent),
       ]) {
-        store.dispatch(DevicesListed(microphones: hasMic, speaker: true));
+        await _tellDevices(
+          tester,
+          _devicesOf(
+            ++revision,
+            effects,
+            mic: hasMic == true,
+            failed: hasMic == null,
+          ),
+        );
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Join voice. $words'), findsOneWidget);
+        final join = find.byTooltip('Join voice. $words');
+        expect(join.hitTestable(), findsOne);
+        final opens = way != Way.hold && hasMic != false;
+        final icon = opens
+            ? Icons.headset_mic_outlined
+            : Icons.headset_outlined;
+        expect(
+          find.descendant(of: join, matching: find.byIcon(icon)),
+          findsOne,
+        );
         expect(
           store.state.joinFilmWords,
           'You leave the voice of General. $words',
         );
       }
+      final before = core.done.length;
+      await tester.tap(find.byTooltip('Join voice. $absent'));
+      await tester.pumpAndSettle();
+      expect(core.done.skip(before).map(_words), ['join $_dm']);
+      // A headset can be plugged in between calls. The old worker can
+      // still send a list before the next frame removes its panel.
+      core.told.add(viewOf(_nowhere));
+      expect(store.state.voice!.mine, isNull);
+      await _tellDevices(tester, _devicesOf(++revision, effects, mic: false));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Join voice. $unknownHold'), findsOneWidget);
+      expect(store.state.joinFilmWords, unknownHold);
     }
   }, variant: onLinux);
 
@@ -2575,7 +2611,7 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.text('Dismiss'), findsOneWidget);
-      expect(panelOn(t), contains('Change talk key'));
+      expect(panelOn(t), contains('Change key'));
       store.dispatch(const DismissVoiceNotice());
       // Another device mutes only where the microphone waits for a press.
       await t.tap(find.byTooltip('Voice settings'));

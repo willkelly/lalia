@@ -645,9 +645,7 @@ class PaneView extends StatelessWidget {
               null => 'Join voice. ${joinWords(s)}',
               final n => 'Join voice, $n there. ${joinWords(s)}',
             },
-            joinOpens(s.voice!)
-                ? Icons.headset_mic_outlined
-                : Icons.headset_outlined,
+            joinOpens(s) ? Icons.headset_mic_outlined : Icons.headset_outlined,
             () => store.dispatch(DoVoice(JoinVoice(id))),
             identifier: ident('voice-join', id),
             badge: s.voice!.places.containsKey(id),

@@ -19,6 +19,8 @@ usage: lalia-bridge found   DIR NAME
        lalia-bridge devices DIR
        lalia-bridge run     DIR
        lalia-bridge house   run DIR CONFIG  (Linux)
+       lalia-bridge house   list DIR CONFIG  (Linux, stopped)
+       lalia-bridge house   save DIR CONFIG HASH FOLDER  (Linux, stopped)
 
 house keeps one ordinary member in DIR/house. Give the printed line to
 founder.mjs --house, then restart. Stop with SIGTERM or SIGINT.
@@ -410,6 +412,14 @@ fn run(args: &[&str]) -> Result<(), String> {
         }
         #[cfg(target_os = "linux")]
         ["house", "run", dir, config] => run_house(dir, config, &mut std::io::stdout().lock()),
+        #[cfg(target_os = "linux")]
+        ["house", "list", dir, config] => list_house(dir, config, &mut std::io::stdout().lock()),
+        #[cfg(target_os = "linux")]
+        ["house", "save", dir, config, hash, folder] => {
+            let name = save_house(dir, config, hash, folder)?;
+            println!("House: saved {name:?}.");
+            Ok(())
+        }
         ["run", dir] => {
             let mirror = Mirror::open(dir)?;
             let input = std::io::BufReader::new(std::io::stdin());

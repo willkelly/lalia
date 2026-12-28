@@ -255,11 +255,15 @@ list has them once, under "Voice", and each **Join** as a tooltip and for
 screen readers. They do not come and go with the pointer, because the list
 would move under it. In a call only the tooltip is left: above the list the
 words would seem to be about the call I am in. The button at the top of a
-chat has them as its tooltip.
+chat has them as its tooltip. Only a call looks for microphones. After
+leaving, the next **Join** warns that a microphone may open again: a
+headset may have been plugged in. The hint never prevents joining.
 
 | The next join | Words |
 | --- | --- |
-| The current call's device list says there is no microphone, in every way | "You join without a microphone. You hear the others, but they cannot hear you." |
+| The current call's device list found no microphone, in every way | "No microphone found: you can listen." |
+| Before the first list or after a failed look, When I speak or Always on | "If you have a microphone, it turns on." followed by when it sends, as below. A mute still says "You join muted." |
+| Before the first list or after a failed look, Hold a key | "If you have a microphone, hold F9 to talk." |
 | When I speak | "You join with your microphone on. It sends when you speak." |
 | Always on | "You join with your microphone on. It sends all the time." |
 | Hold a key | "Your microphone is on only while you hold F9." |
@@ -275,7 +279,12 @@ chat has them as its tooltip.
 | "Hold a key" chosen while muted, or a join with it after a mute | "Hold F9 to talk", and no word of the mute | Nothing. The core keeps the mute quietly. Holding the key talks all the same and does not end it |
 | Back from "Hold a key" to another way after that | "You are muted" again | Nothing. The mute counts again until **Unmute** |
 | Talk key pressed in the two new ways | Nothing changes | Nothing. The core takes a press only in "Hold a key" |
-| The place in the settings where the way is chosen | "Hold F9 to talk." while "Hold a key" is chosen, otherwise nothing of a key | |
+| **Voice settings → Push to talk** during a call | The key works while Lalia is in front. **Change key** also explains how to use a mouse button. | Ends any current press before changing the key |
+| **Use in other apps** on GNOME or niri with the GNOME portal | Explains the two-minute limit, that the desktop takes the key from other apps and, if needed, that Lalia will add itself to the app menu | Adds the disclosed menu entry, waits for the microphone to close and asks the desktop for the shortcut |
+| The desktop grants a single safe key | Names the actual key, even if the desktop kept another one. “Nobody hears this.” Then “Good, let go.” | The first hold is silent. After at least 600 ms, release saves the key and checks the saved shortcut before arming it |
+| Close the menu, leave, move or change mode during setup | The test ends | Ignores late grants and releases |
+| The desktop refuses or saving fails | The reason and the local key | No global shortcut starts |
+| “F9 works in other apps too.” | **Turn off for this call** on the bar. **Change key → Use in Lalia only** in Voice settings for later calls too | Each new call checks the exact saved shortcut. Change a remembered GNOME shortcut in **GNOME Settings → Apps → Lalia → Global Shortcuts**, then test it again |
 | Way changed while the key is held | As the new way says, and the key does nothing more | Lets go first, so no press is left in the core |
 | Key goes up after the way was changed | Nothing changes | Its press ended with the change, so there is nothing to end |
 | **Mute** | "You are muted" once the frame says so | `do_mute`, on, with the join on the screen. The device is closed |
@@ -284,7 +293,8 @@ chat has them as its tooltip.
 | Next join after I muted myself, also after a restart | At once "You are muted" in the bar and the crossed microphone at my name | Nothing. The core has kept it, and nothing is sent before **Unmute** |
 | Moving to another place while muted by me or by somebody else, or with a failed microphone | "You are muted" there too, with the reason | Nothing. A move is no way around a mute |
 | Left, then a new join, after somebody muted me or the microphone failed | As the way says | Nothing. That was not my choice for later |
-| Window loses the focus, Escape | Hold a key: the press ends. Otherwise nothing changes | The microphone stays as I chose it, and the bar says so |
+| Window loses focus | A local press ends. A desktop shortcut stays down until release or its two-minute limit | The bar shows the microphone state |
+| Escape | The press ends | The bar shows the microphone state |
 | Another microphone or speaker | Hold a key: **Apply and mute**. Otherwise **Apply**, and "Mic starting" when the frame says so | As before |
 | The system changes the microphone in a call, as when a headset goes away | "Now using *name*" until dismissed or until the next change, and the state of the microphone as the frame and the worker say | Nothing. It takes the name from the worker's list |
 | Somebody mutes me | "You are muted" and the notice, in every way | Nothing. Only my own click opens it again |

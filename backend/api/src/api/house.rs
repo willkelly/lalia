@@ -7,7 +7,19 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 mod config;
 mod media;
+mod offline;
 mod report_timer;
+
+pub use offline::{list_house, save_house};
+
+#[cfg(feature = "test-support")]
+mod observe;
+#[cfg(not(feature = "test-support"))]
+mod observe {
+    pub(super) fn before_close(_: &mut impl std::io::Write) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod shares;
@@ -34,6 +46,7 @@ fn ordinary(rt: &SessionRuntime, directory: &Directory) -> Result<(), String> {
 
 fn inspect(dir: &str, path: &str) -> Result<(Config, Profile, PathBuf), String> {
     let config = Config::read(path)?;
+    config.check_mounts()?;
     const ACCESS: &str = "House: check read and write access to the data folder.";
     std::fs::read_dir(dir).map_err(|_| ACCESS)?;
     // Test the same creation and deletion rights that saving the keys needs.
@@ -189,6 +202,9 @@ fn run(dir: &str, path: &str, out: &mut impl Write, stop: &mut Stop) -> Result<(
             },
         }
     });
+    if matches!(&result, Err(End::Wait(why)) if why == REMOVED) {
+        observe::before_close(out)?;
+    }
     close_session(id)?;
     result
 }

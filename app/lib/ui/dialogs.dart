@@ -49,7 +49,6 @@ import 'sidebar.dart'
         markerLabel,
         two;
 import 'store.dart';
-import 'talk_setting.dart';
 import 'theme.dart';
 import 'version_setting.dart';
 import 'windows_notifications.dart';
@@ -519,11 +518,7 @@ class _Settings extends StatelessWidget {
               'Extensions',
               const OpenExtensionSettings(),
             ),
-          AppMenuSetting(
-            below: s.hasSound && s.voice != null && s.coreStopped == null
-                ? (absent) => TalkSetting(store, needsMenu: absent)
-                : null,
-          ),
+          const AppMenuSetting(),
           if (s.core.networkId != null)
             page(
               'network-setup',

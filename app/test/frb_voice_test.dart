@@ -153,9 +153,16 @@ void main() {
         expect(find.textContaining('Listening, not sending'), findsWidgets);
       }
 
-      // Nobody chose anything yet: joining opens the microphone.
+      // Even before the first list, the default can open a microphone.
       expect(store.state.voice!.way, VoiceWayDto.speak);
-      expect(find.byTooltip(RegExp('with your microphone on')), findsOne);
+      expect(
+        find.byTooltip(
+          'Join voice. If you have a microphone, it turns on. '
+          'It sends when you speak.',
+        ),
+        findsOne,
+      );
+      expect(find.byTooltip(RegExp('with your microphone on')), findsNothing);
       await join();
       expect(await traceWait(sounds.moveNext()), isTrue);
       await sees((v) => v.mine?.mic == VoiceMicDto.opening);

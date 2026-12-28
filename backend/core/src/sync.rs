@@ -398,13 +398,17 @@ impl crate::Writer {
     /// must see committed WAL frames, including after a founder crash.
     /// The writer checks mode again when it acquires the store.
     pub fn inspect_sync(&self, config: Config) -> Result<bool> {
+        let mut db = self.read_only()?;
+        has_roster(&mut db, config).map_err(crate::Unreadable::at_first_look)
+    }
+
+    pub(crate) fn read_only(&self) -> Result<Connection> {
         use rusqlite::OpenFlags;
         crate::sqlite::check_version()?;
-        let mut db = Connection::new(rusqlite::Connection::open_with_flags(
+        Ok(Connection::new(rusqlite::Connection::open_with_flags(
             self.path(),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?);
-        has_roster(&mut db, config).map_err(crate::Unreadable::at_first_look)
+        )?))
     }
 }
 

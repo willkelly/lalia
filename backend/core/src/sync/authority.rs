@@ -8,15 +8,8 @@ use lalia_proto::sender_keys::SymmetricKey;
 use lalia_proto::trust::{Change, Control, DmBody, Event, SyncScope};
 
 impl State {
-    pub(crate) fn init(&mut self, tx: &Transaction<'_>) -> Result<()> {
-        tx.raw().execute_batch(include_str!("schema.sql"))?;
-        let book = crate::store::key_book(tx)?;
-        self.keys = KeyBase::of(&book);
-        tx.keys.unlock(self.config.network, &book);
-        check_keys(tx, &book).map_err(|error| tx.health.distrust(error))?;
-        self.policy = Arc::new(share::Policy::from(book));
-        meta::save(tx, "store_mode", &mode(self.config))?;
-        let mut trust = Trust::new(self.config.network, self.config.service, self.config.local);
+    pub(crate) fn saved_roster(tx: &Transaction<'_>, config: Config) -> Result<Trust> {
+        let mut trust = Trust::new(config.network, config.service, config.local);
         if let Some(raw) = meta::read::<Vec<u8>>(tx, "latest_roster_env")? {
             SignedEnvelope::from_bytes(&raw)
                 .map_err(anyhow::Error::from)
@@ -25,6 +18,18 @@ impl State {
                 })
                 .map_err(|error| tx.health.distrust(error))?;
         }
+        Ok(trust)
+    }
+
+    pub(crate) fn init(&mut self, tx: &Transaction<'_>) -> Result<()> {
+        tx.raw().execute_batch(include_str!("schema.sql"))?;
+        let book = crate::store::key_book(tx)?;
+        self.keys = KeyBase::of(&book);
+        tx.keys.unlock(self.config.network, &book);
+        check_keys(tx, &book).map_err(|error| tx.health.distrust(error))?;
+        self.policy = Arc::new(share::Policy::from(book));
+        meta::save(tx, "store_mode", &mode(self.config))?;
+        let mut trust = Self::saved_roster(tx, self.config)?;
         meta::forget_hellos(tx, trust.roster(), self.config.local)?;
         let mut startup = Vec::new();
         let mut after = Vec::new();

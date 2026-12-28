@@ -220,6 +220,14 @@ fn networks(tc: &TestCase) -> [Network; 8] {
         let list = Capabilities::decode(&raw).unwrap();
         let keeps = pairs.iter().any(|&(id, rev)| id == 3 && rev > 0);
         assert_eq!(list.keeps_files(), keeps);
+        for id in [Capabilities::LISTS, Capabilities::GROUPS] {
+            for revision in [1, 2, u64::MAX] {
+                assert_eq!(
+                    list.supports(id, revision),
+                    pairs.iter().any(|&(k, r)| k == id && r >= revision)
+                );
+            }
+        }
         assert_eq!(list.encode(), raw);
         list
     });
@@ -370,6 +378,14 @@ fn every_frame_round_trips_and_ignores_new_fields(tc: TestCase) {
 }
 
 fn check_declaration(mut frame: Network) {
+    let mut app = frame.clone();
+    let Network::Link(Frame::Hello { capabilities, .. }) = &mut app else {
+        unreachable!()
+    };
+    *capabilities = Some(Capabilities::lists());
+    let raw = app.encode().unwrap();
+    assert!(raw.ends_with(&[5, 0x81, 0x82, 1, 1]));
+    assert_eq!(Network::decode(&raw).unwrap(), app);
     let Network::Link(Frame::Hello { capabilities, .. }) = &mut frame else {
         unreachable!()
     };

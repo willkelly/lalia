@@ -22,7 +22,7 @@ pub mod highlight;
 #[cfg(target_os = "linux")]
 mod house;
 #[cfg(target_os = "linux")]
-pub use house::run_house;
+pub use house::{list_house, run_house, save_house};
 #[cfg(feature = "test-support")]
 mod observe;
 #[cfg(all(

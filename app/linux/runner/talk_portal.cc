@@ -51,12 +51,21 @@ bool TalkPortal::matches(const std::string& actual, const std::string& preferred
          (preferred.compare(0, 4, "XF86") == 0 && single(preferred.substr(4)));
 }
 
+int TalkPortal::key_for(const std::string& actual, const Preferred& resolve) {
+  for (int n = 2; n <= 24; ++n) {
+    if (n != 10 && matches(actual, resolve(n))) return n;
+  }
+  return 0;
+}
+
 struct TalkPortal::Session : std::enable_shared_from_this<Session> {
   enum class Stage { connecting, registering, creating, binding, ready, ended };
   Stage stage = Stage::connecting;
   const int64_t generation;
   const Preferred resolve;
-  const std::string preferred, restore;
+  int key;
+  std::string preferred;
+  const std::string restore;
   Answer answer;
   Event event;
   GCancellable* cancel = g_cancellable_new();
@@ -71,11 +80,12 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
   std::string initial;
   bool held = false, reported = false;
 
-  Session(int64_t generation, Preferred lookup, std::string restore,
+  Session(int64_t generation, int key, Preferred lookup, std::string restore,
           Answer answer, Event event)
       : generation(generation),
         resolve(std::move(lookup)),
-        preferred(resolve()),
+        key(key),
+        preferred(resolve(key)),
         restore(std::move(restore)),
         answer(std::move(answer)),
         event(std::move(event)) {}
@@ -302,9 +312,17 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
         fields, "shortcuts", G_VARIANT_TYPE("a(sa{sv})"));
     const auto actual = assignment(actions);
     if (actual.empty()) return end("denied");
-    if (!matches(actual, preferred) || (!initial.empty() && initial != actual) ||
+    if ((!initial.empty() && initial != actual) ||
         (!restore.empty() && restore != actual))
       return end("changed", actual.c_str());
+    if (!matches(actual, preferred)) {
+      // A desktop can remember its first grant. Only an explicit silent
+      // test may try it. Watch the layout of the granted key from now on.
+      const int kept = restore.empty() ? key_for(actual, resolve) : 0;
+      if (!kept) return end("changed", actual.c_str());
+      key = kept;
+      preferred = resolve(key);
+    }
     stage = Stage::ready;
     auto reply = std::move(answer);
     reply(nullptr, actual.c_str());
@@ -407,12 +425,12 @@ TalkPortal::TalkPortal(Event event) : event_(std::move(event)) {}
 
 TalkPortal::~TalkPortal() { lose("cancelled"); }
 
-void TalkPortal::bind(int64_t generation, Preferred preferred,
+void TalkPortal::bind(int64_t generation, int key, Preferred preferred,
                       std::string restore, Answer answer) {
   if (generation <= last_) return answer("stale", nullptr);
   last_ = generation;
   lose("cancelled");
-  session_ = std::make_shared<Session>(generation, std::move(preferred),
+  session_ = std::make_shared<Session>(generation, key, std::move(preferred),
                                        std::move(restore), std::move(answer),
                                        event_);
   session_->start();
@@ -421,7 +439,7 @@ void TalkPortal::bind(int64_t generation, Preferred preferred,
 void TalkPortal::keymap_changed() {
   // GDK on Wayland announces even a reissue of the same keymap.
   if (session_ && session_->stage != Session::Stage::ended &&
-      session_->resolve() != session_->preferred)
+      session_->resolve(session_->key) != session_->preferred)
     lose("layout");
 }
 

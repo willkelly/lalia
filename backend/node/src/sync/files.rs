@@ -324,14 +324,16 @@ fn lying(rows: &[FileRow], shared: &[SharedContent]) -> BTreeMap<BlobHash, Lying
     lying
 }
 
+pub(super) fn store_dir(db: &Path) -> PathBuf {
+    let mut dir = db.as_os_str().to_owned();
+    dir.push("-files");
+    dir.into()
+}
+
 impl Files {
     pub(super) fn new(db: Option<&Path>, local: DeviceId, trust: Arc<Trust>) -> Self {
         static COPYING: OnceLock<in_place::Lanes<String>> = OnceLock::new();
-        let dir = db.map(|db| {
-            let mut dir = db.as_os_str().to_owned();
-            dir.push("-files");
-            dir.into()
-        });
+        let dir = db.map(store_dir);
         let (asks, asked) = mpsc::unbounded_channel();
         Self {
             dir,

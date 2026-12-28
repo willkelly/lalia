@@ -14,13 +14,27 @@ impl Profile {
         configured.or_else(|| {
             self.saved
                 .as_ref()
-                .filter(|id| id.form == Some(HOUSE_FORM))
+                .filter(|id| id.form == Some(HOUSE_FORM) || id.keep == Some(true))
                 .map(|_| 0)
         })
     }
 
     pub(in crate::api) fn joined_house(&self) -> bool {
         self.has_roster
+    }
+
+    pub(in crate::api) fn stopped_house(
+        mut self,
+        network: NetworkId,
+        service: DeviceId,
+    ) -> Result<(Member, Writer), ApiError> {
+        if !self.has_roster || self.house_limit(None).is_none() {
+            return Err(io("House has not started keeping files."));
+        }
+        self.house_line(network, service)?;
+        let id = self.saved.ok_or(ApiError::ProfileNotPrepared)?;
+        let binding = id.binding.ok_or(ApiError::ProfileNotPrepared)?;
+        Ok((id.member(binding), self.writer))
     }
 
     pub(in crate::api) fn house_line(

@@ -128,6 +128,11 @@ final String? _pictures = Platform.environment['LALIA_PICTURES'];
 /// A test draws text in a font of plain boxes until the real ones are here.
 Future<void> loadFontsForPictures() async {
   if (_pictures == null) return;
+  await loadBundledFonts();
+}
+
+/// Use the app's text metrics when checking what fits in a window.
+Future<void> loadBundledFonts() async {
   final icons =
       '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/'
       'material_fonts/MaterialIcons-Regular.otf';

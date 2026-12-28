@@ -633,7 +633,7 @@ class _RoomPanelState extends State<RoomPanel>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TalkStatus(store, beforeChange: () => exitFullscreen(context)),
+                TalkStatus(store),
                 _header(view),
                 if (store.watch.room?.localOnly == true && view.banner != null)
                   _banner(view.banner!, view.tone),

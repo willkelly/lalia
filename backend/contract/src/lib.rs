@@ -721,10 +721,6 @@ pub trait FeatureDef: 'static {
     /// What saved entries become, as a digest of fixed inputs. A test works it
     /// out (`view_versions.rs`), so nobody chooses it.
     const VIEW_VERSION: u32;
-    /// One earlier digest whose rules this version only extends with new
-    /// kinds. Only chats with entries of this feature need its new reader.
-    /// Any other digest change requires a full rebuild.
-    const EXTENDS_VIEW: Option<u32> = None;
     /// Absent for features where every historical contribution matters.
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = None;
     /// Show an item from its other entries while its Create is not here. A
@@ -889,7 +885,6 @@ pub type AimFn = fn(DeviceId, EventId, &[u8]) -> (AimOutcome, i64, Option<Rank>)
 pub struct FeatureOps {
     pub label: FeatureLabel,
     pub view_version: u32,
-    pub extends_view: Option<u32>,
     pub shows_without_create: bool,
     roles: &'static [Reduction],
     pub aim: AimFn,
@@ -979,7 +974,6 @@ impl FeatureOps {
         Self {
             label: F::LABEL,
             view_version: F::VIEW_VERSION,
-            extends_view: F::EXTENDS_VIEW,
             shows_without_create: F::SHOWS_WITHOUT_CREATE,
             roles: const {
                 match F::REDUCTION {

@@ -2023,6 +2023,7 @@ pub fn lalia_api::api::handshake_ping(message: String) -> String
 pub fn lalia_api::api::is_newer_profile(message: String) -> bool
 pub fn lalia_api::api::is_profile_in_use(message: String) -> bool
 pub fn lalia_api::api::join_bridge(dir: &str, line: &str, service: &lalia_node::service_client::ServiceClient, local_only: bool) -> Result<(), String>
+pub fn lalia_api::api::list_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
 pub fn lalia_api::api::log_line(text: String)
 pub fn lalia_api::api::looked(id: u64, files: Vec<DraftFileDto>) -> Result<Vec<files::LookedFileDto>, ApiError>
 pub fn lalia_api::api::message_error(message: String) -> ApiError
@@ -2036,6 +2037,7 @@ pub fn lalia_api::api::read_files(id: u64, chat_id_hex: &str) -> Result<Vec<File
 pub fn lalia_api::api::read_window(id: u64, request: &WindowRequestDto) -> Result<WindowDto, String>
 pub fn lalia_api::api::rows(window: &WindowDto) -> &[ItemRowDto]
 pub fn lalia_api::api::run_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
+pub fn lalia_api::api::save_house(dir: &str, path: &str, hash: &str, folder: &str) -> Result<String, String>
 pub fn lalia_api::api::search::do_mark_edits_seen(session_id: u64, rows: Vec<SeenEditDto>) -> Result<(), super::ApiError>
 pub fn lalia_api::api::search::do_set_discord_me(session_id: u64, op_id: String, writer: Option<String>) -> Result<super::AnswerDto, super::ApiError>
 pub fn lalia_api::api::search::match_loaded(query: String, rows: Vec<Vec<String>>) -> Vec<bool>
@@ -2236,12 +2238,14 @@ pub use lalia_api::api::choose_picture (= observe::choose_picture)
 pub use lalia_api::api::connect_sessions (= observe::connect_sessions)
 pub use lalia_api::api::found_trial (= bridge::found_trial)
 pub use lalia_api::api::join_bridge (= bridge::join_bridge)
+pub use lalia_api::api::list_house (= house::list_house)
 pub use lalia_api::api::looked (= observe::looked)
 pub use lalia_api::api::prepare_bridge (= bridge::prepare_bridge)
 pub use lalia_api::api::read_files (= observe::read_files)
 pub use lalia_api::api::read_window (= observe::read_window)
 pub use lalia_api::api::rows (= observe::rows)
 pub use lalia_api::api::run_house (= house::run_house)
+pub use lalia_api::api::save_house (= house::save_house)
 pub use lalia_api::api::session_node (= observe::session_node)
 pub use lalia_api::api::sign_in_service (= bridge::sign_in_service)
 pub use lalia_api::api::wait (= observe::wait)

@@ -120,25 +120,26 @@ List<VoicePersonDto> _people(Told told, List<Person> people) => [
 ];
 
 /// I am in voice in [chat], alone.
-VoiceView inVoice(String chat, {VoiceOutgoingDto? outgoing}) => viewOf((
-  mine: (
-    join: 1,
-    place: chat,
-    mic: outgoing == null ? Mic.off : Mic.on,
-    opening: outgoing == null ? null : 1,
-    unheard: null,
-    muted: false,
-    sound: Sound.running,
-    share: null,
-    shareSound: null,
-  ),
-  people: const {},
-  volumes: const {},
-  places: const {},
-  notice: null,
-  way: Way.hold,
-  muted: false,
-), outgoing: outgoing ?? VoiceOutgoingDto.quiet);
+VoiceView inVoice(String chat, {VoiceOutgoingDto? outgoing, int join = 1}) =>
+    viewOf((
+      mine: (
+        join: join,
+        place: chat,
+        mic: outgoing == null ? Mic.off : Mic.on,
+        opening: outgoing == null ? null : 1,
+        unheard: null,
+        muted: false,
+        sound: Sound.running,
+        share: null,
+        shareSound: null,
+      ),
+      people: const {},
+      volumes: const {},
+      places: const {},
+      notice: null,
+      way: Way.hold,
+      muted: false,
+    ), outgoing: outgoing ?? VoiceOutgoingDto.quiet);
 
 /// Without a name it is [allApps].
 SoundAppDto soundApp(String name) =>

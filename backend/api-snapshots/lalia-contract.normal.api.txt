@@ -1,5 +1,4 @@
   const lalia_contract::FeatureDef::COUNTS_CREATES: bool
-  const lalia_contract::FeatureDef::EXTENDS_VIEW: Option<u32>
   const lalia_contract::FeatureDef::LABEL: FeatureLabel
   const lalia_contract::FeatureDef::NEEDS_GRANT: bool
   const lalia_contract::FeatureDef::REDUCTION: Option<ReductionPlan<<Self>::Decoded>>
@@ -58,7 +57,6 @@
   pub field lalia_contract::DraftRecord.text: String
   pub field lalia_contract::FeatureOps.aim: AimFn
   pub field lalia_contract::FeatureOps.count: fn(&[u8]) -> Option<i64>
-  pub field lalia_contract::FeatureOps.extends_view: Option<u32>
   pub field lalia_contract::FeatureOps.fold_row: FoldRowFn
   pub field lalia_contract::FeatureOps.label: lalia_proto::sync_gate::FeatureLabel
   pub field lalia_contract::FeatureOps.readable_signed_time: fn(&[u8]) -> Option<i64>

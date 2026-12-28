@@ -68,7 +68,6 @@ impl<F: Planted, const READING: bool> FeatureDef for Faulty<F, READING> {
     type Refuse = F::Refuse;
     const LABEL: FeatureLabel = F::LABEL;
     const VIEW_VERSION: u32 = F::VIEW_VERSION;
-    const EXTENDS_VIEW: Option<u32> = F::EXTENDS_VIEW;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
     const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
     const COUNTS_CREATES: bool = F::COUNTS_CREATES;

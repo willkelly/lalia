@@ -11,12 +11,13 @@
 class TalkPortal {
  public:
   using Answer = std::function<void(const char* error, const char* trigger)>;
-  using Preferred = std::function<std::string()>;
+  using Preferred = std::function<std::string(int)>;
   using Event = std::function<void(int64_t generation, const char* kind,
                                    int64_t micros, const char* reason,
                                    const char* trigger)>;
 
   static bool matches(const std::string& actual, const std::string& preferred);
+  static int key_for(const std::string& actual, const Preferred& resolve);
 
   explicit TalkPortal(Event event);
   ~TalkPortal();
@@ -25,7 +26,7 @@ class TalkPortal {
 
   // Empty preferred means this key cannot safely be requested. An empty
   // restore means explicit setup; otherwise require the saved description.
-  void bind(int64_t generation, Preferred preferred, std::string restore,
+  void bind(int64_t generation, int key, Preferred preferred, std::string restore,
             Answer answer);
   void keymap_changed();
   void unbind(int64_t generation);

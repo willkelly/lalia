@@ -299,7 +299,10 @@ fn rejected(reason: RosterError) -> ApiError {
 fn keys(dir: &Path) -> Keys {
     let raw = std::fs::read(dir.join("identity.cbor")).unwrap();
     let (bytes, _): (ByteVec, [u8; 32]) = decode_cbor(&raw).unwrap();
-    decode_cbor(&bytes).unwrap()
+    let keys: Keys = decode_cbor(&bytes).unwrap();
+    // An ordinary profile must still round-trip without a House opt-in.
+    assert_eq!(encode_cbor(&keys).unwrap(), bytes.as_slice());
+    keys
 }
 
 /// SQLite may make and recover its own side files. Everything else is ours.

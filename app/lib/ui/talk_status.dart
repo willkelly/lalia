@@ -56,7 +56,6 @@ class TalkStatus extends StatelessWidget {
     this.store, {
     this.onlyShortcut = false,
     this.pictureControls,
-    this.beforeChange,
     this.inSettings = false,
     super.key,
   });
@@ -65,7 +64,6 @@ class TalkStatus extends StatelessWidget {
 
   /// Null away from the picture, false when its controls are hidden.
   final bool? pictureControls;
-  final VoidCallback? beforeChange;
   final bool inSettings;
 
   /// These words cannot wait for the controls to come back.
@@ -132,15 +130,6 @@ class TalkStatus extends StatelessWidget {
           ),
           if (outside && !inSettings && (!onlyShortcut || talk.restoring))
             turnOffForCall(store),
-          if (talk.changeAction case final action?
-              when warning != null && !inSettings && s.coreStopped == null)
-            TextButton(
-              onPressed: () {
-                beforeChange?.call();
-                talk.changeKey();
-              },
-              child: Text(action),
-            ),
         ],
       );
       if (pictureControls == null) return row;

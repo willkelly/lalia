@@ -2341,6 +2341,8 @@ pub const lalia_proto::ids::MemberId::LEN: usize
 pub const lalia_proto::ids::NetworkId::LEN: usize
 pub const lalia_proto::ids::Nonce::LEN: usize
 pub const lalia_proto::ids::X25519Public::LEN: usize
+pub const lalia_proto::link::Capabilities::GROUPS: u64
+pub const lalia_proto::link::Capabilities::LISTS: u64
 pub const lalia_proto::link::MAX_FRAME_BYTES: usize
 pub const lalia_proto::link::MAX_SENT_FRAME_BYTES: usize
 pub const lalia_proto::live::MAX_SIDE: u32
@@ -2624,6 +2626,8 @@ pub lalia_proto::link::Capabilities::fn decode(raw: &[u8]) -> Option<Self>
 pub lalia_proto::link::Capabilities::fn encode(self: &Self) -> Vec<u8>
 pub lalia_proto::link::Capabilities::fn house() -> Self
 pub lalia_proto::link::Capabilities::fn keeps_files(self: &Self) -> bool
+pub lalia_proto::link::Capabilities::fn lists() -> Self
+pub lalia_proto::link::Capabilities::fn supports(self: &Self, id: u64, revision: u64) -> bool
 pub lalia_proto::link::Frame::fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError>
 pub lalia_proto::link::Frame::fn decode(raw: &[u8]) -> Result<Self, FrameError>
 pub lalia_proto::link::Frame::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>

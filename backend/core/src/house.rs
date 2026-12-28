@@ -16,6 +16,9 @@ use crate::ordinary::ItemPlace;
 use crate::schema::read_u64;
 use crate::{CoreStore, FileKey, changes, effective, files, folders, names, ordinary};
 
+mod offline;
+pub use offline::{ChannelFile, CopyState};
+
 pub(crate) const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS house_sources (
         chat BLOB NOT NULL, item BLOB NOT NULL, part INTEGER NOT NULL,

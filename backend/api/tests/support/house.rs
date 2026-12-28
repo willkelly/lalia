@@ -69,9 +69,13 @@ impl Trial {
     }
 
     fn command(&self) -> Command {
+        self.action("run")
+    }
+
+    fn action(&self, action: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lalia-bridge"));
         command
-            .args(["house", "run"])
+            .args(["house", action])
             .arg(self.dir.path())
             .arg(self.dir.path().join("config"));
         command.env_remove("LALIA_V2_PEER_PORTS");
@@ -179,8 +183,12 @@ impl Trial {
         if let Some(port) = peer {
             cmd.env("LALIA_V2_PEER_PORTS", port.to_string());
         }
+        Self::spawn(cmd, Stdio::null())
+    }
+
+    fn spawn(mut cmd: Command, input: Stdio) -> Running {
         let mut child = cmd
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -255,6 +263,7 @@ impl Running {
 
 #[test]
 fn only_the_prepared_ordinary_member_can_join() {
+    use lalia_node::STORE_FORM;
     use minicbor::bytes::ByteVec;
 
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -300,27 +309,36 @@ fn only_the_prepared_ordinary_member_can_join() {
     }
     assert!(!path.join("house").exists());
     fs::write(&config, &original).unwrap();
+    let missing = trial.action("list").output().unwrap();
+    assert!(!missing.status.success());
+    assert!(missing.stdout.is_empty());
+    assert!(!path.join("house").exists());
     trial.approve();
     let home = path.join("house");
     let identity = home.join("identity.cbor");
     let database = home.join("lalia.sqlite3");
-    let refused = |form| {
+    let refused = |form, keeping| {
         #[derive(minicbor::Decode)]
         #[cbor(map)]
         struct Header {
             #[n(7)]
             form: u32,
+            #[n(8)]
+            keep: Option<bool>,
         }
         let saved = fs::read(&identity).unwrap();
         let (bytes, _): (ByteVec, [u8; 32]) = lalia_node::decode_cbor(&saved).unwrap();
-        assert_eq!(minicbor::decode::<Header>(&bytes).unwrap().form, form);
+        let header = minicbor::decode::<Header>(&bytes).unwrap();
+        assert_eq!(header.form, form);
+        assert_eq!(header.keep, (form > 8 && keeping).then_some(true));
         assert_eq!(
             open_local_session(home.to_str().unwrap().to_owned(), true).err(),
             Some(ApiError::Other("This folder belongs to House.".into()))
         );
         assert_eq!(fs::read(&identity).unwrap(), saved);
     };
-    refused(7);
+    refused(STORE_FORM, false);
+    let prepared = fs::read(&identity).unwrap();
     let occupied = |held: UdpSocket| {
         let mut blocked = trial.start(None);
         // Waiting would print a line and keep stdout open.
@@ -336,15 +354,32 @@ fn only_the_prepared_ordinary_member_can_join() {
     fs::write(&config, format!("{original}keep=5TB")).unwrap();
     occupied(socket);
     assert_eq!(trial.server.asked(), ["/network/read"]);
-    refused(8);
+    let opted = STORE_FORM.max(8);
+    refused(opted, true);
     assert!(!database.exists());
+    // Recreate the interrupted identity of the first retaining House.
+    // Form 8 has no key 8 and must survive a start without the line.
+    let (bytes, _): (ByteVec, [u8; 32]) = lalia_node::decode_cbor(&prepared).unwrap();
+    let mut old = Vec::from(bytes);
+    let tail = minicbor::to_vec(STORE_FORM).unwrap();
+    assert!(old.ends_with(&tail));
+    old.truncate(old.len() - tail.len());
+    assert_eq!(old.last(), Some(&7));
+    old.push(8);
+    let checksum = lalia_node::blake3_hash(&old);
+    let legacy = lalia_node::encode_cbor(&(ByteVec::from(old), checksum)).unwrap();
+    if opted == 8 {
+        assert_eq!(fs::read(&identity).unwrap(), legacy);
+    }
+    fs::write(&identity, legacy).unwrap();
+    refused(8, true);
     // Even without the line, complete the interrupted upgrade.
     fs::write(&config, &original).unwrap();
     let mut running = trial.start(None);
     running.until("House: joined");
     running.stop("-TERM");
     assert_eq!(trial.server.asked(), ["/network/read"]);
-    refused(8);
+    refused(opted, true);
     let tables = |name: &str, expected: i64| {
         let db = rusqlite::Connection::open_with_flags(
             path.join(name).join("lalia.sqlite3"),
@@ -354,7 +389,7 @@ fn only_the_prepared_ordinary_member_can_join() {
         let version: u32 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, STORE_FORM);
         let sql = "SELECT count(*) FROM sqlite_schema WHERE type='table'
                    AND name IN ('house_sources','house_pins','house_scan')";
         let count: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
@@ -367,6 +402,14 @@ fn only_the_prepared_ordinary_member_can_join() {
     let other = BridgeLine::Network(network(), id(&key(5))).to_string();
     fs::write(&config, original.replace(&line, &other)).unwrap();
     trial.waits("network or profile does not match");
+    let wrong = trial.action("list").output().unwrap();
+    assert!(!wrong.status.success());
+    assert!(wrong.stdout.is_empty());
+    assert!(
+        String::from_utf8(wrong.stderr)
+            .unwrap()
+            .contains("network or profile does not match")
+    );
     fs::write(&config, &original).unwrap();
     fs::rename(path.join("TV"), path.join("away")).unwrap();
     trial.waits("share line 3");
@@ -404,6 +447,16 @@ fn only_the_prepared_ordinary_member_can_join() {
     fs::write(&identity, original).unwrap();
     fs::remove_file(path.join("house/lalia.sqlite3")).unwrap();
     trial.waits("lost database");
+}
+
+fn attachment(byte: u8) -> Vec<u8> {
+    if byte == 0 {
+        return vec![0; 70001];
+    }
+    // Recover one full chunk and a different last byte.
+    let mut live = vec![1; 1 << 20];
+    live.push(2);
+    live
 }
 
 /// Neither request has the original sender online. After withdrawal
@@ -471,7 +524,7 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
         giver.files_loaded().await.unwrap();
         giver.files_linked(asker.device_id()).await.unwrap();
         let conn = asker.endpoint().files(giver.device_id()).await.unwrap();
-        get_blob(conn, iroh_blobs::Hash::new(vec![byte; 70001])).await
+        get_blob(conn, iroh_blobs::Hash::new(attachment(byte))).await
     };
     let before = wait(get(0)).unwrap();
     assert!(before[..] == [0; 70001]);
@@ -538,7 +591,7 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
     let refused = wait(get(0)).expect_err("a pin alone grants no offer");
     assert_eq!(refused.iroh_error_code(), Some(ERR_PERMISSION));
     let live = wait(get(1)).unwrap();
-    assert!(live[..] == [1; 70001]);
+    assert!(live[..] == attachment(1));
 
     // Repost the withdrawn bytes only in the second channel. The pin
     // saves room, but only receiving them here authorizes an offer.
@@ -590,7 +643,7 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
             }
         };
         tokio::select! {
-            done = giver.keep_house(140002, || {}) => panic!("keeping stopped: {done:?}"),
+            done = giver.keep_house(1_118_578, || {}) => panic!("keeping stopped: {done:?}"),
             () = check => {}
         }
     });
@@ -631,7 +684,223 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
     let bytes: i64 = db
         .query_row("SELECT sum(size) FROM house_pins", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(bytes, 140002);
+    assert_eq!(bytes, 1_118_578);
+}
+
+fn recover(trial: &Trial, hash: &str) {
+    use iroh_blobs::store::fs::options::Options;
+    use lalia_node::AudienceId;
+    use std::os::unix::fs::symlink;
+    let dir = trial.dir.path();
+    let folder = dir.join("exports");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("before.bin");
+    let save = |to: &str| {
+        trial
+            .action("save")
+            .arg(hash)
+            .arg(dir.join(to))
+            .output()
+            .unwrap()
+    };
+    // The disk-space checks needed an empty mount. Publish a real share
+    // before taking its disk away and changing the configuration.
+    let tv = dir.join("TV");
+    fs::set_permissions(&tv, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(tv.join("sample.bin"), "TV").unwrap();
+    fs::set_permissions(&tv, fs::Permissions::from_mode(0o555)).unwrap();
+    let mut running = trial.start(None);
+    running.until("House: TV: published 0/1 files, 0/2 bytes, mean 0.00 MB/s");
+    running.stop("-TERM");
+    drop(trial.server.asked());
+    fs::rename(dir.join("TV"), dir.join("away")).unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        dir.join("house/lalia.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    // This connection sees every commit by another connection, even one
+    // that merely rewrites a pin, a receipt or the state of a share.
+    let revision = || {
+        db.query_row::<i64, _, _>("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = revision();
+    let root: String = db
+        .query_row("SELECT root FROM shares WHERE share<>x''", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(std::path::Path::new(&root), tv);
+    let list = trial.action("list").output().unwrap();
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let names = String::from_utf8(list.stdout).unwrap();
+    assert_eq!(names.lines().count(), 3, "{names}");
+    let mut aliases = names.lines().filter(|line| line.starts_with(hash));
+    assert_eq!(aliases.clone().count(), 2);
+    assert!(
+        aliases
+            .clone()
+            .any(|line| line.contains("\twithdrawn\tkept "))
+    );
+    assert!(aliases.any(|line| line.contains("\tlive\tkept ")));
+    let live = attachment(1);
+    let live_hash = hex::encode(iroh_blobs::Hash::new(&live).as_bytes());
+    assert!(names.contains(&format!("{live_hash}\t1048577\t\"while away.bin\"\t")));
+    let longer = trial
+        .action("save")
+        .arg(live_hash)
+        .arg(&folder)
+        .output()
+        .unwrap();
+    assert!(
+        longer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&longer.stderr)
+    );
+    let saved = folder.join("while away.bin");
+    assert_eq!(fs::read(&saved).unwrap(), live);
+    fs::remove_file(saved).unwrap();
+    assert_eq!(revision(), before);
+    // Deny access to General. The other channel must supply its own
+    // receipt, even though the pin and General's full receipt remain.
+    let database = || rusqlite::Connection::open(dir.join("house/lalia.sqlite3")).unwrap();
+    let first = general(network());
+    let second = mirrored_channel(network(), 1);
+    let bytes = iroh_blobs::Hash::new(vec![0; 70001]);
+    let remove = |chat: AudienceId| {
+        assert_eq!(
+            database()
+                .execute("DELETE FROM chat_access WHERE chat=?1", [chat.as_bytes()])
+                .unwrap(),
+            1
+        );
+    };
+    let restore = |chat: AudienceId| {
+        database()
+            .execute(
+                "INSERT INTO chat_access(chat) VALUES(?1)",
+                [chat.as_bytes()],
+            )
+            .unwrap();
+    };
+    let receipt = |size: i64| {
+        assert_eq!(
+            database()
+                .execute(
+                    "UPDATE file_bytes SET reached=?1 WHERE chat=?2 AND hash=?3",
+                    rusqlite::params![size, second.as_bytes(), bytes.as_bytes()],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    remove(first);
+    receipt(70000);
+    let one = trial.action("list").output().unwrap();
+    assert!(one.status.success());
+    let lines = String::from_utf8(one.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.contains("\tlive\tno copy"));
+    assert!(!save("exports").status.success());
+    receipt(70001);
+    // Even a raw alias with a separator and a newline is just one name.
+    let name = |name: &str| {
+        assert_eq!(
+            database()
+                .execute(
+                    "UPDATE house_sources SET name=?1 WHERE chat=?2",
+                    rusqlite::params![name, second.as_bytes()],
+                )
+                .unwrap(),
+            1
+        );
+    };
+    name("../escaped\n.bin");
+    let before = revision();
+    let one = trial.action("list").output().unwrap();
+    assert!(one.status.success());
+    let lines = String::from_utf8(one.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.contains("\"../escaped\\n.bin\""));
+    assert!(save("exports").status.success());
+    let clean = folder.join("_._escaped.bin");
+    assert_eq!(fs::read(&clean).unwrap(), attachment(0));
+    fs::remove_file(clean).unwrap();
+    assert_eq!(revision(), before);
+    name("before.bin");
+    remove(second);
+    let none = trial.action("list").output().unwrap();
+    assert!(none.status.success());
+    assert!(none.stdout.is_empty());
+    assert!(!save("exports").status.success());
+    restore(first);
+    // Leave only the withdrawn reference readable during recovery.
+    // All three are writable: one published, one pending, one configured.
+    fs::create_dir(dir.join("TV")).unwrap();
+    let pending = dir.join("pending");
+    fs::create_dir(&pending).unwrap();
+    database()
+        .execute(
+            "INSERT INTO shares(chat,share,root,looked) VALUES(?1,x'',?2,0)",
+            rusqlite::params![first.as_bytes(), pending.to_str().unwrap()],
+        )
+        .unwrap();
+    let before = revision();
+    fs::set_permissions(dir.join("Movies"), fs::Permissions::from_mode(0o755)).unwrap();
+    trial.configure(&["Movies"]);
+    symlink(&folder, dir.join("linked")).unwrap();
+    for to in [
+        "linked",
+        "peer",
+        "house/lalia.sqlite3-files",
+        "TV",
+        "pending",
+        "Movies",
+    ] {
+        assert!(!save(to).status.success(), "{to}");
+    }
+    fs::remove_dir(dir.join("TV")).unwrap();
+    trial.configure(&["TV"]);
+    let original = dir.join("before.bin");
+    symlink(&original, &target).unwrap();
+    assert!(!save("exports").status.success());
+    assert!(target.is_symlink());
+    fs::remove_file(&target).unwrap();
+    let stored = Options::new(&dir.join("house/lalia.sqlite3-files"))
+        .path
+        .data_path(&bytes);
+    let good = fs::read(&stored).unwrap();
+    assert_eq!(good, [0; 70001]);
+    fs::remove_file(&stored).unwrap();
+    assert!(!save("exports").status.success());
+    assert!(folder.read_dir().unwrap().next().is_none());
+    fs::write(&stored, vec![7; 70001]).unwrap();
+    assert!(!save("exports").status.success());
+    assert!(folder.read_dir().unwrap().next().is_none());
+    fs::write(&stored, &good).unwrap();
+    let saved = save("exports");
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    assert_eq!(fs::read(&target).unwrap(), good);
+    assert_eq!(target.metadata().unwrap().permissions().mode() & 0o177, 0);
+    fs::write(&target, "mine").unwrap();
+    assert!(!save("exports").status.success());
+    assert_eq!(fs::read(target).unwrap(), b"mine");
+    assert_eq!(fs::read(original).unwrap(), good);
+    assert_eq!(fs::read(stored).unwrap(), good);
+    assert_eq!(revision(), before);
+    database()
+        .execute("DELETE FROM shares WHERE share=x''", [])
+        .unwrap();
+    restore(second);
+    fs::rename(dir.join("away"), dir.join("TV")).unwrap();
+    assert!(trial.server.asked().is_empty());
 }
 
 #[test]
@@ -673,9 +942,10 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     let mut sent = Vec::new();
     let config = trial.dir.path().join("config");
     let original = fs::read_to_string(&config).unwrap();
+    assert!(!trial.action("list").output().unwrap().status.success());
     for (i, text) in posts.iter().enumerate() {
         let path = trial.dir.path().join(format!("{text}.bin"));
-        fs::write(&path, vec![u8::try_from(i).unwrap(); 70001]).unwrap();
+        fs::write(&path, attachment(u8::try_from(i).unwrap())).unwrap();
         let file = choose_file(
             peer.session_id,
             chat.clone(),
@@ -701,7 +971,19 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
             fs::write(&config, format!("{original}keep=1GB\n")).unwrap();
             let mut alone = trial.start(None);
             alone.until("House: channel files kept: 0 (0 bytes); waiting: 1 (70001 bytes); damaged, no source: 0 (0 bytes); skipped: 0 bridge (0 bytes), 0 on mounts (0 bytes), 0 over limit, 0 withdrawn, 0 conflicting sizes");
+            assert!(!trial.action("list").output().unwrap().status.success());
             alone.stop("-TERM");
+            let gaps = trial.action("list").output().unwrap();
+            assert!(
+                gaps.status.success(),
+                "{}",
+                String::from_utf8_lossy(&gaps.stderr)
+            );
+            assert!(
+                String::from_utf8(gaps.stdout)
+                    .unwrap()
+                    .contains("\tlive\tno copy")
+            );
             // A persisted request must wait for the inventory and the
             // operator's budget. Once enabled, try both sides of the
             // space check without requiring a real disk to fill.
@@ -788,7 +1070,7 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
         let mut active = trial.start(Some(port));
         active.until(caught);
         if i == 1 {
-            let complete = "House: channel files kept: 2 (140002 bytes); waiting: 0 (0 bytes); damaged, no source: 0 (0 bytes); skipped: 0 bridge (0 bytes), 0 on mounts (0 bytes), 0 over limit, 0 withdrawn, 0 conflicting sizes";
+            let complete = "House: channel files kept: 2 (1.12 MB); waiting: 0 (0 bytes); damaged, no source: 0 (0 bytes); skipped: 0 bridge (0 bytes), 0 on mounts (0 bytes), 0 over limit, 0 withdrawn, 0 conflicting sizes";
             if !active.log.iter().any(|line| line == complete) {
                 active.until(complete);
             }
@@ -807,7 +1089,10 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
             let local = session_node(session.session_id).unwrap();
             wait(local.files_ready()).unwrap();
             let table = local.file_table().unwrap();
-            let attachments: Vec<_> = table.iter().filter(|r| r.file.size == 70001).collect();
+            let attachments: Vec<_> = table
+                .iter()
+                .filter(|r| matches!(r.file.size, 70001 | 1_048_577))
+                .collect();
             assert_eq!(attachments.len(), 2 * i);
             assert!(
                 attachments
@@ -834,6 +1119,8 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     drop(node);
     close_session(peer.session_id).unwrap();
     offers(&trial, &chat, &sent[0]);
+    let hash = hex::encode(iroh_blobs::Hash::new(vec![0; 70001]).as_bytes());
+    recover(&trial, &hash);
     let dir = trial.dir.path().join("peer");
     let metadata = || rusqlite::Connection::open(dir.join("lalia.sqlite3")).unwrap();
     let hint: Vec<u8> = metadata()
@@ -921,6 +1208,49 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
         r#"{{"roster":"{}"}}"#,
         STANDARD.encode(trial.roster())
     ));
+    // Kill the real House between the signed removal and store shutdown.
+    // A recovery command that missed the WAL would see the old permission.
+    let mut cmd = trial.command();
+    cmd.env("LALIA_TEST_HOUSE_BEFORE_CLOSE", "1");
+    let mut crashing = Trial::spawn(cmd, Stdio::piped());
+    crashing.until("House: signed removal before close");
+    crashing.child.kill().unwrap();
+    assert!(!crashing.child.wait().unwrap().success());
+    let home = trial.dir.path().join("house");
+    assert!(home.join("lalia.sqlite3-wal").metadata().unwrap().len() > 32);
+    let db = home.join("lalia.sqlite3");
+    let old = trial.dir.path().join("without-wal");
+    fs::copy(&db, &old).unwrap();
+    let saved = |path| {
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row::<Vec<u8>, _, _>("SELECT v FROM meta WHERE k='latest_roster_env'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_ne!(saved(old), trial.roster());
+    let list = trial.action("list").output().unwrap();
+    assert!(!list.status.success());
+    assert!(list.stdout.is_empty());
+    assert!(
+        String::from_utf8(list.stderr)
+            .unwrap()
+            .contains("active ordinary member")
+    );
+    let save = trial
+        .action("save")
+        .arg(&hash)
+        .arg(trial.dir.path())
+        .output()
+        .unwrap();
+    assert!(!save.status.success());
+    assert!(
+        String::from_utf8(save.stderr)
+            .unwrap()
+            .contains("active ordinary member")
+    );
+    assert_eq!(saved(db), trial.roster());
     let mut active = trial.start(None);
     active.until("House: removed from the network.");
     let reopened = trial.offline().session_id;
@@ -937,6 +1267,21 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     active.stop("-INT");
     trial.server.way(Way::Down);
     trial.waits("removed from the network");
+    let list = trial.action("list").output().unwrap();
+    assert!(!list.status.success());
+    assert!(list.stdout.is_empty());
+    let save = trial
+        .action("save")
+        .arg(hash)
+        .arg(trial.dir.path())
+        .output()
+        .unwrap();
+    assert!(!save.status.success());
+    assert!(
+        String::from_utf8(save.stderr)
+            .unwrap()
+            .contains("active ordinary member")
+    );
 }
 
 #[test]

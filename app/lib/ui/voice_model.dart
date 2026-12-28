@@ -87,10 +87,13 @@ class MicrophoneMoved extends VoiceEvent {
 /// What the sound worker sees of the devices.
 class DevicesListed extends VoiceEvent {
   const DevicesListed({
+    required this.join,
     required this.microphones,
     required this.speaker,
     this.missing,
   });
+
+  final BigInt join;
 
   /// Whether this computer has any. Null: the worker cannot tell.
   final bool? microphones;
@@ -281,23 +284,27 @@ String? filmSignWords(VoicePersonDto person) => switch (person.sign) {
   null => null,
 };
 
-/// Whether the next join opens my microphone.
-bool joinOpens(VoiceView voice) =>
-    !voice.muted && voice.way != VoiceWayDto.hold;
+/// Whether joining can open the microphone.
+bool joinOpens(UiState s) =>
+    s._microphones != false && !s.voice!.muted && !s.holdsToTalk;
 
-/// Joining can open the microphone, so it is said before the click.
-String joinWords(UiState s) => switch (s.voice!.way) {
-  _ when s._microphones == false =>
-    'You join without a microphone. '
-        'You hear the others, but they cannot hear you.',
-  VoiceWayDto.hold =>
-    'Your microphone is on only while you hold ${s.talkLabel}.',
-  _ when s.voice!.muted => 'You join muted.',
-  VoiceWayDto.speak =>
-    'You join with your microphone on. It sends when you speak.',
-  VoiceWayDto.always =>
-    'You join with your microphone on. It sends all the time.',
-};
+/// Joining can open the microphone even before the first device list.
+String joinWords(UiState s) {
+  final mic = s._microphones;
+  if (mic == false) return 'No microphone found: you can listen.';
+  if (s.holdsToTalk) {
+    return mic == null
+        ? 'If you have a microphone, hold ${s.talkLabel} to talk.'
+        : 'Your microphone is on only while you hold ${s.talkLabel}.';
+  }
+  if (s.voice!.muted) return 'You join muted.';
+  final opening = mic == null
+      ? 'If you have a microphone, it turns on.'
+      : 'You join with your microphone on.';
+  return s.voice!.way == VoiceWayDto.speak
+      ? '$opening It sends when you speak.'
+      : '$opening It sends all the time.';
+}
 
 /// What the icons at a name say. Each has a place of its own, in this order.
 enum VoiceSign {
@@ -517,6 +524,8 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
     case VoiceHears(:final devices):
       s.speaking = devices;
     case DevicesListed(:final microphones, :final missing, :final speaker):
+      // The call can end before its panel leaves the screen.
+      if (event.join != s.voice?.mine?.join) return;
       s._microphones = microphones;
       s.missingMicrophone = missing;
       s.waitsForSpeaker = !speaker;

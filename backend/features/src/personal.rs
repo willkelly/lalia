@@ -66,7 +66,6 @@ impl FeatureDef for PersonalFeature {
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
     const VIEW_VERSION: u32 = 0x78ceb857;
-    const EXTENDS_VIEW: Option<u32> = Some(0x41e82dcf);
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,

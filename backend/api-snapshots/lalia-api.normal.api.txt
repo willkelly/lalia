@@ -2018,6 +2018,7 @@ pub fn lalia_api::api::handshake_ping(message: String) -> String
 pub fn lalia_api::api::is_newer_profile(message: String) -> bool
 pub fn lalia_api::api::is_profile_in_use(message: String) -> bool
 pub fn lalia_api::api::join_bridge(dir: &str, line: &str, service: &lalia_node::service_client::ServiceClient, local_only: bool) -> Result<(), String>
+pub fn lalia_api::api::list_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
 pub fn lalia_api::api::log_line(text: String)
 pub fn lalia_api::api::message_error(message: String) -> ApiError
 pub fn lalia_api::api::open_joined_session(data_dir: String, join: Join, local_only: bool) -> Result<SessionOpenDto, ApiError>
@@ -2027,6 +2028,7 @@ pub fn lalia_api::api::prepare_bridge(dir: &str) -> Result<String, ApiError>
 pub fn lalia_api::api::prepare_join(data_dir: String, member_name: String, existing_member_id_hex: Option<String>, join: Join) -> Result<JoinRequest, ApiError>
 pub fn lalia_api::api::prepare_sign_in(data_dir: String, member_name: String, member_id_hex: String, network_id_hex: String, service_signer_hex: String) -> Result<Option<Vec<u8>>, ApiError>
 pub fn lalia_api::api::run_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
+pub fn lalia_api::api::save_house(dir: &str, path: &str, hash: &str, folder: &str) -> Result<String, String>
 pub fn lalia_api::api::search::do_mark_edits_seen(session_id: u64, rows: Vec<SeenEditDto>) -> Result<(), super::ApiError>
 pub fn lalia_api::api::search::do_set_discord_me(session_id: u64, op_id: String, writer: Option<String>) -> Result<super::AnswerDto, super::ApiError>
 pub fn lalia_api::api::search::match_loaded(query: String, rows: Vec<Vec<String>>) -> Vec<bool>
@@ -2210,6 +2212,8 @@ pub use lalia_api::api::Wished (= bridge::Wished)
 pub use lalia_api::api::admit_bridge (= bridge::admit_bridge)
 pub use lalia_api::api::found_trial (= bridge::found_trial)
 pub use lalia_api::api::join_bridge (= bridge::join_bridge)
+pub use lalia_api::api::list_house (= house::list_house)
 pub use lalia_api::api::prepare_bridge (= bridge::prepare_bridge)
 pub use lalia_api::api::run_house (= house::run_house)
+pub use lalia_api::api::save_house (= house::save_house)
 pub use lalia_api::api::sign_in_service (= bridge::sign_in_service)

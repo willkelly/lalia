@@ -55,7 +55,7 @@ fn rebuilds(path: &Path, features: Vec<FeatureOps>) -> bool {
 }
 
 #[test]
-fn empty_chats_rebuild_on_change_or_removal_but_not_addition() {
+fn empty_chats_rebuild_on_removal_or_changed_page_rules() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lalia.sqlite3");
     let mut changed = builtin_features();
@@ -67,17 +67,9 @@ fn empty_chats_rebuild_on_change_or_removal_but_not_addition() {
     assert!(!rebuilds(&path, vec![FeatureOps::of::<ChatFeature>()]));
     assert!(!rebuilds(&path, builtin_features()), "added");
     assert!(!rebuilds(&path, builtin_features()));
-    assert!(rebuilds(&path, changed), "changed");
+    assert!(!rebuilds(&path, changed), "changed");
     assert!(!rebuilds(&path, reordered), "the order does not matter");
-    assert!(rebuilds(&path, builtin_features()), "changed back");
-    let mut extension = builtin_features();
-    let original = extension[0].view_version;
-    extension[0].extends_view = Some(original);
-    extension[0].view_version = original.wrapping_add(1);
-    assert!(!rebuilds(&path, extension.clone()), "declared");
-    let mut skipped = extension;
-    skipped[0].view_version = original.wrapping_add(2);
-    assert!(rebuilds(&path, skipped), "not the declared digest");
+    assert!(!rebuilds(&path, builtin_features()), "changed back");
     assert!(rebuilds(&path, vec![]), "removed");
 
     // With no registered features the saved record contains just the page rules.
@@ -111,23 +103,22 @@ fn missing_or_invalid_feature_views_rebuild_even_empty_chats() {
 }
 
 #[test]
-fn additions_rebuild_only_chats_with_matching_entries_or_other_reasons() {
-    for extension in [false, true] {
-        check_indexes(extension);
+fn additions_and_changes_rebuild_chats_with_matching_entries_or_other_reasons() {
+    for change in [false, true] {
+        check_indexes(change);
     }
     check_saved_views();
 }
 
-fn check_indexes(extension: bool) {
+fn check_indexes(change: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lalia.sqlite3");
     let chat = FeatureOps::of::<ChatFeature>();
     let mut notes = FeatureOps::of::<NotesFeature>();
     let personal = FeatureOps::of::<PersonalFeature>();
     let mut before = vec![chat];
-    if extension {
+    if change {
         before.push(notes);
-        notes.extends_view = Some(notes.view_version);
         notes.view_version = notes.view_version.wrapping_add(1);
     }
     assert!(pending(&path, before.clone()).is_empty());
@@ -228,7 +219,7 @@ fn check_indexes(extension: bool) {
     assert!(pending(&path, features).is_empty());
 }
 
-/// Compare the same signed history with and without the declaration.
+/// Compare both directions of a reader change with a forced full rebuild.
 /// The older reader knows read marks and Dim but not the Discord writer.
 fn check_saved_views() {
     let dir = tempfile::tempdir().unwrap();
@@ -239,8 +230,7 @@ fn check_saved_views() {
     both.sort();
     let selective = FeatureOps::of::<PersonalFeature>();
     let mut old = selective;
-    old.extends_view = None;
-    old.view_version = selective.extends_view.unwrap();
+    old.view_version = 0x41e82dcf;
     old.aim = |device, event, bytes| {
         let PersonalPayload { stamp_ms, setting } = decode(bytes).unwrap();
         if matches!(setting, Setting::DiscordMe(_)) {
@@ -250,13 +240,14 @@ fn check_saved_views() {
             (FeatureOps::of::<PersonalFeature>().aim)(device, event, bytes)
         }
     };
-    let open = |path: &Path, reader| {
+    let open = |path: &Path, reader, version| {
         let mut config =
             CoreConfig::persistent(path, vec![FeatureOps::of::<ChatFeature>(), reader]);
+        config.view_version = version;
         config.chunk_size = 1;
         saved::open(config)
     };
-    let mut store = open(&paths[0], old);
+    let mut store = open(&paths[0], old, CURRENT_VIEW_VERSION);
     saved::grant(&mut store, 1, &both);
     store
         .commit_tx_plan(&TxPlan {
@@ -310,10 +301,15 @@ fn check_saved_views() {
     for aud in both {
         saved::rebuild(&mut store, aud).unwrap();
     }
-    let check = |store: &CoreStore, upgrade: bool| {
+    let check = |store: &CoreStore, upgrade: bool, version: u32| {
         let mut cursor = lalia_core::snapshot(store, None).unwrap();
-        let page = cursor.next_page(32).unwrap().unwrap();
+        let mut page = cursor.next_page(32).unwrap().unwrap();
         assert!(cursor.next_page(32).unwrap().is_none());
+        for run in &mut page.chats {
+            assert_eq!(run.version, i64::from(version));
+            // The full rebuild is forced by this number alone.
+            run.version = 0;
+        }
         assert_eq!(page.read_marks.get(&(chat, seed_dev(2))), Some(&1));
         assert_eq!(page.dimmed.get(&chat), Some(&true));
         assert_eq!(page.items.iter().any(|item| item.data == writer), upgrade);
@@ -326,18 +322,17 @@ fn check_saved_views() {
         }
         (page, ranks)
     };
-    check(&store, false);
+    check(&store, false, CURRENT_VIEW_VERSION);
     drop(store);
     std::fs::copy(&paths[0], &paths[1]).unwrap();
 
-    let mut full = selective;
-    full.extends_view = None;
-    for readers in [[selective, full], [old, old], [selective, full]] {
-        let upgrade = readers[0].extends_view.is_some();
+    for (full, reader) in (CURRENT_VIEW_VERSION + 1..).zip([selective, old, selective]) {
+        let upgrade = reader.view_version == selective.view_version;
         let views = [0, 1].map(|i| {
-            let mut store = open(&paths[i], readers[i]);
+            let version = [CURRENT_VIEW_VERSION, full][i];
+            let mut store = open(&paths[i], reader, version);
             let pending = store.pending_rebuild_chats().unwrap();
-            if i == 0 && upgrade {
+            if i == 0 {
                 assert_eq!(pending, [personal]);
                 let mut worker = RebuildWorker::from_store(&store).unwrap();
                 let step = worker.step_once(&mut store, 0).0;
@@ -348,7 +343,7 @@ fn check_saved_views() {
                 let state = store.chat_run_state(personal).unwrap().unwrap();
                 assert!(state.done_rows > 0);
                 drop(store);
-                store = open(&paths[i], readers[i]);
+                store = open(&paths[i], reader, version);
                 assert_eq!(store.chat_run_state(personal).unwrap(), Some(state));
             } else {
                 assert_eq!(pending, both);
@@ -362,7 +357,7 @@ fn check_saved_views() {
                     | StepWorkerOutcome::AlreadyDone { .. }) => panic!("{step:?}"),
                 }
             }
-            check(&store, upgrade)
+            check(&store, upgrade, version)
         });
         assert_eq!(views[0], views[1]);
     }

@@ -281,10 +281,15 @@ int main() {
     replies.clear();
   };
   std::string symbol = "F19";
-  auto preferred = [&] { return symbol; };
-  auto start = [&](int64_t id) {
+  std::string other = "F9";
+  auto preferred = [&](int key) -> std::string {
+    if (key == 19) return symbol;
+    if (key == 9) return other;
+    return {};
+  };
+  auto start = [&](int64_t id, bool setup = false) {
     const auto before = desktop.bound.size();
-    portal.bind(id, preferred, id == 2 ? "" : "Press F19", answer);
+    portal.bind(id, 19, preferred, setup ? "" : "Press F19", answer);
     run([&] { return desktop.bound.size() > before || !replies.empty(); });
     check(replies.empty(), "answered before the grant");
   };
@@ -302,10 +307,10 @@ int main() {
   };
 
   desktop.refuse = true;
-  portal.bind(1, preferred, "", answer);
+  portal.bind(1, 19, preferred, "", answer);
   expect("register:");
   desktop.refuse = false;
-  start(2);
+  start(2, true);
   desktop.edge(true);  // Held across the grant.
   grant();
   desktop.edge(true);
@@ -351,7 +356,7 @@ int main() {
   start(7);
   desktop.answer(old, "Press F19");
   portal.unbind(6);
-  portal.bind(6, [] { return "F8"; }, "", answer);
+  portal.bind(6, 8, preferred, "", answer);
   expect("stale:");
   portal.keymap_changed();
   grant();
@@ -413,14 +418,38 @@ int main() {
   expect("layout:");
   desktop.disconnected();
   symbol = "F19";
-  start(14);
+  start(14, true);
+  desktop.change("Press F9");
+  desktop.answer(desktop.request, "Press F9");
+  expect("ok:Press F9");
+  desktop.edge(true);
+  desktop.edge(false);
+  hear({"14:down", "14:up"});
+  other.clear();
+  portal.keymap_changed();
+  hear({"14:lost:layout"});
+  other = "F9";
+  start(15);
+  desktop.answer(desktop.request, "Press F9");
+  expect("changed:Press F9");
+  start(16, true);
+  desktop.answer(desktop.request, "Press <Control>F9");
+  expect("changed:Press <Control>F9");
+  start(17, true);
+  desktop.answer(desktop.request, "Press F10");
+  expect("changed:Press F10");
+  start(18, true);
+  desktop.change("Press F19");
+  desktop.answer(desktop.request, "Press F9");
+  expect("changed:Press F9");
+  start(19);
   grant();
   desktop.edge(true);
-  hear({"14:down"});
+  hear({"19:down"});
   g_dbus_connection_signal_unsubscribe(desktop.bus, departures);
   g_test_dbus_stop(daemon);
   run([&] { return !events.empty(); });
-  check(events == std::vector<std::string>{"14:lost:lost"}, "bus loss");
+  check(events == std::vector<std::string>{"19:lost:lost"}, "bus loss");
   check(replies.empty(), "second reply after shutdown");
   g_object_unref(desktop.bus);
   g_dbus_node_info_unref(desktop.info);

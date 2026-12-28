@@ -406,6 +406,7 @@
   variant lalia_node::sync::profile::Ask::MakeAdmin(lalia_proto::ids::MemberId, std::collections::BTreeSet<lalia_proto::ids::DeviceId>)
   variant lalia_node::sync::profile::Ask::Read
   variant lalia_node::sync::profile::Opening::App
+  variant lalia_node::sync::profile::Opening::AppWithLists
   variant lalia_node::sync::profile::Opening::House { keep: bool }
   variant lalia_node::sync::profile::Opening::Peer
   variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<std::net::SocketAddrV4> }
@@ -1034,7 +1035,9 @@ pub lalia_node::sync::folders::KnownShare::fn news(self: &Self) -> Vec<(&ListedF
 pub lalia_node::sync::folders::view::Listed::fn new_files(self: &Self) -> usize
 pub lalia_node::sync::folders::view::NamedShare::fn listed(self: &Self) -> Listed<'_>
 pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer, reach: Reach, offer: Option<Offer>, clock: Arc<dyn Clock>, screen: Arc<dyn lalia_screen::Screen>, opening: Opening) -> Result<Arc<Node>>
+pub lalia_node::sync::profile::Member::async fn save_house(self: &Self, writer: &Writer, hash: BlobHash, folder: &Path, mounts: &[PathBuf]) -> Result<String>
 pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
+pub lalia_node::sync::profile::Member::fn list_house(self: &Self, writer: &Writer, visit: impl FnMut(ChannelFile) -> std::io::Result<()>) -> Result<()>
 pub lalia_node::sync::profile::Relays::fn listening(port: std::num::NonZeroU16, operators: Option<[&str; 2]>) -> Result<Self>
 pub lalia_node::sync::profile::Relays::fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self
 pub lalia_node::sync::search::Badge::fn count(self: &mut Self, node: &Node, revision: u64, go_on: impl FnMut(u32) -> bool) -> Result<Option<UnreadCount>>
@@ -1350,7 +1353,9 @@ pub use lalia_node::sync::folders::Waited (= waits::Waited)
 pub use lalia_node::sync::folders::is_saved (= get::is_saved)
 pub use lalia_node::sync::folders::view::Change (= lalia_proto::files::Change)
 pub use lalia_node::sync::profile::ChannelChange (= lalia_proto::signer::ChannelChange)
+pub use lalia_node::sync::profile::ChannelFile (= lalia_core::house::ChannelFile)
 pub use lalia_node::sync::profile::ChannelRefusal (= lalia_proto::signer::ChannelRefusal)
+pub use lalia_node::sync::profile::CopyState (= lalia_core::house::CopyState)
 pub use lalia_node::sync::profile::Mirror (= lalia_proto::signer::Mirror)
 pub use lalia_node::sync::profile::NetworkChange (= lalia_proto::service::Change)
 pub use lalia_node::sync::profile::Newcomer (= lalia_proto::signer::Newcomer)

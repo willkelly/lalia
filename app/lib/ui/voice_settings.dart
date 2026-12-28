@@ -7,6 +7,7 @@ import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
 import 'store.dart';
+import 'talk_setting.dart';
 import 'talk_status.dart';
 import 'theme.dart';
 import 'voice_level.dart';
@@ -49,6 +50,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
       controller: _menu,
       page: _places,
       onClose: () {
+        widget.store.talk.cancel();
         if (mounted) setState(() => _places = false);
       },
       button: (toggle, isOpen) => Semantics(
@@ -62,7 +64,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         ),
       ),
       children: [
-        TalkStatus(widget.store, beforeChange: _menu.close),
+        TalkStatus(widget.store, inSettings: true),
         if (_places)
           ..._tuning(VoiceMenu.innerWidth(context))
         else
@@ -94,19 +96,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         ],
       ),
       const SizedBox(height: 2 * Lalia.gap),
-      if (way == VoiceWayDto.hold) ...[
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton(
-            onPressed: () {
-              _menu.close();
-              widget.store.dispatch(const OpenSettings());
-              widget.store.talk.choose();
-            },
-            child: const Text('Change talk key'),
-          ),
-        ),
-      ],
+      if (way == VoiceWayDto.hold) TalkSetting(widget.store),
       if (way == VoiceWayDto.speak)
         VoiceLevel(
           runner: widget.runner,
@@ -203,7 +193,10 @@ class _VoiceSettingsState extends State<VoiceSettings> {
       Align(
         alignment: Alignment.centerRight,
         child: OutlinedButton.icon(
-          onPressed: () => setState(() => _places = true),
+          onPressed: () {
+            widget.store.talk.cancel();
+            setState(() => _places = true);
+          },
           iconAlignment: IconAlignment.end,
           icon: const Glyph(Icons.chevron_right, size: 20),
           label: const Text('Places'),

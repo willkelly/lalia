@@ -9,7 +9,6 @@ use crate::db::{Connection, Transaction};
 use anyhow::{Context, Result};
 use lalia_contract::FeatureOps;
 use lalia_proto::ids::AudienceId;
-use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::rebuild::start_chat_rebuild_tx;
@@ -254,16 +253,11 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
             |r| r.get::<_, Vec<u8>>(0),
         )
         .optional()?;
-    let added = added_features(saved.as_deref(), &features, |tag| {
-        store
-            .registry
-            .ops(FeatureLabel::from_tag(tag))?
-            .extends_view
-    });
-    if added.as_deref() != Some(&[]) {
+    let changed = changed_features(saved.as_deref(), &features);
+    if changed.as_deref() != Some(&[]) {
         crate::meta::save(&tx, "feature_views", features.as_bytes())?;
     }
-    for aud in outdated_chats(&tx, view_version, replace, added.as_deref())? {
+    for aud in outdated_chats(&tx, view_version, replace, changed.as_deref())? {
         #[cfg(any(test, feature = "test-support"))]
         let _scope = store.meter.start(aud);
         start_chat_rebuild_tx(&tx, aud, view_version)?;
@@ -277,26 +271,27 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     store.wakes.commit(tx)
 }
 
-/// Consume each saved record in tag order. An exact predecessor needs
-/// the same work as an addition. Only parse tags from the current registry:
-/// the final `page:` record must match. None means rebuild every chat.
-fn added_features(
-    saved: Option<&[u8]>,
-    current: &str,
-    extends: impl Fn(u32) -> Option<u32>,
-) -> Option<Vec<u32>> {
+/// Consume the saved tags in order, allowing additions and any change of
+/// digest. A removed tag or a different final `page:` record cannot match.
+/// None means rebuild every chat.
+fn changed_features(saved: Option<&[u8]>, current: &str) -> Option<Vec<u32>> {
     let mut old = std::str::from_utf8(saved?).ok()?.split(' ').peekable();
-    let mut added = Vec::new();
+    let mut changed = Vec::new();
     for record in current.split(' ') {
-        if old.next_if_eq(&record).is_none() {
-            let tag = record.split_once(':')?.0.parse().ok()?;
-            if let Some(version) = extends(tag) {
-                let _ = old.next_if_eq(&format!("{tag}:{version}"));
-            }
-            added.push(tag);
+        if old.next_if_eq(&record).is_some() {
+            continue;
         }
+        let tag = record.split_once(':')?.0;
+        let (previous, digest) = old.peek()?.split_once(':')?;
+        if previous == tag {
+            if digest.parse::<u32>().ok()?.to_string() != digest {
+                return None;
+            }
+            old.next();
+        }
+        changed.push(tag.parse().ok()?);
     }
-    old.next().is_none().then_some(added)
+    old.next().is_none().then_some(changed)
 }
 
 /// Identify missing projections and version mismatches.
@@ -304,7 +299,7 @@ fn outdated_chats(
     tx: &Transaction<'_>,
     view_version: u32,
     replace: bool,
-    added: Option<&[u32]>,
+    changed: Option<&[u32]>,
 ) -> Result<impl Iterator<Item = AudienceId> + use<>> {
     // Purge any disposable view/chat-status rows with invalid chat widths (`length != 32`)
     // in O(distinct chats) index seeks (NEVER a full table scan over 1M `items` rows!),
@@ -346,11 +341,11 @@ fn outdated_chats(
     }
     let mut outdated: BTreeSet<AudienceId> = tx
         .prepare("SELECT chat FROM chats WHERE version != ?1 OR NOT ?2")?
-        .query_map(params![ver, added.is_some()], read_chat)?
+        .query_map(params![ver, changed.is_some()], read_chat)?
         .collect::<rusqlite::Result<_>>()?;
     // Probe both entry indexes, even for features that produced no visible item.
     // Like the rebuild walk, leave nr < 1 to store_damage_rows.
-    for tag in added.unwrap_or_default() {
+    for tag in changed.unwrap_or_default() {
         let mut affected = tx.prepare(
             "SELECT chats.chat FROM chats CROSS JOIN names ON names.id=chats.chat
              WHERE EXISTS (SELECT 1 FROM entries INDEXED BY idx_entries_item
@@ -392,27 +387,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn added_features_require_every_saved_record_in_order() {
+    fn changed_features_require_every_saved_record_in_order() {
         let current = "1:7 2:8 3:9 page:1";
-        let extends = |tag| (tag == 2).then_some(6);
-        let added = |saved: &str| added_features(Some(saved.as_bytes()), current, extends);
-        assert_eq!(added(current), Some(vec![]));
-        assert_eq!(added("page:1"), Some(vec![1, 2, 3]));
-        assert_eq!(added("2:8 page:1"), Some(vec![1, 3]));
-        assert_eq!(added("1:7 3:9 page:1"), Some(vec![2]));
-        assert_eq!(added("2:6 page:1"), Some(vec![1, 2, 3]));
-        assert_eq!(added("1:7 2:6 3:9 page:1"), Some(vec![2]));
-        assert_eq!(added_features(None, current, extends), None);
-        assert_eq!(added_features(Some(b"\xff"), current, extends), None);
+        let changed = |saved: &str| changed_features(Some(saved.as_bytes()), current);
+        assert_eq!(changed(current), Some(vec![]));
+        assert_eq!(changed("page:1"), Some(vec![1, 2, 3]));
+        assert_eq!(changed("2:8 page:1"), Some(vec![1, 3]));
+        assert_eq!(changed("1:7 3:9 page:1"), Some(vec![2]));
+        assert_eq!(changed("2:6 page:1"), Some(vec![1, 2, 3]));
+        assert_eq!(changed("1:7 2:6 3:9 page:1"), Some(vec![2]));
+        assert_eq!(changed("1:0 2:8 3:4294967295 page:1"), Some(vec![1, 3]));
+        assert_eq!(changed_features(None, current), None);
+        assert_eq!(changed_features(Some(b"\xff"), current), None);
         for saved in [
             "",
             "1:7",
             "page:0",
-            "2:7 page:1",
+            "2:+7 page:1",
+            "2:4294967296 page:1",
+            "2: page:1",
             "2:06 page:1",
             "2:6 2:8 page:1",
             "2:6 1:7 page:1",
-            "1:6 page:1",
             "4:9 page:1",
             "2:8 1:7 page:1",
             "1:7 1:7 page:1",
@@ -420,7 +416,7 @@ mod tests {
             "1:7  page:1",
             "page:1 extra",
         ] {
-            assert_eq!(added(saved), None, "{saved:?}");
+            assert_eq!(changed(saved), None, "{saved:?}");
         }
     }
 

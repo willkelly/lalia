@@ -82,11 +82,7 @@ class FullscreenMic extends StatelessWidget {
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height / 3,
       ),
-      child: TalkStatus(
-        store,
-        pictureControls: controls,
-        beforeChange: () => exitFullscreen(context),
-      ),
+      child: TalkStatus(store, pictureControls: controls),
     ),
   );
 }

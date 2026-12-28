@@ -110,7 +110,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded test
 """
 files = ["app/test/*_test.dart"]
-passed = 1816
+passed = 1820
 skipped = 3
 
 # PYTHON has bridge/requirements-test.txt.

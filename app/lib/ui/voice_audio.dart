@@ -16,6 +16,7 @@ import 'voice_menu.dart';
 class VoiceAudio extends StatefulWidget {
   const VoiceAudio({
     super.key,
+    required this.join,
     required this.effectsOff,
     required this.mark,
     required this.applyMutes,
@@ -23,6 +24,7 @@ class VoiceAudio extends StatefulWidget {
     required this.settings,
     required this.controls,
   });
+  final BigInt join;
   final Set<VoiceEffect> effectsOff;
 
   /// How sure it must be that I speak. Null: automatic.
@@ -148,6 +150,7 @@ class _VoiceAudioState extends State<VoiceAudio> {
     });
     widget.onEvent(
       DevicesListed(
+        join: widget.join,
         microphones: devices?.hasMicrophone,
         missing: devices?.missing,
         speaker: devices?.channels != 0,

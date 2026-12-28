@@ -33,14 +33,16 @@ class TalkPortalException implements Exception {
   final int? changedKey;
 }
 
+typedef TalkAssignment = ({int key, String trigger});
+
 abstract interface class TalkPortal {
   /// Subscribe before binding. Each attempt needs a new, increasing positive
   /// generation, even when restoring the same physical key (F2 through F24).
   Stream<TalkPortalEvent> get events;
 
-  /// Returns the desktop's trigger description. Omit [restoreTrigger] only
+  /// Returns the granted key and description. Omit [restoreTrigger] only
   /// during explicit setup. Test the pair of edges before saving the result.
-  Future<String> bind({
+  Future<TalkAssignment> bind({
     required int generation,
     required int functionKey,
     String? restoreTrigger,
@@ -91,7 +93,7 @@ class LinuxTalkPortal implements TalkPortal {
   }
 
   @override
-  Future<String> bind({
+  Future<TalkAssignment> bind({
     required int generation,
     required int functionKey,
     String? restoreTrigger,
@@ -99,19 +101,21 @@ class LinuxTalkPortal implements TalkPortal {
     if (generation <= _last) throw const TalkPortalException('stale');
     _current = _last = generation;
     try {
-      final trigger = await _channel.invokeMethod<String>('bind', [
+      final reply = await _channel.invokeMethod<Object?>('bind', [
         generation,
         functionKey,
         restoreTrigger,
       ]);
       if (_current != generation) throw const TalkPortalException('stale');
-      if (trigger == null ||
-          trigger.isEmpty ||
-          (restoreTrigger != null && trigger != restoreTrigger)) {
-        await unbind(generation);
-        throw const TalkPortalException('changed');
+      if (reply case [int key, String trigger]) {
+        if (trigger.isNotEmpty &&
+            (restoreTrigger == null ||
+                key == functionKey && trigger == restoreTrigger)) {
+          return (key: key, trigger: trigger);
+        }
       }
-      return trigger;
+      await unbind(generation);
+      throw const TalkPortalException('changed');
     } on MissingPluginException {
       if (_current == generation) _current = null;
       throw const TalkPortalException('unavailable');
