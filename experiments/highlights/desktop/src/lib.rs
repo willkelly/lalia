@@ -7,6 +7,23 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "../../pipe.rs"]
+mod pipe;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Highlight,
+    Drawing,
+    Reducing,
+}
+
+enum Turn {
+    Start,
+    Filter(u8),
+    Draw,
+    Reduce,
+}
+
 #[cfg(all(target_os = "linux", feature = "installed"))]
 type Permit = std::sync::Arc<installed::Reservation>;
 
@@ -34,10 +51,10 @@ fn launch(path: &Path) -> io::Result<(platform::Process, PipeWriter, PipeReader)
 }
 
 struct Request {
-    flags: Option<u8>,
+    turn: Turn,
     data: Vec<u8>,
     deadline: Instant,
-    reply: mpsc::Sender<io::Result<u8>>,
+    reply: mpsc::Sender<io::Result<Vec<u8>>>,
 }
 
 pub struct Worker {
@@ -49,6 +66,7 @@ pub struct Worker {
 }
 
 struct Connection {
+    mode: Mode,
     // Drop in this order: kill the process (unblocks both pipes), close
     // the channel (unblocks an idle thread), then join the thread.
     process: platform::Process,
@@ -81,10 +99,26 @@ impl Worker {
 
     #[cfg(feature = "developer")]
     pub fn start(path: &Path, component: &[u8]) -> io::Result<Self> {
+        Self::launch(path, component, Mode::Highlight)
+    }
+
+    #[cfg(feature = "developer")]
+    pub fn drawing(path: &Path, component: &[u8]) -> io::Result<Self> {
+        Self::launch(path, component, Mode::Drawing)
+    }
+
+    #[cfg(feature = "developer")]
+    pub fn reducing(path: &Path, component: &[u8]) -> io::Result<Self> {
+        Self::launch(path, component, Mode::Reducing)
+    }
+
+    #[cfg(feature = "developer")]
+    fn launch(path: &Path, component: &[u8], mode: Mode) -> io::Result<Self> {
         let mut worker = Self::empty();
         worker.connect(
             path,
             component,
+            mode,
             #[cfg(all(target_os = "linux", feature = "installed"))]
             None,
         )?;
@@ -95,15 +129,17 @@ impl Worker {
         &mut self,
         path: &Path,
         component: &[u8],
+        mode: Mode,
         #[cfg(all(target_os = "linux", feature = "installed"))] reservation: Option<Permit>,
     ) -> io::Result<()> {
-        if component.len() > 1 << 20 {
+        if component.len() > pipe::COMPONENT || mode != Mode::Highlight && component.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (send, requests) = mpsc::sync_channel::<Request>(1);
         let (process, mut input, mut output) = launch(path)?;
         // Even a failure to start the pipe thread now has an owner.
         self.connection = Some(Connection {
+            mode,
             process,
             send: Some(send),
             pump: Pump(None),
@@ -112,19 +148,27 @@ impl Worker {
         });
         let task = thread::Builder::new().spawn(move || {
             for request in requests {
-                let mut exchange = || -> io::Result<u8> {
+                let mut exchange = || -> io::Result<Vec<u8>> {
                     if Instant::now() >= request.deadline {
                         return Err(io::ErrorKind::TimedOut.into());
                     }
-                    if let Some(flags) = request.flags {
-                        input.write_all(&[flags])?;
+                    let mut size = u32::try_from(request.data.len()).unwrap();
+                    match request.turn {
+                        Turn::Start if mode == Mode::Drawing => size |= pipe::DRAWING,
+                        Turn::Start if mode == Mode::Reducing => size |= pipe::REDUCING,
+                        Turn::Reduce => size |= pipe::REDUCING,
+                        Turn::Filter(flags) => input.write_all(&[flags])?,
+                        _ => {}
                     }
-                    let size = u32::try_from(request.data.len()).unwrap();
                     input.write_all(&size.to_le_bytes())?;
                     input.write_all(&request.data)?;
-                    let mut result = [0];
-                    output.read_exact(&mut result)?;
-                    Ok(result[0])
+                    if matches!(request.turn, Turn::Draw | Turn::Reduce) {
+                        let mut length = [0; 4];
+                        output.read_exact(&mut length)?;
+                        pipe::frame(&mut output, u32::from_le_bytes(length), 1..=pipe::REPLY)
+                    } else {
+                        pipe::frame(&mut output, 1, 1..=1)
+                    }
                 };
                 let result = exchange();
                 let failed = result.is_err();
@@ -135,7 +179,12 @@ impl Worker {
         })?;
         self.connection.as_mut().unwrap().pump.0 = Some(task);
         let deadline = Instant::now() + Duration::from_secs(5);
-        if self.exchange(None, component.to_vec(), deadline)? != b'R' {
+        let ready = match mode {
+            Mode::Highlight => b'R',
+            Mode::Drawing => b'D',
+            Mode::Reducing => b'S',
+        };
+        if self.exchange(Turn::Start, component.to_vec(), deadline)? != [ready] {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())
@@ -152,11 +201,33 @@ impl Worker {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let flags = u8::from(names) | u8::from(answers) << 1;
-        self.exchange(Some(flags), text.into_bytes(), deadline)
+        let reply = self.exchange(Turn::Filter(flags), text.into_bytes(), deadline)?;
+        Ok(reply[0])
     }
 
-    fn exchange(&mut self, flags: Option<u8>, data: Vec<u8>, deadline: Instant) -> io::Result<u8> {
+    pub fn draw(&mut self, request: Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
+        self.exchange(Turn::Draw, request, deadline)
+    }
+
+    pub fn reduce(&mut self, request: Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
+        self.exchange(Turn::Reduce, request, deadline)
+    }
+
+    fn exchange(&mut self, turn: Turn, data: Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
         let connection = self.connection.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        let valid = match turn {
+            Turn::Start => true,
+            Turn::Filter(_) => connection.mode == Mode::Highlight,
+            Turn::Draw => {
+                connection.mode != Mode::Highlight && (1..=pipe::REQUEST).contains(&data.len())
+            }
+            Turn::Reduce => {
+                connection.mode == Mode::Reducing && (1..=pipe::REQUEST).contains(&data.len())
+            }
+        };
+        if !valid {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let (reply, answer) = mpsc::channel();
         #[cfg(all(target_os = "linux", feature = "installed"))]
         let startup = self.startup.take();
@@ -165,7 +236,7 @@ impl Worker {
             startup.listen(&reply)?;
         }
         let sent = connection.send.as_ref().unwrap().try_send(Request {
-            flags,
+            turn,
             data,
             reply,
             deadline,

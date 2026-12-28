@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+type Answer = Sender<io::Result<Vec<u8>>>;
+
 /// One run's cancellation signal. Stop can interrupt both image verification
 /// and the five-second compilation handshake without owning the child.
 #[derive(Clone, Default)]
@@ -19,7 +21,7 @@ pub struct Startup(Arc<Signal>);
 #[derive(Default)]
 struct Signal {
     cancelled: AtomicBool,
-    waiting: Mutex<Option<Sender<io::Result<u8>>>>,
+    waiting: Mutex<Option<Answer>>,
 }
 
 impl Startup {
@@ -37,7 +39,7 @@ impl Startup {
         Ok(())
     }
 
-    pub(super) fn listen(&self, reply: &Sender<io::Result<u8>>) -> io::Result<()> {
+    pub(super) fn listen(&self, reply: &Answer) -> io::Result<()> {
         let mut waiting = self.0.waiting.lock().unwrap();
         self.check()?;
         if waiting.is_some() {
@@ -172,6 +174,18 @@ impl Installed {
     }
 
     pub fn start(self, component: &[u8]) -> Result<Running, &'static str> {
+        self.launch(component, super::Mode::Highlight)
+    }
+
+    pub fn drawing(self, component: &[u8]) -> Result<Running, &'static str> {
+        self.launch(component, super::Mode::Drawing)
+    }
+
+    pub fn reducing(self, component: &[u8]) -> Result<Running, &'static str> {
+        self.launch(component, super::Mode::Reducing)
+    }
+
+    fn launch(self, component: &[u8], mode: super::Mode) -> Result<Running, &'static str> {
         let now = self.path.symlink_metadata().map_err(|_| CHANGED)?;
         if identity(&now) != identity(&self.before) {
             return Err(CHANGED);
@@ -182,7 +196,10 @@ impl Installed {
         worker.startup = Some(self.startup.clone());
         let path = descriptor(&self.image);
         let permit = self.reservation.clone();
-        if worker.connect(&path, component, Some(permit)).is_err() {
+        if worker
+            .connect(&path, component, mode, Some(permit))
+            .is_err()
+        {
             worker.stop();
             return Err(if worker.failure.is_some() {
                 "The worker could not start and still needs cleanup."
@@ -197,6 +214,18 @@ impl Installed {
 pub struct Running(Worker);
 
 impl Running {
+    pub fn reduce(
+        &mut self,
+        request: Vec<u8>,
+        deadline: std::time::Instant,
+    ) -> io::Result<Vec<u8>> {
+        self.0.reduce(request, deadline)
+    }
+
+    pub fn draw(&mut self, request: Vec<u8>, deadline: std::time::Instant) -> io::Result<Vec<u8>> {
+        self.0.draw(request, deadline)
+    }
+
     pub fn filter(
         &mut self,
         text: String,

@@ -742,9 +742,13 @@ async fn resume(cause: Cause, attest: bool, trace: &mut Trace) {
         }
     };
     node.barrier().await.unwrap();
+    // Contact saves the first accepted Hello from this peer.
     assert_eq!(
         counter.load(Ordering::SeqCst),
-        usize::from(matches!(cause, Cause::Elsewhere | Cause::Authority))
+        match cause {
+            Cause::Elsewhere | Cause::Authority | Cause::Contact => 1,
+            Cause::Restart => 0,
+        }
     );
     if cause == Cause::Authority {
         // The new member's Personal chat has a job, and it owes nothing.

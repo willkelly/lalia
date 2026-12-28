@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use lalia_core::search::{End, Pace, Place, Words};
 use lalia_core::{SnapshotVersion, Unreadable, Writer};
-use lalia_node::sync::profile::{Member, Offer, Reach};
+use lalia_node::sync::profile::{Member, Offer, Opening, Reach};
 use lalia_node::sync::{Ended, Node};
 use lalia_node::{
     AudienceId, AudienceRecord, ChatCommand, ChatFeature, ChatStatus, CommandOutcome,
@@ -85,6 +85,7 @@ async fn try_open(path: &Path, offer: Option<Offer>, clock: i64) -> Result<Arc<N
             offer,
             Arc::new(ManualClock::new(clock)),
             Arc::new(lalia_screen::NoScreen),
+            Opening::Peer,
         )
         .await
 }

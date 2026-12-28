@@ -9,7 +9,7 @@ use anyhow::Result;
 use lalia_contract::{ChatStatus, FeatureDef, UnreadCount};
 use lalia_proto::ids::{AudienceId, DeviceId};
 
-use super::{Arrivals, Filter, Query, SearchReader, Spot, chat_status, names, ordinary};
+use super::{Arrivals, Filter, Missing, Query, SearchReader, Spot, chat_status, names, ordinary};
 use crate::summary::{Settings, marks_ready};
 
 pub struct Tally {
@@ -18,10 +18,12 @@ pub struct Tally {
     seen: BTreeMap<DeviceId, i64>,
     walk: ordinary::Unread,
     base: Option<i64>,
-    covered: i64,
+    /// Set once the original walk finishes. A resumed call finishes
+    /// this range before later arrivals can start another one.
+    arrivals: Option<Arrivals>,
     count: u32,
     at_least: u32,
-    done: bool,
+    missing: Missing,
 }
 
 impl Tally {
@@ -32,11 +34,16 @@ impl Tally {
             seen: BTreeMap::new(),
             walk: ordinary::Unread::default(),
             base: None,
-            covered: 0,
+            arrivals: None,
             count: 0,
             at_least: 0,
-            done: false,
+            missing: Missing::default(),
         }
+    }
+
+    /// Compare with exactly the marks used for the last successful tally.
+    pub fn post_read(&self, writer: DeviceId, count: i64) -> bool {
+        count <= self.seen.get(&writer).copied().unwrap_or(0)
     }
 
     /// Take one turn or reuse an answer. `Continue` gives the partial count.
@@ -60,19 +67,23 @@ impl Tally {
             return Ok(Break(UnreadCount::Unknown));
         }
         let seen = Settings::read(&tx, self.chat)?.seen;
-        if seen != self.seen {
+        // A late parent can only add hits. Preserve the lower bound
+        // until a larger cap actually requires the rest of the count.
+        if seen == self.seen && self.at_least.max(self.count) >= cap {
+            return Ok(Break(UnreadCount::Known(u64::from(cap))));
+        }
+        let finished = self.arrivals.is_some_and(|a| a.after == a.through);
+        if seen != self.seen || finished && self.missing.repeat {
             self.seen = seen;
             self.walk = ordinary::Unread::default();
             self.base = None;
             self.count = 0;
             self.at_least = 0;
-            self.done = false;
+            self.arrivals = None;
+            self.missing = Missing::default();
         }
-        if self.at_least >= cap || self.count >= cap {
-            return Ok(Break(UnreadCount::Known(u64::from(cap))));
-        }
-        let base = *self.base.get_or_insert(through);
-        if !self.done {
+        if self.arrivals.is_none() {
+            let base = *self.base.get_or_insert(through);
             let mut walk = self.walk;
             let mut count = self.count;
             let page = match names::find(&tx, self.chat.as_bytes())? {
@@ -84,7 +95,7 @@ impl Tally {
                     if matches!(&spot, Spot::Ordinary(nr) if *nr > base) {
                         continue;
                     }
-                    match of.has::<F>(&tx, self.chat, spot, &self.query)? {
+                    match of.has::<F>(&tx, self.chat, spot, &self.query, &mut self.missing)? {
                         Ok(None) => {}
                         Ok(Some(_)) => {
                             count += 1;
@@ -103,22 +114,32 @@ impl Tally {
                 self.count = count;
                 return Ok(Continue(count));
             }
-            self.done = true;
-            self.covered = base;
-        }
-        if self.covered < through {
-            let mut range = Arrivals {
+            self.arrivals = Some(Arrivals {
                 chat: self.chat,
-                after: self.covered,
+                after: base,
                 through,
-            };
-            let page = range.read::<F>(of, &tx, &self.query, Some(&self.seen), limit)?;
+            });
+        }
+        if let Some(mut range) = self.arrivals
+            && range.after < through
+        {
+            if range.after == range.through {
+                range.through = through;
+            }
+            let page = range.read::<F>(
+                of,
+                &tx,
+                &self.query,
+                &mut self.missing,
+                Some(&self.seen),
+                limit,
+            )?;
             if page.unreadable > 0 {
                 return Ok(Break(UnreadCount::Unknown));
             }
             self.count += u32::try_from(page.hits.len())?;
-            self.covered = range.after;
-            if self.covered < through && self.count < cap {
+            self.arrivals = Some(range);
+            if (range.after < through || self.missing.repeat) && self.count < cap {
                 return Ok(Continue(self.count));
             }
         }

@@ -254,6 +254,7 @@ pub(super) fn opened(tc: &TestCase, store: CoreStore, tape: Tape, chats: &BTreeS
             let (from, payload) = if tc.draw(gs::booleans()) {
                 let text = format!("changed {n}");
                 let edit = ChatPayload::Edit {
+                    mentioned_member_ids: None,
                     target,
                     text,
                     posted_time_ms: 9_500,

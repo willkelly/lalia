@@ -100,6 +100,7 @@ fn target(id: u64) -> MessageRef {
 
 fn edit(id: u64, now: Option<Fixed>) -> ChatPayload {
     ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 200,
         target: target(id),
         text: "edited".into(),
@@ -141,17 +142,19 @@ fn save(db: &mut CoreStore, post: &Post) {
 #[test]
 fn mentions_finish_a_burst_of_backdated_imports_while_more_arrive() {
     use lalia_node::UnreadCount;
-    use lalia_node::search::{Filter, Tally};
+    use lalia_node::search::{Candidate, Filter, Tally};
     use std::ops::ControlFlow;
     use std::sync::Arc;
 
-    // A bridge cannot name a Lalia member. Match every post to check
-    // exactly which ones the two walks offer to the feature.
+    // Match every post except a reply whose parent is missing.
     #[derive(Debug)]
     struct All;
     impl Filter for All {
-        fn matches(&self, _: &[u8], _: Option<&[u8]>) -> Option<bool> {
-            Some(true)
+        fn needs_parent(&self, _: &Candidate<'_>, _: &[u8]) -> bool {
+            true
+        }
+        fn matches(&self, row: &Candidate<'_>, parent: Option<&[u8]>) -> Option<bool> {
+            Some(row.after.is_none() || parent.is_some())
         }
     }
 
@@ -170,15 +173,35 @@ fn mentions_finish_a_burst_of_backdated_imports_while_more_arrive() {
         ..Pace::default()
     };
     let add = |db: &mut CoreStore, n: u64| {
-        let mut post = message(100 - i64::try_from(n).unwrap(), fixed(1, "Ada"));
-        if let ChatPayload::Post { count, .. } = &mut post
-            && (n == 1 || n == 7)
+        let stamp = if n == 29 {
+            110
+        } else {
+            100 - i64::try_from(n).unwrap()
+        };
+        let mut post = message(stamp, fixed(1, "Ada"));
+        if let ChatPayload::Post {
+            count, reply_to, ..
+        } = &mut post
         {
-            let prev = i64::from(n == 7);
-            *count = Some(lalia_proto::chat::Count {
-                now: prev + 1,
-                prev,
-            });
+            *reply_to = match n {
+                27 => Some(target(90)),
+                28 => Some(target(29)),
+                _ => None,
+            };
+            let prev = match n {
+                1 => Some(0),
+                7 => Some(1),
+                27..=28 => Some(n - 25),
+                30..=34 => Some(n - 26),
+                _ => None,
+            };
+            if let Some(prev) = prev {
+                let prev = i64::try_from(prev).unwrap();
+                *count = Some(lalia_proto::chat::Count {
+                    now: prev + 1,
+                    prev,
+                });
+            }
         }
         let post = record(&writers, 0, n, post);
         save(db, &post);
@@ -230,6 +253,60 @@ fn mentions_finish_a_burst_of_backdated_imports_while_more_arrive() {
     assert_eq!(stamps, (74..=98).rev().collect::<Vec<_>>());
     assert_eq!(list.checked, 26);
 
+    // Two missing parents, then a quiet one with a clock ahead of its
+    // reply. Both readers must finish the frozen batch before revisiting
+    // the reply. More arrivals meanwhile do not extend that batch.
+    for n in 27..=28 {
+        add(&mut db, n);
+    }
+    let before = db.arrival().unwrap();
+    list.follow(chat, before);
+    let (hits, end) = read.answer::<ChatFeature>(&mut list, pace, || true);
+    assert!(hits.is_empty() && matches!(end, End::Done));
+    assert_eq!(count(&mut badge, &mut read, before), UnreadCount::Known(2));
+    let mut capped = Tally::new(chat, Arc::new(All));
+    assert_eq!(count(&mut capped, &mut read, before), UnreadCount::Known(2));
+    for n in 29..=34 {
+        add(&mut db, n);
+    }
+    let batch = db.arrival().unwrap();
+    list.follow(chat, batch);
+    let (_, end) = read.answer::<ChatFeature>(&mut list, pace, || true);
+    assert!(matches!(end, End::More));
+    let early = list.repeat().next();
+    let partial = |badge: &mut Tally, read: &mut _, through, cap| {
+        badge.turn::<ChatFeature>(read, through, 2, cap).unwrap()
+    };
+    assert_eq!(
+        partial(&mut badge, &mut read, batch, 100),
+        ControlFlow::Continue(3)
+    );
+    let full = ControlFlow::Break(UnreadCount::Known(3));
+    assert_eq!(partial(&mut capped, &mut read, batch, 3), full);
+    add(&mut db, 35);
+    let through = db.arrival().unwrap();
+    list.follow(chat, through);
+    let next = partial(&mut badge, &mut read, through, 100);
+    let reused = partial(&mut capped, &mut read, through, 3);
+    assert_eq!(
+        (early, next, reused),
+        (None, ControlFlow::Continue(5), full)
+    );
+    read.answer::<ChatFeature>(&mut list, pace, || true);
+    assert_eq!(list.repeat().collect::<Vec<_>>(), [chat]);
+    assert_eq!(count(&mut badge, &mut read, through), UnreadCount::Known(8));
+    assert_eq!(
+        count(&mut capped, &mut read, through),
+        UnreadCount::Known(8)
+    );
+    list.reopen(Arc::new(All), |_| false, [chat]);
+    list.follow(chat, through);
+    let (hits, end) = read.answer::<ChatFeature>(&mut list, Pace::default(), || true);
+    assert!(matches!(end, End::Done));
+    assert_eq!(hits.len(), 34);
+    assert_eq!(list.repeat().next(), None);
+    assert_eq!(db.history_token(chat), token);
+
     // One counted original breaks while the badge is on screen. A window
     // discovers it without a commit. As in Mentions, reuse the tally only
     // while the history token holds.
@@ -253,7 +330,7 @@ fn mentions_finish_a_burst_of_backdated_imports_while_more_arrive() {
     read_damage(&db);
     assert_eq!(db.history_token(chat), token);
     assert_eq!(db.history_token(rooms()[1]), other);
-    save(&mut db, &record(&writers, 0, 27, edit(7, None)));
+    save(&mut db, &record(&writers, 0, 36, edit(7, None)));
     assert_ne!(db.history_token(chat), token);
 }
 

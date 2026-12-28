@@ -161,7 +161,13 @@ fn file(chat_n: usize, hash: usize) -> FileId {
 }
 
 fn turn(tc: &TestCase) -> Turn {
-    [Turn::First, Turn::Chosen, Turn::Followed, Turn::Watched][below(tc, 4)]
+    [
+        Turn::First,
+        Turn::Chosen,
+        Turn::Followed,
+        Turn::Watched,
+        Turn::House,
+    ][below(tc, 5)]
 }
 
 /// The first file of each chat is a film, the others are pictures.
@@ -577,7 +583,8 @@ impl World {
             (Turn::Watched, _) => 1,
             (Turn::First, true) => 2,
             (Turn::Chosen, large) => 3 + u8::from(large),
-            (Turn::Followed, large) => 5 + u8::from(large),
+            (Turn::House, _) => 5,
+            (Turn::Followed, large) => 6 + u8::from(large),
         };
         let wanted = &self.devices[at].wanted;
         let mine = wanted.iter().find(|w| w.0 == fetch.file).map(place);
@@ -958,11 +965,15 @@ fn what_nobody_clicked_on_waits_for_everything_else() {
     let film = file(0, 0);
     let watched = file(0, 3);
     let picture = file(0, 4);
-    let files = [file(0, 1), film, file(0, 2), watched, picture];
+    let large = file(0, 5);
+    let small = file(0, 6);
+    let files = [file(0, 1), film, file(0, 2), watched, picture, large, small];
     assert!(size(film) > SMALL && by_itself == film);
     let (chosen, followed) = (files[0], files[2]);
     world.devices[0].wanted = vec![
         (followed, size(followed), Turn::Followed),
+        (large, SMALL + 1, Turn::House),
+        (small, SMALL, Turn::House),
         (chosen, size(chosen), Turn::Chosen),
         (film, size(film), Turn::First),
         (watched, SMALL + 1, Turn::Watched),
@@ -974,7 +985,7 @@ fn what_nobody_clicked_on_waits_for_everything_else() {
     while world.carry(0, 1) | world.carry(1, 0) {}
     let device = &mut world.devices[0];
     let state = &mut device.state;
-    for expected in [picture, watched, film, chosen, followed] {
+    for expected in [picture, watched, film, chosen, large, small, followed] {
         let fetch = state.next_fetch().unwrap();
         assert_eq!(fetch.file, expected);
         assert!(state.goes_on(fetch, true), "nothing goes before it");

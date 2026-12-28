@@ -64,8 +64,9 @@ kinds! {
             poll: None,
         } => Written("post"),
         // The base is only asked before the edit is written.
-        ChatCommand::Edit { target: _, text: _, link_preview: None, origin: None, base: _ } =>
-            Written("edit"),
+        ChatCommand::Edit {
+            target: _, text: _, link_preview: None, origin: None, base: _, mentioned_member_ids: _,
+        } => Written("edit"),
         ChatCommand::Delete { target: _ } => Written("delete"),
         ChatCommand::React { target: _, emoji: _, desired: _ } => Written("react"),
         ChatCommand::Vote { target: _, choices: _ } => Written("vote"),
@@ -75,6 +76,7 @@ kinds! {
         PersonalCommand::SetAlert(..) => Not("alerts of a chat", ONE_DEVICE),
         PersonalCommand::SetDim(..) => Not("dimmed chats", ONE_DEVICE),
         PersonalCommand::MarkRead(..) => Not("read marks", ONE_DEVICE),
+        PersonalCommand::SetDiscordMe(_) => Not("private Discord writer", ONE_DEVICE),
     }
     NOTES: NoteCommand {
         NoteCommand::New { text: _ } => Written("note"),
@@ -248,6 +250,7 @@ fn row(r: &ItemRowDto) -> String {
         edited: false,
         reply_to: None,
         names_me: false,
+        mention_version: None,
         answers_me: false,
         reactions: Vec::new(),
         outside: None,
@@ -265,7 +268,7 @@ fn row(r: &ItemRowDto) -> String {
     format!(
         "{{\"id\":{},\"device\":{},\"author\":{},\"mine\":{},\"client\":{},\
          \"delivered\":{},\"text\":{},\"posted\":{},\"clamped\":{},\"arrival\":{},\
-         \"withdrawn\":{},\"edited\":{},\"reply\":{},\"reactions\":{reactions}{}{}}}",
+         \"withdrawn\":{},\"edited\":{},\"names_me\":{},\"reply\":{},\"reactions\":{reactions}{}{}}}",
         text(&r.id),
         text(&r.author_device_hex),
         text(&r.author),
@@ -278,6 +281,7 @@ fn row(r: &ItemRowDto) -> String {
         r.unread,
         r.status == RowStatusDto::Deleted,
         body.edited,
+        body.names_me,
         opt(body.reply_to.as_deref().map(text)),
         body.poll.as_ref().map(poll).unwrap_or_default(),
         if body.files.is_empty() {

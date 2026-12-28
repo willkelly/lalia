@@ -422,6 +422,7 @@ class Row {
     this.reply,
     this.replyEvent,
     this.namesMe = false,
+    this.mentionVersion,
     this.answersMe = false,
     this.replyUnavailable = false,
     this.ts,
@@ -500,6 +501,9 @@ class Row {
   /// The body remains readable even while the parent cannot be verified.
   final String? replyEvent;
   final bool namesMe;
+
+  /// Local number of the edit that names me, for display reports only.
+  final int? mentionVersion;
   final bool answersMe;
   final bool replyUnavailable;
 
@@ -1636,6 +1640,9 @@ class Snapshot {
   Object? get mentionHistory =>
       _extensions['mention_history'] ?? mentionRevision;
   Object? get mentionMarks => _extensions['mention_marks'] ?? mentionRevision;
+  bool get canChooseWriter =>
+      mentionRevision != null && _extensions.containsKey('discord_me');
+  String? get discordMe => _extensions['discord_me'] as String?;
   bool denied(String chat) => switch (_extensions['denied_chats']) {
     final List ids => ids.contains(chat),
     _ => false,
@@ -2985,6 +2992,9 @@ class Command {
   /// Without a [level] the choice is taken back.
   Command.setAlert(String? chat, AlertLevel? level)
     : this('set_alert', {'chat': ?chat, 'level': ?level?.name});
+
+  Command.setDiscordMe(String? writer)
+    : this('set_discord_me', {'writer': ?writer});
 
   /// Two people have one private chat. Asking again gives the same one.
   Command.startPrivateChat(String account)

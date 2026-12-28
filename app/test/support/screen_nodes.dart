@@ -295,6 +295,10 @@ class SeenCore
       _call(() => inner.unreadMentions(revision));
 
   @override
+  Future<void> markEditsSeen(List<Row> rows) =>
+      _call(() => inner.markEditsSeen(rows));
+
+  @override
   Future<MentionPage?> mentions(
     int revision,
     int number, {

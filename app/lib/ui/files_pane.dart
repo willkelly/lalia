@@ -14,7 +14,7 @@ import 'ident.dart';
 import 'keys.dart' show KeyContext;
 import 'message_file.dart';
 import 'model.dart';
-import 'pane.dart' show Glyph, clock, iconScale, lineScale;
+import 'pane.dart' show Glyph, clock, iconScale, lineScale, listRowHeight;
 import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
 import 'theme.dart';
@@ -358,7 +358,7 @@ class _FilesPaneState extends State<FilesPane> {
   Widget build(BuildContext context) {
     final view = this.view, answer = view.answer;
     final scale = lineScale(context);
-    _rowHeight = max(34 * iconScale(context), 38 * scale) + 14;
+    _rowHeight = listRowHeight(context);
     _orderHeight = 34 * scale;
     _groupHeight = 44 * scale;
     if (_words.text != view.words) {

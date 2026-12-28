@@ -298,7 +298,7 @@ const NO_CHAT: &[u8] = b"";
 /// The chat of bytes that an older table does not know the way of.
 const UNKNOWN_CHAT: &[u8] = b"?";
 /// So many items are read for strays while the database is held.
-const STRAY_PAGE: usize = 200;
+pub(crate) const STRAY_PAGE: usize = 200;
 
 fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
     let bytes = r.get(7)?;
@@ -344,6 +344,27 @@ pub(crate) fn get(db: &Connection, key: &FileKey) -> Result<Option<FileRow>> {
             file_row,
         )
         .optional()?)
+}
+
+pub(crate) fn named(
+    db: &Connection,
+    registry: &crate::FeatureRegistry,
+    local: Option<lalia_proto::chat::AuthorId>,
+    key: &FileKey,
+) -> Result<Option<FileRef>> {
+    if key.item.is_empty() || !crate::changes::is_readable(db, key.chat)? {
+        return Ok(None);
+    }
+    if key.feature == FeatureLabel::Folders {
+        // Only a list names it, and whoever reads that keeps the row right.
+        return Ok(get(db, key)?.map(|row| row.file));
+    }
+    let mut reader = crate::effective::Statements::new(db);
+    let history = reader.load(registry, key.chat, key.feature, &key.item, None)?;
+    let shown = history.project(registry, key.feature, &key.item, local);
+    let Ok(shown) = shown else { return Ok(None) };
+    let part = usize::try_from(key.part)?;
+    Ok(shown.and_then(|shown| shown.files.into_iter().nth(part)))
 }
 
 /// Every use of an item whose key begins like this, the oldest first.
@@ -429,7 +450,7 @@ fn watch_marked(db: &Connection, key: &FileKey) -> Result<bool> {
     ])?)
 }
 
-fn uses_of_file(db: &Connection, hash: BlobHash) -> Result<Vec<FileRow>> {
+pub(crate) fn uses_of_file(db: &Connection, hash: BlobHash) -> Result<Vec<FileRow>> {
     let mut stmt = db.prepare(OF)?;
     Ok(stmt
         .query_map([hash.as_bytes()], file_row)?
@@ -1191,6 +1212,9 @@ impl CoreStore {
 
     /// How much room files may take on this device. None: as much as there is.
     pub fn file_limit(&self) -> Result<Option<u64>> {
+        if self.conn.house {
+            return Ok(None);
+        }
         let Some(saved) = crate::meta::read(&self.conn, FILE_LIMIT_KEY)? else {
             return Ok(Some(FILE_LIMIT));
         };
@@ -1401,19 +1425,7 @@ impl CoreStore {
     /// The file as its item names it, whether or not it was ever asked for.
     /// None if the item is not here, or this device may not read it.
     pub fn named_file(&self, key: &FileKey) -> Result<Option<FileRef>> {
-        if key.item.is_empty() || !self.is_readable(key.chat)? {
-            return Ok(None);
-        }
-        if key.feature == FeatureLabel::Folders {
-            // Only a list names it, and whoever reads that keeps the row right.
-            return Ok(self.file(key)?.map(|row| row.file));
-        }
-        let mut reader = crate::effective::Statements::new(&self.conn);
-        let history = reader.load(&self.registry, key.chat, key.feature, &key.item, None)?;
-        let shown = history.project(&self.registry, key.feature, &key.item, self.local_author());
-        let Ok(shown) = shown else { return Ok(None) };
-        let part = usize::try_from(key.part)?;
-        Ok(shown.and_then(|shown| shown.files.into_iter().nth(part)))
+        named(&self.conn, &self.registry, self.local_author(), key)
     }
 
     /// Stop fetching and saving. Bytes that are here stay.
@@ -1476,6 +1488,7 @@ impl CoreStore {
         let mut fault = std::mem::take(&mut self.fault.file);
         let noted = self.files_tx(|db| {
             hold(db, hash, size, Some(chat))?;
+            crate::house::received(db, hash, size)?;
             fault.check()?;
             Ok(((), true))
         });
@@ -1492,6 +1505,7 @@ impl CoreStore {
                 "UPDATE file_bytes SET whole=1 WHERE hash=?1 AND reached=?2",
                 params![hash.as_bytes(), i64::try_from(size)?],
             )?;
+            crate::house::received(db, hash, size)?;
             Ok(((), known > 0))
         })
     }
@@ -1503,6 +1517,7 @@ impl CoreStore {
     pub fn file_lost(&mut self, hash: BlobHash) -> Result<()> {
         self.files_tx(|db| {
             forget_stray(db, hash)?;
+            crate::house::lost(db, hash)?;
             let hash = [hash.as_bytes()];
             db.execute("UPDATE file_bytes SET whole=0 WHERE hash=?1", hash)?;
             let sql = "DELETE FROM files WHERE hash=?1 AND item=x''

@@ -1,9 +1,11 @@
 // The numbers beside the chats are the core's, and a chat on screen gets rid
 // of its own.
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/frb_core.dart';
@@ -360,7 +362,7 @@ void main() {
     Row last() => reader.state.rowsOf(_general).last;
     expect(reader.state.shouldReportDisplay(last()), isTrue);
 
-    Future<void> open() async {
+    Future<void> open([String? expected = named]) async {
       reader.dispatch(const OpenMentions());
       await until(
         reader,
@@ -372,9 +374,13 @@ void main() {
       final d = reader.state.dialog;
       if (d is! MentionsDialog) fail('Mentions closed');
       expect(d.failed || d.more || d.incomplete, isFalse);
+      if (expected == null) {
+        expect(d.rows, isEmpty);
+        return;
+      }
       final hit = d.rows.single;
       expect(hit.chat, _general);
-      expect(hit.text, named);
+      expect(hit.text, expected);
       expect(hit.namesMe, isTrue);
       expect(reader.state.shouldReportDisplay(last()), isFalse);
     }
@@ -393,6 +399,60 @@ void main() {
     expect(reader.state.unreadMentions, 0);
     await open();
     expect(reader.state.unreadMentions, 0);
+    reader.dispatch(const Escape());
+
+    // The original named Bob. Edits change the list and highlighting,
+    // but this post remains read even when the name comes back.
+    Row first() => reader.state.rowsOf(_general).first;
+    var target = first;
+    var seq = 2;
+    Future<void> edit(String text, {required bool calls, int badge = 0}) async {
+      final id = target().eventId!;
+      seq++;
+      alice.send(
+        Command.editPost(
+          chat: _general,
+          msg: id,
+          text: text,
+          base: sha256.convert(utf8.encode(target().text)).toString(),
+          opid: 'edit-$seq',
+        ),
+        seq,
+      );
+      await until(reader, (s) => target().text == text);
+      expect(target().eventId, id);
+      expect(target().namesMe, calls);
+      expect(reader.state.chat(_general)!.unread, 0);
+      await open(calls ? text : null);
+      await until(reader, (s) => s.unreadMentions == badge);
+      expect(reader.state.unreadMentions, badge);
+      reader.dispatch(const Escape());
+    }
+
+    await edit('Everyone', calls: false);
+    await edit('Again @Bob', calls: true);
+    await edit('Still @Bob', calls: true);
+    await edit('Removed', calls: false);
+    target = last;
+    expect(last().text, 'Plain');
+    await edit('New @Bob', calls: true, badge: 1);
+    final old = last();
+    await edit('Correction @Bob', calls: true, badge: 1);
+    expect(last().mentionVersion, isNot(old.mentionVersion));
+    await bob.markEditsSeen([old]);
+    expect(reader.state.unreadMentions, 1);
+    await open('Correction @Bob');
+    final dialog = reader.state.dialog;
+    if (dialog is! MentionsDialog) fail('Mentions closed');
+    final hit = dialog.rows.single;
+    expect(hit.mentionVersion, last().mentionVersion);
+    await bob.markEditsSeen([hit]);
+    await until(reader, (s) => s.unreadMentions == 0);
+    reader.dispatch(const Escape());
+    await edit('Another correction @Bob', calls: true);
+    await edit('No name', calls: false);
+    await edit('Back @Bob', calls: true, badge: 1);
+    await edit('Never mind', calls: false);
   });
 
   test(

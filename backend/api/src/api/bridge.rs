@@ -992,6 +992,7 @@ impl Mirror {
                     text: text.to_owned(),
                     link_preview: None,
                     origin: Some(now.clone()),
+                    mentioned_member_ids: None,
                     base: None,
                 },
             )? {

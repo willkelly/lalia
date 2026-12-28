@@ -137,6 +137,7 @@ fn roster_only_dms_neither_schedule_work_nor_close_links() {
                     start: [2; 16],
                     version,
                     body_hash: hash,
+                    capabilities: None,
                 };
                 assert!(keeper.connected(h, &hello, 0).unwrap().is_empty());
                 assert!(keeper.agreed(h));

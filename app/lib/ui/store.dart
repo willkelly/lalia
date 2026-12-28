@@ -1416,6 +1416,9 @@ class Store extends ChangeNotifier {
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
+    if (event is CoreSnapshot && previous.channelScope != _state.channelScope) {
+      _visibleEdits.clear();
+    }
     _extensionStep(previous.dialog, _state.dialog, event);
     if (_talk != null || _state.channelPrefs.talk.trigger != null) {
       talk._follow(event, previous);
@@ -1544,6 +1547,7 @@ class Store extends ChangeNotifier {
       return;
     }
     final asked = {
+      ?_state.core.discordMe,
       ..._hitWriters,
       for (final row in _state.core.rows)
         if (row.outside != null &&
@@ -1572,6 +1576,35 @@ class Store extends ChangeNotifier {
       event = asked.failed('$e');
     }
     if (!_disposed && event != null) dispatch(event);
+  }
+
+  Set<(String, String, int)> _visibleEdits = {};
+
+  /// Both views report only painted rows. Keep just the last screen to
+  /// avoid reporting the same versions on every frame.
+  void reportEdits(Iterable<Row> visible) {
+    final from = core;
+    if (_disposed || _displayOnly || _state.coreStopped != null) return;
+    if (from is! MentionsCore) return;
+    final now = <(String, String, int)>{};
+    final fresh = <Row>[];
+    for (final row in visible) {
+      if (row.mentionVersion case final version?) {
+        if (_state.core.denied(row.chat)) continue;
+        final key = (row.chat, row.eventId!, version);
+        if (now.add(key) && !_visibleEdits.contains(key)) fresh.add(row);
+      }
+    }
+    _visibleEdits = now;
+    if (fresh.isEmpty) return;
+    unawaited(
+      from.markEditsSeen(fresh).catchError((Object error) {
+        for (final row in fresh) {
+          _visibleEdits.remove((row.chat, row.eventId!, row.mentionVersion!));
+        }
+        debugPrint('Could not mark edits seen: $error');
+      }),
+    );
   }
 
   Future<void> _countMentions(int revision) async {

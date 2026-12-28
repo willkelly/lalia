@@ -42,6 +42,7 @@ pub struct Message {
     pub reactions: BTreeSet<(AuthorId, String)>,
     pub files: Vec<AttachmentRef>,
     pub mentions: Vec<AuthorId>,
+    pub edit_mentions: Option<(u64, Vec<AuthorId>)>,
     /// The post (or a change of it), and the text, have a part that is not
     /// shown.
     pub newer: [bool; 2],
@@ -639,8 +640,10 @@ pub fn view(facts: &Facts) -> View {
                         reactions: BTreeSet::new(),
                         files,
                         mentions: (mentioned_member_ids.into_iter().flatten())
+                            .take(64)
                             .map(AuthorId::Member)
                             .collect(),
+                        edit_mentions: None,
                         newer: [
                             claimed || f.payload_cbor.ends_with(MUST_KNOW),
                             link_preview.is_some(),
@@ -666,6 +669,7 @@ pub fn view(facts: &Facts) -> View {
                 target,
                 text,
                 link_preview,
+                mentioned_member_ids,
                 origin,
                 posted_time_ms: _,
             } => {
@@ -677,6 +681,10 @@ pub fn view(facts: &Facts) -> View {
                     match &mut m.origin {
                         None => {
                             m.edited = true;
+                            m.edit_mentions = mentioned_member_ids.map(|ids| {
+                                let members = ids.into_iter().take(64).map(AuthorId::Member);
+                                (f.arrival, members.collect())
+                            });
                             m.newer[1] |= origin.is_some();
                         }
                         Some(kept) => {

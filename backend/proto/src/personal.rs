@@ -1,4 +1,6 @@
 //! Member settings carried in the member's own signed, encrypted audience.
+use std::num::NonZeroU64;
+
 use minicbor::{Decode, Decoder, Encode, Encoder};
 
 use crate::ids::{AudienceId, DeviceId};
@@ -61,6 +63,8 @@ pub enum Setting {
     /// The member's own choice for the chat, or none. With the member's
     /// Personal chat it is for all channels without a choice of their own.
     Alert(AudienceId, Option<AlertLevel>),
+    /// A private choice of Discord writer for mentions, or a withdrawal.
+    DiscordMe(Option<NonZeroU64>),
     Unknown(UnknownSetting),
 }
 
@@ -79,6 +83,7 @@ impl<C> Encode<C> for Setting {
             Self::Dim(chat, value) => (1u32, (chat, value)).encode(e, ctx),
             Self::Read(chat, device, count) => (3u32, (chat, device, count)).encode(e, ctx),
             Self::Alert(chat, level) => (5u32, (chat, level)).encode(e, ctx),
+            Self::DiscordMe(writer) => (6u32, writer).encode(e, ctx),
             Self::Unknown(raw) => e
                 .writer_mut()
                 .write_all(&raw.0)
@@ -123,6 +128,7 @@ impl<'b, C> Decode<'b, C> for Setting {
                     Some(_) => unknown(d),
                 })
             }
+            6 => Ok(Self::DiscordMe(Decode::decode(d, ctx)?)),
             _ => {
                 if d.datatype()? == minicbor::data::Type::Break {
                     return Err(minicbor::decode::Error::message("missing setting body"));

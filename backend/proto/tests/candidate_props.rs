@@ -195,6 +195,7 @@ impl World {
             start: [d; 16],
             version: theirs.head.0,
             body_hash: theirs.head.1,
+            capabilities: None,
         });
         let result = self.frame(slot.handle, hello);
         if slot.offered.is_some() {
@@ -224,6 +225,7 @@ impl World {
             start: LOCAL,
             version: head.0,
             body_hash: head.1,
+            capabilities: None,
         };
         assert!(matches!(result, Ok(Action::Reply(hello)) if hello == expected));
         self.slots.insert(

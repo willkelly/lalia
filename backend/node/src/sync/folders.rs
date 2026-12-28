@@ -126,6 +126,33 @@ pub struct Published {
     pub elapsed: std::time::Duration,
 }
 
+/// The latest saved look, even if no list has gone out yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub files: usize,
+    pub ready: usize,
+    pub bytes: u64,
+    pub ready_bytes: u64,
+    /// Newly read in this process, including files since replaced.
+    pub read_bytes: u64,
+}
+
+impl Reading {
+    fn of(files: &[SharedFile], read_bytes: u64) -> Self {
+        let mut reading = Self {
+            files: files.len(),
+            bytes: sum(files),
+            read_bytes,
+            ..Self::default()
+        };
+        for file in files.iter().filter(|file| file.hash.is_some()) {
+            reading.ready += 1;
+            reading.ready_bytes = reading.ready_bytes.saturating_add(file.size);
+        }
+        reading
+    }
+}
+
 struct First {
     chat: AudienceId,
     look: FirstLook,
@@ -612,6 +639,19 @@ impl Node {
             }
         });
         Ok(shares.collect())
+    }
+
+    /// Sample only for a progress report. The ordinary folder watch need
+    /// not walk the files whenever something changes.
+    pub async fn folder_reading(&self, share: &OwnShare) -> Result<Reading> {
+        let key = (share.chat, share.share.clone());
+        let folders = self.folders.clone();
+        self.input(move |s| {
+            let files = s.store.shared_files(&key.1)?;
+            let read = folders.view().own.get(&key).map_or(0, |own| own.read_bytes);
+            Ok(Reading::of(&files, read))
+        })
+        .await
     }
 
     /// Look through an own folder from the front, and tell the others at once.
@@ -1332,19 +1372,14 @@ impl Node {
         let (outcome, files) = outcome;
         match outcome {
             CommandOutcome::Done { .. } => {
-                let mut ready = 0;
-                let mut ready_bytes = 0u64;
-                for file in files.iter().filter(|file| file.hash.is_some()) {
-                    ready += 1;
-                    ready_bytes = ready_bytes.saturating_add(file.size);
-                }
+                let reading = Reading::of(&files, 0);
                 if let Some(own) = self.folders.view().own.get_mut(key) {
                     own.published = Some(Published {
                         hash,
                         files: files.len(),
-                        ready,
+                        ready: reading.ready,
                         bytes,
-                        ready_bytes,
+                        ready_bytes: reading.ready_bytes,
                         read_bytes: own.read_bytes,
                         elapsed: own
                             .first_read

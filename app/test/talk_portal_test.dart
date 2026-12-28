@@ -17,6 +17,7 @@ import 'package:lalia/ui/share.dart';
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/talk_setting.dart';
 import 'package:lalia/ui/talk_status.dart';
+import 'package:lalia/ui/theme.dart';
 
 import 'support/app.dart' show byId;
 import 'support/film_player.dart';
@@ -486,7 +487,14 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Your desktop now uses F8 for this.'), findsOneWidget);
+    core.told.add(inVoice(chat, outgoing: VoiceOutgoingDto.stopped));
+    await tester.pump();
+    final shortcut = find.text('Your desktop now uses F8 for this.');
+    expect(store.state.mic, MicShown.listening);
+    expect(tester.widget<Text>(shortcut).style?.color, Lalia.text);
+    core.told.add(inVoice(chat));
+    await tester.pump();
+    expect(store.state.mic, MicShown.off);
     expect(store.state.talkLabel, 'F19');
     await tester.tap(find.text('Use F8'));
     await tester.pumpAndSettle();
@@ -623,13 +631,22 @@ void main() {
       }.entries) {
         core.told.add(inVoice(chat, outgoing: entry.key));
         await tester.pump();
+        final line = find.textContaining('Mic open · ${entry.value}');
         expect(
-          find.textContaining('Mic open · ${entry.value}'),
-          findsOneWidget,
+          tester.widget<Text>(line).style?.color,
+          entry.key == VoiceOutgoingDto.alone ? Lalia.text : Lalia.warning,
         );
         expect(find.textContaining('Sending'), findsNothing);
         expect(tester.getSize(picture), size);
       }
+      store.dispatch(const VoiceCapture(2));
+      await tester.pump();
+      expect(find.textContaining('Sound stopped'), findsNothing);
+      expect(
+        tester.widget<Icon>(find.byIcon(Icons.mic_none)).color,
+        Lalia.text,
+      );
+      store.dispatch(const VoiceCapture(0));
       core.told.add(inVoice(chat));
       await tester.pump();
       expect(find.byIcon(Icons.mic), findsNothing);

@@ -1,5 +1,7 @@
 //! Each setting occupies one member slot. T4 delivers winning entries in
-//! signed order; the last winner supplies the row and its summary effect.
+//! signed order; the last winner supplies the row and any summary effect.
+use std::num::NonZeroU64;
+
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
     ItemStatus, Reduction, ReductionPlan, SummaryEffect, SummaryEffectFn,
@@ -19,6 +21,7 @@ pub enum PersonalCommand {
     SetDim(AudienceId, bool),
     /// Seen up to this count of the device.
     MarkRead(AudienceId, DeviceId, i64),
+    SetDiscordMe(Option<NonZeroU64>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,7 @@ pub struct PersonalState {
 const ALERT: &str = "alert";
 const DIM: &str = "dim";
 const READ: &str = "read";
+pub const DISCORD_ME: &str = "discord-me";
 
 fn slot(op: &str, chat: AudienceId) -> Vec<u8> {
     [op.as_bytes(), b"/", chat.as_bytes()].concat()
@@ -61,7 +65,8 @@ impl FeatureDef for PersonalFeature {
     type Decoded = Option<SummaryEffect>;
     type Refuse = PersonalRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Personal;
-    const VIEW_VERSION: u32 = 0x41e82dcf;
+    const VIEW_VERSION: u32 = 0x78ceb857;
+    const EXTENDS_VIEW: Option<u32> = Some(0x41e82dcf);
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[Reduction::LastPerGroup],
         role: |_| 0,
@@ -99,6 +104,13 @@ impl FeatureDef for PersonalFeature {
                 read_slot(chat, device),
                 SummaryEffect::ReadUpTo(chat, device, count),
             ),
+            Setting::DiscordMe(_) => {
+                return (
+                    ItemAim::Slot(DISCORD_ME.as_bytes().to_vec()),
+                    stamp_ms,
+                    None,
+                );
+            }
             Setting::Unknown(_) => {
                 return (
                     ItemAim::Newer {
@@ -142,6 +154,7 @@ impl FeatureDef for PersonalFeature {
             PersonalCommand::SetAlert(..) => ALERT,
             PersonalCommand::SetDim(..) => DIM,
             PersonalCommand::MarkRead(..) => READ,
+            PersonalCommand::SetDiscordMe(_) => DISCORD_ME,
         }
     }
 
@@ -151,6 +164,7 @@ impl FeatureDef for PersonalFeature {
                 slot(Self::command_op(cmd), *chat)
             }
             PersonalCommand::MarkRead(chat, device, _) => read_slot(*chat, *device),
+            PersonalCommand::SetDiscordMe(_) => DISCORD_ME.as_bytes().to_vec(),
         })
     }
 
@@ -161,6 +175,9 @@ impl FeatureDef for PersonalFeature {
             }
             PersonalCommand::SetDim(_, value) => Ok(vec![u8::from(*value)]),
             PersonalCommand::MarkRead(_, _, count) => Ok(count.to_be_bytes().to_vec()),
+            PersonalCommand::SetDiscordMe(writer) => {
+                encode(writer).map_err(|_| PersonalRefuse::Encoding)
+            }
         }
     }
 
@@ -181,6 +198,7 @@ impl FeatureDef for PersonalFeature {
             }
             PersonalCommand::SetAlert(chat, level) => Setting::Alert(*chat, *level),
             PersonalCommand::SetDim(chat, value) => Setting::Dim(*chat, *value),
+            PersonalCommand::SetDiscordMe(writer) => Setting::DiscordMe(*writer),
         };
         match encode(&PersonalPayload {
             stamp_ms: context.stamp_ms,

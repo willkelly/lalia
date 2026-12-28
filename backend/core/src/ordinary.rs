@@ -14,7 +14,7 @@ use lalia_contract::{
     ItemStatus, Projection, WindowCursor, WindowPart, decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::AuthorId;
-use lalia_proto::ids::AudienceId;
+use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{OptionalExtension, params};
 
@@ -54,23 +54,49 @@ pub(crate) fn entry(
     let Some((device, event)) = decode_default_item_key(item) else {
         return Ok(None);
     };
+    by_event(db, chat, label, (device, event), true)
+}
+
+fn by_event(
+    db: &Connection,
+    chat: AudienceId,
+    label: FeatureLabel,
+    (device, event): (DeviceId, EventId),
+    ordinary_only: bool,
+) -> Result<Option<OwnedEntryRow>> {
     Ok(db
         .prepare(entry_rows!(
             "INDEXED BY idx_entries_event",
             "e.chat=?1 AND e.device=?2 AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3
-             AND e.feature=?4 AND e.item IS NULL AND e.mark=0 AND e.nr>=1"
+             AND e.feature=?4 AND (e.item IS NULL OR NOT ?5) AND e.mark=0 AND e.nr>=1"
         ))?
         .query_row(
             params![
                 names::find(db, chat.as_bytes())?,
                 names::find(db, device.as_bytes())?,
                 event.as_bytes(),
-                label.to_tag()
+                label.to_tag(),
+                ordinary_only
             ],
             |r| map_entry_row(db, r),
         )
         .optional()?
         .flatten())
+}
+
+impl crate::CoreStore {
+    /// Arrival and content of a particular live entry, including one
+    /// that has since acquired edits. A later change to the item has
+    /// its own arrival number.
+    pub fn entry_content(
+        &self,
+        chat: AudienceId,
+        label: FeatureLabel,
+        entry: (DeviceId, EventId),
+    ) -> Result<Option<(i64, Vec<u8>)>> {
+        Ok(by_event(&self.conn, chat, label, entry, false)?
+            .and_then(|row| row.payload.map(|payload| (row.nr, payload))))
+    }
 }
 
 /// Whether an ordinary message was here at this number, in another version.

@@ -144,12 +144,17 @@ impl Place {
 }
 
 #[cfg(any(windows, test))]
+const INVALID_PARAMETER: i32 = 87;
+
+#[cfg(any(windows, test))]
 fn check_file_id(ok: i32, disk: u64, nr: [u8; 16]) -> Result<()> {
     if ok == 0 {
         return Err(Error::last_os_error());
     }
     if disk == 0 || nr == [0; 16] {
-        return Err(Error::other("no volume or file number"));
+        // As with an unsupported FILE_ID_INFO query, only a chosen file
+        // can fall back to comparing the two handles without an ID.
+        return Err(Error::from_raw_os_error(INVALID_PARAMETER));
     }
     Ok(())
 }

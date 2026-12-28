@@ -35,6 +35,7 @@ typedef MentionPage = ({
 
 abstract interface class MentionsCore implements Core {
   Future<int?> unreadMentions(int revision);
+  Future<void> markEditsSeen(List<Row> rows);
 
   /// [after] is the last page the screen accepted. A close also has a
   /// number so it cannot cancel a later opening.

@@ -74,6 +74,7 @@ impl Entry {
         match &self.what {
             What::Poll { choices, most } => question(posted_time_ms, *choices, *most),
             What::Edit => ChatPayload::Edit {
+                mentioned_member_ids: None,
                 posted_time_ms,
                 target,
                 text: "edited".into(),
@@ -267,6 +268,7 @@ fn a_close_signs_no_numbers_that_lack_a_vote(tc: TestCase) {
     let (_, _, entries) = draw(&tc);
     let (state, poll) = fold(&entries);
     let context = CommandContext {
+        originals: vec![],
         actor: &CommandActor {
             author: person(1),
             device: device(1),

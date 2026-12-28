@@ -149,6 +149,7 @@ impl CoreStore {
             Some(path) => rusqlite::Connection::open(path)?,
             None => rusqlite::Connection::open_in_memory()?,
         });
+        conn.house = config.house;
         let settings = crate::sqlite::SqliteSettings::expected(db_path.is_some());
         let wakes = Wakes::default();
         let mut begin = || {

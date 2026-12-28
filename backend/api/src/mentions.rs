@@ -1,8 +1,19 @@
 //! Whom a text names: `@` and the name of a member, in any case, not inside
 //! a word. The longest name wins. Members with the same name are all named.
+use lalia_node::sync::app::Directory;
 use lalia_node::{MENTION_LIMIT, MemberId};
 
-pub(crate) fn mentions(text: &str, members: &[(MemberId, &str)]) -> Vec<MemberId> {
+pub(crate) fn recipients(text: &str, names: &Directory) -> Vec<MemberId> {
+    let mut members: Vec<_> = (names.devices())
+        .filter(|(.., active)| *active)
+        .filter_map(|(_, m, _)| Some((m, names.member_name(m)?)))
+        .collect();
+    members.sort_unstable();
+    members.dedup();
+    mentions(text, &members)
+}
+
+fn mentions(text: &str, members: &[(MemberId, &str)]) -> Vec<MemberId> {
     let mut named = Vec::new();
     let mut before = None;
     for (at, c) in text.char_indices() {

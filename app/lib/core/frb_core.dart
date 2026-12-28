@@ -46,6 +46,7 @@ const Set<String> supportedFrbOps = {
   'displayed',
   'set_dim',
   'set_alert',
+  'set_discord_me',
   'create_dm',
   'leave_dm',
   'enroll_fido2',
@@ -584,6 +585,7 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
         replyEvent: body.replyTo,
         namesMe: body.namesMe,
+        mentionVersion: body.mentionVersion?.toInt(),
         answersMe: body.answersMe,
         // The author's own clock. The order comes from `place` alone.
         ts: body.postedMs.toInt(),
@@ -764,6 +766,7 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         'mention_revision': frame.stateRev.toInt(),
         'mention_history': frame.mentionHistory.toInt(),
         'mention_marks': frame.mentionMarks.toInt(),
+        'discord_me': dto.discordMe,
         'denied_chats': [
           for (final c in dto.channels)
             if (c.status.state == StateDto.noAccess) mapChat(c.idHex),
@@ -849,6 +852,7 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
               member: n.memberIdHex,
               active: n.active && n.memberActive,
               here: n.memberActive,
+              keepsFiles: n.keepsFiles,
               confirmed: n.confirmed,
               approvedBy: n.approvedByHex,
               name: n.displayName,
@@ -1796,6 +1800,19 @@ class FrbCore
   );
 
   @override
+  Future<void> markEditsSeen(List<Row> rows) => doMarkEditsSeen(
+    sessionId: opened.sessionId,
+    rows: [
+      for (final row in rows)
+        SeenEditDto(
+          chatIdHex: _state.toBackendChatId(row.chat),
+          item: row.eventId!,
+          version: row.mentionVersion!,
+        ),
+    ],
+  );
+
+  @override
   Future<int?> unreadMentions(int revision) => mentionCount(
     sessionId: opened.sessionId,
     revision: BigInt.from(revision),
@@ -2246,6 +2263,13 @@ class FrbCore
             level: level == null ? null : AlertLevelDto.values.byName(level),
           );
           await _finishSaved(seq, await _saving(choose()));
+        case 'set_discord_me':
+          final save = doSetDiscordMe(
+            sessionId: opened.sessionId,
+            opId: newActionId(),
+            writer: command.args['writer'] as String?,
+          );
+          await _finishSaved(seq, await _saving(save));
         case 'set_dim':
           Future<AnswerDto> set() async => doSetDim(
             sessionId: opened.sessionId,

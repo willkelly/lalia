@@ -210,6 +210,7 @@ fn versions(trace: &mut Trace, index: u64, stamp: i64, limit: usize, part: Optio
             payload: encode(&ChatPayload::Edit {
                 posted_time_ms: stamp + 2,
                 text: "edited".into(),
+                mentioned_member_ids: Some(vec![seed_member(1)]),
                 link_preview: None,
                 origin: None,
                 target: MessageRef {
@@ -354,6 +355,7 @@ fn edited_while_damaged(index: u64, stamp: i64) {
                 payload: encode(&ChatPayload::Edit {
                     posted_time_ms: stamp + 1,
                     text: "edited".into(),
+                    mentioned_member_ids: None,
                     link_preview: None,
                     origin: None,
                     target: MessageRef {
@@ -412,8 +414,172 @@ fn edited_while_damaged(index: u64, stamp: i64) {
     assert_eq!(stores[1], stores[0]);
 }
 
+// The winning text arrives before both the text it replaces and its creator.
+// The spelling in the text is deliberately unrelated to the signed IDs.
+fn edits_before_original() {
+    let a = seed_aud(1);
+    for (edits, names, losing, move_winner) in [
+        (2, false, true, false),
+        (2, true, false, false),
+        (2, true, true, false),
+        (256, true, false, false),
+        (257, true, false, false),
+        (2, true, false, true),
+        (2, true, true, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = CoreConfig::persistent(dir.path().join("reverse.sqlite"), builtin_features());
+        let mut db = open(core.clone());
+        let (writers, shares) = prepare(&mut db, &[a], true);
+        let post = Post::new(&writers, a, 1, 1, 1);
+        let last = edits + 1;
+        db.commit_tx_plan(&TxPlan {
+            listed: Some(vec![a]),
+            ..Default::default()
+        })
+        .unwrap();
+        let app = edits == 2;
+        if app {
+            db.watch_edits();
+        }
+        let mut versions = Vec::new();
+        for n in (2..=last).rev() {
+            let include = if n == last { names } else { n == 2 && losing };
+            let edit = ChatPayload::Edit {
+                target: MessageRef {
+                    device: post.input.device,
+                    event_id: post.input.event_id,
+                },
+                text: format!("version {n}"),
+                posted_time_ms: n,
+                mentioned_member_ids: (n == last || n % 2 == 0)
+                    .then(|| include.then(|| seed_member(1)).into_iter().collect()),
+                link_preview: None,
+                origin: None,
+            };
+            let sequence = u64::try_from(n).unwrap();
+            let input = AcceptedInput {
+                event_id: seed_event(sequence),
+                payload: encode(&edit).unwrap(),
+                signed_time_ms: Some(n),
+                ..post.input.clone()
+            };
+            let edit = Post::signed(&writers, input, sequence);
+            db.commit_tx_plan(&edit.receive(true)).unwrap();
+            if app {
+                versions.push(edit);
+            }
+        }
+        assert!(small_snapshot(&db).items.is_empty());
+        db.commit_tx_plan(&post.receive(true)).unwrap();
+        shares.finish(&mut db);
+        let calls = |db: &CoreStore| {
+            let mut kept = 0;
+            db.recent_edits(a, 0, &BTreeSet::new(), |_, _| {
+                kept += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(db.pending_edits(a).count(), kept);
+            kept
+        };
+        assert_eq!(calls(&db), usize::from(app && names));
+        let check = |db: &CoreStore| {
+            let rows = small_snapshot(db).items;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].text, Some(format!("version {last}")));
+            let data: lalia_node::ChatItemData = decode(&rows[0].data).unwrap();
+            assert!(!data.mentions_me);
+            let ctx = WindowVerifyCtx {
+                network_id: network(),
+                show_damaged: false,
+            };
+            let worker = RebuildWorker::default();
+            let page = db
+                .window_with_worker::<ChatFeature>(
+                    a,
+                    &worker,
+                    None,
+                    WindowPart::Newest,
+                    1,
+                    Some(ctx),
+                )
+                .unwrap();
+            let [
+                WindowRow::Item {
+                    recipients,
+                    view,
+                    item_key,
+                    ..
+                },
+            ] = page.rows.as_slice()
+            else {
+                panic!("no verified edit")
+            };
+            assert_eq!(view.data, rows[0].data);
+            assert_eq!(*recipients, Some((1, names)));
+            let first = db
+                .first_addition::<ChatFeature>(
+                    a,
+                    item_key,
+                    (ChatFeature::EDIT, post.input.author),
+                    1,
+                    |bytes| Ok(ChatFeature::edit_names(bytes, seed_member(1))?),
+                )
+                .unwrap();
+            assert_eq!(first, names && !losing && edits <= 256);
+            item_key.clone()
+        };
+        let key = check(&db);
+        if move_winner {
+            // The entry for version 3 becomes a separate post. Version 2
+            // (arrival 2) now wins, even though it did not just arrive.
+            let moved = Post::new(&writers, a, 3, 4, 4);
+            db.commit_tx_plan(&moved.receive(true)).unwrap();
+            db.seen_edits(vec![(a, key.clone(), 1)]);
+            assert_eq!(db.pending_edits(a).count(), usize::from(losing));
+            db.seen_edits(vec![(a, key, 2)]);
+            assert_eq!(db.pending_edits(a).count(), 0);
+            continue;
+        }
+        if app {
+            // Losing text does not supply the name. Losing the post or
+            // the winning text withdraws the call. Repair stays silent.
+            let needed = if losing && names { &post } else { &versions[0] };
+            let tokens = |db: &CoreStore| (db.chat_token(a), db.history_token(a));
+            for (entry, expected) in [(&versions[1], usize::from(names)), (needed, 0)] {
+                let before = tokens(&db);
+                let saved = small_snapshot(&db).items;
+                let result = db.commit_tx_plan(&entry.damage()).unwrap();
+                assert_eq!(
+                    result.visible_changed_chats.contains(&a),
+                    entry.id() == post.id()
+                );
+                assert_eq!(small_snapshot(&db).items, saved);
+                assert_eq!(calls(&db), expected);
+                let damaged = tokens(&db);
+                assert_ne!(damaged.0, before.0);
+                assert_ne!(damaged.1, before.1);
+                db.commit_tx_plan(&entry.receive(true)).unwrap();
+                assert_eq!(calls(&db), expected);
+                assert_ne!(db.chat_token(a), damaged.0);
+                assert_ne!(db.history_token(a), damaged.1);
+                check(&db);
+            }
+        }
+        drop(db);
+        let mut db = open(core);
+        assert_eq!(db.pending_edits(a).count(), 0);
+        check(&db);
+        db.rebuild_view(a, db.view_version()).unwrap();
+        lalia_core::observe::old::rebuild(&mut db).unwrap();
+        check(&db);
+    }
+}
+
 #[test]
 fn saved_versions_survive_departures_and_missing_originals() {
+    edits_before_original();
     evidence::histories("versions", 100, |tc, trace| {
         let id = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
         let stamp = tc.draw(

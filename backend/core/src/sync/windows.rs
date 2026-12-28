@@ -89,6 +89,46 @@ impl Read<'_> {
 }
 
 impl Snapshot<'_> {
+    /// Entries in arrival order, including backdated ones. Charge every
+    /// feature against the limit. These are lookup keys, not verified rows.
+    /// Only extend an earlier read while its history token holds.
+    pub fn arrivals<F: FeatureDef>(
+        &self,
+        after: i64,
+        through: i64,
+        limit: usize,
+    ) -> Result<Arrivals> {
+        ensure!(limit > 0 && after <= through, "invalid arrival range");
+        let mut stmt = self.db.prepare(
+            "SELECT nr,feature,device,event FROM entries
+             WHERE chat=?1 AND nr>?2 AND nr<=?3 ORDER BY nr LIMIT ?4",
+        )?;
+        let mut rows = stmt.query(params![
+            crate::names::find(self.db, self.chat.as_bytes())?,
+            after,
+            through,
+            i64::try_from(limit)?
+        ])?;
+        let mut page = Arrivals {
+            through,
+            checked: 0,
+            entries: Vec::new(),
+        };
+        while let Some(row) = rows.next()? {
+            page.checked += 1;
+            if page.checked == limit {
+                page.through = row.get(0)?;
+            }
+            if row.get::<_, u32>(1)? == F::LABEL.to_tag() {
+                page.entries.push((
+                    crate::names::device(self.db, row.get(2)?)?,
+                    EventId::from_bytes(row.get(3)?),
+                ));
+            }
+        }
+        Ok(page)
+    }
+
     /// Preserve positions even for broken originals. Such rows have no
     /// content and must never count towards a complete answer.
     pub fn page<F: FeatureDef>(
@@ -138,4 +178,11 @@ impl Snapshot<'_> {
         let (env, _) = row.checked(self.trust, self.chat, id, None)?;
         Ok(Some(env))
     }
+}
+
+pub struct Arrivals {
+    /// Last number examined, including gaps and unrelated entries.
+    pub through: i64,
+    pub checked: usize,
+    pub entries: Vec<(DeviceId, EventId)>,
 }

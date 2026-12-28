@@ -1055,6 +1055,7 @@ impl Route {
             start: [9; 16],
             version: trust.roster().version(),
             body_hash: trust.roster().body_hash().unwrap(),
+            capabilities: None,
         };
         let ending =
             to.inspect_sync(|keeper, _, _, _| keeper.snapshot(from.device_id(), 0).is_some());

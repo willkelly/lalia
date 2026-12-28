@@ -24,6 +24,7 @@ class NetworkDevice extends NetworkTarget {
     this.founder = false,
     this.manages = false,
     this.here = true,
+    this.keepsFiles = false,
     this.admin = false,
     this.removable = false,
     this.adminSettable = false,
@@ -52,6 +53,7 @@ class NetworkDevice extends NetworkTarget {
   /// The person is in the network, is an admin, and this computer may remove
   /// them, or make them an admin or a member again. The core knows the rules.
   final bool here;
+  final bool keepsFiles;
   final bool admin;
   final bool removable;
   final bool adminSettable;
@@ -68,6 +70,7 @@ class NetworkDevice extends NetworkTarget {
       other.founder == founder &&
       other.manages == manages &&
       other.here == here &&
+      other.keepsFiles == keepsFiles &&
       other.admin == admin &&
       other.removable == removable &&
       other.adminSettable == adminSettable;
@@ -83,6 +86,7 @@ class NetworkDevice extends NetworkTarget {
     founder,
     manages,
     here,
+    keepsFiles,
     admin,
     removable,
     adminSettable,

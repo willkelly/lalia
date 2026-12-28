@@ -58,6 +58,7 @@ fn decide(
         action_id: "action".into(),
     };
     let context = CommandContext {
+        originals: vec![],
         actor: &actor,
         stamp_ms: 50,
         sent_ms: 40,

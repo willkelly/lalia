@@ -70,6 +70,12 @@ impl Drop for Recovery<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Details {
+    #[cfg(feature = "installed-extensions")]
+    pub interface: lalia_release::package::Interface,
+    #[cfg(feature = "installed-extensions")]
+    pub pane: Option<String>,
+    #[cfg(feature = "installed-extensions")]
+    pub package: Vec<u8>,
     pub name: String,
     pub publisher: String,
     pub component_bytes: usize,
@@ -85,6 +91,20 @@ impl From<&Review> for Details {
 impl From<Package<'_>> for Details {
     fn from(package: Package<'_>) -> Self {
         Self {
+            #[cfg(feature = "installed-extensions")]
+            interface: package.interface,
+            #[cfg(feature = "installed-extensions")]
+            package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
+            #[cfg(feature = "installed-extensions")]
+            pane: match package.interface {
+                lalia_release::package::Interface::Highlight => None,
+                lalia_release::package::Interface::Drawing
+                | lalia_release::package::Interface::Reducing => Some(format!(
+                    "extension:{}:{}:home",
+                    hex::encode(package.publisher_key),
+                    package.name
+                )),
+            },
             name: package.name.to_owned(),
             publisher: package.publisher.to_owned(),
             component_bytes: package.component.len(),
@@ -102,7 +122,7 @@ pub struct PostedBy {
 }
 
 /// Both copies for an update, only the new one for installation, only
-/// the current one for removal. All packages request exactly read+mark.
+/// the current one for removal.
 #[derive(Clone, Debug)]
 pub struct Proposal {
     pub current: Option<Details>,

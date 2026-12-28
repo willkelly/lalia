@@ -3,6 +3,7 @@ use super::*;
 use crate::publish::{self, StageEntryParams};
 use crate::{ChatAuthorId, CommandActor, CommandOutcome, CommandRequest, StageError};
 use lalia_contract::EventKey;
+use lalia_core::tx::CommandSource;
 use lalia_proto::ids::Nonce;
 use lalia_proto::sync::Hour;
 use lalia_proto::sync_gate::FeatureLabel;
@@ -72,6 +73,15 @@ impl State {
         request: &CommandRequest<F::Command>,
         waiting: &[u32],
     ) -> Result<CommandOutcome<F::Refuse>> {
+        self.command_from::<F>(request, CommandSource::Ordinary, waiting)
+    }
+
+    pub(super) fn command_from<F: FeatureDef>(
+        &mut self,
+        request: &CommandRequest<F::Command>,
+        source: CommandSource,
+        waiting: &[u32],
+    ) -> Result<CommandOutcome<F::Refuse>> {
         let a = request.chat;
         let read = self.store.sync()?;
         let trust = read.trust().clone();
@@ -85,6 +95,7 @@ impl State {
         let now = self.clock.now_ms();
         let (outcome, committed, result) = self.store.execute_command_tx::<F, _>(
             request,
+            source,
             waiting,
             &actor,
             now,

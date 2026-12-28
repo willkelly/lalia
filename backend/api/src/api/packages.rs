@@ -52,7 +52,15 @@ pub fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 fn verify(bytes: &[u8]) -> io::Result<Package<'_>> {
-    package::open(bytes).map_err(|why| io::Error::other(format!("invalid package: {why:?}")))
+    let result = package::open(bytes);
+    #[cfg(feature = "installed-extensions")]
+    let result = [package::Interface::Drawing, package::Interface::Reducing]
+        .into_iter()
+        .fold(result, |result, interface| match result {
+            Err(package::Invalid::Header) => interface.open(bytes),
+            other => other,
+        });
+    result.map_err(|why| io::Error::other(format!("invalid package: {why:?}")))
 }
 
 /// The reviewed bytes are private and move into the install operation.

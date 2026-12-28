@@ -60,6 +60,8 @@ fn main() {
     }
     let names: &[&str] = if demo {
         &["friends"]
+    } else if matches!(mode.as_deref(), Some("--with-list" | "--message")) {
+        &["invalid", "other", "example", "list"]
     } else {
         &["invalid", "other", "example"]
     };
@@ -117,7 +119,7 @@ fn main() {
         if let Some(files) = frame.files
             && !files.is_empty()
         {
-            assert_eq!(files.len(), 3);
+            assert_eq!(files.len(), 4);
             assert!(files.iter().all(|f| f.state == FileStateDto::Saved));
             break files;
         }
@@ -207,9 +209,188 @@ fn main() {
     drop(panel);
     if std::env::args().nth(1).unwrap() == "remove" {
         window(id, &files, &rows);
+        drawing(id, &files, &rows, last, &runtime);
     }
     close_session(id).unwrap();
     assert!(!extension_window::extensions_available(id));
+}
+
+#[cfg(not(prepare))]
+fn drawing(
+    id: u64,
+    files: &[FileDto],
+    rows: &[ItemRowDto],
+    mut last: u64,
+    rt: &tokio::runtime::Runtime,
+) {
+    use extension_window::*;
+    let panel = open_extension(id).unwrap();
+    let i = files
+        .iter()
+        .position(|f| f.file.name == "list.lalia")
+        .unwrap();
+    let file = &files[i];
+    let post = rows.iter().find(|r| r.id == file.key.item).unwrap();
+    let decision = || {
+        inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed)
+            .unwrap()
+            .decision
+            .unwrap()
+    };
+    let choices = ExtensionChoicesDto {
+        channel: file.key.chat_id_hex.clone(),
+        read: false,
+        mark: false,
+        pane: false,
+    };
+    for (read, mark) in [(true, false), (false, true)] {
+        let button = decision();
+        let mixed = ExtensionChoicesDto {
+            pane: true,
+            read,
+            mark,
+            ..choices.clone()
+        };
+        assert_eq!(
+            install_extension(id, panel, button, mixed),
+            Err(ExtensionFailureDto::Changed)
+        );
+        assert!(install_extension(id, panel, button, choices.clone()).is_err());
+        assert!(review_extension_settings(id, panel).unwrap().is_none());
+    }
+    let copy = install_extension(id, panel, decision(), choices.clone()).unwrap();
+    let key = copy.pane.unwrap();
+    let reducing = std::env::args().nth(2).as_deref() == Some("reducing");
+    let publisher = if reducing {
+        "4928b711a8818580fdd7b6254c9eaa5523ab852592780c72a318ed0d10495c7a"
+    } else {
+        "93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71"
+    };
+    assert_eq!(key, format!("extension:{publisher}:list:home"));
+    let settings = || extension_settings(id, panel).unwrap();
+    assert!(switch_extension(id, panel, settings(), true).is_err());
+    change_extension(
+        id,
+        panel,
+        settings(),
+        ExtensionChoicesDto {
+            pane: true,
+            ..choices
+        },
+    )
+    .unwrap();
+    let mut next = |phase, exposure| loop {
+        let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+        last = frame.number;
+        if let Some(run) = frame.extension_run {
+            assert_ne!(run.phase, ExtensionPhaseDto::Failed, "{:?}", run.reason);
+            assert!(run.marked.is_empty());
+            if run.phase == phase && run.drawing.as_ref().map(|d| d.exposure) == exposure {
+                break run;
+            }
+        }
+    };
+    next(ExtensionPhaseDto::Off, None);
+    switch_extension(id, panel, settings(), true).unwrap();
+    let on = ExtensionPhaseDto::On;
+    let run = next(on, None).instance;
+    let view = ExtensionViewDto {
+        width: 320,
+        height: 480,
+        scale: 1000,
+        dark: false,
+        focused: true,
+    };
+    let show = |n, v| show_extension_pane(id, run, key.clone(), n, v);
+    assert!(show_extension_pane(id, run, "other".into(), 1, Some(view)).is_err());
+    show(1, Some(view)).unwrap();
+    let initial = next(on, Some(1)).drawing.unwrap();
+    assert!(!initial.list.as_ref().unwrap().selected);
+    assert!(initial.rows.is_empty());
+    let sequence = std::cell::Cell::new(0);
+    let click = |d: &ExtensionDrawingDto, list, control, text: Option<&str>, checked| {
+        sequence.set(sequence.get() + 1);
+        activate_extension_control(
+            id,
+            run,
+            key.clone(),
+            ExtensionActionDto {
+                action_id: format!("click-{}", sequence.get()),
+                list,
+                exposure: d.exposure,
+                revision: d.revision,
+                control,
+                text: text.map(str::to_owned),
+                checked,
+            },
+        )
+    };
+    let start = |d| click(d, Some(ExtensionListActionDto::Start), 0, None, None);
+    start(&initial).unwrap();
+    assert!(start(&initial).is_err());
+    let empty = next(on, Some(1)).drawing.unwrap();
+    assert!(empty.list.as_ref().unwrap().selected);
+    assert_eq!(empty.rows.len(), 1);
+    let act = |d: &ExtensionDrawingDto, control, text: Option<&str>, checked| {
+        click(d, None, control, text, checked)
+    };
+    let field = empty.rows[0][0].key;
+    assert!(act(&empty, field, None, Some(true)).is_err());
+    assert!(act(&empty, field, Some(&"é".repeat(513)), None).is_err());
+    // The text alone fits. Its CBOR header takes it over the body limit.
+    assert!(act(&empty, field, Some(&"é".repeat(511)), None).is_err());
+    let retry = next(on, Some(1)).drawing.unwrap();
+    assert_eq!(retry.rows, empty.rows);
+    assert_eq!(
+        retry.list.as_ref().unwrap().notice.as_deref(),
+        Some("This change is over 1,024 bytes once encoded.")
+    );
+    act(&retry, field, Some("Tea"), None).unwrap();
+    assert!(act(&retry, field, Some("Twice"), None).is_err());
+    let added = next(on, Some(1)).drawing.unwrap();
+    assert_eq!(added.rows.len(), 2);
+    let check = added.rows[1][0].key;
+    assert_eq!(added.rows[1][0].label, "Tea");
+    assert!(!added.rows[1][0].checked);
+    act(&added, check, None, Some(true)).unwrap();
+    show(2, None).unwrap();
+    assert!(show(1, Some(view)).is_err());
+    assert!(act(&added, check, None, Some(false)).is_err());
+    show(
+        3,
+        Some(ExtensionViewDto {
+            focused: false,
+            ..view
+        }),
+    )
+    .unwrap();
+    let blurred = next(on, Some(3)).drawing.unwrap();
+    assert!(blurred.rows[1][0].checked);
+    assert!(act(&blurred, check, None, Some(false)).is_err());
+    show(4, Some(view)).unwrap();
+    let checked = next(on, Some(4)).drawing.unwrap();
+    start(&checked).unwrap();
+    let other = next(on, Some(4)).drawing.unwrap();
+    assert_eq!(other.rows, empty.rows);
+    let choices = &other.list.as_ref().unwrap().choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].author, "Tester");
+    assert!(act(&checked, check, None, Some(false)).is_err());
+    click(&other, Some(ExtensionListActionDto::Open), 0, None, None).unwrap();
+    let original = next(on, Some(4)).drawing.unwrap();
+    assert_eq!(original.rows, checked.rows);
+    let checked = original;
+    act(&checked, checked.rows[1][1].key, None, None).unwrap();
+    let removed = next(on, Some(4)).drawing.unwrap();
+    assert_eq!(removed.rows, empty.rows);
+    switch_extension(id, panel, settings(), false).unwrap();
+    assert!(act(&removed, field, Some("Off"), None).is_err());
+    switch_extension(id, panel, settings(), true).unwrap();
+    assert!(show(5, Some(view)).is_err());
+    let remove = review_extension_removal(id, panel, copy.name, copy.digest).unwrap();
+    confirm_extension(id, panel, remove.decision).unwrap();
+    close_extension(id, panel);
+    println!("Installed list: off, grant, submit, set, hide, remove, restart and revoke passed");
 }
 
 #[cfg(not(prepare))]
@@ -263,6 +444,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
         channel: files[0].key.chat_id_hex.clone(),
         read: true,
         mark: false,
+        pane: false,
     };
     let install = |n| install_extension(id, panel, n, choices.clone());
     let refused = same.decision.unwrap();
@@ -296,6 +478,12 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
     assert!(change_extension(id, panel, edit, both).is_err());
     let start = settings();
     switch_extension(id, panel, start, true).unwrap();
+    // Both copies are pinned. Refusing the second must leave the first
+    // reachable through Settings with its original permission.
+    let list = inspect(panel, "list.lalia").unwrap();
+    assert_eq!(confirm(list.decision.unwrap()), Err(Failure::Unavailable));
+    assert_eq!(extension_status(id, panel, "list".into()), Ok(None));
+    assert_eq!(discover().unwrap().unwrap().installed, copy);
     assert_eq!(
         switch_extension(id, panel, start, false),
         Err(Failure::Changed)

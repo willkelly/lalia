@@ -3,12 +3,14 @@
 use super::*;
 use features::{AppWrite, Shape};
 use lalia_node::search::{Place, Words};
-use lalia_node::sync::app_reader::{Preview, View, observe::Step};
+use lalia_node::sync::app_reader::{
+    Applied, Chunk, Lists, Operation, Preview, Selection, Update, View, observe::Step,
+};
 use lalia_node::{AppFeature, FeatureLabel, WindowRow};
 use lalia_proto::app::Root;
 use std::sync::mpsc;
 
-type Reply = tokio::sync::oneshot::Receiver<anyhow::Result<Preview>>;
+type Reply<T = Preview> = tokio::sync::oneshot::Receiver<anyhow::Result<T>>;
 
 /// A waker may run synchronously when the answer is published or
 /// superseded. It must be able to ask the node another question.
@@ -40,21 +42,35 @@ fn listen(node: &Arc<Node>, view: &Arc<View>, answer: &mut Reply) -> mpsc::Recei
 
 /// A question that cannot finish until the test lets it. Even Closed
 /// is before the writer is taken again.
-struct Hold {
+struct Hold<T = Preview> {
     release: mpsc::Sender<()>,
     steps: mpsc::Receiver<Step>,
-    answer: Reply,
+    answer: Reply<T>,
 }
 
 impl Hold {
     fn at(view: &View, root: Root, at: Step) -> Self {
+        Self::pause(at, |visit| view.ask_observed(root, visit))
+    }
+}
+
+impl Hold<Lists> {
+    fn open(view: &View<Lists>, root: Root, at: Step) -> Self {
+        Self::pause(at, |visit| {
+            view.select_observed(view.revision().unwrap(), selection(Some(root)), visit)
+        })
+    }
+}
+
+impl<T> Hold<T> {
+    fn pause(at: Step, ask: impl FnOnce(Box<dyn Fn(Step) + Send>) -> Reply<T>) -> Self {
         let (release, wait) = mpsc::channel();
         let (visit, steps) = mpsc::channel();
-        let answer = view.ask_observed(root, move |step| {
+        let answer = ask(Box::new(move |step| {
             if visit.send(step).is_ok() && step == at {
                 wait.recv().ok();
             }
-        });
+        }));
         while steps.recv().unwrap() != at {}
         Self {
             release,
@@ -63,13 +79,26 @@ impl Hold {
         }
     }
 
-    async fn finish(self) -> anyhow::Result<Preview> {
+    async fn finish(self) -> anyhow::Result<T> {
         self.release.send(()).unwrap();
         self.answer.await.unwrap()
     }
 }
 
 impl History {
+    pub(super) async fn click_app(&mut self, mut pick: Pick, totals: &mut Seen) {
+        let i = pick.next(self.peers.len());
+        let room = CHANNELS[pick.next(CHANNELS.len())];
+        let p = &self.peers[i];
+        if !p.model.writes(room, p.seed) || p.model.head.kind(p.seed).member().is_none() {
+            return;
+        }
+        first::target(i, format_args!("App click"));
+        if let Some((hash, written, _)) = self.send(i, room, None, Ask::Click(pick), totals).await {
+            self.features.signed_app(written.fact.id, hash);
+        }
+    }
+
     /// The store is available again. The timer alone must tell the
     /// caller when to try again, even if there are no further commits.
     async fn preview_retry(&self, peer: &Peer) {
@@ -102,7 +131,7 @@ impl History {
     ) -> Root {
         let event = self.next_event();
         let (hash, written, _) = self
-            .send(i, room, Some(event), Ask::App(op), totals)
+            .send(i, room, Some(event), Ask::App(&op), totals)
             .await
             .unwrap();
         self.features.signed_app(written.fact.id, hash);
@@ -117,17 +146,26 @@ impl History {
     // A restored writer signs the same event again before the original
     // can come back over the Link. The caller checks both ends before
     // releasing the held delivery.
-    async fn replace_app(&mut self, i: usize, old: Root, op: AppWrite, totals: &mut Seen) -> Root {
+    async fn replace_app(
+        &mut self,
+        i: usize,
+        old: Root,
+        ask: Ask<'_>,
+        totals: &mut Seen,
+    ) -> (Root, CancellationToken) {
         let chat = Channel.a();
         assert_eq!((old.audience, old.device), (chat, id(self.peers[i].seed)));
         self.hold = true;
         self.connect().await;
+        // An ordinary Chat command would otherwise release the Link as
+        // soon as it commits, before we can inspect the other reader.
+        let release = self.features.held.take().unwrap().release;
         let pending = self.peers[i].node.app_preview(chat, old).unwrap();
         assert_eq!(pending, Preview::Pending);
         let message = self.peers[i].message(old.event);
         self.features.sends_again(Some((chat, message)));
         let sent = self
-            .send(i, Channel, Some(old.event), Ask::App(op), totals)
+            .send(i, Channel, Some(old.event), ask, totals)
             .await
             .unwrap();
         self.features.sends_again(None);
@@ -138,7 +176,7 @@ impl History {
         assert_ne!(new, old);
         let post = (Channel, old.device, old.event);
         self.replacement(i, post, Some(old.hash), sent, true);
-        new
+        (new, release)
     }
 }
 
@@ -176,10 +214,539 @@ fn check_root(node: &Node, root: Root, start: AppWrite, expected: &[(Root, AppWr
 const START: AppWrite = AppWrite {
     stamp: 3_600_000,
     root: None,
+    target: None,
     // A complete UTF-8 word catches accidental indexing of text bodies.
     size: b"appsecretword".len(),
     shape: Shape::Plain,
 };
+
+fn set_target(op: &Operation) -> Option<Root> {
+    let bytes = op.item.body.as_ref()?.as_slice();
+    let (target, _): (Root, bool) = lalia_proto::wire::decode(bytes).ok()?;
+    Some(target)
+}
+
+fn set(root: Root, target: Root) -> AppWrite {
+    AppWrite {
+        root: Some(root),
+        target: Some(target),
+        stamp: START.stamp - 1,
+        ..START
+    }
+}
+
+fn selection(open: Option<Root>) -> Selection {
+    Selection {
+        package: [[7; 32].as_slice(), b"a-1"].concat(),
+        format: 1,
+        open,
+        after: None,
+    }
+}
+
+async fn lists(view: &View<Lists>, want: Selection) -> Lists {
+    let revision = view.revision().unwrap();
+    let answer = view.select(revision, want).await.unwrap().unwrap();
+    assert_eq!(view.revision().unwrap(), revision);
+    answer
+}
+
+/// Keep the pane alive across the history, but rebuild the reference
+/// answer from the first signed page every time.
+struct Following {
+    live: View<Update>,
+    cold: View<Lists>,
+    previous: Option<Arc<Applied>>,
+}
+
+// A package that keeps every input. Compare the streamed selection with
+// the cold reader after a winner changes, disappears or comes back.
+struct Keeping {
+    view: View<Chunk>,
+    applied: Option<Arc<Applied>>,
+    kept: Vec<Operation>,
+}
+
+impl Keeping {
+    fn new(node: &Arc<Node>) -> Self {
+        Self {
+            view: node.app_chunks(Channel.a()),
+            applied: None,
+            kept: vec![],
+        }
+    }
+
+    async fn read(&mut self, root: Root) -> Chunk {
+        let at = self.view.revision().unwrap();
+        let chunk = self
+            .view
+            .begin(
+                at,
+                selection(Some(root)),
+                self.applied.take(),
+                Some(set_target),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(at, self.view.revision().unwrap());
+        self.applied = chunk.result.as_ref().ok().expect("small history").1.clone();
+        chunk
+    }
+
+    async fn check(&mut self, cold: &View<Lists>, root: Root) {
+        let want = selection(Some(root));
+        let at = self.view.revision().unwrap();
+        let chunk = self.read(root).await;
+        if chunk.reset {
+            self.kept.clear();
+        }
+        let (mut answer, _) = chunk.result.ok().unwrap();
+        self.kept.extend(chunk.changes);
+        self.kept
+            .sort_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event));
+        if let Preview::Read {
+            children,
+            oversized,
+            ..
+        } = &mut answer.selected
+        {
+            *oversized |= self.kept.iter().any(|op| op.item.body.is_none());
+            children.clone_from(&self.kept);
+        } else {
+            assert!(self.kept.is_empty());
+        }
+        assert_eq!(answer, lists(cold, want).await);
+        assert_eq!(at, self.view.revision().unwrap());
+    }
+}
+
+impl Following {
+    fn new(node: &Arc<Node>) -> Self {
+        Self::in_chat(node, Channel.a())
+    }
+
+    fn in_chat(node: &Arc<Node>, chat: AudienceId) -> Self {
+        Self {
+            live: node.app_updates(chat),
+            cold: node.app_lists(chat),
+            previous: None,
+        }
+    }
+
+    async fn compare(&mut self, want: Selection) -> Vec<Step> {
+        let revision = self.live.revision().unwrap();
+        let (send, steps) = mpsc::channel();
+        let (answer, next) = self
+            .live
+            .follow_observed(revision, want.clone(), self.previous.clone(), move |step| {
+                send.send(step).unwrap();
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer, lists(&self.cold, want).await);
+        assert_eq!(revision, self.live.revision().unwrap());
+        assert_eq!(
+            next.is_none(),
+            matches!(answer.selected, Preview::Preparing | Preview::Incomplete)
+        );
+        self.previous = next;
+        steps.into_iter().collect()
+    }
+
+    async fn check(&mut self, root: Root) -> Vec<Step> {
+        self.compare(selection(Some(root))).await
+    }
+
+    fn hold(&self, want: Selection, at: Step) -> Hold<Update> {
+        Hold::pause(at, |visit| {
+            self.live.follow_observed(
+                self.live.revision().unwrap(),
+                want,
+                self.previous.clone(),
+                visit,
+            )
+        })
+    }
+}
+
+fn fixed_writer(test: impl Future<Output = ()>) {
+    evidence::fixed(|| worker::run(test));
+}
+
+#[test]
+fn a_click_is_bound_to_one_install_permission() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue};
+    use lalia_proto::app::{self, Cause};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let node = h.peers[1].node.clone();
+        let access = node.watch_access().unwrap();
+        let chat = Channel.a();
+        let package = [[7; 32].as_slice(), b"list"].concat();
+        let readers = BTreeSet::from([id(1), id(2)]);
+        let install = || access.grant_app(chat, package.clone(), 1, readers.clone());
+        for private in [Home(2), Direct] {
+            assert!(
+                access
+                    .grant_app(private.a(), package.clone(), 1, readers.clone())
+                    .is_err(),
+                "granted a private chat"
+            );
+        }
+        assert!(
+            access
+                .grant_app(chat, package.clone(), 1, [id(2)].into())
+                .is_err(),
+            "unknown offline reader"
+        );
+        let grant = install().unwrap();
+        assert!(install().is_err(), "second live grant");
+        let reading = grant.reading().unwrap();
+        let (started, chosen) = grant
+            .click_at(reading, "one".into(), AppAction::Start)
+            .await
+            .unwrap();
+        let CommandOutcome::Done {
+            device,
+            event_id,
+            replayed: false,
+            ..
+        } = started
+        else {
+            panic!("Start: {started:?}");
+        };
+        let raw = node
+            .observe_snapshot()
+            .unwrap()
+            .accepted_envelope(chat, device, event_id)
+            .unwrap()
+            .unwrap();
+        let root = Root {
+            audience: chat,
+            device,
+            event: event_id,
+            hash: entry_envelope_hash(&SignedEnvelope::from_bytes(&raw).unwrap()),
+        };
+        assert_eq!(chosen, Some(root), "selected the wrong Start");
+        let mut pane = Following::new(&node);
+        let want = Selection {
+            package: package.clone(),
+            ..selection(Some(root))
+        };
+        pane.compare(want.clone()).await;
+        let add = |text: String| AppAction::Apply {
+            root,
+            kind: 1,
+            target: None,
+            value: AppValue::Text(text),
+        };
+        let large = grant
+            .click("two".into(), add("a".repeat(1022)))
+            .await
+            .unwrap();
+        assert_eq!(
+            large,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::TooLarge))
+        );
+        pane.compare(want.clone()).await;
+        let cancelled = pane.hold(want.clone(), Step::Closed);
+        let added = grant.click("two".into(), add("Tea".into())).await.unwrap();
+        assert!(matches!(
+            added,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        pane.live.baseline().unwrap();
+        cancelled.release.send(()).unwrap();
+        assert!(cancelled.answer.await.is_err(), "published across a click");
+        // The unpublished read has now seen Tea. Another click (even one
+        // that is refused) invalidates its question, not the previous cache.
+        let unpublished = pane.hold(want.clone(), Step::Closed);
+        assert_eq!(
+            grant
+                .click("over".into(), add("a".repeat(1022)))
+                .await
+                .unwrap(),
+            large
+        );
+        pane.live.baseline().unwrap();
+        unpublished.release.send(()).unwrap();
+        assert!(unpublished.answer.await.is_err());
+        assert!(
+            pane.compare(want.clone())
+                .await
+                .contains(&Step::Arrivals(1, 1))
+        );
+        let mut snapshot = node.observe_snapshot().unwrap();
+        let mut kinds = vec![];
+        while let Some(page) = snapshot.next_page(1000).unwrap() {
+            for entry in page.entries {
+                if entry.feature != i64::from(FeatureLabel::App.to_tag()) {
+                    continue;
+                }
+                let app::Read::Known(op) = app::read(&entry.payload) else {
+                    panic!("unreadable App entry");
+                };
+                assert_eq!(op.package, package, "wrong publisher or package");
+                assert_eq!(op.cause, Some(Cause::Click), "missing native cause");
+                assert_eq!(op.format, 1);
+                assert_eq!(op.root, (op.kind == 1).then_some(root));
+                kinds.push(op.kind);
+            }
+        }
+        drop(snapshot);
+        kinds.sort();
+        assert_eq!(kinds, [0, 1]);
+        grant.revoke().unwrap();
+        let again = install().unwrap();
+        grant.revoke().unwrap();
+        assert!(grant.set_readers(BTreeSet::new()).is_err(), "late policy");
+        let denied = CommandOutcome::Refused(CommandRefusal::NoAccess);
+        let late = grant
+            .click("three".into(), add("late".into()))
+            .await
+            .unwrap();
+        assert_eq!(late, denied, "a new grant revived an old click");
+        let (receipt, chosen) = grant
+            .click_at(reading, "one".into(), AppAction::Start)
+            .await
+            .unwrap();
+        assert_eq!(chosen, None, "exposed a Start after revocation");
+        assert!(
+            matches!(receipt, CommandOutcome::Done { replayed: true, .. }),
+            "lost receipt"
+        );
+        let other = again
+            .click("three".into(), add("Apples".into()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                other,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ),
+            "late revoke"
+        );
+        let before = again.reading().unwrap();
+        pane.compare(want.clone()).await;
+        let mut head = h.head.next();
+        head.barred = Some((Channel, 2));
+        h.peers[1].hear(&head).await;
+        assert!(pane.live.revision().is_err());
+        assert!(
+            matches!(
+                again.click("four".into(), AppAction::Start).await.unwrap(),
+                CommandOutcome::Refused(CommandRefusal::NoAccess)
+            ),
+            "barred writer saved a click"
+        );
+        let mut restored = head.next();
+        restored.barred = None;
+        h.peers[1].hear(&restored).await;
+        assert_ne!(again.reading().unwrap(), before);
+        let restored = pane.compare(want).await;
+        assert!(restored.contains(&Step::Page(0)) && !restored.contains(&Step::Root));
+        assert_eq!(
+            again
+                .click_at(before, "four".into(), AppAction::Start)
+                .await
+                .unwrap(),
+            (denied, None),
+            "a click crossed loss and restoration of read access"
+        );
+        assert!(!access.current());
+        assert!(install().is_err(), "renewed obsolete observation");
+        assert!(
+            matches!(
+                again.click("four".into(), AppAction::Start).await.unwrap(),
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ),
+            "temporary refusal ended the permission"
+        );
+        for p in &h.peers {
+            p.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_bridge_can_read_but_cannot_install_a_writer() {
+    use lalia_node::sync::app_writer::AppAction;
+    use lalia_proto::roster::{RosterBody, sign_roster};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let head = Head::new().with(4, Bridge);
+        let member = History::open(dir.path(), 1, START.stamp).await.node;
+        let bridge = History::open(dir.path(), 4, START.stamp).await.node;
+        for node in [&member, &bridge] {
+            node.apply_roster(head.signed()).await.unwrap();
+        }
+        let chat = Bridged.a();
+        let install = |node: &Arc<Node>, devices: &[u8]| {
+            node.watch_access().unwrap().grant_app(
+                chat,
+                [[7; 32].as_slice(), b"list"].concat(),
+                1,
+                devices.iter().copied().map(id).collect(),
+            )
+        };
+        let all = &[1, 2, 4];
+        assert!(bridge.trust().unwrap().rights(id(4), chat).writes);
+        assert!(install(&bridge, all).is_err(), "gave bridge a local writer");
+        assert!(install(&member, &[1, 2]).is_err(), "ignored bridge reader");
+        let grant = install(&member, all).unwrap();
+        let start = grant.click("start".into(), AppAction::Start).await.unwrap();
+        assert!(
+            matches!(
+                start,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ),
+            "{start:?}"
+        );
+        let mut body: RosterBody =
+            lalia_proto::wire::decode(&head.next().signed().payload).unwrap();
+        body.audiences
+            .iter_mut()
+            .find(|a| a.audience_id == chat)
+            .unwrap()
+            .archived = Some(true);
+        member
+            .apply_roster(sign_roster(&seed_sk(SERVICE), &body).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            grant.click("later".into(), AppAction::Start).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::NoAccess),
+            "saved in archived channel"
+        );
+        grant.revoke().unwrap();
+        assert!(install(&member, all).is_err(), "granted archived channel");
+        bridge.shutdown().await.unwrap();
+        member.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn click_limits_follow_the_permission_and_the_monotonic_clock() {
+    use lalia_node::LinkClock;
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let p = &h.peers[0];
+        let chat = Channel.a();
+        let grant = p
+            .node
+            .watch_access()
+            .unwrap()
+            .grant_app(
+                chat,
+                [[7; 32].as_slice(), b"list"].concat(),
+                1,
+                [id(1), id(2)].into(),
+            )
+            .unwrap();
+        let time = p.route.now();
+        let click = |n: usize| grant.click(n.to_string(), AppAction::Start);
+        let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Limited));
+        let fresh = |result| {
+            assert!(
+                matches!(
+                    result,
+                    CommandOutcome::Done {
+                        replayed: false,
+                        ..
+                    }
+                ),
+                "expected fresh click: {result:?}"
+            )
+        };
+        p.node
+            .set_store_fault(lalia_node::StoreFault::FailNextCommit("rollback".into()));
+        assert!(matches!(
+            click(0).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::StoreError(_))
+        ));
+        fresh(click(0).await.unwrap());
+        assert!(matches!(
+            click(0).await.unwrap(),
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        let before = grant.reading().unwrap();
+        let joined = h.head.next().with(4, Member(2));
+        p.node.apply_roster(joined.signed()).await.unwrap();
+        assert_eq!(
+            grant.reading(),
+            Some(before),
+            "an unrelated join ended the run"
+        );
+        assert_eq!(
+            click(1).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::NoAccess),
+            "new reader of unknown version"
+        );
+        grant.set_readers([id(1), id(2), id(4)].into()).unwrap();
+        let mut lost = joined.next();
+        lost.barred = Some((Channel, 1));
+        let mut restored = lost.next();
+        restored.barred = None;
+        p.node.apply_roster(lost.signed()).await.unwrap();
+        p.node.apply_roster(restored.signed()).await.unwrap();
+        assert_ne!(grant.reading().unwrap(), before, "coalesced read loss");
+        // The same click can now succeed. The minute still includes #0.
+        for minute in 0..10 {
+            p.route.advance(time + minute * 60_000);
+            let start = usize::try_from(minute).unwrap() * 30;
+            for i in start.max(1)..start + 30 {
+                fresh(click(i).await.unwrap());
+            }
+            // A replacement worker uses the same permission.
+            let again = grant.clone();
+            p.clock.set_ms(1);
+            p.route.advance(time + minute * 60_000 + 59_999);
+            assert_eq!(
+                again.click("extra".into(), AppAction::Start).await.unwrap(),
+                limited,
+                "rolling minute"
+            );
+        }
+        p.route.advance(time + 86_399_999);
+        assert_eq!(click(300).await.unwrap(), limited, "rolling day");
+        assert!(
+            matches!(
+                click(299).await.unwrap(),
+                CommandOutcome::Done { replayed: true, .. }
+            ),
+            "lost last receipt"
+        );
+        p.route.advance(time + 86_400_000);
+        fresh(click(300).await.unwrap());
+        let ids = p
+            .node
+            .observe_snapshot()
+            .unwrap()
+            .accepted_ids(chat, 302)
+            .unwrap();
+        assert_eq!(ids.len(), 301);
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
 
 // Exercise the generator used by commands_loss_and_restart. These draws
 // choose a writer and its first writable room. Nothing in this history
@@ -196,13 +763,17 @@ fn later_versions_deliver_app_pairs() {
             let clocks = [START.stamp + skew, START.stamp - skew];
             let mut h = History::new(dir.path(), clocks, false).await;
             let totals = &mut Seen::default();
+            let mut follow = Following::new(&h.peers[first].node);
+            follow.compare(selection(None)).await;
             for i in [first, 1 - first] {
                 h.later(features::Pick(u32::try_from(i).unwrap()), totals)
                     .await;
+                follow.compare(selection(None)).await;
             }
             h.connect().await;
             h.drain(first).await;
             h.disconnect(trace).await;
+            follow.compare(selection(None)).await;
             // Each writer sent a root and answered the other's root.
             // Check both deliveries before the omitted-registry replay.
             for (i, p) in h.peers.iter().enumerate() {
@@ -238,7 +809,35 @@ fn independent_app_entries() {
             let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
             let totals = &mut Seen::default();
             let chat = Channel.a();
+            let live = h.peers[i].node.app_view(chat);
+            let empty = live.revision().unwrap();
+            let choices = h.peers[i].node.app_lists(chat);
+            let old = choices.revision().unwrap();
+            let none = lists(&choices, selection(None)).await;
+            assert!(none.choices.is_empty() && !none.waiting);
+            let mut follow = Following::new(&h.peers[i].node);
+            follow.compare(selection(None)).await;
             let root = h.send_app(i, Channel, START, totals).await;
+            follow.compare(selection(None)).await;
+            follow.check(root).await;
+            let mut next_run = Following::new(&h.peers[i].node);
+            next_run.previous = follow.previous.clone();
+            let steps = next_run.check(root).await;
+            assert!(steps.contains(&Step::Page(0)) && !steps.contains(&Step::Root));
+            let mut different = selection(Some(root));
+            different.format += 1;
+            next_run.compare(different).await;
+            next_run.check(root).await;
+            let mut different = selection(Some(root));
+            different.package.push(b'b');
+            next_run.compare(different).await;
+            let opened = live.revision().unwrap();
+            assert_ne!(opened, empty, "missed App arrival");
+            assert!(
+                choices.select(old, selection(None)).await.is_err(),
+                "old question"
+            );
+            assert_eq!(live.revision().unwrap(), opened, "unchanged state");
             // Check the public result before relay or a rebuild can change it.
             let node = &h.peers[i].node;
             let page = node.window::<AppFeature>(chat, None, 1).unwrap();
@@ -252,15 +851,41 @@ fn independent_app_entries() {
             let hits = search::all::<AppFeature>(node, &mut query);
             assert!(hits.is_empty(), "App root in search");
             assert!(view.text.is_none(), "App root indexed");
+            // The node here advances its rebuild only as the history runs
+            // its jobs. An exposed pane must wait and then wake on completion.
+            let showing = choices.baseline().unwrap();
+            node.rebuild(chat).await.unwrap();
+            follow.check(root).await;
+            let rebuilding = choices.revision().unwrap();
+            assert_ne!(rebuilding, showing, "missed rebuild");
+            assert_eq!(
+                lists(&choices, selection(Some(root))).await.selected,
+                Preview::Preparing,
+                "published a partial list"
+            );
+            let state = node.watch_state();
+            h.finish(&[i]).await;
+            follow.check(root).await;
+            assert!(state.has_changed().unwrap(), "no wake after rebuild");
+            let done = choices.revision().unwrap();
+            assert_ne!(done, rebuilding, "missed end of rebuild");
+            assert_eq!(lists(&choices, selection(None)).await.choices[0].id, root);
+            assert_ne!(choices.baseline().unwrap(), done, "old exposure");
+            let opened = live.revision().unwrap();
             let mut child = AppWrite {
                 root: Some(root),
+                target: None,
                 stamp: START.stamp - time,
                 size: 1023,
                 shape: Shape::Ignorable,
             };
             let early = h.send_app(j, Channel, child, totals).await;
             let other = &h.peers[j].node;
+            let mut waiting = Following::new(other);
+            waiting.check(root).await;
             assert_eq!(other.app_preview(chat, root).unwrap(), Preview::Pending);
+            let missing = lists(&other.app_lists(chat), selection(None)).await;
+            assert!(missing.choices.is_empty() && missing.waiting);
             assert!(other.app_preview(Bridged.a(), root).is_err());
             let mut expected = vec![(early, child)];
             for (writer, size, shape) in [
@@ -272,6 +897,8 @@ fn independent_app_entries() {
                 child.size = size;
                 child.shape = shape;
                 let id = h.send_app(writer, Channel, child, totals).await;
+                follow.check(root).await;
+                waiting.check(root).await;
                 if size >= 1024 {
                     expected.push((id, child));
                 }
@@ -288,12 +915,47 @@ fn independent_app_entries() {
                 child.root = Some(reference);
                 child.shape = Shape::Plain;
                 h.send_app(i, Channel, child, totals).await;
+                follow.check(root).await;
             }
-            h.post_text(i, Channel, "chatcontrolword".into(), totals)
-                .await;
+            let current = live.revision().unwrap();
+            assert_ne!(current, opened, "missed backdated changes");
+            // Hiding drops the receiver and the last published continuation.
+            let hidden = follow.hold(selection(Some(root)), Step::Root);
+            drop(hidden.answer);
+            follow.previous = None;
+            hidden.release.send(()).unwrap();
+            follow.live.baseline().unwrap();
+            let reopened = follow.check(root).await;
+            assert!(reopened.contains(&Step::Page(0)) && !reopened.contains(&Step::Root));
+            let held = Hold::open(&choices, root, Step::Page(0));
+            for word in ["ordinary", "chatcontrolword"] {
+                h.post_text(i, Channel, word.into(), totals).await;
+                assert!(follow.check(root).await.contains(&Step::Arrivals(1, 0)));
+                assert_eq!(live.revision().unwrap(), current, "rescanned after Chat");
+                let n = h.features.seen.of("repeated");
+                h.features.repeat(&h.peers[i], 0).await;
+                follow.check(root).await;
+                assert_eq!(h.features.seen.of("repeated"), n + 1);
+                assert_eq!(live.revision().unwrap(), current, "rescanned after receipt");
+            }
+            held.release.send(()).unwrap();
+            assert_eq!(
+                held.answer.await.unwrap().unwrap().selected,
+                h.peers[i].node.app_preview(chat, root).unwrap()
+            );
+            assert_eq!(held.steps.into_iter().collect::<Vec<_>>(), [Step::Closed]);
+            let stale = Hold::open(&choices, root, Step::Closed);
             h.connect().await;
             h.drain(i).await;
+            assert_ne!(live.revision().unwrap(), current, "missed foreign changes");
+            stale.release.send(()).unwrap();
+            assert!(
+                stale.answer.await.is_err(),
+                "published after foreign arrival"
+            );
             h.disconnect(trace).await;
+            follow.check(root).await;
+            waiting.check(root).await;
             h.restart(j, trace).await;
             h.finish(&[i, j]).await;
             for p in &h.peers {
@@ -301,6 +963,13 @@ fn independent_app_entries() {
                 h.features.check(p, Personal.a(), &[chat], &BTreeSet::new());
                 let node = &p.node;
                 check(node, root, &expected);
+                let pane = node.app_lists(chat);
+                let first = lists(&pane, selection(None)).await;
+                assert_eq!(first.choices.len(), 1);
+                assert_eq!(first.choices[0].id, root);
+                let open = lists(&pane, selection(Some(root))).await;
+                assert!(open.choices.is_empty());
+                assert_eq!(open.selected, node.app_preview(chat, root).unwrap());
                 for missing in [early, wrong] {
                     assert_eq!(node.app_preview(chat, missing).unwrap(), Preview::Pending);
                 }
@@ -393,7 +1062,10 @@ fn unattributed_app_notices() {
                     },
                     ..START
                 };
+                let mut follow = Following::new(&h.peers[i].node);
+                follow.check(root).await;
                 let id = h.send_app(i, Channel, unknown, totals).await;
+                follow.check(root).await;
                 let node = &h.peers[i].node;
                 let raw = node.record(chat, id.hash).unwrap().unwrap();
                 assert_eq!(raw.status, Status::Admitted);
@@ -404,6 +1076,12 @@ fn unattributed_app_notices() {
                     Preview::Incomplete,
                     "unattributed App notice {shape:?}"
                 );
+                let live = node.app_lists(chat);
+                let first = lists(&live, selection(None)).await;
+                assert_eq!(first.choices.len(), 1, "unreadable row hid a list");
+                assert_eq!(first.choices[0].id, root);
+                let open = lists(&live, selection(Some(root))).await;
+                assert!(matches!(open.selected, Preview::Read { root: r, .. } if r.id == root));
                 h.features
                     .check(&h.peers[i], Personal.a(), &[chat], &BTreeSet::new());
                 check(&h.peers[j].node, root, &[]);
@@ -464,14 +1142,40 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             ));
             assert!(!peer.node.rebuilt_after_read(chat));
             h.preview_retry(peer).await;
-            for hash in [root.hash, child.hash] {
+            let mut follow = Following::new(&peer.node);
+            let mut keeping = Keeping::new(&peer.node);
+            keeping.check(&follow.cold, root).await;
+            follow.check(root).await;
+            for (hash, restart) in [
+                (root.hash, true),
+                (child.hash, true),
+                (root.hash, false),
+                (child.hash, false),
+            ] {
                 check(&h.peers[j].node, root, &[(child, op)]);
-                let bytes = h.corrupt(j, chat, hash).await;
+                let bytes = if restart {
+                    let bytes = h.corrupt(j, chat, hash).await;
+                    assert!(follow.live.revision().is_err(), "followed a closed node");
+                    follow = Following::new(&h.peers[j].node);
+                    keeping = Keeping::new(&h.peers[j].node);
+                    bytes
+                } else {
+                    let path = h.peers[j].core.path.as_deref().unwrap();
+                    let bytes = vec![0xff];
+                    let fault = DiskCorruption::CorruptSyncRecord {
+                        audience_id: chat,
+                        id: hash,
+                        bytes: bytes.clone(),
+                    };
+                    assert_eq!(corrupt_open_store(path, fault).unwrap(), 1);
+                    bytes
+                };
                 h.quiet.missing = Some((local, Channel, hash));
                 let node = &h.peers[j].node;
                 let bad = node.record(chat, hash).unwrap().unwrap();
                 assert_eq!((bad.raw, bad.damage), (bytes, None));
                 let view = node.app_view(chat);
+                let good = view.revision().unwrap();
                 let stale = Hold::at(&view, root, Step::Closed);
                 let other = node.app_view(chat);
                 let duplicate = Hold::at(&other, root, Step::Closed);
@@ -481,12 +1185,27 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                     Some(lalia_node::WindowReadError::StoreIntegrity(_))
                 ));
                 assert!(node.record(chat, hash).unwrap().unwrap().damage.is_some());
+                let damaged = view.revision().unwrap();
+                assert_ne!(damaged, good, "missed damage");
                 assert_eq!(duplicate.finish().await.unwrap(), Preview::Incomplete);
+                assert_eq!(view.revision().unwrap(), damaged, "duplicate damage");
                 assert!(
                     !node.rebuilt_after_read(chat),
                     "duplicate started a rebuild"
                 );
                 assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Incomplete);
+                follow.check(root).await;
+                keeping.check(&follow.cold, root).await;
+                let pane = node.app_lists(chat);
+                let open = lists(&pane, selection(Some(root))).await;
+                if hash == root.hash {
+                    assert!(open.waiting);
+                    assert_eq!(open.selected, Preview::Pending);
+                } else {
+                    assert!(
+                        matches!(open.selected, Preview::Read { children, .. } if children.is_empty())
+                    );
+                }
                 let ready = node.window::<ChatFeature>(chat, None, 1).unwrap().status;
                 assert!(matches!(ready, lalia_node::ChatStatus::Ready { .. }));
                 h.peers[j].model.saved.remove(&(Channel, hash));
@@ -499,6 +1218,9 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 let node = &h.peers[j].node;
                 let repaired = node.record(chat, hash).unwrap().unwrap();
                 assert!(repaired.damage.is_none() && repaired.origin.is_some());
+                assert_ne!(view.revision().unwrap(), damaged, "missed repair");
+                follow.check(root).await;
+                keeping.check(&follow.cold, root).await;
                 assert_eq!(stale.finish().await.unwrap(), Preview::Incomplete);
                 assert!(
                     !node.rebuilt_after_read(chat),
@@ -511,6 +1233,9 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 check(node, root, &[(child, op)]);
             }
             let view = h.peers[1].node.app_view(chat);
+            let mut allowed = Following::new(&h.peers[0].node);
+            allowed.check(root).await;
+            view.revision().unwrap();
             let earlier = Hold::at(&view, root, Step::Page(0));
             let late_view = h.peers[1].node.app_view(chat);
             let later = Hold::at(&late_view, root, Step::Open);
@@ -518,6 +1243,12 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             let mut head = h.head.next();
             head.barred = Some((Channel, 2));
             h.service(head).await;
+            let fresh = allowed.check(root).await;
+            assert!(fresh.contains(&Step::Page(0)) && !fresh.contains(&Step::Root));
+            assert!(
+                view.revision().is_err(),
+                "old revision after loss of access"
+            );
             assert_eq!(earlier.finish().await.unwrap(), expected);
             assert!(later.finish().await.is_err(), "access lost before snapshot");
             let denied = h.peers[1]
@@ -563,6 +1294,9 @@ fn a_blind_holder_relays_app_originals_after_restart() {
             h.finish(&[0]).await;
             let holder = &h.peers[0].node;
             assert!(holder.app_preview(chat, root).is_err());
+            assert!(holder.app_updates(chat).baseline().is_err());
+            let mut follow = Following::new(&h.peers[reader].node);
+            follow.check(root).await;
             for (hash, raw) in &originals {
                 let row = holder.record(chat, *hash).unwrap().unwrap();
                 assert_eq!(row.status, Status::Blind);
@@ -582,6 +1316,7 @@ fn a_blind_holder_relays_app_originals_after_restart() {
                 assert_eq!(row.raw, raw);
             }
             check(n, root, &[(child, op)]);
+            follow.check(root).await;
             let source = &h.peers[writer].node;
             assert_eq!(source.unconfirmed(chat).unwrap(), 2);
             for p in &h.peers {
@@ -616,6 +1351,8 @@ fn a_new_device_waits_for_the_private_app_key() {
             assert_eq!(locked.status, Status::Key);
             assert_eq!(locked.raw, original.raw);
             assert_eq!(reader.app_preview(chat, root).unwrap(), Preview::Pending);
+            let mut follow = Following::in_chat(reader, chat);
+            follow.check(root).await;
             assert_eq!(h.confirm(0, Group, 3).await, Confirmation::Saved);
             h.resume(2, Group, trace).await;
             h.settle_edges(&[2], &[]).await;
@@ -624,6 +1361,7 @@ fn a_new_device_waits_for_the_private_app_key() {
             assert_eq!(admitted.status, Status::Admitted);
             assert_eq!(admitted.raw, original.raw);
             check(reader, root, &[]);
+            follow.check(root).await;
 
             // Eligibility is checked at admission. This new device can
             // sign a time earlier than either its join or the root.
@@ -633,8 +1371,11 @@ fn a_new_device_waits_for_the_private_app_key() {
                 ..START
             };
             let child = h.send_app(2, Group, op, totals).await;
+            // Signing rotates this device's key. Let the connected peers
+            // finish the resulting writes before comparing two snapshots.
             h.settle_edges(&[2], &[]).await;
             h.cut(2, trace).await;
+            follow.check(root).await;
             for i in [0, 2] {
                 check(&h.peers[i].node, root, &[(child, op)]);
             }
@@ -727,10 +1468,13 @@ fn late_app_and_chat_wait_for_their_seal() {
             worker::run(async {
                 let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
                 let late = Late::send(&mut h, room, writer, size, trace).await;
+                let mut follow = Following::in_chat(&h.peers[reader].node, room.a());
+                follow.check(late.root).await;
                 h.cut(writer, trace).await;
                 let signer = h.peers[writer].seed;
                 h.service(h.head.next().revoke(signer)).await;
                 h.finish(&[reader]).await;
+                follow.check(late.root).await;
                 // Reopen the hub's rooms but hold its seal job until
                 // the relay has finished, as in the limits histories.
                 while ROOMS.iter().any(|&r| h.shares(0, r)) {
@@ -739,8 +1483,10 @@ fn late_app_and_chat_wait_for_their_seal() {
                 h.only(reader).await;
                 h.settle_edges(&[reader], &[0]).await;
                 late.check(&h, reader, false);
+                follow.check(late.root).await;
                 h.settle_edges(&[reader], &[]).await;
                 late.check(&h, reader, true);
+                follow.check(late.root).await;
                 h.cut(reader, trace).await;
                 for p in &h.peers {
                     p.node.shutdown().await.unwrap();
@@ -761,6 +1507,8 @@ fn a_group_departure_does_not_require_a_seal() {
             // The other two devices are both the remaining member's.
             let late = Late::send(&mut h, Group, 1, size, trace).await;
             let chat = Group.a();
+            let mut follow = Following::in_chat(&h.peers[2].node, chat);
+            follow.check(late.root).await;
             let writer = &h.peers[1].node;
             let left = writer.leave(chat, stream::request()).await.unwrap();
             assert!(writer.app_preview(chat, late.root).is_err());
@@ -777,6 +1525,7 @@ fn a_group_departure_does_not_require_a_seal() {
             assert!(!trust.rights(late.root.device, chat).writes);
             assert!(!trust.needs_seal(chat, late.root.device));
             late.check(&h, 2, true);
+            follow.check(late.root).await;
             h.disconnect(trace).await;
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
@@ -793,49 +1542,69 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
         let i = usize::from(tc.draw(gs::booleans()));
         let j = 1 - i;
         let posts = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
-        let dir = tempfile::tempdir().unwrap();
-        worker::run(async {
-            let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
-            let totals = &mut Seen::default();
-            let chat = Channel.a();
-            h.post_text(i, Channel, "before copy".into(), totals).await;
-            h.restore(Copy(i), trace, totals).await;
-            let old = h.send_app(i, Channel, START, totals).await;
-            h.connect().await;
-            h.drain(i).await;
-            h.disconnect(trace).await;
-            let op = AppWrite {
-                root: Some(old),
-                ..START
-            };
-            let child = h.send_app(j, Channel, op, totals).await;
-            h.restore(PutBack(i), trace, totals).await;
-            // The restored device will sign with a higher sequence. Chat
-            // traffic on either side cannot invalidate an App preview.
-            for n in 0..posts {
-                for k in [i, j] {
-                    h.post_text(k, Channel, format!("after copy {n}"), totals)
-                        .await;
-                    check(&h.peers[j].node, old, &[(child, op)]);
+        for as_chat in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            worker::run(async {
+                let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+                let totals = &mut Seen::default();
+                let chat = Channel.a();
+                h.post_text(i, Channel, "before copy".into(), totals).await;
+                h.restore(Copy(i), trace, totals).await;
+                let old = h.send_app(i, Channel, START, totals).await;
+                h.connect().await;
+                h.drain(i).await;
+                h.disconnect(trace).await;
+                let op = AppWrite {
+                    root: Some(old),
+                    ..START
+                };
+                let child = h.send_app(j, Channel, op, totals).await;
+                let mut follow = Following::new(&h.peers[j].node);
+                follow.check(old).await;
+                let live = h.peers[j].node.app_view(chat);
+                let before = live.revision().unwrap();
+                h.restore(PutBack(i), trace, totals).await;
+                // The restored device will sign with a higher sequence. Chat
+                // traffic on either side cannot invalidate an App preview.
+                for n in 0..posts {
+                    for k in [i, j] {
+                        h.post_text(k, Channel, format!("after copy {n}"), totals)
+                            .await;
+                        check(&h.peers[j].node, old, &[(child, op)]);
+                        follow.check(old).await;
+                    }
                 }
-            }
-            let changed = AppWrite { size: 1, ..START };
-            let new = h.replace_app(i, old, changed, totals).await;
-            check_root(&h.peers[i].node, new, changed, &[]);
-            check(&h.peers[j].node, old, &[(child, op)]);
-            h.features.held.take().unwrap().release.cancel();
-            h.drain(i).await;
-            h.disconnect(trace).await;
-            for p in &h.peers {
-                assert_eq!(p.node.app_preview(chat, old).unwrap(), Preview::Pending);
-                check_root(&p.node, new, changed, &[]);
-                for hash in [old.hash, new.hash, child.hash] {
-                    assert!(p.node.record(chat, hash).unwrap().is_some());
+                let changed = AppWrite { size: 1, ..START };
+                let post = features::post((chat, h.peers[i].message(old.event)), "instead".into());
+                let ask = if as_chat {
+                    Ask::Again(&post, false)
+                } else {
+                    Ask::App(&changed)
+                };
+                let (new, release) = h.replace_app(i, old, ask, totals).await;
+                if !as_chat {
+                    check_root(&h.peers[i].node, new, changed, &[]);
                 }
-                p.node.shutdown().await.unwrap();
-            }
-            trace.observed("N", "App", "old root", "late original", "displaced");
-        });
+                check(&h.peers[j].node, old, &[(child, op)]);
+                assert_eq!(live.revision().unwrap(), before, "ordinary arrivals");
+                release.cancel();
+                h.drain(i).await;
+                h.disconnect(trace).await;
+                assert_ne!(live.revision().unwrap(), before, "missed replacement");
+                follow.check(old).await;
+                for p in &h.peers {
+                    assert_eq!(p.node.app_preview(chat, old).unwrap(), Preview::Pending);
+                    if !as_chat {
+                        check_root(&p.node, new, changed, &[]);
+                    }
+                    for hash in [old.hash, new.hash, child.hash] {
+                        assert!(p.node.record(chat, hash).unwrap().is_some());
+                    }
+                    p.node.shutdown().await.unwrap();
+                }
+                trace.observed("N", "App", "old root", "late original", "displaced");
+            });
+        }
     });
 }
 
@@ -852,9 +1621,31 @@ fn a_replaced_child_moves_between_roots() {
             let totals = &mut Seen::default();
             let from = h.send_app(i, Channel, START, totals).await;
             let to = h.send_app(j, Channel, START, totals).await;
+            // A program on i has the references but not the signed Start.
+            let third = h.send_app(j, Channel, START, totals).await;
+            let original = AppWrite {
+                root: Some(third),
+                ..START
+            };
+            let item = h.send_app(i, Channel, original, totals).await;
+            let early = h.send_app(i, Channel, set(third, item), totals).await;
+            let mut waiting = Keeping::new(&h.peers[i].node);
+            let pending = waiting.read(third).await;
+            assert!(pending.changes.is_empty(), "disclosed before Start");
+            assert!(pending.targets.is_empty(), "target before Start");
+            let (answer, _) = pending.result.ok().unwrap();
+            assert_eq!(answer.selected, Preview::Pending);
             h.connect().await;
             h.drain(i).await;
             h.disconnect(trace).await;
+            let ready = waiting.read(third).await;
+            assert!(ready.reset);
+            assert!(ready.changes.iter().any(|op| op.id == early));
+            let expected = Operation {
+                id: item,
+                item: original.shown(item.device),
+            };
+            assert_eq!(ready.targets, [expected]);
             h.restore(Copy(i), trace, totals).await;
             let first = AppWrite {
                 root: Some(from),
@@ -862,9 +1653,19 @@ fn a_replaced_child_moves_between_roots() {
                 ..START
             };
             let old = h.send_app(i, Channel, first, totals).await;
+            let mut source = Following::new(&h.peers[j].node);
+            let mut dest = Following::new(&h.peers[j].node);
+            let mut before_move = Keeping::new(&h.peers[j].node);
+            let mut after_move = Keeping::new(&h.peers[j].node);
+            source.check(from).await;
+            dest.check(to).await;
             h.connect().await;
             h.drain(i).await;
             h.disconnect(trace).await;
+            source.check(from).await;
+            dest.check(to).await;
+            before_move.check(&source.cold, from).await;
+            after_move.check(&dest.cold, to).await;
             h.restore(PutBack(i), trace, totals).await;
             // Advance the writer's sequence past the old version.
             h.post_text(i, Channel, "after copy".into(), totals).await;
@@ -873,18 +1674,24 @@ fn a_replaced_child_moves_between_roots() {
                 size,
                 ..START
             };
-            let new = h.replace_app(i, old, moved, totals).await;
+            let (new, release) = h.replace_app(i, old, Ask::App(&moved), totals).await;
             check(&h.peers[i].node, from, &[]);
             check(&h.peers[i].node, to, &[(new, moved)]);
             check(&h.peers[j].node, from, &[(old, first)]);
             check(&h.peers[j].node, to, &[]);
             let view = h.peers[j].node.app_view(Channel.a());
+            let before = view.revision().unwrap();
             let held = Hold::at(&view, from, Step::Page(0));
             let expected = h.peers[j].node.app_preview(Channel.a(), from).unwrap();
-            h.features.held.take().unwrap().release.cancel();
+            release.cancel();
             h.drain(j).await;
             h.disconnect(trace).await;
             assert_eq!(held.finish().await.unwrap(), expected, "mixed snapshots");
+            assert_ne!(view.revision().unwrap(), before, "missed move");
+            source.check(from).await;
+            dest.check(to).await;
+            before_move.check(&source.cold, from).await;
+            after_move.check(&dest.cold, to).await;
             check(&h.peers[j].node, to, &[(new, moved)]);
             h.restart(j, trace).await;
             h.finish(&[i, j]).await;
@@ -894,6 +1701,55 @@ fn a_replaced_child_moves_between_roots() {
                 for hash in [old.hash, new.hash] {
                     assert!(p.node.record(Channel.a(), hash).unwrap().is_some());
                 }
+            }
+            let mut reader = Keeping::new(&h.peers[j].node);
+            reader
+                .check(&h.peers[j].node.app_lists(Channel.a()), to)
+                .await;
+            let foreign = Root {
+                audience: Bridged.a(),
+                ..new
+            };
+            let other_package = AppWrite {
+                shape: Shape::OtherPublisher,
+                ..moved
+            };
+            let other_format = AppWrite {
+                shape: Shape::OtherFormat,
+                ..moved
+            };
+            let publisher = h.send_app(j, Channel, other_package, totals).await;
+            let format = h.send_app(j, Channel, other_format, totals).await;
+            for (target, why) in [
+                (old, "displaced hash"),
+                (item, "another Start"),
+                (publisher, "another package"),
+                (format, "another format"),
+                (foreign, "another chat"),
+            ] {
+                let change = h.send_app(j, Channel, set(to, target), totals).await;
+                let part = reader.read(to).await;
+                assert!(!part.reset);
+                assert_eq!(part.changes.len(), 1);
+                assert_eq!(part.changes[0].id, change);
+                assert_eq!(set_target(&part.changes[0]), Some(target));
+                assert!(part.targets.is_empty(), "unexpected target: {why}");
+            }
+            // A reference in another chat must not consume the local
+            // target's place in this turn's set of visited originals.
+            for target in [foreign, new, new] {
+                h.send_app(j, Channel, set(to, target), totals).await;
+            }
+            let part = reader.read(to).await;
+            assert!(!part.reset);
+            let targets: Vec<_> = part.changes.iter().map(set_target).collect();
+            assert_eq!(targets, [Some(foreign), Some(new), Some(new)]);
+            let exact = Operation {
+                id: new,
+                item: moved.shown(new.device),
+            };
+            assert_eq!(part.targets, [exact], "one exact target");
+            for p in &h.peers {
                 p.node.shutdown().await.unwrap();
             }
             trace.observed("N", "App", "oversized child", "replace", "moved");
@@ -953,6 +1809,8 @@ fn a_preview_rechecks_one_unmarked_original_at_a_time() {
             let peer = &h.peers[j];
             let node = &peer.node;
             let failures = peer.failures();
+            let live = node.app_lists(chat);
+            let before = live.revision().unwrap();
             peer.fail(0, 1);
             let refused = node.app_preview(chat, root).unwrap_err();
             assert!(matches!(
@@ -960,6 +1818,9 @@ fn a_preview_rechecks_one_unmarked_original_at_a_time() {
                 Some(lalia_node::WindowReadError::Store(_))
             ));
             assert_eq!(peer.failures(), failures + 1);
+            // Reporting damage invalidates a drawing immediately. The
+            // failed withdrawal must still leave all three records intact.
+            assert_ne!(live.revision().unwrap(), before, "missed read damage");
             h.preview_retry(peer).await;
             for n in 0..=3 {
                 let damaged = |child: &Root| {
@@ -972,7 +1833,9 @@ fn a_preview_rechecks_one_unmarked_original_at_a_time() {
                 let count = [a, b, c].into_iter().filter(damaged).count();
                 assert_eq!(count, n, "withdrawals");
                 if n < 3 {
+                    let previous = live.revision().unwrap();
                     assert!(node.app_preview(chat, root).is_err());
+                    assert_ne!(live.revision().unwrap(), previous, "withdrawal committed");
                 }
             }
             assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Incomplete);
@@ -1036,10 +1899,25 @@ fn only_the_latest_question_in_a_view_is_answered() {
             let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
             let totals = &mut Seen::default();
             let first = h.send_app(i, Channel, START, totals).await;
+            let mut follow = Following::new(&h.peers[i].node);
+            follow.check(first).await;
             for _ in 0..64 {
                 h.send_app(i, Channel, START, totals).await;
+                follow.check(first).await;
             }
             let last = h.send_app(i, Channel, START, totals).await;
+            let held = follow.hold(selection(Some(first)), Step::Closed);
+            let latest = follow.live.follow(
+                follow.live.revision().unwrap(),
+                selection(Some(last)),
+                follow.previous.clone(),
+            );
+            held.release.send(()).unwrap();
+            assert!(held.answer.await.is_err());
+            let (answer, applied) = latest.await.unwrap().unwrap();
+            assert_eq!(answer, lists(&follow.cold, selection(Some(last))).await);
+            follow.previous = applied;
+            follow.check(last).await;
             // Observe the locks with the other drivers idle and no Links.
             h.files_done().await;
             h.quiet().await;
@@ -1156,6 +2034,10 @@ fn app_preview_limits() {
             let totals = &mut Seen::default();
             let root = h.send_app(0, Channel, START, totals).await;
             let mut expected = Vec::new();
+            let mut follow = Following::new(&h.peers[0].node);
+            let mut delayed = Following::new(&h.peers[0].node);
+            follow.check(root).await;
+            delayed.check(root).await;
             for n in 1..=256 {
                 let op = AppWrite {
                     root: Some(root),
@@ -1164,6 +2046,8 @@ fn app_preview_limits() {
                     ..START
                 };
                 let id = h.send_app(0, Channel, op, totals).await;
+                let steps = follow.check(root).await;
+                assert!(steps.contains(&Step::Arrivals(1, 1)), "child {n}");
                 expected.push((id, op));
                 if n >= 254 {
                     check(&h.peers[0].node, root, &expected);
@@ -1176,17 +2060,98 @@ fn app_preview_limits() {
                 ..START
             };
             let other = h.send_app(0, Channel, large, totals).await;
+            follow.check(root).await;
             check_root(&h.peers[0].node, other, large, &[]);
+            let mut roots = vec![other];
             for _ in 259..=512 {
-                h.send_app(0, Channel, START, totals).await;
+                roots.push(h.send_app(0, Channel, START, totals).await);
+                let steps = follow.check(root).await;
+                assert!(steps.contains(&Step::Arrivals(1, 1)), "unrelated Start");
             }
             check(&h.peers[0].node, root, &expected);
-            h.send_app(0, Channel, START, totals).await;
+            let earlier = AppWrite {
+                stamp: START.stamp - back,
+                ..START
+            };
+            let first = h.send_app(0, Channel, earlier, totals).await;
+            follow.check(root).await;
             let due = h.peers[0].node.retry_due();
             assert_eq!(due, None);
             let answer = h.peers[0].node.app_preview(Channel.a(), root).unwrap();
             assert_eq!(answer, Preview::Incomplete, "App page budget");
             assert_eq!(h.peers[0].node.retry_due(), due, "budget scheduled a retry");
+            let pane = h.peers[0].node.app_lists(Channel.a());
+            let mut want = selection(Some(root));
+            let old = Hold::open(&pane, root, Step::Closed);
+            roots.push(h.send_app(0, Channel, START, totals).await);
+            follow.check(root).await;
+            let steps = delayed.check(root).await;
+            assert_eq!(steps.iter().filter(|s| **s == Step::Open).count(), 2);
+            assert!(steps.contains(&Step::Arrivals(32, 32)));
+            old.release.send(()).unwrap();
+            assert!(old.answer.await.is_err(), "mixed pages after change");
+            assert!(
+                old.steps.into_iter().next().is_none(),
+                "continued stale read"
+            );
+            let page = lists(&pane, selection(Some(root))).await;
+            assert!(
+                matches!(page.selected, Preview::Read { root: selected, overflow: true, .. } if selected.id == root)
+            );
+            let stream = h.peers[0].node.app_chunks(Channel.a());
+            let read = || {
+                stream.begin(
+                    stream.revision().unwrap(),
+                    selection(Some(root)),
+                    None,
+                    Some(set_target),
+                )
+            };
+            let mut chunk = read().await.unwrap().unwrap();
+            assert!(chunk.reset);
+            let mut delivered = BTreeSet::new();
+            let (_, applied) = loop {
+                for op in chunk.changes {
+                    assert!(delivered.insert(op.id.hash), "duplicate across chunks");
+                }
+                match chunk.result {
+                    Ok(answer) => break answer,
+                    Err(next) => {
+                        chunk = stream.resume(next).await.unwrap().unwrap();
+                        assert!(!chunk.reset);
+                    }
+                }
+            };
+            assert_eq!(delivered, expected.iter().map(|(id, _)| id.hash).collect());
+            let at = stream.revision().unwrap();
+            let unchanged = stream
+                .begin(at, selection(Some(root)), applied, Some(set_target))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!unchanged.reset && unchanged.changes.is_empty());
+            let stale = read().await.unwrap().unwrap().result.err().unwrap();
+            stream.baseline().unwrap();
+            assert!(
+                stream.resume(stale).await.is_err(),
+                "resumed after cancellation"
+            );
+            roots.sort_by_key(|r| (r.device, r.event));
+            roots.insert(0, first);
+            assert_eq!(page.choices.len(), 8);
+            for (choice, id) in page.choices.iter().zip(&roots) {
+                assert_eq!(&choice.id, id);
+            }
+            want.after = Some(page.more.unwrap());
+            follow.compare(want.clone()).await;
+            let next = lists(&pane, want).await;
+            assert_eq!(next.choices[0].id, roots[8]);
+            let later = *roots.last().unwrap();
+            follow.check(later).await;
+            let open = lists(&pane, selection(Some(later))).await;
+            assert!(
+                matches!(open.selected, Preview::Read { root, overflow: false, .. } if root.id == later)
+            );
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
             }

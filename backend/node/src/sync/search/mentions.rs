@@ -2,7 +2,7 @@
 use std::ops::ControlFlow::{Break, Continue};
 
 use lalia_contract::UnreadCount;
-use lalia_core::search::{Filter, SearchReader, Tally};
+use lalia_core::search::{Candidate, Filter, SearchReader, Tally};
 use lalia_features::{ChatFeature, ChatItemData};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::MemberId;
@@ -15,21 +15,59 @@ use super::*;
 struct ForMe {
     trust: Arc<Trust>,
     me: MemberId,
+    writer: Option<u64>,
 }
 
 impl Filter for ForMe {
-    fn matches(&self, data: &[u8], after: Option<&[u8]>) -> Option<bool> {
+    fn replacement(&self, data: &[u8]) -> Option<(usize, AuthorId)> {
         let data: ChatItemData = lalia_proto::wire::decode(data).ok()?;
+        (data.edited && data.origin.is_none() && data.author != AuthorId::Member(self.me))
+            .then_some((ChatFeature::EDIT, data.author))
+    }
+
+    fn named(&self, payload: &[u8]) -> Result<Option<bool>> {
+        Ok(ChatFeature::edit_names(payload, self.me)?)
+    }
+
+    fn needs_parent(&self, row: &Candidate<'_>, key: &[u8]) -> bool {
+        if self.writer.is_none() || discord::parent_key(self.trust.roster(), Some(key)).is_none() {
+            return false;
+        }
+        let Ok(data) = lalia_proto::wire::decode::<ChatItemData>(row.data) else {
+            return false;
+        };
+        data.author != AuthorId::Member(self.me)
+            && data
+                .origin
+                .is_none_or(|o| o.shown().answers.is_some_and(|a| a.forwarded != Some(true)))
+    }
+
+    fn possible_parent(&self, data: &[u8]) -> bool {
+        self.writer.and_then(|id| discord::mine(id, data)).is_some()
+    }
+
+    fn matches(&self, row: &Candidate<'_>, parent: Option<&[u8]>) -> Option<bool> {
+        let data: ChatItemData = lalia_proto::wire::decode(row.data).ok()?;
         let roster = self.trust.roster();
         if data.author == AuthorId::Member(self.me) {
             return Some(false);
         }
-        let facts = Facts::chat(roster, Some(self.me), &data, after);
-        Some(facts.names_me || facts.answers_me)
+        let parent = self.writer.and_then(|id| discord::mine(id, parent?));
+        let facts = Facts::chat(
+            roster,
+            Some(self.me),
+            &data,
+            row.after,
+            row.text,
+            self.writer,
+            parent,
+        );
+        Some(row.named.unwrap_or(facts.names_me) || facts.answers_me)
     }
 }
 
 type Tokens = BTreeMap<AudienceId, TimelineToken>;
+const CAP: u32 = 100;
 
 struct Listed {
     tokens: Tokens,
@@ -39,13 +77,14 @@ struct Listed {
 }
 
 impl State {
-    fn listed(&self) -> Result<Listed> {
+    fn listed(&mut self) -> Result<Listed> {
+        let writer = self.discord_me()?.map(|(id, _)| id);
         let trust = self.store.sync()?.shared_trust();
         let me = trust
             .roster()
             .device_owner(self.local)
             .context("no member")?;
-        let tokens = self.history();
+        let tokens = self.history(writer);
         let timelines = tokens
             .keys()
             .map(|&a| (a, self.store.chat_token(a)))
@@ -54,7 +93,7 @@ impl State {
             tokens,
             timelines,
             through: self.store.arrival()?,
-            filter: Arc::new(ForMe { trust, me }),
+            filter: Arc::new(ForMe { trust, me, writer }),
         })
     }
 }
@@ -84,26 +123,30 @@ impl Mentions {
             through,
             filter,
         } = {
-            let state = node.state.lock()?;
+            let mut state = node.state.lock()?;
             if state.store.state_rev() != revision {
                 return Ok(None);
             }
             state.listed()?
         };
-        let replace = !more || self.tokens != tokens || self.search.is_none();
+        let writer = filter.writer;
+        let repeat: BTreeSet<_> = self.search.iter().flat_map(Search::repeat).collect();
+        let replace = !more || self.tokens != tokens || self.search.is_none() || !repeat.is_empty();
         let search = self
             .search
             .get_or_insert_with(|| Search::matching(filter.clone(), []));
         if replace {
             let same = |a| {
-                tokens
-                    .get(&a)
-                    .is_some_and(|t| self.tokens.get(&a) == Some(t))
+                !repeat.contains(&a)
+                    && tokens
+                        .get(&a)
+                        .is_some_and(|t| self.tokens.get(&a) == Some(t))
             };
             search.reopen(filter, same, tokens.keys().copied().filter(|&a| !same(a)));
         }
         for (&chat, token) in &tokens {
-            if self.tokens.get(&chat) != Some(token)
+            if repeat.contains(&chat)
+                || self.tokens.get(&chat) != Some(token)
                 || self.timelines.get(&chat) != timelines.get(&chat)
             {
                 search.follow(chat, through);
@@ -111,10 +154,17 @@ impl Mentions {
         }
         self.tokens = tokens;
         self.timelines = timelines;
-        let found = node.search::<ChatFeature>(search, pace, &go_on)?;
+        let mut found = node.search::<ChatFeature>(search, pace, &go_on)?;
+        if matches!(found.end, End::Done) && search.repeat().next().is_some() {
+            found.end = End::More;
+        }
         // The writer publishes the revision under this lock, after commit.
         // The next call will discard the changed chats, even when cancelled.
-        if !go_on() || node.state.lock()?.history() != self.tokens {
+        if !go_on() {
+            return Ok(None);
+        }
+        let mut state = node.state.lock()?;
+        if state.discord_me()?.map(|(id, _)| id) != writer || state.history(writer) != self.tokens {
             return Ok(None);
         }
         Ok(Some((replace, found)))
@@ -144,31 +194,53 @@ impl Badge {
         mut go_on: impl FnMut(u32) -> bool,
     ) -> Result<Option<UnreadCount>> {
         let (source, listed, marks) = {
-            let state = node.state.lock()?;
+            let mut state = node.state.lock()?;
             if state.store.state_rev() != revision {
                 return Ok(None);
             }
             (
                 state.store.search_source(state.network)?,
                 state.listed()?,
-                state.personal_token(),
+                state.marks_token(),
             )
         };
         let mut reader = source.open()?;
         let answer = self.read(&mut reader, &listed, &mut go_on);
         let bad = reader.is_unreadable();
         drop(reader);
-        let state = node.state.lock()?;
+        let mut state = node.state.lock()?;
         if bad {
             state.store.distrust();
             return Err(Ended::Unreadable.into());
         }
         // Personal also advances the revision, even when the target chat
         // keeps both its timeline token and a summary of 999+.
-        if state.personal_token() != marks || state.history() != listed.tokens {
+        let writer = state.discord_me()?.map(|(id, _)| id);
+        if state.marks_token() != marks
+            || writer != listed.filter.writer
+            || state.history(writer) != listed.tokens
+        {
             return Ok(None);
         }
-        answer
+        let answer = answer?;
+        let Some(UnreadCount::Known(mut total)) = answer else {
+            return Ok(answer);
+        };
+        // An unread post already contributed this hit. Every edit examined
+        // either overlaps one such post or raises total, so at most CAP
+        // entries need visiting while holding the writer lock.
+        for (&chat, (_, tally)) in &self.chats {
+            if total == u64::from(CAP) {
+                break;
+            }
+            for (writer, n) in state.store.pending_edits(chat) {
+                total += u64::from(tally.post_read(writer, n));
+                if total == u64::from(CAP) {
+                    break;
+                }
+            }
+        }
+        Ok(Some(UnreadCount::Known(total)))
     }
 
     fn read(
@@ -177,7 +249,6 @@ impl Badge {
         listed: &Listed,
         mut go_on: impl FnMut(u32) -> bool,
     ) -> Result<Option<UnreadCount>> {
-        const CAP: u32 = 100;
         self.chats
             .retain(|a, (token, _)| listed.tokens.get(a) == Some(token));
         let mut sum = 0;

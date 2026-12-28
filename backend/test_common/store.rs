@@ -1,5 +1,5 @@
-//! A store of device 1 that reads the given channels, and signed entries of
-//! devices 1 and 2 put into it. For tests of the saved view, below the exchange.
+//! A store of device 1 that reads the given channels, and signed entries
+//! put into it. For tests of the saved view, below the exchange.
 use super::test_common::{TestRosterBuilder, seed_dev, seed_member, seed_sk};
 use anyhow::{Result, ensure};
 use lalia_contract::AcceptedInput;
@@ -67,10 +67,20 @@ pub fn grant(store: &mut CoreStore, version: u64, chats: &[AudienceId]) {
             r.audience(chat, AudienceKind::Channel, &[1, 2])
         }
     });
+    grant_with(store, roster, chats, &[1, 2]);
+}
+
+/// Install the roster and the test sender keys for these devices.
+pub fn grant_with(
+    store: &mut CoreStore,
+    roster: TestRosterBuilder,
+    chats: &[AudienceId],
+    devices: &[u8],
+) {
     let sync = store.sync().unwrap();
     let staged = sync.stage(Event::Roster(roster.sign())).unwrap();
     let keys = chats.iter().flat_map(|&chat| {
-        [1, 2].map(|d| {
+        devices.iter().map(move |&d| {
             let key_bytes = key(chat, seed_dev(d));
             PersistedSenderKey {
                 audience_id: chat,
@@ -206,7 +216,10 @@ pub fn stage_at(
         stream_id: Some([1; 16]),
         hour: Some(Hour::from_stamp(stamp).unwrap_or(Hour::MAX).value()),
     };
-    let author = [1, 2].into_iter().find(|&d| seed_dev(d) == signer).unwrap();
+    let author = [1, 2, 3]
+        .into_iter()
+        .find(|&d| seed_dev(d) == signer)
+        .unwrap();
     Ok(AcceptedEntryWrite {
         envelope: sign_encrypted_entry(&seed_sk(author), &body)?,
     })

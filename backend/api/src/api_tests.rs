@@ -495,6 +495,11 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         item: item(),
         part: 0,
     };
+    let seen = vec![SeenEditDto {
+        chat_id_hex: c(),
+        item: item(),
+        version: 1,
+    }];
     let rt = runtime();
     // Every call that takes a session, or the test names the one it lacks.
     let calls: Vec<(&str, String)> = vec![
@@ -547,7 +552,12 @@ fn a_session_whose_node_has_ended_answers_every_call() {
             "do_mark_read",
             said(do_mark_read(sid, me(), c(), op(), place.clone(), 1)),
         ),
+        ("do_mark_edits_seen", said(do_mark_edits_seen(sid, seen))),
         ("do_set_dim", said(do_set_dim(sid, me(), c(), op(), true))),
+        (
+            "do_set_discord_me",
+            said(do_set_discord_me(sid, op(), Some("42".into()))),
+        ),
         (
             "do_set_alert",
             said(do_set_alert(

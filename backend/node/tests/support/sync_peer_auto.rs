@@ -136,12 +136,12 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
         .iter()
         .position(|c| matches!(c, Change::AddPeer(..)));
     if let Some(at) = added.filter(|_| learner) {
-        // The fault waits for the first contact. The first commits there
-        // introduce the two DMs and then attest them.
+        // At first contact the newcomer saves the Hello, then learns
+        // the two DMs and attests them.
         let up = writer::connected(&changes[..at]);
         let early = Fault {
             peer: 2,
-            after: 1 + usize::from(coin()),
+            after: 2 + usize::from(coin()),
             n: few(),
         };
         let mut first = vec![Change::Fail(early), Change::Link, Change::Drain];

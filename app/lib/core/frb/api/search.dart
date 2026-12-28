@@ -7,9 +7,9 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `found_row`, `hit`, `new`, `search`, `waits`
+// These functions are ignored because they are not marked as `pub`: `found_row`, `hit`, `new`, `search`, `waits`, `writer_id`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Asked`, `MentionList`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// Find in a loaded window. Each row contains the text and file names to
@@ -27,6 +27,26 @@ Future<SearchPageDto?> searchMessages({
 }) => RustLib.instance.api.crateApiSearchSearchMessages(
   sessionId: sessionId,
   search: search,
+);
+
+/// A private filter for mentions. A missing writer withdraws the choice.
+Future<AnswerDto> doSetDiscordMe({
+  required BigInt sessionId,
+  required String opId,
+  String? writer,
+}) => RustLib.instance.api.crateApiSearchDoSetDiscordMe(
+  sessionId: sessionId,
+  opId: opId,
+  writer: writer,
+);
+
+/// Only the versions actually shown, independently of each writer's mark.
+Future<void> doMarkEditsSeen({
+  required BigInt sessionId,
+  required List<SeenEditDto> rows,
+}) => RustLib.instance.api.crateApiSearchDoMarkEditsSeen(
+  sessionId: sessionId,
+  rows: rows,
 );
 
 /// After the first frame, separately from reading windows. Absence can never
@@ -278,4 +298,28 @@ enum SearchStateDto {
 
   /// A read failed, as `text` says. Asking with `more` tries it again.
   failed,
+}
+
+class SeenEditDto {
+  final String chatIdHex;
+  final String item;
+  final PlatformInt64 version;
+
+  const SeenEditDto({
+    required this.chatIdHex,
+    required this.item,
+    required this.version,
+  });
+
+  @override
+  int get hashCode => chatIdHex.hashCode ^ item.hashCode ^ version.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SeenEditDto &&
+          runtimeType == other.runtimeType &&
+          chatIdHex == other.chatIdHex &&
+          item == other.item &&
+          version == other.version;
 }

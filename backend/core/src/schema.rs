@@ -9,6 +9,7 @@ use crate::db::{Connection, Transaction};
 use anyhow::{Context, Result};
 use lalia_contract::FeatureOps;
 use lalia_proto::ids::AudienceId;
+use lalia_proto::sync_gate::FeatureLabel;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::rebuild::start_chat_rebuild_tx;
@@ -35,6 +36,8 @@ pub(crate) fn read_u64(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Resu
 pub struct CoreConfig {
     /// On-disk SQLite path, or `None` for an in-memory store.
     pub path: Option<PathBuf>,
+    /// Only after House has reserved its identity form under the writer lock.
+    pub house: bool,
     /// Target materialized view version checked at open (version bump schedules rebuilds).
     pub view_version: u32,
     /// Arrival-order rebuild chunk size (`REBUILD_CHUNK_SIZE = 1,000` by default).
@@ -49,6 +52,7 @@ impl Default for CoreConfig {
     fn default() -> Self {
         Self {
             path: None,
+            house: false,
             view_version: CURRENT_VIEW_VERSION,
             chunk_size: REBUILD_CHUNK_SIZE,
             unread_limit: crate::summary::UNREAD_LIMIT,
@@ -231,6 +235,9 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
           CREATE TABLE IF NOT EXISTS last_counts (chat BLOB NOT NULL, device BLOB NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (chat, device)) WITHOUT ROWID;",
     )?;
     tx.raw().execute_batch(crate::files::TABLE)?;
+    if tx.house {
+        tx.raw().execute_batch(crate::house::TABLES)?;
+    }
     tx.execute("DELETE FROM this_device", [])?;
     tx.execute(
         "INSERT INTO this_device(id) VALUES(?1)",
@@ -247,7 +254,12 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
             |r| r.get::<_, Vec<u8>>(0),
         )
         .optional()?;
-    let added = added_features(saved.as_deref(), &features);
+    let added = added_features(saved.as_deref(), &features, |tag| {
+        store
+            .registry
+            .ops(FeatureLabel::from_tag(tag))?
+            .extends_view
+    });
     if added.as_deref() != Some(&[]) {
         crate::meta::save(&tx, "feature_views", features.as_bytes())?;
     }
@@ -265,15 +277,23 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     store.wakes.commit(tx)
 }
 
-/// Only whole records may be added to the saved, tag-ordered view versions.
-/// Parse tags only from the current registry. The final `page:` record has
-/// no numeric tag, so it must match too. None means rebuild every chat.
-fn added_features(saved: Option<&[u8]>, current: &str) -> Option<Vec<u32>> {
+/// Consume each saved record in tag order. An exact predecessor needs
+/// the same work as an addition. Only parse tags from the current registry:
+/// the final `page:` record must match. None means rebuild every chat.
+fn added_features(
+    saved: Option<&[u8]>,
+    current: &str,
+    extends: impl Fn(u32) -> Option<u32>,
+) -> Option<Vec<u32>> {
     let mut old = std::str::from_utf8(saved?).ok()?.split(' ').peekable();
     let mut added = Vec::new();
     for record in current.split(' ') {
         if old.next_if_eq(&record).is_none() {
-            added.push(record.split_once(':')?.0.parse().ok()?);
+            let tag = record.split_once(':')?.0.parse().ok()?;
+            if let Some(version) = extends(tag) {
+                let _ = old.next_if_eq(&format!("{tag}:{version}"));
+            }
+            added.push(tag);
         }
     }
     old.next().is_none().then_some(added)
@@ -374,18 +394,25 @@ mod tests {
     #[test]
     fn added_features_require_every_saved_record_in_order() {
         let current = "1:7 2:8 3:9 page:1";
-        let added = |saved: &str| added_features(Some(saved.as_bytes()), current);
+        let extends = |tag| (tag == 2).then_some(6);
+        let added = |saved: &str| added_features(Some(saved.as_bytes()), current, extends);
         assert_eq!(added(current), Some(vec![]));
         assert_eq!(added("page:1"), Some(vec![1, 2, 3]));
         assert_eq!(added("2:8 page:1"), Some(vec![1, 3]));
         assert_eq!(added("1:7 3:9 page:1"), Some(vec![2]));
-        assert_eq!(added_features(None, current), None);
-        assert_eq!(added_features(Some(b"\xff"), current), None);
+        assert_eq!(added("2:6 page:1"), Some(vec![1, 2, 3]));
+        assert_eq!(added("1:7 2:6 3:9 page:1"), Some(vec![2]));
+        assert_eq!(added_features(None, current, extends), None);
+        assert_eq!(added_features(Some(b"\xff"), current, extends), None);
         for saved in [
             "",
             "1:7",
             "page:0",
             "2:7 page:1",
+            "2:06 page:1",
+            "2:6 2:8 page:1",
+            "2:6 1:7 page:1",
+            "1:6 page:1",
             "4:9 page:1",
             "2:8 1:7 page:1",
             "1:7 1:7 page:1",

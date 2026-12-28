@@ -16,6 +16,7 @@ import 'package:lalia/ui/key_fence.dart' show answerKeyFence, keyFence;
 import 'package:lalia/ui/model.dart';
 
 import 'app_service.dart';
+import 'extension_gestures.dart';
 import 'note_gestures.dart' show closeNotes;
 import 'profiles.dart';
 import 'app.dart' show chord, coveredByReactions;
@@ -482,6 +483,9 @@ class World {
   /// Called on the clock of the wall, where its core lives.
   SeenCore _seen(Device d, FrbCore inner) {
     inner.service = () => d.service;
+    if (d is Windowed && features.any((f) => f is ExtensionGestures)) {
+      return DrawingCore(inner, news, Zone.current, () => screenNow);
+    }
     return SeenCore(inner, news, Zone.current, () => screenNow);
   }
 

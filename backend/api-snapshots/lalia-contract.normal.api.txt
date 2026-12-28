@@ -1,4 +1,7 @@
+  const lalia_contract::FeatureDef::COUNTS_CREATES: bool
+  const lalia_contract::FeatureDef::EXTENDS_VIEW: Option<u32>
   const lalia_contract::FeatureDef::LABEL: FeatureLabel
+  const lalia_contract::FeatureDef::NEEDS_GRANT: bool
   const lalia_contract::FeatureDef::REDUCTION: Option<ReductionPlan<<Self>::Decoded>>
   const lalia_contract::FeatureDef::SHOWS_WITHOUT_CREATE: bool
   const lalia_contract::FeatureDef::SUMMARY_EFFECT: Option<SummaryEffectFn<<Self>::State>>
@@ -8,11 +11,13 @@
   lalia_contract::FeatureDef::fn aim(payload: &[u8]) -> (ItemAim, i64, <Self>::Decoded)
   lalia_contract::FeatureDef::fn command_fingerprint(cmd: &<Self>::Command) -> Result<Vec<u8>, <Self>::Refuse>
   lalia_contract::FeatureDef::fn command_op(cmd: &<Self>::Command) -> &'static str
+  lalia_contract::FeatureDef::fn command_originals(_: &<Self>::Command) -> Vec<EntryRef>
   lalia_contract::FeatureDef::fn command_target(cmd: &<Self>::Command) -> CommandTarget
   lalia_contract::FeatureDef::fn count(_decoded: &<Self>::Decoded) -> Option<i64>
   lalia_contract::FeatureDef::fn decide(now: Option<&<Self>::State>, base: Option<&<Self>::State>, context: &CommandContext<'_>, cmd: &<Self>::Command) -> DecideResult<<Self>::Refuse>
   lalia_contract::FeatureDef::fn file_names(_data: &[u8]) -> Option<Vec<String>>
   lalia_contract::FeatureDef::fn files(_state: &<Self>::State) -> Vec<FileRef>
+  lalia_contract::FeatureDef::fn recipients(_state: &<Self>::State, _local: AuthorId) -> Option<Recipients>
   lalia_contract::FeatureDef::fn requested_time_ms(_cmd: &<Self>::Command) -> Option<i64>
   lalia_contract::FeatureDef::fn show(state: &<Self>::State, local_author: Option<AuthorId>) -> ItemRowView
   lalia_contract::FeatureDef::fn start(create: Option<&ItemEntry<'_, <Self>::Decoded>>) -> Option<<Self>::State>
@@ -33,6 +38,7 @@
   pub field lalia_contract::CommandActor.event_key: EventKey
   pub field lalia_contract::CommandContext.actor: &'a CommandActor
   pub field lalia_contract::CommandContext.count: Option<lalia_proto::chat::Count>
+  pub field lalia_contract::CommandContext.originals: Vec<Vec<u8>>
   pub field lalia_contract::CommandContext.sent_ms: i64
   pub field lalia_contract::CommandContext.stamp_ms: i64
   pub field lalia_contract::CommandRequest.action_id: String
@@ -52,6 +58,7 @@
   pub field lalia_contract::DraftRecord.text: String
   pub field lalia_contract::FeatureOps.aim: AimFn
   pub field lalia_contract::FeatureOps.count: fn(&[u8]) -> Option<i64>
+  pub field lalia_contract::FeatureOps.extends_view: Option<u32>
   pub field lalia_contract::FeatureOps.fold_row: FoldRowFn
   pub field lalia_contract::FeatureOps.label: lalia_proto::sync_gate::FeatureLabel
   pub field lalia_contract::FeatureOps.readable_signed_time: fn(&[u8]) -> Option<i64>
@@ -96,6 +103,7 @@
   pub field lalia_contract::Projection.named_by: std::collections::BTreeMap<lalia_proto::ids::BlobHash, Naming>
   pub field lalia_contract::Projection.placed_by: Vec<Naming>
   pub field lalia_contract::Projection.primary: Primary
+  pub field lalia_contract::Projection.recipients: Option<Recipients>
   pub field lalia_contract::Projection.view: ItemRowView
   pub field lalia_contract::Rank.group: Vec<u8>
   pub field lalia_contract::Rank.role: usize
@@ -106,6 +114,11 @@
   pub field lalia_contract::RawEntryRow.nr: i64
   pub field lalia_contract::RawEntryRow.payload: &'a [u8]
   pub field lalia_contract::RawEntryRow.stamp_ms: i64
+  pub field lalia_contract::Recipients.creator: lalia_proto::chat::AuthorId
+  pub field lalia_contract::Recipients.named: bool
+  pub field lalia_contract::Recipients.original: bool
+  pub field lalia_contract::Recipients.role: usize
+  pub field lalia_contract::Recipients.version: i64
   pub field lalia_contract::ReductionPlan.group: fn(&T) -> &[u8]
   pub field lalia_contract::ReductionPlan.role: fn(&T) -> usize
   pub field lalia_contract::ReductionPlan.roles: &'static [Reduction]
@@ -195,7 +208,7 @@
   variant lalia_contract::WindowPart::Newest
   variant lalia_contract::WindowReadError::Store(String)
   variant lalia_contract::WindowReadError::StoreIntegrity(Vec<StoreDamageRow>)
-  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool }
+  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool, recipients: Option<(i64, bool)> }
   variant lalia_contract::WindowRow::NotShown { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, item_key: Vec<u8>, place: i64, why: NotShown, reason: String }
   variant lalia_contract::WriteWho::Anyone
   variant lalia_contract::WriteWho::Creator
@@ -222,6 +235,7 @@ impl Clone for lalia_contract::Naming
 impl Clone for lalia_contract::NotShown
 impl Clone for lalia_contract::Primary
 impl Clone for lalia_contract::RawEntryRow
+impl Clone for lalia_contract::Recipients
 impl Clone for lalia_contract::Reduction
 impl Clone for lalia_contract::StageError
 impl Clone for lalia_contract::StampRule
@@ -241,6 +255,7 @@ impl Copy for lalia_contract::Naming
 impl Copy for lalia_contract::NotShown
 impl Copy for lalia_contract::Primary
 impl Copy for lalia_contract::RawEntryRow
+impl Copy for lalia_contract::Recipients
 impl Copy for lalia_contract::Reduction
 impl Copy for lalia_contract::StampRule
 impl Copy for lalia_contract::UnreadCount
@@ -455,6 +470,7 @@ pub struct lalia_contract::Primary
 pub struct lalia_contract::Projection
 pub struct lalia_contract::Rank
 pub struct lalia_contract::RawEntryRow<'a>
+pub struct lalia_contract::Recipients
 pub struct lalia_contract::ReductionPlan<T>
 pub struct lalia_contract::StoreDamageRow
 pub struct lalia_contract::WindowCursor

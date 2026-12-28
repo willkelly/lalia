@@ -1,4 +1,4 @@
-use super::package::{Invalid, MAX_LEN, header, open, valid_name};
+use super::package::{Interface, Invalid, MAX_LEN, header, open, valid_name};
 use crate::signature_tests::{PLAIN, Signing, TOUCHED, signing};
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -60,6 +60,41 @@ fn only_the_original_bytes_read_back(tc: TestCase) {
     }
     object.push(0);
     assert!(open(&object).is_err(), "trailing byte");
+}
+
+#[test]
+fn the_signed_interface_selects_exactly_one_request() {
+    let key = author();
+    let publisher = key.publisher();
+    let draw = Interface::Drawing;
+    let text = draw.header(&publisher, "tasks", BODY).unwrap();
+    assert!(text.contains("\nlalia:panes/drawing\ndraw:home\n"));
+    let object = signed(&key, &text, BODY);
+    assert_eq!(draw.open(&object).unwrap().component, BODY);
+    let reduce = Interface::Reducing;
+    assert_eq!(reduce.open(&object).unwrap_err(), Invalid::Header);
+    let header_text = reduce.header(&publisher, "tasks", BODY).unwrap();
+    assert!(header_text.contains("\nlalia:panes/reducing\ndraw:home\n"));
+    let reducing = signed(&key, &header_text, BODY);
+    assert_eq!(reduce.open(&reducing).unwrap().component, BODY);
+    assert_eq!(draw.open(&reducing).unwrap_err(), Invalid::Header);
+    assert_eq!(open(&reducing).unwrap_err(), Invalid::Header);
+    assert_eq!(open(&object).unwrap_err(), Invalid::Header);
+    let filter = header(&publisher, "tasks", BODY).unwrap();
+    assert_eq!(
+        draw.open(&signed(&key, &filter, BODY)).unwrap_err(),
+        Invalid::Header
+    );
+    for wrong in [
+        text.replace("draw:home", "read+mark"),
+        text.replace("draw:home", "draw:home+read"),
+        text.replace("draw:home", "draw:other"),
+        text.replace("panes/drawing", "alerts/highlight"),
+    ] {
+        let object = signed(&key, &wrong, BODY);
+        assert!(draw.open(&object).is_err(), "drawing request");
+        assert!(open(&object).is_err(), "highlight request");
+    }
 }
 
 #[test]

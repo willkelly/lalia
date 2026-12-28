@@ -32,11 +32,12 @@ pub(super) const ROWS: [[&str; 5]; 11] = [
 /// In the long histories chance alone brings that.
 pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) {
     let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
-    // The newcomer's third commit is usually its first attestation. Other
-    // work can get there first, so the batch checks the row across all four.
+    // The newcomer saves the first Hello, then usually two introductions
+    // before its first attestation. Other work can get there first, so
+    // the batch checks the row across all four histories.
     let fault = auto::Fault {
         peer: 2,
-        after: 2,
+        after: 3,
         n: 1,
     };
     let changes = [

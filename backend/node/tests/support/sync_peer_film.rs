@@ -741,6 +741,10 @@ impl History {
             let plays = |row: &Option<FileRow>| {
                 loads(row) || row.as_ref().is_some_and(|r| r.bytes.may_be_read())
             };
+            // Seed 145, batch 7, history 16: a read error closes the socket
+            // and can release the last watch. Keep it through both checks,
+            // or the driver may rightly drop an unfinished download first.
+            let watch = p.node.hold_open_film(&film.key);
             let before = original();
             let mut rooms = ROOMS.into_iter();
             let reads = rooms.any(|r| r.a() == film.key.chat && p.model.reads(r, p.seed));
@@ -777,6 +781,7 @@ impl History {
                     state(p, &film.key)
                 );
             }
+            drop(watch);
             if plays(&before) && plays(&row) {
                 if bytes.is_some() {
                     self.features.films.open.push(film);

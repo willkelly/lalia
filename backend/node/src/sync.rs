@@ -2,8 +2,10 @@
 pub mod alerts;
 pub mod app;
 pub mod app_reader;
+pub mod app_writer;
 mod commands;
 mod commit;
+mod discord;
 mod facts;
 pub mod files;
 pub mod folders;
@@ -157,6 +159,8 @@ pub(crate) struct State {
     pub(crate) store: CoreStore,
     observer: observe::Observer,
     devices: Links,
+    /// Only the latest direct Hello of an active House can set this.
+    keeping: BTreeSet<DeviceId>,
     lists: Lists,
     pairs: pairs::Pairs,
     network_wake: watch::Sender<()>,
@@ -166,6 +170,7 @@ pub(crate) struct State {
     encryption: Option<X25519Secret>,
     cached_keys: Option<Arc<SenderKeyState>>,
     recovery_run: std::sync::Weak<recovery::Run>,
+    app_grant: app_writer::Permission,
     stream_id: [u8; 16],
     pub(crate) worker: RebuildWorker,
     pub(crate) work: work::Work,
@@ -181,6 +186,7 @@ pub(crate) struct State {
     /// Readers can notice a stop between pages without taking the writer.
     readers: tokio_util::sync::CancellationToken,
     catch_up: alerts::CatchUp,
+    discord: Option<discord::Choice>,
     /// This device's key signed an entry that this store did not write.
     elsewhere: bool,
 }
@@ -224,6 +230,7 @@ impl Node {
                 limits: setup.limits,
             };
             let path = setup.store.path.clone();
+            let house = setup.store.house;
             let mut store = match writer {
                 Some(writer) => CoreStore::open_locked(setup.store, config, writer)?,
                 None => CoreStore::open(setup.store, config)?,
@@ -235,10 +242,22 @@ impl Node {
                 registered: Arc::default(),
             };
             let trust = store.sync()?.shared_trust();
-            let files = Arc::new(files::Files::new(path.as_deref(), local, trust));
+            let mut keeping = BTreeSet::new();
+            for peer in trust.roster().known_devices() {
+                if network::is_house(trust.roster(), peer)
+                    && let Some((_, Some(list))) = store.last_hello(peer)?
+                    && list.keeps_files()
+                {
+                    keeping.insert(peer);
+                }
+            }
+            let mut files = files::Files::new(path.as_deref(), local, trust);
+            files.house = house.then(Default::default);
+            let files = Arc::new(files);
             let catch_up = alerts::CatchUp::new(store.arrival()?);
             let mut state = State {
                 observer: Default::default(),
+                keeping,
                 devices: Links::new(
                     local,
                     store.sync()?.trust().roster(),
@@ -254,6 +273,7 @@ impl Node {
                 encryption: setup.encryption,
                 cached_keys: None,
                 recovery_run: Default::default(),
+                app_grant: Default::default(),
                 stream_id,
                 worker: RebuildWorker::from_store(&store)?,
                 trust: watch::Sender::new(store.sync()?.shared_trust()),
@@ -268,8 +288,15 @@ impl Node {
                 stopped: false,
                 readers: tokio_util::sync::CancellationToken::new(),
                 catch_up,
+                discord: None,
                 elsewhere: false,
             };
+            if house {
+                state
+                    .devices
+                    .keeper
+                    .declare(lalia_proto::link::Capabilities::house());
+            }
             state.authority_changed(true);
             state.cached_keys = state.keys()?;
             state.mend_records()?;
@@ -563,6 +590,11 @@ impl Node {
         Ok(s.worker.read_marks(&s.store, a, end, arrival))
     }
 
+    pub fn seen_edits(&self, rows: Vec<(AudienceId, Vec<u8>, i64)>) -> Result<(), Ended> {
+        self.state.lock()?.store.seen_edits(rows);
+        Ok(())
+    }
+
     pub fn timeline_token(&self, a: AudienceId) -> Result<app::TimelineToken> {
         self.state.lock()?.timeline_token(a)
     }
@@ -590,10 +622,8 @@ impl Node {
             .lock()
             .map_err(|ended| WindowReadError::Store(ended.to_string()))?;
         let (page, _) = s.window_page::<F>(chat, item, part, limit)?;
-        Ok(app::Window {
-            page,
-            directory: s.directory(),
-        })
+        let directory = s.directory();
+        s.named_window::<F>(chat, page, directory)
     }
 }
 

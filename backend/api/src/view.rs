@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use lalia_node::origin::Origin;
-use lalia_node::sync::alerts::Facts;
 use lalia_node::sync::app::{Directory, Window};
 use lalia_node::sync::files::FileState;
 use lalia_node::{
@@ -26,7 +25,7 @@ pub(crate) trait View: FeatureDef {
     fn body(
         key: &[u8],
         item: ItemRowView,
-        names: &Directory,
+        window: &Window,
         network: NetworkId,
         me: MemberId,
         open: bool,
@@ -37,7 +36,7 @@ impl View for ChatFeature {
     fn body(
         key: &[u8],
         item: ItemRowView,
-        names: &Directory,
+        window: &Window,
         network: NetworkId,
         me: MemberId,
         _: bool,
@@ -49,7 +48,8 @@ impl View for ChatFeature {
         id(key)?;
         let data: ChatItemData =
             lalia_node::decode_cbor(&item.data).map_err(|_| "bad message data")?;
-        let facts = Facts::chat(names.roster(), Some(me), &data, item.after.as_deref());
+        let names = &window.directory;
+        let facts = window.facts(me, &data, &item);
         let other = item.status == ItemStatus::Shown && data.author != AuthorId::Member(me);
         let reaction = |(emoji, by): (String, Vec<AuthorId>)| ReactionViewDto {
             emoji,
@@ -81,6 +81,7 @@ impl View for ChatFeature {
                 text_newer: data.text_newer,
                 reply_to: item.after.as_deref().map(id).transpose()?,
                 names_me: other && facts.names_me,
+                mention_version: None,
                 answers_me: other && facts.answers_me,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
                 files: (data.files.iter())
@@ -132,11 +133,12 @@ impl View for NotesFeature {
     fn body(
         _: &[u8],
         item: ItemRowView,
-        names: &Directory,
+        window: &Window,
         _: NetworkId,
         _: MemberId,
         open: bool,
     ) -> Result<BodyDto, &'static str> {
+        let names = &window.directory;
         const BAD: &str = "bad note data";
         let data: NoteItemData = lalia_node::decode_cbor(&item.data).map_err(|_| BAD)?;
         let all = item.text.unwrap_or_default();
@@ -186,27 +188,46 @@ impl View for PersonalFeature {
     fn body(
         _: &[u8],
         item: ItemRowView,
-        _: &Directory,
+        _: &Window,
         _: NetworkId,
         _: MemberId,
         _: bool,
     ) -> Result<BodyDto, &'static str> {
         let PersonalPayload { setting, .. } =
             lalia_node::decode_cbor(&item.data).map_err(|_| "bad setting data")?;
-        let (chat, alert, dimmed, read) = match setting {
-            Setting::Alert(chat, level) => (chat, level.map(Into::into), None, None),
-            Setting::Mute(chat, on) => (chat, on.then_some(AlertLevelDto::Nothing), None, None),
-            Setting::Dim(chat, on) => (chat, None, Some(on), None),
-            Setting::Read(chat, _, count) => (chat, None, None, Some(count)),
+        let mut body = SettingBodyDto {
+            chat_id_hex: None,
+            discord_me: None,
+            alert: None,
+            dimmed: None,
+            read: None,
+        };
+        let chat = match setting {
+            Setting::Alert(chat, level) => {
+                body.alert = level.map(Into::into);
+                Some(chat)
+            }
+            Setting::Mute(chat, on) => {
+                body.alert = on.then_some(AlertLevelDto::Nothing);
+                Some(chat)
+            }
+            Setting::Dim(chat, on) => {
+                body.dimmed = Some(on);
+                Some(chat)
+            }
+            Setting::Read(chat, _, count) => {
+                body.read = Some(count);
+                Some(chat)
+            }
+            Setting::DiscordMe(writer) => {
+                body.discord_me = writer.map(|id| id.to_string());
+                None
+            }
             Setting::Unknown(_) => return Err("unknown setting"),
         };
+        body.chat_id_hex = chat.map(|id| hex::encode(id.as_bytes()));
         Ok(BodyDto {
-            setting: Some(SettingBodyDto {
-                chat_id_hex: hex::encode(chat.as_bytes()),
-                alert,
-                dimmed,
-                read,
-            }),
+            setting: Some(body),
             ..BodyDto::default()
         })
     }
@@ -281,7 +302,7 @@ pub(crate) fn item_row<F: View>(
     open: bool,
 ) -> ItemRowDto {
     let at = hex::encode(at.to_bytes());
-    let (key, place, view, author, entry, client_id, delivered) = match row {
+    let (key, place, view, author, entry, client_id, delivered, recipients) = match row {
         WindowRow::NotShown {
             nr,
             entry,
@@ -305,7 +326,10 @@ pub(crate) fn item_row<F: View>(
             entry,
             client_id,
             delivered,
-        } => (item_key, place, view, author, entry, client_id, delivered),
+            recipients,
+        } => (
+            item_key, place, view, author, entry, client_id, delivered, recipients,
+        ),
     };
     let (changed, unread) = (view.changed, view.unread);
     let damaged = |reason: &str| {
@@ -328,13 +352,17 @@ pub(crate) fn item_row<F: View>(
         return damaged("missing entry");
     };
     let names = &read.directory;
-    let show = || F::body(&key, view, names, network, me, open);
-    let body = match lalia_node::guarded(F::LABEL, &key, show) {
+    let show = || F::body(&key, view, read, network, me, open);
+    let mut body = match lalia_node::guarded(F::LABEL, &key, show) {
         Ok(Ok(body)) => body,
         Ok(Err(reason)) => return damaged(reason),
         Err(lalia_node::Failed) => return damaged(CANNOT_SHOW),
     };
     let mine = author == AuthorId::Member(me);
+    if let (Some(chat), Some((version, names))) = (&mut body.chat, recipients) {
+        chat.mention_version = (!mine && names && !chat.names_me && unread > 0).then_some(version);
+        chat.names_me = !mine && names;
+    }
     ItemRowDto {
         id: hex::encode(key),
         status,

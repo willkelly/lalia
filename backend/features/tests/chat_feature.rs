@@ -70,12 +70,14 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         action_id: "b1".into(),
     };
     let act_alice = lalia_contract::CommandContext {
+        originals: vec![],
         actor: &act_alice,
         stamp_ms: 0,
         sent_ms: 0,
         count: None,
     };
     let act_bob = lalia_contract::CommandContext {
+        originals: vec![],
         actor: &act_bob,
         stamp_ms: 0,
         sent_ms: 0,
@@ -96,6 +98,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         reactions: BTreeMap::new(),
         attachments: Vec::new(),
         mentions: Vec::new(),
+        edit_mentions: None,
         post_newer: false,
         text_newer: false,
         origin: None,
@@ -106,6 +109,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     deleted_mine.deleted = true;
 
     let edit_cmd = ChatCommand::Edit {
+        mentioned_member_ids: None,
         target,
         text: "hi".into(),
         link_preview: None,
@@ -131,6 +135,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
 
     // What the person saw is compared last, and only if it would be lost.
     let over = |text: &str, seen: &str| ChatCommand::Edit {
+        mentioned_member_ids: None,
         target,
         text: text.into(),
         link_preview: None,
@@ -357,6 +362,7 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
         event_id: EventId::from_bytes([2; 16]),
     };
     let edit_a = ChatCommand::Edit {
+        mentioned_member_ids: None,
         target,
         text: "same".into(),
         link_preview: None,
@@ -364,6 +370,7 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
         base: None,
     };
     let edit_b = ChatCommand::Edit {
+        mentioned_member_ids: None,
         target,
         text: "same".into(),
         link_preview: Some(LinkPreview {
@@ -526,6 +533,7 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
         ..Changing::default()
     };
     let edit = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 2_000,
         target,
         text: "b".into(),
@@ -549,18 +557,14 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
         event_key: EventKey::of(&[1; 32]),
         action_id: "a".into(),
     };
-    let context = lalia_contract::CommandContext {
+    let at = |stamp_ms| lalia_contract::CommandContext {
+        originals: vec![],
         actor: &actor,
-        stamp_ms: 3_000,
-        sent_ms: 3_000,
+        stamp_ms,
+        sent_ms: stamp_ms,
         count: None,
     };
-    let first = lalia_contract::CommandContext {
-        stamp_ms: 1_000,
-        sent_ms: 1_000,
-        ..context
-    };
-    let DecideResult::Write(post) = ChatFeature::decide(None, None, &first, &mirror) else {
+    let DecideResult::Write(post) = ChatFeature::decide(None, None, &at(1_000), &mirror) else {
         panic!("the bridge could not post");
     };
     test_payload::written::<ChatPayload>(&post);
@@ -570,13 +574,14 @@ fn an_older_bridge_drops_nothing_from_an_edit_of_a_newer_one() {
             ChatFeature::add(&mut state, &entry(device, 1, last));
         }
         let command = ChatCommand::Edit {
+            mentioned_member_ids: None,
             target,
             text: "c".into(),
             link_preview: None,
             origin: Some(Box::default()),
             base: None,
         };
-        let payload = match ChatFeature::decide(Some(&state), None, &context, &command) {
+        let payload = match ChatFeature::decide(Some(&state), None, &at(3_000), &command) {
             DecideResult::Write(payload) => payload,
             DecideResult::Refuse(why) => return Err(why),
         };
@@ -632,6 +637,7 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     };
     let edit = |link_preview| {
         encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 2_000,
             target: MessageRef {
                 device: DeviceId::from_bytes([1; 32]),
@@ -701,10 +707,10 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     assert_eq!(flags(&[plain.clone(), newer, edit(None)]), (false, false));
     assert_eq!(flags(&[null(plain.clone(), 31), edit(None)]), (true, false));
     assert_eq!(
-        flags(&[plain.clone(), null(edit(None), 32)]),
+        flags(&[plain.clone(), null(edit(None), 33)]),
         (false, false)
     );
-    assert!(!says_newer(&[later(plain, 32), later(edit(None), 32)]));
+    assert!(!says_newer(&[later(plain, 32), later(edit(None), 33)]));
 }
 
 #[test]
@@ -771,6 +777,7 @@ fn a_poll_that_is_half_understood_takes_no_votes() {
         post_newer: newer,
         text_newer: false,
         mentions: Vec::new(),
+        edit_mentions: None,
         poll: Some(PollView {
             choices: vec!["a".into(), "b".into()],
             most: 1,
@@ -789,6 +796,7 @@ fn a_poll_that_is_half_understood_takes_no_votes() {
         action_id: "a".into(),
     };
     let context = lalia_contract::CommandContext {
+        originals: vec![],
         actor: &actor,
         stamp_ms: 0,
         sent_ms: 0,

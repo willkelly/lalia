@@ -260,6 +260,8 @@ struct EditWire {
     /// As in a post.
     #[n(4)]
     origin: Option<Box<Changing>>,
+    #[n(32)]
+    mentioned_member_ids: Option<Vec<MemberId>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
@@ -340,6 +342,8 @@ pub enum ChatPayload {
         link_preview: Option<LinkPreview>,
         /// The changing part, all of it.
         origin: Option<Box<Changing>>,
+        /// Absent keeps the post's names. An empty list clears them.
+        mentioned_member_ids: Option<Vec<MemberId>>,
     },
     Withdraw {
         posted_time_ms: i64,
@@ -410,6 +414,7 @@ impl<C> Encode<C> for ChatPayload {
                 text,
                 link_preview,
                 origin,
+                mentioned_member_ids,
             } => {
                 e.array(2)?.u32(1)?;
                 EditWire {
@@ -418,6 +423,7 @@ impl<C> Encode<C> for ChatPayload {
                     text: text.clone(),
                     link_preview: link_preview.clone(),
                     origin: origin.clone(),
+                    mentioned_member_ids: mentioned_member_ids.clone(),
                 }
                 .encode(e, ctx)
             }
@@ -527,6 +533,7 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     text: w.text,
                     link_preview: w.link_preview,
                     origin: w.origin,
+                    mentioned_member_ids: w.mentioned_member_ids,
                 })
             }
             2 => {

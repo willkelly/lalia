@@ -241,6 +241,7 @@ pub async fn contact(node: &Arc<Node>) -> (DuplexStream, DuplexStream) {
         start: [7; 16],
         version: 2,
         body_hash: [9; 32],
+        capabilities: None,
     };
     write.write_all(&hello.encode().unwrap()).await.unwrap();
     assert!(matches!(

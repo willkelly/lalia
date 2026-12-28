@@ -3,7 +3,9 @@
 use super::{facts::Observation as O, *};
 use crate::device_links::{self, Notification, Presence};
 use crate::link_io::{Socket, Streams};
-use lalia_proto::link::{Action as Step, Failure, Frame, Handle};
+use lalia_proto::link::{Action as Step, Capabilities, Failure, Frame, Handle};
+use lalia_proto::roster::RosterState;
+use lalia_proto::service::HouseLine;
 use lalia_proto::sync::discovery::{AnswerFrame, Reply};
 use lalia_proto::sync::pair::{Event, Reason};
 use lalia_proto::sync::{Head, Network};
@@ -13,6 +15,11 @@ use std::sync::Weak;
 use std::task::{Poll, ready};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
+
+pub(super) fn is_house(roster: &RosterState, peer: DeviceId) -> bool {
+    roster.is_device_active(peer)
+        && roster.device_owner(peer) == Some(HouseLine::member(roster.network_id(), peer))
+}
 
 impl Node {
     /// Apply session changes under the writer. A new peer start
@@ -26,7 +33,18 @@ impl Node {
         let before = s.store.observe_state(false);
         let result = apply(&mut s.devices, &mut change);
         if let Some((h, change)) = change {
-            if matches!(change, device_links::Change::Connected) {
+            if let device_links::Change::Connected(list) = change {
+                let now = s.clock.now_ms();
+                if let Err(error) = s.store.remember_hello(h.peer, now, list.as_ref()) {
+                    tracing::error!(?error, "cannot save device capabilities");
+                }
+                if list.as_ref().is_some_and(Capabilities::keeps_files)
+                    && is_house(s.store.sync().expect("sync store").trust().roster(), h.peer)
+                {
+                    s.keeping.insert(h.peer);
+                } else {
+                    s.keeping.remove(&h.peer);
+                }
                 s.work_ready();
             }
             s.contact_changed(h.peer);

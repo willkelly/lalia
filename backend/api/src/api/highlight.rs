@@ -1030,6 +1030,7 @@ mod tests {
         let items: Vec<_> = (1..=10_000)
             .map(|nr| NewItem {
                 nr,
+                linked: None,
                 at: (nr, vec![0; 64]),
                 facts: Facts {
                     names_me: false,

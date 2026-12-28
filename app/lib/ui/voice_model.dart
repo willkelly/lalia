@@ -142,12 +142,12 @@ extension VoiceControls on UiState {
     };
   }
 
-  String? get outgoingProblem {
+  ({String words, bool warning})? get outgoingProblem {
     if (mic != MicShown.listening || _capturing > _micOpening) return null;
     return switch (voice?.mine?.outgoing) {
-      VoiceOutgoingDto.alone => 'Nobody else here',
-      VoiceOutgoingDto.noConnection => 'No connection',
-      VoiceOutgoingDto.stopped => 'Sound stopped',
+      VoiceOutgoingDto.alone => (words: 'Nobody else here', warning: false),
+      VoiceOutgoingDto.noConnection => (words: 'No connection', warning: true),
+      VoiceOutgoingDto.stopped => (words: 'Sound stopped', warning: true),
       _ => null,
     };
   }

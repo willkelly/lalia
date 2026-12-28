@@ -18,6 +18,55 @@ use crate::wire::MAX_RECORD_BYTES;
 pub const MAX_FRAME_BYTES: usize = MAX_RECORD_BYTES + 4096;
 pub const MAX_SENT_FRAME_BYTES: usize = MAX_RECORD_BYTES + 77;
 
+/// A device's own declaration, never a grant. Keep unknown pairs so a
+/// later reader can use the last Hello even if that device is offline.
+/// For every ID, higher revisions include all promises of lower revisions.
+/// A change that drops a promise needs a new ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capabilities(Vec<(u64, u64)>);
+
+impl Capabilities {
+    // 1 and 2 are reserved for shared lists and groups.
+    const KEEP_FILES: u64 = 3;
+
+    pub fn house() -> Self {
+        Self(vec![(Self::KEEP_FILES, 1)])
+    }
+
+    pub fn keeps_files(&self) -> bool {
+        self.0
+            .iter()
+            .any(|&(id, rev)| id == Self::KEEP_FILES && rev >= 1)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        minicbor::to_vec(&self.0).expect("encoding integer pairs into a Vec")
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        if raw.len() > 512 {
+            return None;
+        }
+        let mut input = Decoder::new(raw);
+        let count = input.array().ok()??;
+        if count > 32 {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for _ in 0..count {
+            if input.array().ok()? != Some(2) {
+                return None;
+            }
+            pairs.push((input.u64().ok()?, input.u64().ok()?));
+        }
+        pairs.sort_unstable();
+        if input.position() != raw.len() || pairs.windows(2).any(|p| p[0].0 == p[1].0) {
+            return None;
+        }
+        Some(Self(pairs))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     Hello {
@@ -25,6 +74,7 @@ pub enum Frame {
         start: [u8; 16],
         version: u64,
         body_hash: [u8; 32],
+        capabilities: Option<Capabilities>,
     },
     Presence {
         start: [u8; 16],
@@ -99,13 +149,19 @@ impl Frame {
                 start,
                 version,
                 body_hash,
+                capabilities,
             } => {
-                out.u8(0)?.u8(2)?.map(4)?;
+                out.u8(0)?
+                    .u8(2)?
+                    .map(4 + u64::from(capabilities.is_some()))?;
                 out.u8(0)?.encode(network)?;
                 out.u8(1)?.bytes(start)?;
                 // Key 2 was the sender's clock. Do not use it again.
                 out.u8(3)?.u64(*version)?;
                 out.u8(4)?.bytes(body_hash)?;
+                if let Some(list) = capabilities {
+                    out.u8(5)?.encode(&list.0)?;
+                }
             }
             Self::Presence {
                 start,
@@ -149,6 +205,7 @@ impl Frame {
                     start: body.get::<ByteArray<16>>(1)?.into(),
                     version: body.get(3)?,
                     body_hash: body.get::<ByteArray<32>>(4)?.into(),
+                    capabilities: body.raw(5).ok().and_then(Capabilities::decode),
                 })
             }
             1 => {

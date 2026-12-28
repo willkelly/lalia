@@ -191,6 +191,14 @@ impl<'a> FoldStmts<'a> {
         if feature == FeatureLabel::Folders {
             corrected |= crate::folders::correct(tx, chat, item_key, shown)?;
         }
+        if tx.house
+            && feature == FeatureLabel::Chat
+            && chat.is_channel_id()
+            && (!shown.files.is_empty() || shown.view.status == lalia_contract::ItemStatus::Deleted)
+            && crate::changes::is_readable(tx, chat)?
+        {
+            corrected |= crate::house::sources(tx, chat, item_key, shown)?;
+        }
         if shown.files.is_empty() && !self.found {
             return Ok(corrected);
         }
@@ -301,9 +309,7 @@ impl<'a> FoldStmts<'a> {
                     view,
                     primary,
                     effect,
-                    files: _,
-                    named_by: _,
-                    placed_by: _,
+                    ..
                 }),
             ) => {
                 let effect = effect.as_ref().map(encode).transpose()?;
@@ -503,6 +509,33 @@ pub(crate) fn refold_items_tx<'a>(
         }
         // A row that is there stays until a rebuild.
         let alone = history.rows.iter().find(|row| row.item.is_none());
+        if changes.watch_edits && feat == FeatureLabel::Chat && alone.is_none() {
+            changes.edited(chat, key, shown.as_ref(), new.arrived, |post, role| {
+                // A correction which keeps a name must not create another
+                // unread reason, even after restart. Fold just the original
+                // and the creator's last edit before this batch.
+                let Some(original) = history.rows.iter().find(|r| r.nr == post) else {
+                    return Ok(false);
+                };
+                let mut added = false;
+                let none = crate::effective::creator_entries(
+                    tx,
+                    chat,
+                    feat,
+                    key,
+                    role,
+                    new.arrived,
+                    |prior| {
+                        let pair = [original.as_raw(), prior];
+                        if let Ok(Some(old)) = registry.fold_item(feat, key, &pair, local_author) {
+                            added = old.recipients.is_none_or(|r| !r.named);
+                        }
+                        false
+                    },
+                )?;
+                Ok(none || added)
+            })?;
+        }
         stmts.upsert(tx, chat, feat, key, (shown, alone), changes)?;
     }
     Ok(())

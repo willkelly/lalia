@@ -231,6 +231,14 @@ pub struct Member {
     pub encryption: X25519Secret,
 }
 
+/// Only House may keep channel files. Only the app collects edit alerts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    App,
+    House { keep: bool },
+    Peer,
+}
+
 impl Member {
     /// Existing databases only. SQLite may recover its own WAL and sidecars.
     pub fn has_roster(&self, writer: &Writer) -> Result<bool> {
@@ -264,6 +272,7 @@ impl Member {
         offer: Option<Offer>,
         clock: Arc<dyn Clock>,
         screen: Arc<dyn lalia_screen::Screen>,
+        opening: Opening,
     ) -> Result<Arc<Node>> {
         let (relays, port, peers) = match reach {
             Reach::Relays(relays) => {
@@ -285,8 +294,10 @@ impl Member {
         });
         // It receives every packet, so it must not run where calls wait.
         let (endpoint, transport) = crate::tasks::network().spawn(recipe.open()).await??;
+        let mut store = CoreConfig::persistent(writer.path(), builtin_features());
+        store.house = matches!(opening, Opening::House { keep: true });
         let setup = Setup {
-            store: CoreConfig::persistent(writer.path(), builtin_features()),
+            store,
             limits: Limits::default(),
             network: self.network,
             service: self.service,
@@ -310,6 +321,9 @@ impl Member {
                     s.store.sync()?.trust().roster().body_hash().is_some(),
                     "missing roster"
                 );
+                if opening == Opening::App {
+                    s.store.watch_edits();
+                }
                 Ok(())
             })
             .await

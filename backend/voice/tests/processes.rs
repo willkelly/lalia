@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use lalia_node::SystemClock;
 use lalia_node::sync::Node;
-use lalia_node::sync::profile::{Member, Reach, Writer};
+use lalia_node::sync::profile::{Member, Opening, Reach, Writer};
 use lalia_node::voice::{self, Mic, Sound, View};
 use lalia_proto::ids::NetworkId;
 use lalia_proto::roster::{AudienceKind, Role};
@@ -308,7 +308,14 @@ async fn open(dir: &Path, seed: u8, ports: Vec<u16>) -> Arc<Node> {
     };
     let writer = Writer::acquire(&dir.join(format!("{seed}.sqlite3"))).unwrap();
     let (clock, screen) = (Arc::new(SystemClock), Arc::new(NoScreen));
-    let open = member.open(writer, reach, Some(roster.into()), clock, screen);
+    let open = member.open(
+        writer,
+        reach,
+        Some(roster.into()),
+        clock,
+        screen,
+        Opening::Peer,
+    );
     open.await.unwrap()
 }
 

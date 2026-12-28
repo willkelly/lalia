@@ -5,6 +5,7 @@ use super::*;
 use lalia_node::{AlertLevel, PersonalCommand, PersonalPayload};
 use lalia_proto::personal::Setting as Wire;
 use lalia_proto::wire::decode;
+use std::num::NonZeroU64;
 
 #[derive(Clone)]
 pub struct Request {
@@ -20,6 +21,7 @@ const LEVELS: [AlertLevel; 3] = [
     AlertLevel::Mentions,
     AlertLevel::Everything,
 ];
+const WRITERS: [Option<NonZeroU64>; 3] = [None, NonZeroU64::new(42), NonZeroU64::new(u64::MAX)];
 
 fn level(number: Option<u8>) -> Option<AlertLevel> {
     number.map(|n| LEVELS[usize::from(n)])
@@ -31,6 +33,7 @@ fn expected(setting: Setting) -> PersonalPayload {
         Value::Alert(n) => Wire::Alert(c, level(n)),
         Value::Dim(b) => Wire::Dim(c, b),
         Value::Read(device, count) => Wire::Read(c, device, count),
+        Value::DiscordMe(writer) => Wire::DiscordMe(writer),
     };
     PersonalPayload {
         stamp_ms: setting.stamp,
@@ -52,7 +55,7 @@ pub fn fact(audience: AudienceId, id: MessageRef, setting: Setting) -> Fact<Payl
 
 // The inverse of `fact`. The model writes the expected bytes itself, so a
 // field that it does not know about fails here.
-pub fn meaning(bytes: &[u8]) -> Setting {
+fn meaning(audience: AudienceId, bytes: &[u8]) -> Setting {
     let PersonalPayload { stamp_ms, setting } = decode(bytes).unwrap();
     let (chat, value) = match &setting {
         Wire::Alert(chat, level) => {
@@ -63,6 +66,7 @@ pub fn meaning(bytes: &[u8]) -> Setting {
         Wire::Mute(..) => unreachable!("nobody writes this any more"),
         Wire::Dim(chat, on) => (*chat, Value::Dim(*on)),
         Wire::Read(chat, device, count) => (*chat, Value::Read(*device, *count)),
+        Wire::DiscordMe(writer) => (audience, Value::DiscordMe(*writer)),
         Wire::Unknown(_) => unreachable!("an unknown setting has no slot"),
     };
     let setting = Setting {
@@ -86,7 +90,7 @@ pub fn silences(payload: &[u8]) -> bool {
 pub fn unsilencing(id: Id, first: &Fact<Payload>) -> Fact<Payload> {
     let setting = Setting {
         value: Value::Alert(None),
-        ..meaning(&first.value)
+        ..meaning(id.0, &first.value)
     };
     fact(id.0, id.1, setting)
 }
@@ -113,7 +117,13 @@ fn slots_in(tape: &Inputs, audience: AudienceId, order: Order) -> personal::Slot
     personal::fold(
         of_feature(tape, FeatureLabel::Personal)
             .filter(|(id, _, value)| id.0 == audience && !PersonalFeature::later(value))
-            .map(|((_, id), _, value)| (order.rank(id), fixture_author(id.device), meaning(value))),
+            .map(|((_, id), _, value)| {
+                (
+                    order.rank(id),
+                    fixture_author(id.device),
+                    meaning(audience, value),
+                )
+            }),
     )
 }
 
@@ -124,6 +134,7 @@ impl EncodeRequest for PersonalFeature {
             Field::Alert => "alert",
             Field::Dim => "dim",
             Field::Read(_) => "read",
+            Field::DiscordMe => "discord-me",
         };
         (request.audience, operation.into(), request.action.clone())
     }
@@ -133,6 +144,7 @@ impl EncodeRequest for PersonalFeature {
             Value::Alert(n) => PersonalCommand::SetAlert(c, level(n)),
             Value::Dim(b) => PersonalCommand::SetDim(c, b),
             Value::Read(device, count) => PersonalCommand::MarkRead(c, device, count),
+            Value::DiscordMe(writer) => PersonalCommand::SetDiscordMe(writer),
         };
         with_base(
             CommandRequest {
@@ -158,6 +170,7 @@ names!(COMMANDS, name_command, PersonalCommand, {
     PersonalCommand::SetAlert(..) => "alert",
     PersonalCommand::SetDim(..) => "dim",
     PersonalCommand::MarkRead(..) => "read",
+    PersonalCommand::SetDiscordMe(_) => "discord-me",
 });
 impl Exchange for PersonalFeature {
     const NEVER: &'static [(&'static str, &'static str)] = &[
@@ -173,6 +186,7 @@ impl Exchange for PersonalFeature {
         rule("alert", Reference::Slot, &["value", "chat"]),
         rule("dim", Reference::Slot, &["value", "chat"]),
         rule("read", Reference::Slot, &["value", "chat", "writer"]),
+        rule("discord-me", Reference::Slot, &["value"]),
     ];
     fn command(command: &PersonalCommand) -> &'static str {
         name_command(command)
@@ -187,7 +201,7 @@ impl Exchange for PersonalFeature {
         // Half of the time it changes a setting that exists.
         let old: Vec<_> = slots(seen, audience).into_values().collect();
         let old = pick.of(&old).filter(|_| pick.next(2) == 0);
-        let kind = pick.next(4);
+        let kind = pick.next(5);
         let on = pick.next(2) == 1;
         let level = [None, Some(0), Some(1), Some(2)][pick.next(4)];
         let mut chat = old.map_or_else(|| pick.of(rooms).unwrap(), |s| s.chat);
@@ -201,6 +215,10 @@ impl Exchange for PersonalFeature {
         let read = pick.of(&posts);
         let more = i64::from(pick.next(4) == 0);
         let value = match (old.map(|s| s.value), kind, read) {
+            (Some(Value::DiscordMe(_)), ..) | (None, 4, _) => {
+                chat = audience;
+                Value::DiscordMe(WRITERS[pick.next(WRITERS.len())])
+            }
             (Some(Value::Read(device, count)), ..) => Value::Read(device, count + more),
             (Some(Value::Dim(_)), ..) => Value::Dim(on),
             (Some(Value::Alert(_)), ..) => Value::Alert(level),
@@ -221,7 +239,7 @@ impl Exchange for PersonalFeature {
         }
     }
     fn again(fact: &Fact<Payload>, _: bool) -> Request {
-        let Setting { chat, value, .. } = meaning(&fact.value);
+        let Setting { chat, value, .. } = meaning(fact.id.0, &fact.value);
         Request {
             audience: fact.id.0,
             action: hex::encode(fact.id.1.event_id.as_bytes()),
@@ -240,6 +258,11 @@ impl Exchange for PersonalFeature {
                 .collect(),
             Value::Dim(on) => vec![Value::Dim(!on)],
             Value::Read(device, count) => vec![Value::Read(device, count + 1)],
+            Value::DiscordMe(was) => WRITERS
+                .into_iter()
+                .filter(|&writer| writer != was)
+                .map(Value::DiscordMe)
+                .collect(),
         };
         let other = |value| Request {
             value,
@@ -249,6 +272,9 @@ impl Exchange for PersonalFeature {
             .into_iter()
             .map(|v| ("value", other(v), false))
             .collect();
+        if matches!(req.value, Value::DiscordMe(_)) {
+            return changes;
+        }
         let mut chat = req.clone();
         chat.chat = seed_aud(if req.chat == seed_aud(99) { 98 } else { 99 });
         changes.push(("chat", chat, false));
@@ -363,6 +389,7 @@ pub fn effects(tape: &Inputs, audience: AudienceId) -> sql::Settings {
             Value::Read(device, count) => {
                 settings.marks.insert((chat, device), count);
             }
+            Value::DiscordMe(_) => {}
         }
     }
     settings

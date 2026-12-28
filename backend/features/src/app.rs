@@ -1,16 +1,119 @@
 //! One opaque operation per item. No operation can change another item.
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
-    ItemStatus, checked_stamp,
+    ItemStatus, checked_stamp, default_item_key,
 };
-use lalia_proto::app::{Read, Root, read};
+use lalia_proto::app::{Cause, Operation, Read, Root, read};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 use minicbor::{Decode, Encode, bytes::ByteVec};
-use std::convert::Infallible;
 
 pub struct AppFeature;
+
+const BODY_LIMIT: usize = 1024;
+
+/// A native action. Only the package gives the child kinds their meaning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppCommand {
+    pub package: Vec<u8>,
+    pub format: u32,
+    pub cause: Cause,
+    pub action: AppAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppAction {
+    Start,
+    Apply {
+        root: Root,
+        kind: u32,
+        target: Option<Box<Root>>,
+        value: AppValue,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppValue {
+    None,
+    Checked(bool),
+    Text(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppRefuse {
+    Limited,
+    TooLarge,
+    Invalid,
+    Unavailable,
+}
+
+impl std::fmt::Display for AppRefuse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Limited => "This permission allows 30 changes a minute and 300 in 24 hours.",
+            Self::TooLarge => "This change is over 1,024 bytes once encoded.",
+            Self::Invalid => "This change could not be encoded.",
+            Self::Unavailable => "This action is no longer available.",
+        })
+    }
+}
+
+impl AppCommand {
+    /// Check the final encoding before accepting text. A reference, the
+    /// array around it and the text header all share the same byte budget.
+    pub fn body(&self) -> Result<Vec<u8>, AppRefuse> {
+        let AppAction::Apply { target, value, .. } = &self.action else {
+            return Ok(Vec::new());
+        };
+        fn with_target<T: Encode<()>>(
+            target: Option<&Root>,
+            value: T,
+        ) -> Result<Vec<u8>, AppRefuse> {
+            match target {
+                Some(id) => encode(&(id, value)),
+                None => encode(&value),
+            }
+            .map_err(|_| AppRefuse::Invalid)
+        }
+        let target = target.as_deref();
+        let bytes = match value {
+            AppValue::None => with_target(target, None::<bool>),
+            AppValue::Checked(v) => with_target(target, *v),
+            AppValue::Text(t) if t.len() > BODY_LIMIT => return Err(AppRefuse::TooLarge),
+            AppValue::Text(t) => with_target(target, t.as_str()),
+        }?;
+        if bytes.len() > BODY_LIMIT {
+            return Err(AppRefuse::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    fn payload(&self, stamp_ms: i64) -> Result<Vec<u8>, AppRefuse> {
+        let (root, kind) = match self.action {
+            AppAction::Start => (None, 0),
+            AppAction::Apply { root, kind, .. } => (Some(root), kind),
+        };
+        if self.package.len() > 64 {
+            return Err(AppRefuse::Invalid);
+        }
+        let body = self.body()?;
+        let op = Operation {
+            stamp_ms,
+            package: &self.package,
+            format: self.format,
+            kind,
+            body: &body,
+            root,
+            cause: Some(self.cause),
+        };
+        let bytes = encode(&op).map_err(|_| AppRefuse::Invalid)?;
+        if read(&bytes) != Read::Known(op) {
+            return Err(AppRefuse::Invalid);
+        }
+        Ok(bytes)
+    }
+}
 
 /// The author's identity comes from admission. Oversized bodies stay in
 /// their original entries; a missing body is never an empty operation.
@@ -37,9 +140,11 @@ pub struct AppItem {
 impl FeatureDef for AppFeature {
     type State = AppItem;
     type Decoded = ();
-    type Command = Infallible;
-    type Refuse = Infallible;
+    type Command = AppCommand;
+    type Refuse = AppRefuse;
     const LABEL: FeatureLabel = FeatureLabel::App;
+    const COUNTS_CREATES: bool = false;
+    const NEEDS_GRANT: bool = true;
     const VIEW_VERSION: u32 = 0x3c6d8b27;
 
     fn aim(payload: &[u8]) -> (ItemAim, i64, ()) {
@@ -74,7 +179,7 @@ impl FeatureDef for AppFeature {
             kind: op.kind,
             root: op.root,
             size: u64::try_from(op.body.len()).ok()?,
-            body: (op.body.len() <= 1024).then(|| op.body.to_vec().into()),
+            body: (op.body.len() <= BODY_LIMIT).then(|| op.body.to_vec().into()),
         })
     }
 
@@ -94,24 +199,64 @@ impl FeatureDef for AppFeature {
         }
     }
 
-    fn command_op(cmd: &Infallible) -> &'static str {
-        match *cmd {}
+    fn command_op(_: &AppCommand) -> &'static str {
+        "app"
     }
 
-    fn command_target(cmd: &Infallible) -> CommandTarget {
-        match *cmd {}
+    fn command_target(cmd: &AppCommand) -> CommandTarget {
+        match cmd.action {
+            AppAction::Start => CommandTarget::New {
+                draft_scope: vec![],
+            },
+            AppAction::Apply { root, .. } => {
+                CommandTarget::NewOn(default_item_key(root.device, root.event))
+            }
+        }
     }
 
-    fn command_fingerprint(cmd: &Infallible) -> Result<Vec<u8>, Infallible> {
-        match *cmd {}
+    fn command_fingerprint(cmd: &AppCommand) -> Result<Vec<u8>, AppRefuse> {
+        // The exact fields that will be signed, independent of the clock.
+        cmd.payload(0)
+    }
+
+    fn command_originals(cmd: &AppCommand) -> Vec<Root> {
+        match &cmd.action {
+            AppAction::Start => vec![],
+            AppAction::Apply { root, target, .. } => std::iter::once(*root)
+                .chain(target.as_deref().copied())
+                .collect(),
+        }
     }
 
     fn decide(
-        _: Option<&AppItem>,
-        _: Option<&AppItem>,
-        _: &CommandContext<'_>,
-        cmd: &Infallible,
-    ) -> DecideResult<Infallible> {
-        match *cmd {}
+        now: Option<&AppItem>,
+        base: Option<&AppItem>,
+        context: &CommandContext<'_>,
+        cmd: &AppCommand,
+    ) -> DecideResult<AppRefuse> {
+        if context.count.is_some() || base.is_some() || cmd.cause != Cause::Click {
+            return DecideResult::Refuse(AppRefuse::Unavailable);
+        }
+        // An earlier operation's cause and kind confer no authority.
+        let belongs = |bytes: &[u8], parent| {
+            matches!(read(bytes), Read::Known(op)
+                if op.root == parent && op.package == cmd.package
+                    && op.format == cmd.format && op.body.len() <= BODY_LIMIT)
+        };
+        match (&cmd.action, now, context.originals.as_slice()) {
+            (AppAction::Start, None, []) => {}
+            (AppAction::Apply { root, target, .. }, Some(_), [first, rest @ ..])
+                if belongs(first, None)
+                    && match (target, rest) {
+                        (None, []) => true,
+                        (Some(_), [line]) => belongs(line, Some(*root)),
+                        _ => false,
+                    } => {}
+            _ => return DecideResult::Refuse(AppRefuse::Unavailable),
+        }
+        match cmd.payload(context.stamp_ms) {
+            Ok(bytes) => DecideResult::Write(bytes),
+            Err(why) => DecideResult::Refuse(why),
+        }
     }
 }

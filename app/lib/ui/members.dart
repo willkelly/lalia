@@ -30,7 +30,7 @@ import 'person_row.dart';
 import 'theme.dart';
 
 class _Entry {
-  _Entry(this.account, this.devices, UiState state) {
+  _Entry(this.account, this.devices, UiState state, this.keepsFiles) {
     final hints = state.core.networkNames;
     final representative = state.memberEndpoint(devices);
     name = state.memberName(representative);
@@ -41,6 +41,7 @@ class _Entry {
 
   final String? account;
   final List<String> devices;
+  final bool keepsFiles;
   String get identity => account ?? devices.single;
   late final String key;
   late final String name;
@@ -65,6 +66,10 @@ List<_Entry> _directory(UiState state) {
   // Only older cores need the fallback. Even an empty roster supersedes
   // historical names, routes and our own endpoint. Never use chat authors.
   final members = core.networkMembers;
+  final keeping = {
+    for (final d in core.devices)
+      if (d.active && d.keepsFiles && members?[d.id] == d.member) d.id,
+  };
   final endpoints =
       members?.keys ??
       {?core.localEndpoint, ...core.networkNames.keys, ...core.routes.keys};
@@ -76,7 +81,12 @@ List<_Entry> _directory(UiState state) {
   }
   final entries = [
     for (final group in groups.entries)
-      _Entry(group.key.$1, group.value, state),
+      _Entry(
+        group.key.$1,
+        group.value,
+        state,
+        group.value.any(keeping.contains),
+      ),
   ];
   return entries..sort((a, b) {
     if (a.own != b.own) return a.own ? -1 : 1;
@@ -793,6 +803,14 @@ class _MemberListState extends State<MemberList> {
               ),
           ],
         ),
+        if (entry.keepsFiles)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: Lalia.gap),
+            child: Text(
+              'Keeps files people send, even after the message is deleted.',
+              style: _detail,
+            ),
+          ),
         if (open) ...[
           if (entry.account case final id? when !directory.friends)
             _identifier('Account ID', id),

@@ -26,6 +26,7 @@ pub enum Field {
     Alert,
     Dim,
     Read(DeviceId),
+    DiscordMe,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +36,7 @@ pub enum Value {
     Dim(bool),
     /// Seen up to this count of the device.
     Read(DeviceId, i64),
+    DiscordMe(Option<std::num::NonZeroU64>),
 }
 
 impl Value {
@@ -43,6 +45,7 @@ impl Value {
             Self::Alert(_) => Field::Alert,
             Self::Dim(_) => Field::Dim,
             Self::Read(device, _) => Field::Read(device),
+            Self::DiscordMe(_) => Field::DiscordMe,
         }
     }
 }
@@ -60,6 +63,7 @@ impl Setting {
             Value::Alert(_) => b"alert/".as_slice(),
             Value::Dim(_) => b"dim/",
             Value::Read(..) => b"read/",
+            Value::DiscordMe(_) => return b"discord-me".to_vec(),
         };
         let mut slot = [prefix, self.chat.as_bytes()].concat();
         if let Value::Read(device, _) = self.value {
@@ -75,21 +79,32 @@ impl Setting {
         use lalia_proto::wire::encode;
         let mut out = vec![0xa2, 0];
         out.extend(encode(&self.stamp).unwrap());
-        let tag = match self.value {
-            Value::Alert(_) => 5,
-            Value::Dim(_) => 1,
-            Value::Read(..) => 3,
+        let chat = |out: &mut Vec<u8>, tag| {
+            let fields = 0x80 + if tag == 3 { 3 } else { 2 };
+            out.extend([1, 0x82, tag, fields, 0x58, 32]);
+            out.extend(self.chat.as_bytes());
         };
-        let fields = 0x80 + if tag == 3 { 3 } else { 2 };
-        out.extend([1, 0x82, tag, fields, 0x58, 32]);
-        out.extend(self.chat.as_bytes());
         match self.value {
-            Value::Alert(level) => out.push(level.unwrap_or(0xf6)),
-            Value::Dim(on) => out.push(if on { 0xf5 } else { 0xf4 }),
+            Value::Alert(level) => {
+                chat(&mut out, 5);
+                out.push(level.unwrap_or(0xf6));
+            }
+            Value::Dim(on) => {
+                chat(&mut out, 1);
+                out.push(if on { 0xf5 } else { 0xf4 });
+            }
             Value::Read(device, count) => {
+                chat(&mut out, 3);
                 out.extend([0x58, 32]);
                 out.extend(device.as_bytes());
                 out.extend(encode(&count).unwrap());
+            }
+            Value::DiscordMe(writer) => {
+                out.extend([1, 0x82, 6]);
+                match writer {
+                    Some(id) => out.extend(encode(&id.get()).unwrap()),
+                    None => out.push(0xf6),
+                }
             }
         }
         out

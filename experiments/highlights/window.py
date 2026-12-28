@@ -73,7 +73,8 @@ def exercise(folder, build):
     sums = json.loads((folder / "inventory.json").read_text())
     if sums[BINDING.name] != digest(BINDING):
         sys.exit("Prepare the libraries again for this extension interface")
-    for name in ["prepare", "spare", "example.lalia", "other.lalia", "invalid.lalia", f"{build}.so"]:
+    fixtures = ["example.lalia", "other.lalia", "invalid.lalia", "list.lalia", "spare"]
+    for name in ["prepare", *fixtures, f"{build}.so"]:
         if digest(folder / name) != sums[name]:
             sys.exit(f"Changed window input: {name}")
     sdk = Path(os.environ["FLUTTER_ROOT"]) if "FLUTTER_ROOT" in os.environ else (
@@ -83,13 +84,23 @@ def exercise(folder, build):
         sys.exit("Set FLUTTER_ROOT to the pinned SDK directory")
     with tempfile.TemporaryDirectory(prefix="window-") as tmp:
         root = Path(tmp)
-        for name in ["example.lalia", "other.lalia", "invalid.lalia", "spare"]:
+        for name in fixtures:
             shutil.copy(folder / name, root)
         subprocess.run([folder / "prepare", "--message"], cwd=root, check=True)
+        if build == "installed":
+            # The offline sender of the highlighted message is an unknown
+            # reader. Exercise signed writes on a separate, single-user channel.
+            solo = root / "solo"
+            solo.mkdir()
+            for name in fixtures:
+                if name.endswith(".lalia"):
+                    shutil.copy(root / name, solo)
+            subprocess.run([folder / "prepare", "--with-list"], cwd=solo, check=True)
         # The worker must sit beside the actual flutter_tester executable.
         # Never put anything in the SDK that another run uses.
         private = root / "sdk"
-        subprocess.run(["cp", "-R", "--reflink=auto", sdk, private], check=True)
+        # A newer pubspec.yaml than pubspec.lock makes Flutter try an online upgrade.
+        subprocess.run(["cp", "-R", "--preserve=timestamps", "--reflink=auto", sdk, private], check=True)
         flutter = private / "bin/flutter"
         if not flutter.resolve(strict=True).is_relative_to(private):
             sys.exit("Expected a private Flutter executable")

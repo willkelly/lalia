@@ -1,12 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show Scrollable;
+import 'package:flutter/material.dart' show FontWeight, Scrollable, Text;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/devices.dart' show NetworkDevice;
+import 'package:lalia/core/outside.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/search.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart' show Store;
 
 import 'support/app.dart';
 import 'support/fonts.dart';
@@ -21,6 +23,8 @@ Row _message(
   bool deleted = false,
   bool edited = false,
   bool reacted = false,
+  Outside? outside,
+  bool named = true,
 }) {
   final id = n.toRadixString(16).padLeft(64, '0');
   return Row(
@@ -31,10 +35,12 @@ Row _message(
     ts: 1798430400000 - n * 60000,
     text: text,
     edited: edited,
+    mentionVersion: edited ? n + 100 : null,
     reactions: {
       if (reacted) '👍': Reaction(members: ['2' * 64], pending: false),
     },
-    namesMe: !reply && !deleted,
+    outside: outside,
+    namesMe: named && !reply && !deleted,
     answersMe: reply && !deleted,
     gap: deleted ? 'deleted' : null,
     status: 'received',
@@ -54,6 +60,15 @@ typedef _Request = ({
 });
 
 class _Core extends Staged implements MentionsCore {
+  final seen = <(String, String, int)>{};
+
+  @override
+  Future<void> markEditsSeen(List<Row> rows) async {
+    for (final r in rows) {
+      seen.add((r.chat, r.eventId!, r.mentionVersion!));
+    }
+  }
+
   final counts = <int, Completer<int?>>{};
   final pages = <_Request>[];
   final closed = <int>[];
@@ -99,6 +114,10 @@ class _Core extends Staged implements MentionsCore {
     List<Row>? rows,
     String network = '9',
     bool denied = false,
+    int? seq,
+    String? error,
+    String? writer,
+    Map<String, String> names = const {},
   }) {
     final devices = [
       for (final (device, member, name) in [
@@ -117,6 +136,8 @@ class _Core extends Staged implements MentionsCore {
     out.add(
       Snapshot(
         rev: n,
+        seq: seq,
+        error: error,
         online: true,
         localEndpoint: 'a' * 64,
         networkId: network * 64,
@@ -136,11 +157,141 @@ class _Core extends Staged implements MentionsCore {
           'mention_revision': revision ?? n,
           'mention_history': history ?? n,
           'mention_marks': marks,
+          'discord_me': writer,
+          'writer_names': names,
           if (denied) 'denied_chats': [_chat],
         },
       ),
     );
   }
+}
+
+Future<void> _discord(
+  WidgetTester tester,
+  _Core core,
+  Store store,
+  int width,
+) async {
+  const id = '18446744073709551615';
+  const ada = Outside(name: 'Ada', writerId: id);
+  const mira = Outside(name: 'Mira', writerId: '8');
+  final post = _message(
+    70,
+    'Shall we start at seven?',
+    outside: ada,
+    named: false,
+  );
+  final reply = _message(
+    69,
+    'Yes, <@!$id>! <@8> will be there.',
+    outside: mira,
+  );
+  final names = {id: 'Ada', '8': 'Mira'};
+  const action = 'This was me on Discord';
+  const op = 'set_discord_me';
+  Future<void> choose() async {
+    await click(tester, byId('actions:$_chat:${post.id}'));
+    await tester.pumpAndSettle();
+    await click(tester, find.text(action));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> press(String label) async {
+    await click(tester, find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  core.frame(4, rows: [post], names: names);
+  await tester.pumpAndSettle();
+  expect(store.state.canChooseWriter(_named), isFalse);
+  for (final outside in [
+    const Outside(name: 'Ada'),
+    const Outside(name: 'Ada', writerId: '08'),
+    const Outside(name: 'Ada', writerId: '8', program: true),
+  ]) {
+    expect(
+      store.state.canChooseWriter(_message(71, 'hello', outside: outside)),
+      isFalse,
+    );
+  }
+  await choose();
+  expect(find.textContaining(id), findsNothing);
+  await tester.runAsync(() => picture(tester, 'writer-choice-$width'));
+  await press('Cancel');
+  expect(core.asked(op), isEmpty);
+  await choose();
+  await press('Yes, that was me');
+  final (command, seq) = core.asked(op).single;
+  expect(command.args, {'writer': id});
+  core.frame(5, rows: [post], seq: seq, error: 'Cannot save this choice.');
+  await tester.pumpAndSettle();
+  expect(find.text('Cannot save this choice.'), findsOneWidget);
+  expect(store.state.core.discordMe, isNull);
+  await press('Yes, that was me');
+  core.frame(
+    6,
+    rows: [post, reply],
+    seq: core.asked(op).last.$2,
+    writer: id,
+    names: names,
+  );
+  await tester.pumpAndSettle();
+  expect(find.textContaining('Mentions now include'), findsOneWidget);
+  await press('Undo');
+  expect(core.asked(op).last.$1.args, isEmpty);
+  core.frame(7, rows: [post], seq: core.asked(op).last.$2);
+  await tester.pumpAndSettle();
+  expect(store.state.dialog, isNull);
+  core.frame(8, rows: [post, reply], writer: id, names: names);
+  await tester.pumpAndSettle();
+  expect(
+    tester.widget<Text>(find.text('@Ada')).style!.fontWeight,
+    FontWeight.bold,
+  );
+  expect(
+    tester.widget<Text>(find.text('@Mira')).style!.fontWeight,
+    isNot(FontWeight.bold),
+  );
+  store.dispatch(const OpenSettings());
+  await tester.pumpAndSettle();
+  expect(find.textContaining('You on Discord:'), findsOneWidget);
+  await tester.runAsync(() => picture(tester, 'writer-settings-$width'));
+  await press('Remove');
+  expect(core.asked(op).last.$1.args, isEmpty);
+  core.frame(
+    9,
+    rows: [post],
+    seq: core.asked(op).last.$2,
+    writer: id,
+    error: 'Removal refused.',
+  );
+  await tester.pumpAndSettle();
+  expect(find.text('Removal refused.'), findsOneWidget);
+  expect(store.state.core.discordMe, id);
+  await press('Remove');
+  core.frame(10, rows: [post], seq: core.asked(op).last.$2);
+  await tester.pumpAndSettle();
+  expect(find.textContaining('You on Discord:'), findsNothing);
+  store.dispatch(const Escape());
+  core.frame(11, rows: [post], writer: '8', names: {id: 'Ada', '8': 'Ada'});
+  await tester.pumpAndSettle();
+  await choose();
+  expect(find.textContaining('This replaces'), findsOneWidget);
+  expect(find.text('Discord ID: $id'), findsOneWidget);
+  // A different device has changed what the confirmation would replace.
+  final stale = store.state.dialog;
+  final sent = core.asked(op).length;
+  core.frame(12, rows: [post], writer: '7');
+  await tester.pumpAndSettle();
+  expect(store.state.dialog, isNull);
+  if (stale is! WriterDialog) fail('Missing confirmation');
+  store.dispatch(SaveWriter(stale));
+  await tester.pumpAndSettle();
+  expect(core.asked(op), hasLength(sent));
+  await choose();
+  core.frame(13, rows: [], denied: true);
+  await tester.pumpAndSettle();
+  expect(store.state.dialog, isNull);
 }
 
 void main() {
@@ -221,6 +372,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.state.dialog, isNull);
       expect(core.closed, hasLength(2));
+      store.dispatch(const WindowFocusChanged(false));
+      final messages = [
+        for (var i = 60; i > 0; i--) _message(i, 'Edit @Will $i', edited: true),
+      ];
+      core.frame(3, rows: messages);
+      await tester.pumpAndSettle();
+      expect(core.seen, isEmpty);
+      store.dispatch(const WindowFocusChanged(true));
+      await tester.pumpAndSettle();
+      expect(core.seen, contains((_chat, messages.last.id, 101)));
+      expect(core.seen, isNot(contains((_chat, messages.first.id, 160))));
+      await _discord(tester, core, store, width);
     });
   }
 
@@ -228,7 +391,7 @@ void main() {
     tester,
   ) async {
     final core = _Core();
-    await pumpApp(tester, core: core);
+    final store = await pumpApp(tester, core: core);
     final earlier = _message(51, 'Earlier, @Will');
     core.frame(1, rows: [earlier]);
     await tester.pumpAndSettle();
@@ -256,8 +419,23 @@ void main() {
     await tester.ensureVisible(hit);
     await tester.pumpAndSettle();
     final before = tester.getTopLeft(hit);
+    // The dialog still shows the old excerpt. Neither the edit at the
+    // end of the covered chat nor the new version at the jump is seen.
+    final corrected = _message(51, 'Corrected, @Will', edited: true);
+    core.frame(
+      2,
+      rows: [
+        corrected,
+        ...first.skip(1).toList().reversed,
+        _message(1, 'Latest, @Will', edited: true),
+      ],
+    );
+    await tester.pumpAndSettle();
+    expect(core.seen, isEmpty);
     await click(tester, hit);
     await tester.pumpAndSettle();
+    expect(store.state.conv(_chat).jumped, isTrue);
+    expect(core.seen.single, (_chat, corrected.id, 151));
     await click(tester, find.byTooltip('Back to Mentions'));
     core.answer(first, more: true);
     await tester.pumpAndSettle();
@@ -276,10 +454,17 @@ void main() {
     await tester.pumpAndSettle();
     await click(tester, byId('mentions'));
     final first = [
-      for (var i = 1; i <= 18; i++) _message(i * 2, 'Hi @Will $i'),
+      for (var i = 1; i <= 18; i++)
+        _message(i * 2, 'Hi @Will $i', edited: true),
     ];
+    store.dispatch(const WindowFocusChanged(false));
     core.answer(first, more: true);
     await tester.pumpAndSettle();
+    expect(core.seen, isEmpty);
+    store.dispatch(const WindowFocusChanged(true));
+    await tester.pumpAndSettle();
+    expect(core.seen, contains((_chat, first.first.id, 102)));
+    expect(core.seen, isNot(contains((_chat, first[12].id, 126))));
     final scrollable = find.descendant(
       of: byId('dialog'),
       matching: find.byType(Scrollable),
@@ -288,6 +473,7 @@ void main() {
     await tester.scrollUntilVisible(hit, 200, scrollable: scrollable);
     await tester.ensureVisible(hit);
     await tester.pumpAndSettle();
+    expect(core.seen, contains((_chat, first[12].id, 126)));
     final at = tester.getTopLeft(hit);
     for (var n = 2; n <= 21; n++) {
       core.frame(n, history: 1);
@@ -337,6 +523,7 @@ void main() {
       if (updated is! MentionsDialog) fail('Mentions closed');
       expect(updated.rows.first, rows.first);
     }
+    expect(core.seen, isNot(contains((_chat, _named.id, 101))));
     // A shorter replacement can arrive before the next paint.
     core.frame(24);
     core.answer([_reply]);

@@ -2,7 +2,7 @@
 //! owns the grant. Neither a button nor the worker keeps the session alive.
 use super::super::packages::dialog::runner::{Message, Runner};
 pub use super::super::packages::dialog::runner::{Phase, Reason, Rights, Status as RunStatus};
-use super::super::{FeatureDto, Reader, StateDto, parse_hex32, runtime};
+use super::super::{FeatureDto, Reader, StateDto, parse_hex32};
 use super::{ChangeError, ChatFeature, ChatStatus, Details, Dialog, Panel, Proposal, RowStatusDto};
 use super::{SessionRuntime, WindowPart, get_session, live};
 use lalia_node::{AudienceId, sync::AccessWatch};
@@ -85,15 +85,19 @@ impl Panel {
     ) -> io::Result<Permission> {
         let controls = rt.extensions.as_ref().unwrap();
         let copy = dialog.verified(expected)?;
+        if !rights.compatible(&copy) {
+            return Err(unavailable());
+        }
         readable(rt, chat)?;
         let show = rt.show_tx.clone();
         let current = rt.show_tx.clone();
         let closed = rt.closed_tx.clone();
+        let trial = super::super::profile::list_trial(rt.network_id, rt.service_vk);
         let run = controls.runner.grant(
             dialog,
             (chat, rights, copy),
             access,
-            runtime(),
+            (&rt.node, trial),
             move || show.send_modify(|spec| spec.extension_revision += 1),
             move |number| {
                 let spec = current.borrow();
@@ -106,7 +110,7 @@ impl Panel {
         })
     }
 
-    /// One install decision selects the channel and both independent rights.
+    /// One install decision selects the channel and the requested rights.
     /// `confirm` alone installs without permission. Neither turns the copy on.
     pub fn install(
         &self,
@@ -142,7 +146,11 @@ impl Panel {
         let copy = self.apply_with(
             |dialog| {
                 let proposal = select(dialog)?;
-                proposal.incoming.as_ref().ok_or_else(unavailable)?;
+                let incoming = proposal.incoming.as_ref().ok_or_else(unavailable)?;
+                if !rights.compatible(incoming) {
+                    dialog.reject(&proposal)?;
+                    return Err(unavailable());
+                }
                 Ok(proposal)
             },
             |dialog, rt, expected| {

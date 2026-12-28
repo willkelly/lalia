@@ -124,6 +124,7 @@ fn mirrored(first: usize) -> Vec<(u8, Vec<u8>)> {
         count: None,
     };
     let edit = |by: u8, index, now| ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 5_001,
         target: MessageRef {
             device: device(by),
@@ -190,6 +191,7 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         poll: None,
     };
     let edit = |target, text: &str| ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 2_000,
         target,
         text: text.into(),
@@ -320,7 +322,7 @@ fn with_field(payload: &[u8], key: u8) -> Vec<u8> {
     later
 }
 
-fn personal() -> Vec<(u8, Vec<u8>)> {
+fn personal_before_discord() -> Vec<(u8, Vec<u8>)> {
     let [chat, other] = [7, 8].map(|n| AudienceId::from_bytes([n; 32]));
     let mut entries: Vec<_> = [
         (1_000, Setting::Mute(chat, true)),
@@ -335,6 +337,15 @@ fn personal() -> Vec<(u8, Vec<u8>)> {
     .collect();
     let later = with_field(&entries[0].1, 2);
     entries.extend([(1, later), (1, DAMAGED.to_vec())]);
+    entries
+}
+
+fn personal() -> Vec<(u8, Vec<u8>)> {
+    let mut entries = personal_before_discord();
+    for (stamp_ms, writer) in [(3_000, std::num::NonZeroU64::new(u64::MAX)), (4_000, None)] {
+        let setting = Setting::DiscordMe(writer);
+        entries.push((1, encode(&PersonalPayload { stamp_ms, setting }).unwrap()));
+    }
     entries
 }
 
@@ -487,9 +498,29 @@ fn folders() -> Vec<(u8, Vec<u8>)> {
 
 #[test]
 fn the_version_is_the_digest_of_the_view() {
-    let mut wrong = Vec::new();
-    for ops in builtin_features() {
+    let versions = |ops: FeatureOps| {
         let entries = fixture(ops.label);
+        // A declaration needs its own fixed prior inputs. Use today's
+        // reader twice, so changing an older rule breaks the declaration.
+        let previous = (ops.label == FeatureLabel::Personal).then(personal_before_discord);
+        assert_eq!(
+            previous.is_some(),
+            ops.extends_view.is_some(),
+            "{:?}",
+            ops.label
+        );
+        if let Some(old) = &previous {
+            assert!(entries.starts_with(old) && entries.len() > old.len());
+        }
+        let current = (ops.view_version, entries);
+        ops.extends_view
+            .zip(previous)
+            .into_iter()
+            .chain([current])
+            .map(move |(version, entries)| (ops, version, entries))
+    };
+    let mut wrong = Vec::new();
+    for (ops, version, entries) in builtin_features().into_iter().flat_map(versions) {
         let mut text = format!("{:?}\n", ops.roles());
         let mut items = BTreeMap::<_, Vec<_>>::new();
         for (index, (author, payload)) in entries.iter().enumerate() {
@@ -527,10 +558,10 @@ fn the_version_is_the_digest_of_the_view() {
         }
         let hash = blake3::hash(text.as_bytes());
         let digest = u32::from_be_bytes(*hash.as_bytes().first_chunk().unwrap());
-        if ops.view_version != digest {
+        if version != digest {
             let label = ops.label;
             wrong.push(format!(
-                "{label:?}: VIEW_VERSION is {digest:#010x}, for\n{text}"
+                "{label:?}: expected {version:#010x}, digest is {digest:#010x}, for\n{text}"
             ));
         }
     }

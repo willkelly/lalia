@@ -192,7 +192,7 @@ fn bad_poll(text: &str, poll: &Poll) -> bool {
         || (0..choices.len()).any(|n| bad(choices[n], 100) || twice(n))
 }
 
-fn chat_view(tape: &Inputs) -> plain::View {
+pub fn chat_view(tape: &Inputs) -> plain::View {
     chat_view_in(tape, Order::Signed)
 }
 
@@ -339,6 +339,10 @@ fn changed(req: &Request, field: &str) -> Option<Request> {
             ChatPayload::Post {
                 mentioned_member_ids,
                 ..
+            }
+            | ChatPayload::Edit {
+                mentioned_member_ids,
+                ..
             },
         ) => *mentioned_member_ids = Some(vec![seed_member(2)]),
         ("bridge", ChatPayload::Post { origin, .. }) => origin.as_mut()?.fixed.id += 1,
@@ -436,7 +440,13 @@ impl Exchange for ChatFeature {
             rule(
                 "edit",
                 Change(Author, Refuse),
-                &["text", "edit preview", "edit origin", "edit target"],
+                &[
+                    "text",
+                    "edit preview",
+                    "edit origin",
+                    "edit target",
+                    "mentions",
+                ],
             ),
             rule("delete", Change(Author, Allow), &["withdraw target"]),
             rule(
@@ -562,6 +572,7 @@ impl Exchange for ChatFeature {
             (3 | 4, Some(target)) => Edit {
                 posted_time_ms,
                 target,
+                mentioned_member_ids: None,
                 // Sometimes the text that it has.
                 text: match view.get(&(chat, target)) {
                     Some(Some(m)) if pick.next(4) == 1 => m.text.clone(),
@@ -643,6 +654,24 @@ impl Exchange for ChatFeature {
         ];
         let field = fields[extra.next(fields.len())];
         let mut request = changed(&request, field).unwrap_or(request);
+        let member = matches!(by.author, AuthorId::Member(_));
+        if let Edit {
+            mentioned_member_ids,
+            ..
+        } = &mut request.payload
+        {
+            // Leave the bridge's file choices alone.
+            *mentioned_member_ids = if member {
+                match extra.next(4) {
+                    0 => None,
+                    1 => Some(vec![]),
+                    2 => Some(vec![seed_member(1)]),
+                    _ => Some(vec![seed_member(2)]),
+                }
+            } else {
+                None
+            };
+        }
         let mut files = || -> Vec<_> {
             (0..=extra.next(2))
                 .map(|_| match FILES.get(extra.next(FILES.len() + 2)) {
@@ -659,7 +688,6 @@ impl Exchange for ChatFeature {
             *drawn = files();
         }
         // A bridge writes every post for somebody outside. A member may not.
-        let member = matches!(by.author, AuthorId::Member(_));
         if (!member || field == "mirror")
             && let Post { reply_to, .. } = &mut request.payload
         {
@@ -1259,6 +1287,7 @@ fn member_again_drops_claimed_origin() {
             action_id: req.action.into(),
         };
         let ctx = CommandContext {
+            originals: vec![],
             actor: &actor,
             stamp_ms: proposal.stamp,
             sent_ms: now,

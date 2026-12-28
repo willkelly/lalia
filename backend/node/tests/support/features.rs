@@ -654,7 +654,7 @@ macro_rules! builtin {
             writer Folders => lalia_node::FoldersFeature,
             writer Notes => lalia_node::NotesFeature,
             writer Personal => lalia_node::PersonalFeature,
-            reader App => lalia_node::AppFeature,
+            granted App => lalia_node::AppFeature,
         }
     };
 }

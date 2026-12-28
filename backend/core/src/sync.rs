@@ -9,7 +9,7 @@ mod recovery;
 mod share;
 pub mod windows;
 
-pub(crate) use records::{find, winner};
+pub(crate) use records::{find, winner, winning_payload};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -99,6 +99,7 @@ impl Twin {
 
     fn plain(sequence: u64) -> Vec<u8> {
         let payload = ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: i64::try_from(sequence).unwrap(),
             target: target((2, sequence)),
             text: "a text".into(),
@@ -223,6 +224,7 @@ impl Twin {
                 poll: None,
             },
             3 | 4 => ChatPayload::Edit {
+                mentioned_member_ids: None,
                 posted_time_ms,
                 target: of,
                 text: format!("edit {sequence}"),

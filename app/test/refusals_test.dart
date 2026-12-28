@@ -109,6 +109,7 @@ class _Node {
             networkNames: const [
               NetworkNameDto(
                 deviceHex: 'local',
+                keepsFiles: false,
                 code: 'local',
                 confirmed: true,
                 memberActive: true,

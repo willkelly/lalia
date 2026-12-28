@@ -48,6 +48,45 @@ class ExtensionWindow {
   BigInt _forgotten = BigInt.zero;
   final _stopping = <Object, BigInt>{};
 
+  ExtensionRunDto? pane(String key) {
+    final current = run;
+    if (current == null ||
+        current.copy.pane != key ||
+        _stopping.containsValue(current.instance)) {
+      return null;
+    }
+    return current;
+  }
+
+  // Reserve the following number for withdrawal. If Flutter mounts a new
+  // slot before disposing the old one, the late withdrawal loses.
+  BigInt _exposure = BigInt.zero;
+  BigInt nextExposure() => _exposure += BigInt.two;
+
+  Future<void> expose(
+    String key,
+    BigInt instance,
+    BigInt exposure,
+    ExtensionViewDto? view,
+  ) => showExtensionPane(
+    sessionId: session,
+    instance: instance,
+    key: key,
+    exposure: exposure,
+    view: view,
+  );
+
+  Future<void> activate(
+    String key,
+    BigInt instance,
+    ExtensionActionDto action,
+  ) => activateExtensionControl(
+    sessionId: session,
+    instance: instance,
+    key: key,
+    action: action,
+  );
+
   /// Only called for accepted frames, after the adapter fills omitted rows.
   /// A status is complete even when the message page is a delta.
   void accept(SessionFrameDto frame, String Function(String) chat) {

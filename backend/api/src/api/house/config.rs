@@ -33,6 +33,7 @@ pub(super) struct Config {
     pub(super) service: ServiceClient,
     pub(super) reach: Reach,
     pub(super) mounts: Vec<Mount>,
+    pub(super) keep: Option<u64>,
 }
 
 pub(super) struct Mount {
@@ -79,7 +80,29 @@ fn mounts(paths: &[&str]) -> Result<Vec<Mount>, String> {
 }
 
 fn invalid(key: &str) -> String {
+    if key == "keep" {
+        return "House: use keep=5TB or another whole number followed by GB or TB.".into();
+    }
     format!("House: check {key} in the config.")
+}
+
+fn keep(value: &str) -> Result<u64, String> {
+    let (number, scale) = if let Some(n) = value.strip_suffix("GB") {
+        (n, 1_000_000_000)
+    } else if let Some(n) = value.strip_suffix("TB") {
+        (n, 1_000_000_000_000)
+    } else {
+        return Err(invalid("keep"));
+    };
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("keep"));
+    }
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .filter(|&n| i64::try_from(n).is_ok())
+        .ok_or_else(|| invalid("keep"))
 }
 
 fn mounted(info: &str, path: &str) -> bool {
@@ -155,7 +178,10 @@ impl Config {
                 shares.push(value);
                 continue;
             }
-            if !matches!(key, "network" | "port" | "service" | "relay1" | "relay2") {
+            if !matches!(
+                key,
+                "network" | "port" | "service" | "relay1" | "relay2" | "keep"
+            ) {
                 if key.len() <= 32 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                     return Err(format!("House: unknown config key {key}."));
                 }
@@ -170,6 +196,7 @@ impl Config {
             return Err(invalid("network"));
         };
         let port = field("port")?.parse().map_err(|_| invalid("port"))?;
+        let keep = fields.get("keep").map(|v| keep(v)).transpose()?;
         let relays = match (fields.get("relay1"), fields.get("relay2")) {
             (None, None) => None,
             (Some(&a), Some(&b)) => Some([a, b]),
@@ -194,6 +221,7 @@ impl Config {
             service,
             reach,
             mounts,
+            keep,
         })
     }
 }

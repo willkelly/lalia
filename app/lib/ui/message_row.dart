@@ -222,6 +222,7 @@ class _MessageLineState extends State<MessageLine> {
   // closed spoiler, or part of a name replaced by a link or a sign.
   Iterable<TextRange> _visibleNames() sync* {
     final parts = widget._parts;
+    if (row.outside != null) return;
     var i = 0;
     for (final range in store.mentionNames.matches(row.text, onlyMe: true)) {
       while (i < parts.length && parts[i].end <= range.start) {
@@ -229,6 +230,19 @@ class _MessageLineState extends State<MessageLine> {
       }
       if (i == parts.length || parts[i].start >= range.end) yield range;
     }
+  }
+
+  bool _mySign(_Inset part) {
+    final id = store.state.core.discordMe;
+    if (id == null ||
+        !row.namesMe ||
+        row.outside == null ||
+        part.link != null ||
+        part.label == null) {
+      return false;
+    }
+    final raw = row.text.substring(part.start, part.end);
+    return raw == '<@$id>' || raw == '<@!$id>';
   }
 
   @override
@@ -447,7 +461,9 @@ class _MessageLineState extends State<MessageLine> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (above) author,
-                    if (row.namesMe && names.isEmpty)
+                    if (row.namesMe &&
+                        names.isEmpty &&
+                        (bare || !widget._parts.any(_mySign)))
                       const ExcludeSemantics(
                         child: Text(
                           'Mentioned you',
@@ -676,7 +692,8 @@ class _MessageLineState extends State<MessageLine> {
       write(end, null);
     }
 
-    for (final _Inset(:start, :end, :link, :label, :closing) in insets) {
+    for (final inset in insets) {
+      final _Inset(:start, :end, :link, :label, :closing) = inset;
       plain(start);
       at = end;
       if (closing) {
@@ -700,6 +717,7 @@ class _MessageLineState extends State<MessageLine> {
                 overflow: TextOverflow.ellipsis,
                 style: _styleFor(label).copyWith(
                   fontSize: _logFontSize,
+                  fontWeight: _mySign(inset) ? FontWeight.bold : null,
                   color: Lalia.text,
                   backgroundColor:
                       open.any((s) => start >= s.start && start < s.end)
@@ -934,13 +952,17 @@ class _MessageLineState extends State<MessageLine> {
     final MessageLine(:store, :row) = widget;
     final react = s.canReact(row);
     final reply = s.canReply(row);
+    final choose = s.canChooseWriter(row);
     final msg = s.messageId(row);
     final label = authorId != null
         ? [
             if (reply) 'Reply',
             if (react) 'React',
+            if (choose) 'This was me on Discord',
             'Copy author ID or copy text',
           ].join(', ')
+        : choose
+        ? 'Message actions, This was me on Discord'
         : !reply
         ? 'Copy text'
         : react
@@ -969,6 +991,11 @@ class _MessageLineState extends State<MessageLine> {
             PopupMenuItem<String>(
               onTap: () => store.dispatch(Reply(row.chat, msg)),
               child: Text('Reply in ${s.labelName(row.chat)}'),
+            ),
+          if (choose)
+            PopupMenuItem<String>(
+              onTap: () => store.dispatch(ChooseWriter(row)),
+              child: const Text('This was me on Discord'),
             ),
           for (final (part, file) in row.files.indexed) ...[
             if (store.canPlayPosted(row, file))

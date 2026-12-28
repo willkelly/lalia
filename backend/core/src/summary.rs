@@ -329,15 +329,19 @@ pub type Place = (i64, Vec<u8>);
 /// One item that counts as unread, as it is saved.
 pub struct UnreadRow<'a> {
     pub nr: i64,
+    pub changed: i64,
     pub at: Place,
     /// The item that it answers.
     pub after: Option<&'a [u8]>,
     pub data: &'a [u8],
+    pub text: Option<&'a str>,
 }
 
 /// Messages by the number of the entry that brought them, with or without a row.
 const UNREAD_ARRIVALS: &str =
-    "SELECT e.nr,e.device,e.event,e.item,e.stamp,e.count,i.row,i.primary_device,i.count,i.place
+    "SELECT e.nr,e.device,e.event,e.item,e.stamp,e.count,i.row,i.primary_device,i.count,i.place,
+            CASE WHEN ?4 IS NULL THEN i.data END,
+            CASE WHEN ?4 IS NULL AND i.row IS NOT NULL THEN (SELECT text FROM item_texts WHERE row=i.row) END
      FROM entries e LEFT JOIN items i
        ON i.chat=e.chat AND i.feature=e.feature AND i.is_damage=0 AND i.item=e.item AND i.unread=e.nr
      WHERE e.chat=?1 AND e.nr BETWEEN ?2 AND ?3 AND (?4 IS NULL OR e.feature=?4) AND e.nr>=1
@@ -390,6 +394,27 @@ impl CoreStore {
         crate::meta::ENTRY.read(&self.conn)
     }
 
+    /// Did an entry of this feature arrive in `(after, through]`?
+    /// Use only while the chat's history token holds: replacing an
+    /// earlier entry can remove a feature without adding one.
+    pub fn arrived(
+        &self,
+        chat: AudienceId,
+        feature: FeatureLabel,
+        after: i64,
+        through: i64,
+    ) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM entries WHERE chat=?1 AND nr>?2 AND nr<=?3 AND feature=?4")?
+            .exists(params![
+                names::find(&self.conn, chat.as_bytes())?,
+                after,
+                through,
+                feature.to_tag(),
+            ])?)
+    }
+
     /// Every unread item of one feature that came after entry `above`, however
     /// many. The limit of the count is only for what is shown.
     pub fn unread_above(
@@ -402,7 +427,9 @@ impl CoreStore {
         let db = &self.conn;
         let seen = Settings::read(db, chat)?.seen;
         let mut arrived = db.prepare(UNREAD_ARRIVALS)?;
-        let mut view = db.prepare("SELECT after, data FROM items WHERE row=?1")?;
+        let mut view = db.prepare(
+            "SELECT i.after,i.data,t.text,i.changed FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
+        )?;
         let mut rows = arrived.query(params![
             names::find(db, chat.as_bytes())?,
             above + 1,
@@ -420,9 +447,11 @@ impl CoreStore {
                 let row = rows.next()?.ok_or_else(|| anyhow::anyhow!("lost a row"))?;
                 each(UnreadRow {
                     nr,
+                    changed: row.get(3)?,
                     at,
                     after: row.get_ref(0)?.as_blob_or_null()?,
                     data: row.get_ref(1)?.as_blob()?,
+                    text: row.get_ref(2)?.as_str_or_null()?,
                 })?;
             } else if let Some(entry) = ordinary::by_number(db, chat, nr)?
                 && let Some(p) =
@@ -430,9 +459,11 @@ impl CoreStore {
             {
                 each(UnreadRow {
                     nr,
+                    changed: nr,
                     at,
                     after: p.view.after.as_deref(),
                     data: &p.view.data,
+                    text: p.view.text.as_deref(),
                 })?;
             }
         }
@@ -444,6 +475,7 @@ impl CoreStore {
         &self,
         chat: AudienceId,
         numbers: &BTreeSet<i64>,
+        mut check: impl FnMut(i64, &[u8], &[u8], Option<&str>) -> Result<()>,
     ) -> Result<BTreeMap<i64, Place>> {
         let db = &self.conn;
         let seen = Settings::read(db, chat)?.seen;
@@ -451,12 +483,20 @@ impl CoreStore {
         let short = names::find(db, chat.as_bytes())?;
         let mut still = BTreeMap::new();
         for &nr in numbers {
-            let row = arrived
-                .query_row(params![short, nr, nr, None::<u32>], |r| {
-                    Arrival::read(db, r)
-                })
-                .optional()?;
-            if let Some(new) = row.filter(|new| new.is_unread(&seen)) {
+            let mut rows = arrived.query(params![short, nr, nr, None::<u32>])?;
+            if let Some(row) = rows.next()? {
+                let new = Arrival::read(db, row)?;
+                if !new.is_unread(&seen) {
+                    continue;
+                }
+                if new.row.is_some() {
+                    check(
+                        nr,
+                        &new.at.1,
+                        row.get_ref(10)?.as_blob()?,
+                        row.get_ref(11)?.as_str_or_null()?,
+                    )?;
+                }
                 still.insert(nr, new.at);
             }
         }

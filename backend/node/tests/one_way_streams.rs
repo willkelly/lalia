@@ -37,6 +37,7 @@ async fn greet(far: &Connection) -> (iroh::endpoint::SendStream, iroh::endpoint:
         start: [2; 16],
         version: 1,
         body_hash: [0; 32],
+        capabilities: None,
     };
     send.write_all(&hello.encode().unwrap()).await.unwrap();
     (send, recv)

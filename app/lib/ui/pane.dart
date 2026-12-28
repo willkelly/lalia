@@ -31,6 +31,7 @@ import '../core/spoilers.dart';
 import '../core/voice.dart' show JoinVoice;
 import 'calendar_time.dart';
 import 'desktop_files.dart';
+import 'extension_pane.dart';
 import 'file_view.dart';
 import 'files_pane.dart';
 import 'film_view.dart';
@@ -164,6 +165,9 @@ final _lineScales = <TextScaler, double>{};
 /// target, and leave room for a row of buttons in a narrow pane.
 double iconScale(BuildContext context) => min(max(lineScale(context), 1), 1.5);
 
+double listRowHeight(BuildContext context) =>
+    max(34 * iconScale(context), 38 * lineScale(context)) + 14;
+
 bool touchTargets(BuildContext context) =>
     Theme.of(context).materialTapTargetSize == MaterialTapTargetSize.padded;
 
@@ -292,6 +296,7 @@ class PaneView extends StatelessWidget {
     this.passOn = false,
     this.canOpenSetup = false,
     required this.focusNode,
+    required this.paneDrafts,
     required this.headerFocus,
     required this.showMenu,
     required this.arrange,
@@ -306,6 +311,7 @@ class PaneView extends StatelessWidget {
   final bool canOpenSetup;
   final String chat;
   final FocusNode focusNode;
+  final PaneDrafts paneDrafts;
   final FocusNode headerFocus;
 
   /// Whether to offer a button that opens the sidebar drawer.
@@ -483,6 +489,7 @@ class PaneView extends StatelessWidget {
   /// What [UiState.page] names. [focusNode] is for what has the keyboard while
   /// this pane is the active one.
   Widget _page(String key) => switch (key.split(':').first) {
+    'extension' => ExtensionPane(store, key, focusNode, paneDrafts),
     filmPane => switch (store.film) {
       final film? => FilmView(store, film, keyboard: focusNode),
       null => const SizedBox(),
@@ -960,7 +967,13 @@ class PaneView extends StatelessWidget {
                 );
                 // Only in the active pane: a first click there must not wait
                 // for a second one.
-                final label = active && s.canRenameChannel(id)
+                final publisher = extensionPublisher(id);
+                final label = publisher != null
+                    ? Tooltip(
+                        message: 'Extension by ${publisher.substring(0, 8)}…',
+                        child: plain,
+                      )
+                    : active && s.canRenameChannel(id)
                     ? GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         excludeFromSemantics: true,

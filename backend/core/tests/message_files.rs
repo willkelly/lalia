@@ -146,6 +146,7 @@ impl Feed {
 
     fn edit(&mut self, chat: AudienceId, by: u8, n: u64, event: u64) {
         let edit = ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: i64::try_from(event).unwrap(),
             target: message(by, n),
             text: "changed".into(),
@@ -464,6 +465,168 @@ fn search(rows: u64, others: u64) {
         lost.len()
     );
     assert!(!kept.contains(&nobodys), "keeps what nobody names");
+
+    // An old House has the same history but hasn't asked for the files.
+    // Interrupt its first scan. While it resumes, move an ordinary message
+    // into the half already passed, and add a post after both halves end.
+    let path = dir.path().join("a.sqlite3");
+    let house = || {
+        let mut config = CoreConfig::persistent(&path, builtin_features());
+        config.house = true;
+        Feed::with(config)
+    };
+    let seq = feed.seq;
+    drop(feed);
+    let mut feed = house();
+    assert!(feed.store.scan_house().unwrap());
+    drop(feed);
+    let mut feed = house();
+    feed.seq = seq;
+    for _ in 0..rows / 200 {
+        assert!(feed.store.scan_house().unwrap());
+    }
+    let moved = rows + 1;
+    let chat = chats[usize::from(moved.is_multiple_of(5))];
+    feed.edit(chat, OTHER, moved, 20000);
+    // The rebuild may move items across the cursor. It folds each one,
+    // so it need not start a new scan of all the other channels.
+    assert!(saved::rebuild(&mut feed.store, chat).unwrap() > 0);
+    while feed.store.scan_house().unwrap() {}
+    assert!(saved::rebuild(&mut feed.store, chat).unwrap() > 0);
+    assert!(
+        !feed.store.scan_house().unwrap(),
+        "a rebuild needs no rescan"
+    );
+    feed.post(chats[0], OTHER, 30000, 30000);
+    feed.edit(chats[0], OTHER, 30000, 30001);
+    assert!(
+        !feed.store.scan_house().unwrap(),
+        "live posts need no rescan"
+    );
+    named.insert(hash(30000));
+    // Across page boundaries the less busy channel must keep getting
+    // its turns. Only the last post has no complete copy on disk.
+    use lalia_core::house::{Decision, Stored};
+    let stored = (1..=all)
+        .map(|n| (hash(n), Stored::Complete(n)))
+        .chain([(hash(30000), Stored::Partial(42))]);
+    feed.store
+        .inventory_house(Default::default(), stored.collect(), true)
+        .unwrap();
+    feed.store.begin_house().unwrap();
+    let mut after = None;
+    let mut seen = [0; 2];
+    let mut reserved = 0;
+    loop {
+        let page = feed.store.next_house(after, 1_000_000).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 200);
+        for (chat, decision) in page {
+            match decision {
+                Decision::Reserved => reserved += 1,
+                Decision::Kept
+                | Decision::Bridge
+                | Decision::Mount
+                | Decision::Withdrawn
+                | Decision::Conflict
+                | Decision::Full => panic!("unexpected decision: {decision:?}"),
+            }
+            if seen[1] < all / 5 {
+                assert_ne!(after, Some(chat));
+            }
+            seen[usize::from(chat == chats[1])] += 1;
+            after = Some(chat);
+        }
+    }
+    assert_eq!(seen, [all - all / 5 + 1, all / 5]);
+    // The complete strays lack a receipt in the channel too.
+    assert_eq!(reserved, all + 1);
+    assert_eq!(
+        feed.store.house_downloads().unwrap(),
+        (1..=all)
+            .map(|n| (chats[usize::from(n % 5 == 0)], hash(n), n))
+            .chain([(chats[0], hash(30000), 30000)])
+            .collect()
+    );
+    assert_eq!(feed.store.house_pins().unwrap(), named);
+    let seq = feed.seq;
+    drop(feed);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut sources = db.prepare("SELECT hash,origin FROM house_sources").unwrap();
+    let found = sources
+        .query_map([], |row| {
+            assert!(!row.get::<_, bool>(1)?);
+            Ok(BlobHash::from_bytes(row.get(0)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(found.len(), named.len());
+    assert_eq!(found.into_iter().collect::<BTreeSet<_>>(), named);
+
+    // After cancellation the original partial and any new pieces stay.
+    // A false size in a new post cannot lower their charge.
+    drop(sources);
+    drop(db);
+    let mut feed = house();
+    feed.seq = seq;
+    feed.receive(
+        chats[0],
+        OTHER,
+        30002,
+        &ChatPayload::Withdraw {
+            posted_time_ms: 30002,
+            target: message(OTHER, 30000),
+        },
+    );
+    feed.store
+        .settle_house(vec![(hash(30000), Stored::Partial(57))])
+        .unwrap();
+    let mut lie = post(30003, 30000);
+    let ChatPayload::Post {
+        attachments: Some(files),
+        ..
+    } = &mut lie
+    else {
+        unreachable!()
+    };
+    files[0].size = 56;
+    feed.receive(chats[0], OTHER, 30003, &lie);
+    let limit = all * (all + 1) / 2 + 57;
+    assert_eq!(
+        feed.store.next_house(None, limit).unwrap(),
+        [(chats[0], Decision::Conflict)]
+    );
+    assert_eq!(feed.store.house_progress().unwrap().conflicts.files, 1);
+    feed.post(chats[0], OTHER, 30004, 30000);
+    assert_eq!(
+        feed.store.next_house(None, limit).unwrap(),
+        [(chats[0], Decision::Full)]
+    );
+    feed.store.begin_house().unwrap();
+    let page = feed.store.next_house(None, limit + 30000 - 57).unwrap();
+    assert!(page.contains(&(chats[0], Decision::Reserved)));
+    feed.post(chats[1], OTHER, 30005, 30005);
+    assert_eq!(
+        feed.store.next_house(None, limit).unwrap(),
+        [(chats[1], Decision::Full)]
+    );
+    let before = feed.store.house_progress().unwrap();
+    assert_eq!(before.full.files, 1);
+    feed.receive(
+        chats[1],
+        OTHER,
+        30006,
+        &ChatPayload::Withdraw {
+            posted_time_ms: 30006,
+            target: message(OTHER, 30005),
+        },
+    );
+    let after = feed.store.house_progress().unwrap();
+    assert_eq!(after.full.files, 0);
+    assert_eq!(after.withdrawn.files, before.withdrawn.files + 1);
 }
 
 /// An own message comes back, and its file is not here. The bytes then come
@@ -539,6 +702,344 @@ fn a_file_is_followed_when_its_message_changes() {
     let mut rows = feed.rows();
     rows.retain(|row| *row != own);
     assert_eq!(rows, [], "a file that no message names any more");
+
+    // For House the use may go while the bytes are being synced. They
+    // stay private until another message names them in that same chat.
+    use lalia_core::house::{Decision, Stored};
+    use lalia_proto::roster::{DeviceKind, DeviceRecord};
+    const BRIDGE: u8 = 3;
+    for interrupted in [false, true] {
+        let path = dir.path().join(format!("house-{interrupted}.sqlite3"));
+        let mut config = CoreConfig::persistent(&path, builtin_features());
+        config.house = true;
+        let mut feed = Feed {
+            store: saved::open(config.clone()),
+            seq: 0,
+        };
+        let other = key(seed_aud(2), OTHER, 2);
+        let mut roster = TestRosterBuilder::new(saved::config().network, 250)
+            .member(OWN, Role::Founder, true)
+            .member(OTHER, Role::Member, true)
+            .device(OWN, OWN, true)
+            .device(OTHER, OTHER, true)
+            .audience(chat, AudienceKind::Channel, &[OWN, OTHER])
+            .audience(other.chat, AudienceKind::Channel, &[OWN, OTHER]);
+        for channel in &mut roster.audiences {
+            channel.bridged = Some(true);
+        }
+        roster.devices.push(DeviceRecord {
+            device_id: seed_dev(BRIDGE),
+            active: true,
+            kind: DeviceKind::BridgeDevice {
+                enc_key: test_common::seed_enc_pub(BRIDGE),
+            },
+        });
+        saved::grant_with(
+            &mut feed.store,
+            roster.clone(),
+            &[chat, other.chat],
+            &[OWN, OTHER, BRIDGE],
+        );
+        feed.store
+            .inventory_house(Default::default(), Vec::new(), true)
+            .unwrap();
+        feed.post(chat, OTHER, 1, 11);
+        feed.post(other.chat, OTHER, 2, 11);
+        while feed.store.scan_house().unwrap() {}
+        let admit = |feed: &mut Feed, limit| {
+            feed.store.begin_house().unwrap();
+            feed.store.next_house(None, limit).unwrap()
+        };
+        assert_eq!(
+            admit(&mut feed, 10),
+            [(chat, Decision::Full), (other.chat, Decision::Full)]
+        );
+        let full = feed.store.house_progress().unwrap().full;
+        assert_eq!((full.files, full.bytes), (2, 22));
+        assert!(feed.rows().is_empty());
+        assert_eq!(
+            admit(&mut feed, 11),
+            [(chat, Decision::Reserved), (other.chat, Decision::Reserved)]
+        );
+        assert_eq!(feed.store.house_pins().unwrap(), [hash(11)].into());
+        feed.store.set_file_reached(chat, hash(11), 11).unwrap();
+        feed.receive(
+            chat,
+            OTHER,
+            3,
+            &ChatPayload::Withdraw {
+                posted_time_ms: 3,
+                target: message(OTHER, 1),
+            },
+        );
+        assert!(feed.store.file(&key(chat, OTHER, 1)).unwrap().is_none());
+        if interrupted {
+            let seq = feed.seq;
+            drop(feed);
+            feed = Feed {
+                seq,
+                ..Feed::with(config)
+            };
+            feed.store
+                .inventory_house(
+                    Default::default(),
+                    vec![(hash(11), Stored::Complete(11))],
+                    true,
+                )
+                .unwrap();
+        } else {
+            feed.store.file_arrived(chat, hash(11), 11).unwrap();
+        }
+        assert_eq!(feed.rows(), [(other.clone(), hash(11), Bytes::Local)]);
+        assert_eq!(
+            feed.store.house_downloads().unwrap(),
+            [(other.chat, hash(11), 11)].into()
+        );
+        let local = feed.store.house_progress().unwrap();
+        assert_eq!((local.bytes, local.waiting, local.remaining), (11, 1, 11));
+        feed.store.file_arrived(other.chat, hash(11), 11).unwrap();
+        assert_eq!(feed.rows(), [(other.clone(), hash(11), Bytes::Here)]);
+        assert!(feed.store.house_downloads().unwrap().is_empty());
+        feed.receive(
+            other.chat,
+            OTHER,
+            4,
+            &ChatPayload::Withdraw {
+                posted_time_ms: 4,
+                target: message(OTHER, 2),
+            },
+        );
+        assert!(feed.rows().is_empty());
+        let pins = feed.store.house_pins().unwrap();
+        let collected = feed.store.collect_files(None, 0, &pins).unwrap();
+        assert_eq!(collected.keep, [hash(11)].into());
+        feed.post(chat, OTHER, 5, 11);
+        let repost = key(chat, OTHER, 5);
+        assert_eq!(admit(&mut feed, 0), [(chat, Decision::Kept)]);
+        assert_eq!(feed.rows(), [(repost, hash(11), Bytes::Here)]);
+        feed.post(chat, OTHER, 6, 1);
+        assert_eq!(admit(&mut feed, 0), [(chat, Decision::Full)]);
+        assert_eq!(admit(&mut feed, 11), [(chat, Decision::Full)]);
+        assert_eq!(admit(&mut feed, 12), [(chat, Decision::Reserved)]);
+        assert_eq!(
+            feed.store.house_downloads().unwrap(),
+            [(chat, hash(1), 1)].into()
+        );
+        feed.post(chat, OTHER, 7, 8);
+        feed.post(chat, OTHER, 8, 4);
+        feed.post(other.chat, OTHER, 9, 2);
+        let order = admit(&mut feed, 18);
+        assert_eq!(order.len(), 3);
+        assert_ne!(order[0].0, order[1].0);
+        assert_eq!(
+            feed.store.house_downloads().unwrap(),
+            [
+                (chat, hash(1), 1),
+                (other.chat, hash(2), 2),
+                (chat, hash(4), 4)
+            ]
+            .into()
+        );
+        assert_eq!(admit(&mut feed, 26), [(chat, Decision::Reserved)]);
+        assert!(feed.store.next_house(None, 26).unwrap().is_empty());
+        // Give up only an incomplete reservation. The other download
+        // finished just as its message was withdrawn, before file_arrived.
+        for (event, target, reached) in [(10, 7, 3), (11, 8, 4)] {
+            let file = if target == 7 { 8 } else { 4 };
+            feed.store
+                .set_file_reached(chat, hash(file), reached)
+                .unwrap();
+            feed.receive(
+                chat,
+                OTHER,
+                event,
+                &ChatPayload::Withdraw {
+                    posted_time_ms: i64::try_from(event).unwrap(),
+                    target: message(OTHER, target),
+                },
+            );
+        }
+        assert_eq!(feed.store.abandoned_house().unwrap(), [hash(4), hash(8)]);
+        feed.store
+            .settle_house(vec![
+                (hash(4), Stored::Complete(4)),
+                (hash(8), Stored::Partial(3)),
+            ])
+            .unwrap();
+        assert_eq!(
+            feed.store.house_pins().unwrap(),
+            [hash(1), hash(2), hash(4), hash(11)].into()
+        );
+        assert_eq!(feed.store.house_progress().unwrap().bytes, 15);
+        feed.store
+            .inventory_house(Default::default(), vec![(hash(4), Stored::Missing)], true)
+            .unwrap();
+        let lost = feed.store.house_progress().unwrap();
+        assert_eq!((lost.bytes, lost.waiting, lost.remaining), (11, 2, 3));
+        assert_eq!((lost.damaged.files, lost.damaged.bytes), (1, 4));
+        assert!(feed.store.abandoned_house().unwrap().is_empty());
+        feed.post(chat, OTHER, 12, 4);
+        let repaired = key(chat, OTHER, 12);
+        assert_eq!(admit(&mut feed, 18), [(chat, Decision::Reserved)]);
+        assert_eq!(
+            feed.store.file(&repaired).unwrap().unwrap().bytes,
+            Bytes::Wanted
+        );
+        feed.store.file_arrived(chat, hash(4), 4).unwrap();
+        assert_eq!(
+            feed.store.file(&repaired).unwrap().unwrap().bytes,
+            Bytes::Here
+        );
+
+        // Bridge and mount offers cover only their own channel.
+        feed.post(chat, BRIDGE, 13, 9);
+        feed.post(other.chat, OTHER, 14, 9);
+        feed.post(chat, OTHER, 15, 7);
+        feed.post(chat, OTHER, 20, 9);
+        feed.post(other.chat, OTHER, 21, 7);
+        let mount = lalia_core::SharedFile {
+            path: "film".into(),
+            size: 7,
+            time: 0,
+            hash: Some(hash(7)),
+        };
+        feed.store
+            .await_share(chat, "/media", None, &[mount], 0)
+            .unwrap();
+        let mut skipped = admit(&mut feed, 100);
+        assert_eq!(skipped.len(), 5);
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|(_, d)| *d == Decision::Bridge)
+                .count(),
+            2
+        );
+        assert!(skipped.contains(&(chat, Decision::Mount)));
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|d| **d == (other.chat, Decision::Reserved))
+                .count(),
+            2
+        );
+        let counts = feed.store.house_progress().unwrap();
+        assert_eq!((counts.bridge.files, counts.bridge.bytes), (1, 9));
+        assert_eq!((counts.mounts.files, counts.mounts.bytes), (1, 7));
+        assert_eq!(counts.full.files, 0);
+        for n in [7, 9] {
+            assert!(
+                feed.store
+                    .house_downloads()
+                    .unwrap()
+                    .contains(&(other.chat, hash(n), n))
+            );
+            feed.store.file_arrived(other.chat, hash(n), n).unwrap();
+        }
+        feed.receive(
+            chat,
+            BRIDGE,
+            22,
+            &ChatPayload::Withdraw {
+                posted_time_ms: 22,
+                target: message(BRIDGE, 13),
+            },
+        );
+        assert_eq!(
+            feed.store.next_house(None, 33).unwrap(),
+            [(chat, Decision::Reserved)]
+        );
+        assert!(
+            feed.store
+                .house_downloads()
+                .unwrap()
+                .contains(&(chat, hash(9), 9))
+        );
+        feed.store.file_arrived(chat, hash(9), 9).unwrap();
+        // A fresh look drops the mount alias without a process restart.
+        assert!(feed.store.save_look(b"", &[], &[], 1).unwrap());
+        skipped = feed.store.next_house(None, 100).unwrap();
+        assert_eq!(skipped, [(chat, Decision::Reserved)]);
+        feed.store.drop_awaited_share().unwrap();
+        assert!(
+            feed.store
+                .house_downloads()
+                .unwrap()
+                .contains(&(chat, hash(7), 7))
+        );
+        feed.store.file_arrived(chat, hash(7), 7).unwrap();
+        assert_eq!(feed.store.house_progress().unwrap().bytes, 31);
+        feed.post(chat, OTHER, 23, 6);
+        assert_eq!(admit(&mut feed, 100), [(chat, Decision::Reserved)]);
+        feed.post(chat, BRIDGE, 24, 6);
+        assert!(
+            !feed
+                .store
+                .house_downloads()
+                .unwrap()
+                .contains(&(chat, hash(6), 6))
+        );
+        assert_eq!(feed.store.abandoned_house().unwrap(), [hash(6)]);
+        feed.store
+            .settle_house(vec![(hash(6), Stored::Missing)])
+            .unwrap();
+        assert!(!feed.store.house_pins().unwrap().contains(&hash(6)));
+        assert_eq!(
+            admit(&mut feed, 100),
+            [(chat, Decision::Bridge), (chat, Decision::Bridge)]
+        );
+        let counts = feed.store.house_progress().unwrap();
+        assert_eq!((counts.bridge.files, counts.bridge.bytes), (1, 6));
+        assert_eq!(counts.mounts.files, 0);
+
+        // A barred row cannot reserve space. A second use appearing
+        // during the sync saves the reservation. Later restore access.
+        let mut fewer = roster.clone().version(2);
+        fewer.audiences.retain(|a| a.audience_id == other.chat);
+        saved::grant_with(&mut feed.store, fewer, &[other.chat], &[OWN, OTHER, BRIDGE]);
+        assert_eq!(feed.store.abandoned_house().unwrap(), [hash(1)]);
+        feed.post(other.chat, OTHER, 17, 1);
+        assert_eq!(admit(&mut feed, 100), [(other.chat, Decision::Reserved)]);
+        feed.store
+            .settle_house(vec![(hash(1), Stored::Missing)])
+            .unwrap();
+        assert!(
+            feed.store
+                .house_downloads()
+                .unwrap()
+                .contains(&(other.chat, hash(1), 1))
+        );
+        feed.receive(
+            other.chat,
+            OTHER,
+            18,
+            &ChatPayload::Withdraw {
+                posted_time_ms: 18,
+                target: message(OTHER, 17),
+            },
+        );
+        assert_eq!(feed.store.abandoned_house().unwrap(), [hash(1)]);
+        feed.store
+            .settle_house(vec![(hash(1), Stored::Missing)])
+            .unwrap();
+        assert!(!feed.store.house_pins().unwrap().contains(&hash(1)));
+        assert!(feed.store.house_pins().unwrap().contains(&hash(11)));
+        saved::grant_with(
+            &mut feed.store,
+            roster.version(3),
+            &[chat, other.chat],
+            &[OWN, OTHER, BRIDGE],
+        );
+        assert!(feed.store.house_downloads().unwrap().is_empty());
+        while feed.store.scan_house().unwrap() {}
+        assert!(admit(&mut feed, 100).contains(&(chat, Decision::Reserved)));
+        assert!(
+            feed.store
+                .house_downloads()
+                .unwrap()
+                .contains(&(chat, hash(1), 1))
+        );
+    }
 }
 
 /// Nothing but its files changes for the message, so it still has no row.

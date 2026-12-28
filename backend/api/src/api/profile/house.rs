@@ -1,9 +1,24 @@
 //! House pins the network before asking for admission. Neither a different
 //! member's store nor a lost writer can be used as a fresh House.
 use super::*;
-use lalia_node::service::{HouseLine, general};
+use lalia_node::service::general;
 
 impl Profile {
+    pub(in crate::api) fn inspect_house(dir: PathBuf) -> Result<Self, ApiError> {
+        Self::inspect_as(dir, Opening::House { keep: false })
+    }
+
+    /// Removing the line pauses new downloads. Even a crash between
+    /// saving form 8 and creating the tables must keep the lock.
+    pub(in crate::api) fn house_limit(&self, configured: Option<u64>) -> Option<u64> {
+        configured.or_else(|| {
+            self.saved
+                .as_ref()
+                .filter(|id| id.form == Some(HOUSE_FORM))
+                .map(|_| 0)
+        })
+    }
+
     pub(in crate::api) fn joined_house(&self) -> bool {
         self.has_roster
     }
@@ -21,19 +36,18 @@ impl Profile {
             service,
             general: Some(general(network)),
         };
-        let member = |id: &Identity| {
-            let device = SigningKey::from_bytes(&id.signing).verifying_key();
-            HouseLine::member(network, DeviceId::from_bytes(device.to_bytes()))
-        };
         if self.saved.is_none() {
             let mut id = Identity::new("House".into(), None)?;
-            id.member = member(&id);
+            id.member = id.house_member(network);
             id.binding = Some(binding);
             id.save(&self.dir, false)?;
             self.saved = Some(id);
         }
         let id = self.saved.as_ref().ok_or(ApiError::ProfileNotPrepared)?;
-        if id.binding != Some(binding) || id.member != member(id) || id.dev_signer.is_some() {
+        if id.binding != Some(binding)
+            || id.member != id.house_member(network)
+            || id.dev_signer.is_some()
+        {
             return Err(io("House: network or profile does not match."));
         }
         Ok(HouseLine::new(
@@ -46,6 +60,7 @@ impl Profile {
         self,
         roster: Option<SignedEnvelope>,
         reach: Reach,
+        keep: bool,
     ) -> Result<SessionOpenDto, OpenError> {
         let id = self.saved.clone().ok_or(ApiError::ProfileNotPrepared)?;
         let binding = id.binding.ok_or(ApiError::ProfileNotPrepared)?;
@@ -56,6 +71,15 @@ impl Profile {
         } else if !self.has_roster {
             return Err(ApiError::ProfileNotJoined.into());
         }
-        self.try_open(id, binding, roster.map(Offer::from), reach)
+        self.try_open(
+            id,
+            binding,
+            roster.map(Offer::from),
+            reach,
+            Opening::House { keep },
+        )
     }
 }
+
+#[cfg(feature = "test-support")]
+mod observe;

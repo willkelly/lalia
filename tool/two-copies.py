@@ -526,16 +526,36 @@ class Copy:
         until(f"{text!r} in the log of {self.name}",
               lambda: self._alive() and text in self.log()[self.seen:])
 
-    def texts(self):
+    def bodies(self):
         """What the store holds. An own message is readable once the other copy has it."""
         path = self.profile / "lalia.sqlite3"
         if not path.exists():
             return []
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as store:
-            bodies = [row[0] for row in store.execute(
+            return [row[0] for row in store.execute(
                 "SELECT ifnull(body,X'') FROM entries JOIN sync_records ON record_no=record"
                 " WHERE entries.feature=? AND mark=0", (CHAT,))]
-            return sorted(next((t for t in WRITTEN if t.encode() in body), "another message") for body in bodies)
+
+    def texts(self):
+        return sorted(next((t for t in WRITTEN if t.encode() in body), "another message") for body in self.bodies())
+
+    def download_state(self, name):
+        """Only for a failed download. Each test file has a different name and content."""
+        path = self.profile / "lalia.sqlite3"
+        with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as store:
+            row = store.execute(
+                "SELECT folder IS NOT NULL, target, saved, size, reached, whole"
+                " FROM files LEFT JOIN file_bytes USING(hash,chat)"
+                " WHERE feature=? AND item<>X'' AND name=?", (CHAT, name)).fetchone()
+        if row is None:
+            return "no download request recorded"
+        folder, target, saved, size, reached, whole = row
+        if folder and target and saved:
+            return f"Lalia reports the file saved as {target!r}"
+        request = "save requested" if folder else "no save requested"
+        if whole and reached == size:
+            return f"{request}, downloaded but not saved"
+        return f"{request}, reached {reached or 0} of {size} bytes without a complete copy"
 
     def drafts(self):
         path = self.profile / "lalia.sqlite3"
@@ -772,17 +792,33 @@ def main():
             for (giver, taker), waits in ((pair, 71), (pair[::-1], 0)):
                 file = files[giver]
                 names.append(file.name)
-                WRITTEN.append(f"{('first', 'second')[run - 1]} file from {giver.name}")
-                desk.type(giver.window, WRITTEN[-1])
-                until(lambda: f"{WRITTEN[-1]!r} at {taker.name}, only {taker.texts()}",
+                caption = f"{('first', 'second')[run - 1]} file from {giver.name}"
+                WRITTEN.append(caption)
+                desk.type(giver.window, caption)
+                paste = f"files{run}-{giver.name}.png"
+                until(lambda: f"{caption!r} at {taker.name}, only {taker.texts()}; see {paste}",
                       lambda: taker.texts() == sorted(WRITTEN))
+                # A failed paste can still send the caption. The generated
+                # file name appears only in the attachment, never in the text.
+                if not any(caption.encode() in b and file.name.encode() in b for b in taker.bodies()):
+                    raise SystemExit(f"FAILED: {taker.name} got {caption!r} without {file.name!r}; "
+                                     f"see {giver.name}'s message field in {paste} and failure-{giver.name}.png")
                 time.sleep(2)
                 # The button of the last message. It is found by its place, so a new layout moves it.
                 # The newest message stands at the bottom, in a short chat too.
-                desk.click(taker.window, taker.process, 49, 120 + waits)
                 saved = homes[taker.name] / "Downloads/Lalia" / file.name
-                until(f"{file.name!r} in the downloads of {taker.name}",
-                      lambda: saved.exists() and saved.read_bytes() == file.read_bytes())
+                try:
+                    desk.click(taker.window, taker.process, 49, 120 + waits)
+                    until(f"a byte-for-byte copy of {file.name!r} in the downloads of {taker.name}",
+                          lambda: saved.exists() and saved.read_bytes() == file.read_bytes())
+                except (Exception, SystemExit):
+                    print(f"{taker.name} received the attachment. See failure-{taker.name}.png "
+                          f"and failure-{giver.name}.png for the file cards.", flush=True)
+                    try:
+                        print(f"{file.name!r}: {taker.download_state(file.name)}", flush=True)
+                    except sqlite3.Error as error:
+                        print(f"Could not read the download state: {error}", flush=True)
+                    raise
                 if sys.platform == "win32" and taker.app == [str(args.app)]:
                     check_zone(saved)
                 print(f"{taker.name}: downloaded {file.name!r}", flush=True)

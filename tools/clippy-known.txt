@@ -6,7 +6,7 @@
 1 clippy::should_implement_trait backend/api/src/api/observe.rs
 1 clippy::too_many_arguments backend/node/tests/support/sync_commands.rs
 1 clippy::too_many_arguments backend/node/tests/support/sync_share_history.rs
-35 clippy::unimplemented backend/api/src/frb_generated.rs
+38 clippy::unimplemented backend/api/src/frb_generated.rs
 1 clippy::unnecessary_lazy_evaluations backend/node/tests/support/sync_reducer_discovery.rs
 1 clippy::wildcard_enum_match_arm backend/api/src/api.rs
 2 clippy::wildcard_enum_match_arm backend/api/tests/app_items.rs

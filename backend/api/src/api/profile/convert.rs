@@ -32,7 +32,7 @@ pub fn convert_profile(
         }
     })?;
     let file = File::open(dir.join("identity.cbor")).map_err(unreadable)?;
-    let mut id = Identity::read(&file)?;
+    let mut id = Identity::read(&file, Opening::App)?;
     if writer.lost().map_err(io)?.is_some() || !exists(&db)? {
         return Err(ApiError::DatabaseLost);
     }

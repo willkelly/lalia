@@ -1,4 +1,4 @@
-//! Local founder sessions only. The passive host can inspect a saved card
+//! Local founders and pinned trial devices. The passive host can inspect a saved card
 //! and remove a copy. The installed host can also check the supplied example.
 use super::packages::Review;
 #[cfg(feature = "installed-extensions")]
@@ -20,6 +20,11 @@ use std::path::PathBuf;
 #[cfg(feature = "highlight-trial")]
 use std::sync::Arc;
 
+#[cfg(any(
+    feature = "installed-extensions",
+    all(test, feature = "highlight-trial")
+))]
+pub(in crate::api) mod drawing;
 #[cfg(feature = "installed-extensions")]
 mod session;
 #[cfg(feature = "installed-extensions")]
@@ -369,13 +374,13 @@ impl Panel {
         &self,
         select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
     ) -> Result<Option<Details>, ChangeError> {
-        self.apply_with(select, |_, _, _| Ok(()))
+        self.apply_with(|dialog| select(dialog), |_, _, _| Ok(()))
     }
 
     #[cfg(feature = "installed-extensions")]
     fn apply_with(
         &self,
-        select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
+        select: impl FnOnce(&mut Dialog) -> io::Result<Proposal>,
         installed: impl FnOnce(&Dialog, &SessionRuntime, &Details) -> io::Result<()>,
     ) -> Result<Option<Details>, ChangeError> {
         let available = |rt: &SessionRuntime| {

@@ -64,11 +64,13 @@ pub fn request(
             text,
             posted_time_ms: _,
             link_preview,
+            mentioned_member_ids,
             origin,
         } => ChatCommand::Edit {
             target,
             text,
             link_preview,
+            mentioned_member_ids,
             origin,
             base: None,
         },

@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::db::{Connection, Transaction};
 use anyhow::Result;
-use lalia_contract::{ChatStatus, StoreDamageRow};
+use lalia_contract::{ChatStatus, Projection, StoreDamageRow};
+use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, DeviceId, EventId};
 use tokio::sync::watch;
 
@@ -139,6 +140,86 @@ fn same_status(before: &ChatStatus, after: &ChatStatus) -> bool {
     before == after
 }
 
+/// One winning change to a counted message. The first number keeps an
+/// announcement open across further corrections that still name the reader.
+pub struct Edit {
+    pub first: i64,
+    pub post: i64,
+    pub place: i64,
+    pub after: Option<Vec<u8>>,
+    pub creator: AuthorId,
+    pub version: i64,
+    writer: DeviceId,
+    count: i64,
+    added: bool,
+}
+
+type Edits = BTreeMap<AudienceId, BTreeMap<Vec<u8>, Edit>>;
+
+struct Pending {
+    post: i64,
+    version: i64,
+    writer: DeviceId,
+    count: i64,
+}
+
+impl CoreStore {
+    /// Only an app reads announcements. House can be named too.
+    pub fn watch_edits(&mut self) {
+        self.wakes.watch_edits = true;
+    }
+
+    pub fn seen_token(&self) -> u64 {
+        self.wakes.seen
+    }
+
+    /// No writer mark rises. A report for an older version is harmless.
+    pub fn seen_edits(&mut self, rows: Vec<(AudienceId, Vec<u8>, i64)>) {
+        let before = self.wakes.seen;
+        for (chat, key, version) in rows {
+            if let Some(pending) = self.wakes.pending.get_mut(&chat)
+                && pending.get(&key).is_some_and(|e| e.version == version)
+            {
+                pending.remove(&key);
+                if let Some(open) = self.wakes.edits.get_mut().get_mut(&chat) {
+                    open.remove(&key);
+                }
+                self.wakes.seen = self.wakes.seen.wrapping_add(1);
+            }
+        }
+        self.wakes.global.publish_change(before, self.wakes.seen);
+    }
+
+    /// Writer and count of each post with an unseen addition, including
+    /// those whose announcement has already been dismissed.
+    pub fn pending_edits(&self, chat: AudienceId) -> impl Iterator<Item = (DeviceId, i64)> + '_ {
+        self.wakes
+            .pending
+            .get(&chat)
+            .into_iter()
+            .flat_map(|p| p.values())
+            .map(|p| (p.writer, p.count))
+    }
+
+    /// The frame acknowledges only decisions it has already made. Keep
+    /// their open announcements until a removal or the app dismisses them.
+    pub fn recent_edits(
+        &self,
+        chat: AudienceId,
+        above: i64,
+        open: &BTreeSet<i64>,
+        mut each: impl FnMut(&[u8], &Edit) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(edits) = self.wakes.edits.borrow_mut().get_mut(&chat) {
+            edits.retain(|_, e| e.post.max(e.version) > above || open.contains(&e.first));
+            for (key, edit) in edits {
+                each(key, edit)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Changes {
     before: BTreeMap<AudienceId, ChatStatus>,
@@ -157,16 +238,62 @@ pub(crate) struct Changes {
     notices: BTreeSet<(AudienceId, i64)>,
     pub(crate) lifecycle: BTreeSet<AudienceId>,
     repaired: BTreeSet<Identity>,
+    // A verified read can change even if the saved row stays byte-for-byte the same.
+    recheck: BTreeSet<AudienceId>,
     pub(crate) damage: Vec<StoreDamageRow>,
     /// A row of `files` changed.
     pub(crate) files: bool,
     pub(crate) writers: crate::writer_names::Report,
+    pub(crate) watch_edits: bool,
+    pub(crate) damaged_message: Option<(AudienceId, Vec<u8>, i64)>,
+    edits: Vec<(AudienceId, Vec<u8>, Option<Edit>)>,
+    earlier: Vec<(AudienceId, Vec<u8>, i64)>,
     /// The command took its numbered drafts. Forget their originals only
     /// after SQLite has saved the message.
     pub(crate) took_drafts: bool,
 }
 
 impl Changes {
+    pub(crate) fn edited(
+        &mut self,
+        chat: AudienceId,
+        key: &[u8],
+        shown: Option<&Projection>,
+        arrived: i64,
+        added: impl FnOnce(i64, (usize, AuthorId)) -> Result<bool>,
+    ) -> Result<()> {
+        let candidate = shown.and_then(|p| {
+            let recipients = p.recipients?;
+            let count = p.view.count?;
+            let post = p.view.unread;
+            (post > 0 && recipients.named && !recipients.original).then_some((p, recipients, count))
+        });
+        let edit = if let Some((p, recipients, count)) = candidate {
+            let post = p.view.unread;
+            if post.max(recipients.version) <= arrived {
+                // A departure can expose an older winner. It can inherit
+                // a pending read, but cannot start a new one or call again.
+                self.earlier.push((chat, key.to_vec(), recipients.version));
+                return Ok(());
+            }
+            Some(Edit {
+                first: recipients.version,
+                post,
+                place: p.view.stamp,
+                after: p.view.after.clone(),
+                creator: recipients.creator,
+                version: recipients.version,
+                writer: p.primary.device,
+                count,
+                added: post > arrived || added(post, (recipients.role, recipients.creator))?,
+            })
+        } else {
+            None
+        };
+        self.edits.push((chat, key.to_vec(), edit));
+        Ok(())
+    }
+
     pub(crate) fn new(version: u32, registry: &FeatureRegistry) -> Self {
         Self {
             version,
@@ -266,6 +393,9 @@ impl Changes {
         event: EventId,
         repaired_in_place: bool,
     ) {
+        if repaired_in_place && self.watch_edits {
+            self.recheck.insert(chat);
+        }
         // During a walk the page ends at an unreadable primary without
         // reporting damage. Its repair can extend the page without an arrival.
         let preparing = repaired_in_place
@@ -330,12 +460,65 @@ impl Changes {
                 }
             }
         }
+        // Marking a record leaves the saved row in place until refold.
+        // Withdraw only a call which depends on that very entry.
+        if let Some((chat, key, nr)) = self.damaged_message {
+            self.recheck.insert(chat);
+            if let Some(p) = wakes.pending.get(&chat).and_then(|all| all.get(&key))
+                && (p.post == nr || p.version == nr)
+            {
+                self.edits.push((chat, key, None));
+            }
+        }
         commit.check()?;
         wakes.commit(tx)?;
+        let edits = wakes.edits.get_mut();
+        for chat in self.writers.reset.keys() {
+            edits.remove(chat);
+            wakes.pending.remove(chat);
+        }
         wakes.writers.get_mut().committed(self.writers);
         if let Some(listed) = self.listed {
             self.global |= listed != wakes.listed;
             wakes.listed = listed;
+            edits.retain(|a, _| wakes.listed.contains(a));
+            wakes.pending.retain(|a, _| wakes.listed.contains(a));
+        }
+        for (chat, key, version) in self.earlier {
+            if let Some(pending) = wakes.pending.get_mut(&chat).and_then(|p| p.get_mut(&key)) {
+                pending.version = version;
+            }
+        }
+        for (chat, key, edit) in self.edits {
+            if let Some(mut edit) = edit.filter(|_| wakes.listed.contains(&chat)) {
+                let pending = wakes.pending.entry(chat).or_default();
+                if !edit.added && !pending.contains_key(&key) {
+                    continue;
+                }
+                pending.insert(
+                    key.clone(),
+                    Pending {
+                        post: edit.post,
+                        version: edit.version,
+                        writer: edit.writer,
+                        count: edit.count,
+                    },
+                );
+                let here = edits.entry(chat).or_default();
+                if let Some(old) = here.get(&key)
+                    && old.post == edit.post
+                {
+                    edit.first = old.first;
+                }
+                here.insert(key, edit);
+            } else {
+                if let Some(here) = edits.get_mut(&chat) {
+                    here.remove(&key);
+                }
+                if let Some(pending) = wakes.pending.get_mut(&chat) {
+                    pending.remove(&key);
+                }
+            }
         }
         wakes.personal = self.personal.or(wakes.personal);
         if !self.repaired.is_empty() {
@@ -345,7 +528,13 @@ impl Changes {
             }
         }
         self.global |= wakes.record_damage(&self.damage);
-        wakes.publish(&changed, self.global, &only_arrivals);
+        let notify = if self.recheck.is_empty() {
+            &changed
+        } else {
+            self.recheck.extend(&changed);
+            &self.recheck
+        };
+        wakes.publish(notify, self.global, &only_arrivals);
         if self.files {
             wakes.files_changed();
         }
@@ -374,6 +563,10 @@ pub(crate) struct Wakes {
     pub(crate) global: Arc<Global>,
     pub(crate) files: watch::Sender<u64>,
     pub(crate) writers: std::cell::RefCell<crate::writer_names::Writers>,
+    pub(crate) watch_edits: bool,
+    edits: std::cell::RefCell<Edits>,
+    pending: BTreeMap<AudienceId, BTreeMap<Vec<u8>, Pending>>,
+    seen: u64,
 }
 
 /// Shared with the writer's post-commit WAL hook to publish maintenance changes.

@@ -1,6 +1,10 @@
 //! Where a test can stop a read.
 pub use super::steps::Step;
-use super::{AudienceId, Node, Preview, Result, Root, View, oneshot};
+use super::{
+    Applied, AudienceId, Chunk, Lists, Node, Operation, Preview, Result, Root, Selection, Update,
+    View, oneshot,
+};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Probe {
@@ -29,6 +33,66 @@ impl View {
             visit: Some(Box::new(visit)),
         };
         self.submit(root, probe)
+    }
+}
+
+impl View<Lists> {
+    pub fn select_observed(
+        &self,
+        revision: u64,
+        want: Selection,
+        visit: impl Fn(Step) + Send + 'static,
+    ) -> oneshot::Receiver<Result<Lists>> {
+        self.read_lists(
+            revision,
+            want,
+            None,
+            Probe {
+                visit: Some(Box::new(visit)),
+            },
+            |(lists, _)| lists,
+        )
+    }
+}
+
+impl View<Update> {
+    pub fn follow_observed(
+        &self,
+        revision: u64,
+        want: Selection,
+        previous: Option<Arc<Applied>>,
+        visit: impl Fn(Step) + Send + 'static,
+    ) -> oneshot::Receiver<Result<Update>> {
+        self.read_lists(
+            revision,
+            want,
+            previous,
+            Probe {
+                visit: Some(Box::new(visit)),
+            },
+            std::convert::identity,
+        )
+    }
+}
+
+impl View<Chunk> {
+    pub fn begin_observed(
+        &self,
+        revision: u64,
+        want: Selection,
+        previous: Option<Arc<Applied>>,
+        target: fn(&Operation) -> Option<Root>,
+        visit: impl Fn(Step) + Send + 'static,
+    ) -> oneshot::Receiver<Result<Chunk>> {
+        self.begin_with(
+            revision,
+            want,
+            previous,
+            Some(target),
+            Probe {
+                visit: Some(Box::new(visit)),
+            },
+        )
     }
 }
 

@@ -40,6 +40,7 @@ part 'composer_model.dart';
 part 'layout_model.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
+part 'discord_model.dart';
 part 'download_model.dart';
 part 'extension_model.dart';
 part 'files_model.dart';
@@ -894,6 +895,7 @@ class UiState {
   int jumpToken = 0;
   bool moreExpanded = false;
   bool windowFocused = true;
+  bool windowHidden = false;
 
   /// The last message sound did not come out on this computer.
   bool silent = false;
@@ -1149,6 +1151,8 @@ class UiState {
   ({int revision, bool capped})? _counted;
   int _mentionCalls = 0;
   MentionReturn? mentionReturn;
+  ({int seq, String? writer})? _writerSave;
+  String? writerError;
   TitleEdit? title;
 
   /// The header of the active chat has a field with the keyboard.
@@ -1201,6 +1205,8 @@ class UiState {
       .._readingMentions = _readingMentions
       .._mentionCalls = _mentionCalls
       ..mentionReturn = mentionReturn
+      .._writerSave = _writerSave
+      ..writerError = writerError
       .._editing = _editing
       ..core = core
       .._nameView = _nameView
@@ -1258,6 +1264,7 @@ class UiState {
       ..jumpToken = jumpToken
       ..moreExpanded = moreExpanded
       ..windowFocused = windowFocused
+      ..windowHidden = windowHidden
       ..silent = silent
       ..fit = fit
       ..lines = lines
@@ -1358,6 +1365,7 @@ class UiState {
     'jumpToken': jumpToken,
     'moreExpanded': moreExpanded,
     'windowFocused': windowFocused,
+    if (windowHidden) 'windowHidden': true,
     'silent': silent,
     'fit': fit,
     'lines': lines,
@@ -1722,6 +1730,7 @@ class UiState {
   PanePage? page(String key) => switch (key.split(':').first) {
     filmPane when film != null => (name: film!, kind: 'Video', stays: false),
     _files => _filesPage(key),
+    'extension' => _extensionPage(key, items),
     _ => null,
   };
 
@@ -2793,13 +2802,16 @@ class UiState {
     return page == null || page.loaded && page.newer == null;
   }
 
-  /// A reader of older history can see an event without reading to the end.
-  bool canReportDisplay(String id) =>
+  bool canReportEdits(String id) =>
       core.networkId != null &&
       coreStopped == null &&
       listed(id) &&
       _reading(id) &&
-      !loading(id) &&
+      !loading(id);
+
+  /// A reader of older history can see an event without reading to the end.
+  bool canReportDisplay(String id) =>
+      canReportEdits(id) &&
       // The messages above were never on the screen.
       !conv(id).jumped &&
       // What is unread among the later messages is not known here.
@@ -3330,8 +3342,9 @@ class SoundReported extends UiEvent {
 }
 
 class WindowFocusChanged extends UiEvent {
-  const WindowFocusChanged(this.focused);
+  const WindowFocusChanged(this.focused, {this.hidden = false});
   final bool focused;
+  final bool hidden;
 }
 
 /// The window now fits [fit] columns side by side, each showing [lines]
@@ -3769,6 +3782,7 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     (message, open) => !s._spoilersStay(message, open.$1),
   );
   _settleLibrary(state, s, effects);
+  s._settleWriter(state);
   _settleFolders(state, s);
   _advanceFolderBatch(state, s, effects);
   _downloads(s, event, effects);
@@ -4389,6 +4403,10 @@ void _onSnapshot(
     }
   }
   // A watch probe neither raises nor clears a chat or file error.
+  if (s._writerSave case final save? when save.seq == seq) {
+    s._writerSaved(save.writer, snap.error);
+    return;
+  }
   if (watchNotice || libraryReply || folderReply) return;
   if (calendarReceipt) return;
   if (late &&
@@ -5009,6 +5027,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s._openFound(event);
     case MentionEvent():
       s._mentions(event);
+    case WriterEvent():
+      s._writerEvent(event, effects);
     case SearchAnswered():
       s._found(event);
     case SearchFurther(:final index):
@@ -5192,8 +5212,9 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s.revealDiscord.removeWhere((_, target) => target == id);
     case SoundReported(:final silent):
       s.silent = silent;
-    case WindowFocusChanged(:final focused):
+    case WindowFocusChanged(:final focused, :final hidden):
       s.windowFocused = focused;
+      s.windowHidden = hidden;
     case ViewportChanged(:final fit, :final lines):
       s.fit = max(1, fit);
       s.lines = max(0, lines);

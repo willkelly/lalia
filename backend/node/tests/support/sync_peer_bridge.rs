@@ -92,6 +92,7 @@ pub(super) fn fit(changes: &mut [Change]) {
             | Change::Only(_)
             | Change::Tie(_)
             | Change::Later(_)
+            | Change::Click(_)
             | Change::File(..)
             | Change::Play(..)
             | Change::TakeFiles(..)
@@ -327,6 +328,7 @@ fn duplicate_file(
         ..copies[0].clone()
     });
     post.value = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         target: post.id.1,
         text: "twice".into(),
         posted_time_ms,
@@ -367,6 +369,7 @@ fn replace_file(
     copy.size = file.size;
     copy.hash = attachment.blob_hash;
     post.value = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         target: post.id.1,
         text: name.into(),
         posted_time_ms,

@@ -7,6 +7,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 mod config;
 mod media;
+mod report_timer;
 
 #[cfg(test)]
 mod shares;
@@ -47,7 +48,7 @@ fn inspect(dir: &str, path: &str) -> Result<(Config, Profile, PathBuf), String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         _ => return Err(ACCESS.into()),
     }
-    let profile = Profile::inspect(home.clone()).map_err(|error| {
+    let profile = Profile::inspect_house(home.clone()).map_err(|error| {
         if matches!(error, ApiError::Unreadable(_)) {
             ACCESS.into()
         } else {
@@ -157,8 +158,9 @@ fn run(dir: &str, path: &str, out: &mut impl Write, stop: &mut Stop) -> Result<(
                 .ok_or_else(|| End::Wait("House: no roster.".into()))?,
         )
     };
+    let keep = profile.house_limit(config.keep);
     let id = profile
-        .start_house(roster, config.reach)
+        .start_house(roster, config.reach, keep.is_some())
         .map_err(|error| match error {
             profile::OpenError::Port(_) => {
                 End::Fault("House: cannot bind the configured UDP port.".into())
@@ -179,7 +181,7 @@ fn run(dir: &str, path: &str, out: &mut impl Write, stop: &mut Stop) -> Result<(
             _ = ended.changed() => Err(End::Fault(reason().unwrap_or_else(|| "House: node closed.".into()))),
             _ = stop.received() => Ok(()),
             // A read in serve can itself be what ended the node.
-            result = serve(&rt, config.service, joined, home, config.mounts, out) => {
+            result = serve(&rt, config.service, joined, home, config.mounts, keep, out) => {
                 if let Some(why) = reason() {
                     return Err(End::Fault(why));
                 }
@@ -197,6 +199,7 @@ async fn serve(
     reopened: bool,
     home: PathBuf,
     mounts: Vec<config::Mount>,
+    keep: Option<u64>,
     out: &mut impl Write,
 ) -> Result<(), End> {
     let node = &rt.node;
@@ -227,11 +230,39 @@ async fn serve(
     let mut service = Box::pin(service);
     ordinary(rt, &node.directory().map_err(|e| e.to_string())?).map_err(End::Wait)?;
     tell(out, if reopened { "reopened" } else { "joined" })?;
+    if let Some(limit) = keep {
+        let disk = node
+            .house_inventory()
+            .await
+            .map_err(|e| format!("House: cannot check stored files: {e}"))?;
+        tell(
+            out,
+            &format!(
+                "on disk: complete files: {} ({} bytes), partial files: {} ({} bytes), folder lists: {} ({} bytes), damaged: {}",
+                disk.complete.files,
+                disk.complete.bytes,
+                disk.partial.files,
+                disk.partial.bytes,
+                disk.lists.files,
+                disk.lists.bytes,
+                disk.damaged
+            ),
+        )?;
+        tell(out, &format!("channel file limit: {limit} bytes"))?;
+    }
     let chat = lalia_node::service::general(rt.network_id);
     let mut media = media::Media::start(node, chat, home, mounts, out)
         .await
         .map_err(End::Wait)?;
     let mut files = node.watch_files();
+    let mut channels = media::Channels::default();
+    let limit = keep.unwrap_or_default();
+    let (start, mut ready) = tokio::sync::oneshot::channel();
+    let mut starting = keep.is_some();
+    let mut downloads = Box::pin(node.keep_house(limit, || {
+        start.send(()).expect("same loop receives readiness");
+    }));
+    let mut paused = false;
     let mut last = None;
     let mut check_channels = true;
     let mut check_files = true;
@@ -259,10 +290,37 @@ async fn serve(
         if check_files {
             files.borrow_and_update();
             media.advance(node, out).await?;
+            if limit > 0 && !starting {
+                let problem = node.house_pause();
+                let transition = problem.is_some() != paused;
+                if transition {
+                    tell(out, problem.as_deref().unwrap_or("space available again"))?;
+                    paused = problem.is_some();
+                }
+                channels.report(node, out, transition).await?;
+            }
         }
         check_files = false;
         check_channels = false;
+        let next = media
+            .next_report()
+            .into_iter()
+            .chain(channels.next_report())
+            .min();
         tokio::select! {
+            _ = report_timer::due(next) => {
+                if channels.next_report().is_some() {
+                    channels.report(node, out, false).await?;
+                }
+                let own = node.own_folders().map_err(|e| e.to_string())?;
+                media.report(node, &own, out).await?;
+            }
+            result = &mut downloads, if keep.is_some() => return result.map_err(|e| End::Fault(format!("House: cannot keep channel files: {e}"))),
+            result = &mut ready, if starting => {
+                result.map_err(|e| e.to_string())?;
+                starting = false;
+                channels.report(node, out, true).await?;
+            }
             _ = &mut service => {
                 return Err(match &*news.borrow() {
                     News::End(why) if why == SAYS_REMOVED => End::Wait(REFUSED.into()),

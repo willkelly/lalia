@@ -11,6 +11,7 @@ use std::time::Instant;
 const BOTH: Rights = Rights {
     read: true,
     mark: true,
+    pane: false,
 };
 
 fn profile(name: &str) -> String {

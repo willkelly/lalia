@@ -443,6 +443,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
             poll: None,
         },
         ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: ts,
             target,
             text: txt.clone(),
@@ -472,6 +473,23 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         let bytes = encode(&payload).unwrap();
         let decoded: ChatPayload = test_payload::written(&bytes);
         assert_eq!(decoded, payload);
+        for ids in [vec![], vec![mem_id(1), mem_id(2)]] {
+            let mut edit = payload.clone();
+            let ChatPayload::Edit {
+                mentioned_member_ids,
+                ..
+            } = &mut edit
+            else {
+                break;
+            };
+            *mentioned_member_ids = Some(ids.clone());
+            let mut expected = bytes.clone();
+            expected[2] += 1;
+            expected.extend([0x18, 32]);
+            expected.extend(encode(&ids).unwrap());
+            assert_eq!(encode(&edit).unwrap(), expected);
+            assert_eq!(test_payload::written::<ChatPayload>(&expected), edit);
+        }
         if let ChatPayload::Post { origin, .. } = &payload {
             // `origin` stands behind the count.
             let last = encode(origin).unwrap();
@@ -494,6 +512,10 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         Setting::Alert(aud_id(1), Some(AlertLevel::Nothing)),
         Setting::Alert(aud_id(1), Some(AlertLevel::Mentions)),
         Setting::Alert(aud_id(1), Some(AlertLevel::Everything)),
+        Setting::DiscordMe(std::num::NonZeroU64::new(
+            tc.draw(gs::integers::<u64>().min_value(1)),
+        )),
+        Setting::DiscordMe(None),
         Setting::Read(
             aud_id(1),
             dev_id(1),
@@ -515,7 +537,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     // A setting of a later version is whole and not damaged, whether its tag
     // is new or only its alert level.
     let level = tc.draw(gs::integers::<u64>().min_value(3));
-    let tag = tc.draw(gs::integers::<u32>().min_value(6));
+    let tag = tc.draw(gs::integers::<u32>().min_value(7));
     for later in [
         encode(&(5_u32, (aud_id(1), level))).unwrap(),
         encode(&(tag, (aud_id(1), 0_u64))).unwrap(),
@@ -525,6 +547,18 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
         assert_eq!(read.stamp_ms, 7);
         assert!(matches!(read.setting, Setting::Unknown(_)), "{read:?}");
         assert_eq!(encode(&read).unwrap(), bytes);
+    }
+
+    for id in [1, u64::MAX] {
+        let bytes = encode(&(6_u32, id)).unwrap();
+        assert_eq!(
+            decode::<Setting>(&bytes).unwrap(),
+            Setting::DiscordMe(std::num::NonZeroU64::new(id))
+        );
+    }
+    assert_eq!(encode(&Setting::DiscordMe(None)).unwrap(), [0x82, 6, 0xf6]);
+    for invalid in [0, 0x20, 0xf4, 0x80] {
+        assert!(decode::<Setting>(&[0x82, 6, invalid]).is_err());
     }
 
     // Retired tag `4` (former ChannelMeta) and future tags `>= 7` decode cleanly as Unknown,
@@ -984,6 +1018,7 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                     dev,
                     ev,
                     payload: ChatPayload::Edit {
+                        mentioned_member_ids: None,
                         posted_time_ms,
                         target,
                         text: format!("edit-{i}"),
@@ -1405,6 +1440,7 @@ fn unknown_target_device_edit_held_until_post() {
         ev_id(41),
         None,
         ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 1010,
             target,
             text: "edited by sibling".to_owned(),
@@ -1682,6 +1718,7 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
             ev_id(20),
             0,
             ChatPayload::Edit {
+                mentioned_member_ids: None,
                 posted_time_ms: 1_100,
                 target: m_b,
                 text: "reply-b-edited".into(),

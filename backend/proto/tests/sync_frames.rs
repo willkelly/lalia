@@ -5,7 +5,7 @@ use lalia_proto::ids::{
     AUDIENCE_TAG_CHANNEL, AUDIENCE_TAG_DIRECT_DM, AUDIENCE_TAG_GROUP_DM, AudienceId, DeviceId,
     EntryHash, NetworkId,
 };
-use lalia_proto::link::{Frame, MAX_FRAME_BYTES, MAX_SENT_FRAME_BYTES};
+use lalia_proto::link::{Capabilities, Frame, MAX_FRAME_BYTES, MAX_SENT_FRAME_BYTES};
 use lalia_proto::sync::{
     Ack, Fingerprint, Head, Hour, Key, ListPage, Message, Network, Open, Outcome, Range,
     RecordBatch, Set, T,
@@ -212,12 +212,24 @@ fn network_kind(frame: &Network) -> usize {
 
 fn networks(tc: &TestCase) -> [Network; 8] {
     let device = hash(tc);
+    let capabilities = tc.draw(gs::booleans()).then(|| {
+        let pairs: Vec<_> = (1..=size(tc, 0, 32))
+            .map(|id| (u64::try_from(id).unwrap(), number(tc, 1)))
+            .collect();
+        let raw = minicbor::to_vec(&pairs).unwrap();
+        let list = Capabilities::decode(&raw).unwrap();
+        let keeps = pairs.iter().any(|&(id, rev)| id == 3 && rev > 0);
+        assert_eq!(list.keeps_files(), keeps);
+        assert_eq!(list.encode(), raw);
+        list
+    });
     [
         Network::Link(Frame::Hello {
             network: NetworkId::from_bytes(bytes32(tc)),
             start: start(tc),
             version: number(tc, 0),
             body_hash: bytes32(tc),
+            capabilities,
         }),
         Network::Link(Frame::Presence {
             start: start(tc),
@@ -346,10 +358,47 @@ macro_rules! round_trip {
 fn every_frame_round_trips_and_ignores_new_fields(tc: TestCase) {
     for (i, frame) in networks(&tc).into_iter().enumerate() {
         assert_eq!(network_kind(&frame), i);
+        if let Network::Link(Frame::Hello { .. }) = &frame {
+            check_declaration(frame.clone());
+        }
         round_trip!(&tc, Network, frame);
     }
     for (i, message) in messages(&tc).into_iter().enumerate() {
         assert_eq!(message_kind(&message), i);
         round_trip!(&tc, Message, message);
+    }
+}
+
+fn check_declaration(mut frame: Network) {
+    let Network::Link(Frame::Hello { capabilities, .. }) = &mut frame else {
+        unreachable!()
+    };
+    *capabilities = Some(Capabilities::house());
+    let mut raw = frame.encode().unwrap();
+    assert_eq!(Network::decode(&raw).unwrap(), frame);
+    assert!(raw.ends_with(&[5, 0x81, 0x82, 3, 1]));
+    for (revision, keeps) in [(0, false), (2, true)] {
+        let list = Capabilities::decode(&[0x81, 0x82, 3, revision]).unwrap();
+        assert_eq!(list.keeps_files(), keeps);
+    }
+    raw.truncate(raw.len() - 4);
+    let Network::Link(Frame::Hello { capabilities, .. }) = &mut frame else {
+        unreachable!()
+    };
+    *capabilities = None;
+    let long: Vec<_> = (0..32).map(|i| (u64::MAX - i, u64::MAX)).collect();
+    let many: Vec<_> = (0..33).map(|i| (i, 1)).collect();
+    for bad in [
+        vec![0x82, 0x82, 3, 1, 0x82, 3, 2],
+        vec![0x81, 0x83, 3, 1, 0],
+        vec![0x81, 0x82, 3, 0xf5],
+        minicbor::to_vec(long).unwrap(),
+        minicbor::to_vec(many).unwrap(),
+    ] {
+        let mut extended = raw.clone();
+        extended.extend(bad);
+        let len = u32::try_from(extended.len() - 4).unwrap();
+        extended[..4].copy_from_slice(&len.to_be_bytes());
+        assert_eq!(Network::decode(&extended).unwrap(), frame);
     }
 }

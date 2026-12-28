@@ -50,17 +50,18 @@ class ExtensionScreen extends StatelessWidget {
         : FilledButton(onPressed: confirm, child: Text(label));
   }
 
-  Widget _choices(ExtensionChoices choices) {
+  Widget _choices(ExtensionChoices choices, bool hasPane) {
     final channels = store.extensionChannels;
     final selected = channels.containsKey(choices.channel)
         ? choices.channel
         : null;
-    void change({String? channel, bool? read, bool? mark}) {
+    void change({String? channel, bool? read, bool? mark, bool? pane}) {
       store.dispatch(
         ChooseExtensionRights(dialog.request, (
           channel: channel ?? choices.channel,
           read: read ?? choices.read,
           mark: mark ?? choices.mark,
+          pane: pane ?? choices.pane,
         )),
       );
     }
@@ -83,22 +84,42 @@ class ExtensionScreen extends StatelessWidget {
           ],
           onChanged: (channel) => change(channel: channel),
         ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          value: choices.read,
-          title: const Text('Read messages shown to you in this channel'),
-          subtitle: const Text('Includes older messages when you scroll back.'),
-          onChanged: selected == null ? null : (read) => change(read: read),
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          value: choices.mark,
-          title: const Text('Mark messages on this device'),
-          onChanged: selected == null ? null : (mark) => change(mark: mark),
-        ),
-        const Text(
-          'Both permissions are needed to turn it on. They last until you close Lalia.',
-        ),
+        if (hasPane) ...[
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: choices.pane,
+            title: const Text(
+              'Show a pane and share list changes in this channel',
+            ),
+            onChanged: selected == null ? null : (pane) => change(pane: pane),
+          ),
+          const Text(
+            'The extension can read its lists here. People in this channel can see '
+            'what you submit and the changes you make. Typing stays private until '
+            'you submit. Turning it off keeps shared changes. Permission lasts '
+            'until you close Lalia. While this permission is active: up to '
+            '30 changes in a minute and 300 in 24 hours.',
+          ),
+        ] else ...[
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: choices.read,
+            title: const Text('Read messages shown to you in this channel'),
+            subtitle: const Text(
+              'Includes older messages when you scroll back.',
+            ),
+            onChanged: selected == null ? null : (read) => change(read: read),
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: choices.mark,
+            title: const Text('Mark messages on this device'),
+            onChanged: selected == null ? null : (mark) => change(mark: mark),
+          ),
+          const Text(
+            'Both permissions are needed to turn it on. They last until you close Lalia.',
+          ),
+        ],
       ],
     );
   }
@@ -106,6 +127,11 @@ class ExtensionScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final page = dialog.page;
+    final pane = switch (page) {
+      IncomingExtension(:final copy) ||
+      InstalledExtension(:final copy) => copy.pane,
+      _ => null,
+    };
     final details = <Widget>[];
     const others = 'Your other extensions keep running.';
     const stops =
@@ -149,12 +175,14 @@ class ExtensionScreen extends StatelessWidget {
           note += ' Installing does not turn it on. $effect';
         }
         note = note.trimLeft();
-        details.add(
-          const Text(
-            'This includes older messages when you open the channel or '
-            'scroll back. It skips your own messages and spoilers.',
-          ),
-        );
+        if (pane == null) {
+          details.add(
+            const Text(
+              'This includes older messages when you open the channel or '
+              'scroll back. It skips your own messages and spoilers.',
+            ),
+          );
+        }
         if (installed == null) {
           details.addAll(_details('New copy', copy));
         } else {
@@ -208,6 +236,7 @@ class ExtensionScreen extends StatelessWidget {
             channel: saved?.channel ?? '',
             read: saved?.read ?? false,
             mark: saved?.mark ?? false,
+            pane: saved?.pane ?? false,
           );
           note = switch (run?.reason) {
             ExtensionStopDto.cleanup =>
@@ -264,15 +293,21 @@ class ExtensionScreen extends StatelessWidget {
               children: [
                 Text(summary),
                 if (page is IncomingExtension) ...[
-                  if (choices == null)
+                  if (pane != null)
                     const Text(
-                      'It can: read messages shown to you in this channel '
-                      'and mark them on this device.',
+                      'It cannot read chat, send messages or change notifications.',
+                    )
+                  else ...[
+                    if (choices == null)
+                      const Text(
+                        'It can: read messages shown to you in this channel '
+                        'and mark them on this device.',
+                      ),
+                    const Text(
+                      'It cannot: read other channels, send anything, '
+                      'or change your notifications.',
                     ),
-                  const Text(
-                    'It cannot: read other channels, send anything, '
-                    'or change your notifications.',
-                  ),
+                  ],
                 ],
                 if (note != null)
                   Text(
@@ -282,7 +317,7 @@ class ExtensionScreen extends StatelessWidget {
               ],
             ),
           ),
-          if (choices != null) _choices(choices),
+          if (choices != null) _choices(choices, pane != null),
           Wrap(
             spacing: Lalia.gap,
             children: [
@@ -316,13 +351,21 @@ class ExtensionScreen extends StatelessWidget {
                     run?.phase != ExtensionPhaseDto.stopping)
                   OutlinedButton(
                     onPressed:
-                        choices.read &&
-                            choices.mark &&
+                        (pane == null
+                                ? choices.read && choices.mark
+                                : choices.pane) &&
                             store.extensionChannels.containsKey(choices.channel)
                         ? () => _choose(ExtensionAction.turnOn)
                         : null,
                     child: const Text('Turn on'),
                   ),
+              if (page is InstalledExtension &&
+                  pane != null &&
+                  store.hasExtensionControls)
+                FilledButton(
+                  onPressed: () => store.dispatch(ShowPage(pane)),
+                  child: const Text('Open beside chat'),
+                ),
               if (page is InstalledExtension)
                 TextButton(
                   onPressed: () => _choose(ExtensionAction.removal),

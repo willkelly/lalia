@@ -12,6 +12,7 @@ import 'package:hegeltest/hegeltest.dart'
 
 import 'support/channel_gestures.dart';
 import 'support/chat_gestures.dart';
+import 'support/extension_gestures.dart';
 import 'support/film_gestures.dart';
 import 'support/fonts.dart';
 import 'support/hegel.dart';
@@ -178,6 +179,7 @@ final _desktop = TargetPlatformVariant.only(TargetPlatform.linux);
       const MenuGestures(),
       const SpoilerGestures(),
       const SearchGestures(),
+      const ExtensionGestures(),
       voice,
       FilmGestures(voice),
     ],

@@ -54,6 +54,97 @@ async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
 }
 
 #[tokio::test]
+async fn queued_clicks_survive_the_caller_but_not_revocation() {
+    use super::app_writer::{AppAction::Start, AppRefuse};
+    use crate::CommandOutcome::{Done, Refused};
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(&dir.path().join("store.db")).await;
+    node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+        .await
+        .unwrap();
+    let chat = node
+        .trust()
+        .unwrap()
+        .roster()
+        .audience_ids()
+        .into_iter()
+        .find(|a| a.is_channel_id())
+        .unwrap();
+    let access = node.watch_access().unwrap();
+    let install = move || {
+        access
+            .grant_app(
+                chat,
+                [[7; 32].as_slice(), b"list"].concat(),
+                1,
+                [peers::device(1)].into(),
+            )
+            .unwrap()
+    };
+    let old = install();
+    let current = node
+        .tasks
+        .node(async move {
+            // As in the stop test, hold the node thread until all inputs
+            // have been queued and every answer has been abandoned.
+            let late = old.clone();
+            let mut click = pin!(late.click("late".into(), Start));
+            assert!(
+                poll_fn(|cx| Poll::Ready(click.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            old.revoke().unwrap();
+            let current = install();
+            for n in 0..31 {
+                let mut click = pin!(current.click(n.to_string(), Start));
+                assert!(
+                    poll_fn(|cx| Poll::Ready(click.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            }
+            current
+        })
+        .await
+        .unwrap();
+    node.barrier().await.unwrap();
+    let ids = node
+        .observe_snapshot()
+        .unwrap()
+        .accepted_ids(chat, 32)
+        .unwrap();
+    assert_eq!(
+        ids.len(),
+        30,
+        "queued clicks crossed revocation or the limit"
+    );
+    assert!(matches!(
+        current.click("29".into(), Start).await.unwrap(),
+        Done { replayed: true, .. }
+    ));
+    let limited = Refused(CommandRefusal::Feature(AppRefuse::Limited));
+    for id in ["late", "30"] {
+        assert_eq!(
+            current.click(id.into(), Start).await.unwrap(),
+            limited,
+            "signed {id}"
+        );
+    }
+    current.revoke().unwrap();
+    assert!(matches!(
+        current.click("29".into(), Start).await.unwrap(),
+        Done { replayed: true, .. }
+    ));
+    assert_eq!(
+        current.click("31".into(), Start).await.unwrap(),
+        Refused(CommandRefusal::NoAccess)
+    );
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_queued_stop_wakes_access_waiters_even_if_the_caller_leaves() {
     let dir = tempfile::tempdir().unwrap();
     let node = open(&dir.path().join("store.db")).await;

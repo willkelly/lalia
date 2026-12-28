@@ -19,13 +19,16 @@ import planted
 
 POLICY = Path("extension_points.rs")
 GUEST = Path("friends.wat")
+LIST = Path("list.wat")
 GUEST_TEST = Path("tests/guest.rs")
+PIPE = Path("pipe.rs")
 MARK = Path("tests/marks.rs")
 STOP = Path("tests/stopping.rs")
 SESSION = Path("tests/session.rs")
 REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
 CONSENT = Path("consent.rs")
+DRAWING = Path("extensions/drawing.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
 SESSIONS = [
@@ -140,6 +143,21 @@ REVIEWS = [
      'text.contains("Unrecognized files")'),
 ]
 CONSENTS = [
+    ("late-pane", DRAWING, "self.exposure == action.exposure", "true", "stale exposure"),
+    ("repeat-pane", DRAWING, "self.revision == action.revision", "true", "duplicate submit"),
+    ("blurred-pane", DRAWING, "self.view.is_some_and(|v| v.focused)", "true", "blurred"),
+    ("keep-hidden-pane", DRAWING, "self.view = view;", "if view.is_some() { self.view = view; }", "hidden"),
+    ("long-label", DRAWING, "label.len() > TEXT", "false", "text bound"),
+    ("wrong-target", DRAWING, "!ids.contains(&target)", "false", "bad leaf"),
+    ("reject-unreadable", DRAWING, "for op in children {",
+     "for op in children { if let Some(bytes) = op.item.body.as_deref() { body(bytes)?; }",
+     "unreadable target"),
+    ("reject-oversized", DRAWING, "for op in children {",
+     "for op in children { if op.item.body.is_none() { return Err(Error::TooMuch); }",
+     "oversized target"),
+    ("many-leaves", DRAWING, "total + n > 256", "total + n > 264", "total"),
+    ("short-reply", DRAWING, "bytes.len() > 64 << 10", "bytes.len() >= 64 << 10", "edge.len() <= 65536"),
+    ("drop-kind", DRAWING, "insert(key, (role, kind, target))", "insert(key, (role, 0, target))", "shown.enabled, expected.enabled"),
     ("other-example", CONSENT, "copy.pin.as_slice() == example.as_ref()",
      "copy.pin[..31] == example.as_ref()[..31]", "unreviewed bytes"),
     ("foreign-update", CONSENT, "old.publisher != incoming.publisher",
@@ -218,13 +236,19 @@ TRIAL = [
     ("missed-fault", POLICY, "self.report.failed += 1;", "", "p.report.failed"),
     ("skip-last-match", GUEST, "i32.lt_u", "i32.le_u", "text.contains"),
     ("prefix-only", GUEST, "(br $scan)", "(br $done)", "text.contains"),
+    ("skip-set", LIST, "(local.get $kind) (i32.const 2)", "(local.get $kind) (i32.const 9)",
+     "shown(0xf5)"),
+    ("skip-remove", LIST, "(local.get $kind) (i32.const 3)", "(local.get $kind) (i32.const 9)",
+     "13, 3, 10, 0xf6"),
+    ("read-oversize", PIPE, "!sizes.contains(&n)", "n < *sizes.start()", "length check"),
+    ("accept-empty", PIPE, "!sizes.contains(&n)", "n > *sizes.end()", "length check"),
 ]
 PACKAGE = Path("package.rs")
 BAD_HEADER = "open(&signed(&key, &bad, BODY)).is_err()"
 PACKAGES = [
     ("comment", PACKAGE, "publisher.matches(' ').count() != 1", "false", BAD_HEADER),
-    ("another-interface", PACKAGE, "line()? != INTERFACE", "line()? == \"\"", BAD_HEADER),
-    ("more-rights", PACKAGE, "line()? != RIGHTS", "line()? == \"\"", BAD_HEADER),
+    ("another-interface", PACKAGE, "line()? != interface", "line()? == \"\"", BAD_HEADER),
+    ("more-rights", PACKAGE, "line()? != rights", "line()? == \"\"", BAD_HEADER),
     ("unsafe-name", PACKAGE, " || b == b'-'", " || b == b'-' || b == b'/'", "header(&publisher, name, BODY)"),
     ("over-limit", PACKAGE, "if size > COMPONENT", "if size > MAX_LEN", "open(&signed(&key, &text, &body))"),
     ("oversized-armor", PACKAGE, "text.len() + length > METADATA", "length > METADATA", "open(&object).unwrap_err()"),
@@ -325,9 +349,12 @@ def artifacts(*args):
     return rows, libraries
 
 
-def run(directory, module, guest=False):
+def run(directory, module, file):
     env = dict(os.environ, HEGEL_DATABASE="disabled", HEGEL_SEED="145", RUST_BACKTRACE="0")
-    selected = module + ("::tests::guest::phrase_matches_utf8_substrings" if guest else "::")
+    selected = module + {
+        GUEST: "::tests::guest::phrase_matches_utf8_substrings",
+        LIST: "::tests::guest::list_folds_by_target",
+    }.get(file, "::")
     result = subprocess.run([directory / "points", selected], cwd=directory, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return planted.judged(directory, result.returncode, result.stdout)
@@ -369,8 +396,14 @@ def consents():
     body = ('mod description; mod consent; mod attachments {'
             f'pub(super) const HEADER: &str = include_str!({header});'
             f'pub(super) const FRIENDS: &str = include_str!({guest});' + '}')
-    controls = {CONSENT: ("control", body, files)}
-    exercise(CONSENTS, controls, libraries, ["hegel", "hex", "lalia_api", "lalia_release", "ring"])
+    src = ROOT / "backend/api/src/api"
+    drawing = {p: (src / p).read_text() for p in (DRAWING, Path("extension_window.rs"))}
+    controls = {
+        CONSENT: ("control", body, files),
+        # libtest matches substrings. Every fault also has a drawing:: module.
+        DRAWING: ("original_pane", "use lalia_api::api::FileDto; mod extension_window; mod extensions { mod drawing; }", drawing),
+    }
+    exercise(CONSENTS, controls, libraries, ["hegel", "hex", "lalia_api", "lalia_node", "lalia_release", "ring", "minicbor"])
 
 
 def trial():
@@ -378,10 +411,11 @@ def trial():
     worker, = (row["executable"] for row in rows
                if row["target"]["name"] == "lalia-highlight-worker" and not row["profile"]["test"])
     sources = {POLICY: (ROOT / "backend/api/src/api" / POLICY).read_text()}
-    guest = {f: (HERE / f).read_text() for f in (GUEST, GUEST_TEST)}
+    guest = {f: (HERE / f).read_text() for f in (GUEST, GUEST_TEST, LIST, Path("reducing-list.wat"))}
     controls = {
         POLICY: ("control", "mod extension_points;", sources),
         GUEST: ("example", "mod tests { mod guest; }", guest),
+        PIPE: ("framing", "mod pipe;", {PIPE: (HERE / PIPE).read_text()}),
     }
     exercise(TRIAL, controls, libraries, ["hegel", "lalia_highlight_desktop"], worker)
 
@@ -451,7 +485,7 @@ def exercise(faults, controls, libraries, deps, worker=None):
                         "-o", "points", "lib.rs"], cwd=directory, env=env, check=True)
         def clean():
             for file, (module, _, _) in controls.items():
-                control = run(directory, module, file == GUEST)
+                control = run(directory, module, None)
                 if control.state != "green":
                     sys.exit(control.output)
                 print(f"CONTROL green, {planted.tests(control.output)} tests", flush=True)
@@ -459,7 +493,7 @@ def exercise(faults, controls, libraries, deps, worker=None):
         clean()
         failed = []
         for i, (name, file, _, _, assertion) in enumerate(faults):
-            result = run(directory, f"fault{i}", file == GUEST)
+            result = run(directory, f"fault{i}", file)
             hit = next((p for p in result.panics if planted.fits("code: " + assertion, p)), None)
             if result.state != "red" or not hit:
                 print(f"NOT SHOWN {name}: {result.state}\n{result.output}", flush=True)

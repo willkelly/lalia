@@ -55,6 +55,7 @@ impl SessionRuntime {
             .devices()
             .map(|(dev, mem, active)| NetworkNameDto {
                 device_hex: hex::encode(dev.as_bytes()),
+                keeps_files: snapshot.keeping.contains(&dev),
                 code: device_code(dev),
                 confirmed: directory.roster().is_confirmed(dev),
                 approved_by_hex: match directory.roster().device_provenance(dev) {
@@ -99,6 +100,7 @@ impl SessionRuntime {
             personal_chat_id_hex: hex::encode(
                 derive_personal_replica_id(self.network_id, self.member_id).as_bytes(),
             ),
+            discord_me: snapshot.list.discord_me.map(|id| id.to_string()),
             channels,
             channel_alert: channel_alert.map(Into::into),
             can_manage_channels: self.can_manage_channels(directory),

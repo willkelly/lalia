@@ -59,6 +59,12 @@ const LIST: u8 = b'l';
 /// The list that the person has seen last. `first` says that they have not
 /// seen the folder itself.
 const SEEN: u8 = b's';
+
+/// A directory listing, including one already superseded or no longer readable.
+pub(crate) fn is_list(key: &FileKey) -> bool {
+    key.feature == FeatureLabel::Folders && matches!(key.item.get(SHARE), Some(&LIST | &SEEN))
+}
+
 /// A file that the person has chosen.
 const CHOSEN: u8 = b'd';
 /// One that came because its folder is followed.
@@ -381,7 +387,9 @@ fn folder(
 fn forget(db: &Connection, share: &[u8]) -> Result<bool> {
     let was = db.execute("DELETE FROM shares WHERE share=?1", [share])? > 0;
     db.execute("DELETE FROM share_volumes WHERE share=?1", [share])?;
-    db.execute("DELETE FROM shared_files WHERE share=?1", [share])?;
+    if db.execute("DELETE FROM shared_files WHERE share=?1", [share])? > 0 {
+        crate::house::reconsider(db)?;
+    }
     Ok(was)
 }
 
@@ -448,13 +456,21 @@ impl CoreStore {
             )?;
         }
         save(&tx, b"", root, files, &[])?;
-        self.wakes.commit(tx)
+        self.wakes.commit(tx)?;
+        if self.conn.house {
+            self.wakes.files_changed();
+        }
+        Ok(())
     }
 
     pub fn drop_awaited_share(&mut self) -> Result<()> {
         let tx = self.conn.transaction()?;
-        forget(&tx, b"")?;
-        self.wakes.commit(tx)
+        let dropped = forget(&tx, b"")?;
+        self.wakes.commit(tx)?;
+        if self.conn.house && dropped {
+            self.wakes.files_changed();
+        }
+        Ok(())
     }
 
     pub fn own_shares(&self) -> Result<Vec<OwnShare>> {
@@ -570,7 +586,11 @@ impl CoreStore {
                 files::put_path(&tx, hash, at)?;
             }
         }
-        self.wakes.commit(tx)
+        self.wakes.commit(tx)?;
+        if self.conn.house && !files.is_empty() {
+            self.wakes.files_changed();
+        }
+        Ok(())
     }
 
     /// Readers need to hear of any write to the folder tables, even if
@@ -1220,8 +1240,10 @@ fn save(
         ])?;
         anyhow::Ok(())
     };
+    let mut removed = false;
     for file in found {
         let before = old.remove(&file.path);
+        let previous = before.as_ref().and_then(|old| old.hash);
         let same = before.filter(|old| (old.size, old.time) == (file.size, file.time));
         let stays = match same.map(|same| same.hash) {
             None => false,
@@ -1229,11 +1251,13 @@ fn save(
             Some(Some(hash)) => is_ready(db, &place(root, &file.path), hash, file.size)?,
         };
         if !stays {
+            removed |= previous.is_some() && previous != file.hash;
             write(file)?;
         }
     }
     let mut remove = db.prepare("DELETE FROM shared_files WHERE share=?1 AND path=?2")?;
     for (path, mut file) in old {
+        removed |= file.hash.is_some();
         let is_unread = unread.iter().any(|unread| {
             let below = path.strip_prefix(unread.as_str());
             below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -1243,6 +1267,9 @@ fn save(
         } else if file.hash.take().is_some() {
             write(&file)?;
         }
+    }
+    if removed {
+        crate::house::reconsider(db)?;
     }
     Ok(())
 }

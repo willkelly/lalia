@@ -1,13 +1,16 @@
-//! One passive preview, from one snapshot. An entry's signed timestamp
+//! One bounded preview or a live selection. An entry's signed timestamp
 //! can move it into the preview, but cannot remove any other original.
 use super::*;
 use crate::{AppFeature, AppItem};
 use lalia_contract::{ItemStatus, NotShown, WindowRow, decode_default_item_key, default_item_key};
 use lalia_core::sync::windows::{Snapshot, Windows};
-use lalia_proto::app::Root;
+pub use lalia_proto::app::Root;
 use lalia_proto::sync_gate::{FeatureLabel, read_stored_envelope};
 use lalia_proto::wire::decode;
 use std::sync::{Mutex, Weak};
+
+mod lists;
+pub use lists::{Applied, Chunk, Lists, Order, Resume, Selection, Start, Update};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod observe;
@@ -29,6 +32,8 @@ mod steps {
         Open,
         Root,
         Page(usize),
+        /// Entry numbers visited and exact App lookups in one delta page.
+        Arrivals(usize, usize),
         Closed,
     }
 }
@@ -37,7 +42,7 @@ const PAGE: usize = 32;
 const PAGES: usize = 16;
 const CHILDREN: usize = 255;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
     pub id: Root,
     pub item: AppItem,
@@ -47,6 +52,8 @@ pub struct Operation {
 pub enum Preview {
     /// The exact root is absent, displaced, or itself a child.
     Pending,
+    /// A live view waits for the channel rebuild to finish.
+    Preparing,
     /// The scan could not establish the whole local set.
     Incomplete,
     /// Only the outer records are understood. No application has run.
@@ -75,24 +82,34 @@ fn continuous(
 
 /// One chat view can have a read in progress and one waiting question.
 /// Dropping the view or a reply cancels work at the next page boundary.
-pub struct View {
+pub struct View<T = Preview> {
     node: Weak<Node>,
     chat: AudienceId,
-    queue: Arc<Mutex<Option<Question>>>,
+    queue: Arc<Mutex<Option<Question<T>>>>,
+    last: Arc<Mutex<Option<ReadingAt>>>,
+}
+
+#[derive(Clone, Copy)]
+struct ReadingAt {
+    history: u64,
+    head: Option<[u8; 32]>,
+    through: i64,
+    revision: u64,
 }
 
 // While the worker reads, only the sender stays in the slot. A new
 // question replaces it and leaves work for that same worker.
-struct Question {
-    work: Option<(Root, Probe)>,
-    reply: oneshot::Sender<Result<Preview>>,
+type Work<T> = Box<dyn FnOnce(&Node, AudienceId, &dyn Fn(Step) -> bool) -> Result<T> + Send>;
+struct Question<T> {
+    work: Option<(Work<T>, Probe)>,
+    reply: oneshot::Sender<Result<T>>,
 }
 
 // An unwinding read must not leave a sender waiting for a worker
 // that has exited. Disarm before another worker can own the slot.
-struct Reading<'a>(&'a Mutex<Option<Question>>);
+struct Reading<'a, T>(&'a Mutex<Option<Question<T>>>);
 
-impl Drop for Reading<'_> {
+impl<T> Drop for Reading<'_, T> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let question = self.0.lock().unwrap().take();
@@ -101,22 +118,71 @@ impl Drop for Reading<'_> {
     }
 }
 
-impl Drop for View {
+impl<T> Drop for View<T> {
     fn drop(&mut self) {
         let question = self.queue.lock().unwrap().take();
         drop(question);
     }
 }
 
-impl View {
-    /// Superseding a pending question closes its receiver. A finished
-    /// answer can race a new question or stop. Use it only if the same
-    /// session and question are still current at the caller.
-    pub fn ask(&self, root: Root) -> oneshot::Receiver<Result<Preview>> {
-        self.submit(root, Probe::default())
+impl<T: Send + 'static> View<T> {
+    /// Compare within this view, before asking and again before using an
+    /// answer. Follow `Node::watch_state` while exposed. Ordinary arrivals
+    /// advance the cursor even when the drawing can stay as it is.
+    pub fn revision(&self) -> Result<u64> {
+        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+        Ok(Self::at(&node, self.chat, &self.last, false)?.revision)
     }
 
-    fn submit(&self, root: Root, probe: Probe) -> oneshot::Receiver<Result<Preview>> {
+    /// A new exposure has no drawing to validate. Do not search arrivals
+    /// since the last exposure, which may be arbitrarily far behind.
+    pub fn baseline(&self) -> Result<u64> {
+        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+        Ok(Self::at(&node, self.chat, &self.last, true)?.revision)
+    }
+
+    fn at(
+        node: &Node,
+        chat: AudienceId,
+        last: &Mutex<Option<ReadingAt>>,
+        fresh: bool,
+    ) -> Result<ReadingAt> {
+        let mut state = node.state.lock()?;
+        ensure!(!state.stopped, AfterStop("writer stopped"));
+        let sync = state.store.sync()?;
+        let trust = sync.trust();
+        ensure!(
+            trust.rights(state.local, chat).reads,
+            "App chat is not readable"
+        );
+        let head = trust.roster().body_hash();
+        let history = state.store.history_token(chat);
+        let mut last = last.lock().unwrap();
+        state.app_read(|s| {
+            let through = s.store.arrival()?;
+            let revision = if let Some(old) = last.as_ref() {
+                let changed = fresh
+                    || old.history != history
+                    || old.head != head
+                    || through != old.through
+                        && s.store
+                            .arrived(chat, FeatureLabel::App, old.through, through)?;
+                old.revision.wrapping_add(u64::from(changed))
+            } else {
+                1
+            };
+            let at = ReadingAt {
+                history,
+                head,
+                through,
+                revision,
+            };
+            *last = Some(at);
+            Ok(at)
+        })
+    }
+
+    fn enqueue(&self, work: Work<T>, probe: Probe) -> oneshot::Receiver<Result<T>> {
         let (reply, answer) = oneshot::channel();
         let Some(node) = self.node.upgrade() else {
             return answer;
@@ -134,7 +200,7 @@ impl View {
         }
         let mut queue = self.queue.lock().unwrap();
         let previous = queue.replace(Question {
-            work: Some((root, probe)),
+            work: Some((work, probe)),
             reply,
         });
         if previous.is_none() {
@@ -152,10 +218,10 @@ impl View {
         answer
     }
 
-    fn run(node: &Node, chat: AudienceId, shared: &Mutex<Option<Question>>) {
+    fn run(node: &Node, chat: AudienceId, shared: &Mutex<Option<Question<T>>>) {
         loop {
             let work = shared.lock().unwrap().as_mut().and_then(|q| q.work.take());
-            let Some((root, probe)) = work else { return };
+            let Some((read, probe)) = work else { return };
             let reading = Reading(shared);
             let current = |step| {
                 probe.at(step);
@@ -164,7 +230,7 @@ impl View {
                     .as_ref()
                     .is_some_and(|q| q.work.is_none() && !q.reply.is_closed())
             };
-            let result = node.read_preview(chat, root, current);
+            let result = read(node, chat, &current);
             drop(reading);
             let mut queue = shared.lock().unwrap();
             if queue.as_ref().is_some_and(|q| q.work.is_some()) {
@@ -184,12 +250,33 @@ impl View {
     }
 }
 
+impl View {
+    /// Superseding a pending question closes its receiver. A finished
+    /// answer can race a new question or stop. Use it only if the same
+    /// session and question are still current at the caller.
+    pub fn ask(&self, root: Root) -> oneshot::Receiver<Result<Preview>> {
+        self.submit(root, Probe::default())
+    }
+
+    fn submit(&self, root: Root, probe: Probe) -> oneshot::Receiver<Result<Preview>> {
+        self.enqueue(
+            Box::new(move |node, chat, current| node.read_preview(chat, root, current)),
+            probe,
+        )
+    }
+}
+
 impl Node {
     pub fn app_view(self: &Arc<Self>, chat: AudienceId) -> View {
+        self.view(chat)
+    }
+
+    fn view<T>(self: &Arc<Self>, chat: AudienceId) -> View<T> {
         View {
             node: Arc::downgrade(self),
             chat,
             queue: Arc::default(),
+            last: Arc::default(),
         }
     }
 
@@ -199,11 +286,27 @@ impl Node {
         root: Root,
         current: impl Fn(Step) -> bool,
     ) -> Result<Preview> {
+        self.app_snapshot(chat, Some(root), &current, |scan, active| match scan {
+            None => Ok(Preview::Incomplete),
+            Some(mut scan) => scan.preview(chat, root, active),
+        })
+    }
+
+    fn app_snapshot<T>(
+        &self,
+        chat: AudienceId,
+        root: Option<Root>,
+        current: &dyn Fn(Step) -> bool,
+        read: impl FnOnce(Option<Scan<'_>>, &dyn Fn(Step) -> bool) -> Result<T>,
+    ) -> Result<T> {
         let _reader = self.tasks.reader().ok_or(AfterStop("closing"))?;
         let (source, network, stop) = {
             let mut s = self.state.lock()?;
             ensure!(!s.stopped, AfterStop("writer stopped"));
-            ensure!(root.audience == chat, "App root outside the chosen chat");
+            ensure!(
+                root.is_none_or(|r| r.audience == chat),
+                "App root outside the chosen chat"
+            );
             let reads = s.app_read(|s| Ok(s.store.sync()?.trust().rights(s.local, chat).reads))?;
             ensure!(reads, "App chat is not readable");
             let source = s.app_read(|s| s.store.window_source())?;
@@ -214,13 +317,15 @@ impl Node {
         let mut suspect = None;
         let answer = source.read(chat, |windows| match windows {
             Windows::Denied => Ok(None),
-            Windows::Preparing => Ok(Some(Preview::Incomplete)),
-            Windows::Ready(snapshot) => Scan {
-                snapshot,
-                network,
-                suspect: &mut suspect,
-            }
-            .preview(chat, root, &active)
+            Windows::Preparing => read(None, &active).map(Some),
+            Windows::Ready(snapshot) => read(
+                Some(Scan {
+                    snapshot,
+                    network,
+                    suspect: &mut suspect,
+                }),
+                &active,
+            )
             .map(Some),
         });
         // File and transaction are gone. Health takes precedence even over
@@ -267,6 +372,48 @@ struct Scan<'a> {
     snapshot: Snapshot<'a>,
     network: NetworkId,
     suspect: &'a mut Option<(DeviceId, EventId)>,
+}
+
+enum Batch {
+    Complete,
+    Next(Walk),
+    Incomplete,
+}
+
+enum Walk {
+    Signed(Option<WindowCursor>),
+    Arrivals(i64),
+}
+
+#[derive(Clone, Default)]
+struct Children {
+    kept: BTreeMap<Order, Operation>,
+    overflow: bool,
+    oversized: bool,
+}
+
+impl Children {
+    fn add(&mut self, op: Operation) -> bool {
+        self.oversized |= op.item.body.is_none();
+        let order = (op.item.stamp_ms, op.id.device, op.id.event);
+        if self.kept.insert(order, op).is_some() {
+            return false;
+        }
+        if self.kept.len() > CHILDREN {
+            self.overflow = true;
+            self.kept.pop_last();
+        }
+        true
+    }
+
+    fn finish(self, root: Box<Operation>) -> Preview {
+        Preview::Read {
+            oversized: self.oversized || root.item.body.is_none(),
+            root,
+            children: self.kept.into_values().collect(),
+            overflow: self.overflow,
+        }
+    }
 }
 
 impl Scan<'_> {
@@ -349,7 +496,7 @@ impl Scan<'_> {
         &mut self,
         chat: AudienceId,
         wanted: Root,
-        active: &impl Fn(Step) -> bool,
+        active: &dyn Fn(Step) -> bool,
     ) -> Result<Preview> {
         if !active(Step::Root) {
             return Ok(Preview::Incomplete);
@@ -374,18 +521,40 @@ impl Scan<'_> {
             return Ok(Preview::Pending);
         }
 
-        let mut oversized = root.item.body.is_none();
-        let mut overflow = false;
+        let mut children = Children::default();
+        let batch = self.pages(chat, active, None, false, |op| {
+            if op.item.root != Some(wanted)
+                || op.item.package != root.item.package
+                || op.item.format != root.item.format
+            {
+                return true;
+            }
+            children.add(op)
+        })?;
+        Ok(match batch {
+            Batch::Complete => children.finish(Box::new(root)),
+            Batch::Next(_) | Batch::Incomplete => Preview::Incomplete,
+        })
+    }
+
+    fn pages(
+        &mut self,
+        chat: AudienceId,
+        active: &dyn Fn(Step) -> bool,
+        from: Option<WindowCursor>,
+        live: bool,
+        mut take: impl FnMut(Operation) -> bool,
+    ) -> Result<Batch> {
         let mut incomplete = false;
-        let mut children = BTreeMap::new();
-        let mut cursor = WindowCursor {
+        let continuing = from.is_some();
+        let mut cursor = from.unwrap_or(WindowCursor {
             place: i64::MIN,
             damage: false,
             tie: Vec::new(),
-        };
+        });
         for index in 0..PAGES {
             if !active(Step::Page(index)) {
-                return Ok(Preview::Incomplete);
+                return Ok(Batch::Incomplete);
             }
             let part = WindowPart::From(&cursor);
             let page = self.snapshot.page::<AppFeature>(None, part, PAGE)?;
@@ -394,52 +563,40 @@ impl Scan<'_> {
             if self.damage(&page.rows)?
                 || page.places.len() != page.rows.len()
                 || !continuous(
-                    (index > 0).then_some(&cursor),
+                    (continuing || index > 0).then_some(&cursor),
                     &page.places,
                     page.has_more,
                     page.newer_cursor.as_ref(),
                 )
             {
-                return Ok(Preview::Incomplete);
+                return Ok(Batch::Incomplete);
             }
             for row in page.rows {
                 let Some(op) = self.operation(chat, row)? else {
-                    // Even one unidentifiable row could belong to this root.
-                    // Keep looking past withdrawn entries for a new failure,
-                    // including on a later page. Recheck at most one.
-                    incomplete = true;
+                    // The passive preview is strict. In a live view, skip
+                    // unknown or withdrawn rows. A reference to one stays
+                    // unresolved. Only fresh damage requires a writer check.
+                    incomplete |= !live || self.suspect.is_some();
                     continue;
                 };
-                if op.item.root != Some(wanted)
-                    || op.item.package != root.item.package
-                    || op.item.format != root.item.format
-                {
-                    continue;
-                }
-                oversized |= op.item.body.is_none();
-                let order = (op.item.stamp_ms, op.id.device, op.id.event);
-                if children.insert(order, op).is_some() {
-                    return Ok(Preview::Incomplete);
-                }
-                if children.len() > CHILDREN {
-                    overflow = true;
-                    children.pop_last();
+                if !take(op) {
+                    return Ok(Batch::Incomplete);
                 }
             }
             let Some(next) = page.newer_cursor else {
-                if incomplete {
-                    return Ok(Preview::Incomplete);
-                }
-                return Ok(Preview::Read {
-                    root: Box::new(root),
-                    children: children.into_values().collect(),
-                    overflow,
-                    oversized,
+                return Ok(if incomplete {
+                    Batch::Incomplete
+                } else {
+                    Batch::Complete
                 });
             };
             cursor = next;
         }
-        Ok(Preview::Incomplete)
+        Ok(if incomplete {
+            Batch::Incomplete
+        } else {
+            Batch::Next(Walk::Signed(Some(cursor)))
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 //! Which unread items are announced (`notifications.md`, section 2). Pure: it
 //! gets what the store holds, and which chats the person looks at.
-use lalia_node::sync::alerts::{Ask, Facts, Place, Unread};
+use lalia_node::sync::alerts::{Ask, Facts, NewItem, Replies, Unread};
 use lalia_node::{AlertLevel, AudienceId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,7 +39,8 @@ struct Chat {
     /// Everything up to this number is decided.
     seen: i64,
     /// What is announced now, a part of the unread items.
-    open: BTreeMap<i64, (Place, Facts)>,
+    open: BTreeMap<i64, NewItem>,
+    replies: Replies,
     /// The highest number that was announced since `open` was empty.
     number: i64,
 }
@@ -69,22 +70,28 @@ pub struct Alert {
 
 impl Alerts {
     /// What the next read must say about a chat.
-    pub fn ask(&self, chat: AudienceId) -> Ask {
+    pub fn ask(&self, chat: AudienceId, looking: bool) -> Ask {
         let known = self.chats.get(&chat);
-        known.map_or_else(Ask::default, |known| Ask {
-            above: known.seen,
-            open: known.open.keys().copied().collect(),
-        })
+        Ask {
+            looking,
+            replies: known.map(|c| c.replies.clone()).unwrap_or_default(),
+            above: known.map_or(0, |c| c.seen),
+            open: known
+                .into_iter()
+                .flat_map(|c| c.open.keys().copied())
+                .collect(),
+        }
     }
 
     /// Decide every item once, and give all that is announced now.
-    pub fn step(&mut self, now: Vec<Now>) -> Vec<Alert> {
+    pub fn step(&mut self, now: Vec<Now>, writer: Option<u64>) -> Vec<Alert> {
         let listed: BTreeSet<_> = now.iter().map(|n| n.chat).collect();
         // Without the chat nothing is announced. If it comes back, its old
         // items are still decided.
         for (chat, known) in &mut self.chats {
             if !listed.contains(chat) {
                 known.open.clear();
+                known.replies = Replies::default();
             }
         }
         let mut ring = false;
@@ -96,23 +103,37 @@ impl Alerts {
                 let was = std::mem::take(&mut chat.open);
                 // A lower level sorts out what it does not announce.
                 chat.open
-                    .extend(was.into_iter().filter_map(|(nr, (_, facts))| {
-                        let at = unread.still.get(&nr)?.clone();
-                        announces(facts, now.level).then_some((nr, (at, facts)))
+                    .extend(was.into_iter().filter_map(|(nr, mut item)| {
+                        item.at.clone_from(unread.still.get(&nr)?);
+                        if chat.replies.parents.contains_key(&nr)
+                            && !unread.replies.parents.contains_key(&nr)
+                        {
+                            item.facts.answers_me = false;
+                        }
+                        if let Some((id, native)) = item.linked
+                            && Some(id) != writer
+                        {
+                            item.facts.names_me &= native.names_me;
+                            item.facts.answers_me &= native.answers_me;
+                            item.linked = None;
+                        }
+                        item.facts.names_me &= !unread.removed.contains(&nr);
+                        announces(item.facts, now.level).then_some((nr, item))
                     }));
-                for item in unread.new {
+                for item in unread.new.into_iter().chain(unread.edits) {
                     if silent || !announces(item.facts, now.level) {
                         continue;
                     }
-                    chat.open.insert(item.nr, (item.at, item.facts));
                     chat.number = chat.number.max(item.nr);
                     if item.caught_up.is_none() || item.caught_up > self.caught_up {
                         ring = true;
                         self.caught_up = self.caught_up.max(item.caught_up);
                     }
+                    chat.open.insert(item.nr, item);
                 }
                 // Also what was already read when it came.
                 chat.seen = unread.upto;
+                chat.replies = unread.replies;
                 while chat.open.len() > OPEN_LIMIT {
                     let _ = chat.open.pop_first();
                 }
@@ -120,12 +141,15 @@ impl Alerts {
             if silent {
                 chat.open.clear();
             }
-            if let Some(((_, item), _)) = chat.open.values().max_by_key(|(at, _)| at) {
+            chat.replies
+                .parents
+                .retain(|nr, _| chat.open.get(nr).is_some_and(|item| item.facts.answers_me));
+            if let Some(item) = chat.open.values().max_by_key(|item| &item.at) {
                 alerts.push(Alert {
                     chat: now.chat,
                     number: chat.number,
                     count: chat.open.len(),
-                    item: item.clone(),
+                    item: item.at.1.clone(),
                 });
             }
         }
@@ -138,7 +162,6 @@ impl Alerts {
 mod tests {
     use super::*;
     use hegel::{TestCase, generators as gs};
-    use lalia_node::sync::alerts::NewItem;
 
     /// Rings: what is written now rings in every frame that has it. A
     /// catch-up rings once, however many frames it takes, also when somebody
@@ -154,6 +177,8 @@ mod tests {
             walk += u64::from(below(4) == 0);
             let (mut live, mut walks) = (false, BTreeSet::new());
             let mut calling = BTreeMap::<_, usize>::new();
+            let mut remaining = BTreeMap::<_, usize>::new();
+            let mut without_link = Vec::new();
             let chats = [1, 2].map(|chat| {
                 let held: &mut Vec<_> = &mut held[usize::from(chat) - 1];
                 let chat = AudienceId::from_bytes([chat; 32]);
@@ -166,26 +191,35 @@ mod tests {
                 let new = (0..below(4)).map(|_| {
                     nr += 1;
                     let caught_up = (below(2) == 0).then_some(part);
-                    let facts = Facts {
+                    let native = Facts {
                         names_me: below(3) == 0,
                         answers_me: below(3) == 0,
+                    };
+                    // A native mention may also answer a mirrored parent.
+                    let facts = Facts {
+                        answers_me: native.answers_me || below(3) == 0,
+                        ..native
                     };
                     let calls = facts.names_me || facts.answers_me;
                     if level == AlertLevel::Everything || calls && level == AlertLevel::Mentions {
                         live |= caught_up.is_none();
                         walks.extend(caught_up);
                         *calling.entry(chat).or_default() += 1;
+                        if level == AlertLevel::Everything || native.names_me || native.answers_me {
+                            *remaining.entry(chat).or_default() += 1;
+                        }
                     }
-                    (nr, facts, caught_up)
+                    (nr, facts, native, caught_up)
                 });
                 held.extend(new);
                 // As the store does, whatever was decided before.
-                let above = alerts.ask(chat).above;
+                let above = alerts.ask(chat, false).above;
                 let new = held.iter().filter(|(nr, ..)| *nr > above);
-                let new = new.map(|&(nr, facts, caught_up)| NewItem {
+                let new = new.map(|&(nr, facts, native, caught_up)| NewItem {
                     nr,
                     at: (nr, Vec::new()),
                     facts,
+                    linked: (facts != native).then_some((9, native)),
                     caught_up,
                 });
                 let unread = Unread {
@@ -193,6 +227,17 @@ mod tests {
                     upto: nr,
                     ..Unread::default()
                 };
+                without_link.push(Now {
+                    chat,
+                    gone: false,
+                    level,
+                    looking: false,
+                    unread: Some(Unread {
+                        still: unread.new.iter().map(|i| (i.nr, i.at.clone())).collect(),
+                        upto: nr,
+                        ..Unread::default()
+                    }),
+                });
                 Now {
                     chat,
                     gone: false,
@@ -202,7 +247,7 @@ mod tests {
                 }
             });
             let before = alerts.rings;
-            let shown = alerts.step(chats.into());
+            let shown = alerts.step(chats.into(), Some(9));
             let counts = shown.iter().map(|a| (a.chat, a.count));
             assert_eq!(counts.collect::<BTreeMap<_, _>>(), calling);
             // While the settings are prepared nothing is decided, and
@@ -214,7 +259,10 @@ mod tests {
                 looking: false,
                 unread: None,
             });
-            assert_eq!(alerts.step(unprepared.into()), shown);
+            assert_eq!(alerts.step(unprepared.into(), None), shown);
+            let kept = alerts.step(without_link, None);
+            let counts = kept.iter().map(|a| (a.chat, a.count));
+            assert_eq!(counts.collect::<BTreeMap<_, _>>(), remaining);
             let latest = walks.last().copied().unwrap_or(0);
             assert_eq!(alerts.rings - before, u64::from(live || latest > rung));
             rung = rung.max(latest);

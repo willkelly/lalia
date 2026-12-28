@@ -5,10 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hegel::{HealthCheck, TestCase, generators as gs};
-use lalia_api::api::search::{list_mentions, mention_count};
+use lalia_api::api::search::{
+    SeenEditDto, do_mark_edits_seen, do_set_discord_me, list_mentions, mention_count,
+};
 use lalia_api::api::*;
 use lalia_node::{AudienceId, MemberId, NetworkId, derive_personal_replica_id};
 use tokio::runtime::Runtime;
+
+#[path = "support/mentions.rs"]
+mod mentions;
 
 const LIMIT: u32 = 200;
 const NAME: &str = "Will Test";
@@ -281,6 +286,22 @@ impl World {
         post.foreign && !post.deleted && !self.known[at].read.contains(&n)
     }
 
+    fn edit(&mut self, n: usize, names: bool) {
+        let action = self.action();
+        let post = &mut self.posts[n];
+        assert!(post.foreign);
+        post.names = names;
+        post.text = if names {
+            format!("edited @{NAME} {action}")
+        } else {
+            format!("edited {action}")
+        };
+        let chat = self.chats[post.chat].clone();
+        let (item, text) = (post.id.clone(), post.text.clone());
+        let answer = do_edit_post(self.mira, chat, action, item, text, None).unwrap();
+        assert_eq!(answer.refusal, None);
+    }
+
     /// Until every open device holds all, without taking a frame.
     fn settle(&mut self) {
         let ids = || self.mine.iter().flatten().map(|d| d.id);
@@ -499,9 +520,18 @@ impl World {
     }
 
     fn reopen(&mut self, at: usize) {
+        self.reopen_offline(at);
+        self.connect(at);
+    }
+
+    fn reopen_offline(&mut self, at: usize) {
         let dir = self.mine[at].as_ref().err().unwrap().to_str().unwrap();
         let id = open_local_session(dir.to_owned(), true).unwrap().session_id;
         self.opened(at, id);
+    }
+
+    fn connect(&self, at: usize) {
+        let id = self.mine[at].as_ref().unwrap().id;
         for other in self.mine.iter().flatten().map(|d| d.id).chain([self.mira]) {
             if other != id {
                 connect_sessions(id, other).unwrap();
@@ -1504,25 +1534,25 @@ mod trial {
 #[test]
 fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
     let mut w = World::new();
+    private_writer(&mut w);
     let id = w.mine[0].as_ref().unwrap().id;
     let phone = w.mine[1].as_ref().unwrap().id;
     let node = session_node(id).unwrap();
     let revision = || *node.watch_state().borrow();
-    let count = |w: &World, rev| w.calls.block_on(mention_count(id, rev)).unwrap();
     let page = |w: &World, rev, n, after| {
         w.calls
             .block_on(list_mentions(id, rev, n, after, true))
             .unwrap()
     };
-    assert_eq!(count(&w, revision()), Some(0));
+    assert_eq!(mentions::count(&w.calls, id), 0);
     w.choose(0, 0, Some(AlertLevelDto::Nothing));
     w.post(phone, 0, ("@Will Test", true), Way::Answer(0));
     w.post(w.mira, 0, ("@Will Test", true), Way::Answer(2));
     w.post(w.mira, 1, ("reply", false), Way::Answer(1));
     w.post(w.mira, 1, ("@Will Testing", false), Way::Plain);
     w.settle();
+    assert_eq!(mentions::count(&w.calls, id), 2);
     let before = revision();
-    assert_eq!(count(&w, before), Some(2));
     let first = page(&w, before, 1, None).unwrap();
     assert!(first.replace && !first.more && !first.incomplete);
     let ids = |hits: &[search::SearchHitDto]| {
@@ -1536,13 +1566,13 @@ fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
     let both = first.hits.iter().find(|h| h.row.id == wanted[0]).unwrap();
     let body = both.row.body.chat.as_ref().unwrap();
     assert!(body.names_me && body.answers_me);
-    assert_eq!(count(&w, before), Some(2));
+    assert_eq!(mentions::count(&w.calls, id), 2);
     w.look(1);
     w.read(1, 0);
     w.settle();
-    assert_eq!(count(&w, before), None);
+    assert_eq!(w.calls.block_on(mention_count(id, before)).unwrap(), None);
     assert!(page(&w, before, 2, Some(1)).is_none());
-    assert_eq!(count(&w, revision()), Some(1));
+    assert_eq!(mentions::count(&w.calls, id), 1);
     let again = page(&w, revision(), 3, None).unwrap();
     assert_eq!(ids(&again.hits), ids(&first.hits));
     let action = w.action();
@@ -1552,10 +1582,208 @@ fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
     let changed = page(&w, revision(), 4, Some(3)).unwrap();
     assert!(changed.replace && !changed.more && !changed.incomplete);
     assert_eq!(ids(&changed.hits), BTreeSet::from([wanted[0].clone()]));
-    assert_eq!(count(&w, revision()), Some(0));
+    assert_eq!(mentions::count(&w.calls, id), 0);
     w.close(0);
-    assert_eq!(count(&w, before), None);
+    assert_eq!(w.calls.block_on(mention_count(id, before)).unwrap(), None);
     assert!(page(&w, before, 5, None).is_none());
+    w.reopen(0);
+    edits_after_read(&mut w);
+}
+
+// The setting can be changed and withdrawn on either device. The original
+// action, repeated after replacement, cannot bring its writer back.
+fn private_writer(w: &mut World) {
+    let [laptop, phone] = w.mine.each_ref().map(|d| d.as_ref().unwrap().id);
+    let settings = request(&w.personal, FeatureDto::Personal);
+    let slot = hex::encode("discord-me");
+    let max = u64::MAX.to_string();
+    let first = w.action();
+    for bad in ["", "0", "01", "+1", "18446744073709551616"] {
+        assert!(do_set_discord_me(laptop, first.clone(), Some(bad.into())).is_err());
+    }
+    for (device, action, writer) in [
+        (laptop, first.clone(), Some(max.clone())),
+        (phone, w.action(), Some("42".into())),
+        (laptop, w.action(), None),
+    ] {
+        let answer = do_set_discord_me(device, action, writer.clone()).unwrap();
+        assert_eq!(answer.refusal, None);
+        assert_eq!(answer.item.as_ref(), Some(&slot));
+        let again = do_set_discord_me(laptop, first.clone(), Some(max.clone())).unwrap();
+        assert_eq!(again.refusal, None);
+        w.settle();
+        for at in 0..2 {
+            w.look(at);
+            let d = w.mine[at].as_mut().unwrap();
+            let frame = d.app.settle().unwrap();
+            assert_eq!(frame.channels.discord_me, writer);
+            let window = read_window(d.id, &settings).unwrap();
+            let row = rows(&window).iter().find(|r| r.id == slot).unwrap();
+            let setting = row.body.setting.as_ref().unwrap();
+            assert_eq!(setting.discord_me, writer);
+            assert_eq!(setting.chat_id_hex, None);
+            assert_eq!(
+                (setting.alert, setting.dimmed, setting.read),
+                (None, None, None)
+            );
+        }
+        let other = read_window(w.mira, &settings).unwrap();
+        assert_eq!(other.status.state, StateDto::NoAccess);
+        assert!(rows(&other).is_empty());
+    }
+}
+
+// One device sees the original mentions. The other first sees the
+// removals. Both must keep the reply and drop the plain notification.
+fn edits_after_read(w: &mut World) {
+    w.choose(0, 0, Some(AlertLevelDto::Mentions));
+    let original = w.posts.len();
+    for way in [Way::Plain, Way::Answer(0)] {
+        w.post(w.mira, 0, ("@Will Test", true), way);
+    }
+    w.settle();
+    w.look(0);
+    for i in original..original + 2 {
+        w.edit(i, false);
+    }
+    w.settle();
+    w.look(0);
+    w.look(1);
+
+    // An edit can call both devices even after both have the writer mark.
+    let n = w.posts.len();
+    w.post(w.mira, 0, ("plain", false), Way::Plain);
+    w.settle();
+    w.look(0);
+    w.read(0, 0);
+    w.settle();
+    let check = |w: &mut World, at: usize, rings, alert, pending: bool| {
+        let d = w.mine[at].as_mut().unwrap();
+        let frame = d.app.settle().unwrap();
+        let chat = frame
+            .channels
+            .channels
+            .iter()
+            .find(|c| c.id_hex == w.chats[0])
+            .unwrap();
+        assert_eq!(chat.unread_count, Some(0));
+        assert_eq!(frame.alerts.rings, rings);
+        let calls = frame
+            .alerts
+            .chats
+            .iter()
+            .filter(|c| c.chat_id_hex == w.chats[0]);
+        let items: Vec<_> = calls.map(|c| (&c.item, c.count)).collect();
+        assert_eq!(
+            items,
+            if alert {
+                vec![(&w.posts[n].id, 1)]
+            } else {
+                vec![]
+            }
+        );
+        let state = session_node(d.id).unwrap().watch_state();
+        let rev = *state.borrow();
+        assert_eq!(
+            mentions::count(&w.calls, d.id),
+            u32::from(pending),
+            "device {at}, action {}, revision {rev} now {}",
+            w.actions,
+            *state.borrow()
+        );
+        d.id
+    };
+    let baseline = [0, 1].map(|at| {
+        w.mine[at]
+            .as_mut()
+            .unwrap()
+            .app
+            .settle()
+            .unwrap()
+            .alerts
+            .rings
+    });
+    for (at, rings) in baseline.into_iter().enumerate() {
+        check(w, at, rings, false, false);
+    }
+    let [a, b] = baseline.map(|r| r + 1);
+    w.edit(n, true);
+    w.settle();
+    let id = check(w, 0, a, true, true);
+    check(w, 1, b, true, true);
+    let chat_id_hex = w.chats[0].clone();
+    let displayed = |item: &str| {
+        let window = read_window(id, &request(&chat_id_hex, FeatureDto::Chat)).unwrap();
+        let row = rows(&window).iter().find(|r| r.id == item).unwrap();
+        SeenEditDto {
+            chat_id_hex: chat_id_hex.clone(),
+            item: item.to_owned(),
+            version: row.body.chat.as_ref().unwrap().mention_version.unwrap(),
+        }
+    };
+    let late = displayed(&w.posts[n].id);
+    let settings = request(&w.personal, FeatureDto::Personal);
+    let marks = || rows(&read_window(id, &settings).unwrap()).to_vec();
+    let before = marks();
+    w.edit(n, true);
+    w.settle();
+    do_mark_edits_seen(id, vec![late]).unwrap();
+    check(w, 0, a, true, true);
+    check(w, 1, b, true, true);
+    // Looking clears the announcement even if the row is off screen.
+    w.show(0, Some(0));
+    check(w, 0, a, false, true);
+    w.show(0, None);
+    let node = session_node(id).unwrap();
+    let rev = *node.watch_state().borrow();
+    do_mark_edits_seen(id, vec![displayed(&w.posts[n].id)]).unwrap();
+    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), None);
+    check(w, 0, a, false, false);
+    check(w, 1, b, true, true);
+    assert_eq!(marks(), before);
+    drop(node);
+    w.close(1);
+    // Restart alone: the unread addition was local to the session, but
+    // the phone has the edited text without asking either peer for it.
+    w.reopen_offline(1);
+    w.settle();
+    let phone = check(w, 1, 0, false, false);
+    let rev = *session_node(phone).unwrap().watch_state().borrow();
+    let page = w
+        .calls
+        .block_on(list_mentions(phone, rev, 1, None, true))
+        .unwrap()
+        .unwrap();
+    assert!(page.hits.iter().any(|h| h.row.id == w.posts[n].id));
+    // Reconnecting can cancel a count even without a single new message.
+    w.connect(1);
+    let app = &mut w.mine[1].as_mut().unwrap().app;
+    loop {
+        let frame = app.next().unwrap();
+        assert_eq!(frame.alerts.rings, 0);
+        if frame.channels.routes.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(w.calls.block_on(mention_count(phone, rev)).unwrap(), None);
+    for (names, pending) in [(true, false), (false, false), (true, true), (false, false)] {
+        w.edit(n, names);
+        w.settle();
+        check(w, 0, a, false, pending);
+        check(w, 1, 0, false, pending);
+    }
+    // One unread reply, even with an unread addition. Reading only the
+    // addition leaves the reply; removing the name cannot take it either.
+    let reply = w.posts.len();
+    w.post(w.mira, 0, ("reply", false), Way::Answer(0));
+    w.edit(reply, true);
+    w.settle();
+    assert_eq!(mentions::count(&w.calls, id), 1);
+    do_mark_edits_seen(id, vec![displayed(&w.posts[reply].id)]).unwrap();
+    assert_eq!(mentions::count(&w.calls, id), 1);
+    w.edit(reply, false);
+    w.settle();
+    assert_eq!(mentions::count(&w.calls, id), 1);
 }
 
 #[test]
@@ -1570,10 +1798,18 @@ fn mentions_recheck_a_saved_post_and_forget_a_group_after_leaving() {
         let page = page.unwrap().unwrap();
         assert!(page.replace && !page.more && !page.incomplete);
         assert_eq!(page.hits.len(), expected);
-        let count = w.calls.block_on(mention_count(id, rev)).unwrap();
-        assert_eq!(count, Some(u32::try_from(expected).unwrap()));
+        assert_eq!(
+            mentions::count(&w.calls, id),
+            u32::try_from(expected).unwrap()
+        );
         page.hits
     };
+    let plain = w.posts.len();
+    w.post(w.mira, 1, ("plain", false), Way::Plain);
+    w.settle();
+    w.look(0);
+    w.read(0, 1);
+    w.settle();
     w.post(w.mira, 1, ("@Will Test", true), Way::Plain);
     w.settle();
     let first = check(&w, 1, None, 1);
@@ -1585,21 +1821,41 @@ fn mentions_recheck_a_saved_post_and_forget_a_group_after_leaving() {
     let saved = check(&w, 2, Some(1), 1);
     assert_eq!(saved[0].row.id, item);
     assert_eq!(saved[0].row.body.chat.as_ref().unwrap().reactions.len(), 1);
+    // The badge now includes both an unread post and an edit of a read post.
+    w.edit(plain, true);
+    w.settle();
+    let edited = check(&w, 3, Some(2), 2);
+    let row = &edited
+        .iter()
+        .find(|h| h.row.id == w.posts[plain].id)
+        .unwrap()
+        .row;
+    let delayed = SeenEditDto {
+        chat_id_hex: chat.clone(),
+        item: row.id.clone(),
+        version: row.body.chat.as_ref().unwrap().mention_version.unwrap(),
+    };
     // A namesake joins after the original writer named this member.
     let path = w._root.path().join("another");
     let network = export_join(id).unwrap();
     let join = prepare_join(path.to_str().unwrap().into(), NAME.into(), None, network).unwrap();
     admit_member_device(id, join).unwrap();
-    let fresh = check(&w, 3, Some(2), 1);
+    let fresh = check(&w, 4, Some(3), 2);
     assert_eq!(fresh[0].row.id, item);
     let before = revision();
     do_leave_dm(id, chat).unwrap();
     let stale = w
         .calls
-        .block_on(list_mentions(id, before, 4, Some(3), true));
+        .block_on(list_mentions(id, before, 5, Some(4), true));
     assert!(stale.unwrap().is_none());
-    check(&w, 5, Some(3), 0);
-    check(&w, 6, None, 0);
+    check(&w, 6, Some(4), 0);
+    // Leaving already discarded the pending read. The delayed report
+    // cannot change even the local edit marks.
+    let seen = || node.channels(&[], |_| Default::default()).unwrap().marks.1;
+    let left = seen();
+    do_mark_edits_seen(id, vec![delayed]).unwrap();
+    assert_eq!(seen(), left);
+    check(&w, 7, None, 0);
 }
 
 #[test]
@@ -1634,10 +1890,7 @@ fn mentions_follow_a_phone_read_even_at_999_plus() {
         (all.tokens[&chat], all.revision)
     };
     let (token, before) = summary();
-    assert_eq!(
-        w.calls.block_on(mention_count(id, before)).unwrap(),
-        Some(1)
-    );
+    assert_eq!(mentions::count(&w.calls, id), 1);
     w.read(1, 0);
     let settings = request(&w.personal, FeatureDto::Personal);
     let at = |rows: &[ItemRowDto]| {
@@ -1651,7 +1904,7 @@ fn mentions_follow_a_phone_read_even_at_999_plus() {
     let (same, after) = summary();
     assert_eq!(token, same);
     assert_ne!(before, after);
-    assert_eq!(w.calls.block_on(mention_count(id, after)).unwrap(), Some(0));
+    assert_eq!(mentions::count(&w.calls, id), 0);
 }
 
 #[test]
@@ -1813,8 +2066,7 @@ fn mentions_finish_the_open_list_through_plain_posts_and_other_peoples_replies()
     assert!(done);
     assert_eq!(hits.len(), 2);
     assert!(hits[0] > hits[1]);
-    let rev = *node.watch_state().borrow();
-    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(2));
+    assert_eq!(mentions::count(&w.calls, id), 2);
     close_session(third).unwrap();
 }
 
@@ -1855,8 +2107,7 @@ fn mentions_cannot_report_zero_while_marks_or_messages_are_unknown() {
         drop(quiet);
         w.until(id, &window, |_| true);
     }
-    let rev = *node.watch_state().borrow();
-    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(0));
+    assert_eq!(mentions::count(&w.calls, id), 0);
 }
 
 #[test]
@@ -1873,7 +2124,7 @@ fn mentions_recover_a_lost_page_and_stop_on_close() {
             .block_on(list_mentions(id, rev, n, after, open))
             .unwrap()
     };
-    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(100));
+    assert_eq!(mentions::count(&w.calls, id), 100);
     let first = page(1, None, true).unwrap();
     assert!(first.more && first.replace);
     let lost = page(2, Some(1), true).unwrap();
@@ -1893,7 +2144,7 @@ fn mentions_recover_a_lost_page_and_stop_on_close() {
     let opened = page(8, None, true).unwrap();
     assert!(opened.replace && opened.more);
     assert_eq!(opened.hits[0].row.id, first.hits[0].row.id);
-    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(100));
+    assert_eq!(mentions::count(&w.calls, id), 100);
 }
 
 // Each case opens three whole profiles. Their time says nothing about the
@@ -1960,13 +2211,11 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                     .collect();
                 if !mira.is_empty() {
                     let n = mira[pick(&tc, mira.len())];
-                    let (item, action) = (w.posts[n].id.clone(), w.action());
-                    let chat_id = w.chats[w.posts[n].chat].clone();
                     if tc.draw(gs::booleans()) {
-                        w.posts[n].text = format!("edited {action}");
-                        let text = w.posts[n].text.clone();
-                        do_edit_post(w.mira, chat_id, action, item, text, None).unwrap();
+                        w.edit(n, false);
                     } else {
+                        let (item, action) = (w.posts[n].id.clone(), w.action());
+                        let chat_id = w.chats[w.posts[n].chat].clone();
                         do_withdraw_post(w.mira, chat_id, action, item).unwrap();
                         w.posts[n].deleted = true;
                     }

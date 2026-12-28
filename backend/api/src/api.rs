@@ -95,7 +95,7 @@ use lalia_node::{UnreadCount, WindowCursor, WindowPart, WindowReadError};
 use tokio::runtime::Runtime;
 
 use crate::alerts::{Alert, Alerts, Now, level};
-use crate::mentions::mentions;
+use crate::mentions::recipients;
 use crate::view::{View, file, item_row};
 
 pub use crate::error::ApiError;
@@ -376,8 +376,10 @@ pub struct ChatBodyDto {
     /// The part belongs to the text, so the message cannot be edited here.
     pub text_newer: bool,
     pub reply_to: Option<String>,
-    /// The signed post named me. A later rename cannot transfer it.
+    /// The signed message names me. A later rename cannot transfer it.
     pub names_me: bool,
+    /// Local number of the winning edit that names me, for display reports.
+    pub mention_version: Option<i64>,
     /// The reply is to one of my devices.
     pub answers_me: bool,
     pub reactions: Vec<ReactionViewDto>,
@@ -600,11 +602,12 @@ pub struct NotePieceDto {
     pub text: String,
 }
 
-/// A setting of one chat. At most one of the last three is set: a choice of
-/// `alert` that was taken back has none.
+/// Without a chat this is the private Discord writer. A withdrawn choice
+/// of writer or alert has no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingBodyDto {
-    pub chat_id_hex: String,
+    pub chat_id_hex: Option<String>,
+    pub discord_me: Option<String>,
     pub alert: Option<AlertLevelDto>,
     pub dimmed: Option<bool>,
     /// How far one writer is read, by the count in their posts.
@@ -889,6 +892,8 @@ pub struct ChannelAskDto {
 #[derive(Debug, Clone)]
 pub struct NetworkNameDto {
     pub device_hex: String,
+    /// An active House that told this device it keeps channel files.
+    pub keeps_files: bool,
     /// What two people compare to know that they mean the same device.
     pub code: String,
     /// The first device of the person, or approved by a confirmed one.
@@ -925,6 +930,8 @@ pub struct ChannelsViewDto {
     pub default_chat_id_hex: String,
     /// Holds the member's settings.
     pub personal_chat_id_hex: String,
+    /// The selected Discord writer as an exact decimal ID, on our devices only.
+    pub discord_me: Option<String>,
     pub channels: Vec<ChannelViewDto>,
     /// The person's choice for channels without one of their own. Absent
     /// while the settings are prepared.
@@ -1135,7 +1142,7 @@ struct Reader {
     number: u64,
     history: BTreeMap<AudienceId, TimelineToken>,
     mention_history: u64,
-    personal: Option<(AudienceId, u64)>,
+    marks: (Option<(AudienceId, u64)>, u64),
     mention_marks: u64,
     #[cfg(feature = "installed-extensions")]
     extension_revision: u64,
@@ -1203,7 +1210,9 @@ impl SessionRuntime {
         let shown: Vec<_> = chats
             .filter_map(|(_, parsed)| Some(parsed.as_ref().ok()?.chat))
             .collect();
-        let mut channels = (self.node).channels(&shown, |chat| reader.alerts.ask(chat))?;
+        let mut channels = self.node.channels(&shown, |chat| {
+            reader.alerts.ask(chat, show.looking_at.contains(&chat))
+        })?;
         #[cfg(feature = "highlight-trial")]
         if let Some(trial) = &mut reader.highlight {
             trial.observe(&channels, &show);
@@ -1311,8 +1320,8 @@ impl SessionRuntime {
             reader.history = std::mem::take(&mut channels.history);
             reader.mention_history = reader.number;
         }
-        if reader.personal != channels.personal {
-            reader.personal = channels.personal;
+        if reader.marks != channels.marks {
+            reader.marks = channels.marks;
             reader.mention_marks = reader.number;
         }
         reader.covers = covers;
@@ -1354,7 +1363,7 @@ impl SessionRuntime {
             looking: looking_at.contains(&c.audience_id),
             unread: c.unread.take(),
         });
-        let chats = alerts.step(now.collect());
+        let chats = alerts.step(now.collect(), channels.list.discord_me);
         let read = |alert: Alert| {
             // The same checked read as for a window. It can fail, or the
             // message can be gone since: then only the text is missing.
@@ -1524,12 +1533,7 @@ pub fn show_writer_names(session_id: u64, number: u64, writers: Vec<String>) -> 
     let rt = get_session(session_id)?;
     let mut writers = writers
         .into_iter()
-        .map(|id| {
-            id.parse::<u64>()
-                .ok()
-                .filter(|&n| n != 0 && n.to_string() == id)
-                .ok_or("invalid writer ID")
-        })
+        .map(|id| search::writer_id(&id).map(|n| n.get()))
         .collect::<Result<Vec<_>, _>>()?;
     writers.sort_unstable();
     writers.dedup();
@@ -1745,15 +1749,7 @@ fn post_command(
     names: Option<&Directory>,
     poll: Option<Poll>,
 ) -> ChatCommand {
-    let members = names.map(|names| {
-        let mut members: Vec<_> = (names.devices())
-            .filter(|(.., active)| *active)
-            .filter_map(|(_, m, _)| Some((m, names.member_name(m)?)))
-            .collect();
-        members.sort_unstable();
-        members.dedup();
-        mentions(&text, &members)
-    });
+    let members = names.map(|names| recipients(&text, names));
     ChatCommand::Post {
         text,
         reply_to,
@@ -1765,9 +1761,15 @@ fn post_command(
     }
 }
 
-fn edit_command(target: MessageRef, text: String, base: Option<[u8; 32]>) -> ChatCommand {
+fn edit_command(
+    target: MessageRef,
+    text: String,
+    base: Option<[u8; 32]>,
+    names: Option<&Directory>,
+) -> ChatCommand {
     ChatCommand::Edit {
         target,
+        mentioned_member_ids: names.map(|names| recipients(&text, names)),
         text,
         link_preview: None,
         origin: None,
@@ -1788,11 +1790,13 @@ pub fn do_edit_post(
     let base = (base_fp_hex.as_deref())
         .map(|hex| parse_hex32("base_fp", hex))
         .transpose()?;
+    let target = parse_message(&target_ui_id_hex)?;
+    let names = get_session(session_id)?.node.directory()?;
     run::<ChatFeature>(
         session_id,
         &chat_id_hex,
         op_id,
-        edit_command(parse_message(&target_ui_id_hex)?, text, base),
+        edit_command(target, text, base, Some(&names)),
     )
 }
 
@@ -1979,7 +1983,9 @@ pub fn do_save_drafts(
                 .transpose()?;
             let base_fp = hex::decode(&d.base_fp_hex).map_err(|e| format!("base_fp_hex: {e}"))?;
             let command = match item {
-                Some(target) if !base_fp.is_empty() => edit_command(target, d.text.clone(), None),
+                Some(target) if !base_fp.is_empty() => {
+                    edit_command(target, d.text.clone(), None, None)
+                }
                 reply_to => {
                     post_command(d.text.clone(), reply_to, attachments(d.files)?, None, None)
                 }

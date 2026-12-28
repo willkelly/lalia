@@ -180,7 +180,7 @@ impl Files {
         let goes_on = || {
             let starts = locked(&self.view).faults.store.is_none()
                 && self.stopped.borrow().database.is_none();
-            self.exchange().goes_on(fetch, starts)
+            (starts || self.house.is_none()) && self.exchange().goes_on(fetch, starts)
         };
         while goes_on() {
             let done = self.reached(fetch);
@@ -271,21 +271,35 @@ impl Files {
         reached: u64,
     ) -> Result<(), End> {
         let parts = self.parts(fetch.file, reached).await?;
-        self.come_through(fetch, parts);
+        self.come_through(fetch, parts, false);
+        let channel = self.house.is_some()
+            && locked(&self.view)
+                .rows
+                .iter()
+                .any(|row| row.key.feature == FeatureLabel::Chat && id(row) == fetch.file);
         loop {
             let conn = transport.files(fetch.link.peer).await.map_err(|error| {
                 tracing::debug!(?error, "dial for a file");
                 End::Source(Outcome::Lost { progress: false })
             })?;
             let conn = Dialled(conn);
-            if self.load(self.store().await?, &conn.0, fetch).await? {
+            if self
+                .load(self.store().await?, &conn.0, fetch, channel)
+                .await?
+            {
                 return Ok(());
             }
         }
     }
 
     /// False if this connection has answered enough questions.
-    async fn load(&self, store: &FsStore, conn: &Connection, fetch: Fetch) -> Result<bool, End> {
+    async fn load(
+        &self,
+        store: &FsStore,
+        conn: &Connection,
+        fetch: Fetch,
+        channel: bool,
+    ) -> Result<bool, End> {
         let hash = blob(fetch.file.hash);
         // The last piece proves the size before a byte is stored.
         let (size, _) = get_verified_size(conn, &hash)
@@ -350,10 +364,10 @@ impl Files {
                         progress |= bytes > 0;
                         at = run.start.saturating_add(bytes);
                         let whole = if at >= size { size } else { at / PIECE * PIECE };
-                        self.come_through(fetch, pieces(&(run.start..whole)));
+                        self.come_through(fetch, pieces(&(run.start..whole)), channel);
                     }
                     Some(GetProgressItem::Done(_)) => {
-                        self.come_through(fetch, pieces(&(run.start..run.end.min(size))));
+                        self.come_through(fetch, pieces(&(run.start..run.end.min(size))), channel);
                         told = is_last;
                         break;
                     }
@@ -399,16 +413,25 @@ impl Files {
     }
 
     /// The app hears of each percent once, and of the first bytes.
-    fn come_through(&self, fetch: Fetch, come: ChunkRanges) {
-        let percent = |parts: &ChunkRanges| {
-            let done = u128::from(len(parts, fetch.size));
+    fn come_through(&self, fetch: Fetch, come: ChunkRanges, channel: bool) {
+        let percent = |done: u64| {
+            let done = u128::from(done);
             (done > 0, done * 100 / u128::from(fetch.size.max(1)))
         };
         let mut view = locked(&self.view);
-        let old = view.parts.get(&fetch.file).map(percent);
+        let old = view
+            .parts
+            .get(&fetch.file)
+            .map(|parts| len(parts, fetch.size));
         let parts = view.parts.entry(fetch.file).or_default();
         *parts |= come;
-        let news = old != Some(percent(parts));
+        let done = len(parts, fetch.size);
+        let news = old.map(percent) != Some(percent(done));
+        if channel {
+            view.downloaded = view
+                .downloaded
+                .saturating_add(done - old.unwrap_or_default());
+        }
         drop(view);
         if news {
             self.view_changed();

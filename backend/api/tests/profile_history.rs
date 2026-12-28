@@ -9,7 +9,7 @@ use std::process::Command;
 use hegel::{Hegel, Settings, TestCase, generators as gs};
 use lalia_api::api::*;
 use lalia_node::roster::{Role, RosterError};
-use lalia_node::sync::profile::{ChannelRefusal, Member, Reach, Writer};
+use lalia_node::sync::profile::{ChannelRefusal, Member, Opening, Reach, Writer};
 use lalia_node::{
     AudienceId, AudienceRecord, DeviceId, MemberId, NetworkId, RosterActor, RosterBody, STORE_FORM,
     SignedEnvelope, SigningKey, TypedRosterRequest, X25519Secret, blake3_hash, decode_cbor,
@@ -431,6 +431,7 @@ fn stop(dir: &Path, at: Stop) {
                     None,
                     std::sync::Arc::new(lalia_node::SystemClock),
                     std::sync::Arc::new(lalia_screen::NoScreen),
+                    Opening::Peer,
                 ));
             assert!(opened.is_err(), "opened without a roster");
             assert!(database.exists());

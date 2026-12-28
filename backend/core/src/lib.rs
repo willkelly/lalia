@@ -30,6 +30,7 @@ pub mod fault;
 pub mod files;
 mod fold;
 pub mod folders;
+pub mod house;
 mod lost;
 mod meta;
 mod names;
@@ -59,7 +60,7 @@ pub mod worker;
 mod writer;
 mod writer_names;
 
-pub use changes::StateObservation;
+pub use changes::{Edit, StateObservation};
 #[cfg(feature = "convert")]
 pub use check::Checked;
 pub use checkpoint::MaintenanceProblem;

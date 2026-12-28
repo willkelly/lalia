@@ -10,8 +10,8 @@ use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 
 use super::{
-    OPEN_REPARSE_POINT, Original, Place, attributes, check_file_id, cloud_only, is_marked_hidden,
-    known_cloud_tag, needs_recall, wait_if_silent,
+    INVALID_PARAMETER, OPEN_REPARSE_POINT, Original, Place, attributes, check_file_id, cloud_only,
+    is_marked_hidden, known_cloud_tag, needs_recall, wait_if_silent,
 };
 
 pub(super) const OPEN_NO_RECALL: u32 = 0x0010_0000;
@@ -148,13 +148,18 @@ fn redirected(attributes: u32, info: Option<[u32; 2]>) -> Result<bool> {
     })
 }
 
+fn required<T>(answer: Result<T>) -> Result<T> {
+    supported(answer)?
+        .ok_or_else(|| Error::other("Lalia cannot use this drive for shared folders."))
+}
+
 pub(super) fn inspect(path: &Path, file: &File) -> Result<(Metadata, Place, bool)> {
     let meta = file.metadata()?;
-    let link = redirected(meta.file_attributes(), Some(tag_info(file)?))?;
+    let link = redirected(meta.file_attributes(), Some(required(tag_info(file))?))?;
     if !link && !cloud_only(&meta) {
         check_path(path, file)?;
     }
-    Ok((meta, Place::opened(file)?, link))
+    Ok((meta, required(Place::opened(file))?, link))
 }
 
 pub(super) fn check_folder(path: &Path, held: &Original, file: &File) -> Result<()> {
@@ -199,7 +204,6 @@ pub(super) fn hold_for_listing(way: &[(PathBuf, Original)]) -> Result<Vec<File>>
 fn supported<T>(answer: Result<T>) -> Result<Option<T>> {
     const INVALID_FUNCTION: i32 = 1;
     const NOT_SUPPORTED: i32 = 50;
-    const INVALID_PARAMETER: i32 = 87;
     answer.map(Some).or_else(|e| match e.raw_os_error() {
         Some(INVALID_FUNCTION | NOT_SUPPORTED | INVALID_PARAMETER) => Ok(None),
         _ => Err(e),
@@ -296,7 +300,7 @@ mod tests {
 
     // Windows 11 on exFAT: both classes returned ERROR_INVALID_PARAMETER.
     fn unsupported(_: &File) -> Information {
-        let error = || Error::from_raw_os_error(87);
+        let error = || Error::from_raw_os_error(INVALID_PARAMETER);
         (Err(error()), Err(error()))
     }
 
@@ -306,7 +310,17 @@ mod tests {
         let path = dir.path().canonicalize().unwrap().join("film");
         fs::write(&path, b"one").unwrap();
         let (file, before) = compare(&path, || File::open(&path), unsupported).unwrap();
-        let again = || compare(&path, || Ok(&file), unsupported).map(|(_, stamp)| stamp);
+        assert!(before.id.is_none());
+        let again = || {
+            // Both calls succeeded but neither supplied a usable ID.
+            let mut ids = [(0, [1; 16]), (1, [0; 16])].into_iter();
+            let query = |f: &File| {
+                let (disk, nr) = ids.next().unwrap();
+                let id = check_file_id(1, disk, nr).map(|()| Place { disk, nr });
+                (unsupported(f).0, id)
+            };
+            compare(&path, || Ok(&file), query).map(|(_, stamp)| stamp)
+        };
         assert_eq!(again().unwrap(), before);
         let edit = || File::options().write(true).open(&path).unwrap();
         let later = before.modified + Duration::from_secs(60);
@@ -338,11 +352,17 @@ mod tests {
         };
         let tag = [file.metadata().unwrap().file_attributes(), 0];
         let error = Error::from_raw_os_error;
-        assert!(check(Err(error(87)), Ok(id)).is_err());
-        assert!(check(Ok(tag), Err(error(87))).is_err());
+        assert!(check(Err(error(INVALID_PARAMETER)), Ok(id)).is_err());
+        assert!(check(Ok(tag), Err(error(INVALID_PARAMETER))).is_err());
+        assert_eq!(
+            required(check_file_id(1, 0, id.nr))
+                .unwrap_err()
+                .to_string(),
+            "Lalia cannot use this drive for shared folders."
+        );
         for code in [5, 32, 1117] {
-            assert!(check(Err(error(code)), Err(error(87))).is_err());
-            assert!(check(Err(error(87)), Err(error(code))).is_err());
+            assert!(check(Err(error(code)), Err(error(INVALID_PARAMETER))).is_err());
+            assert!(check(Err(error(INVALID_PARAMETER)), Err(error(code))).is_err());
         }
         assert!(redirected(0x400, None).unwrap());
         assert!(redirected(0x400, Some([0, 0])).is_err());

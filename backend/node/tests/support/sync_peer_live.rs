@@ -713,18 +713,19 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
     live
 }
 
-pub(super) fn directed() -> [String; 2] {
+pub(super) fn directed() -> [String; 3] {
     [
         format!("Chat refused {}", features::SAME_EVENT),
         cell(HALF_STOP),
+        features::EDIT_BESIDE_NEWER.into(),
     ]
 }
 
-/// The draws can meet these too, but need not (HEGEL_SEED=1093).
+/// The draws can meet these too, but need not.
 pub(super) fn on_purpose(totals: &Seen) {
     let dir = tempfile::tempdir().unwrap();
     worker::run(async {
-        let [same, half] = directed();
+        let [same, half, edit] = directed();
         first::step("directed", 0, None, format_args!("{same}"));
         let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
         h.connect().await;
@@ -738,6 +739,25 @@ pub(super) fn on_purpose(totals: &Seen) {
         for i in [1, 0] {
             live.stop(i, Stop::Once, false).await;
         }
+
+        // The later writer adds a required field to a post in Channel.
+        // The same person can still edit the text. Count only what the
+        // ordinary command checks actually saw.
+        first::step("directed", 2, Some(0), format_args!("{edit}"));
+        let other = tempfile::tempdir().unwrap();
+        let mut h = History::new(other.path(), [3_600_000; 2], false).await;
+        h.features.only = Some(ChatFeature::LABEL);
+        h.features.picks = vec![Pick(3)];
+        let changes = [Change::Later(Pick(96)), Change::Post(0, Channel)];
+        let plan = Plan {
+            steps: vec![],
+            removal: None,
+            stops: [Stop::Once; 3],
+        };
+        let mut trace = Trace::default();
+        h.run(&changes, &plan, 0, &mut trace, &mut Seen::default())
+            .await;
+        totals.add_of(&h.features.seen, &edit);
     });
 }
 

@@ -1,18 +1,53 @@
-import 'package:flutter/widgets.dart' show Rect, Size, ValueKey;
+import 'dart:ui' show SemanticsAction;
+
+import 'package:flutter/material.dart'
+    show AppLifecycleState, Focus, Rect, Size, SizedBox, ValueKey, TextField;
+import 'package:flutter/services.dart' show TextInputAction, LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb/api/extension_window.dart';
 import 'package:lalia/core/frb/frb_generated.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/key_fence.dart' show focusedController;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
 import 'extension_adapter.dart' show ExtensionBridge;
 import 'support/app.dart';
+import 'support/fonts.dart';
 import 'support/quiet_bridge.dart';
 
 void main() {
+  for (final width in [320.0, 1100.0]) {
+    testWidgets('only Submit releases pane text at $width', (tester) async {
+      await tester.runAsync(loadFontsForPictures);
+      final bridge = ExtensionBridge()..installed = _list;
+      bridge.rows
+        ..clear()
+        ..addAll([
+          quietMessage(1, 'Shall we have a picnic by the lake?', mine: false),
+          quietMessage(2, 'Yes! I can bring the tea.', mine: true),
+          quietMessage(3, 'I’ll bring apples and a blanket.', mine: false),
+        ]);
+      RustLib.initMock(api: bridge);
+      addTearDown(RustLib.dispose);
+      final core = await FrbCore.openLocal(dataDir: 'unused');
+      final store = await pumpApp(
+        tester,
+        size: Size(width, 800),
+        core: core,
+        disposeAtEnd: false,
+      );
+      try {
+        await _pane(tester, width, store, bridge);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await store.close();
+        await core.close();
+      }
+    });
+  }
   for (final width in [320.0, 1280.0]) {
     testWidgets('marks leave all three messages in place at $width', (
       tester,
@@ -48,6 +83,415 @@ void main() {
       }
     });
   }
+}
+
+const _key =
+    'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:list:home';
+const _list = ExtensionCopyDto(
+  name: 'list',
+  pane: _key,
+  publisher: 'Ada',
+  digest: 'checked',
+  bytes: 8405,
+);
+
+Future<void> _pane(
+  WidgetTester tester,
+  double width,
+  Store store,
+  ExtensionBridge bridge,
+) async {
+  var revision = 0;
+  ExtensionLeafDto leaf(
+    ExtensionRoleDto role,
+    int key,
+    String label, [
+    bool checked = false,
+  ]) => ExtensionLeafDto(
+    role: role,
+    key: key,
+    label: label,
+    checked: checked,
+    enabled: true,
+  );
+  Future<void> publish({
+    BigInt? exposure,
+    bool items = false,
+    bool tea = false,
+    bool earlier = false,
+    int fieldKey = 1,
+    ExtensionDrawingErrorDto? error,
+    ExtensionListDto? list,
+  }) async {
+    bridge.extensionRun = ExtensionRunDto(
+      instance: BigInt.one,
+      copy: _list,
+      phase: ExtensionPhaseDto.on_,
+      choices: ExtensionChoicesDto(
+        channel: quietChat,
+        read: false,
+        mark: false,
+        pane: true,
+      ),
+      marked: const [],
+      drawing: exposure == null
+          ? null
+          : ExtensionDrawingDto(
+              exposure: exposure,
+              revision: BigInt.from(++revision),
+              error: error,
+              list: list,
+              rows: list?.selected == false || (error != null && !items)
+                  ? []
+                  : [
+                      [leaf(ExtensionRoleDto.field, fieldKey, 'Add item')],
+                      if (earlier)
+                        [
+                          leaf(ExtensionRoleDto.checkbox, 304, 'Bread'),
+                          leaf(ExtensionRoleDto.button, 305, 'Remove'),
+                        ],
+                      if (tea) [leaf(ExtensionRoleDto.checkbox, 256, 'Tea')],
+                      if (items)
+                        for (final (i, label) in [
+                          'Tea',
+                          'Apples',
+                          'Picnic blanket',
+                        ].indexed)
+                          [
+                            leaf(
+                              ExtensionRoleDto.checkbox,
+                              256 + 16 * i,
+                              label,
+                              i == 0,
+                            ),
+                            leaf(
+                              ExtensionRoleDto.button,
+                              257 + 16 * i,
+                              'Remove',
+                            ),
+                          ],
+                    ],
+            ),
+    );
+    bridge.news();
+    await tester.pumpAndSettle();
+  }
+
+  await tester.pumpAndSettle();
+  await publish();
+  store.dispatch(const OpenSettings());
+  store.dispatch(const OpenExtensionSettings());
+  await tester.pumpAndSettle();
+  expect(
+    find.text('Show a pane and share list changes in this channel'),
+    findsOneWidget,
+  );
+  expect(find.text('Read messages shown to you in this channel'), findsNothing);
+  final open = find.text('Open beside chat');
+  await tester.ensureVisible(open);
+  await tester.tap(open);
+  await tester.pumpAndSettle();
+  final s = store.state;
+  expect(s.activeChat, _key);
+  expect(s.name(_key), 'list');
+  expect(find.byTooltip('Extension by 93b6c2cd…'), findsOneWidget);
+  expect(s.comesBack(_key), isTrue);
+  expect(s.page('extension:bad:list:home'), isNull);
+  expect(s.visibleItems.length, width == 320 ? 1 : 2);
+  final (first, view) = bridge.views.last;
+  expect(view!.focused, isTrue);
+  await publish(exposure: first);
+  final field = find.descendant(
+    of: byId(ident('pane', _key)),
+    matching: find.byType(TextField),
+  );
+  Future<void> type(String text) async {
+    await tester.enterText(field, text);
+    await tester.pump();
+  }
+
+  await type('Tea');
+  expect(bridge.actions, isEmpty, reason: 'text before Submit');
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.pumpAndSettle();
+  final sent = bridge.actions.single;
+  expect(
+    (sent.exposure, sent.control, sent.text, sent.checked),
+    (first, 1, 'Tea', null),
+  );
+  await tester.testTextInput.receiveAction(TextInputAction.done);
+  expect(bridge.actions, hasLength(1), reason: 'duplicate activation');
+  await publish();
+  expect(field, findsOneWidget, reason: 'field during draw');
+  expect(focusedController?.text, '', reason: 'Enter keeps focus');
+  await publish(exposure: first, tea: true);
+  tester.testTextInput.enterText('Apples');
+  await tester.pump();
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.pumpAndSettle();
+  expect(bridge.actions.map((a) => a.text), ['Tea', 'Apples']);
+  expect(bridge.actions.map((a) => a.actionId).toSet(), hasLength(2));
+  await publish();
+  expect(find.text('Tea'), findsOneWidget, reason: 'list during draw');
+  expect(find.text('Opening…'), findsNothing);
+  await publish(exposure: first, items: true);
+  expect(find.bySemanticsLabel('Apples'), findsOneWidget);
+  final height =
+      tester.getCenter(find.text('Apples')).dy -
+      tester.getCenter(find.text('Tea')).dy;
+  // The test font can wrap the Remove button at phone width.
+  expect(height, inInclusiveRange(40, width == 320 ? 56 : 54));
+  await tester.runAsync(() => picture(tester, 'list-${width.toInt()}'));
+  if (width == 320) {
+    final apple = tester.getSemantics(find.bySemanticsLabel('Apples'));
+    expect(apple.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    apple.owner!.performAction(apple.id, SemanticsAction.tap);
+  } else {
+    // The suffix, Tea and its Remove button precede Apples.
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+    }
+    final checkbox = Focus.of(tester.element(find.text('Apples')));
+    expect(checkbox.hasPrimaryFocus, isTrue, reason: 'Tab to Apples');
+    // A backdated operation arrived from the other computer.
+    await publish(exposure: first, items: true, earlier: true);
+    expect(
+      Focus.of(tester.element(find.text('Apples'))).hasPrimaryFocus,
+      isTrue,
+      reason: 'focus follows Apples after insertion',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(bridge.actions.last.control, 272);
+    await publish();
+    expect(checkbox.hasPrimaryFocus, isTrue, reason: 'tick keeps focus');
+    await publish(exposure: first, items: true);
+    expect(checkbox.hasPrimaryFocus, isTrue, reason: 'tick keeps focus');
+  }
+  await tester.pump();
+  expect(bridge.actions.last.checked, isTrue);
+  expect(bridge.actions.last.text, isNull);
+  await publish(exposure: first, items: true);
+  await tester.tap(find.text('Remove').last);
+  await tester.pump();
+  expect(bridge.actions.last.control, 289);
+  expect(bridge.actions.last.text, isNull);
+  await publish(exposure: first);
+  if (width == 1100) {
+    await type('in progress');
+    store.dispatch(const FocusColumn(-1));
+    await tester.pumpAndSettle();
+    expect(bridge.views.last.$2!.focused, isFalse);
+    await publish(exposure: bridge.views.last.$1);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    expect(store.state.activeChat, _key);
+    expect(bridge.views.last.$2!.focused, isTrue);
+    expect(field, findsOneWidget, reason: 'return to field');
+    tester.widget<TextField>(field).onSubmitted!('in progress');
+    expect(bridge.actions, hasLength(4), reason: 'expired while focusing');
+    await publish(exposure: bridge.views.last.$1);
+    expect(focusedController?.text, 'in progress', reason: 'return to field');
+    expect(bridge.actions, hasLength(4));
+  }
+  await type('é' * 513);
+  await tester.tap(find.byTooltip('Add item'));
+  await tester.pump();
+  expect(find.textContaining('Too long.'), findsOneWidget);
+  expect(find.text('é' * 513), findsOneWidget);
+  await type('private');
+  final hiddenSubmit = tester.widget<TextField>(field).onSubmitted!;
+  await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+  await tester.pump();
+  expect(focusedController?.text, isNot('private'), reason: 'Tab leaves field');
+  store.dispatch(const OpenOverview());
+  await tester.pumpAndSettle();
+  expect(bridge.views.last.$2, isNull, reason: 'covered pane');
+  expect(field, findsNothing);
+  hiddenSubmit('private');
+  store.dispatch(const Escape());
+  await tester.pumpAndSettle();
+  final second = bridge.views.last.$1;
+  expect(second, greaterThan(first));
+  await publish(exposure: first);
+  expect(field, findsNothing, reason: 'late reply');
+  await publish(exposure: second);
+  expect(find.text('private'), findsOneWidget, reason: 'draft under overview');
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pumpAndSettle();
+  expect(field, findsNothing);
+  expect(bridge.views.last.$2, isNull, reason: 'picker covers the pane');
+  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+  await tester.pumpAndSettle();
+  await publish(exposure: bridge.views.last.$1);
+  expect(find.text('private'), findsOneWidget, reason: 'draft under picker');
+  for (final (cover, uncover) in [
+    (const OpenSettings(), const Escape()),
+    if (width == 320) (const DrawerChanged(true), const DrawerChanged(false)),
+    (const JumpStart(), const JumpCancel()),
+    if (width == 320) (const FocusColumn(-1), const FocusItem(_key)),
+  ]) {
+    store.dispatch(cover);
+    await tester.pumpAndSettle();
+    expect(field, findsNothing, reason: '$cover');
+    expect(bridge.views.last.$2, isNull, reason: '$cover');
+    store.dispatch(uncover);
+    await tester.pumpAndSettle();
+    await publish(exposure: bridge.views.last.$1);
+    expect(find.text('private'), findsOneWidget, reason: '$uncover');
+  }
+  await publish(exposure: bridge.views.last.$1, fieldKey: 5);
+  await publish(exposure: bridge.views.last.$1);
+  expect(find.text('private'), findsNothing, reason: 'reused field key');
+  await type('closed');
+  final closedSubmit = tester.widget<TextField>(field).onSubmitted!;
+  store.dispatch(const CloseItem(_key));
+  await tester.pumpAndSettle();
+  expect(bridge.views.last.$2, isNull, reason: 'closed pane');
+  closedSubmit('closed');
+  store.dispatch(const ShowPage(_key));
+  await tester.pumpAndSettle();
+  final third = bridge.views.last.$1;
+  await publish(exposure: third, error: ExtensionDrawingErrorDto.newer);
+  expect(find.text('This pane needs a newer Lalia.'), findsOneWidget);
+  expect(field, findsNothing);
+  await publish(exposure: third, items: true);
+  expect(find.text('closed'), findsNothing);
+  tester.platformDispatcher.textScaleFactorTestValue = 2;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  await tester.pumpAndSettle();
+  final (resized, large) = bridge.views.last;
+  expect(large!.scale, 2000);
+  expect(resized, greaterThan(third));
+  await publish(exposure: resized, items: true);
+  expect(find.bySemanticsLabel('Apples'), findsOneWidget);
+  tester.view.physicalSize = Size(width, 360);
+  await tester.pumpAndSettle();
+  await publish(exposure: bridge.views.last.$1, items: true);
+  final last = find.text('Remove').last;
+  await tester.ensureVisible(last);
+  await tester.pumpAndSettle();
+  expect(last.hitTestable(), findsOneWidget);
+  tester.view.physicalSize = Size(width, 800);
+  await tester.pumpAndSettle();
+  await publish(exposure: bridge.views.last.$1, items: true);
+  await type('recipe');
+  final beforeBlur = tester.widget<TextField>(field).onSubmitted!;
+  final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+  lifecycle(AppLifecycleState.inactive);
+  await tester.pumpAndSettle();
+  expect(find.text('Apples'), findsOneWidget, reason: 'read while inactive');
+  expect(bridge.views.last.$2?.focused, isFalse);
+  beforeBlur('recipe');
+  await publish(exposure: bridge.views.last.$1, items: true);
+  expect(find.text('recipe'), findsOneWidget);
+  tester.widget<TextField>(field).onSubmitted!('recipe');
+  try {
+    lifecycle(AppLifecycleState.hidden);
+    // Flutter suspends painting while minimized.
+    expect(bridge.views.last.$2, isNull, reason: 'minimized');
+  } finally {
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+  }
+  await tester.pumpAndSettle();
+  await publish(exposure: bridge.views.last.$1, items: true);
+  expect(find.text('recipe'), findsOneWidget);
+  await type('revoked');
+  final revokedSubmit = tester.widget<TextField>(field).onSubmitted!;
+  bridge
+    ..extensionRun = null
+    ..news();
+  await tester.pumpAndSettle();
+  revokedSubmit('revoked');
+  expect(find.bySemanticsLabel('Apples'), findsNothing);
+  expect(find.text('revoked'), findsNothing);
+  expect(find.text('Unavailable'), findsOneWidget);
+  await publish();
+  await publish(exposure: bridge.views.last.$1);
+  expect(field, findsOneWidget);
+  expect(find.text('revoked'), findsNothing);
+  expect(
+    bridge.actions,
+    hasLength(4),
+    reason: 'hide, close or revocation sent input',
+  );
+
+  Future<void> press(String label, ExtensionListActionDto action) async {
+    final button = find.text(label).last;
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    final count = bridge.actions.length;
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(bridge.actions, hasLength(count + 1));
+    final sent = bridge.actions.last;
+    expect((sent.list, sent.text, sent.checked), (action, null, null));
+  }
+
+  final current = bridge.views.last.$1;
+  await publish(
+    exposure: current,
+    list: const ExtensionListDto(
+      selected: false,
+      waiting: true,
+      missing: 0,
+      choices: [],
+      more: false,
+      back: false,
+    ),
+  );
+  expect(find.text('This list is not here yet.'), findsOneWidget);
+  expect(field, findsNothing);
+  await press('New list', ExtensionListActionDto.start);
+  for (final back in [false, true]) {
+    await publish(
+      exposure: current,
+      items: true,
+      error: back ? ExtensionDrawingErrorDto.tooMuch : null,
+      list: ExtensionListDto(
+        selected: true,
+        waiting: false,
+        missing: back ? 0 : 1,
+        choices: [
+          for (final who in ['Sam', 'Jo'])
+            ExtensionStartDto(author: who, stampMs: 1700000000000),
+        ],
+        more: !back,
+        back: back,
+      ),
+    );
+    expect(find.textContaining('by Jo,'), findsOneWidget);
+    expect(find.text('Open'), findsNWidgets(2));
+    if (!back) {
+      expect(find.text("1 change can't be shown yet."), findsOneWidget);
+      await press('More lists', ExtensionListActionDto.more);
+    } else {
+      expect(find.text('This list is full'), findsOneWidget);
+      expect(find.text('First lists'), findsOneWidget);
+      expect(find.text('New list'), findsOneWidget);
+      expect(tester.widget<TextField>(field).enabled, isFalse);
+      final before = bridge.actions.length;
+      await tester.ensureVisible(find.text('Apples'));
+      await tester.tap(find.text('Apples'));
+      await tester.pumpAndSettle();
+      expect(bridge.actions, hasLength(before));
+      await press('Open', ExtensionListActionDto.open);
+      expect(bridge.actions.last.control, 1);
+    }
+  }
+  final other = _key.replaceFirst('93b6c2cd', '12345678');
+  store.dispatch(ShowPage(other));
+  expect(store.state.name(_key), 'list · 93b6c2cd');
+  expect(store.state.name(other), 'list · 12345678');
+  store.dispatch(CloseItem(other));
+  expect(store.state.name(_key), 'list');
+  store.dispatch(const CloseItem(_key));
+  await tester.pumpAndSettle();
+  await tester.pump();
+  expect(bridge.actions, hasLength(7));
 }
 
 Future<void> _check(
@@ -93,7 +537,12 @@ Future<void> _check(
     ..extensionRun = ExtensionRunDto(
       instance: BigInt.one,
       copy: copy,
-      choices: ExtensionChoicesDto(channel: quietChat, read: true, mark: true),
+      choices: ExtensionChoicesDto(
+        channel: quietChat,
+        read: true,
+        mark: true,
+        pane: false,
+      ),
       phase: ExtensionPhaseDto.on_,
       marked: [for (final row in bridge.rows) row.id],
     )
@@ -124,7 +573,12 @@ Future<void> _check(
     ..extensionRun = ExtensionRunDto(
       instance: BigInt.two,
       copy: copy,
-      choices: ExtensionChoicesDto(channel: quietChat, read: true, mark: true),
+      choices: ExtensionChoicesDto(
+        channel: quietChat,
+        read: true,
+        mark: true,
+        pane: false,
+      ),
       phase: ExtensionPhaseDto.failed,
       reason: ExtensionStopDto.tooSlow,
       marked: const [],
@@ -145,7 +599,12 @@ Future<void> _check(
         digest: 'different',
         bytes: 42,
       ),
-      choices: ExtensionChoicesDto(channel: quietChat, read: true, mark: true),
+      choices: ExtensionChoicesDto(
+        channel: quietChat,
+        read: true,
+        mark: true,
+        pane: false,
+      ),
       phase: ExtensionPhaseDto.on_,
       marked: const [],
     )

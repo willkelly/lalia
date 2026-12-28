@@ -236,6 +236,7 @@ pub fn imported(id: Id, text: String, now: i64, last: &mut i64) -> Written {
 /// What a device asks for to change the text of a post.
 pub fn edit(id: Id, target: MessageRef, text: String, posted_time_ms: i64) -> Fact<Payload> {
     let payload = lalia_proto::chat::ChatPayload::Edit {
+        mentioned_member_ids: None,
         target,
         text,
         posted_time_ms,
@@ -395,7 +396,8 @@ impl Device {
             kit.check_numbers(&saved.entries);
         }
         let mut struck = Vec::new();
-        let mut tape = Inputs::numbered(saved.entries.iter().map(|e| {
+        let live = saved.entries.iter().filter(|e| !e.mark);
+        let mut tape = Inputs::numbered(live.map(|e| {
             let id = (e.chat, e.id);
             let fails = version.unread(e);
             // The time of a later operation can be readable without it.
@@ -429,7 +431,6 @@ impl Device {
                 before.is_some(),
                 node.device_id()
             );
-            assert!(!e.mark);
             // It is the clock at the arrival, whatever the signed time says.
             let author = fixture_author(e.id.device);
             assert_eq!(e.author, lalia_proto::wire::encode(&author).unwrap());
@@ -471,11 +472,12 @@ impl Device {
             found.item = found.item.filter(|_| shown && !fails);
             (e.nr, found)
         }));
-        for e in saved.entries.iter().filter(|e| e.first < e.nr) {
+        for e in saved.entries.iter().filter(|e| e.mark || e.first < e.nr) {
             let id = (e.chat, e.id);
             let mut losers = kit.losers.iter().filter(|(_, w)| w.fact.id == id);
             let Some((&hash, Written { fact: old, .. })) = losers.next() else {
                 // The kit learns of the second version after its command.
+                assert!(!e.mark);
                 assert_eq!(kit.again, Some(id), "a version that nobody wrote");
                 continue;
             };
@@ -489,6 +491,24 @@ impl Device {
                     Some((node.device_id(), e.chat, hash)),
                     "missing record of the replaced version"
                 );
+            }
+            // A move leaves a departure at the old item immediately
+            // before the new winner, even across feature labels.
+            if e.mark {
+                assert!(e.first < e.nr);
+                assert_eq!(old.item, Some(Key(e.chat, e.feature, e.item.clone())));
+                assert_ne!(old.item, facts[&id].item);
+                assert_eq!(tape.winner(&id), Some(&facts[&id]));
+                assert_eq!(tape.live_numbers()[&id], e.nr + 1);
+                tape.earlier(e.first, old.clone());
+                tape.earlier(
+                    e.nr,
+                    Fact {
+                        item: None,
+                        ..old.clone()
+                    },
+                );
+                continue;
             }
             assert_eq!(old.item, facts[&id].item);
             let now = tape.winner(&id).unwrap().item.is_some();
@@ -744,7 +764,9 @@ pub enum Ask<'a> {
     /// An entry of a later version of the app, or its known text for a message.
     Later(Pick, Option<MessageRef>),
     /// A reader vector sent by the test writer of a later version.
-    App(AppWrite),
+    App(&'a AppWrite),
+    /// An explicit activation by a member. The writer chooses its event.
+    Click(Pick),
 }
 
 // How often the row of an item was looked at while its Create was not here.
@@ -758,6 +780,7 @@ const NO_ROW: &str = "refused a change by anyone, without a row";
 const NOTHING: &str = "refused, without an entry or a row";
 // The device that asks has used the event of that message for its own.
 pub(super) const SAME_EVENT: &str = "NotCreator, same event";
+pub(super) const EDIT_BESIDE_NEWER: &str = chat::BESIDE_NEWER[0];
 // The writer's own last change has the time of now, so the next goes above.
 const AFTER_OWN: &str = "changed twice at one time";
 const ORPHAN: &str = " without Create";
@@ -1670,6 +1693,7 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
         };
         let mut all = BTreeMap::new();
         let mut received = false;
+        let messages = (F::LABEL == ChatFeature::LABEL).then(|| chat::chat_view(tape));
         for &a in settled {
             let bound = saved.items.len().max(1);
             let page = submit::pages(bound, 50, |cursor, limit| {
@@ -1689,6 +1713,8 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
                     item_key,
                     author,
                     entry,
+                    recipients,
+                    view,
                     ..
                 } = row
                 else {
@@ -1700,6 +1726,18 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
                     Some((id.device, id.event_id)),
                 );
                 assert_eq!((*author, *entry), wanted, "{} {item_key:?}", self.name);
+                if let Some(messages) = &messages {
+                    let m = messages[&(a, id)].as_ref().unwrap();
+                    let data: lalia_node::ChatItemData = decode(&view.data).unwrap();
+                    assert_eq!(data.mentions_me, m.mentions.contains(&local));
+                    let edit = m
+                        .edit_mentions
+                        .as_ref()
+                        .filter(|_| !m.withdrawn && matches!(local, AuthorId::Member(_)));
+                    let expected =
+                        edit.map(|(nr, ids)| (i64::try_from(*nr).unwrap(), ids.contains(&local)));
+                    assert_eq!(*recipients, expected);
+                }
                 received |= id.device != device.own;
             }
             all.insert(a, page.rows.clone());
@@ -1766,7 +1804,7 @@ struct Registry {
 }
 
 impl Registry {
-    fn read_only(&self) -> impl Iterator<Item = &'static str> {
+    fn without_ordinary_commands(&self) -> impl Iterator<Item = &'static str> {
         self.readers
             .iter()
             .map(|f| f.name())
@@ -1783,11 +1821,21 @@ fn registered() -> Registry {
     let mut all = Registry::default();
     macro_rules! each {
         (writer $label:ident, $feature:ty) => {
+            const _: () = assert!(!<$feature>::NEEDS_GRANT);
             writer::<$feature>(stringify!($label), &mut all);
+        };
+        (granted $label:ident, $feature:ty) => {
+            // Ordinary Exchange draws can supply explicit events and use
+            // private chats. A granted action has its own writer input.
+            const _: () = assert!(<$feature>::NEEDS_GRANT);
+            each!(delivery $label, $feature);
         };
         (reader $label:ident, $feature:ty) => {
             // Adding a command must bring the writer checks with it.
             const _: fn(<$feature as FeatureDef>::Command) -> ! = |command| match command {};
+            each!(delivery $label, $feature);
+        };
+        (delivery $label:ident, $feature:ty) => {
             let reader = Adapter::<$feature, ()>::new(stringify!($label));
             all.readers.push(Rc::new(reader));
         };
@@ -1969,7 +2017,7 @@ fn reference_cells(name: &str, rule: &CommandRule, cells: &mut Vec<String>) {
 pub fn check_commands() {
     let all = registered();
     let vectors = later::all();
-    for name in all.read_only() {
+    for name in all.without_ordinary_commands() {
         let mut found = BTreeSet::new();
         for &(_, vector) in vectors.iter().filter(|(feature, _)| *feature == name) {
             assert!(
@@ -2094,7 +2142,7 @@ pub fn required() -> Vec<String> {
     cells.extend(later.map(|(name, command)| format!("{name} {command} received")));
     cells.extend(previews::REQUIRED.map(str::to_owned));
     let all = registered();
-    for name in all.read_only() {
+    for name in all.without_ordinary_commands() {
         cells.extend(["older", "checked"].map(|cell| format!("{name} {cell}")));
     }
     for f in all.writers {
@@ -2134,7 +2182,7 @@ pub struct Kit {
     // The subset that can issue commands, in generator order.
     features: Vec<Rc<dyn Commands>>,
     // Drawn before the history starts. With none, each write is a new post.
-    picks: Vec<Pick>,
+    pub(super) picks: Vec<Pick>,
     // Which of these writes let the core make the event id.
     made: Vec<bool>,
     facts: Facts,
@@ -2451,6 +2499,10 @@ impl Kit {
             assert!(!home && !made);
             return Some(self.app_entry(p, (a, id), operation).await);
         }
+        if let Ask::Click(pick) = ask {
+            assert!(!home && made);
+            return self.click(p, a, id, pick).await;
+        }
         let version = Version::of(p);
         let able: Vec<_> = (self.features.iter())
             .filter(|f| f.lives(home) && version.known.contains(&f.ops().label))
@@ -2530,7 +2582,7 @@ impl Kit {
                 let pick = preferred.unwrap_or(pick);
                 feature.change(pick, item, stamp, place).await
             }
-            Ask::Later(..) | Ask::App(_) => unreachable!("written above"),
+            Ask::Later(..) | Ask::App(_) | Ask::Click(_) => unreachable!("written above"),
         };
         if let Some(cell) = refused {
             self.seen.count(cell);
@@ -3233,7 +3285,7 @@ impl Kit {
             }
             let cell = |what| format!("{} {} {what}", w.feature, w.command);
             let Some(feature) = self.features.iter().find(|f| f.name() == w.feature) else {
-                // A reader vector has no command. Check the actual delivery
+                // Reader vectors and granted clicks. Check the actual delivery
                 // before crediting it, independently of the window check.
                 let reader = self.readers.iter().find(|f| f.name() == w.feature).unwrap();
                 let entries = &device.saved.entries;

@@ -140,6 +140,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     author: decode(&names::id(conn, r.get(13)?)?).ok(),
                     client_id: None,
                     delivered: false,
+                    recipients: None,
                 },
                 r.get(16)?,
             ))
@@ -213,6 +214,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         entry: Some((entry.device, entry.event_id)),
                         client_id: None,
                         delivered: false,
+                        recipients: None,
                     },
                     now,
                 ));
@@ -272,6 +274,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 ref view,
                 entry: primary_id,
                 ref mut client_id,
+                ref mut recipients,
                 place,
                 ..
             } => {
@@ -302,6 +305,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         view,
                         primary_id,
                         local_author,
+                        recipients,
                     )),
                     (None, None) => None,
                 };
@@ -409,6 +413,7 @@ fn check_item(
     view: &ItemRowView,
     primary: Option<(DeviceId, EventId)>,
     local_author: Option<AuthorId>,
+    recipients: &mut Option<(i64, bool)>,
 ) -> Result<std::result::Result<bool, Failure>> {
     let differs = Ok(Err((primary, DIFFERS)));
     let history = match reader.load(registry, chat, label, item_key, None) {
@@ -439,6 +444,7 @@ fn check_item(
                 && p.view.stamp == place
                 && Some((p.primary.device, p.primary.event)) == primary =>
         {
+            *recipients = p.recipients.map(|r| (r.version, r.named));
             Ok(Ok(delivered))
         }
         _ => differs,

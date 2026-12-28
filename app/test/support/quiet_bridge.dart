@@ -179,6 +179,7 @@ class QuietBridge extends Fake implements RustLibApi {
         networkNames: [
           NetworkNameDto(
             deviceHex: 'local',
+            keepsFiles: false,
             code: 'local',
             confirmed: true,
             memberActive: true,

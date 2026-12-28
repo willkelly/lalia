@@ -1,15 +1,21 @@
 //! Search in messages, beside the frames of a session. The states are in
 //! `doc/design/search.md`.
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use flutter_rust_bridge::frb;
 use lalia_node::search::{End, Hit, Pace, Place, Search, Words};
-use lalia_node::sync::app::{Directory, Window};
+use lalia_node::sync::app::Directory;
 use lalia_node::sync::search::Mentions;
-use lalia_node::{AudienceId, ChatFeature, UnreadCount};
+use lalia_node::{
+    AudienceId, ChatFeature, PersonalCommand, PersonalFeature, UnreadCount, chat_item_key,
+    derive_personal_replica_id,
+};
 
-use super::{ItemRowDto, SessionRuntime, get_session, parse_hex32};
+use super::{
+    AnswerDto, ApiError, ItemRowDto, SessionRuntime, get_session, parse_hex32, parse_message, run,
+};
 use crate::view::item_row;
 
 /// Find in a loaded window. Each row contains the text and file names to
@@ -236,16 +242,14 @@ impl SessionRuntime {
     }
 
     fn found_row(&self, hit: Hit, names: &Directory) -> Option<SearchHitDto> {
-        let mut window = Window {
-            page: hit.page,
-            directory: names.clone(),
-        };
+        let chat = hit.chat;
+        let mut window = self.node.found_window(hit, names).ok()?;
         let (row, at) = (window.page.rows.pop()?, window.page.places.pop()?);
         let (network, member) = (self.network_id, self.member_id);
         let row = item_row::<ChatFeature>(row, &at, &window, network, member, false);
         row.body.chat.as_ref()?;
         Some(SearchHitDto {
-            chat_id_hex: hex::encode(hit.chat.as_bytes()),
+            chat_id_hex: hex::encode(chat.as_bytes()),
             row,
             marks: Vec::new(),
             files: Vec::new(),
@@ -301,6 +305,48 @@ pub struct MentionPageDto {
     pub more: bool,
     /// A chat is being prepared or a message could not be read.
     pub incomplete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SeenEditDto {
+    pub chat_id_hex: String,
+    pub item: String,
+    pub version: i64,
+}
+
+pub(super) fn writer_id(id: &str) -> Result<NonZeroU64, String> {
+    id.parse::<NonZeroU64>()
+        .ok()
+        .filter(|n| n.to_string() == id)
+        .ok_or_else(|| "invalid writer ID".to_owned())
+}
+
+/// A private filter for mentions. A missing writer withdraws the choice.
+pub fn do_set_discord_me(
+    session_id: u64,
+    op_id: String,
+    writer: Option<String>,
+) -> Result<AnswerDto, ApiError> {
+    let rt = get_session(session_id)?;
+    let personal = derive_personal_replica_id(rt.network_id, rt.member_id);
+    let command = PersonalCommand::SetDiscordMe(writer.as_deref().map(writer_id).transpose()?);
+    run::<PersonalFeature>(
+        session_id,
+        &hex::encode(personal.as_bytes()),
+        op_id,
+        command,
+    )
+}
+
+/// Only the versions actually shown, independently of each writer's mark.
+pub fn do_mark_edits_seen(session_id: u64, rows: Vec<SeenEditDto>) -> Result<(), ApiError> {
+    let rt = get_session(session_id)?;
+    let seen = rows.into_iter().map(|r| {
+        let chat = AudienceId::from_bytes(parse_hex32("chat_id", &r.chat_id_hex)?);
+        Ok((chat, chat_item_key(parse_message(&r.item)?), r.version))
+    });
+    rt.node.seen_edits(seen.collect::<Result<_, String>>()?)?;
+    Ok(())
 }
 
 /// After the first frame, separately from reading windows. Absence can never

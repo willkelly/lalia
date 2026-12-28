@@ -625,6 +625,7 @@ pub(super) fn edit(chat: AudienceId, target: u64, at: i64) -> Delivery {
         FeatureLabel::Chat,
         id(1, 3),
         encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             target: id(1, target),
             text: format!("revision {at}"),
             posted_time_ms: at,

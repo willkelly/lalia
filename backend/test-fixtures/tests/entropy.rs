@@ -8,7 +8,7 @@ mod chat_command;
 #[allow(dead_code)]
 mod peers;
 
-use lalia_node::sync::profile::{Member, Reach, Writer};
+use lalia_node::sync::profile::{Member, Opening, Reach, Writer};
 use lalia_node::{ChatFeature, CommandOutcome, CommandRequest, X25519Secret};
 use lalia_proto::sender_keys::PersistedKeyBook;
 use std::path::Path;
@@ -32,7 +32,14 @@ async fn made(path: &Path) -> [Vec<u8>; 3] {
     let writer = Writer::acquire(path).unwrap();
     let screen = Arc::new(lalia_screen::NoScreen);
     let node = member
-        .open(writer, reach, Some(roster.into()), clock, screen)
+        .open(
+            writer,
+            reach,
+            Some(roster.into()),
+            clock,
+            screen,
+            Opening::Peer,
+        )
         .await
         .unwrap();
     let mut general = [1; 32];

@@ -65,6 +65,8 @@ ONLY_EXTERNAL_DEPS: Dict[str, Set[str]] = {
 
 # Allowed production timer modules (4c) — exact suffixes relative to repo root
 ALLOWED_TIMER_MODULES: Tuple[str, ...] = (
+    # Print House progress every ten minutes. No share or transfer waits on it.
+    "backend/api/src/api/house/report_timer.rs",
     "backend/core/src/worker_timer.rs",
     "backend/node/src/link_timer.rs",
     # The service at sign-in is outside of our protocol, so nothing else ends a silence.
@@ -537,6 +539,10 @@ def check_a_dependencies(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bo
     dev_edges: List[str] = []
 
     for cr in crates:
+        if cr.name == "lalia-node":
+            grants = [p for p in cr.src_dir.rglob("*.rs") for _ in re.finditer(r"\bCommandSource\s*::\s*Granted\b", p.read_text())]
+            if grants != [cr.src_dir / "sync/app_writer.rs"]:
+                failures.append(f"  FAIL: only the App writer may grant a command: {grants}")
         allowed_int = ALLOWED_INTERNAL_DEPS.get(cr.name)
         forbidden_ext = FORBIDDEN_EXTERNAL_DEPS.get(cr.name, ())
         only_ext = ONLY_EXTERNAL_DEPS.get(cr.name)

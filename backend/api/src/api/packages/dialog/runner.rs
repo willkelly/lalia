@@ -1,9 +1,19 @@
 //! One session grant for the exact signed example. The worker thread owns
 //! the pipes. The frame reader replaces a bounded set of questions.
-use super::{Details, Dialog, Library, installation::PIN};
+use super::{Details, Dialog, Library};
+use crate::api::extension_window::{
+    ExtensionActionDto, ExtensionDrawingDto, ExtensionDrawingErrorDto,
+    ExtensionFailureDto as Failure, ExtensionViewDto,
+};
+use crate::api::extensions::drawing::reduction::{self, Indices};
+use crate::api::extensions::drawing::{Preview, Request, Tree};
+use crate::api::runtime;
 use lalia_highlight_desktop::{Filters, Preparation, Running, Startup, cleanup};
 use lalia_node::AudienceId;
-use lalia_node::sync::AccessWatch;
+use lalia_node::sync::{AccessWatch, Node};
+mod lists;
+use lalia_release::package::Interface;
+use lists::{Pane, Shared};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -45,6 +55,16 @@ pub struct Message {
 pub struct Rights {
     pub read: bool,
     pub mark: bool,
+    pub pane: bool,
+}
+
+impl Rights {
+    pub(crate) fn compatible(self, copy: &Details) -> bool {
+        match copy.interface {
+            Interface::Highlight => !self.pane,
+            Interface::Drawing | Interface::Reducing => !self.read && !self.mark,
+        }
+    }
 }
 
 pub struct Status<T = Message> {
@@ -57,13 +77,49 @@ pub struct Status<T = Message> {
     pub pending: usize,
     pub dispatched: u64,
     pub marks: Vec<T>,
+    pub drawing: Option<ExtensionDrawingDto>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Question {
+    Highlight(Message),
+    Draw(Request),
+    Reduce(Vec<u8>, usize),
+}
+
+enum Reply {
+    Mark(bool),
+    Drawing(Result<Tree, ExtensionDrawingErrorDto>),
+    Reduced(Indices),
+}
+
+impl Question {
+    fn ask(self, worker: &mut Running, deadline: Instant) -> io::Result<Reply> {
+        match self {
+            Self::Highlight(row) => match worker.filter(row.text, false, false, deadline)? {
+                0 => Ok(Reply::Mark(false)),
+                3 => Ok(Reply::Mark(true)),
+                _ => Err(io::ErrorKind::InvalidData.into()),
+            },
+            Self::Draw(request) => {
+                let bytes = worker.draw(request.bytes, deadline)?;
+                Ok(Reply::Drawing(Tree::read(&bytes, &request.ids)))
+            }
+            Self::Reduce(request, sent) => {
+                let bytes = worker.reduce(request, deadline)?;
+                reduction::check(&bytes, sent)
+                    .map(Reply::Reduced)
+                    .map_err(|_| io::ErrorKind::InvalidData.into())
+            }
+        }
+    }
 }
 
 enum State {
     Waiting,
     Retry,
     Asked(Arc<()>),
-    Judged(bool),
+    Judged(Reply),
 }
 
 struct Page {
@@ -71,9 +127,11 @@ struct Page {
     phase: Phase,
     startup: Startup,
     revoked: bool,
+    reading: Option<u64>,
     looking: Option<u64>,
     dispatched: u64,
-    rows: Vec<(Message, State)>,
+    questions: Vec<(Question, State)>,
+    pane: Pane,
 }
 
 pub(crate) struct Runner {
@@ -82,6 +140,7 @@ pub(crate) struct Runner {
     rights: Rights,
     library: Arc<Library>,
     access: AccessWatch,
+    shared: Option<Shared>,
     page: Mutex<Page>,
     next: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -122,7 +181,7 @@ impl Owner {
         dialog: &Dialog,
         choice: (AudienceId, Rights, Details),
         access: AccessWatch,
-        runtime: &tokio::runtime::Runtime,
+        (node, trial): (&Arc<Node>, Option<&str>),
         wake: impl Fn() + Send + Sync + 'static,
         looking: impl Fn(u64) -> bool + Send + Sync + 'static,
     ) -> io::Result<Arc<Runner>> {
@@ -130,20 +189,28 @@ impl Owner {
         if current.is_some() || !access.current() {
             return Err(expired());
         }
+        let shared = if choice.1.pane {
+            Some(Shared::new(node, &access, choice.0, &choice.2, trial)?)
+        } else {
+            None
+        };
         let runner = Arc::new(Runner {
             chat: choice.0,
             rights: choice.1,
             copy: choice.2,
             access: access.clone(),
+            shared,
             library: dialog.library.clone(),
             page: Mutex::new(Page {
                 instance: instance()?,
                 phase: Phase::Off,
                 startup: Startup::default(),
                 revoked: false,
+                reading: None,
                 looking: None,
                 dispatched: 0,
-                rows: vec![],
+                questions: vec![],
+                pane: Pane::default(),
             }),
             next: Condvar::new(),
             wake: Box::new(wake),
@@ -152,8 +219,16 @@ impl Owner {
             watcher: Mutex::default(),
         });
         let weak = Arc::downgrade(&runner);
-        *runner.watcher.lock().unwrap() = Some(runtime.spawn(async move {
-            access.invalidated().await;
+        let mut changes = runner.shared.as_ref().map(|_| node.watch_state());
+        *runner.watcher.lock().unwrap() = Some(runtime().spawn(async move {
+            if let Some(changes) = &mut changes {
+                while changes.changed().await.is_ok() {
+                    let Some(run) = weak.upgrade() else { return };
+                    run.changed();
+                }
+            } else {
+                access.invalidated().await;
+            }
             if let Some(runner) = weak.upgrade() {
                 runner.cancel(true);
             }
@@ -184,11 +259,25 @@ impl Owner {
 }
 
 impl Runner {
-    pub(crate) fn status<T>(&self, mark: impl Fn(&Message) -> T) -> io::Result<Status<T>> {
-        let page = self.page.lock().unwrap();
-        if page.revoked || !self.access.current() {
+    fn current(&self, page: &Page) -> bool {
+        match &self.shared {
+            None => self.access.current(),
+            Some(shared) => page.reading.is_some() && shared.grant.reading() == page.reading,
+        }
+    }
+
+    pub(crate) fn status<T>(
+        self: &Arc<Self>,
+        mark: impl Fn(&Message) -> T,
+    ) -> io::Result<Status<T>> {
+        let mut page = self.page.lock().unwrap();
+        if page.revoked
+            || (self.shared.is_none() || matches!(page.phase, Phase::On | Phase::Starting))
+                && !self.current(&page)
+        {
             return Err(expired());
         }
+        self.refresh(&mut page);
         let mut answer = Status {
             instance: page.instance,
             copy: self.copy.clone(),
@@ -198,29 +287,43 @@ impl Runner {
             pending: 0,
             dispatched: page.dispatched,
             marks: vec![],
+            drawing: page.pane.without_guest(),
         };
-        for (row, state) in &page.rows {
-            match state {
-                State::Waiting | State::Retry | State::Asked(_) => answer.pending += 1,
-                State::Judged(true) => answer.marks.push(mark(row)),
-                State::Judged(false) => {}
+        for (question, state) in &page.questions {
+            match (question, state) {
+                (_, State::Waiting | State::Retry | State::Asked(_)) => answer.pending += 1,
+                (Question::Highlight(row), State::Judged(Reply::Mark(true))) => {
+                    answer.marks.push(mark(row));
+                }
+                (Question::Draw(_), State::Judged(Reply::Drawing(result))) => {
+                    answer.drawing = Some(page.pane.display(result));
+                }
+                (_, State::Judged(_)) => {}
             }
+        }
+        if let Some(drawing) = &answer.drawing
+            && drawing.error.is_none()
+        {
+            page.pane.last.clone_from(&drawing.rows);
         }
         Ok(answer)
     }
 
     pub(crate) fn offer(&self, looking: Option<u64>, rows: impl Iterator<Item = Message>) {
+        if self.copy.interface != Interface::Highlight {
+            return;
+        }
         let mut page = self.page.lock().unwrap();
         if page.phase != Phase::On {
             return;
         }
-        let mut before = std::mem::take(&mut page.rows);
+        let mut before = std::mem::take(&mut page.questions);
         page.looking = looking;
-        for row in rows.take(64) {
-            if let Some(i) = before.iter().position(|(old, _)| *old == row) {
-                page.rows.push(before.swap_remove(i));
+        for question in rows.take(64).map(Question::Highlight) {
+            if let Some(i) = before.iter().position(|(old, _)| *old == question) {
+                page.questions.push(before.swap_remove(i));
             } else if looking.is_some() {
-                page.rows.push((row, State::Waiting));
+                page.questions.push((question, State::Waiting));
             }
         }
         if looking.is_some() {
@@ -230,7 +333,8 @@ impl Runner {
 
     fn phase(&self, page: &mut Page, phase: Phase) {
         page.phase = phase;
-        page.rows.clear();
+        page.questions.clear();
+        page.pane = Pane::default();
         (self.wake)();
         self.next.notify_one();
     }
@@ -257,6 +361,9 @@ impl Runner {
 
     pub(crate) fn stop(&self, revoke: bool) -> io::Result<()> {
         self.cancel(revoke);
+        if revoke && let Some(shared) = &self.shared {
+            shared.grant.revoke().map_err(io::Error::other)?;
+        }
         let mut task = self.task.lock().unwrap();
         self.cancel(revoke);
         if let Err(error) = Self::join(&mut task) {
@@ -280,12 +387,15 @@ impl Runner {
             .map_err(|_| io::ErrorKind::WouldBlock)?;
         {
             let mut page = self.page.lock().unwrap();
-            if page.revoked
-                || !self.rights.read
-                || !self.rights.mark
-                || !self.access.current()
-                || !matches!(page.phase, Phase::Off | Phase::Failed(_))
-            {
+            let allowed = match self.copy.interface {
+                Interface::Highlight => self.rights.read && self.rights.mark,
+                Interface::Drawing | Interface::Reducing => self.rights.pane,
+            };
+            if page.revoked || !allowed || !matches!(page.phase, Phase::Off | Phase::Failed(_)) {
+                return Err(expired());
+            }
+            page.reading = self.shared.as_ref().and_then(|s| s.grant.reading());
+            if !self.current(&page) {
                 return Err(expired());
             }
             page.instance = instance()?;
@@ -334,10 +444,10 @@ impl Runner {
             .installed(&self.copy.name)
             .map_err(|_| Reason::DamagedCopy)?;
         let package = example.details();
-        if package.pin != self.copy.pin || hex::encode(package.pin) != PIN {
+        if package.pin != self.copy.pin || !self.copy.pinned() {
             return Err(Reason::DamagedCopy);
         }
-        if !self.access.current() {
+        if !self.current(&self.page.lock().unwrap()) {
             return Err(Reason::Unavailable);
         }
         let image = Filters::reserve(1)
@@ -347,15 +457,19 @@ impl Runner {
                 Preparation::Missing => Reason::MissingWorker,
                 Preparation::Refused(_) => Reason::InvalidWorker,
             })?;
-        if !matches!(self.page.lock().unwrap().phase, Phase::Starting | Phase::On)
-            || !self.access.current()
         {
-            return Err(Reason::Unavailable);
+            let page = self.page.lock().unwrap();
+            if !matches!(page.phase, Phase::Starting | Phase::On) || !self.current(&page) {
+                return Err(Reason::Unavailable);
+            }
         }
-        let worker = image
-            .start(package.component)
-            .map_err(|_| Reason::Crashed)?;
-        if !self.access.current()
+        let worker = match package.interface {
+            Interface::Highlight => image.start(package.component),
+            Interface::Drawing => image.drawing(package.component),
+            Interface::Reducing => image.reducing(package.component),
+        }
+        .map_err(|_| Reason::Crashed)?;
+        if !self.current(&self.page.lock().unwrap())
             || !self
                 .library
                 .installed(&self.copy.name)
@@ -374,7 +488,7 @@ impl Runner {
         };
         {
             let mut page = self.page.lock().unwrap();
-            if page.phase != Phase::Starting || !self.access.current() {
+            if page.phase != Phase::Starting || !self.current(&page) {
                 drop(page);
                 return worker.shutdown().map(|()| Reason::Unavailable);
             }
@@ -383,29 +497,33 @@ impl Runner {
         }
         let mut slow = 0;
         loop {
-            let Some((ticket, text, retried)) = self.take() else {
+            let Some((ticket, question, retried)) = self.take() else {
                 return worker.shutdown().map(|()| Reason::Unavailable);
             };
             let deadline = Instant::now() + Duration::from_millis(50);
-            let reply = worker.filter(text, false, false, deadline);
+            let reply = question.ask(&mut worker, deadline);
             let timed_out = reply
                 .as_ref()
                 .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
+            let late_drawing = timed_out && self.copy.interface != Interface::Highlight;
             let disconnected = reply.as_ref().is_err_and(|e| {
                 matches!(
                     e.kind(),
                     io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
                 )
             });
-            if !matches!(reply, Ok(0 | 3)) && !timed_out && (!disconnected || retried) {
+            if reply.is_err()
+                && !timed_out
+                && (!disconnected || retried || self.copy.interface != Interface::Highlight)
+            {
                 return worker.shutdown().map(|()| Reason::Crashed);
             }
-            if !disconnected {
+            if !disconnected && !late_drawing {
                 slow = if timed_out { slow + 1 } else { 0 };
             }
             {
                 let mut page = self.page.lock().unwrap();
-                if page.phase != Phase::On || !self.access.current() {
+                if page.phase != Phase::On || !self.current(&page) {
                     drop(page);
                     return worker.shutdown().map(|()| Reason::Unavailable);
                 }
@@ -413,17 +531,25 @@ impl Runner {
                     drop(page);
                     return worker.shutdown().map(|()| Reason::TooSlow);
                 }
-                for (_, state) in &mut page.rows {
-                    if matches!(state, State::Asked(q) if Arc::ptr_eq(q, &ticket)) {
-                        if disconnected {
-                            // An idle child may have died before seeing this
-                            // row. Retry once, only while the question lives.
-                            *state = State::Retry;
-                        } else {
-                            *state = State::Judged(matches!(reply, Ok(3)));
-                            (self.wake)();
-                        }
-                        break;
+                if let Some((_, state)) = page
+                    .questions
+                    .iter_mut()
+                    .find(|(_, state)| matches!(state, State::Asked(q) if Arc::ptr_eq(q, &ticket)))
+                {
+                    if late_drawing && retried {
+                        drop(page);
+                        return worker.shutdown().map(|()| Reason::TooSlow);
+                    }
+                    if disconnected || late_drawing {
+                        // A pure draw can run again on a fresh worker.
+                        // Retry the question, never the action that made it.
+                        *state = State::Retry;
+                    } else if let Ok(Reply::Reduced(indices)) = reply {
+                        page.questions.clear();
+                        page.pane.reduced(indices);
+                    } else {
+                        *state = State::Judged(reply.unwrap_or(Reply::Mark(false)));
+                        (self.wake)();
                     }
                 }
             }
@@ -440,21 +566,25 @@ impl Runner {
         }
     }
 
-    fn take(&self) -> Option<(Arc<()>, String, bool)> {
+    fn take(&self) -> Option<(Arc<()>, Question, bool)> {
         let mut page = self.page.lock().unwrap();
-        while page.phase == Phase::On && self.access.current() {
-            if page.looking.is_some_and(&self.looking)
-                && let Some((row, state)) = page
-                    .rows
+        while page.phase == Phase::On && self.current(&page) {
+            let visible = match self.copy.interface {
+                Interface::Highlight => page.looking.is_some_and(&self.looking),
+                Interface::Drawing | Interface::Reducing => self.rights.pane && !page.revoked,
+            };
+            if visible
+                && let Some((question, state)) = page
+                    .questions
                     .iter_mut()
                     .find(|(_, s)| matches!(s, State::Waiting | State::Retry))
             {
                 let ticket = Arc::new(());
                 let retried = matches!(state, State::Retry);
                 *state = State::Asked(ticket.clone());
-                let text = row.text.clone();
+                let question = question.clone();
                 page.dispatched += 1;
-                return Some((ticket, text, retried));
+                return Some((ticket, question, retried));
             }
             page = self.next.wait(page).unwrap();
         }

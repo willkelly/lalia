@@ -305,6 +305,7 @@ impl Trace {
                     start: LOCAL,
                     version,
                     body_hash,
+                    capabilities: None,
                 })
             });
             assert_eq!(self.keeper.hello(h), expected);
@@ -454,6 +455,7 @@ impl Trace {
             start,
             version: head.0,
             body_hash: head.1,
+            capabilities: None,
         };
         let same = self.contacts.get(&id).is_some_and(|c| c.start == start);
         let expected = self.hello_deadline(h).and_then(|until| {
@@ -1010,6 +1012,7 @@ impl Pair {
             start,
             version: head.0,
             body_hash: head.1,
+            capabilities: None,
         };
         match self.keepers[side].connected(h, &hello, self.now) {
             Ok(close) => {

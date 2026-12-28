@@ -1,5 +1,7 @@
+use super::app_writer::{AppAction, AppRefuse, Grant};
 pub use super::facts::Observation;
 use super::*;
+use crate::CommandOutcome;
 use iroh::address_lookup::memory::MemoryLookup;
 use lalia_contract::UnreadCount;
 use lalia_proto::link::Keeper;
@@ -7,6 +9,19 @@ use lalia_proto::sync::pair::{self, Binding, Pair};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Sink = Arc<dyn for<'a> Fn(Observation<'a>) + Send + Sync>;
+
+impl Grant {
+    /// The peer kit can click without opening a pane first.
+    pub async fn click(
+        self: &Arc<Self>,
+        action_id: String,
+        action: AppAction,
+    ) -> Result<CommandOutcome<AppRefuse>> {
+        self.click_at(self.reading().unwrap_or(u64::MAX), action_id, action)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Observer(Option<Sink>);

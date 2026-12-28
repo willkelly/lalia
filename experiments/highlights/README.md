@@ -98,19 +98,23 @@ start and result screens using the signed `friends` fixture. These are
 text tests with synthetic posts. The app displays no marks.
 
 The separate Linux `installed-extensions` build selects only the
-desktop crate's sealed launcher. Its panel can install or replace only
-the supplied signed example from a saved post. It starts off. Check this
+desktop crate's sealed launcher. Its panel can install or replace one of
+the two pinned examples from a saved post: `friends` or `list`. Remove
+one before installing the other. Both start off. Check this
 build with `cargo build -p lalia-api --lib --features
 installed-extensions`. API tests enable `test-support`, which this
 build rejects. The ordinary build selects neither extension feature.
 
-`installation.py` links two callers with `rustc`. The first saves three
+`installation.py` links two callers with `rustc`. The first saves four
 invented attachments and closes the profile. The second reopens offline
 with the installed API. A different signature on the same component
 cannot authorize installation or replacement. A missing worker leaves
 the same panel usable for another inspection. The check restores the
 worker, installs the example, replaces it after reopening, then removes
-it after another restart with the worker absent.
+it after another restart with the worker absent. With the worker back,
+it exercises the list drawing
+through the session, including a withheld permission, stale input,
+off-screen changes and a fresh run.
 
 ### Linux window exercise
 
@@ -130,17 +134,22 @@ exit while saving a draft and cancellation of a pending confirmation.
 It compares the row and message body bounds with and without marks at
 320 and 1280 logical pixels. The mock frames use different extension
 names to check the tooltip, screen reader label and automatic stop
-message. These tests create no new signed packages.
+message. At 320 and 1100 pixels the same layout test records what
+crosses the bridge while typing, submitting, closing, hiding and losing
+access. Set `LALIA_PICTURES` to an existing directory to save both
+windows. These tests create no new signed packages.
 `prepare` stages the two normal libraries, the pinned worker, the
 synthetic files and a separate profile maker. Each exercise makes a
 new profile, closes it and opens it through the in-process bridge in
 Flutter. The ordinary build must hide Review extension. The installed
 build checks the saved file card, a bad signature, a different publisher,
 a missing worker, Install, Turn on, a local mark on Mira’s message,
-Settings, Turn off, a change of permission, Replace and Remove.
+Settings, Turn off, a change of permission, Replace and Remove. It then
+installs the list, adds an item, checks it, removes it and closes and
+reopens the pane with unsubmitted text.
 The private copy of `flutter_tester` is essential: the installed host
 only looks for the worker beside the running executable. This exercise
-starts a real filter on invented messages only.
+starts real workers in a disposable profile with invented messages.
 
 ### Disposable Wayland demo
 

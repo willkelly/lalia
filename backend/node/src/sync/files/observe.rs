@@ -153,6 +153,16 @@ mod drawn {
         says: std::sync::mpsc::Sender<()>,
     }
 
+    impl Node {
+        /// Keep an existing player’s watch alive without opening a new one.
+        pub fn hold_open_film(&self, key: &FileKey) -> impl Sized + use<> {
+            locked(&self.files.films.open)
+                .get(key)
+                .and_then(Weak::upgrade)
+                .expect("the player has an open film")
+        }
+    }
+
     /// What the files ask.
     impl Files {
         pub fn take_bytes(&self) -> Result<()> {

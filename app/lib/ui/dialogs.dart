@@ -101,6 +101,13 @@ class DialogLayer extends StatelessWidget {
         560.0,
         Mentions(store: store, dialog: dialog),
       ),
+      WriterDialog d => (
+        d.saved
+            ? 'Mentions now include ${d.name}.'
+            : 'Were you ${d.name} on Discord?',
+        440.0,
+        _writerChoice(store, d, close),
+      ),
       NetworkSetupDialog(:final alerts) => (
         alerts ? 'Replacement alerts' : _devices(store.state),
         560.0,
@@ -409,6 +416,65 @@ class DialogLayer extends StatelessWidget {
   }
 }
 
+Widget _writerChoice(Store store, WriterDialog d, VoidCallback close) {
+  final s = store.state;
+  final old = s.core.discordMe;
+  return SingleChildScrollView(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        if (!d.saved) ...[
+          Text(
+            'Old mentions and replies to ${d.name} will show up in Mentions. Only you see this.',
+          ),
+          if (s.namesake(d.id, d.name))
+            Text(
+              'Discord ID: ${d.id}',
+              style: Lalia.time.copyWith(color: Lalia.dim),
+            ),
+          if (old != null && old != d.id)
+            Text('This replaces ${s.discordName(old)}.'),
+        ],
+        if (s.writerError case final error?)
+          Semantics(
+            liveRegion: true,
+            child: Text(error, style: const TextStyle(color: Lalia.amber)),
+          ),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          children: [
+            if (d.saved)
+              TextButton(
+                onPressed: s.savingWriter
+                    ? null
+                    : () => store.dispatch(RemoveWriter(d.id)),
+                child: const Text('Undo'),
+              )
+            else
+              TextButton(onPressed: close, child: const Text('Cancel')),
+            FilledButton(
+              onPressed: s.savingWriter
+                  ? null
+                  : d.saved
+                  ? close
+                  : () => store.dispatch(SaveWriter(d)),
+              child: Text(
+                s.savingWriter
+                    ? 'Saving…'
+                    : d.saved
+                    ? 'Done'
+                    : 'Yes, that was me',
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
 class _Settings extends StatelessWidget {
   const _Settings({
     required this.store,
@@ -465,6 +531,27 @@ class _Settings extends StatelessWidget {
               _devices(s),
               const OpenNetworkSetup(),
             ),
+          if (s.core.discordMe case final id?) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Glyph(Icons.alternate_email, size: 20),
+              title: Text('You on Discord: ${s.discordName(id)}'),
+              subtitle: s.namesake(id, s.discordName(id))
+                  ? Text('Discord ID: $id')
+                  : null,
+              trailing: TextButton(
+                onPressed: s.savingWriter || s.coreStopped != null
+                    ? null
+                    : () => store.dispatch(RemoveWriter(id)),
+                child: const Text('Remove'),
+              ),
+            ),
+            if (s.writerError case final error?)
+              Semantics(
+                liveRegion: true,
+                child: Text(error, style: const TextStyle(color: Lalia.amber)),
+              ),
+          ],
           if (s.core.hasStorageSettings && s.coreStopped == null)
             page(
               'courier-settings',

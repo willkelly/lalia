@@ -370,6 +370,7 @@ fn bridge_edit(before: &[u8], after: &[u8]) {
         })),
     };
     let edit = ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 2,
         target,
         text: "edit".into(),

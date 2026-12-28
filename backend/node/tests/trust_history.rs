@@ -704,6 +704,7 @@ fn mirrors(state: &Trust, device: DeviceId) -> bool {
         action_id: String::new(),
     };
     let context = CommandContext {
+        originals: vec![],
         actor: &actor,
         stamp_ms: 1,
         sent_ms: 1,

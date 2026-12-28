@@ -1,5 +1,7 @@
-//! One precompiled filter, one request at a time. The host can discard the
-//! process at any point. No error messages or guest strings on the wire.
+//! One precompiled component, one request at a time. The host can discard the
+//! process at any point. No diagnostics from the guest on the wire.
+#[path = "../pipe.rs"]
+mod pipe;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
@@ -10,17 +12,67 @@ use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 wasmtime::component::bindgen!({ path: "highlight.wit" });
+wasmtime::component::bindgen!({ path: "drawing.wit" });
+wasmtime::component::bindgen!({ path: "reducing.wit" });
 
-fn blob(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+fn fresh(engine: &Engine) -> wasmtime::Result<Store<StoreLimits>> {
+    let limits = StoreLimitsBuilder::new()
+        .memories(1)
+        .memory_size(8 << 20)
+        .instances(8)
+        .tables(2)
+        .table_elements(4096)
+        .trap_on_grow_failure(true)
+        .build();
+    let mut store = Store::new(engine, limits);
+    store.limiter(|limits| limits);
+    store.set_fuel(10_000_000)?;
+    Ok(store)
+}
+
+enum Pane {
+    Drawing(DrawingPre<StoreLimits>),
+    Reducing(ReducingPre<StoreLimits>),
+}
+
+fn drawings(
+    engine: &Engine,
+    pre: Pane,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reducing = matches!(pre, Pane::Reducing(_));
+    output.write_all(if reducing { b"S" } else { b"D" })?;
+    output.flush()?;
     let mut size = [0; 4];
-    input.read_exact(&mut size)?;
-    let size = usize::try_from(u32::from_le_bytes(size)).unwrap();
-    if size > max {
-        return Err(io::ErrorKind::InvalidData.into());
+    while input.read(&mut size[..1])? != 0 {
+        input.read_exact(&mut size[1..])?;
+        let size = u32::from_le_bytes(size);
+        let flag = if reducing { size & pipe::REDUCING } else { 0 };
+        let bytes = pipe::frame(input, size ^ flag, 1..=pipe::REQUEST)?;
+        let mut store = fresh(engine)?;
+        // Wasmtime charges one unit per u8 before allocating the result.
+        // Take the owned copy before the guest's post-return frees it.
+        store.set_hostcall_fuel(pipe::REPLY);
+        let data = match &pre {
+            Pane::Drawing(p) => p.instantiate(&mut store)?.call_draw(&mut store, &bytes)?,
+            Pane::Reducing(p) => {
+                let guest = p.instantiate(&mut store)?;
+                if flag != 0 {
+                    guest.call_reduce(&mut store, &bytes)?
+                } else {
+                    guest.call_draw(&mut store, &bytes)?
+                }
+            }
+        };
+        if !(1..=pipe::REPLY).contains(&data.len()) {
+            return Err("bad drawing length".into());
+        }
+        output.write_all(&u32::try_from(data.len())?.to_le_bytes())?;
+        output.write_all(&data)?;
+        output.flush()?;
     }
-    let mut bytes = vec![0; size];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
+    Ok(())
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,7 +81,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     sandbox::enter()?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    let bytes = blob(&mut input, 1 << 20)?;
+    let mut size = [0; 4];
+    input.read_exact(&mut size)?;
+    let size = u32::from_le_bytes(size);
+    let mode = size & (pipe::DRAWING | pipe::REDUCING);
+    if mode == (pipe::DRAWING | pipe::REDUCING) {
+        return Err("bad mode".into());
+    }
+    let bytes = pipe::frame(&mut input, size ^ mode, 1..=pipe::COMPONENT)?;
     let mut config = Config::new();
     config
         .target("pulley64")?
@@ -45,7 +104,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("imports forbidden".into());
     }
     let linker = Linker::<StoreLimits>::new(&engine);
-    let pre = HighlightPre::new(linker.instantiate_pre(&component)?)?;
+    let pre = linker.instantiate_pre(&component)?;
+    if mode != 0 {
+        let pane = if mode == pipe::REDUCING {
+            Pane::Reducing(ReducingPre::new(pre)?)
+        } else {
+            Pane::Drawing(DrawingPre::new(pre)?)
+        };
+        return drawings(&engine, pane, &mut input, &mut output);
+    }
+    let pre = HighlightPre::new(pre)?;
     output.write_all(b"R")?;
     output.flush()?;
     let mut tag = [0];
@@ -54,18 +122,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if flags > 3 {
             return Err("bad flags".into());
         }
-        let text = String::from_utf8(blob(&mut input, (256 << 10) - 5)?)?;
-        let limits = StoreLimitsBuilder::new()
-            .memories(1)
-            .memory_size(8 << 20)
-            .instances(8)
-            .tables(2)
-            .table_elements(4096)
-            .trap_on_grow_failure(true)
-            .build();
-        let mut store = Store::new(&engine, limits);
-        store.limiter(|limits| limits);
-        store.set_fuel(10_000_000)?;
+        let mut length = [0; 4];
+        input.read_exact(&mut length)?;
+        let bytes = pipe::frame(&mut input, u32::from_le_bytes(length), 0..=(256 << 10) - 5)?;
+        let text = String::from_utf8(bytes)?;
+        let mut store = fresh(&engine)?;
         let answer = pre
             .instantiate(&mut store)
             .and_then(|guest| guest.call_filter(&mut store, &text, flags & 1 != 0, flags & 2 != 0));

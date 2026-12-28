@@ -21,9 +21,20 @@ class Mentions extends StatefulWidget {
 
 class _MentionsState extends State<Mentions> {
   var _scroll = ScrollController(keepScrollOffset: false);
-  final _keys = <(String, String), GlobalKey>{};
+  final _keys = <(String, String), (GlobalKey, chat.Row)>{};
   late MentionAnchor? _restore = widget.dialog.anchor;
   int _split = 0;
+
+  Iterable<(chat.Row, double)> _onScreen() sync* {
+    final view = context.findRenderObject();
+    final bottom = _scroll.position.viewportDimension;
+    for (final (key, row) in _keys.values) {
+      final box = key.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: view).dy;
+      if (top < bottom && top + box.size.height > 0) yield (row, top);
+    }
+  }
 
   // One partially visible message gives the exact position, even with
   // wrapped excerpts. Do not estimate the heights of incoming messages.
@@ -32,16 +43,28 @@ class _MentionsState extends State<Mentions> {
         _scroll.offset <= _scroll.position.minScrollExtent) {
       return null;
     }
-    final view = context.findRenderObject();
-    for (final entry in _keys.entries) {
-      final box = entry.value.currentContext?.findRenderObject();
-      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
-      final top = box.localToGlobal(Offset.zero, ancestor: view).dy;
-      if (top <= 0 && top + box.size.height > 0) {
-        return (chat: entry.key.$1, id: entry.key.$2, top: top);
+    for (final (row, top) in _onScreen()) {
+      if (top <= 0) {
+        return (chat: row.chat, id: row.eventId ?? row.id, top: top);
       }
     }
     return null;
+  }
+
+  void _report() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _keys.removeWhere((_, entry) => entry.$1.currentContext == null);
+      final state = widget.store.state;
+      if (!state.windowFocused ||
+          state.dialog != widget.dialog ||
+          _restore != null ||
+          _scroll.position.isScrollingNotifier.value ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      widget.store.reportEdits(_onScreen().map((entry) => entry.$1));
+    });
   }
 
   @override
@@ -93,6 +116,7 @@ class _MentionsState extends State<Mentions> {
 
   @override
   Widget build(BuildContext context) {
+    _report();
     final d = widget.dialog;
     final status = switch (d) {
       _ when d.failed => 'Could not read mentions.',
@@ -136,17 +160,21 @@ class _MentionsState extends State<Mentions> {
         return reason == null ? const SizedBox.shrink() : _note(reason);
       }
       final row = d.hits[i - 1].row;
-      final key = (row.chat, row.eventId ?? row.id);
-      return KeyedSubtree(
-        key: _keys.putIfAbsent(key, GlobalKey.new),
-        child: _message(row, first: i == 1 && _split == 0 && _restore == null),
+      final id = (row.chat, row.eventId ?? row.id);
+      final key = _keys[id]?.$1 ?? GlobalKey();
+      _keys[id] = (key, row);
+      return _message(
+        row,
+        key,
+        first: i == 1 && _split == 0 && _restore == null,
       );
     }
 
     const center = ValueKey('anchor');
-    return NotificationListener<UserScrollNotification>(
-      onNotification: (_) {
-        _restore = null;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (event) {
+        if (event is UserScrollNotification) _restore = null;
+        if (event is ScrollEndNotification) _report();
         return false;
       },
       child: LogScrollView(
@@ -174,7 +202,7 @@ class _MentionsState extends State<Mentions> {
     child: Semantics(liveRegion: true, child: Text(text)),
   );
 
-  Widget _message(chat.Row row, {required bool first}) {
+  Widget _message(chat.Row row, GlobalKey key, {required bool first}) {
     final store = widget.store;
     final state = store.state;
     final pieces = snippet(store.messageText(row), [
@@ -193,6 +221,7 @@ class _MentionsState extends State<Mentions> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
+        key: key,
         color: Lalia.accentTint,
         borderRadius: BorderRadius.circular(Lalia.radius),
         child: Semantics(

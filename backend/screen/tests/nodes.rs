@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use lalia_node::SystemClock;
 use lalia_node::sync::Node;
-use lalia_node::sync::profile::{Member, Reach, Writer};
+use lalia_node::sync::profile::{Member, Opening, Reach, Writer};
 use lalia_node::voice::{Command, Stream, View};
 use lalia_proto::ids::NetworkId;
 use lalia_proto::live::{Pictures, Place, Tile};
@@ -65,7 +65,14 @@ impl Nodes {
                 peers,
             };
             let (roster, clock) = (Some(roster.clone().into()), Arc::new(SystemClock));
-            let open = member.open(writer, reach, roster, clock, Arc::new(program));
+            let open = member.open(
+                writer,
+                reach,
+                roster,
+                clock,
+                Arc::new(program),
+                Opening::Peer,
+            );
             open.await.unwrap()
         };
         let mut nodes = vec![open(1, Vec::new()).await];

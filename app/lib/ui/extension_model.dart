@@ -7,9 +7,32 @@ typedef ExtensionCopy = ({
   String publisher,
   String digest,
   int bytes,
+  String? pane,
 });
 typedef ExtensionPoster = ({String name, String device});
-typedef ExtensionChoices = ({String channel, bool read, bool mark});
+typedef ExtensionChoices = ({String channel, bool read, bool mark, bool pane});
+
+// A restored place is only a name. The live, verified copy must match
+// the entire key before the host supplies a drawing.
+final _paneKey = RegExp(
+  r'^extension:([0-9a-f]{64}):([a-z][a-z0-9-]{0,31}):[a-z][a-z0-9-]{0,31}$',
+);
+
+String? extensionPublisher(String key) => _paneKey.firstMatch(key)?[1];
+
+PanePage? _extensionPage(String key, List<Item> items) {
+  final match = _paneKey.firstMatch(key);
+  if (match == null) return null;
+  final name = match[2]!;
+  final duplicate = items.any(
+    (item) => item.chat != key && _paneKey.firstMatch(item.chat)?[2] == name,
+  );
+  return (
+    name: duplicate ? '$name · ${match[1]!.substring(0, 8)}' : name,
+    kind: 'Extension',
+    stays: true,
+  );
+}
 
 class ExtensionDialog extends Dialog {
   ExtensionDialog._(this.page, this.fromSettings)

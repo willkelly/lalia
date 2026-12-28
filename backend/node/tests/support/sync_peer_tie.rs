@@ -6,15 +6,17 @@ use features::Pick;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tie(Pick);
 
-/// One device writes an entry of a later version, wherever it may write.
+/// Mix entries of a later version and explicit activations among other writes.
 pub(super) fn draw_later(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
-    for _ in 0..tc.draw(gs::integers::<usize>().max_value(7)) {
-        let at = tc.draw(
-            gs::integers::<usize>()
-                .min_value(proof::after_blocks(changes))
-                .max_value(changes.len()),
-        );
-        changes.insert(at, Change::Later(Pick(tc.draw(gs::integers()))));
+    for draw in [Change::Later, Change::Click] {
+        for _ in 0..tc.draw(gs::integers::<usize>().max_value(7)) {
+            let at = tc.draw(
+                gs::integers::<usize>()
+                    .min_value(proof::after_blocks(changes))
+                    .max_value(changes.len()),
+            );
+            changes.insert(at, draw(Pick(tc.draw(gs::integers()))));
+        }
     }
 }
 
@@ -80,6 +82,7 @@ impl History {
             let now = self.peers[i].now.min(self.peers[writer].now);
             let mut op = features::AppWrite {
                 root: None,
+                target: None,
                 stamp: features::app_stamp(now),
                 size: 16,
                 shape: features::Shape::Plain,

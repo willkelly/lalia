@@ -21,7 +21,7 @@ use crate::sync::profile::Relays;
 use crate::{DeviceId, Entropy};
 
 pub(crate) enum Change {
-    Connected,
+    Connected(Option<lalia_proto::link::Capabilities>),
     Ended,
 }
 
@@ -455,7 +455,10 @@ async fn run_link(
             links.set_route(handle, socket.route());
             links.cancel(close);
             links.publish();
-            *change = Some((handle, Change::Connected));
+            let Frame::Hello { capabilities, .. } = hello else {
+                unreachable!("connected accepted only a Hello")
+            };
+            *change = Some((handle, Change::Connected(capabilities)));
             driver.wake.notify_one();
             Ok(links.presence.subscribe())
         })

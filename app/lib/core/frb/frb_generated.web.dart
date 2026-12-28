@@ -74,10 +74,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto dco_decode_box_autoadd_draft_file_dto(dynamic raw);
 
   @protected
+  ExtensionActionDto dco_decode_box_autoadd_extension_action_dto(dynamic raw);
+
+  @protected
   ExtensionChoicesDto dco_decode_box_autoadd_extension_choices_dto(dynamic raw);
 
   @protected
   ExtensionCopyDto dco_decode_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionDrawingDto dco_decode_box_autoadd_extension_drawing_dto(dynamic raw);
+
+  @protected
+  ExtensionDrawingErrorDto dco_decode_box_autoadd_extension_drawing_error_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionListActionDto dco_decode_box_autoadd_extension_list_action_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionListDto dco_decode_box_autoadd_extension_list_dto(dynamic raw);
 
   @protected
   ExtensionRunDto dco_decode_box_autoadd_extension_run_dto(dynamic raw);
@@ -89,6 +108,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto dco_decode_box_autoadd_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionViewDto dco_decode_box_autoadd_extension_view_dto(dynamic raw);
 
   @protected
   FileChangeDto dco_decode_box_autoadd_file_change_dto(dynamic raw);
@@ -274,13 +296,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto dco_decode_draft_file_dto(dynamic raw);
 
   @protected
+  ExtensionActionDto dco_decode_extension_action_dto(dynamic raw);
+
+  @protected
   ExtensionChoicesDto dco_decode_extension_choices_dto(dynamic raw);
 
   @protected
   ExtensionCopyDto dco_decode_extension_copy_dto(dynamic raw);
 
   @protected
+  ExtensionDrawingDto dco_decode_extension_drawing_dto(dynamic raw);
+
+  @protected
+  ExtensionDrawingErrorDto dco_decode_extension_drawing_error_dto(dynamic raw);
+
+  @protected
   ExtensionFailureDto dco_decode_extension_failure_dto(dynamic raw);
+
+  @protected
+  ExtensionLeafDto dco_decode_extension_leaf_dto(dynamic raw);
+
+  @protected
+  ExtensionListActionDto dco_decode_extension_list_action_dto(dynamic raw);
+
+  @protected
+  ExtensionListDto dco_decode_extension_list_dto(dynamic raw);
 
   @protected
   ExtensionPhaseDto dco_decode_extension_phase_dto(dynamic raw);
@@ -292,13 +332,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionReviewDto dco_decode_extension_review_dto(dynamic raw);
 
   @protected
+  ExtensionRoleDto dco_decode_extension_role_dto(dynamic raw);
+
+  @protected
   ExtensionRunDto dco_decode_extension_run_dto(dynamic raw);
 
   @protected
   ExtensionSettingsDto dco_decode_extension_settings_dto(dynamic raw);
 
   @protected
+  ExtensionStartDto dco_decode_extension_start_dto(dynamic raw);
+
+  @protected
   ExtensionStopDto dco_decode_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionViewDto dco_decode_extension_view_dto(dynamic raw);
 
   @protected
   FeatureDto dco_decode_feature_dto(dynamic raw);
@@ -442,6 +491,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<DraftFileDto> dco_decode_list_draft_file_dto(dynamic raw);
 
   @protected
+  List<ExtensionLeafDto> dco_decode_list_extension_leaf_dto(dynamic raw);
+
+  @protected
+  List<ExtensionStartDto> dco_decode_list_extension_start_dto(dynamic raw);
+
+  @protected
   List<FileDto> dco_decode_list_file_dto(dynamic raw);
 
   @protected
@@ -482,6 +537,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<List<String>> dco_decode_list_list_String(dynamic raw);
+
+  @protected
+  List<List<ExtensionLeafDto>> dco_decode_list_list_extension_leaf_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ListSeenDto> dco_decode_list_list_seen_dto(dynamic raw);
@@ -533,6 +593,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ListSeenDto dco_decode_list_seen_dto(dynamic raw);
+
+  @protected
+  List<SeenEditDto> dco_decode_list_seen_edit_dto(dynamic raw);
 
   @protected
   List<SharedFolderDto> dco_decode_list_shared_folder_dto(dynamic raw);
@@ -619,6 +682,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionCopyDto? dco_decode_opt_box_autoadd_extension_copy_dto(dynamic raw);
 
   @protected
+  ExtensionDrawingDto? dco_decode_opt_box_autoadd_extension_drawing_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionDrawingErrorDto?
+  dco_decode_opt_box_autoadd_extension_drawing_error_dto(dynamic raw);
+
+  @protected
+  ExtensionListActionDto? dco_decode_opt_box_autoadd_extension_list_action_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionListDto? dco_decode_opt_box_autoadd_extension_list_dto(dynamic raw);
+
+  @protected
   ExtensionRunDto? dco_decode_opt_box_autoadd_extension_run_dto(dynamic raw);
 
   @protected
@@ -628,6 +708,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto? dco_decode_opt_box_autoadd_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionViewDto? dco_decode_opt_box_autoadd_extension_view_dto(dynamic raw);
 
   @protected
   FileChangeDto? dco_decode_opt_box_autoadd_file_change_dto(dynamic raw);
@@ -831,6 +914,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SearchStateDto dco_decode_search_state_dto(dynamic raw);
 
   @protected
+  SeenEditDto dco_decode_seen_edit_dto(dynamic raw);
+
+  @protected
   SessionEndDto dco_decode_session_end_dto(dynamic raw);
 
   @protected
@@ -985,12 +1071,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionActionDto sse_decode_box_autoadd_extension_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionChoicesDto sse_decode_box_autoadd_extension_choices_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   ExtensionCopyDto sse_decode_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDrawingDto sse_decode_box_autoadd_extension_drawing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDrawingErrorDto sse_decode_box_autoadd_extension_drawing_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionListActionDto sse_decode_box_autoadd_extension_list_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionListDto sse_decode_box_autoadd_extension_list_dto(
     SseDeserializer deserializer,
   );
 
@@ -1006,6 +1117,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto sse_decode_box_autoadd_extension_stop_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionViewDto sse_decode_box_autoadd_extension_view_dto(
     SseDeserializer deserializer,
   );
 
@@ -1245,6 +1361,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto sse_decode_draft_file_dto(SseDeserializer deserializer);
 
   @protected
+  ExtensionActionDto sse_decode_extension_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionChoicesDto sse_decode_extension_choices_dto(
     SseDeserializer deserializer,
   );
@@ -1253,9 +1374,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionCopyDto sse_decode_extension_copy_dto(SseDeserializer deserializer);
 
   @protected
+  ExtensionDrawingDto sse_decode_extension_drawing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDrawingErrorDto sse_decode_extension_drawing_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionFailureDto sse_decode_extension_failure_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ExtensionLeafDto sse_decode_extension_leaf_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionListActionDto sse_decode_extension_list_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionListDto sse_decode_extension_list_dto(SseDeserializer deserializer);
 
   @protected
   ExtensionPhaseDto sse_decode_extension_phase_dto(
@@ -1273,6 +1415,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionRoleDto sse_decode_extension_role_dto(SseDeserializer deserializer);
+
+  @protected
   ExtensionRunDto sse_decode_extension_run_dto(SseDeserializer deserializer);
 
   @protected
@@ -1281,7 +1426,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionStartDto sse_decode_extension_start_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionStopDto sse_decode_extension_stop_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionViewDto sse_decode_extension_view_dto(SseDeserializer deserializer);
 
   @protected
   FeatureDto sse_decode_feature_dto(SseDeserializer deserializer);
@@ -1437,6 +1590,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ExtensionLeafDto> sse_decode_list_extension_leaf_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ExtensionStartDto> sse_decode_list_extension_start_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
 
   @protected
@@ -1495,6 +1658,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<List<String>> sse_decode_list_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<List<ExtensionLeafDto>> sse_decode_list_list_extension_leaf_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ListSeenDto> sse_decode_list_list_seen_dto(SseDeserializer deserializer);
@@ -1564,6 +1732,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ListSeenDto sse_decode_list_seen_dto(SseDeserializer deserializer);
+
+  @protected
+  List<SeenEditDto> sse_decode_list_seen_edit_dto(SseDeserializer deserializer);
 
   @protected
   List<SharedFolderDto> sse_decode_list_shared_folder_dto(
@@ -1670,6 +1841,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionDrawingDto? sse_decode_opt_box_autoadd_extension_drawing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDrawingErrorDto?
+  sse_decode_opt_box_autoadd_extension_drawing_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionListActionDto? sse_decode_opt_box_autoadd_extension_list_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionListDto? sse_decode_opt_box_autoadd_extension_list_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionRunDto? sse_decode_opt_box_autoadd_extension_run_dto(
     SseDeserializer deserializer,
   );
@@ -1681,6 +1873,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto? sse_decode_opt_box_autoadd_extension_stop_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionViewDto? sse_decode_opt_box_autoadd_extension_view_dto(
     SseDeserializer deserializer,
   );
 
@@ -1962,6 +2159,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SearchStateDto sse_decode_search_state_dto(SseDeserializer deserializer);
 
   @protected
+  SeenEditDto sse_decode_seen_edit_dto(SseDeserializer deserializer);
+
+  @protected
   SessionEndDto sse_decode_session_end_dto(SseDeserializer deserializer);
 
   @protected
@@ -2124,6 +2324,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_extension_action_dto(
+    ExtensionActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_extension_choices_dto(
     ExtensionChoicesDto self,
     SseSerializer serializer,
@@ -2132,6 +2338,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_copy_dto(
     ExtensionCopyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_drawing_dto(
+    ExtensionDrawingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_drawing_error_dto(
+    ExtensionDrawingErrorDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_list_action_dto(
+    ExtensionListActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_list_dto(
+    ExtensionListDto self,
     SseSerializer serializer,
   );
 
@@ -2150,6 +2380,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_stop_dto(
     ExtensionStopDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_view_dto(
+    ExtensionViewDto self,
     SseSerializer serializer,
   );
 
@@ -2478,6 +2714,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_draft_file_dto(DraftFileDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_extension_action_dto(
+    ExtensionActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_choices_dto(
     ExtensionChoicesDto self,
     SseSerializer serializer,
@@ -2490,8 +2732,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_drawing_dto(
+    ExtensionDrawingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_drawing_error_dto(
+    ExtensionDrawingErrorDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_failure_dto(
     ExtensionFailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_leaf_dto(
+    ExtensionLeafDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_list_action_dto(
+    ExtensionListActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_list_dto(
+    ExtensionListDto self,
     SseSerializer serializer,
   );
 
@@ -2514,6 +2786,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_role_dto(
+    ExtensionRoleDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_run_dto(
     ExtensionRunDto self,
     SseSerializer serializer,
@@ -2526,8 +2804,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_start_dto(
+    ExtensionStartDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_stop_dto(
     ExtensionStopDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_view_dto(
+    ExtensionViewDto self,
     SseSerializer serializer,
   );
 
@@ -2709,6 +2999,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_extension_leaf_dto(
+    List<ExtensionLeafDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_extension_start_dto(
+    List<ExtensionStartDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_file_dto(List<FileDto> self, SseSerializer serializer);
 
   @protected
@@ -2786,6 +3088,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_list_String(
     List<List<String>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_extension_leaf_dto(
+    List<List<ExtensionLeafDto>> self,
     SseSerializer serializer,
   );
 
@@ -2881,6 +3189,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_seen_dto(ListSeenDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_seen_edit_dto(
+    List<SeenEditDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_shared_folder_dto(
@@ -3012,6 +3326,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_drawing_dto(
+    ExtensionDrawingDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_drawing_error_dto(
+    ExtensionDrawingErrorDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_list_action_dto(
+    ExtensionListActionDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_list_dto(
+    ExtensionListDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_run_dto(
     ExtensionRunDto? self,
     SseSerializer serializer,
@@ -3026,6 +3364,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_extension_stop_dto(
     ExtensionStopDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_view_dto(
+    ExtensionViewDto? self,
     SseSerializer serializer,
   );
 
@@ -3382,6 +3726,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SearchStateDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_seen_edit_dto(SeenEditDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_session_end_dto(SessionEndDto self, SseSerializer serializer);

@@ -45,6 +45,7 @@
   pub field lalia_api::api::ChannelsViewDto.channels: Vec<ChannelViewDto>
   pub field lalia_api::api::ChannelsViewDto.damaged_chats: u32
   pub field lalia_api::api::ChannelsViewDto.default_chat_id_hex: String
+  pub field lalia_api::api::ChannelsViewDto.discord_me: Option<String>
   pub field lalia_api::api::ChannelsViewDto.last_error: Option<String>
   pub field lalia_api::api::ChannelsViewDto.local_endpoint: String
   pub field lalia_api::api::ChannelsViewDto.network_id_hex: String
@@ -59,6 +60,7 @@
   pub field lalia_api::api::ChatBodyDto.channels: Vec<ChannelSignDto>
   pub field lalia_api::api::ChatBodyDto.edited: bool
   pub field lalia_api::api::ChatBodyDto.files: Vec<FileRefDto>
+  pub field lalia_api::api::ChatBodyDto.mention_version: Option<i64>
   pub field lalia_api::api::ChatBodyDto.names_me: bool
   pub field lalia_api::api::ChatBodyDto.newer: bool
   pub field lalia_api::api::ChatBodyDto.outside: Option<OutsideDto>
@@ -148,6 +150,7 @@
   pub field lalia_api::api::NetworkNameDto.device_hex: String
   pub field lalia_api::api::NetworkNameDto.display_name: Option<String>
   pub field lalia_api::api::NetworkNameDto.founder: bool
+  pub field lalia_api::api::NetworkNameDto.keeps_files: bool
   pub field lalia_api::api::NetworkNameDto.manages: bool
   pub field lalia_api::api::NetworkNameDto.member_active: bool
   pub field lalia_api::api::NetworkNameDto.member_id_hex: String
@@ -220,8 +223,9 @@
   pub field lalia_api::api::SessionOpenDto.service_signer_hex: String
   pub field lalia_api::api::SessionOpenDto.session_id: u64
   pub field lalia_api::api::SettingBodyDto.alert: Option<AlertLevelDto>
-  pub field lalia_api::api::SettingBodyDto.chat_id_hex: String
+  pub field lalia_api::api::SettingBodyDto.chat_id_hex: Option<String>
   pub field lalia_api::api::SettingBodyDto.dimmed: Option<bool>
+  pub field lalia_api::api::SettingBodyDto.discord_me: Option<String>
   pub field lalia_api::api::SettingBodyDto.read: Option<i64>
   pub field lalia_api::api::StartDto.session: Option<SessionOpenDto>
   pub field lalia_api::api::StartDto.state: StartStateDto
@@ -253,13 +257,39 @@
   pub field lalia_api::api::Wished.now: Option<String>
   pub field lalia_api::api::WriterNameDto.name: Option<String>
   pub field lalia_api::api::WriterNameDto.writer: String
+  pub field lalia_api::api::extension_window::ExtensionActionDto.action_id: String
+  pub field lalia_api::api::extension_window::ExtensionActionDto.checked: Option<bool>
+  pub field lalia_api::api::extension_window::ExtensionActionDto.control: u32
+  pub field lalia_api::api::extension_window::ExtensionActionDto.exposure: u64
+  pub field lalia_api::api::extension_window::ExtensionActionDto.list: Option<ExtensionListActionDto>
+  pub field lalia_api::api::extension_window::ExtensionActionDto.revision: u64
+  pub field lalia_api::api::extension_window::ExtensionActionDto.text: Option<String>
   pub field lalia_api::api::extension_window::ExtensionChoicesDto.channel: String
   pub field lalia_api::api::extension_window::ExtensionChoicesDto.mark: bool
+  pub field lalia_api::api::extension_window::ExtensionChoicesDto.pane: bool
   pub field lalia_api::api::extension_window::ExtensionChoicesDto.read: bool
   pub field lalia_api::api::extension_window::ExtensionCopyDto.bytes: u32
   pub field lalia_api::api::extension_window::ExtensionCopyDto.digest: String
   pub field lalia_api::api::extension_window::ExtensionCopyDto.name: String
+  pub field lalia_api::api::extension_window::ExtensionCopyDto.pane: Option<String>
   pub field lalia_api::api::extension_window::ExtensionCopyDto.publisher: String
+  pub field lalia_api::api::extension_window::ExtensionDrawingDto.error: Option<ExtensionDrawingErrorDto>
+  pub field lalia_api::api::extension_window::ExtensionDrawingDto.exposure: u64
+  pub field lalia_api::api::extension_window::ExtensionDrawingDto.list: Option<ExtensionListDto>
+  pub field lalia_api::api::extension_window::ExtensionDrawingDto.revision: u64
+  pub field lalia_api::api::extension_window::ExtensionDrawingDto.rows: Vec<Vec<ExtensionLeafDto>>
+  pub field lalia_api::api::extension_window::ExtensionLeafDto.checked: bool
+  pub field lalia_api::api::extension_window::ExtensionLeafDto.enabled: bool
+  pub field lalia_api::api::extension_window::ExtensionLeafDto.key: u32
+  pub field lalia_api::api::extension_window::ExtensionLeafDto.label: String
+  pub field lalia_api::api::extension_window::ExtensionLeafDto.role: ExtensionRoleDto
+  pub field lalia_api::api::extension_window::ExtensionListDto.back: bool
+  pub field lalia_api::api::extension_window::ExtensionListDto.choices: Vec<ExtensionStartDto>
+  pub field lalia_api::api::extension_window::ExtensionListDto.missing: u32
+  pub field lalia_api::api::extension_window::ExtensionListDto.more: bool
+  pub field lalia_api::api::extension_window::ExtensionListDto.notice: Option<String>
+  pub field lalia_api::api::extension_window::ExtensionListDto.selected: bool
+  pub field lalia_api::api::extension_window::ExtensionListDto.waiting: bool
   pub field lalia_api::api::extension_window::ExtensionRemovalDto.decision: u64
   pub field lalia_api::api::extension_window::ExtensionRemovalDto.installed: ExtensionCopyDto
   pub field lalia_api::api::extension_window::ExtensionReviewDto.author: String
@@ -269,12 +299,20 @@
   pub field lalia_api::api::extension_window::ExtensionReviewDto.installed: Option<ExtensionCopyDto>
   pub field lalia_api::api::extension_window::ExtensionRunDto.choices: ExtensionChoicesDto
   pub field lalia_api::api::extension_window::ExtensionRunDto.copy: ExtensionCopyDto
+  pub field lalia_api::api::extension_window::ExtensionRunDto.drawing: Option<ExtensionDrawingDto>
   pub field lalia_api::api::extension_window::ExtensionRunDto.instance: u64
   pub field lalia_api::api::extension_window::ExtensionRunDto.marked: Vec<String>
   pub field lalia_api::api::extension_window::ExtensionRunDto.phase: ExtensionPhaseDto
   pub field lalia_api::api::extension_window::ExtensionRunDto.reason: Option<ExtensionStopDto>
   pub field lalia_api::api::extension_window::ExtensionSettingsDto.decision: Option<u64>
   pub field lalia_api::api::extension_window::ExtensionSettingsDto.installed: ExtensionCopyDto
+  pub field lalia_api::api::extension_window::ExtensionStartDto.author: String
+  pub field lalia_api::api::extension_window::ExtensionStartDto.stamp_ms: i64
+  pub field lalia_api::api::extension_window::ExtensionViewDto.dark: bool
+  pub field lalia_api::api::extension_window::ExtensionViewDto.focused: bool
+  pub field lalia_api::api::extension_window::ExtensionViewDto.height: u32
+  pub field lalia_api::api::extension_window::ExtensionViewDto.scale: u32
+  pub field lalia_api::api::extension_window::ExtensionViewDto.width: u32
   pub field lalia_api::api::files::FileRoomDto.limit: Option<u64>
   pub field lalia_api::api::files::FileRoomDto.own: u64
   pub field lalia_api::api::files::FilmDto.id: u32
@@ -423,6 +461,9 @@
   pub field lalia_api::api::search::SearchPageDto.state: SearchStateDto
   pub field lalia_api::api::search::SearchPageDto.text: Option<String>
   pub field lalia_api::api::search::SearchPageDto.unreadable: u32
+  pub field lalia_api::api::search::SeenEditDto.chat_id_hex: String
+  pub field lalia_api::api::search::SeenEditDto.item: String
+  pub field lalia_api::api::search::SeenEditDto.version: i64
   pub field lalia_api::api::voice::FilmIdDto.feature: super::FeatureDto
   pub field lalia_api::api::voice::FilmIdDto.item: String
   pub field lalia_api::api::voice::FilmIdDto.part: u32
@@ -599,16 +640,27 @@
   variant lalia_api::api::StateDto::Preparing
   variant lalia_api::api::StateDto::Ready
   variant lalia_api::api::StateDto::Stalled
+  variant lalia_api::api::extension_window::ExtensionDrawingErrorDto::Invalid
+  variant lalia_api::api::extension_window::ExtensionDrawingErrorDto::Newer
+  variant lalia_api::api::extension_window::ExtensionDrawingErrorDto::TooMuch
   variant lalia_api::api::extension_window::ExtensionFailureDto::Changed
   variant lalia_api::api::extension_window::ExtensionFailureDto::Invalid
   variant lalia_api::api::extension_window::ExtensionFailureDto::Unavailable
   variant lalia_api::api::extension_window::ExtensionFailureDto::Uncertain
   variant lalia_api::api::extension_window::ExtensionFailureDto::WorkerMissing
+  variant lalia_api::api::extension_window::ExtensionListActionDto::First
+  variant lalia_api::api::extension_window::ExtensionListActionDto::More
+  variant lalia_api::api::extension_window::ExtensionListActionDto::Open
+  variant lalia_api::api::extension_window::ExtensionListActionDto::Start
   variant lalia_api::api::extension_window::ExtensionPhaseDto::Failed
   variant lalia_api::api::extension_window::ExtensionPhaseDto::Off
   variant lalia_api::api::extension_window::ExtensionPhaseDto::On
   variant lalia_api::api::extension_window::ExtensionPhaseDto::Starting
   variant lalia_api::api::extension_window::ExtensionPhaseDto::Stopping
+  variant lalia_api::api::extension_window::ExtensionRoleDto::Button
+  variant lalia_api::api::extension_window::ExtensionRoleDto::Checkbox
+  variant lalia_api::api::extension_window::ExtensionRoleDto::Field
+  variant lalia_api::api::extension_window::ExtensionRoleDto::Text
   variant lalia_api::api::extension_window::ExtensionStopDto::Cleanup
   variant lalia_api::api::extension_window::ExtensionStopDto::Crashed
   variant lalia_api::api::extension_window::ExtensionStopDto::DamagedCopy
@@ -761,10 +813,18 @@ impl Clone for lalia_api::api::Wished
 impl Clone for lalia_api::api::WriterNameDto
 impl Clone for lalia_api::api::extension_window::ExtensionChoicesDto
 impl Clone for lalia_api::api::extension_window::ExtensionCopyDto
+impl Clone for lalia_api::api::extension_window::ExtensionDrawingDto
+impl Clone for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl Clone for lalia_api::api::extension_window::ExtensionFailureDto
+impl Clone for lalia_api::api::extension_window::ExtensionLeafDto
+impl Clone for lalia_api::api::extension_window::ExtensionListActionDto
+impl Clone for lalia_api::api::extension_window::ExtensionListDto
 impl Clone for lalia_api::api::extension_window::ExtensionPhaseDto
+impl Clone for lalia_api::api::extension_window::ExtensionRoleDto
 impl Clone for lalia_api::api::extension_window::ExtensionRunDto
+impl Clone for lalia_api::api::extension_window::ExtensionStartDto
 impl Clone for lalia_api::api::extension_window::ExtensionStopDto
+impl Clone for lalia_api::api::extension_window::ExtensionViewDto
 impl Clone for lalia_api::api::files::FileRoomDto
 impl Clone for lalia_api::api::files::FilmDto
 impl Clone for lalia_api::api::files::FilmLoadDto
@@ -805,6 +865,7 @@ impl Clone for lalia_api::api::search::SearchHitDto
 impl Clone for lalia_api::api::search::SearchPageDto
 impl Clone for lalia_api::api::search::SearchPlaceDto
 impl Clone for lalia_api::api::search::SearchStateDto
+impl Clone for lalia_api::api::search::SeenEditDto
 impl Clone for lalia_api::api::voice::FilmIdDto
 impl Clone for lalia_api::api::voice::FilmSignDto
 impl Clone for lalia_api::api::voice::FilmStepDto
@@ -840,9 +901,13 @@ impl Copy for lalia_api::api::RowStatusDto
 impl Copy for lalia_api::api::SessionEndDto
 impl Copy for lalia_api::api::StartStateDto
 impl Copy for lalia_api::api::StateDto
+impl Copy for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl Copy for lalia_api::api::extension_window::ExtensionFailureDto
+impl Copy for lalia_api::api::extension_window::ExtensionListActionDto
 impl Copy for lalia_api::api::extension_window::ExtensionPhaseDto
+impl Copy for lalia_api::api::extension_window::ExtensionRoleDto
 impl Copy for lalia_api::api::extension_window::ExtensionStopDto
+impl Copy for lalia_api::api::extension_window::ExtensionViewDto
 impl Copy for lalia_api::api::files::FileRoomDto
 impl Copy for lalia_api::api::files::FilmLoadDto
 impl Copy for lalia_api::api::folders::ChosenStateDto
@@ -934,13 +999,21 @@ impl Debug for lalia_api::api::Wished
 impl Debug for lalia_api::api::WriterNameDto
 impl Debug for lalia_api::api::extension_window::ExtensionChoicesDto
 impl Debug for lalia_api::api::extension_window::ExtensionCopyDto
+impl Debug for lalia_api::api::extension_window::ExtensionDrawingDto
+impl Debug for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl Debug for lalia_api::api::extension_window::ExtensionFailureDto
+impl Debug for lalia_api::api::extension_window::ExtensionLeafDto
+impl Debug for lalia_api::api::extension_window::ExtensionListActionDto
+impl Debug for lalia_api::api::extension_window::ExtensionListDto
 impl Debug for lalia_api::api::extension_window::ExtensionPhaseDto
 impl Debug for lalia_api::api::extension_window::ExtensionRemovalDto
 impl Debug for lalia_api::api::extension_window::ExtensionReviewDto
+impl Debug for lalia_api::api::extension_window::ExtensionRoleDto
 impl Debug for lalia_api::api::extension_window::ExtensionRunDto
 impl Debug for lalia_api::api::extension_window::ExtensionSettingsDto
+impl Debug for lalia_api::api::extension_window::ExtensionStartDto
 impl Debug for lalia_api::api::extension_window::ExtensionStopDto
+impl Debug for lalia_api::api::extension_window::ExtensionViewDto
 impl Debug for lalia_api::api::files::FileRoomDto
 impl Debug for lalia_api::api::files::FilmDto
 impl Debug for lalia_api::api::files::FilmLoadDto
@@ -981,6 +1054,7 @@ impl Debug for lalia_api::api::search::SearchHitDto
 impl Debug for lalia_api::api::search::SearchPageDto
 impl Debug for lalia_api::api::search::SearchPlaceDto
 impl Debug for lalia_api::api::search::SearchStateDto
+impl Debug for lalia_api::api::search::SeenEditDto
 impl Debug for lalia_api::api::voice::FilmIdDto
 impl Debug for lalia_api::api::voice::FilmSignDto
 impl Debug for lalia_api::api::voice::FilmStepDto
@@ -1060,10 +1134,18 @@ impl Eq for lalia_api::api::Wished
 impl Eq for lalia_api::api::WriterNameDto
 impl Eq for lalia_api::api::extension_window::ExtensionChoicesDto
 impl Eq for lalia_api::api::extension_window::ExtensionCopyDto
+impl Eq for lalia_api::api::extension_window::ExtensionDrawingDto
+impl Eq for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl Eq for lalia_api::api::extension_window::ExtensionFailureDto
+impl Eq for lalia_api::api::extension_window::ExtensionLeafDto
+impl Eq for lalia_api::api::extension_window::ExtensionListActionDto
+impl Eq for lalia_api::api::extension_window::ExtensionListDto
 impl Eq for lalia_api::api::extension_window::ExtensionPhaseDto
+impl Eq for lalia_api::api::extension_window::ExtensionRoleDto
 impl Eq for lalia_api::api::extension_window::ExtensionRunDto
+impl Eq for lalia_api::api::extension_window::ExtensionStartDto
 impl Eq for lalia_api::api::extension_window::ExtensionStopDto
+impl Eq for lalia_api::api::extension_window::ExtensionViewDto
 impl Eq for lalia_api::api::files::FileRoomDto
 impl Eq for lalia_api::api::files::FilmDto
 impl Eq for lalia_api::api::files::FilmLoadDto
@@ -1200,15 +1282,24 @@ impl IntoDart for lalia_api::api::StretchDto
 impl IntoDart for lalia_api::api::WindowDto
 impl IntoDart for lalia_api::api::WindowRequestDto
 impl IntoDart for lalia_api::api::WriterNameDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionActionDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionChoicesDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionCopyDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionDrawingDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionFailureDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionLeafDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionListActionDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionListDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionReviewDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionRoleDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionRunDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionSettingsDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionStartDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionStopDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionViewDto
 impl IntoDart for lalia_api::api::files::FileRoomDto
 impl IntoDart for lalia_api::api::files::FilmDto
 impl IntoDart for lalia_api::api::files::FilmLoadDto
@@ -1249,6 +1340,7 @@ impl IntoDart for lalia_api::api::search::SearchHitDto
 impl IntoDart for lalia_api::api::search::SearchPageDto
 impl IntoDart for lalia_api::api::search::SearchPlaceDto
 impl IntoDart for lalia_api::api::search::SearchStateDto
+impl IntoDart for lalia_api::api::search::SeenEditDto
 impl IntoDart for lalia_api::api::voice::FilmIdDto
 impl IntoDart for lalia_api::api::voice::FilmSignDto
 impl IntoDart for lalia_api::api::voice::FilmStepDto
@@ -1327,15 +1419,24 @@ impl IntoDartExceptPrimitive for lalia_api::api::StretchDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowDto
 impl IntoDartExceptPrimitive for lalia_api::api::WindowRequestDto
 impl IntoDartExceptPrimitive for lalia_api::api::WriterNameDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionActionDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionChoicesDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionCopyDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionDrawingDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionFailureDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionLeafDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionListActionDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionListDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionReviewDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionRoleDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionRunDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionSettingsDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionStartDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionStopDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionViewDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::FileRoomDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::FilmDto
 impl IntoDartExceptPrimitive for lalia_api::api::files::FilmLoadDto
@@ -1376,6 +1477,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::search::SearchHitDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchPageDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchPlaceDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchStateDto
+impl IntoDartExceptPrimitive for lalia_api::api::search::SeenEditDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmIdDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmSignDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmStepDto
@@ -1417,15 +1519,24 @@ impl IntoIntoDart<DmLeftDto> for lalia_api::api::DmLeftDto
 impl IntoIntoDart<DmRecoveryReportDto> for lalia_api::api::DmRecoveryReportDto
 impl IntoIntoDart<DraftDto> for lalia_api::api::DraftDto
 impl IntoIntoDart<DraftFileDto> for lalia_api::api::DraftFileDto
+impl IntoIntoDart<ExtensionActionDto> for lalia_api::api::extension_window::ExtensionActionDto
 impl IntoIntoDart<ExtensionChoicesDto> for lalia_api::api::extension_window::ExtensionChoicesDto
 impl IntoIntoDart<ExtensionCopyDto> for lalia_api::api::extension_window::ExtensionCopyDto
+impl IntoIntoDart<ExtensionDrawingDto> for lalia_api::api::extension_window::ExtensionDrawingDto
+impl IntoIntoDart<ExtensionDrawingErrorDto> for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl IntoIntoDart<ExtensionFailureDto> for lalia_api::api::extension_window::ExtensionFailureDto
+impl IntoIntoDart<ExtensionLeafDto> for lalia_api::api::extension_window::ExtensionLeafDto
+impl IntoIntoDart<ExtensionListActionDto> for lalia_api::api::extension_window::ExtensionListActionDto
+impl IntoIntoDart<ExtensionListDto> for lalia_api::api::extension_window::ExtensionListDto
 impl IntoIntoDart<ExtensionPhaseDto> for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoIntoDart<ExtensionRemovalDto> for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoIntoDart<ExtensionReviewDto> for lalia_api::api::extension_window::ExtensionReviewDto
+impl IntoIntoDart<ExtensionRoleDto> for lalia_api::api::extension_window::ExtensionRoleDto
 impl IntoIntoDart<ExtensionRunDto> for lalia_api::api::extension_window::ExtensionRunDto
 impl IntoIntoDart<ExtensionSettingsDto> for lalia_api::api::extension_window::ExtensionSettingsDto
+impl IntoIntoDart<ExtensionStartDto> for lalia_api::api::extension_window::ExtensionStartDto
 impl IntoIntoDart<ExtensionStopDto> for lalia_api::api::extension_window::ExtensionStopDto
+impl IntoIntoDart<ExtensionViewDto> for lalia_api::api::extension_window::ExtensionViewDto
 impl IntoIntoDart<FeatureDto> for lalia_api::api::FeatureDto
 impl IntoIntoDart<Fido2EnrolledDto> for lalia_api::api::Fido2EnrolledDto
 impl IntoIntoDart<FileChangeDto> for lalia_api::api::folders::FileChangeDto
@@ -1497,6 +1608,7 @@ impl IntoIntoDart<SearchHitDto> for lalia_api::api::search::SearchHitDto
 impl IntoIntoDart<SearchPageDto> for lalia_api::api::search::SearchPageDto
 impl IntoIntoDart<SearchPlaceDto> for lalia_api::api::search::SearchPlaceDto
 impl IntoIntoDart<SearchStateDto> for lalia_api::api::search::SearchStateDto
+impl IntoIntoDart<SeenEditDto> for lalia_api::api::search::SeenEditDto
 impl IntoIntoDart<SessionEndDto> for lalia_api::api::SessionEndDto
 impl IntoIntoDart<SessionFrameDto> for lalia_api::api::SessionFrameDto
 impl IntoIntoDart<SessionOpenDto> for lalia_api::api::SessionOpenDto
@@ -1574,10 +1686,18 @@ impl PartialEq for lalia_api::api::Wished
 impl PartialEq for lalia_api::api::WriterNameDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionChoicesDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionCopyDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionDrawingDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionFailureDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionLeafDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionListActionDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionListDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionPhaseDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionRoleDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionRunDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionStartDto
 impl PartialEq for lalia_api::api::extension_window::ExtensionStopDto
+impl PartialEq for lalia_api::api::extension_window::ExtensionViewDto
 impl PartialEq for lalia_api::api::files::FileRoomDto
 impl PartialEq for lalia_api::api::files::FilmDto
 impl PartialEq for lalia_api::api::files::FilmLoadDto
@@ -1686,10 +1806,18 @@ impl StructuralPartialEq for lalia_api::api::Wished
 impl StructuralPartialEq for lalia_api::api::WriterNameDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionChoicesDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionCopyDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionDrawingDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionDrawingErrorDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionFailureDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionLeafDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionListActionDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionListDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionPhaseDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionRoleDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionRunDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionStartDto
 impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionStopDto
+impl StructuralPartialEq for lalia_api::api::extension_window::ExtensionViewDto
 impl StructuralPartialEq for lalia_api::api::files::FileRoomDto
 impl StructuralPartialEq for lalia_api::api::files::FilmDto
 impl StructuralPartialEq for lalia_api::api::files::FilmLoadDto
@@ -1784,8 +1912,11 @@ pub enum lalia_api::api::RowStatusDto
 pub enum lalia_api::api::SessionEndDto
 pub enum lalia_api::api::StartStateDto
 pub enum lalia_api::api::StateDto
+pub enum lalia_api::api::extension_window::ExtensionDrawingErrorDto
 pub enum lalia_api::api::extension_window::ExtensionFailureDto
+pub enum lalia_api::api::extension_window::ExtensionListActionDto
 pub enum lalia_api::api::extension_window::ExtensionPhaseDto
+pub enum lalia_api::api::extension_window::ExtensionRoleDto
 pub enum lalia_api::api::extension_window::ExtensionStopDto
 pub enum lalia_api::api::folders::ChosenStateDto
 pub enum lalia_api::api::folders::FileChangeDto
@@ -1848,6 +1979,7 @@ pub fn lalia_api::api::do_vote(session_id: u64, chat_id_hex: String, op_id: Stri
 pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::error_message(error: ApiError) -> String
 pub fn lalia_api::api::export_join(session_id: u64) -> Result<Join, ApiError>
+pub fn lalia_api::api::extension_window::activate_extension_control(session_id: u64, instance: u64, key: String, action: ExtensionActionDto) -> Result<(), ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::change_extension(session_id: u64, panel: u64, decision: u64, choices: ExtensionChoicesDto) -> Result<(), ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::close_extension(session_id: u64, panel: u64)
 pub fn lalia_api::api::extension_window::confirm_extension(session_id: u64, panel: u64, decision: u64) -> Result<Option<ExtensionCopyDto>, ExtensionFailureDto>
@@ -1859,6 +1991,7 @@ pub fn lalia_api::api::extension_window::install_extension(session_id: u64, pane
 pub fn lalia_api::api::extension_window::open_extension(session_id: u64) -> Result<u64, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::review_extension_removal(session_id: u64, panel: u64, name: String, pin: String) -> Result<ExtensionRemovalDto, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::review_extension_settings(session_id: u64, panel: u64) -> Result<Option<ExtensionSettingsDto>, ExtensionFailureDto>
+pub fn lalia_api::api::extension_window::show_extension_pane(session_id: u64, instance: u64, key: String, exposure: u64, view: Option<ExtensionViewDto>) -> Result<(), ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::switch_extension(session_id: u64, panel: u64, decision: u64, on: bool) -> Result<(), ExtensionFailureDto>
 pub fn lalia_api::api::files::do_add_draft_picture(session_id: u64, number: u32, chat_id_hex: String, name: String, bytes: Vec<u8>) -> Result<DraftFileDto, ApiError>
 pub fn lalia_api::api::files::do_cancel_file(session_id: u64, key: FileKeyDto) -> Result<(), ApiError>
@@ -1903,6 +2036,8 @@ pub fn lalia_api::api::read_files(id: u64, chat_id_hex: &str) -> Result<Vec<File
 pub fn lalia_api::api::read_window(id: u64, request: &WindowRequestDto) -> Result<WindowDto, String>
 pub fn lalia_api::api::rows(window: &WindowDto) -> &[ItemRowDto]
 pub fn lalia_api::api::run_house(dir: &str, path: &str, out: &mut impl Write) -> Result<(), String>
+pub fn lalia_api::api::search::do_mark_edits_seen(session_id: u64, rows: Vec<SeenEditDto>) -> Result<(), super::ApiError>
+pub fn lalia_api::api::search::do_set_discord_me(session_id: u64, op_id: String, writer: Option<String>) -> Result<super::AnswerDto, super::ApiError>
 pub fn lalia_api::api::search::match_loaded(query: String, rows: Vec<Vec<String>>) -> Vec<bool>
 pub fn lalia_api::api::session_node(id: u64) -> Result<std::sync::Arc<lalia_node::sync::Node>, String>
 pub fn lalia_api::api::show_windows(session_id: u64, show_number: u64, windows: Vec<WindowRequestDto>, looking_at: Vec<String>) -> Result<(), String>
@@ -1941,6 +2076,7 @@ pub lalia_api::api::App::fn during(self: &mut Self, act: impl FnOnce()) -> Optio
 pub lalia_api::api::App::fn lose(self: &mut Self) -> bool
 pub lalia_api::api::App::fn next(self: &mut Self) -> Option<SessionFrameDto>
 pub lalia_api::api::App::fn open(id: u64) -> Self
+pub lalia_api::api::App::fn open_house(dir: PathBuf, network: NetworkId, service: DeviceId) -> Result<SessionOpenDto, ApiError>
 pub lalia_api::api::App::fn paused(self: &mut Self) -> SessionFrameDto
 pub lalia_api::api::App::fn settle(self: &mut Self) -> Option<SessionFrameDto>
 pub lalia_api::api::Mirror::fn back(self: &Self, ended: impl Future) -> Result<bool, String>
@@ -2024,12 +2160,18 @@ pub struct lalia_api::api::WindowDto
 pub struct lalia_api::api::WindowRequestDto
 pub struct lalia_api::api::Wished
 pub struct lalia_api::api::WriterNameDto
+pub struct lalia_api::api::extension_window::ExtensionActionDto
 pub struct lalia_api::api::extension_window::ExtensionChoicesDto
 pub struct lalia_api::api::extension_window::ExtensionCopyDto
+pub struct lalia_api::api::extension_window::ExtensionDrawingDto
+pub struct lalia_api::api::extension_window::ExtensionLeafDto
+pub struct lalia_api::api::extension_window::ExtensionListDto
 pub struct lalia_api::api::extension_window::ExtensionRemovalDto
 pub struct lalia_api::api::extension_window::ExtensionReviewDto
 pub struct lalia_api::api::extension_window::ExtensionRunDto
 pub struct lalia_api::api::extension_window::ExtensionSettingsDto
+pub struct lalia_api::api::extension_window::ExtensionStartDto
+pub struct lalia_api::api::extension_window::ExtensionViewDto
 pub struct lalia_api::api::files::FileRoomDto
 pub struct lalia_api::api::files::FilmDto
 pub struct lalia_api::api::files::FilmLoadDto
@@ -2059,6 +2201,7 @@ pub struct lalia_api::api::search::MentionPageDto
 pub struct lalia_api::api::search::SearchDto
 pub struct lalia_api::api::search::SearchHitDto
 pub struct lalia_api::api::search::SearchPageDto
+pub struct lalia_api::api::search::SeenEditDto
 pub struct lalia_api::api::voice::FilmIdDto
 pub struct lalia_api::api::voice::FilmStepDto
 pub struct lalia_api::api::voice::MyFilmDto

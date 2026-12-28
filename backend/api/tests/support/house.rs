@@ -13,6 +13,7 @@ struct Trial {
     server: Server,
     dir: tempfile::TempDir,
     header: String,
+    bind_port: bool,
 }
 
 impl Drop for Trial {
@@ -27,7 +28,15 @@ impl Drop for Trial {
 }
 
 impl Trial {
+    fn offline(&self) -> SessionOpenDto {
+        App::open_house(self.dir.path().join("house"), network(), id(&key(SIGNER))).unwrap()
+    }
+
     fn new() -> Self {
+        Self::with_port(None)
+    }
+
+    fn with_port(port: Option<u16>) -> Self {
         let server = Server::start();
         let dir = tempfile::Builder::new().prefix("house-").tempdir().unwrap();
         for name in SHARES {
@@ -36,17 +45,15 @@ impl Trial {
             fs::write(root.join("sample.bin"), name).unwrap();
             fs::set_permissions(root, fs::Permissions::from_mode(0o555)).unwrap();
         }
-        let port = UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let bind_port = port.is_some();
+        let port = port.unwrap_or(41001);
         let line = server.here().service.line();
         let header = format!("network={line}\nport={port}\nservice={}\n", server.address);
         let trial = Self {
             server,
             dir,
             header,
+            bind_port,
         };
         trial.configure(&SHARES);
         trial
@@ -68,6 +75,13 @@ impl Trial {
             .arg(self.dir.path())
             .arg(self.dir.path().join("config"));
         command.env_remove("LALIA_V2_PEER_PORTS");
+        // Only the bind history needs a particular port. Giving back
+        // a port before the child binds lets another trial take it.
+        if self.bind_port {
+            command.env_remove("LALIA_TEST_HOUSE_ANY_PORT");
+        } else {
+            command.env("LALIA_TEST_HOUSE_ANY_PORT", "1");
+        }
         command
     }
 
@@ -125,13 +139,17 @@ impl Trial {
     }
 
     fn peer(&self) -> SessionOpenDto {
-        let member = MemberId::from_bytes([3; 32]);
-        let dir = self.dir.path().join("peer").to_str().unwrap().to_owned();
+        self.join("peer", 3)
+    }
+
+    fn join(&self, name: &str, number: u8) -> SessionOpenDto {
+        let member = MemberId::from_bytes([number; 32]);
+        let dir = self.dir.path().join(name).to_str().unwrap().to_owned();
         let signer = hex::encode(id(&key(SIGNER)).as_bytes());
         let network_hex = hex::encode(network().as_bytes());
         let ask = prepare_sign_in(
             dir.clone(),
-            "Peer".into(),
+            name.into(),
             hex::encode(member.as_bytes()),
             network_hex.clone(),
             signer.clone(),
@@ -237,7 +255,11 @@ impl Running {
 
 #[test]
 fn only_the_prepared_ordinary_member_can_join() {
-    let trial = Trial::new();
+    use minicbor::bytes::ByteVec;
+
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let trial = Trial::with_port(Some(port));
     let path = trial.dir.path();
     let config = path.join("config");
     let original = fs::read_to_string(&config).unwrap();
@@ -250,6 +272,8 @@ fn only_the_prepared_ordinary_member_can_join() {
         ("unknown config key tv", format!("{original}tv=/old")),
         ("network", original.replace("network=", "network=bad")),
         ("port", format!("{original}port=0")),
+        ("port", original.replace(&format!("port={port}"), "port=0")),
+        ("use keep=5TB", format!("{original}keep=5TB\nkeep=1GB")),
         (
             "share line 2",
             original.replace("/Movies", "/missing/Movies"),
@@ -258,9 +282,87 @@ fn only_the_prepared_ordinary_member_can_join() {
         fs::write(&config, text).unwrap();
         trial.waits(key);
     }
+    for value in [
+        "",
+        "5",
+        "TB",
+        "1.5TB",
+        "1TiB",
+        "5 TB",
+        "-1GB",
+        "+1GB",
+        "2gb",
+        "10000000TB",
+        "18446745TB",
+    ] {
+        fs::write(&config, format!("{original}keep={value}")).unwrap();
+        trial.waits("use keep=5TB or another whole number followed by GB or TB");
+    }
     assert!(!path.join("house").exists());
     fs::write(&config, &original).unwrap();
-    trial.admit();
+    trial.approve();
+    let home = path.join("house");
+    let identity = home.join("identity.cbor");
+    let database = home.join("lalia.sqlite3");
+    let refused = |form| {
+        #[derive(minicbor::Decode)]
+        #[cbor(map)]
+        struct Header {
+            #[n(7)]
+            form: u32,
+        }
+        let saved = fs::read(&identity).unwrap();
+        let (bytes, _): (ByteVec, [u8; 32]) = lalia_node::decode_cbor(&saved).unwrap();
+        assert_eq!(minicbor::decode::<Header>(&bytes).unwrap().form, form);
+        assert_eq!(
+            open_local_session(home.to_str().unwrap().to_owned(), true).err(),
+            Some(ApiError::Other("This folder belongs to House.".into()))
+        );
+        assert_eq!(fs::read(&identity).unwrap(), saved);
+    };
+    refused(7);
+    let occupied = |held: UdpSocket| {
+        let mut blocked = trial.start(None);
+        // Waiting would print a line and keep stdout open.
+        assert!(blocked.lines.next().is_none());
+        assert_eq!(blocked.child.wait().unwrap().code(), Some(1));
+        assert_eq!(
+            blocked.error().trim(),
+            "House: cannot bind the configured UDP port."
+        );
+        drop(held);
+    };
+    // Interrupt the first open after saving the identity, before SQLite.
+    fs::write(&config, format!("{original}keep=5TB")).unwrap();
+    occupied(socket);
+    assert_eq!(trial.server.asked(), ["/network/read"]);
+    refused(8);
+    assert!(!database.exists());
+    // Even without the line, complete the interrupted upgrade.
+    fs::write(&config, &original).unwrap();
+    let mut running = trial.start(None);
+    running.until("House: joined");
+    running.stop("-TERM");
+    assert_eq!(trial.server.asked(), ["/network/read"]);
+    refused(8);
+    let tables = |name: &str, expected: i64| {
+        let db = rusqlite::Connection::open_with_flags(
+            path.join(name).join("lalia.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let version: u32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+        let sql = "SELECT count(*) FROM sqlite_schema WHERE type='table'
+                   AND name IN ('house_sources','house_pins','house_scan')";
+        let count: i64 = db.query_row(sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(count, expected);
+    };
+    tables("house", 3);
+    close_session(trial.peer().session_id).unwrap();
+    tables("peer", 0);
     let line = trial.server.here().service.line().to_string();
     let other = BridgeLine::Network(network(), id(&key(5))).to_string();
     fs::write(&config, original.replace(&line, &other)).unwrap();
@@ -276,10 +378,6 @@ fn only_the_prepared_ordinary_member_can_join() {
     trial.server.way(Way::Answer);
     let mut active = trial.start(None);
     active.until("House: Calibre Library: reading");
-    let port = original
-        .lines()
-        .find_map(|s| s.strip_prefix("port="))
-        .unwrap();
     assert_eq!(
         UdpSocket::bind(format!("127.0.0.1:{port}"))
             .unwrap_err()
@@ -287,22 +385,12 @@ fn only_the_prepared_ordinary_member_can_join() {
         std::io::ErrorKind::AddrInUse
     );
     active.stop("-TERM");
-    let held = UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap();
-    let mut blocked = trial.start(None);
-    // Waiting would print a line and keep stdout open.
-    assert!(blocked.lines.next().is_none());
-    assert_eq!(blocked.child.wait().unwrap().code(), Some(1));
-    assert_eq!(
-        blocked.error().trim(),
-        "House: cannot bind the configured UDP port."
-    );
-    drop(held);
+    occupied(UdpSocket::bind(format!("127.0.0.1:{port}")).unwrap());
     let mut restarted = trial.start(None);
     restarted.until("House: reopened");
     restarted.stop("-TERM");
+    tables("house", 3);
     // A future identity with its checksum intact must remain untouched.
-    use minicbor::bytes::ByteVec;
-    let identity = path.join("house/identity.cbor");
     let original = fs::read(&identity).unwrap();
     let (encoded, _): (ByteVec, [u8; 32]) = lalia_node::decode_cbor(&original).unwrap();
     let mut bytes = Vec::from(encoded);
@@ -318,9 +406,242 @@ fn only_the_prepared_ordinary_member_can_join() {
     trial.waits("lost database");
 }
 
+/// Neither request has the original sender online. After withdrawal
+/// ask for the bytes by the same hash, then check the other live offer.
+fn offers(trial: &Trial, chat: &str, first: &str) {
+    use iroh_blobs::get::request::get_blob;
+    use iroh_blobs::protocol::ERR_PERMISSION;
+    use lalia_node::link_io::Transport;
+
+    let reader = trial.join("reader", 5);
+    let reader_dir = trial.dir.path().join("reader");
+    let reopen = || open_local_session(reader_dir.to_str().unwrap().into(), true).unwrap();
+    close_session(reader.session_id).unwrap();
+    let metadata = || rusqlite::Connection::open(reader_dir.join("lalia.sqlite3")).unwrap();
+    metadata()
+        .execute_batch(
+            "CREATE TRIGGER refuse_hello BEFORE INSERT ON meta WHEN NEW.k GLOB 'hello:*'
+         BEGIN SELECT RAISE(ABORT,'cannot save the meeting'); END;",
+        )
+        .unwrap();
+    let house = trial.offline();
+    let local = house.session_id;
+    take_roster(local, trial.roster()).unwrap();
+    let giver = session_node(local).unwrap();
+    // A declaration that could not be written is visible now. The next
+    // meeting compares against disk and saves it even if it is the same.
+    let declared = |session| {
+        App::open(session)
+            .next()
+            .unwrap()
+            .channels
+            .network_names
+            .into_iter()
+            .filter(|d| d.keeps_files)
+            .map(|d| d.device_hex)
+            .collect::<Vec<_>>()
+    };
+    let house_id = hex::encode(giver.device_id().as_bytes());
+    let reader = reopen();
+    assert!(declared(reader.session_id).is_empty());
+    connect_sessions(local, reader.session_id).unwrap();
+    wait(
+        session_node(reader.session_id)
+            .unwrap()
+            .files_linked(giver.device_id()),
+    )
+    .unwrap();
+    assert_eq!(declared(reader.session_id), std::slice::from_ref(&house_id));
+    close_session(reader.session_id).unwrap();
+    metadata()
+        .execute_batch("DROP TRIGGER refuse_hello")
+        .unwrap();
+    let reader = reopen();
+    assert!(declared(reader.session_id).is_empty());
+    assert!(
+        giver
+            .endpoint()
+            .bound_sockets()
+            .iter()
+            .all(|s| s.ip().is_loopback())
+    );
+    let asker = session_node(reader.session_id).unwrap();
+    connect_sessions(local, reader.session_id).unwrap();
+    let get = async |byte: u8| {
+        giver.files_loaded().await.unwrap();
+        giver.files_linked(asker.device_id()).await.unwrap();
+        let conn = asker.endpoint().files(giver.device_id()).await.unwrap();
+        get_blob(conn, iroh_blobs::Hash::new(vec![byte; 70001])).await
+    };
+    let before = wait(get(0)).unwrap();
+    assert!(before[..] == [0; 70001]);
+    let dir = trial.dir.path().join("peer");
+    let sender = open_local_session(dir.to_str().unwrap().into(), true)
+        .unwrap()
+        .session_id;
+    let other = hex::encode_upper(session_node(sender).unwrap().device_id().as_bytes());
+    take_roster(sender, trial.roster()).unwrap();
+    let mut members = vec![house.member_id_hex];
+    let mut private = Vec::new();
+    for (name, byte) in [("direct", 2), ("group", 3)] {
+        let dm = do_create_dm(sender, members.clone()).unwrap().dm_id_hex;
+        let path = trial.dir.path().join(format!("{name}.bin"));
+        fs::write(&path, vec![byte; 70001]).unwrap();
+        let file = choose_file(sender, dm.clone(), path.to_str().unwrap().into(), false)
+            .unwrap()
+            .unwrap();
+        let files = looked(sender, vec![file]).unwrap();
+        let sent = do_send_post(sender, dm.clone(), name.into(), name.into(), None, files).unwrap();
+        private.push((dm, sent.item.unwrap()));
+        members.push(reader.member_id_hex.clone());
+    }
+    do_withdraw_post(sender, chat.into(), "take back".into(), first.into()).unwrap();
+    let mut state = giver.watch_state();
+    connect_sessions(sender, local).unwrap();
+    let request = WindowRequestDto {
+        chat_id_hex: chat.into(),
+        feature: FeatureDto::Chat,
+        item: Some(first.into()),
+        limit: 10,
+        at: None,
+    };
+    loop {
+        state.borrow_and_update();
+        let page = read_window(local, &request).unwrap();
+        if rows(&page)
+            .iter()
+            .any(|r| r.id == first && r.status == RowStatusDto::Deleted)
+        {
+            break;
+        }
+        wait(state.changed()).unwrap();
+    }
+    // Prove both private messages actually made it to House.
+    for (dm, item) in private {
+        let window = WindowRequestDto {
+            chat_id_hex: dm,
+            item: None,
+            ..request.clone()
+        };
+        loop {
+            state.borrow_and_update();
+            let page = read_window(local, &window).unwrap();
+            if let Some(row) = rows(&page).iter().find(|r| r.id == item) {
+                assert_eq!(row.body.chat.as_ref().unwrap().files.len(), 1);
+                break;
+            }
+            wait(state.changed()).unwrap();
+        }
+    }
+    close_session(sender).unwrap();
+    wait(giver.files_rest()).unwrap();
+    let refused = wait(get(0)).expect_err("a pin alone grants no offer");
+    assert_eq!(refused.iroh_error_code(), Some(ERR_PERMISSION));
+    let live = wait(get(1)).unwrap();
+    assert!(live[..] == [1; 70001]);
+
+    // Repost the withdrawn bytes only in the second channel. The pin
+    // saves room, but only receiving them here authorizes an offer.
+    let second = mirrored_channel(network(), 1);
+    let channel = hex::encode(second.as_bytes());
+    let sender = open_local_session(dir.to_str().unwrap().into(), true)
+        .unwrap()
+        .session_id;
+    let path = trial.dir.path().join("before.bin");
+    let file = choose_file(
+        sender,
+        channel.clone(),
+        path.to_str().unwrap().into(),
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let files = looked(sender, vec![file]).unwrap();
+    do_send_post(
+        sender,
+        channel,
+        "repost".into(),
+        "repost".into(),
+        None,
+        files,
+    )
+    .unwrap();
+    giver.let_come(Some(0));
+    let mut requests = giver.file_requests();
+    connect_sessions(sender, local).unwrap();
+    wait(async {
+        let row = || {
+            giver
+                .file_table()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.key.chat == second && r.file.size == 70001)
+                .unwrap()
+        };
+        let check = async {
+            requests.changed().await.unwrap();
+            assert_eq!(requests.borrow_and_update().unwrap().1, 0);
+            assert_eq!(row().bytes, lalia_node::Bytes::Local);
+            assert!(row().stored);
+            let mut changed = giver.watch_files();
+            giver.let_come(None);
+            while row().bytes != lalia_node::Bytes::Here {
+                changed.changed().await.unwrap();
+            }
+        };
+        tokio::select! {
+            done = giver.keep_house(140002, || {}) => panic!("keeping stopped: {done:?}"),
+            () = check => {}
+        }
+    });
+    close_session(sender).unwrap();
+    wait(giver.files_rest()).unwrap();
+    assert!(wait(get(0)).unwrap()[..] == [0; 70001]);
+    let stored = wait(giver.stored_files()).unwrap().unwrap();
+    for bytes in [before, live] {
+        let hash = iroh_blobs::Hash::new(bytes);
+        assert!(stored.iter().any(|h| h.as_bytes() == hash.as_bytes()));
+    }
+    drop(asker);
+    close_session(reader.session_id).unwrap();
+    close_session(local).unwrap();
+    // An ordinary member with the same saved declaration is not House.
+    let db = metadata();
+    assert_eq!(
+        db.execute(
+            "INSERT INTO meta(k,v) SELECT 'hello:'||?1,v FROM meta WHERE k='hello:'||upper(?2)",
+            [&other, &house_id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let reader = reopen();
+    assert_eq!(declared(reader.session_id), [house_id]);
+    close_session(reader.session_id).unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        trial.dir.path().join("house/lalia.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM house_sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 3, "only channel attachments can be queued");
+    let bytes: i64 = db
+        .query_row("SELECT sum(size) FROM house_pins", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(bytes, 140002);
+}
+
 #[test]
 fn catches_up_after_restart_and_keeps_signed_removal() {
     let trial = Trial::new();
+    trial.configure(&["TV"]);
+    let tv = trial.dir.path().join("TV");
+    fs::set_permissions(&tv, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(tv.join("sample.bin")).unwrap();
+    fs::set_permissions(&tv, fs::Permissions::from_mode(0o555)).unwrap();
     let (member, device) = trial.admit();
     for (n, name) in [(1, "second"), (2, "old")] {
         let id = mirrored_channel(network(), n);
@@ -341,26 +662,159 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     );
     let peer = trial.peer();
     let node = session_node(peer.session_id).unwrap();
+    let keeping =
+        |n: &lalia_node::sync::Node| n.channels(&[], |_| Default::default()).unwrap().keeping;
+    assert!(keeping(&node).is_empty());
     let sockets = node.endpoint().bound_sockets();
     let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
     let chat = peer.default_chat_id_hex.clone();
-    let home = trial.dir.path().join("house").to_str().unwrap().to_owned();
     let caught = "House: active; channels caught up with a peer: 2/2";
     let posts = ["before", "while away"];
+    let mut sent = Vec::new();
+    let config = trial.dir.path().join("config");
+    let original = fs::read_to_string(&config).unwrap();
     for (i, text) in posts.iter().enumerate() {
-        do_send_post(
+        let path = trial.dir.path().join(format!("{text}.bin"));
+        fs::write(&path, vec![u8::try_from(i).unwrap(); 70001]).unwrap();
+        let file = choose_file(
+            peer.session_id,
+            chat.clone(),
+            path.to_str().unwrap().to_owned(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let files = looked(peer.session_id, vec![file]).unwrap();
+        let answer = do_send_post(
             peer.session_id,
             chat.clone(),
             text.to_string(),
             text.to_string(),
             None,
-            vec![],
+            files,
         )
         .unwrap();
+        sent.push(answer.item.unwrap());
+        if i == 1 {
+            // Catch one older attachment from the initial scan and one
+            // that arrives from the ordinary peer after the restart.
+            fs::write(&config, format!("{original}keep=1GB\n")).unwrap();
+            let mut alone = trial.start(None);
+            alone.until("House: channel files kept: 0 (0 bytes); waiting: 1 (70001 bytes); damaged, no source: 0 (0 bytes); skipped: 0 bridge (0 bytes), 0 on mounts (0 bytes), 0 over limit, 0 withdrawn, 0 conflicting sizes");
+            alone.stop("-TERM");
+            // A persisted request must wait for the inventory and the
+            // operator's budget. Once enabled, try both sides of the
+            // space check without requiring a real disk to fill.
+            for limit in [0, 1_000_000_000] {
+                let session = trial.offline().session_id;
+                let local = session_node(session).unwrap();
+                wait(async {
+                    use lalia_node::sync::files::FileState;
+                    local.files_ready().await.unwrap();
+                    local.set_free_room(Some(70000)).await.unwrap();
+                    let (send, told) = tokio::sync::oneshot::channel();
+                    let keep = local.keep_house(limit, || {
+                        send.send(()).unwrap();
+                    });
+                    tokio::select! {
+                        done = keep => panic!("keeping stopped: {done:?}"),
+                        news = told => news.unwrap(),
+                    }
+                    let counts = local.house_progress().await.unwrap();
+                    assert_eq!((counts.waiting, counts.remaining), (1, 70001));
+                    let state = || {
+                        local
+                            .files(&[general(network())])
+                            .into_iter()
+                            .find(|(row, _)| row.file.size == 70001)
+                            .unwrap()
+                            .1
+                    };
+                    local.files_rest().await.unwrap();
+                    if limit == 0 {
+                        assert!(!matches!(state(), FileState::NoRoom(_)));
+                    } else {
+                        let mut changed = local.watch_files();
+                        loop {
+                            changed.borrow_and_update();
+                            if let FileState::NoRoom(short) = state() {
+                                assert_eq!(short.missing, 1);
+                                break;
+                            }
+                            changed.changed().await.unwrap();
+                        }
+                        assert_eq!(
+                            local.house_pause().as_deref(),
+                            Some("waiting for disk space; minimum shortfall in bytes: 1")
+                        );
+                        local.set_free_room(Some(70001)).await.unwrap();
+                        while matches!(state(), FileState::NoRoom(_)) {
+                            changed.changed().await.unwrap();
+                        }
+                        assert_eq!(local.house_pause(), None);
+                        // No byte can arrive between observing the request
+                        // and taking away the last byte of free space.
+                        local.let_come(Some(0));
+                        let mut requests = local.file_requests();
+                        connect_sessions(session, peer.session_id).unwrap();
+                        requests.changed().await.unwrap();
+                        assert_eq!(*requests.borrow_and_update(), Some((node.device_id(), 0)));
+                        assert!(matches!(state(), FileState::Fetching { .. }));
+                        local.set_free_room(Some(70000)).await.unwrap();
+                        local.files_rest().await.unwrap();
+                        assert!(matches!(state(), FileState::NoRoom(short) if short.missing == 1));
+                        assert_eq!(local.house_transfers().downloaded, 0);
+
+                        // Now there is room but a write actually fails.
+                        // A later restart must reconcile any durable bytes.
+                        local.fail_next_file_write("disk full".into());
+                        local.set_free_room(Some(70001)).await.unwrap();
+                        requests.changed().await.unwrap();
+                        local.let_come(None);
+                        while !matches!(state(), FileState::StoreFault(_)) {
+                            changed.changed().await.unwrap();
+                        }
+                        assert_eq!(
+                            local.house_pause().as_deref(),
+                            Some("downloads paused: disk full")
+                        );
+                        assert_eq!(local.house_transfers().downloaded, 70001);
+                    }
+                });
+                drop(local);
+                close_session(session).unwrap();
+            }
+        }
         let mut active = trial.start(Some(port));
         active.until(caught);
+        if i == 1 {
+            let complete = "House: channel files kept: 2 (140002 bytes); waiting: 0 (0 bytes); damaged, no source: 0 (0 bytes); skipped: 0 bridge (0 bytes), 0 on mounts (0 bytes), 0 over limit, 0 withdrawn, 0 conflicting sizes";
+            if !active.log.iter().any(|line| line == complete) {
+                active.until(complete);
+            }
+        }
         active.stop(["-TERM", "-INT"][i]);
-        let session = open_local_session(home.clone(), true).unwrap();
+        assert_eq!(
+            keeping(&node),
+            if i == 0 {
+                Default::default()
+            } else {
+                [device].into()
+            }
+        );
+        let session = trial.offline();
+        {
+            let local = session_node(session.session_id).unwrap();
+            wait(local.files_ready()).unwrap();
+            let table = local.file_table().unwrap();
+            let attachments: Vec<_> = table.iter().filter(|r| r.file.size == 70001).collect();
+            assert_eq!(attachments.len(), 2 * i);
+            assert!(
+                attachments
+                    .iter()
+                    .all(|r| r.bytes == lalia_node::Bytes::Here && r.stored)
+            );
+        }
         assert_eq!(session.member_id_hex, hex::encode(member.as_bytes()));
         let request = WindowRequestDto {
             chat_id_hex: chat.clone(),
@@ -376,6 +830,24 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
         assert_eq!(texts.collect::<Vec<_>>(), posts[..=i]);
         close_session(session.session_id).unwrap();
     }
+    fs::write(&config, original).unwrap();
+    drop(node);
+    close_session(peer.session_id).unwrap();
+    offers(&trial, &chat, &sent[0]);
+    let dir = trial.dir.path().join("peer");
+    let metadata = || rusqlite::Connection::open(dir.join("lalia.sqlite3")).unwrap();
+    let hint: Vec<u8> = metadata()
+        .query_row(
+            "SELECT v FROM meta WHERE k='hello:'||hex(?1)",
+            [device.as_bytes()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let peer = open_local_session(dir.to_str().unwrap().into(), true).unwrap();
+    let node = session_node(peer.session_id).unwrap();
+    assert_eq!(keeping(&node), [device].into(), "remembered offline");
+    let sockets = node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
     trial.server.way(Way::Down);
     let mut active = trial.start(Some(port));
     active.until(caught);
@@ -388,9 +860,11 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     );
     take_roster(peer.session_id, trial.roster()).unwrap();
     active.until("House: active; channels caught up with a peer: 3/3");
+    assert_eq!(keeping(&node), [device].into(), "paused, still keeping");
     assert_eq!(node.contact(device), lalia_proto::link::State::Linked);
     trial.server.here().by(FOUNDER, Change::Remove { member });
     take_roster(peer.session_id, trial.roster()).unwrap();
+    assert!(keeping(&node).is_empty());
     active.until("House: active; channels caught up with a peer: 0/3");
     assert_ne!(node.contact(device), lalia_proto::link::State::Linked);
     do_send_post(
@@ -404,7 +878,27 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     .unwrap();
     active.stop("-TERM");
     close_session(peer.session_id).unwrap();
-    let offline = open_local_session(home.clone(), true).unwrap().session_id;
+    let db = metadata();
+    let remembered = |db: &rusqlite::Connection| {
+        db.prepare("SELECT 1 FROM meta WHERE k='hello:'||hex(?1)")
+            .unwrap()
+            .exists([device.as_bytes()])
+            .unwrap()
+    };
+    assert!(!remembered(&db));
+    // An older reader can accept that same removal and leave the hint.
+    db.execute(
+        "INSERT INTO meta(k,v) VALUES('hello:'||hex(?1),?2)",
+        rusqlite::params![device.as_bytes(), hint],
+    )
+    .unwrap();
+    assert!(remembered(&db));
+    drop(db);
+    let restarted = open_local_session(dir.to_str().unwrap().into(), true).unwrap();
+    assert!(keeping(&session_node(restarted.session_id).unwrap()).is_empty());
+    close_session(restarted.session_id).unwrap();
+    assert!(!remembered(&metadata()));
+    let offline = trial.offline().session_id;
     let request = WindowRequestDto {
         chat_id_hex: chat,
         feature: FeatureDto::Chat,
@@ -413,10 +907,12 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
         at: None,
     };
     let after = read_window(offline, &request).unwrap();
-    let texts = rows(&after)
-        .iter()
-        .map(|r| r.body.chat.as_ref().unwrap().text.as_str());
-    assert_eq!(texts.collect::<Vec<_>>(), posts);
+    let kept = rows(&after);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].id, sent[0]);
+    assert_eq!(kept[0].status, RowStatusDto::Deleted);
+    assert_eq!(kept[1].id, sent[1]);
+    assert_eq!(kept[1].body.chat.as_ref().unwrap().text, posts[1]);
     close_session(offline).unwrap();
     trial.server.way(Way::Answer);
     trial.waits("reports removal");
@@ -427,7 +923,7 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     ));
     let mut active = trial.start(None);
     active.until("House: removed from the network.");
-    let reopened = open_local_session(home, true).unwrap().session_id;
+    let reopened = trial.offline().session_id;
     assert!(rows(&read_window(reopened, &request).unwrap()).is_empty());
     assert!(
         !session_node(reopened)
@@ -456,8 +952,7 @@ fn a_live_removal_releases_the_writer_before_waiting_for_stop() {
     trial.server.here().by(FOUNDER, Change::Remove { member });
     take_roster(peer.session_id, trial.roster()).unwrap();
     active.until("House: the service reports removal.");
-    let home = trial.dir.path().join("house").to_str().unwrap().to_owned();
-    let local = open_local_session(home, true).unwrap();
+    let local = trial.offline();
     close_session(local.session_id).unwrap();
     active.stop("-TERM");
     drop(node);
@@ -466,18 +961,122 @@ fn a_live_removal_releases_the_writer_before_waiting_for_stop() {
 
 #[test]
 fn a_restart_skips_an_omitted_share_once_and_publishes_a_new_one() {
+    use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
+    use iroh_blobs::store::{fs::FsStore, mem::MemStore};
+
     let trial = Trial::new();
     trial.configure(&["Calibre Library"]);
     trial.approve();
+    let config = trial.dir.path().join("config");
+    let original = fs::read_to_string(&config).unwrap();
+    let db = trial.dir.path().join("house/lalia.sqlite3");
+    let mut plain = trial.start(None);
+    plain.until("House: joined");
+    let log = plain.stop("-TERM");
+    assert!(!log.iter().any(|line| line.contains("channel file limit")));
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(conn.query_row::<i64, _, _>(
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('house_sources','house_pins','house_scan')",
+            [], |r| r.get(0)).unwrap(), 0);
+    }
+    // The previous program left bytes without receipts. Count only the
+    // pieces actually here, even when there is a hole before the last one.
+    let run = tokio::runtime::Runtime::new().unwrap();
+    let path = trial.dir.path().join("house/lalia.sqlite3-files");
+    let (whole, partial) = run.block_on(async {
+        let store = FsStore::load(&path).await.unwrap();
+        let tag = store
+            .blobs()
+            .add_bytes(vec![3; 70001])
+            .temp_tag()
+            .await
+            .unwrap();
+        let whole = tag.hash();
+        drop(tag);
+        let source = MemStore::new();
+        let partial = source.blobs().add_bytes(vec![5; 65543]).await.unwrap().hash;
+        let pieces = ChunkRanges::bytes(0..16384) | ChunkRanges::bytes(65536..65543);
+        let bytes = source
+            .blobs()
+            .export_bao(partial, pieces.clone())
+            .bao_to_vec()
+            .await
+            .unwrap();
+        store
+            .blobs()
+            .import_bao_bytes(partial, pieces, bytes)
+            .await
+            .unwrap();
+        store.sync_db().await.unwrap();
+        store.shutdown().await.unwrap();
+        (whole, partial)
+    });
+    fs::write(&config, format!("{original}keep=5TB")).unwrap();
     let mut first = trial.start(None);
+    first.until("House: channel file limit: 5000000000000 bytes");
     first.until("House: Calibre Library: reading");
     first.stop("-TERM");
 
+    // A later stop can leave a superseded list awaiting collection.
+    // Only the first inventory protects unexplained bytes.
+    let litter = run.block_on(async {
+        let store = FsStore::load(path).await.unwrap();
+        let tag = store
+            .blobs()
+            .add_bytes(vec![7; 70002])
+            .temp_tag()
+            .await
+            .unwrap();
+        let hash = tag.hash();
+        drop(tag);
+        store.sync_db().await.unwrap();
+        store.shutdown().await.unwrap();
+        hash
+    });
+    let session = trial.offline().session_id;
+    let node = session_node(session).unwrap();
+    run.block_on(node.files_ready()).unwrap();
+    let held = run.block_on(node.stored_files()).unwrap().unwrap();
+    assert!(!held.iter().any(|h| h.as_bytes() == litter.as_bytes()));
+    for hash in [whole, partial] {
+        assert!(
+            held.iter().any(|h| h.as_bytes() == hash.as_bytes()),
+            "lost {hash}"
+        );
+    }
+    assert!(node.file_table().unwrap().iter().all(|r| {
+        let hash = r.file.hash.as_bytes();
+        hash != whole.as_bytes() && hash != partial.as_bytes()
+    }));
+    drop(node);
+    close_session(session).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let charge: (i64, i64) = conn
+            .query_row("SELECT count(*),sum(size) FROM house_pins", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(charge, (2, 70001 + 16391));
+    }
+
+    fs::write(&config, format!("{original}keep=0GB")).unwrap();
+    let mut paused = trial.start(None);
+    paused.until("House: channel file limit: 0 bytes");
+    paused.stop("-TERM");
     trial.configure(&["Movies"]);
     let mut restarted = trial.start(None);
+    restarted.until("House: channel file limit: 0 bytes");
     // The initial list appears before the 60-second file stability check.
     restarted.until("House: Movies: published 0/1 files, 0/6 bytes, mean 0.00 MB/s");
     let log = restarted.stop("-TERM");
+    assert!(
+        log.iter().any(|line| line.starts_with(
+            "House: on disk: complete files: 1 (70001 bytes), partial files: 1 (16391 bytes), "
+        )),
+        "{log:?}"
+    );
     let books = log
         .iter()
         .map(String::as_str)
@@ -558,8 +1157,7 @@ fn refused_movies_leave_tv_and_messages_online() {
     drop(frames);
     drop(node);
     close_session(peer.session_id).unwrap();
-    let home = trial.dir.path().join("house").to_str().unwrap().to_owned();
-    let id = open_local_session(home, true).unwrap().session_id;
+    let id = trial.offline().session_id;
     let window = read_window(
         id,
         &WindowRequestDto {

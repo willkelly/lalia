@@ -15,6 +15,8 @@ const STATEMENTS: usize = 512;
 
 pub(crate) struct Connection {
     sql: rusqlite::Connection,
+    /// This writer opened the House tables, including for live folds.
+    pub(crate) house: bool,
     pub(crate) known: Known,
     pub(crate) keys: Keys,
     pub(crate) page: Last,
@@ -42,6 +44,7 @@ impl Connection {
         let db = crate::work::note_texts(db);
         Self {
             sql: db,
+            house: false,
             known: Known::default(),
             keys: Keys::default(),
             page: Last::default(),

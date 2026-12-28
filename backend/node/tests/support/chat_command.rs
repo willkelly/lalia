@@ -80,6 +80,7 @@ pub fn native(text: String, reply: Option<MessageRef>) -> ChatCommand {
 
 pub fn edit(target: MessageRef, text: String) -> ChatCommand {
     ChatCommand::Edit {
+        mentioned_member_ids: None,
         target,
         text,
         link_preview: None,

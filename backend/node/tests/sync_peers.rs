@@ -519,6 +519,7 @@ enum Change {
     OwnFile(usize, Pick),
     Overtake(overtake::Overtake),
     Later(features::Pick),
+    Click(Pick),
     Closing(endpoint::Closing),
     Voice(usize, voice::Act),
 }
@@ -558,7 +559,7 @@ impl Change {
             Outage(plan) => Some(plan.peer),
             Restore(step) => step.actor(),
             WrapCut(..) | SkippedTail(_) | RefreshRoster | Link | Drain | Full(_) | Idle
-            | Credit(_) | Tie(_) | Overtake(_) | Later(_) | Closing(_) => None,
+            | Credit(_) | Tie(_) | Overtake(_) | Later(_) | Click(_) | Closing(_) => None,
         }
     }
 }
@@ -2189,6 +2190,7 @@ impl History {
                 Change::FileLimit(i, small) => self.limit_files(i, small).await,
                 Change::FreeRoom(i, little, pick) => self.free_room(i, little, pick).await,
                 Change::Later(pick) => self.later(pick, totals).await,
+                Change::Click(pick) => self.click_app(pick, totals).await,
                 Change::Closing(plan) => self.closing(plan, t, totals).await,
                 Change::Voice(i, act) => self.act_voice(i, act, totals).await,
                 Change::Tie(tie) => self.tie(tie, first, t, totals).await,
@@ -2531,6 +2533,11 @@ fn commands_loss_and_restart() {
     let seen = Seen::default();
     let required = || {
         let mut all = features::required();
+        for command in ["Start", "Apply"] {
+            for what in ["written", "received"] {
+                all.push(format!("App {command} {what}"));
+            }
+        }
         all.extend(live::KINDS.map(live::cell));
         all.extend(folders::cells());
         all.extend(voice::CELLS.map(voice::cell));
@@ -2541,6 +2548,17 @@ fn commands_loss_and_restart() {
         all.retain(|name| !OBSERVED.contains(&name.as_str()));
         all
     };
+    // A split run needs both whole-run checks in tools/judge_seed.py.
+    if std::env::var_os("LALIA_BATCH").is_some() {
+        eprintln!(
+            "peer-required {}",
+            serde_json::to_string(&required()).unwrap()
+        );
+        eprintln!(
+            "peer-bridge-required {}",
+            serde_json::to_string(&bridge::required()).unwrap()
+        );
+    }
     let bridges = evidence::side_by_side(
         "peer-bridge",
         bridge::BATCHES,

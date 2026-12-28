@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, FileRef, ItemAim, ItemEntry,
-    ItemRowView, ItemStatus, Reduction, ReductionPlan, WriteWho, checked_count, checked_stamp,
-    decode_default_item_key, default_item_key,
+    ItemRowView, ItemStatus, Recipients, Reduction, ReductionPlan, WriteWho, checked_count,
+    checked_stamp, decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, RETIRED_KINDS,
@@ -15,7 +15,7 @@ use lalia_proto::files::clean_name;
 use lalia_proto::ids::MemberId;
 use lalia_proto::origin::{Changing, Origin};
 use lalia_proto::sync_gate::FeatureLabel;
-use lalia_proto::wire::{decode, encode, understood};
+use lalia_proto::wire::{WireError, decode, encode, understood};
 use minicbor::{Decode, Encode};
 use sha2::{Digest, Sha256};
 
@@ -90,6 +90,7 @@ pub struct ChatItemState {
     pub reactions: BTreeMap<String, BTreeSet<AuthorId>>,
     pub attachments: Vec<AttachmentRef>,
     pub mentions: Vec<MemberId>,
+    pub edit_mentions: Option<(i64, Vec<MemberId>)>,
     /// The post has a part, or got a change, that this version cannot show.
     pub post_newer: bool,
     /// The same for a part that belongs to the text. An edit replaces it.
@@ -189,6 +190,7 @@ pub enum ChatCommand {
         link_preview: Option<LinkPreview>,
         /// Only for a mirrored message.
         origin: Option<Box<Changing>>,
+        mentioned_member_ids: Option<Vec<MemberId>>,
         /// SHA-256 of the text that the person saw. None if nobody saw one.
         base: Option<[u8; 32]>,
     },
@@ -272,6 +274,21 @@ fn has_unknown_field(entry: &ItemEntry<'_, Option<ChatPayload>>) -> bool {
 
 pub struct ChatFeature;
 
+impl ChatFeature {
+    pub const EDIT: usize = 2;
+
+    pub fn edit_names(payload: &[u8], me: MemberId) -> Result<Option<bool>, WireError> {
+        let ChatPayload::Edit {
+            mentioned_member_ids,
+            ..
+        } = decode(payload)?
+        else {
+            return Err(WireError::Decode("expected a chat edit".into()));
+        };
+        Ok(mentioned_member_ids.map(|ids| ids.iter().take(MENTION_LIMIT).any(|&m| m == me)))
+    }
+}
+
 impl FeatureDef for ChatFeature {
     type State = ChatItemState;
     type Decoded = Option<ChatPayload>;
@@ -300,7 +317,7 @@ impl FeatureDef for ChatFeature {
         ],
         role: |decoded| match decoded {
             Some(ChatPayload::Withdraw { .. }) => 1,
-            Some(ChatPayload::Edit { .. }) => 2,
+            Some(ChatPayload::Edit { .. }) => Self::EDIT,
             Some(ChatPayload::Reaction { .. }) => 3,
             Some(ChatPayload::Post { .. }) => 0,
             Some(ChatPayload::Unknown(_)) | None => 4,
@@ -404,6 +421,7 @@ impl FeatureDef for ChatFeature {
                 .take(MENTION_LIMIT)
                 .copied()
                 .collect(),
+            edit_mentions: None,
             poll: poll
                 .as_ref()
                 .map(|poll| PollView::new(poll, !poll_understood(poll, entry.payload))),
@@ -418,11 +436,11 @@ impl FeatureDef for ChatFeature {
     fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>) {
         match &entry.decoded {
             Some(ChatPayload::Edit {
-                posted_time_ms: _,
-                target: _,
                 text,
                 link_preview,
                 origin,
+                mentioned_member_ids,
+                ..
             }) => {
                 if !state.deleted {
                     state.text.clone_from(text);
@@ -434,6 +452,9 @@ impl FeatureDef for ChatFeature {
                         state.attachments = kept.files();
                     } else {
                         state.edited = true;
+                        state.edit_mentions = mentioned_member_ids.as_ref().map(|ids| {
+                            (entry.nr, ids.iter().take(MENTION_LIMIT).copied().collect())
+                        });
                         state.text_newer |= origin.is_some();
                     }
                 }
@@ -491,6 +512,20 @@ impl FeatureDef for ChatFeature {
             Some(ChatPayload::Post { .. }) => {}
             Some(ChatPayload::Unknown(_)) | None => state.post_newer = true,
         }
+    }
+
+    fn recipients(state: &Self::State, local: AuthorId) -> Option<Recipients> {
+        let (nr, ids) = state.edit_mentions.as_ref()?;
+        let AuthorId::Member(me) = local else {
+            return None;
+        };
+        (!state.deleted).then(|| Recipients {
+            role: Self::EDIT,
+            creator: state.creator,
+            original: state.mentions.contains(&me),
+            version: *nr,
+            named: ids.contains(&me),
+        })
     }
 
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView {
@@ -637,11 +672,10 @@ impl FeatureDef for ChatFeature {
                 quiet: *quiet,
             }),
             ChatCommand::Edit {
-                target: _,
                 text,
                 link_preview,
                 origin,
-                base: _,
+                ..
             } => encode(&EditFingerprintBody {
                 text,
                 link_preview,
@@ -730,6 +764,7 @@ impl FeatureDef for ChatFeature {
                 text,
                 link_preview,
                 origin,
+                mentioned_member_ids,
                 base,
             } => {
                 let Some(st) = now else {
@@ -762,6 +797,7 @@ impl FeatureDef for ChatFeature {
                     target: *target,
                     text: text.clone(),
                     link_preview: link_preview.clone(),
+                    mentioned_member_ids: mentioned_member_ids.clone().filter(|_| origin.is_none()),
                     origin,
                 }
             }

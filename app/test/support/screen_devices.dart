@@ -283,10 +283,11 @@ sealed class Device {
     // The core lists the chats by their ID.
     'chats': [...chats]..sort((a, b) => world.idOf(a).compareTo(world.idOf(b))),
     'in use': chat,
-    for (final c in held.onScreen.where((pane) => pane != filmPane)) ...{
-      'texts $c': held.page(c, now: world.now),
-      'page $c': readable(c),
-    },
+    for (final c in held.onScreen)
+      if (c != filmPane && c != samplePane) ...{
+        'texts $c': held.page(c, now: world.now),
+        'page $c': readable(c),
+      },
     'box': held.box,
     for (final c in world.chats) 'other drafts $c': held.others(c),
     'dialog': world.features.map((f) => f.asked(held)).nonNulls.firstOrNull,

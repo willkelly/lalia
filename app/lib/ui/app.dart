@@ -30,6 +30,7 @@ import 'desktop_alerts.dart';
 import 'desktop_files.dart';
 import 'desktop_media.dart';
 import 'dialogs.dart';
+import 'extension_pane.dart' show ExtensionPane, PaneDrafts;
 import 'file_browser.dart';
 import 'file_card.dart' show byteSize;
 import 'friend_networks.dart';
@@ -170,6 +171,7 @@ class ShellState extends State<Shell> {
   /// The text box of a chat has one for its draft and one for the message
   /// being edited, so that no late change of one reaches the other.
   final Map<(String chat, String? edit), DraftController> _controllers = {};
+  final _paneDrafts = PaneDrafts();
   final Map<String, FocusNode> _focus = {};
   final _headerFocus = FocusNode(debugLabel: 'header');
   // Friends is a workspace, not a modal. Tab must reach the call bar.
@@ -344,16 +346,22 @@ class ShellState extends State<Shell> {
     // focused composer: Enter during a jump must not send.
     FocusManager.instance.addEarlyKeyEventHandler(_onKey);
     FocusManager.instance.addListener(_onFocus);
+    void lifecycleChanged(AppLifecycleState s) => store.dispatch(
+      WindowFocusChanged(
+        s == AppLifecycleState.resumed,
+        hidden:
+            s != AppLifecycleState.resumed && s != AppLifecycleState.inactive,
+      ),
+    );
     _lifecycle = AppLifecycleListener(
       onExitRequested: _requestExit,
       onResume: _checkNotifications,
-      onStateChange: (s) =>
-          store.dispatch(WindowFocusChanged(s == AppLifecycleState.resumed)),
+      onStateChange: lifecycleChanged,
     );
     // The listener only reports changes; the window may start unfocused.
     final lifecycle = SchedulerBinding.instance.lifecycleState;
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
-      store.dispatch(const WindowFocusChanged(false));
+      lifecycleChanged(lifecycle);
     }
     _onState();
   }
@@ -575,6 +583,7 @@ class ShellState extends State<Shell> {
     FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
     FocusManager.instance.removeListener(_onFocus);
     store.removeListener(_onState);
+    _paneDrafts.dispose();
     for (final c in _controllers.values) {
       c.dispose();
     }
@@ -860,6 +869,7 @@ class ShellState extends State<Shell> {
   }
 
   void _onState() {
+    _paneDrafts.follow(store);
     _announce();
     _awaitDateChange();
     // No button has the keyboard when a dialog or the drawer comes to
@@ -970,6 +980,7 @@ class ShellState extends State<Shell> {
         now != null &&
         now.widget is! FocusScope &&
         MenuController.maybeOf(now)?.isOpen != true &&
+        now.findAncestorWidgetOfExactType<ExtensionPane>() == null &&
         now.findAncestorWidgetOfExactType<EditableText>() == null;
   }
 
@@ -2034,6 +2045,7 @@ class ShellState extends State<Shell> {
             canOpenSetup: widget.onOpenSetup != null,
             passOn: widget.passOn,
             focusNode: focusNode(item.chat),
+            paneDrafts: _paneDrafts,
             headerFocus: _headerFocus,
             showMenu: drawer,
             arrange: arrange,

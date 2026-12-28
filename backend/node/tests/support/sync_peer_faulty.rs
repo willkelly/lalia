@@ -68,10 +68,17 @@ impl<F: Planted, const READING: bool> FeatureDef for Faulty<F, READING> {
     type Refuse = F::Refuse;
     const LABEL: FeatureLabel = F::LABEL;
     const VIEW_VERSION: u32 = F::VIEW_VERSION;
+    const EXTENDS_VIEW: Option<u32> = F::EXTENDS_VIEW;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
     const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
+    const COUNTS_CREATES: bool = F::COUNTS_CREATES;
+    const NEEDS_GRANT: bool = F::NEEDS_GRANT;
+    const WRITES_FOLLOW: bool = F::WRITES_FOLLOW;
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = F::SUMMARY_EFFECT;
 
+    fn command_originals(cmd: &Self::Command) -> Vec<lalia_proto::ids::EntryRef> {
+        F::command_originals(cmd)
+    }
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
         if READING {
             strike::<F>(payload);
@@ -97,14 +104,29 @@ impl<F: Planted, const READING: bool> FeatureDef for Faulty<F, READING> {
     fn show(state: &Self::State, local: Option<AuthorId>) -> ItemRowView {
         F::show(state, local)
     }
+    fn recipients(state: &Self::State, local: AuthorId) -> Option<lalia_contract::Recipients> {
+        F::recipients(state, local)
+    }
+    fn writer(data: &[u8]) -> Option<(u64, Option<String>)> {
+        F::writer(data)
+    }
     fn files(state: &Self::State) -> Vec<lalia_contract::FileRef> {
         F::files(state)
+    }
+    fn file_names(data: &[u8]) -> Option<Vec<String>> {
+        F::file_names(data)
+    }
+    fn view_fingerprint(view: &ItemRowView) -> [u8; 32] {
+        F::view_fingerprint(view)
     }
     fn command_op(command: &Self::Command) -> &'static str {
         F::command_op(command)
     }
     fn command_target(command: &Self::Command) -> CommandTarget {
         F::command_target(command)
+    }
+    fn requested_time_ms(command: &Self::Command) -> Option<i64> {
+        F::requested_time_ms(command)
     }
     fn command_fingerprint(command: &Self::Command) -> Result<Vec<u8>, Self::Refuse> {
         F::command_fingerprint(command)

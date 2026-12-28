@@ -136,6 +136,9 @@ pub enum Turn {
     First,
     /// Chosen in a shared folder, perhaps with thousands of others.
     Chosen,
+    /// House rotates channels on admission. A stream of small posts
+    /// must not keep interrupting a larger file.
+    House,
     /// It comes because its folder is followed. Nobody clicked on it.
     Followed,
 }
@@ -149,6 +152,7 @@ impl Turn {
     pub fn priority(self, size: u64) -> (Self, u8) {
         match self {
             Self::Watched => (Self::First, 1),
+            Self::House => (self, 0),
             Self::First | Self::Chosen | Self::Followed => (self, if size > SMALL { 2 } else { 0 }),
         }
     }
@@ -429,7 +433,7 @@ impl<A: Access> Exchange<A> {
         let fetch = self.wanted.iter().find_map(|&(file, size, _)| {
             // The same bytes for another chat must not come in between.
             let hash = file.hash;
-            if self.fetching.values().any(|r| r.file.hash == hash) {
+            if self.fetching(hash) {
                 return None;
             }
             let ready = |wanted: Source| {
@@ -492,7 +496,7 @@ impl<A: Access> Exchange<A> {
     fn steps_aside(&self, fetch: Fetch) -> bool {
         let can_give = |file: FileId| {
             self.lacks(file, fetch.link.peer)
-                && !self.fetching.values().any(|r| r.file.hash == file.hash)
+                && !self.fetching(file.hash)
                 && self.links.iter().any(|(link, linked)| {
                     let source = linked.sources.get(&file);
                     link.peer == fetch.link.peer
@@ -502,6 +506,11 @@ impl<A: Access> Exchange<A> {
         let mine = self.wanted.iter().find(|w| w.0 == fetch.file).map(before);
         let mut earlier = self.wanted.iter().filter(|&w| Some(before(w)) < mine);
         earlier.any(|w| can_give(w.0))
+    }
+
+    /// Includes a transfer still syncing its last bytes or recording progress.
+    pub fn fetching(&self, hash: BlobHash) -> bool {
+        self.fetching.values().any(|r| r.file.hash == hash)
     }
 
     /// How many fetches run.

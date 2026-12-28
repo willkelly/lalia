@@ -18,6 +18,7 @@ const _copy = (
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
   digest: '312d413ae44bb787510c00271101020320768184bb1d5c118a02f6d21cf02985',
   bytes: 1944,
+  pane: null,
 );
 const _incoming = IncomingExtension(
   _copy,
@@ -29,6 +30,7 @@ final ExtensionCopy _older = (
   publisher: _copy.publisher,
   digest: 'a' * 64,
   bytes: _copy.bytes,
+  pane: null,
 );
 
 ExtensionDialog _dialog(Store store) {
@@ -400,6 +402,7 @@ void main() {
         publisher: sameKey ? _copy.publisher : 'another key',
         digest: 'b' * 64,
         bytes: 1600,
+        pane: null,
       );
       final incoming = IncomingExtension(
         _copy,
@@ -503,6 +506,7 @@ void main() {
             publisher: byName ? _copy.publisher : 'different',
             digest: _older.digest,
             bytes: _older.bytes,
+            pane: null,
           ),
         ),
     ]) {

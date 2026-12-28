@@ -906,6 +906,9 @@ class ChannelsViewDto {
 
   /// Holds the member's settings.
   final String personalChatIdHex;
+
+  /// The selected Discord writer as an exact decimal ID, on our devices only.
+  final String? discordMe;
   final List<ChannelViewDto> channels;
 
   /// The person's choice for channels without one of their own. Absent
@@ -931,6 +934,7 @@ class ChannelsViewDto {
     required this.networkIdHex,
     required this.defaultChatIdHex,
     required this.personalChatIdHex,
+    this.discordMe,
     required this.channels,
     this.channelAlert,
     required this.canManageChannels,
@@ -951,6 +955,7 @@ class ChannelsViewDto {
       networkIdHex.hashCode ^
       defaultChatIdHex.hashCode ^
       personalChatIdHex.hashCode ^
+      discordMe.hashCode ^
       channels.hashCode ^
       channelAlert.hashCode ^
       canManageChannels.hashCode ^
@@ -973,6 +978,7 @@ class ChannelsViewDto {
           networkIdHex == other.networkIdHex &&
           defaultChatIdHex == other.defaultChatIdHex &&
           personalChatIdHex == other.personalChatIdHex &&
+          discordMe == other.discordMe &&
           channels == other.channels &&
           channelAlert == other.channelAlert &&
           canManageChannels == other.canManageChannels &&
@@ -1002,8 +1008,11 @@ class ChatBodyDto {
   final bool textNewer;
   final String? replyTo;
 
-  /// The signed post named me. A later rename cannot transfer it.
+  /// The signed message names me. A later rename cannot transfer it.
   final bool namesMe;
+
+  /// Local number of the winning edit that names me, for display reports.
+  final PlatformInt64? mentionVersion;
 
   /// The reply is to one of my devices.
   final bool answersMe;
@@ -1027,6 +1036,7 @@ class ChatBodyDto {
     required this.textNewer,
     this.replyTo,
     required this.namesMe,
+    this.mentionVersion,
     required this.answersMe,
     required this.reactions,
     required this.files,
@@ -1044,6 +1054,7 @@ class ChatBodyDto {
       textNewer.hashCode ^
       replyTo.hashCode ^
       namesMe.hashCode ^
+      mentionVersion.hashCode ^
       answersMe.hashCode ^
       reactions.hashCode ^
       files.hashCode ^
@@ -1063,6 +1074,7 @@ class ChatBodyDto {
           textNewer == other.textNewer &&
           replyTo == other.replyTo &&
           namesMe == other.namesMe &&
+          mentionVersion == other.mentionVersion &&
           answersMe == other.answersMe &&
           reactions == other.reactions &&
           files == other.files &&
@@ -1599,6 +1611,9 @@ enum NetworkAskDto {
 class NetworkNameDto {
   final String deviceHex;
 
+  /// An active House that told this device it keeps channel files.
+  final bool keepsFiles;
+
   /// What two people compare to know that they mean the same device.
   final String code;
 
@@ -1623,6 +1638,7 @@ class NetworkNameDto {
 
   const NetworkNameDto({
     required this.deviceHex,
+    required this.keepsFiles,
     required this.code,
     required this.confirmed,
     this.approvedByHex,
@@ -1640,6 +1656,7 @@ class NetworkNameDto {
   @override
   int get hashCode =>
       deviceHex.hashCode ^
+      keepsFiles.hashCode ^
       code.hashCode ^
       confirmed.hashCode ^
       approvedByHex.hashCode ^
@@ -1659,6 +1676,7 @@ class NetworkNameDto {
       other is NetworkNameDto &&
           runtimeType == other.runtimeType &&
           deviceHex == other.deviceHex &&
+          keepsFiles == other.keepsFiles &&
           code == other.code &&
           confirmed == other.confirmed &&
           approvedByHex == other.approvedByHex &&
@@ -2230,10 +2248,11 @@ class SessionOpenDto {
           defaultChatIdHex == other.defaultChatIdHex;
 }
 
-/// A setting of one chat. At most one of the last three is set: a choice of
-/// `alert` that was taken back has none.
+/// Without a chat this is the private Discord writer. A withdrawn choice
+/// of writer or alert has no value.
 class SettingBodyDto {
-  final String chatIdHex;
+  final String? chatIdHex;
+  final String? discordMe;
   final AlertLevelDto? alert;
   final bool? dimmed;
 
@@ -2241,7 +2260,8 @@ class SettingBodyDto {
   final PlatformInt64? read;
 
   const SettingBodyDto({
-    required this.chatIdHex,
+    this.chatIdHex,
+    this.discordMe,
     this.alert,
     this.dimmed,
     this.read,
@@ -2249,7 +2269,11 @@ class SettingBodyDto {
 
   @override
   int get hashCode =>
-      chatIdHex.hashCode ^ alert.hashCode ^ dimmed.hashCode ^ read.hashCode;
+      chatIdHex.hashCode ^
+      discordMe.hashCode ^
+      alert.hashCode ^
+      dimmed.hashCode ^
+      read.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2257,6 +2281,7 @@ class SettingBodyDto {
       other is SettingBodyDto &&
           runtimeType == other.runtimeType &&
           chatIdHex == other.chatIdHex &&
+          discordMe == other.discordMe &&
           alert == other.alert &&
           dimmed == other.dimmed &&
           read == other.read;

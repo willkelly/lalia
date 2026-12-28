@@ -22,6 +22,110 @@ use crate::registry::{Failed, FeatureRegistry};
 /// The role in `ranks` of an entry whose record has no good copy.
 pub(crate) const UNREADABLE: i64 = -1;
 
+/// For a shown item with no withdrawal. Newest first; stop on a missing
+/// entry or as soon as the reader has its answer. True only at the end.
+pub(crate) fn creator_entries(
+    db: &Connection,
+    chat: AudienceId,
+    label: FeatureLabel,
+    item: &[u8],
+    (role, by): (usize, AuthorId),
+    through: i64,
+    mut visit: impl FnMut(RawEntryRow<'_>) -> bool,
+) -> Result<bool> {
+    let short = names::find(db, chat.as_bytes())?;
+    let number = names::find_item(db, item)?;
+    let tag = label.to_tag();
+    let mut ranks = db.prepare(
+        "SELECT nr,stamp,device,event FROM ranks INDEXED BY idx_rank_order WHERE chat=?1
+         AND generation=(SELECT generation FROM chats WHERE chat=?1)
+         AND feature=?2 AND item=?3 AND role=?4 AND bucket=?5 AND nr<=?6
+         ORDER BY stamp DESC,device DESC,event DESC",
+    )?;
+    let key = params![
+        chat.as_bytes(),
+        tag,
+        item,
+        i64::try_from(role)?,
+        encode(&by)?,
+        through
+    ];
+    let mut source = db.prepare(entry_rows!(
+        "",
+        "e.chat=?1 AND e.nr=?2 AND e.feature=?3 AND e.item=?4 AND e.mark=0"
+    ))?;
+    for hit in ranks.query_map(key, Hit::read)? {
+        let hit = hit?;
+        let row = source
+            .query_row(params![short, hit.nr, tag, number], |r| {
+                map_entry_row(db, r)
+            })
+            .optional()?
+            .flatten();
+        let Some(row) = row
+            .filter(|r| r.author == Some(by) && (r.device, r.event_id) == (hit.device, hit.event))
+        else {
+            return Ok(false);
+        };
+        if row.payload.is_none() || !visit(row.as_raw()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A missing or unreadable winner differs from an old edit with no field.
+pub(crate) fn winner<F: lalia_contract::FeatureDef>(
+    db: &Connection,
+    chat: AudienceId,
+    item: &[u8],
+    role: (usize, AuthorId),
+    named: impl Fn(&[u8]) -> Result<Option<bool>>,
+) -> Result<Option<Option<bool>>> {
+    let mut winner = None;
+    creator_entries(db, chat, F::LABEL, item, role, i64::MAX, |row| {
+        winner = named(row.payload).ok();
+        false
+    })?;
+    Ok(winner)
+}
+
+impl crate::CoreStore {
+    /// An old post mention can only keep calling if the winner still names me.
+    pub fn removed<F: lalia_contract::FeatureDef>(
+        &self,
+        chat: AudienceId,
+        item: &[u8],
+        role: (usize, AuthorId),
+        named: impl Fn(&[u8]) -> Result<Option<bool>>,
+    ) -> Result<bool> {
+        Ok(matches!(
+            winner::<F>(&self.conn, chat, item, role, named)?,
+            None | Some(Some(false))
+        ))
+    }
+
+    /// Only for a winning addition that would otherwise ring. An incomplete
+    /// history cannot establish that nobody has called this member before.
+    pub fn first_addition<F: lalia_contract::FeatureDef>(
+        &self,
+        chat: AudienceId,
+        item: &[u8],
+        role: (usize, AuthorId),
+        winner: i64,
+        named: impl Fn(&[u8]) -> Result<Option<bool>>,
+    ) -> Result<bool> {
+        let mut edits = 0;
+        let whole = creator_entries(&self.conn, chat, F::LABEL, item, role, i64::MAX, |row| {
+            edits += 1;
+            edits <= 256
+                && (edits != 1 || row.nr == winner)
+                && named(row.payload).is_ok_and(|names| names.unwrap_or(false) == (edits == 1))
+        })?;
+        Ok(whole && edits > 0)
+    }
+}
+
 pub(crate) struct History {
     pub rows: Vec<OwnedEntryRow>,
     // Only the reduced history needs separate scalars: a superseded or
@@ -120,6 +224,7 @@ pub(crate) fn failed_item(
         .optional()?
         .unwrap_or(last);
     Ok(Some(Projection {
+        recipients: None,
         view: ItemRowView {
             status: ItemStatus::Failed,
             stamp,

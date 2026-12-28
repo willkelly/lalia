@@ -6,6 +6,9 @@ library;
 import 'dart:math';
 import 'package:lalia/ui/model.dart' show filmPane;
 
+const samplePane =
+    'extension:123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0:sample:home';
+
 /// One thing that [by] did in [chat], on a line [on] or as a line of its own.
 class Deed {
   Deed(this.by, this.chat, this.at, this.what, {this.on});

@@ -183,6 +183,8 @@ pub(crate) trait Reason: std::fmt::Display {
 }
 impl Reason for lalia_node::PersonalRefuse {}
 impl Reason for lalia_node::FoldersRefuse {}
+#[cfg(feature = "installed-extensions")]
+impl Reason for lalia_node::sync::app_writer::AppRefuse {}
 /// What others write meanwhile goes into the note beside it.
 impl Reason for lalia_node::NoteRefuse {}
 /// Read marks have no reason of a feature.

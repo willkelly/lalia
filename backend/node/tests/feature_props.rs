@@ -285,6 +285,7 @@ fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> De
                     4 => {
                         tc.event("edit");
                         ChatPayload::Edit {
+                            mentioned_member_ids: None,
                             posted_time_ms,
                             target,
                             text: text(),
@@ -834,6 +835,7 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
                     lalia_contract::stamp_to_beat::<ChatFeature>(&item, &rows, None, author, &new)
                 };
                 let edit = ChatPayload::Edit {
+                    mentioned_member_ids: None,
                     target: key,
                     posted_time_ms: 0,
                     text: "new".into(),
@@ -1336,6 +1338,7 @@ fn shared_ids(tc: &TestCase) -> Vec<Delivery> {
             add(
                 id(device, 3),
                 ChatPayload::Edit {
+                    mentioned_member_ids: None,
                     posted_time_ms: at,
                     target,
                     text: format!("edited in {chat}"),
@@ -1397,6 +1400,7 @@ fn mutations(tc: &TestCase) -> Vec<Delivery> {
         inputs.push(chat(
             key(n),
             ChatPayload::Edit {
+                mentioned_member_ids: None,
                 posted_time_ms: at,
                 target: reply,
                 text,

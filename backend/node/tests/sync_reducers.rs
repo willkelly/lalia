@@ -97,6 +97,7 @@ fn hello(
         start,
         version: head.version,
         body_hash: head.hash,
+        capabilities: None,
     };
     assert_eq!(k.connected(h, &frame, 0).unwrap(), replaced);
     for &old in replaced {

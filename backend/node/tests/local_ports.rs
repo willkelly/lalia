@@ -15,7 +15,7 @@ use std::time::Duration;
 use iroh::endpoint::{QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use lalia_node::sync::Node;
-use lalia_node::sync::profile::{Member, Reach, Writer};
+use lalia_node::sync::profile::{Member, Opening, Reach, Writer};
 use lalia_node::voice::{
     Command, FilmId, Notice, Person, Pictures, Place, Press, Sign, Tile, View,
 };
@@ -62,6 +62,7 @@ async fn open_with(
             Some(roster.into()),
             Arc::new(lalia_node::SystemClock),
             screen,
+            Opening::Peer,
         )
         .await
         .unwrap()

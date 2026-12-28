@@ -38,6 +38,7 @@ import 'package:lalia/ui/model.dart'
         step,
         voiceSigns;
 import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/theme.dart';
 import 'package:lalia/ui/voice.dart' show VoiceRow;
 import 'package:lalia/ui/voice_audio.dart' show VoiceAudio;
 import 'package:lalia/ui/voice_menu.dart' show VoiceMenu;
@@ -2143,9 +2144,37 @@ void main() {
   }, variant: onLinux);
 
   testWidgets('long words leave the buttons where they are', (tester) async {
+    await tester.runAsync(loadFontsForPictures);
     final core = StagedVoice();
     final app = await pumpApp(tester, core: core, size: const Size(1280, 800));
     core.out.add(network(_chats));
+    final host = tester.platformDispatcher;
+    addTearDown(host.clearPlatformBrightnessTestValue);
+    for (final (width, brightness) in [
+      (1100, Brightness.light),
+      (320, Brightness.dark),
+    ]) {
+      host.platformBrightnessTestValue = brightness;
+      tester.view.physicalSize = Size(width.toDouble(), 480);
+      for (final (state, words, color) in [
+        (VoiceOutgoingDto.alone, 'Nobody else here', Lalia.text),
+        (VoiceOutgoingDto.noConnection, 'No connection', Lalia.warning),
+        (VoiceOutgoingDto.stopped, 'Sound stopped', Lalia.warning),
+        (VoiceOutgoingDto.sending, 'Sending', Lalia.accent),
+      ]) {
+        core.told.add(inVoice(_general, outgoing: state));
+        await tester.pumpAndSettle();
+        final line = find.textContaining(words);
+        expect(tester.widget<Text>(line).style?.color, color);
+        expect(byId('voice:leave').hitTestable(), findsOneWidget);
+        if (color == Lalia.warning) {
+          await tester.runAsync(
+            () => picture(tester, 'mic-${state.name}-$width'),
+          );
+        }
+      }
+    }
+    tester.view.physicalSize = const Size(1280, 800);
     Future<Rect> leave(Sound sound) async {
       app.dispatch(
         VoiceTold(

@@ -44,6 +44,8 @@ def fixtures(folder):
     if hashlib.sha256(example).hexdigest() != "d837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c":
         sys.exit("Review the signed example")
     (folder / "example.lalia").write_bytes(example)
+    signed_list = (passive.ROOT / "backend/release/vectors/list.txt").read_bytes()
+    (folder / "list.lalia").write_bytes(signed_list + (HERE / "list.wat").read_bytes())
 
     # Another disposable publisher signs the very same component. Neither
     # its package nor a mismatched signature may reach the launcher.
@@ -73,17 +75,28 @@ def check(worker, pin):
         app = folder / "lalia-app"
         fixtures(folder)
         compile_caller(setup, passive.artifacts("test-support"), prepare=True)
-        subprocess.run([setup], cwd=folder, check=True)
+        subprocess.run([setup, "--with-list"], cwd=folder, check=True)
         shutil.copy(worker, folder / "spare")
         if digest(folder / "spare") != pin:
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
         compile_caller(app, passive.build(passive.INSTALLED))
-        for action in ("install", "replace", "remove"):
-            if action == "remove":
+        for mode in ("drawing", "reducing"):
+            if mode == "reducing":
+                # Exercise the second signed interface with its own publisher
+                # and fresh profile. Keep the original drawing fixture intact.
                 (folder / worker.name).unlink()
-            subprocess.run([app, action], cwd=folder, check=True)
-            print(f"Saved example: {action} passed", flush=True)
+                (folder / "profile").rename(folder / "first-profile")
+                (folder / "downloads").rename(folder / "first-downloads")
+                header = passive.ROOT / "backend/release/vectors/reducing-list.txt"
+                (folder / "list.lalia").write_bytes(
+                    header.read_bytes() + (HERE / "reducing-list.wat").read_bytes())
+                subprocess.run([setup, "--with-list"], cwd=folder, check=True)
+            for action in ("install", "replace", "remove"):
+                if action == "remove":
+                    (folder / worker.name).unlink()
+                subprocess.run([app, action, mode], cwd=folder, check=True)
+                print(f"Saved example: {action} passed ({mode})", flush=True)
 
 
 if __name__ == "__main__":

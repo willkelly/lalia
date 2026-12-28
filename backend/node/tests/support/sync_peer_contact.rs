@@ -79,6 +79,7 @@ impl Post {
         let token = store.chat_token(a);
         let (answer, envelope, changes) = store.execute_command_tx::<ChatFeature, _>(
             &self.request,
+            lalia_core::tx::CommandSource::Ordinary,
             &[],
             &actor,
             self.now,

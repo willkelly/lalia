@@ -81,8 +81,10 @@ impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
     type Refuse = &'static str;
     const LABEL: FeatureLabel = F::LABEL;
     const VIEW_VERSION: u32 = F::VIEW_VERSION.wrapping_add(READS as u32);
+    const EXTENDS_VIEW: Option<u32> = if READS { None } else { F::EXTENDS_VIEW };
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = F::REDUCTION;
     const SHOWS_WITHOUT_CREATE: bool = F::SHOWS_WITHOUT_CREATE;
+    const COUNTS_CREATES: bool = F::COUNTS_CREATES;
     const WRITES_FOLLOW: bool = F::WRITES_FOLLOW;
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = F::SUMMARY_EFFECT;
 
@@ -91,6 +93,12 @@ impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
             return F::aim(&without_field(payload));
         }
         F::aim(payload)
+    }
+    fn count(decoded: &Self::Decoded) -> Option<i64> {
+        F::count(decoded)
+    }
+    fn who(entry: &ItemEntry<'_, Self::Decoded>) -> lalia_contract::WriteWho {
+        F::who(entry)
     }
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
         F::start(create)
@@ -101,6 +109,22 @@ impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
     fn show(state: &Self::State, local: Option<AuthorId>) -> ItemRowView {
         F::show(state, local)
     }
+    fn recipients(state: &Self::State, local: AuthorId) -> Option<lalia_contract::Recipients> {
+        F::recipients(state, local)
+    }
+    fn writer(data: &[u8]) -> Option<(u64, Option<String>)> {
+        F::writer(data)
+    }
+    fn files(state: &Self::State) -> Vec<lalia_contract::FileRef> {
+        F::files(state)
+    }
+    fn file_names(data: &[u8]) -> Option<Vec<String>> {
+        F::file_names(data)
+    }
+    fn view_fingerprint(view: &ItemRowView) -> [u8; 32] {
+        F::view_fingerprint(view)
+    }
+    // The test writes prepared bytes with their own time, without a grant or a lookup of originals.
     fn command_op(_: &Payload) -> &'static str {
         "later"
     }
@@ -200,6 +224,7 @@ fn on_poll(wrong: bool) -> &'static [u8] {
 #[derive(Clone, Copy)]
 pub struct AppWrite {
     pub root: Option<lalia_proto::app::Root>,
+    pub target: Option<lalia_proto::app::Root>,
     pub stamp: i64,
     pub size: usize,
     pub shape: Shape,
@@ -207,6 +232,20 @@ pub struct AppWrite {
 
 impl AppWrite {
     fn payload(self) -> Payload {
+        if let Some(target) = self.target {
+            // A format-1 Set from another program. Unlike a local click,
+            // it may name a missing or displaced operation.
+            return encode(&lalia_proto::app::Operation {
+                stamp_ms: self.stamp,
+                package: &[[7; 32].as_slice(), b"a-1"].concat(),
+                format: 1,
+                kind: 2,
+                body: &encode(&(target, true)).unwrap(),
+                root: self.root,
+                cause: Some(lalia_proto::app::Cause::Click),
+            })
+            .unwrap();
+        }
         let reference = self.root.map(|root| {
             let message = MessageRef {
                 device: root.device,
@@ -225,7 +264,7 @@ impl AppWrite {
 }
 
 impl Kit {
-    pub(super) async fn app_entry(&mut self, p: &Peer, id: Id, op: AppWrite) -> Written {
+    pub(super) async fn app_entry(&mut self, p: &Peer, id: Id, op: &AppWrite) -> Written {
         let value = op.payload();
         let item = Some(Key(id.0, FeatureLabel::App, app::key(id.1, &value)));
         let w = Written {
@@ -458,6 +497,7 @@ impl Kit {
                 }
                 HALF_EDIT | EDIT => {
                     let edit = ChatPayload::Edit {
+                        mentioned_member_ids: None,
                         posted_time_ms,
                         target: target.unwrap(),
                         text: format!("later {}", self.facts.len()),

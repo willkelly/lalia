@@ -422,6 +422,7 @@ fn windows(
                             entry: Some((d, e)),
                             client_id,
                             delivered: saved.delivered,
+                            recipients: None,
                         }
                     };
                     assert!(expected.insert((place, false, key), row).is_none());

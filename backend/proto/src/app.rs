@@ -1,30 +1,41 @@
 //! The encrypted payload of one App entry. Each operation is its own
 //! item. A reference names the exact signed original of another item.
-use crate::ids::{AudienceId, DeviceId, EntryHash, EventId};
+pub use crate::ids::EntryRef as Root;
 use crate::wire::{FIRST_IGNORABLE_KEY, decode, single_map, value};
 use minicbor::{Decode, Decoder, Encode};
 
+/// The author's device reports what prompted this operation. This says
+/// nothing about authority, the program used or whether a person acted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-pub struct Root {
+#[cbor(index_only)]
+pub enum Cause {
     #[n(0)]
-    pub audience: AudienceId,
+    Click,
     #[n(1)]
-    pub device: DeviceId,
-    #[n(2)]
-    pub event: EventId,
-    #[n(3)]
-    pub hash: EntryHash,
+    Trigger,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A view of the fields we understand. Relay the original, never a
+/// re-encoding of this view: it may have additional fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode)]
+#[cbor(map)]
 pub struct Operation<'a> {
+    #[n(0)]
     pub stamp_ms: i64,
     /// Public key bytes and ASCII name. This is a name, never authority.
+    #[cbor(n(2), with = "minicbor::bytes")]
     pub package: &'a [u8],
+    #[n(3)]
     pub format: u32,
+    #[n(4)]
     pub kind: u32,
+    #[cbor(n(5), with = "minicbor::bytes")]
     pub body: &'a [u8],
+    #[n(6)]
     pub root: Option<Root>,
+    /// Missing and unrecognized statements are both unspecified.
+    #[n(32)]
+    pub cause: Option<Cause>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +52,7 @@ pub fn read(payload: &[u8]) -> Read<'_> {
         return Read::Damaged(None);
     };
     let mut fields = [None; 7];
+    let mut cause = None;
     let mut d = Decoder::new(payload);
     // single_map checked the entire map, including key types and uniqueness.
     if d.map().is_err() {
@@ -54,7 +66,9 @@ pub fn read(payload: &[u8]) -> Read<'_> {
         if value(&mut d).is_none() {
             return Read::Damaged(None);
         }
-        if let Ok(i) = usize::try_from(key)
+        if key == 32 {
+            cause = decode(&payload[start..d.position()]).ok();
+        } else if let Ok(i) = usize::try_from(key)
             && let Some(slot) = fields.get_mut(i)
         {
             *slot = Some(&payload[start..d.position()]);
@@ -97,6 +111,7 @@ pub fn read(payload: &[u8]) -> Read<'_> {
             kind: decode(fields[4]?).ok()?,
             body: Decoder::new(fields[5]?).bytes().ok()?,
             root,
+            cause,
         })
     };
     parse().map_or(Read::Damaged(stamp), Read::Known)

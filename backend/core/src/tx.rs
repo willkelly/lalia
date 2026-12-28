@@ -361,6 +361,7 @@ pub(crate) fn commit_tx_plan_inner(
     let before = tx.raw().total_changes();
     let mut changes = Changes::new(view_version, registry);
     changes.writers.active = wakes.writers.get_mut().active;
+    changes.watch_edits = wakes.watch_edits;
     let pending = sync.apply(tx, plan, &mut changes, &mut res.sync)?;
     if pending.skip {
         // Nothing of this plan is saved, also not `own_after`. Without a
@@ -400,7 +401,12 @@ pub(crate) fn commit_tx_plan_inner(
             "DELETE FROM chat_access WHERE chat=?1"
         };
         // Every file of the chat may be used again, or may not any more.
-        changes.files |= tx.execute(sql, [chat.as_bytes()])? > 0;
+        if tx.execute(sql, [chat.as_bytes()])? > 0 {
+            changes.files = true;
+            if access {
+                crate::house::rescan(tx, chat)?;
+            }
+        }
         if !access {
             crate::refold::abandon(tx, chat)?;
         }
@@ -495,20 +501,36 @@ pub(crate) fn refused<R>(error: &anyhow::Error) -> CommandRefusal<R> {
     }
 }
 
+/// The writer holds the grant through staging. An expired grant can use
+/// the ordinary input to recover a receipt, never to sign another entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommandSource {
+    Ordinary,
+    Granted,
+}
+
 impl crate::CoreStore {
-    /// ONE shared generic `T2` command transaction (`structure-gate.md` §2 & §6, `S1`/`S2b-d`):
-    /// executes ALL 6 T2 checks -> `decide` -> calls `stage_envelope(event_id, &payload, author_seq)`
-    /// ONLY AFTER checks + `decide` pass -> commits via the SAME `commit_tx_plan_inner` in ONE tx!
+    /// The shared T2 command transaction. Stage only after all six checks
+    /// and `decide`, then commit the entry and receipt together.
     /// `waiting` is as in [`TxPlan`]: it stays on this device and is no part of the fingerprint.
     pub fn execute_command_tx<F: FeatureDef, R>(
         &mut self,
         req: &CommandRequest<F::Command>,
+        source: CommandSource,
         waiting: &[u32],
         actor: &CommandActor,
         now_ms: i64,
         stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
     ) -> (CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult) {
-        match execute_command_tx_inner::<F, R>(self, req, waiting, actor, now_ms, stage_envelope) {
+        match execute_command_tx_inner::<F, R>(
+            self,
+            req,
+            source,
+            waiting,
+            actor,
+            now_ms,
+            stage_envelope,
+        ) {
             Ok(res) => res,
             Err(e) => (
                 CommandOutcome::Refused(refused(&e)),
@@ -540,6 +562,7 @@ fn prepare_command<F: FeatureDef>(
     wakes: &mut Wakes,
     local_author: Option<AuthorId>,
     req: &CommandRequest<F::Command>,
+    source: CommandSource,
     actor: &CommandActor,
     now_ms: i64,
 ) -> Result<Result<Ready, CommandOutcome<F::Refuse>>> {
@@ -614,6 +637,17 @@ fn prepare_command<F: FeatureDef>(
     if !sync.can_write(req.chat, actor.device) {
         return refuse(CommandRefusal::NoAccess);
     }
+    if F::NEEDS_GRANT != (source == CommandSource::Granted) {
+        return refuse(CommandRefusal::NoAccess);
+    }
+    if F::NEEDS_GRANT
+        && (req.explicit_event_id.is_some()
+            || req.base_nr.is_some()
+            || req.base_fingerprint.is_some()
+            || F::requested_time_ms(&req.command).is_some())
+    {
+        return refuse(CommandRefusal::NoAccess);
+    }
     if F::SUMMARY_EFFECT.is_some() && wakes.personal != Some(req.chat) {
         return refuse(CommandRefusal::NoAccess);
     }
@@ -621,9 +655,8 @@ fn prepare_command<F: FeatureDef>(
         return refuse(CommandRefusal::NoAccess);
     }
 
-    // T2 Step 3: `BUILD != READY` -> `NotOpenYet`, except for a new item. The
-    // parent of a reply, or the write to beat, may still be unread.
-    if !matches!(cmd_target, CommandTarget::New { .. })
+    // T2 Step 3: only an ordinary new item may bypass a rebuild.
+    if (F::NEEDS_GRANT || !matches!(cmd_target, CommandTarget::New { .. }))
         && let Some(run) = crate::rebuild::chat_run_state_conn(tx, req.chat)?
         && run.next.is_some()
     {
@@ -638,20 +671,32 @@ fn prepare_command<F: FeatureDef>(
     let reading = lalia_contract::clock_reading(now_ms);
     let mut context = CommandContext {
         actor,
+        originals: Vec::new(),
         stamp_ms: reading,
         sent_ms: requested.unwrap_or(reading),
         count: None,
     };
-    if matches!(
-        cmd_target,
-        CommandTarget::New { .. } | CommandTarget::NewOn(_)
-    ) {
+    if F::COUNTS_CREATES
+        && matches!(
+            cmd_target,
+            CommandTarget::New { .. } | CommandTarget::NewOn(_)
+        )
+    {
         let last = last_count(tx, req.chat, actor.device)?;
         let next = lalia_contract::next_count(now_ms, last);
         context.count = next.map(|now| Count { now, prev: last });
         if context.count.is_none() {
             return refuse(CommandRefusal::StampOverflow);
         }
+    }
+    for id in F::command_originals(&req.command) {
+        if id.audience != req.chat {
+            return refuse(CommandRefusal::NotFound);
+        }
+        let Some(payload) = crate::sync::winning_payload(tx, F::LABEL, id)? else {
+            return refuse(CommandRefusal::NotFound);
+        };
+        context.originals.push(payload);
     }
     let mut reader = crate::effective::Statements::new(tx);
     let mut history = None;
@@ -812,6 +857,9 @@ impl crate::CoreStore {
         command: &F::Command,
     ) -> Result<Vec<u8>, CommandRefusal<F::Refuse>> {
         let sign = || {
+            if F::NEEDS_GRANT || !F::command_originals(command).is_empty() {
+                return Err(CommandRefusal::NoAccess);
+            }
             let new = matches!(F::command_target(command), CommandTarget::New { .. });
             let time = F::requested_time_ms(command).filter(|_| new);
             let time = time.ok_or(CommandRefusal::Failed)?;
@@ -819,6 +867,7 @@ impl crate::CoreStore {
             let stamp_ms = stamp.ok_or(CommandRefusal::StampOverflow)?;
             let context = CommandContext {
                 actor,
+                originals: Vec::new(),
                 stamp_ms,
                 sent_ms: time,
                 count: None,
@@ -849,6 +898,7 @@ impl crate::CoreStore {
 fn execute_command_tx_inner<F: FeatureDef, R>(
     store: &mut crate::CoreStore,
     req: &CommandRequest<F::Command>,
+    source: CommandSource,
     waiting: &[u32],
     actor: &CommandActor,
     now_ms: i64,
@@ -867,6 +917,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             &mut store.wakes,
             local_author,
             req,
+            source,
             actor,
             now_ms,
         )
@@ -921,8 +972,12 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
             fingerprint: fingerprint.to_vec(),
         }),
         written,
-        waiting: waiting.to_vec(),
-        clear_draft: Some((F::LABEL, req.chat, target, req.action_id.clone())),
+        waiting: if F::NEEDS_GRANT {
+            vec![]
+        } else {
+            waiting.to_vec()
+        },
+        clear_draft: (!F::NEEDS_GRANT).then(|| (F::LABEL, req.chat, target, req.action_id.clone())),
         ..TxPlan::default()
     };
 

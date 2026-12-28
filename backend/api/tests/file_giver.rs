@@ -77,6 +77,7 @@ impl Peer {
             start: [2; 16],
             version,
             body_hash,
+            capabilities: None,
         };
         send.write_all(&hello.encode().unwrap()).await.unwrap();
         let mut notes = link.open_uni().await.unwrap();

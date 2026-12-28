@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use iroh_blobs::Hash;
 use iroh_blobs::store::{GcConfig, ProtectOutcome};
+use lalia_core::house::Stored;
 use lalia_proto::trust::SyncScope;
 use tokio::sync::oneshot;
 
@@ -49,6 +50,7 @@ impl NoRoom {
 /// What of the wanted files has room.
 struct Room {
     fit: Vec<(FileId, u64, Turn)>,
+    queue: Option<BTreeMap<FileId, u64>>,
     /// So much is to be given up for others of them.
     missing: u64,
     no_room: BTreeMap<FileId, Option<NoRoom>>,
@@ -101,6 +103,7 @@ impl State {
         }
         in_use.extend(self.store.watched_files(&self.files.open_films())?);
         in_use.extend(self.store.lists_in_use()?);
+        in_use.extend(self.store.house_pins()?);
         Ok(in_use)
     }
 
@@ -162,7 +165,7 @@ impl Collection {
 /// to make room.
 #[derive(Default)]
 pub(super) struct Films {
-    open: Mutex<BTreeMap<FileKey, Weak<OpenFilm>>>,
+    pub(super) open: Mutex<BTreeMap<FileKey, Weak<OpenFilm>>>,
     pub closed: watch::Sender<()>,
 }
 
@@ -261,6 +264,13 @@ impl Files {
             let waits = view.faults.no_room.values().any(Option::is_none);
             (chosen, waits)
         };
+        // A paused House still reconciles a completion or withdrawal.
+        if self.house.is_some()
+            && let Err(fault) = self.settle_house(node).await
+        {
+            tracing::error!(error = ?fault.error(), "reconcile cancelled House transfers");
+            return None;
+        }
         let missing = match self.missing(node, chosen, waits).await {
             Ok(missing) => missing,
             Err(fault) => {
@@ -362,6 +372,30 @@ impl Files {
         Ok(stored)
     }
 
+    async fn settle_house(&self, node: &Node) -> Result<(), Fault> {
+        let mut hashes = node.file_input(|s| s.store.abandoned_house()).await?;
+        {
+            let exchange = self.exchange();
+            hashes.retain(|&hash| !exchange.fetching(hash));
+        }
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        self.store().await?.sync_db().await?;
+        let mut checked = Vec::new();
+        for hash in hashes {
+            let content = self.inventory_entry(hash).await?;
+            if let Stored::Complete(size) = content
+                && self.stored(hash).await? != Some(size)
+            {
+                return Err(anyhow::anyhow!("House file changed during sync").into());
+            }
+            checked.push((hash, content));
+        }
+        node.file_input(move |s| s.store.settle_house(checked))
+            .await
+    }
+
     async fn not_stored(&self, mut files: BTreeSet<BlobHash>) -> Result<BTreeSet<BlobHash>> {
         for hash in files.clone() {
             // The store always has the content of an empty file, and never
@@ -373,6 +407,70 @@ impl Files {
             }
         }
         Ok(files)
+    }
+
+    async fn inventory_entry(&self, of: BlobHash) -> Result<Stored> {
+        let hash = blob(of);
+        let blobs = self.store().await?.blobs();
+        Ok(match blobs.status(hash).await? {
+            BlobStatus::NotFound => Stored::Missing,
+            BlobStatus::Complete { size } if self.is_damaged(of, size) => {
+                locked(&self.view).collection.hollow.insert(of, size);
+                Stored::Damaged(size)
+            }
+            BlobStatus::Complete { size } => Stored::Complete(size),
+            BlobStatus::Partial { .. } => Stored::Partial(blobs.observe(hash).await?.total_bytes()),
+        })
+    }
+
+    /// Partial sizes in the store can describe a whole file even when
+    /// only its last piece came. Count the present ranges, clipping the
+    /// last piece only when we know its length.
+    pub(super) async fn inventory(
+        &self,
+        node: &Node,
+        exists: bool,
+    ) -> Result<lalia_core::house::Inventory, Fault> {
+        let mut absent = node.file_input(|s| s.store.house_pins()).await?;
+        absent.remove(&BlobHash::from_bytes(*Hash::EMPTY.as_bytes()));
+        let hashes = if exists {
+            self.store().await?.blobs().list().hashes().await?
+        } else {
+            Vec::new()
+        };
+        let mut counts = lalia_core::house::Inventory::default();
+        let mut pages = hashes.chunks(200);
+        loop {
+            let page = pages.next().unwrap_or_default();
+            let mut stored = Vec::new();
+            for &hash in page {
+                if hash == Hash::EMPTY {
+                    continue;
+                }
+                let of = BlobHash::from_bytes(*hash.as_bytes());
+                absent.remove(&of);
+                let content = self.inventory_entry(of).await?;
+                if matches!(content, Stored::Missing) {
+                    return Err(anyhow::anyhow!("missing file during House inventory").into());
+                }
+                stored.push((of, content));
+            }
+            if pages.len() == 0 {
+                while stored.len() < 200 {
+                    let Some(hash) = absent.pop_first() else {
+                        break;
+                    };
+                    stored.push((hash, Stored::Missing));
+                }
+            }
+            let last = pages.len() == 0 && absent.is_empty();
+            counts = node
+                .file_input(move |s| s.store.inventory_house(counts, stored, last))
+                .await?;
+            if last {
+                return Ok(counts);
+            }
+        }
     }
 
     /// Every file that the store has in full and undamaged.
@@ -423,10 +521,22 @@ impl Files {
         node: &Arc<Node>,
         rows: &[FileRow],
     ) -> Result<Vec<(FileId, u64, Turn)>, Fault> {
-        let Room { fit, no_room, .. } = self.room(node, rows).await?;
+        let Room {
+            fit,
+            no_room,
+            queue,
+            ..
+        } = self.room(node, rows).await?;
         let lacks = !no_room.is_empty();
         {
             let mut view = locked(&self.view);
+            if let Some(queue) = queue
+                && view.queue != queue
+            {
+                view.queue = queue;
+                view.queue_change = view.queue_change.wrapping_add(1);
+                self.view_changed();
+            }
             // Even if the same file still does not fit, the amount missing
             // can have changed without a change of any row or fetch.
             if view.faults.no_room != no_room {
@@ -461,10 +571,39 @@ impl Files {
         let mut wanted: Vec<(FileId, u64, Turn)> = Vec::new();
         let mut known = BTreeMap::new();
         let open = self.open_films();
-        for row in rows.iter().filter(|r| r.bytes == Bytes::Wanted) {
-            let turn = match open.contains(&row.key) {
-                true => Turn::Watched,
-                false => turn(&row.key),
+        let downloads = if let Some(house) = &self.house {
+            Some(if house.downloads.load(Ordering::Acquire) {
+                node.file_input(|s| s.store.house_downloads())
+                    .await?
+                    .into_iter()
+                    .map(|(chat, hash, size)| (FileId { chat, hash }, size))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            })
+        } else {
+            None
+        };
+        let mut stored = BTreeSet::new();
+        for row in rows {
+            let turn = if let Some(allowed) = &downloads
+                && row.key.feature == FeatureLabel::Chat
+            {
+                if !matches!(row.bytes, Bytes::Wanted | Bytes::Local)
+                    || allowed.get(&id(row)) != Some(&row.file.size)
+                {
+                    continue;
+                }
+                if row.stored {
+                    stored.insert(row.file.hash);
+                }
+                Turn::House
+            } else if row.bytes != Bytes::Wanted {
+                continue;
+            } else if open.contains(&row.key) {
+                Turn::Watched
+            } else {
+                turn(&row.key)
             };
             let at = *known.entry(id(row)).or_insert(wanted.len());
             match wanted.get_mut(at) {
@@ -488,12 +627,26 @@ impl Files {
                 .await?;
             let mut free = self.free_room(node).await;
             let mut come = come.into_iter();
-            wanted.retain(|&(file, size, _)| {
-                let needed = size.saturating_sub(come.next().unwrap_or_default());
-                let lacks = lacks(needed, free);
-                // One that has begun is never stopped for this.
-                if lacks == 0 || matches!(self.exchange().moment(file), Moment::Fetching(_)) {
-                    free = free.saturating_sub(needed);
+            let mut charged = BTreeMap::new();
+            wanted.retain(|&(file, size, turn)| {
+                let mut needed = size.saturating_sub(come.next().unwrap_or_default());
+                if turn == Turn::House && stored.contains(&file.hash) {
+                    needed = 0;
+                }
+                // The exchange downloads one copy per hash. An alias can
+                // have a different number of pieces accounted for.
+                let prior = charged.get(&file.hash).copied().unwrap_or(0);
+                let extra = needed.saturating_sub(prior);
+                let lacks = lacks(extra, free);
+                // An interactive download already in progress gets to finish.
+                if lacks == 0
+                    || self.house.is_none()
+                        && matches!(self.exchange().moment(file), Moment::Fetching(_))
+                {
+                    free = free.saturating_sub(extra);
+                    if turn == Turn::House && needed > prior {
+                        charged.insert(file.hash, needed);
+                    }
                     return true;
                 }
                 // The next run gives it up too.
@@ -515,6 +668,7 @@ impl Files {
         }
         Ok(Room {
             fit: wanted,
+            queue: downloads,
             missing,
             no_room,
         })
@@ -563,7 +717,7 @@ impl Files {
             Ok(Ok(free)) => free,
             Ok(Err(error)) => {
                 tracing::error!(?error, "ask for the free room");
-                u64::MAX
+                if self.house.is_some() { 0 } else { u64::MAX }
             }
             Err(_) => 0,
         }

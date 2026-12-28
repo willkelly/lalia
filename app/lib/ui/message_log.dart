@@ -862,15 +862,22 @@ class _LogState extends State<Log> with _TranscriptSelection {
     widget.store.dispatch(Scrolled(widget.chat, atEnd: atEnd));
   }
 
-  /// Built rows extend beyond both edges of a lazy list. Only report the
-  /// last row in log order whose painted box intersects the viewport.
+  /// Each visible edit is seen independently. Only the last visible row
+  /// in log order can advance the ordinary writer marks.
   void _reportDisplay() {
     final s = widget.store.state;
-    if (!s.canReportDisplay(widget.chat) ||
+    if (!s.canReportEdits(widget.chat) ||
         _revision != s.core.rev ||
         ModalRoute.of(context)?.isCurrent == false) {
       return;
     }
+    widget.store.reportEdits([
+      for (final half in _tops)
+        for (final position in half.keys)
+          if (_onScreen(position, _scroll.position) != null)
+            _rows[_index[position]!],
+    ]);
+    if (!s.canReportDisplay(widget.chat)) return;
     for (final row in s.core.rows.reversed) {
       if (row.chat != widget.chat || s.endAt(row) == null) continue;
       if (_onScreen(_position(row), _scroll.position) == null) continue;

@@ -59,6 +59,19 @@ fixed_id!(
     "Stable typed identifier for a channel, DM, or personal audience (leading byte declares kind)."
 );
 
+/// The exact signed version of an entry, even if another version wins later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct EntryRef {
+    #[n(0)]
+    pub audience: AudienceId,
+    #[n(1)]
+    pub device: DeviceId,
+    #[n(2)]
+    pub event: EventId,
+    #[n(3)]
+    pub hash: EntryHash,
+}
+
 /// Leading byte tag for channel `AudienceId`s.
 pub const AUDIENCE_TAG_CHANNEL: u8 = 0x00;
 /// Leading byte tag for 1:1 direct DM `AudienceId`s.

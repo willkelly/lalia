@@ -79,7 +79,7 @@ fn inspect(path: &Path, name: &str) -> io::Result<Contents> {
         }
         Err(e) => return Err(e),
     };
-    let reason = match package::open(&bytes) {
+    let reason = match super::verify(&bytes) {
         Ok(p) if p.name == name => return Ok(Contents::Installed(Details::from(p))),
         Ok(_) => Damage::WrongSlot,
         Err(_) => Damage::Invalid,

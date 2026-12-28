@@ -1,17 +1,35 @@
 //! Only a checked, still-current saved attachment can reach publication.
 use super::super::recovery::Slot;
 use super::{Details, Dialog, Pending, Proposal, Review};
+use crate::api::extension_window::ExtensionViewDto;
+use crate::api::extensions::drawing::{Preview, Tree};
 use lalia_highlight_desktop::{Installed, Preparation};
+use lalia_release::package::Interface;
 use std::io;
 use std::sync::{Arc, Weak};
 
 // SHA-256 of the complete signed file, including the publisher and signature.
-pub(super) const PIN: &str = "d837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c";
+impl Details {
+    pub(super) fn pinned(&self) -> bool {
+        let expected = match self.interface {
+            Interface::Highlight => {
+                "d837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c"
+            }
+            Interface::Drawing => {
+                "f2e672f83153dd4257a0fb781568d74046f492ec032a421989c0eeb049ec5a33"
+            }
+            Interface::Reducing => {
+                "8ea1265f511a94cfaf2588e8a36d399dbe991e201b49d345b842a846c0e9dab9"
+            }
+        };
+        hex::encode(self.pin) == expected
+    }
+}
 
 impl Proposal {
     pub(crate) fn offered(&self) -> bool {
         self.incoming.as_ref().is_some_and(|new| {
-            hex::encode(new.pin) == PIN
+            new.pinned()
                 && self
                     .current
                     .as_ref()
@@ -64,14 +82,24 @@ impl ChangeError {
 impl Dialog {
     pub(crate) fn verified(&self, expected: &Details) -> io::Result<Details> {
         let copy = Details::from(&self.library.installed(&expected.name)?);
-        if copy != *expected || hex::encode(copy.pin) != PIN {
+        if copy != *expected || !copy.pinned() {
             return Err(expired());
         }
         Ok(copy)
     }
 
-    /// Only the whole-file pin selects the runnable copy. Never pick the
-    /// first directory entry or infer absence from an incomplete listing.
+    /// The disposable trial has one grant. Never install a second runnable
+    /// example while it would be unreachable through Settings.
+    fn check_slot(&self, incoming: &Details) -> io::Result<()> {
+        let listing = self.library.status()?;
+        if listing.more || listing.slots.iter().any(|slot| {
+            matches!(slot, Slot::Installed(other) if other.name != incoming.name && other.pinned())
+        }) {
+            return Err(expired());
+        }
+        Ok(())
+    }
+
     pub(crate) fn settings(&mut self, id: u64) -> io::Result<Option<(Details, Option<u64>)>> {
         self.revoke();
         let listing = self.status()?;
@@ -79,7 +107,7 @@ impl Dialog {
         let mut other = None;
         for slot in listing.slots {
             match slot {
-                Slot::Installed(copy) if hex::encode(copy.pin) == PIN => {
+                Slot::Installed(copy) if copy.pinned() => {
                     self.pending = Some(Pending::Settings(id, copy.clone()));
                     return Ok(Some((copy, Some(id))));
                 }
@@ -154,9 +182,10 @@ impl Dialog {
             (Some(review), Some(new), old) if expected.posted_by.is_some() => {
                 let previous = old.map(|details| details.pin);
                 let package = review.details();
-                if hex::encode(package.pin) != PIN {
+                if package.pin != new.pin || !new.pinned() {
                     return Err(io::Error::other("only the supplied example can run").into());
                 }
+                self.check_slot(&new)?;
                 self.library.destination(&package, new.pin, previous)?;
                 // Only the pending decision owns this identity. An old
                 // button retained by the caller cannot keep it alive.
@@ -216,13 +245,35 @@ impl Check {
         self.current()?;
         let image = Installed::prepare().map_err(ChangeError::Worker)?;
         self.current()?;
-        let mut worker = image
-            .start(self.review.details().component)
-            .map_err(|why| ChangeError::Check(io::Error::other(why)))?;
-        let result = super::super::exercise(|text, names, answers, deadline| {
-            self.current()?;
-            worker.filter(text, names, answers, deadline)
-        });
+        let package = self.review.details();
+        let mut worker = match package.interface {
+            Interface::Highlight => image.start(package.component),
+            Interface::Drawing => image.drawing(package.component),
+            Interface::Reducing => image.reducing(package.component),
+        }
+        .map_err(|why| ChangeError::Check(io::Error::other(why)))?;
+        let result = match package.interface {
+            Interface::Highlight => super::super::exercise(|text, names, answers, deadline| {
+                self.current()?;
+                worker.filter(text, names, answers, deadline)
+            }),
+            Interface::Drawing | Interface::Reducing => self.current().and_then(|()| {
+                let mut preview = Preview::default();
+                preview.expose(
+                    1,
+                    Some(ExtensionViewDto {
+                        width: 320,
+                        height: 240,
+                        scale: 1000,
+                        dark: false,
+                        focused: false,
+                    }),
+                );
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+                let bytes = worker.draw(preview.request().unwrap().bytes, deadline)?;
+                Tree::read(&bytes, &[]).map(|_| ()).map_err(|_| expired())
+            }),
+        };
         worker.shutdown().map_err(ChangeError::Check)?;
         result.map_err(ChangeError::Check)?;
         Ok(Checked(self))

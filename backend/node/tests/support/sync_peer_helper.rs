@@ -185,6 +185,7 @@ pub(super) fn draw(base: &[Change], tc: &hegel::TestCase) -> Option<Vec<Step>> {
             | Change::LoseFiles(_)
             | Change::Overtake(_)
             | Change::Later(_)
+            | Change::Click(_)
             | Change::Closing(_)
             | Change::Voice(..) => Step::Drain,
         });

@@ -134,6 +134,14 @@ pub(super) fn saved_hour(value: Option<i64>) -> Result<Option<Hour>> {
         .transpose()
 }
 
+macro_rules! winning_entry {
+    () => {
+        " FROM entries e INDEXED BY idx_entries_event JOIN sync_records r ON r.record_no=e.record
+          WHERE e.chat=(SELECT short FROM names WHERE id=?1) AND e.device=(SELECT short FROM names WHERE id=?2)
+            AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0"
+    };
+}
+
 /// The record that an entry names: the version of the event that counts.
 pub(crate) fn winner(
     db: &Connection,
@@ -143,13 +151,66 @@ pub(crate) fn winner(
 ) -> Result<Option<i64>> {
     Ok(db
         .query_row(
-            "SELECT r.record_no FROM entries e INDEXED BY idx_entries_event JOIN sync_records r ON r.record_no=e.record
-             WHERE e.chat=(SELECT short FROM names WHERE id=?1) AND e.device=(SELECT short FROM names WHERE id=?2)
-               AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0",
+            concat!("SELECT r.record_no", winning_entry!()),
             params![a.as_bytes(), device.as_bytes(), event.as_bytes()],
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// A marked record can be either the post or an edit of it. An ordinary
+/// post has no edits and a superseded record has no live entry.
+pub(super) fn damaged_message(
+    db: &Connection,
+    chat: AudienceId,
+    row: &Record,
+) -> Result<Option<(Vec<u8>, i64)>> {
+    let Some(event) = row.event else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            concat!(
+                "SELECT e.item,e.nr",
+                winning_entry!(),
+                " AND e.feature=?4 AND r.record_no=?5 AND e.item IS NOT NULL"
+            ),
+            params![
+                chat.as_bytes(),
+                row.signer.as_bytes(),
+                event.as_bytes(),
+                FeatureLabel::Chat.to_tag(),
+                row.n
+            ],
+            |r| Ok((names::item_key(db, r.get(0)?)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+pub(crate) fn winning_payload(
+    db: &Connection,
+    label: FeatureLabel,
+    id: lalia_proto::ids::EntryRef,
+) -> Result<Option<Vec<u8>>> {
+    Ok(db
+        .query_row(
+            concat!(
+                "SELECT ",
+                original::content_columns!(),
+                winning_entry!(),
+                " AND e.feature=?4 AND r.id=?5"
+            ),
+            params![
+                id.audience.as_bytes(),
+                id.device.as_bytes(),
+                id.event.as_bytes(),
+                label.to_tag(),
+                id.hash.as_bytes()
+            ],
+            |r| original::content(db, r, 0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub(super) fn winner_id(
@@ -158,14 +219,13 @@ pub(super) fn winner_id(
     device: DeviceId,
     event: EventId,
 ) -> Result<Option<EntryHash>> {
-    let Some(n) = winner(db, a, device, event)? else {
-        return Ok(None);
-    };
-    Ok(Some(db.query_row(
-        "SELECT id FROM sync_records WHERE record_no=?",
-        [n],
-        |r| Ok(EntryHash::from_bytes(r.get(0)?)),
-    )?))
+    Ok(db
+        .query_row(
+            concat!("SELECT r.id", winning_entry!()),
+            params![a.as_bytes(), device.as_bytes(), event.as_bytes()],
+            |r| Ok(EntryHash::from_bytes(r.get(0)?)),
+        )
+        .optional()?)
 }
 
 impl Read<'_> {

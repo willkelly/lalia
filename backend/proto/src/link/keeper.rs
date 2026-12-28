@@ -179,6 +179,7 @@ impl Peer {
 #[derive(Debug)]
 pub struct Keeper {
     local: DeviceId,
+    capabilities: Option<super::Capabilities>,
     pub(super) network: NetworkId,
     start: [u8; 16],
     roster: Option<RosterState>,
@@ -210,6 +211,7 @@ impl Keeper {
     pub fn new(local: DeviceId, network: NetworkId, start: [u8; 16]) -> Self {
         Self {
             local,
+            capabilities: None,
             network,
             start,
             roster: None,
@@ -220,6 +222,10 @@ impl Keeper {
             runs: 0,
             stopped: false,
         }
+    }
+
+    pub fn declare(&mut self, capabilities: super::Capabilities) {
+        self.capabilities = Some(capabilities);
     }
 
     pub(super) fn head(&self) -> Option<(u64, [u8; 32])> {
@@ -452,6 +458,7 @@ impl Keeper {
             start: self.start,
             version,
             body_hash,
+            capabilities: self.capabilities.clone(),
         })
     }
 

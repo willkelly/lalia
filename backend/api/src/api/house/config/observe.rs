@@ -13,12 +13,20 @@ pub(super) fn local(
         .map_err(|_| invalid("service"))?;
     let client = ServiceClient::new(&format!("http://127.0.0.1:{local}"), PATIENCE)
         .map_err(|_| invalid("service"))?;
-    let reach = profile::choose_reach(true, |name| match name {
+    let mut reach = profile::choose_reach(true, |name| match name {
         "LALIA_V2_PORT" => Some(port.to_string()),
         "LALIA_V2_PEER_PORTS" => std::env::var(name).ok(),
         _ => None,
     })
     .map_err(|_| invalid("port"))?;
+    if let Reach::Local { port, peers } = &mut reach
+        && std::env::var_os("LALIA_TEST_HOUSE_ANY_PORT").is_some()
+    {
+        if peers.iter().any(|peer| !peer.ip().is_loopback()) {
+            return Err(invalid("port"));
+        }
+        *port = Some(0);
+    }
     Ok(Some((client, reach)))
 }
 

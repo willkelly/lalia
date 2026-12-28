@@ -404,7 +404,13 @@ impl State {
     pub(super) fn authority_changed(&mut self, roster_changed: bool) {
         let read = self.store.sync().expect("sync store");
         let trust = read.trust();
+        self.app_grant.observe(trust, self.local);
         let roster = trust.roster();
+        if roster_changed {
+            self.keeping.retain(|&peer| {
+                roster.is_device_active(self.local) && network::is_house(roster, peer)
+            });
+        }
         if roster_changed && let Some(run) = self.recovery_run.upgrade() {
             run.observe(roster, self.local);
         }

@@ -373,7 +373,6 @@ class VoiceBar extends StatelessWidget {
     final voice = s.voice;
     final mine = voice?.mine;
     final people = voice?.together ?? const [];
-    final on = s.mic == MicShown.sending;
     final noSpeaker =
         s.waitsForSpeaker && mine?.sound == VoiceSoundDto.starting;
     final width = MediaQuery.sizeOf(context).width;
@@ -502,7 +501,7 @@ class VoiceBar extends StatelessWidget {
                             'Waiting for others',
                           ?problem,
                         ].join(' · '),
-                        color: on ? Lalia.accent : null,
+                        color: micColor(s),
                       ),
                     ),
                   ),

@@ -2,9 +2,10 @@
 use super::alerts::{Ask, Unread};
 use super::*;
 use crate::link_io::Route;
-use lalia_contract::{CommandRequest, DraftRecord};
+use lalia_contract::{CommandRequest, DraftRecord, WindowRow};
+use lalia_features::{PersonalFeature, personal::DISCORD_ME};
 use lalia_proto::ids::MemberId;
-use lalia_proto::personal::AlertLevel;
+use lalia_proto::personal::{AlertLevel, PersonalPayload, Setting};
 use lalia_proto::roster::{RosterState, audience_kind_of};
 use lalia_proto::sync_gate::FeatureLabel;
 
@@ -22,11 +23,13 @@ pub struct TimelineToken {
     pub chat: u64,
     // The same version may be replaced by a different winning head.
     head: Option<[u8; 32]>,
+    writer: Option<u64>,
 }
 
 pub struct Window {
     pub page: WindowPage,
     pub directory: Directory,
+    pub(super) links: discord::Links,
 }
 
 #[derive(Clone)]
@@ -125,6 +128,8 @@ pub struct Channel {
 #[derive(Default)]
 pub struct ChatList {
     pub channels: Vec<Channel>,
+    /// The member's private choice, only while Personal is ready.
+    pub discord_me: Option<u64>,
     /// For channels without a choice of their own. Absent while the settings
     /// are prepared.
     pub channel_alert: Option<AlertLevel>,
@@ -140,11 +145,12 @@ pub struct Channels {
     pub revision: u64,
     /// Changes that can invalidate a hit already on the screen.
     pub history: BTreeMap<AudienceId, TimelineToken>,
-    /// Read marks can advance without changing the summary of any chat.
-    pub personal: Option<(AudienceId, u64)>,
+    /// Writer marks and local edit reads can advance without a new summary.
+    pub marks: (Option<(AudienceId, u64)>, u64),
     pub tokens: BTreeMap<AudienceId, TimelineToken>,
     pub directory: Directory,
     pub routes: BTreeMap<DeviceId, Route>,
+    pub keeping: BTreeSet<DeviceId>,
     /// How often our relays have refused this device since one admitted it. A
     /// removed one is refused for ever. That is no proof: while the service is
     /// silent, they also refuse a device that they do not remember.
@@ -234,14 +240,15 @@ impl Node {
             .collect();
         Ok(Channels {
             revision: s.store.state_rev(),
-            history: s.history(),
-            personal: s.personal_token(),
+            history: s.history(list.discord_me),
+            marks: s.marks_token(),
             tokens: shown
                 .iter()
-                .map(|&a| (a, s.timeline_token(a).expect("sync store")))
+                .map(|&a| (a, s.token(a, list.discord_me)))
                 .collect(),
             directory: s.directory(),
             routes,
+            keeping: s.keeping.clone(),
             relay_refusals: s.devices.relay_refusals,
             list,
             problem,
@@ -309,29 +316,37 @@ impl Node {
 }
 
 impl State {
-    pub(super) fn history(&self) -> BTreeMap<AudienceId, TimelineToken> {
+    pub(super) fn history(&self, writer: Option<u64>) -> BTreeMap<AudienceId, TimelineToken> {
         let head = self.directory().trust.roster().body_hash();
         self.store
             .listed_chats()
             .iter()
             .map(|&a| {
                 let chat = self.store.history_token(a);
-                (a, TimelineToken { chat, head })
+                (a, TimelineToken { chat, head, writer })
             })
             .collect()
     }
 
-    pub(super) fn personal_token(&self) -> Option<(AudienceId, u64)> {
-        self.store
+    pub(super) fn marks_token(&self) -> (Option<(AudienceId, u64)>, u64) {
+        let personal = self
+            .store
             .personal_audience()
-            .map(|a| (a, self.store.chat_token(a)))
+            .map(|a| (a, self.store.chat_token(a)));
+        (personal, self.store.seen_token())
     }
 
-    pub(super) fn timeline_token(&self, a: AudienceId) -> Result<TimelineToken> {
-        Ok(TimelineToken {
+    pub(super) fn timeline_token(&mut self, a: AudienceId) -> Result<TimelineToken> {
+        let writer = self.discord_me()?.map(|(id, _)| id);
+        Ok(self.token(a, writer))
+    }
+
+    fn token(&self, a: AudienceId, writer: Option<u64>) -> TimelineToken {
+        TimelineToken {
             chat: self.store.chat_token(a),
-            head: self.store.sync()?.trust().roster().body_hash(),
-        })
+            head: self.directory().roster().body_hash(),
+            writer,
+        }
     }
 
     pub(super) fn directory(&self) -> Directory {
@@ -355,10 +370,81 @@ impl State {
             .or_else(|| self.work.problem())
     }
 
-    fn chat_list(&self, ask: &impl Fn(AudienceId) -> Ask) -> Result<ChatList> {
+    /// Read just the signed setting, even if the member has many read marks.
+    pub(super) fn discord_me(&mut self) -> Result<Option<(u64, i64)>, WindowReadError> {
+        let Some(personal) = self.store.personal_audience() else {
+            self.discord = None;
+            return Ok(None);
+        };
+        let token = (
+            personal,
+            self.store.chat_token(personal),
+            self.store.history_token(personal),
+        );
+        if let Some(choice) = &self.discord
+            && choice.token == token
+        {
+            return Ok(choice.value);
+        }
+        let read = |s: &mut Self| {
+            s.window_page::<PersonalFeature>(
+                personal,
+                Some(DISCORD_ME.as_bytes()),
+                WindowPart::Newest,
+                1,
+            )
+        };
+        let mut result = read(self);
+        // A withdrawal has already folded the remaining choices. A rebuild
+        // instead leaves the choice unknown, without hiding any channels.
+        if matches!(result, Err(WindowReadError::StoreIntegrity(_)))
+            && matches!(
+                self.worker
+                    .chat_status(&self.store, personal)
+                    .map_err(|e| WindowReadError::Store(e.to_string()))?,
+                ChatStatus::Ready { .. }
+            )
+        {
+            result = read(self);
+        }
+        let page = match result {
+            Ok((page, true)) if matches!(page.status, ChatStatus::Ready { .. }) => page,
+            Ok(_) | Err(WindowReadError::StoreIntegrity(_)) => return Ok(None),
+            Err(error @ WindowReadError::Store(_)) => return Err(error),
+        };
+        let value = if let Some(WindowRow::Item {
+            view,
+            entry: Some(entry),
+            ..
+        }) = page.rows.first()
+        {
+            let payload: PersonalPayload = lalia_proto::wire::decode(&view.data)
+                .map_err(|e| WindowReadError::Store(e.to_string()))?;
+            let Setting::DiscordMe(writer) = payload.setting else {
+                return Err(WindowReadError::Store(
+                    "unexpected Discord writer setting".into(),
+                ));
+            };
+            // A losing choice can arrive after a post, even though the
+            // winner was in force when the post arrived.
+            let primary = self
+                .store
+                .entry_content(personal, PersonalFeature::LABEL, *entry)
+                .map_err(|e| WindowReadError::Store(e.to_string()))?;
+            writer.zip(primary).map(|(id, (nr, _))| (id.get(), nr))
+        } else {
+            None
+        };
+        self.discord = Some(discord::Choice { token, value });
+        Ok(value)
+    }
+
+    fn chat_list(&mut self, ask: &impl Fn(AudienceId) -> Ask) -> Result<ChatList> {
+        let discord_me = self.discord_me()?;
         let read = self.store.sync()?;
         let directory = self.directory();
         let mut list = ChatList {
+            discord_me: discord_me.map(|(id, _)| id),
             damaged: read.damaged_chats()?,
             channel_alert: self.store.alert_of_channels()?,
             ..ChatList::default()
@@ -374,7 +460,13 @@ impl State {
                 person: directory.person(a),
                 archived: a.is_channel_id() && read.trust().roster().audience_archived(a),
                 status,
-                unread: self.unread(a, summary.unread, &ask(a))?,
+                unread: self.unread(
+                    a,
+                    summary.unread,
+                    ask(a),
+                    summary.alert.or(list.channel_alert) == Some(AlertLevel::Mentions),
+                    discord_me,
+                )?,
                 summary,
                 unconfirmed: read.unconfirmed(a)?,
                 unconfirmed_at_leave: if a.is_group_dm_id()

@@ -24,12 +24,16 @@ use lalia_contract::{
     CommandTarget, DecideResult, DraftRecord, EventKey, FeatureDef, FeatureOps, ItemAim, ItemEntry,
     ItemRowView, ItemStatus, NotShown, UnreadCount, WindowCursor, WindowPart, WindowRow, WriteWho,
 };
+use lalia_core::tx::CommandSource;
 use lalia_core::{
     AcceptedEntryWrite, CURRENT_VIEW_VERSION, CommitPlanResult, CoreConfig, CoreStore,
     DEFAULT_SNAPSHOT_ROW_LIMIT, REBUILD_CHUNK_SIZE, RebuildWorker, SentCommandWrite,
     StepWorkerOutcome, StoreFault, TxPlan,
 };
+use lalia_features::AppFeature;
+use lalia_features::app::{AppAction, AppCommand, AppRefuse, AppValue};
 use lalia_features::{ChatCommand, ChatFeature, ChatItemData, builtin_features, chat_item_key};
+use lalia_proto::app::{Cause, Root};
 use lalia_proto::chat::{AuthorId, ChatPayload, MAX_ORDER_TIMESTAMP_MS, MessageRef};
 use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::sync_gate::FeatureLabel;
@@ -202,22 +206,291 @@ fn command(
     now: i64,
 ) -> CommandOutcome<lalia_features::ChatRefuse> {
     store
-        .execute_command_tx::<ChatFeature, ()>(req, &[], actor, now, |event, bytes, seq| {
-            Ok(lalia_core::StagedEnvelopeWrite {
-                key_book: None,
-                wraps: vec![],
-                extra: (),
-                entry: saved::stage(
-                    req.chat,
-                    actor.device,
-                    event,
-                    FeatureLabel::Chat,
-                    bytes,
-                    seq,
-                )?,
-            })
-        })
+        .execute_command_tx::<ChatFeature, ()>(
+            req,
+            CommandSource::Ordinary,
+            &[],
+            actor,
+            now,
+            |event, bytes, seq| {
+                Ok(lalia_core::StagedEnvelopeWrite {
+                    key_book: None,
+                    wraps: vec![],
+                    extra: (),
+                    entry: saved::stage(
+                        req.chat,
+                        actor.device,
+                        event,
+                        FeatureLabel::Chat,
+                        bytes,
+                        seq,
+                    )?,
+                })
+            },
+        )
         .0
+}
+
+fn app_request(id: &str, action: AppAction) -> CommandRequest<AppCommand> {
+    CommandRequest {
+        chat: seed_aud(1),
+        action_id: id.into(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command: AppCommand {
+            package: [[7; 32].as_slice(), b"list"].concat(),
+            format: 1,
+            cause: Cause::Click,
+            action,
+        },
+    }
+}
+
+fn app_actor(req: &CommandRequest<AppCommand>) -> CommandActor {
+    CommandActor {
+        author: AuthorId::Member(seed_member(1)),
+        device: seed_dev(1),
+        event_key: EventKey::of(&[1; 32]),
+        action_id: req.action_id.clone(),
+    }
+}
+
+fn click(
+    store: &mut CoreStore,
+    req: &CommandRequest<AppCommand>,
+    sign: bool,
+) -> CommandOutcome<AppRefuse> {
+    let actor = app_actor(req);
+    let source = CommandSource::Granted;
+    store
+        .execute_command_tx::<AppFeature, ()>(
+            req,
+            source,
+            &[],
+            &actor,
+            1000,
+            |event, bytes, seq| {
+                assert!(sign, "signed a refused click");
+                Ok(lalia_core::StagedEnvelopeWrite {
+                    key_book: None,
+                    wraps: vec![],
+                    extra: (),
+                    entry: saved::stage(
+                        req.chat,
+                        actor.device,
+                        event,
+                        FeatureLabel::App,
+                        bytes,
+                        seq,
+                    )?,
+                })
+            },
+        )
+        .0
+}
+
+fn write_app(store: &mut CoreStore, req: &CommandRequest<AppCommand>) -> Root {
+    let outcome = click(store, req, true);
+    let CommandOutcome::Done {
+        device,
+        event_id: event,
+        replayed: false,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    Root {
+        audience: req.chat,
+        device,
+        event,
+        hash: store
+            .sync()
+            .unwrap()
+            .winner(req.chat, device, event)
+            .unwrap()
+            .unwrap(),
+    }
+}
+
+fn add_to(root: Root) -> CommandRequest<AppCommand> {
+    app_request(
+        "add",
+        AppAction::Apply {
+            root,
+            kind: 1,
+            target: None,
+            value: AppValue::Text("Tea".into()),
+        },
+    )
+}
+
+fn check_line(root: Root, line: Root) -> CommandRequest<AppCommand> {
+    app_request(
+        "check",
+        AppAction::Apply {
+            root,
+            kind: 2,
+            target: Some(Box::new(line)),
+            value: AppValue::Checked(true),
+        },
+    )
+}
+
+#[test]
+fn app_receipt_precedes_authority_and_even_start_needs_ready() {
+    let mut store = open_mem_store();
+    let req = app_request("start", AppAction::Start);
+    let ordinary = |store: &mut CoreStore, r: &CommandRequest<AppCommand>| {
+        store
+            .execute_command_tx::<AppFeature, ()>(
+                r,
+                CommandSource::Ordinary,
+                &[1],
+                &app_actor(r),
+                1000,
+                |_, _, _| panic!("ordinary App write"),
+            )
+            .0
+    };
+    let denied = CommandOutcome::Refused(CommandRefusal::NoAccess);
+    assert_eq!(ordinary(&mut store, &req), denied);
+    assert_eq!(
+        store.imported::<AppFeature>(&app_actor(&req), seed_event(10), 1000, &req.command),
+        Err(CommandRefusal::NoAccess)
+    );
+    let mut bad = req.clone();
+    bad.explicit_event_id = Some(seed_event(7));
+    assert_eq!(click(&mut store, &bad, false), denied);
+    bad = req.clone();
+    bad.base_nr = Some(1);
+    assert_eq!(click(&mut store, &bad, false), denied);
+    // A matching draft is a sentinel: the pane never puts text here.
+    let draft = DraftRecord {
+        feature: FeatureLabel::App,
+        chat: req.chat,
+        item: vec![],
+        action_id: req.action_id.clone(),
+        text: "unrelated".into(),
+        base_nr: 0,
+        base_fp: vec![],
+    };
+    store
+        .save_drafts::<AppFeature>(req.chat, &[(draft, req.clone())])
+        .unwrap();
+    store.set_fault(StoreFault::FailNextCommit("rollback".into()));
+    assert!(matches!(
+        click(&mut store, &req, true),
+        CommandOutcome::Refused(CommandRefusal::StoreError(_))
+    ));
+    assert!(small_snapshot(&store).sent.is_empty());
+    let first = write_app(&mut store, &req);
+    assert_eq!(store.load_drafts(FeatureLabel::App).unwrap().len(), 1);
+    let replay = CommandOutcome::Done {
+        device: first.device,
+        event_id: first.event,
+        nr: 1,
+        replayed: true,
+    };
+    assert_eq!(ordinary(&mut store, &req), replay);
+    bad = req.clone();
+    bad.command.cause = Cause::Trigger;
+    assert!(matches!(
+        ordinary(&mut store, &bad),
+        CommandOutcome::Refused(CommandRefusal::Conflict(_))
+    ));
+    store
+        .start_chat_rebuild_version(req.chat, CURRENT_VIEW_VERSION)
+        .unwrap();
+    let fresh = app_request("another", AppAction::Start);
+    assert!(matches!(
+        click(&mut store, &fresh, false),
+        CommandOutcome::Refused(CommandRefusal::NotOpenYet { .. })
+    ));
+    saved::grant(&mut store, 2, &[seed_aud(2)]);
+    assert_eq!(click(&mut store, &fresh, false), denied);
+    assert_eq!(click(&mut store, &req, false), replay);
+}
+
+#[test]
+fn app_children_name_the_exact_winning_originals_and_leave_chat_counts_alone() {
+    let mut store = open_mem_store();
+    let start = app_request("start", AppAction::Start);
+    let root = write_app(&mut store, &start);
+    let other = write_app(&mut store, &app_request("other", AppAction::Start));
+    let line = write_app(&mut store, &add_to(root));
+    let mut elsewhere = start.clone();
+    elsewhere.chat = seed_aud(2);
+    let foreign = write_app(&mut store, &elsewhere);
+    let mut add = add_to(foreign);
+    add.chat = elsewhere.chat;
+    let foreign_line = write_app(&mut store, &add);
+    let stale = |r: Root| Root {
+        hash: other.hash,
+        ..r
+    };
+    for bad in [
+        add_to(stale(root)),
+        check_line(stale(root), line),
+        check_line(root, stale(line)),
+        check_line(root, foreign_line),
+    ] {
+        let mut fresh = bad;
+        fresh.action_id = "wrong".into();
+        assert_eq!(
+            click(&mut store, &fresh, false),
+            CommandOutcome::Refused(CommandRefusal::NotFound)
+        );
+    }
+    assert!(store.store_damage_rows().unwrap().is_empty());
+    for bad in [check_line(other, line), check_line(root, other)] {
+        assert_eq!(
+            click(&mut store, &bad, false),
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+    }
+    write_app(&mut store, &check_line(root, line));
+    let before = small_snapshot(&store);
+    assert!(before.last_counts.is_empty());
+    assert_eq!(before.sent.len(), 6);
+    let mut control = open_mem_store();
+    let post = CommandRequest {
+        chat: start.chat,
+        action_id: "post".into(),
+        explicit_event_id: None,
+        base_nr: None,
+        base_fingerprint: None,
+        command: ChatCommand::Post {
+            requested_ms: None,
+            text: "Hello".into(),
+            reply_to: None,
+            attachments: None,
+            link_preview: None,
+            mentioned_member_ids: None,
+            poll: None,
+        },
+    };
+    let actor = CommandActor {
+        action_id: post.action_id.clone(),
+        ..app_actor(&start)
+    };
+    for s in [&mut store, &mut control] {
+        assert!(matches!(
+            command(s, &post, &actor, 1000),
+            CommandOutcome::Done { .. }
+        ));
+    }
+    let after = small_snapshot(&store);
+    let plain = small_snapshot(&control);
+    assert!(!plain.last_counts.is_empty());
+    assert_eq!(after.last_counts, plain.last_counts);
+    let chat = after
+        .entries
+        .iter()
+        .find(|e| e.feature == i64::from(FeatureLabel::Chat.to_tag()))
+        .unwrap();
+    assert_eq!(chat.payload, plain.entries[0].payload);
 }
 
 fn r_order(store: &CoreStore, n: u64) -> i64 {
@@ -298,6 +571,7 @@ fn r2_upgrade_regroups_a_formerly_opaque_edit_with_its_post() {
         let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
         r_accept(&mut store, r_post(1, 100, None));
         let bytes = encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 200,
             target: r_message(1),
             text: "edited".into(),
@@ -515,6 +789,7 @@ fn r5_accepted_event_readers_and_local_tables_survive_view_drop() {
     };
     let edit_id = r_message(2);
     let edit_bytes = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 200,
         target: r_message(1),
         text: "edited".into(),
@@ -833,6 +1108,7 @@ fn sqlite_triggers_prove_items_row_preserved_on_edit_and_withdraw() {
 
     let mut store = open_disk_store(&db_path, REBUILD_CHUNK_SIZE);
     let edit_bytes = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 5_100,
         target: m20,
         text: "v2".into(),
@@ -913,6 +1189,7 @@ fn part_b_7d_nr_monotonic_marks_5step_return_upgrade_and_draft_base() {
 
     let mk_edit = |ev_n: u64, target: MessageRef, text: &str, ts: i64| -> AcceptedInput {
         let bytes = encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: ts,
             target,
             text: text.to_owned(),
@@ -1054,6 +1331,7 @@ fn part_b_7d_nr_monotonic_marks_5step_return_upgrade_and_draft_base() {
 
     drop(store);
     let upg_bytes = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 200,
         target: m_a,
         text: "upgraded-text".into(),
@@ -1119,6 +1397,7 @@ fn part_b_0705_core_edge_cases() {
         let m1 = r_message(1);
         let m3 = r_message(3);
         let edit1_bytes = encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 500,
             target: m3,
             text: "moved-onto-3".into(),
@@ -1379,6 +1658,7 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
         })
         .unwrap();
         let edit_pl = encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 2_000,
             target: root,
             text: "edited-latest".into(),
@@ -1566,6 +1846,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
         base_fingerprint: Some(fp1),
         explicit_event_id: Some(seed_event(2)),
         command: ChatCommand::Edit {
+            mentioned_member_ids: None,
             target: m1,
             text: "v2".to_owned(),
             link_preview: None,
@@ -1588,6 +1869,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
     let m2 = r_message(99);
     r_accept(&mut store, r_post(99, 1_150, None));
     let moved_bytes = encode(&ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms: 1_200,
         target: m2,
         text: "moved".to_owned(),
@@ -1646,6 +1928,7 @@ fn t2_repeated_edit_finds_its_entry_when_the_base_has_another_number() {
         base_fingerprint,
         explicit_event_id: None,
         command: ChatCommand::Edit {
+            mentioned_member_ids: None,
             target: r_message(1),
             text: text.to_owned(),
             link_preview: None,
@@ -1685,6 +1968,7 @@ fn t2_repeated_edit_finds_its_entry_when_the_base_has_another_number() {
             let returned = |event_id, at, text: &str| AcceptedInput {
                 event_id,
                 payload: encode(&ChatPayload::Edit {
+                    mentioned_member_ids: None,
                     posted_time_ms: at,
                     target: r_message(1),
                     text: text.to_owned(),
@@ -1790,6 +2074,7 @@ fn p3_history_at_base_includes_valid_departure_marks_in_changed() {
         author: AuthorId::Member(seed_member(1)),
         signed_time_ms: None,
         payload: encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: ts,
             target,
             text: text.to_owned(),
@@ -2592,6 +2877,7 @@ fn pin1_stalled_chat_reads_live_progress_and_emits_wake_on_done_rows_advance() {
         author: AuthorId::Member(seed_member(1)),
         signed_time_ms: None,
         payload: encode(&ChatPayload::Edit {
+            mentioned_member_ids: None,
             posted_time_ms: 200,
             target: r_message(99),
             text: "orphan-edit".to_owned(),
@@ -2702,6 +2988,19 @@ fn unreadable_app_settings_are_kept() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("settings.db");
     let mut store = open_disk_store(&path, 8);
+    // Meeting the same peer updates local metadata at most daily unless
+    // its declaration changes or the clock goes back. Keep unknown pairs.
+    use lalia_proto::link::Capabilities;
+    let peer = seed_dev(2);
+    let list = Capabilities::decode(&[0x82, 0x82, 3, 1, 0x82, 0x18, 99, 2]).unwrap();
+    assert_eq!(store.last_hello(peer).unwrap(), None);
+    store.remember_hello(peer, 1, Some(&list)).unwrap();
+    store.remember_hello(peer, 86_400_001, Some(&list)).unwrap();
+    assert_eq!(
+        store.last_hello(peer).unwrap(),
+        Some((1, Some(list.clone())))
+    );
+    store.remember_hello(peer, 86_400_002, Some(&list)).unwrap();
     assert_eq!(store.load_app_settings().unwrap(), None);
     for (settings, keep_old) in [
         (&b"first"[..], false),
@@ -2712,8 +3011,21 @@ fn unreadable_app_settings_are_kept() {
         store.save_app_settings(settings, keep_old).unwrap();
     }
     drop(store);
-    let store = open_disk_store(&path, 8);
+    let mut store = open_disk_store(&path, 8);
     assert_eq!(store.load_app_settings().unwrap().unwrap(), b"last");
+    assert_eq!(
+        store.last_hello(peer).unwrap(),
+        Some((86_400_002, Some(list.clone())))
+    );
+    store.remember_hello(peer, 86_400_001, Some(&list)).unwrap();
+    assert_eq!(
+        store.last_hello(peer).unwrap(),
+        Some((86_400_001, Some(list)))
+    );
+    store.remember_hello(peer, 86_400_003, None).unwrap();
+    drop(store);
+    let store = open_disk_store(&path, 8);
+    assert_eq!(store.last_hello(peer).unwrap(), Some((86_400_003, None)));
     drop(store);
     let db = rusqlite::Connection::open(&path).unwrap();
     let kept: Vec<Vec<u8>> = db

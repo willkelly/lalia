@@ -18,10 +18,16 @@ String micWords(UiState s) => switch (s.mic) {
   MicShown.starting => 'Mic starting, not sending',
   MicShown.listening => switch (s.outgoingProblem) {
     null => 'Listening, not sending',
-    final reason => 'Mic open · $reason',
+    final reason => 'Mic open · ${reason.words}',
   },
   MicShown.sending => 'Sending',
 };
+
+Color micColor(UiState s, {bool onlyShortcut = false}) {
+  if (s.mic == MicShown.sending) return Lalia.accent;
+  if (!onlyShortcut && s.outgoingProblem?.warning == true) return Lalia.warning;
+  return Lalia.text;
+}
 
 String? micProblem(UiState s) => switch (s.unheard) {
   VoiceUnheardDto.noMicrophone => 'No microphone',
@@ -119,7 +125,7 @@ class TalkStatus extends StatelessWidget {
             child: Text(
               words,
               style: TextStyle(
-                color: s.mic == MicShown.sending ? Lalia.accent : Lalia.text,
+                color: micColor(s, onlyShortcut: onlyShortcut),
                 fontSize: 14,
               ),
             ),

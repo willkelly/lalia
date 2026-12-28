@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use lalia_proto::chat::{AuthorId, Count, MAX_ORDER_TIMESTAMP_MS};
-use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId};
+use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EntryRef, EventId};
 use lalia_proto::personal::AlertLevel;
 use lalia_proto::sender_keys::CryptoError;
 use lalia_proto::sync_gate::FeatureLabel;
@@ -384,6 +384,8 @@ pub enum WindowRow {
         client_id: Option<String>,
         /// Only a verified primary read can confirm delivery of a local entry.
         delivered: bool,
+        /// Winning entry and whether it names me, if it replaces the original recipients.
+        recipients: Option<(i64, bool)>,
     },
     /// An entry or an item that cannot be shown. It never counts as unread.
     NotShown {
@@ -669,6 +671,8 @@ pub struct CommandActor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandContext<'a> {
     pub actor: &'a CommandActor,
+    /// Live payloads in the order requested by `command_originals`.
+    pub originals: Vec<Vec<u8>>,
     pub stamp_ms: i64,
     /// The sender's own clock, or the requested time of an import.
     pub sent_ms: i64,
@@ -715,15 +719,24 @@ pub trait FeatureDef: 'static {
     type Refuse: std::fmt::Debug + std::fmt::Display + Clone + PartialEq + Eq;
     const LABEL: FeatureLabel;
     /// What saved entries become, as a digest of fixed inputs. A test works it
-    /// out (`view_versions.rs`), so nobody chooses it. Every chat is rebuilt
-    /// when a store opens that has another one, older or newer.
+    /// out (`view_versions.rs`), so nobody chooses it.
     const VIEW_VERSION: u32;
+    /// One earlier digest whose rules this version only extends with new
+    /// kinds. Only chats with entries of this feature need its new reader.
+    /// Any other digest change requires a full rebuild.
+    const EXTENDS_VIEW: Option<u32> = None;
     /// Absent for features where every historical contribution matters.
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = None;
     /// Show an item from its other entries while its Create is not here. A
     /// change that only the creator may make still waits, and the core
     /// refuses a command for one.
     const SHOWS_WITHOUT_CREATE: bool = false;
+    /// Allocate a device count for each new item. Quiet operations such
+    /// as App entries never participate in the unread sequence.
+    const COUNTS_CREATES: bool = true;
+    /// Only a granted input may write. Even new items must wait for READY.
+    const NEEDS_GRANT: bool = false;
+
     /// No write on an item competes with another: their order is only shown.
     /// Each then follows what its writer held of the item, as a new item
     /// follows its chat, so nobody's stamp can stop a later write.
@@ -731,6 +744,11 @@ pub trait FeatureDef: 'static {
 
     /// Declaring this capability confines commands to the member's personal audience.
     const SUMMARY_EFFECT: Option<SummaryEffectFn<Self::State>> = None;
+    /// Exact winning entries in this chat and feature required for `decide`.
+    fn command_originals(_: &Self::Command) -> Vec<EntryRef> {
+        Vec::new()
+    }
+
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded);
     /// The count that a Create carries, if the feature has unread items.
     fn count(_decoded: &Self::Decoded) -> Option<i64> {
@@ -745,6 +763,10 @@ pub trait FeatureDef: 'static {
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State>;
     fn add(state: &mut Self::State, entry: &ItemEntry<'_, Self::Decoded>);
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView;
+    /// Read from the fold only. The saved view keeps the original recipients.
+    fn recipients(_state: &Self::State, _local: AuthorId) -> Option<Recipients> {
+        None
+    }
     /// External writer of a shown item. A writer without a name supersedes
     /// earlier spellings too.
     fn writer(_data: &[u8]) -> Option<(u64, Option<String>)> {
@@ -797,8 +819,19 @@ impl Primary {
     }
 }
 
+/// Local facts of an explicit replacement. Never encoded in a saved view.
+#[derive(Clone, Copy)]
+pub struct Recipients {
+    pub role: usize,
+    pub creator: AuthorId,
+    pub original: bool,
+    pub version: i64,
+    pub named: bool,
+}
+
 pub struct Projection {
     pub view: ItemRowView,
+    pub recipients: Option<Recipients>,
     pub primary: Primary,
     pub effect: Option<SummaryEffect>,
     pub files: Vec<FileRef>,
@@ -856,6 +889,7 @@ pub type AimFn = fn(DeviceId, EventId, &[u8]) -> (AimOutcome, i64, Option<Rank>)
 pub struct FeatureOps {
     pub label: FeatureLabel,
     pub view_version: u32,
+    pub extends_view: Option<u32>,
     pub shows_without_create: bool,
     roles: &'static [Reduction],
     pub aim: AimFn,
@@ -945,6 +979,7 @@ impl FeatureOps {
         Self {
             label: F::LABEL,
             view_version: F::VIEW_VERSION,
+            extends_view: F::EXTENDS_VIEW,
             shows_without_create: F::SHOWS_WITHOUT_CREATE,
             roles: const {
                 match F::REDUCTION {
@@ -1428,6 +1463,7 @@ impl<F: FeatureDef> Folded<F> {
         }
         Some(Projection {
             view,
+            recipients: local_author.and_then(|me| F::recipients(&self.state, me)),
             primary,
             effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
             files: F::files(&self.state),

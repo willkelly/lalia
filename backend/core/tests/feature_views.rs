@@ -1,13 +1,25 @@
 //! The registered features and their view versions decide whether saved
 //! rows can be kept when a store opens.
 
+#[path = "../../test_common/store.rs"]
+mod saved;
+#[path = "../../test_common.rs"]
+mod test_common;
+
 use std::path::Path;
 
-use lalia_contract::FeatureOps;
-use lalia_core::{CURRENT_VIEW_VERSION, CoreConfig, CoreStore, RebuildWorker, StepWorkerOutcome};
+use lalia_contract::{AcceptedInput, AimOutcome, FeatureOps};
+use lalia_core::{
+    CURRENT_VIEW_VERSION, CoreConfig, CoreStore, RebuildWorker, StepWorkerOutcome, TxPlan,
+};
 use lalia_features::{ChatFeature, NotesFeature, PersonalFeature, builtin_features};
+use lalia_proto::chat::{AuthorId, ChatPayload, derive_personal_replica_id};
 use lalia_proto::ids::{AudienceId, DeviceId, NetworkId};
+use lalia_proto::personal::{PersonalPayload, Setting};
+use lalia_proto::sync_gate::FeatureLabel;
+use lalia_proto::wire::{decode, encode};
 use rusqlite::{Connection, params};
+use test_common::{seed_aud, seed_dev, seed_event, seed_member};
 
 fn open(path: &Path, features: Vec<FeatureOps>) -> CoreStore {
     let device = DeviceId::from_bytes([2; 32]);
@@ -58,6 +70,14 @@ fn empty_chats_rebuild_on_change_or_removal_but_not_addition() {
     assert!(rebuilds(&path, changed), "changed");
     assert!(!rebuilds(&path, reordered), "the order does not matter");
     assert!(rebuilds(&path, builtin_features()), "changed back");
+    let mut extension = builtin_features();
+    let original = extension[0].view_version;
+    extension[0].extends_view = Some(original);
+    extension[0].view_version = original.wrapping_add(1);
+    assert!(!rebuilds(&path, extension.clone()), "declared");
+    let mut skipped = extension;
+    skipped[0].view_version = original.wrapping_add(2);
+    assert!(rebuilds(&path, skipped), "not the declared digest");
     assert!(rebuilds(&path, vec![]), "removed");
 
     // With no registered features the saved record contains just the page rules.
@@ -92,12 +112,25 @@ fn missing_or_invalid_feature_views_rebuild_even_empty_chats() {
 
 #[test]
 fn additions_rebuild_only_chats_with_matching_entries_or_other_reasons() {
+    for extension in [false, true] {
+        check_indexes(extension);
+    }
+    check_saved_views();
+}
+
+fn check_indexes(extension: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lalia.sqlite3");
     let chat = FeatureOps::of::<ChatFeature>();
-    let notes = FeatureOps::of::<NotesFeature>();
+    let mut notes = FeatureOps::of::<NotesFeature>();
     let personal = FeatureOps::of::<PersonalFeature>();
-    assert!(pending(&path, vec![chat]).is_empty());
+    let mut before = vec![chat];
+    if extension {
+        before.push(notes);
+        notes.extends_view = Some(notes.view_version);
+        notes.view_version = notes.view_version.wrapping_add(1);
+    }
+    assert!(pending(&path, before.clone()).is_empty());
 
     let id = |n| AudienceId::from_bytes([n; 32]);
     // Interrupt two walks after the first of two entries under the old registry.
@@ -132,7 +165,7 @@ fn additions_rebuild_only_chats_with_matching_entries_or_other_reasons() {
             );
         }
     };
-    let mut store = open(&path, vec![chat]);
+    let mut store = open(&path, before);
     advance_both(&mut store);
     let halfway = store.chat_run_state(resume).unwrap().unwrap();
     assert_eq!((halfway.next, halfway.cap), (Some(2), 2));
@@ -193,4 +226,144 @@ fn additions_rebuild_only_chats_with_matching_entries_or_other_reasons() {
         .execute("UPDATE chats SET next=NULL", [])
         .unwrap();
     assert!(pending(&path, features).is_empty());
+}
+
+/// Compare the same signed history with and without the declaration.
+/// The older reader knows read marks and Dim but not the Discord writer.
+fn check_saved_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["selective", "full"].map(|name| dir.path().join(name));
+    let chat = seed_aud(1);
+    let personal = derive_personal_replica_id(saved::config().network, seed_member(1));
+    let mut both = [chat, personal];
+    both.sort();
+    let selective = FeatureOps::of::<PersonalFeature>();
+    let mut old = selective;
+    old.extends_view = None;
+    old.view_version = selective.extends_view.unwrap();
+    old.aim = |device, event, bytes| {
+        let PersonalPayload { stamp_ms, setting } = decode(bytes).unwrap();
+        if matches!(setting, Setting::DiscordMe(_)) {
+            let signed_time_ms = Some(stamp_ms);
+            (AimOutcome::Newer { signed_time_ms }, stamp_ms, None)
+        } else {
+            (FeatureOps::of::<PersonalFeature>().aim)(device, event, bytes)
+        }
+    };
+    let open = |path: &Path, reader| {
+        let mut config =
+            CoreConfig::persistent(path, vec![FeatureOps::of::<ChatFeature>(), reader]);
+        config.chunk_size = 1;
+        saved::open(config)
+    };
+    let mut store = open(&paths[0], old);
+    saved::grant(&mut store, 1, &both);
+    store
+        .commit_tx_plan(&TxPlan {
+            personal: Some(personal),
+            ..Default::default()
+        })
+        .unwrap();
+    let post = ChatPayload::Post {
+        posted_time_ms: 1,
+        text: "read".into(),
+        reply_to: None,
+        attachments: None,
+        link_preview: None,
+        mentioned_member_ids: None,
+        origin: None,
+        sent_ms: None,
+        count: None,
+        poll: None,
+    };
+    let setting = |stamp_ms, setting| encode(&PersonalPayload { stamp_ms, setting }).unwrap();
+    let dim = setting(3, Setting::Dim(chat, true));
+    let writer = setting(4, Setting::DiscordMe(std::num::NonZeroU64::new(u64::MAX)));
+    for (n, chat, label, payload) in [
+        (1, chat, FeatureLabel::Chat, encode(&post).unwrap()),
+        (
+            2,
+            personal,
+            FeatureLabel::Personal,
+            setting(2, Setting::Read(chat, seed_dev(2), 1)),
+        ),
+        (3, personal, FeatureLabel::Personal, dim),
+        (4, personal, FeatureLabel::Personal, writer.clone()),
+    ] {
+        let device = seed_dev(1);
+        let event_id = seed_event(n);
+        let entry = saved::stage(chat, device, event_id, label, &payload, n).unwrap();
+        let author = AuthorId::Member(seed_member(1));
+        saved::receive(
+            &mut store,
+            AcceptedInput {
+                chat,
+                device,
+                event_id,
+                author,
+                signed_time_ms: None,
+                payload,
+            },
+            entry,
+        );
+    }
+    for aud in both {
+        saved::rebuild(&mut store, aud).unwrap();
+    }
+    let check = |store: &CoreStore, upgrade: bool| {
+        let mut cursor = lalia_core::snapshot(store, None).unwrap();
+        let page = cursor.next_page(32).unwrap().unwrap();
+        assert!(cursor.next_page(32).unwrap().is_none());
+        assert_eq!(page.read_marks.get(&(chat, seed_dev(2))), Some(&1));
+        assert_eq!(page.dimmed.get(&chat), Some(&true));
+        assert_eq!(page.items.iter().any(|item| item.data == writer), upgrade);
+        let mut ranks = cursor.next_rank_page(32).unwrap().unwrap();
+        assert!(cursor.next_rank_page(32).unwrap().is_none());
+        for rank in &mut ranks {
+            assert!(rank.current);
+            // The untouched chat did not start a new generation.
+            rank.generation = 0;
+        }
+        (page, ranks)
+    };
+    check(&store, false);
+    drop(store);
+    std::fs::copy(&paths[0], &paths[1]).unwrap();
+
+    let mut full = selective;
+    full.extends_view = None;
+    for readers in [[selective, full], [old, old], [selective, full]] {
+        let upgrade = readers[0].extends_view.is_some();
+        let views = [0, 1].map(|i| {
+            let mut store = open(&paths[i], readers[i]);
+            let pending = store.pending_rebuild_chats().unwrap();
+            if i == 0 && upgrade {
+                assert_eq!(pending, [personal]);
+                let mut worker = RebuildWorker::from_store(&store).unwrap();
+                let step = worker.step_once(&mut store, 0).0;
+                assert!(
+                    matches!(step, StepWorkerOutcome::Progressed { .. }),
+                    "{step:?}"
+                );
+                let state = store.chat_run_state(personal).unwrap().unwrap();
+                assert!(state.done_rows > 0);
+                drop(store);
+                store = open(&paths[i], readers[i]);
+                assert_eq!(store.chat_run_state(personal).unwrap(), Some(state));
+            } else {
+                assert_eq!(pending, both);
+            }
+            let mut worker = RebuildWorker::from_store(&store).unwrap();
+            loop {
+                match worker.step_once(&mut store, 0).0 {
+                    StepWorkerOutcome::Idle => break,
+                    StepWorkerOutcome::Progressed { .. } | StepWorkerOutcome::Finished { .. } => {}
+                    step @ (StepWorkerOutcome::Stalled { .. }
+                    | StepWorkerOutcome::AlreadyDone { .. }) => panic!("{step:?}"),
+                }
+            }
+            check(&store, upgrade)
+        });
+        assert_eq!(views[0], views[1]);
+    }
 }

@@ -152,6 +152,7 @@ impl History {
             let posted_time_ms = input.signed_time_ms.unwrap();
             let operation = if tc.draw(gs::booleans()) {
                 ChatPayload::Edit {
+                    mentioned_member_ids: None,
                     posted_time_ms,
                     target,
                     text: "must not replace the post".into(),

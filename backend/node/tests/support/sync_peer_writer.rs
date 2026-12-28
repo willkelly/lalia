@@ -45,6 +45,7 @@ pub(super) fn connected(prefix: &[Change]) -> bool {
         | Change::LoseFiles(_)
         | Change::Overtake(_)
         | Change::Later(_)
+        | Change::Click(_)
         | Change::Closing(_)
         | Change::Voice(..) => up,
     })

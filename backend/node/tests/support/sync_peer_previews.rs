@@ -14,6 +14,126 @@ pub(super) const REQUIRED: [&str; 6] = [
 ];
 
 impl Kit {
+    /// Only name roots whose originals this device has seen. Restarts,
+    /// missed deliveries and older versions all affect the choice.
+    pub(super) async fn click(
+        &mut self,
+        p: &Peer,
+        chat: AudienceId,
+        name: MessageRef,
+        mut pick: Pick,
+    ) -> Option<Written> {
+        use lalia_node::sync::app_writer::{AppAction, AppValue};
+        use lalia_proto::app::{self, Cause};
+        use lalia_proto::wire::encode;
+
+        let version = Version::of(p);
+        if !version.known.contains(&FeatureLabel::App) {
+            return None;
+        }
+        let before = Device::read(&p.node, &version, self, None);
+        if !before.ready(chat) {
+            return None;
+        }
+        let package = [[7; 32].as_slice(), b"list"].concat();
+        let here = before.tape.live_numbers();
+        let mut roots = Vec::new();
+        for (&key, &hash) in &self.app_ids {
+            if key.0 == chat
+                && here.contains_key(&key)
+                && let Some(item) = self.app_item(key)
+                && item.root.is_none()
+                && item.format == 1
+                && *item.package == package
+            {
+                roots.push(Root {
+                    audience: chat,
+                    device: key.1.device,
+                    event: key.1.event_id,
+                    hash,
+                });
+            }
+        }
+        let root = pick.of(&roots).filter(|_| pick.next(4) != 0);
+        let (command, action, kind, body) = if let Some(root) = root {
+            let text = format!("item {}", pick.0);
+            let body = encode(&text).unwrap();
+            let action = AppAction::Apply {
+                root,
+                kind: 1,
+                target: None,
+                value: AppValue::Text(text),
+            };
+            ("Apply", action, 1, body)
+        } else {
+            ("Start", AppAction::Start, 0, Vec::new())
+        };
+        let readers = p.node.trust().unwrap().roster().active_readers(chat);
+        let grant = p
+            .node
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, package.clone(), 1, readers)
+            .unwrap();
+        let send = || async {
+            let answer = grant
+                .click(hex::encode(name.event_id.as_bytes()), action.clone())
+                .await?;
+            if let CommandOutcome::Refused(CommandRefusal::StoreError(why)) = answer {
+                return Err(anyhow::anyhow!(why));
+            }
+            Ok(answer)
+        };
+        let answer = p.act("commit", send).await;
+        let CommandOutcome::Done {
+            device,
+            event_id,
+            nr,
+            replayed: false,
+        } = answer
+        else {
+            panic!("App {command}: {answer:?}");
+        };
+        assert_eq!(device, name.device);
+        let id = (chat, MessageRef { device, event_id });
+        let after = Device::read(&p.node, &version, self, Some(id));
+        let nr = u64::try_from(nr).unwrap();
+        assert_eq!(after.tape.live_numbers()[&id], nr);
+        // Arrivals while the click was queued also set the top place.
+        let places = after
+            .saved
+            .entries
+            .iter()
+            .filter(|e| e.chat == chat && e.feature == FeatureLabel::App && e.nr < nr)
+            .map(|e| self.stamps[&(chat, e.id)]);
+        let stamp = model::stamp(p.now, model::Rule::Follow(model::top(p.now, places))).unwrap();
+        let value = encode(&app::Operation {
+            stamp_ms: stamp,
+            package: &package,
+            format: 1,
+            kind,
+            body: &body,
+            root,
+            cause: Some(Cause::Click),
+        })
+        .unwrap();
+        let item = Some(Key(chat, FeatureLabel::App, chat::plain::item(id.1)));
+        let fact = Fact { id, item, value };
+        assert_eq!(after.tape.winner(&id), Some(&fact), "signed App {command}");
+        let written = Written {
+            stamp,
+            feature: "App",
+            command,
+            fact,
+            early: false,
+            overtaken: false,
+            cases: Vec::new(),
+            files: Vec::new(),
+        };
+        self.record(&written);
+        Some(written)
+    }
+
     pub fn signed_app(&mut self, id: Id, hash: EntryHash) {
         assert!(self.app_ids.insert(id, hash).is_none());
     }
@@ -67,7 +187,7 @@ impl Kit {
                 notice = true;
             }
         }
-        // The random history sends at most seven pairs. The separate
+        // The random history sends at most seven pairs and seven clicks. The separate
         // limit history tests selection when a preview cannot fit them.
         shown.sort_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event));
         for first in &shown {

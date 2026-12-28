@@ -193,6 +193,7 @@ extension MentionState on UiState {
     final changed = before.channelScope != channelScope;
     final lost =
         changed ||
+        core.discordMe != before.core.discordMe ||
         revision == null ||
         core != before.core &&
             before.core.chats.any(
@@ -224,6 +225,7 @@ extension MentionState on UiState {
           : MentionsDialog(wanted: d.wanted, missing: d.missing);
     }
     if (changed ||
+        core.discordMe != before.core.discordMe ||
         revision == null ||
         mentionReturn?.chat != activeChat ||
         typesInHeader) {

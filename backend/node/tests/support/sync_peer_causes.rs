@@ -1130,6 +1130,20 @@ impl World {
         order: [(Room, usize); 2],
         t: &mut Trace,
     ) {
+        // Dialling can advance the clock past a peer retry from an earlier
+        // trial. Let it fire while disconnected, or it can reopen a room
+        // between seeing both ends stop and checking the failed commits.
+        for i in [x, y] {
+            let side = &self.sides[i];
+            if let Some(due) = side.node.store_due() {
+                let mut moves = Moves::new([&side.node]);
+                side.route.reach(due);
+                while side.node.store_due() == Some(due) {
+                    moves.changed().await;
+                }
+                assert_eq!(side.node.store_due(), None);
+            }
+        }
         let [xid, yid] = [x, y].map(|i| self.sides[i].id());
         let from = [x, y].map(|i| self.sides[i].mark());
         let (mark, commits);
@@ -1610,6 +1624,10 @@ async fn run_offers(waves: Vec<Wave>, t: &mut Trace) {
     for (seed, to) in [(1, 2), (2, 1)] {
         w.open(seed, to, Limits::default()).await;
     }
+    // Save the first Hello before counting introduction commits.
+    w.link(0, 1).await;
+    w.settle(&[0, 1]).await;
+    w.cut(0).await;
     for (from, rooms, offer, posts) in waves {
         let ends = [from, 1 - from];
         for &r in &rooms {

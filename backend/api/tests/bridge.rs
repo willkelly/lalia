@@ -2,8 +2,11 @@
 use lalia_api::api::files::*;
 use lalia_api::api::search::*;
 use lalia_api::api::*;
-use lalia_node::origin::{Changing, File, FileCopy, Fixed, Origin};
+use lalia_node::origin::{Answers, Changing, File, FileCopy, Fixed, Origin};
 use lalia_node::{AudienceId, DeviceId, MemberId, SignedEnvelope};
+
+#[path = "support/mentions.rs"]
+mod mentions;
 
 const CHANNEL: u64 = 2;
 const PRIVATE: &str = "only for readers of General";
@@ -430,7 +433,7 @@ fn nth(n: i64) -> u64 {
 #[test]
 fn writer_names_can_change_without_a_new_window() {
     let dir = tempfile::tempdir().unwrap();
-    mirrored_trial(dir.path(), &["hello <@4>"]);
+    let chat = mirrored_trial(dir.path(), &["hello <@4>"]);
     // Nothing is open. A search result alone can ask for these names after
     // a restart. Replacing the windows must not replace the question.
     let path = dir.path().join("person").to_str().unwrap().to_owned();
@@ -471,7 +474,368 @@ fn writer_names_can_change_without_a_new_window() {
     assert_eq!(app.next().unwrap().writer_names.unwrap(), found[..1]);
     show_writer_names(session, 4, vec![]).unwrap();
     assert_eq!(app.next().unwrap().writer_names, Some(vec![]));
+    private_mentions(dir.path(), session, &mut app, chat);
     close_session(session).unwrap();
+}
+
+fn private_mentions(path: &std::path::Path, session: u64, app: &mut App, chat: AudienceId) {
+    let mirror = Mirror::open(path.to_str().unwrap()).unwrap();
+    connect_sessions(mirror.session_id(), session).unwrap();
+    until(&mirror, || compared(&mirror, chat));
+    let window = WindowRequestDto {
+        chat_id_hex: hex::encode(chat.as_bytes()),
+        feature: FeatureDto::Chat,
+        item: None,
+        limit: 50,
+        at: None,
+    };
+    show_windows(session, 2, vec![window.clone()], vec![]).unwrap();
+    let node = session_node(session).unwrap();
+    let revision = || *node.watch_state().borrow();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut last = None;
+    let mut finish = |count| {
+        assert_eq!(mentions::count(&runtime, session), count);
+        let mut replacements = 0;
+        let mut hits = Vec::new();
+        loop {
+            let n = last.unwrap_or(0) + 1;
+            let page = runtime
+                .block_on(list_mentions(session, revision(), n, last, true))
+                .unwrap()
+                .unwrap();
+            last = Some(n);
+            assert!(!page.incomplete);
+            if page.replace {
+                replacements += 1;
+                hits.clear();
+            }
+            hits.extend(page.hits);
+            if !page.more {
+                break (replacements, hits);
+            }
+        }
+    };
+    let choose = |op: &str, writer: Option<&str>| {
+        let answer = do_set_discord_me(session, op.into(), writer.map(str::to_owned)).unwrap();
+        assert_eq!(answer.refusal, None);
+    };
+    // The bridge may have completed a comparison before a live message
+    // reaches the person. Wait for the person's row without taking a frame.
+    let received = |item: Option<String>, message: u64, text: Option<&str>| {
+        let request = WindowRequestDto {
+            item,
+            ..window.clone()
+        };
+        let mut state = node.watch_state();
+        loop {
+            state.borrow_and_update();
+            let page = read_window(session, &request).unwrap();
+            for row in rows(&page) {
+                if let (Some(text), Some(body)) = (text, &row.body.chat)
+                    && id(body.posted_ms) == message
+                    && body.text == text
+                {
+                    return body.reply_to.clone();
+                }
+                if text.is_none()
+                    && request.item.as_ref() == Some(&row.id)
+                    && row.status == RowStatusDto::Deleted
+                {
+                    return None;
+                }
+            }
+            runtime.block_on(state.changed()).unwrap();
+        }
+    };
+    let send = |item, message: Mirrored| {
+        assert!(!mirror.write(&message, NOW).unwrap());
+        until(&mirror, || compared(&mirror, chat));
+        let text = match &message.state {
+            MirroredState::There { text, .. } => Some(text.as_str()),
+            MirroredState::Gone => None,
+        };
+        received(item, message.message, text)
+    };
+    let write = |message| send(None, message);
+    // Delay the first frame until after the link. Even a counted mention
+    // must not ring if the choice did not yet exist when it arrived.
+    write(there(nth(2), "earlier <@9>", None));
+    choose("link", Some("9"));
+    let frame = app.settle().unwrap();
+    assert_eq!(frame.alerts.rings, 0);
+    assert_eq!(frame.channels.discord_me.as_deref(), Some("9"));
+    assert!(
+        rows(&frame.windows[0])[1]
+            .body
+            .chat
+            .as_ref()
+            .unwrap()
+            .names_me
+    );
+    let (replaced, first) = finish(1);
+    assert_eq!((replaced, first.len()), (1, 1));
+    let root = nth(-1);
+    let reply = |n, answer: Option<u64>, forwarded| {
+        let mut post = old(nth(n), "reply", None, Some(root), false);
+        let MirroredState::There { origin, .. } = &mut post.state else {
+            unreachable!()
+        };
+        origin.fixed.answers = answer.map(|message| Answers {
+            message,
+            channel: None,
+            forwarded,
+        });
+        post
+    };
+    let parent_key = write(reply(3, Some(root), None)).unwrap();
+    write(reply(4, None, None)); // Thread membership.
+    write(reply(5, Some(root), Some(true)));
+    write(reply(6, Some(nth(1)), None));
+    write(there(
+        nth(7),
+        "`<@9>` ```<@!9> ` ```` <@09> <@90> <@&9> Ada",
+        None,
+    ));
+    let (replaced, before) = finish(1);
+    assert_eq!((replaced, before.len()), (0, 0));
+    // Even with unresolved replies the next thousand unrelated arrivals
+    // must not make the app replace a completed walk.
+    for start in [10, 260, 510, 760] {
+        let batch: Vec<_> = (start..start + 250)
+            .map(|n| old(nth(n), "unrelated", None, None, true))
+            .collect();
+        assert_eq!(mirror.write_page(&batch, NOW), Ok(vec![]));
+    }
+    until(&mirror, || compared(&mirror, chat));
+    received(None, nth(1009), Some("unrelated"));
+    let (replaced, more) = finish(1);
+    assert_eq!((replaced, more.len()), (0, 0));
+    // The same name as every other writer, with a different signed ID.
+    let mut parent = old(root, "hello <@9>", None, None, true);
+    let MirroredState::There { origin, .. } = &mut parent.state else {
+        unreachable!()
+    };
+    origin.fixed.writer = Some(9);
+    let write_parent = |message| send(Some(parent_key.clone()), message);
+    write_parent(parent);
+    assert_eq!(app.settle().unwrap().alerts.rings, 0);
+    let (replaced, repeated) = finish(2);
+    assert_eq!((replaced, repeated.len()), (1, 2));
+    let answered = repeated[0].row.body.chat.as_ref().unwrap();
+    assert!(answered.answers_me && !answered.names_me);
+    write(old(nth(1010), "quiet <@9>", None, None, true));
+    assert_eq!(app.settle().unwrap().alerts.rings, 0);
+    write(there(nth(1011), "now ||<@!9>||", None));
+    let announced = app.settle().unwrap().alerts;
+    assert_eq!(announced.rings, 1);
+    assert_eq!(announced.chats.len(), 1);
+    assert_eq!(announced.chats[0].count, 1);
+    let (replaced, live) = finish(3);
+    assert_eq!((replaced, live.len()), (0, 2));
+    assert!(
+        live.iter()
+            .all(|hit| hit.row.body.chat.as_ref().unwrap().names_me)
+    );
+    choose("forget", None);
+    let frame = app.settle().unwrap();
+    assert_eq!(frame.alerts.rings, 1);
+    assert!(
+        !rows(&frame.windows[0])
+            .last()
+            .unwrap()
+            .body
+            .chat
+            .as_ref()
+            .unwrap()
+            .names_me
+    );
+    let (replaced, cleared) = finish(0);
+    assert_eq!((replaced, cleared.len()), (1, 0));
+    // Defer the next frame across a mirrored edit. Only its text on
+    // arrival could have called me; the list follows the visible text.
+    choose("again", Some("9"));
+    assert_eq!(app.settle().unwrap().alerts.rings, 1);
+    write(there(nth(1012), "no name", None));
+    write(there(nth(1012), "added <@9>", Some(NOW)));
+    let edited = app.settle().unwrap().alerts;
+    let (_, hits) = finish(4);
+    assert_eq!(hits.len(), 5);
+    assert_eq!(
+        (frame.alerts.chats.len(), edited.rings, edited.chats.len()),
+        (0, 1, 0),
+        "forget closes the call; a mirrored edit cannot open one"
+    );
+    // This time the parent was already here. Changing its text after
+    // the reply but before the frame must not silence the reply.
+    write(reply(1013, Some(root), None));
+    write_parent(old(root, "corrected", Some(NOW), None, true));
+    let called = app.settle().unwrap().alerts;
+    assert_eq!(called.rings, 2);
+    assert_eq!(called.chats[0].count, 1);
+    write(there(nth(1014), "also <@9>", None));
+    assert_eq!(app.settle().unwrap().alerts.chats[0].count, 2);
+    write(there(nth(1014), "removed", Some(NOW)));
+    let left = app.settle().unwrap().alerts;
+    assert_eq!(left.rings, 3);
+    assert_eq!(left.chats[0].count, 1);
+    assert_eq!(left.chats[0].item, called.chats[0].item);
+    choose("replace", Some("7"));
+    assert!(app.settle().unwrap().alerts.chats.is_empty());
+    // Losing the parent removes only the reply reason. The second
+    // message also names the chosen writer in its own text.
+    choose("back", Some("9"));
+    write(reply(1015, Some(root), None));
+    let mut both = reply(1016, Some(root), None);
+    let MirroredState::There { text, .. } = &mut both.state else {
+        unreachable!()
+    };
+    *text = "reply <@9>".into();
+    write(both);
+    let pair = app.settle().unwrap().alerts;
+    assert_eq!(pair.rings, 4);
+    assert_eq!(pair.chats[0].count, 2);
+    let gone = Mirrored {
+        channel: CHANNEL,
+        message: root,
+        state: MirroredState::Gone,
+    };
+    write_parent(gone);
+    let left = app.settle().unwrap().alerts;
+    let (_, hits) = finish(4);
+    assert_eq!(hits.len(), 5);
+    assert_eq!(left.rings, 4);
+    assert_eq!(left.chats[0].count, 1);
+    assert_eq!(left.chats[0].item, pair.chats[0].item);
+    choose("other", Some("7"));
+    assert!(app.settle().unwrap().alerts.chats.is_empty());
+    // At Everything the same message has another reason to stay open.
+    let level = do_set_alert(
+        session,
+        frame.channels.personal_chat_id_hex.clone(),
+        Some(hex::encode(chat.as_bytes())),
+        "all".into(),
+        Some(AlertLevelDto::Everything),
+    )
+    .unwrap();
+    assert_eq!(level.refusal, None);
+    write(there(nth(1017), "hello <@7>", None));
+    let all = app.settle().unwrap().alerts;
+    assert_eq!(all.rings, 5);
+    assert_eq!(all.chats[0].count, 1);
+    choose("clear", None);
+    assert_eq!(app.settle().unwrap().alerts, all);
+    let settings = frame.channels.personal_chat_id_hex;
+    let reset = do_set_alert(
+        session,
+        settings.clone(),
+        Some(window.chat_id_hex.clone()),
+        "reset".into(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(reset.refusal, None);
+    choose("before damage", Some("9"));
+    assert!(app.settle().unwrap().alerts.chats.is_empty());
+    write(there(nth(1018), "again <@9>", None));
+    let discord = app.settle().unwrap().alerts;
+    assert_eq!(discord.chats.len(), 1);
+    mirror.close().unwrap();
+
+    // A native call in General and a Discord call in the mirrored channel.
+    let dir = |part: &str| path.join(part).to_str().unwrap().to_owned();
+    let service = open_local_session(dir("service"), true).unwrap().session_id;
+    let join = export_join(service).unwrap();
+    let ask = prepare_join(dir("friend"), "Friend".into(), None, join).unwrap();
+    let join = admit_member_device(service, ask).unwrap();
+    close_session(service).unwrap();
+    let friend = open_joined_session(dir("friend"), join, true).unwrap();
+    let general = friend.default_chat_id_hex;
+    let native = do_send_post(
+        friend.session_id,
+        general.clone(),
+        "native".into(),
+        "@Person".into(),
+        None,
+        vec![],
+    )
+    .unwrap()
+    .item
+    .unwrap();
+    connect_sessions(friend.session_id, session).unwrap();
+    let other = WindowRequestDto {
+        chat_id_hex: general.clone(),
+        ..window.clone()
+    };
+    show_windows(session, 3, vec![window.clone(), other.clone()], vec![]).unwrap();
+    let mut state = node.watch_state();
+    loop {
+        state.borrow_and_update();
+        if read_window(session, &other).is_ok_and(|w| rows(&w).iter().any(|r| r.id == native)) {
+            break;
+        }
+        runtime.block_on(state.changed()).unwrap();
+    }
+    close_session(friend.session_id).unwrap();
+    let before = app.settle().unwrap();
+    assert_eq!(before.alerts.chats.len(), 2);
+    for item in [&native, &discord.chats[0].item] {
+        assert!(
+            before
+                .alerts
+                .chats
+                .iter()
+                .any(|a| &a.item == item && a.count == 1)
+        );
+    }
+
+    // Damage just the saved view. An unrelated setting makes the next
+    // frame check the choice again. Hold the rebuild until we see that frame.
+    let quiet = runtime.block_on(node.pause_work());
+    let db = rusqlite::Connection::open(path.join("person/lalia.sqlite3")).unwrap();
+    let sql = "UPDATE items SET data=X'FF'
+               WHERE item=(SELECT key_no FROM item_bytes WHERE key=CAST('discord-me' AS BLOB))";
+    assert_eq!(db.execute(sql, []).unwrap(), 1);
+    drop(db);
+    let dim = do_set_dim(session, settings, general, "dim".into(), true).unwrap();
+    assert_eq!(dim.refusal, None);
+    let during = app.paused();
+    let listed = |f: &SessionFrameDto| {
+        f.channels
+            .channels
+            .iter()
+            .map(|c| c.id_hex.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&during), listed(&before));
+    assert_eq!(during.channels.discord_me, None);
+    assert!(
+        during
+            .channels
+            .channels
+            .iter()
+            .all(|c| c.unread_count.is_none())
+    );
+    assert_eq!(during.windows.len(), 2);
+    for w in &during.windows {
+        assert_eq!(w.status.state, StateDto::Ready);
+        assert!(!rows(w).is_empty());
+    }
+    assert_eq!(during.alerts, before.alerts);
+    drop(quiet);
+    loop {
+        let after = app.next().unwrap();
+        assert_eq!(after.alerts, before.alerts);
+        if after
+            .channels
+            .channels
+            .iter()
+            .all(|c| c.unread_count.is_some())
+        {
+            assert_eq!(after.channels.discord_me.as_deref(), Some("9"));
+            break;
+        }
+    }
 }
 
 fn give_to_person(dir: &std::path::Path, mirror: &Mirror, rows: usize, last: &str) -> AudienceId {

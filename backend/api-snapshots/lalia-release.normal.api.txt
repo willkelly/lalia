@@ -13,9 +13,11 @@
   pub field lalia_release::Manifest.number: u64
   pub field lalia_release::Manifest.version: String
   pub field lalia_release::package::Package.component: &'a [u8]
+  pub field lalia_release::package::Package.interface: Interface
   pub field lalia_release::package::Package.name: &'a str
   pub field lalia_release::package::Package.pin: [u8; 32]
   pub field lalia_release::package::Package.publisher: &'a str
+  pub field lalia_release::package::Package.publisher_key: [u8; 32]
   variant lalia_release::Answer::BadSignature
   variant lalia_release::Answer::Newer { release: crate::manifest::Manifest, file: crate::manifest::File }
   variant lalia_release::Answer::NotForThisSystem { version: String }
@@ -41,6 +43,9 @@
   variant lalia_release::Refused::TooLarge
   variant lalia_release::Refused::UnknownKey
   variant lalia_release::Refused::Version
+  variant lalia_release::package::Interface::Drawing
+  variant lalia_release::package::Interface::Highlight
+  variant lalia_release::package::Interface::Reducing
   variant lalia_release::package::Invalid::Digest
   variant lalia_release::package::Invalid::Header
   variant lalia_release::package::Invalid::Signature(signature::Refused)
@@ -54,9 +59,11 @@ impl Clone for lalia_release::Manifest
 impl Clone for lalia_release::Refused
 impl Clone for lalia_release::Unreadable
 impl Clone for lalia_release::Versions
+impl Clone for lalia_release::package::Interface
 impl Copy for lalia_release::BadKeys
 impl Copy for lalia_release::Refused
 impl Copy for lalia_release::Unreadable
+impl Copy for lalia_release::package::Interface
 impl Debug for lalia_release::Answer
 impl Debug for lalia_release::BadKeys
 impl Debug for lalia_release::Built
@@ -67,6 +74,7 @@ impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
 impl Debug for lalia_release::Unreadable
 impl Debug for lalia_release::Versions
+impl Debug for lalia_release::package::Interface
 impl Debug for lalia_release::package::Invalid
 impl Debug for lalia_release::package::Package
 impl Display for lalia_release::BadKeys
@@ -77,6 +85,7 @@ impl Eq for lalia_release::File
 impl Eq for lalia_release::Manifest
 impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
+impl Eq for lalia_release::package::Interface
 impl Eq for lalia_release::package::Invalid
 impl Error for lalia_release::BadKeys
 impl Error for lalia_release::Unreadable
@@ -89,6 +98,7 @@ impl PartialEq for lalia_release::File
 impl PartialEq for lalia_release::Manifest
 impl PartialEq for lalia_release::Refused
 impl PartialEq for lalia_release::Unreadable
+impl PartialEq for lalia_release::package::Interface
 impl PartialEq for lalia_release::package::Invalid
 impl StructuralPartialEq for lalia_release::Answer
 impl StructuralPartialEq for lalia_release::BadKeys
@@ -96,11 +106,13 @@ impl StructuralPartialEq for lalia_release::File
 impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
+impl StructuralPartialEq for lalia_release::package::Interface
 impl StructuralPartialEq for lalia_release::package::Invalid
 pub const lalia_release::package::MAX_LEN: usize
 pub enum lalia_release::Answer
 pub enum lalia_release::Failed
 pub enum lalia_release::Refused
+pub enum lalia_release::package::Interface
 pub enum lalia_release::package::Invalid
 pub fn lalia_release::no_way_back() -> io::Result<()>
 pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<crate::manifest::Manifest, Refused>
@@ -120,6 +132,8 @@ pub lalia_release::Versions::fn mark_opened(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
+pub lalia_release::package::Interface::fn header(self: Self, publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
+pub lalia_release::package::Interface::fn open(self: Self, object: &[u8]) -> Result<Package<'_>, Invalid>
 pub mod lalia_release
 pub mod lalia_release::package
 pub struct lalia_release::BadKeys

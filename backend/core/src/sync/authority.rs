@@ -25,6 +25,7 @@ impl State {
                 })
                 .map_err(|error| tx.health.distrust(error))?;
         }
+        meta::forget_hellos(tx, trust.roster(), self.config.local)?;
         let mut startup = Vec::new();
         let mut after = Vec::new();
         loop {
@@ -297,6 +298,7 @@ impl Batch<'_, '_> {
                     return Ok(());
                 }
                 meta::save(self.tx, "latest_roster_env", env.as_bytes())?;
+                meta::forget_hellos(self.tx, after.roster(), local)?;
                 for &signer in dropped.union(added) {
                     if self.read().next_chat(signer, &[])?.is_some() {
                         self.queue(JobKind::Enumerate, None, Some(signer))?;
@@ -618,6 +620,11 @@ impl Batch<'_, '_> {
                             self.queue(JobKind::Seals, Some(a), Some(target))?;
                         }
                         if row.kind == Kind::Entry {
+                            if changes.watch_edits
+                                && let Some((key, nr)) = records::damaged_message(self.tx, a, &row)?
+                            {
+                                changes.damaged_message = Some((a, key, nr));
+                            }
                             if self.visible(a, id)? {
                                 changes.capture(self.tx, a)?;
                                 changes.removed_row(a);

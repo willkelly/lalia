@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lalia_core::Writer;
 use lalia_node::sync::Node;
-use lalia_node::sync::profile::{Member, Offer, Reach};
+use lalia_node::sync::profile::{Member, Offer, Opening, Reach};
 use lalia_node::{
     AudienceId, AudienceRecord, ChatCommand, ChatFeature, CommandOutcome, CommandRefusal,
     CommandRequest, DeviceId, DeviceKind, DeviceProvenance, DeviceRecord, MemberId, NetworkId,
@@ -75,6 +75,7 @@ async fn open(path: &Path, offer: Option<SignedEnvelope>) -> Arc<Node> {
             offer.map(Offer::from),
             Arc::new(lalia_node::SystemClock),
             Arc::new(lalia_screen::NoScreen),
+            Opening::Peer,
         )
         .await
         .unwrap()

@@ -47,6 +47,7 @@ fn messages() -> Vec<(u64, u8, Vec<u8>)> {
         poll: None,
     };
     let edit = |posted_time_ms, target| ChatPayload::Edit {
+        mentioned_member_ids: None,
         posted_time_ms,
         target,
         text: "edited".into(),

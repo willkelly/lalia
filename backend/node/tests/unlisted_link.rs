@@ -346,6 +346,7 @@ async fn stays_apart(ahead: Ahead, dials: usize) {
                 start: [9; 16],
                 version: 3,
                 body_hash: hash(&ours),
+                capabilities: None,
             };
             send.write_all(&hello.encode().unwrap()).await.unwrap();
             assert!(recv.read_u8().await.is_err());

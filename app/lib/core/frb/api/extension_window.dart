@@ -7,7 +7,35 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+/// None withdraws the exposure, including on close. Later reports win
+/// even when bridge calls complete out of order.
+Future<void> showExtensionPane({
+  required BigInt sessionId,
+  required BigInt instance,
+  required String key,
+  required BigInt exposure,
+  ExtensionViewDto? view,
+}) => RustLib.instance.api.crateApiExtensionWindowShowExtensionPane(
+  sessionId: sessionId,
+  instance: instance,
+  key: key,
+  exposure: exposure,
+  view: view,
+);
+
+Future<void> activateExtensionControl({
+  required BigInt sessionId,
+  required BigInt instance,
+  required String key,
+  required ExtensionActionDto action,
+}) => RustLib.instance.api.crateApiExtensionWindowActivateExtensionControl(
+  sessionId: sessionId,
+  instance: instance,
+  key: key,
+  action: action,
+);
 
 Future<bool> extensionsAvailable({required BigInt sessionId}) => RustLib
     .instance
@@ -130,19 +158,69 @@ Future<void> switchExtension({
   on_: on_,
 );
 
+/// The host recovers the operation from the displayed control.
+class ExtensionActionDto {
+  final String actionId;
+  final BigInt exposure;
+  final BigInt revision;
+
+  /// Open uses the zero-based index in choices. Other native buttons
+  /// use zero. Without a native action this is a guest control key.
+  final int control;
+  final ExtensionListActionDto? list;
+  final String? text;
+  final bool? checked;
+
+  const ExtensionActionDto({
+    required this.actionId,
+    required this.exposure,
+    required this.revision,
+    required this.control,
+    this.list,
+    this.text,
+    this.checked,
+  });
+
+  @override
+  int get hashCode =>
+      actionId.hashCode ^
+      exposure.hashCode ^
+      revision.hashCode ^
+      control.hashCode ^
+      list.hashCode ^
+      text.hashCode ^
+      checked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionActionDto &&
+          runtimeType == other.runtimeType &&
+          actionId == other.actionId &&
+          exposure == other.exposure &&
+          revision == other.revision &&
+          control == other.control &&
+          list == other.list &&
+          text == other.text &&
+          checked == other.checked;
+}
+
 class ExtensionChoicesDto {
   final String channel;
   final bool read;
   final bool mark;
+  final bool pane;
 
   const ExtensionChoicesDto({
     required this.channel,
     required this.read,
     required this.mark,
+    required this.pane,
   });
 
   @override
-  int get hashCode => channel.hashCode ^ read.hashCode ^ mark.hashCode;
+  int get hashCode =>
+      channel.hashCode ^ read.hashCode ^ mark.hashCode ^ pane.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -151,7 +229,8 @@ class ExtensionChoicesDto {
           runtimeType == other.runtimeType &&
           channel == other.channel &&
           read == other.read &&
-          mark == other.mark;
+          mark == other.mark &&
+          pane == other.pane;
 }
 
 class ExtensionCopyDto {
@@ -160,16 +239,24 @@ class ExtensionCopyDto {
   final String digest;
   final int bytes;
 
+  /// Stable place declared by the signed package, independent of its run.
+  final String? pane;
+
   const ExtensionCopyDto({
     required this.name,
     required this.publisher,
     required this.digest,
     required this.bytes,
+    this.pane,
   });
 
   @override
   int get hashCode =>
-      name.hashCode ^ publisher.hashCode ^ digest.hashCode ^ bytes.hashCode;
+      name.hashCode ^
+      publisher.hashCode ^
+      digest.hashCode ^
+      bytes.hashCode ^
+      pane.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -179,8 +266,46 @@ class ExtensionCopyDto {
           name == other.name &&
           publisher == other.publisher &&
           digest == other.digest &&
-          bytes == other.bytes;
+          bytes == other.bytes &&
+          pane == other.pane;
 }
+
+class ExtensionDrawingDto {
+  final BigInt exposure;
+  final BigInt revision;
+  final List<List<ExtensionLeafDto>> rows;
+  final ExtensionDrawingErrorDto? error;
+  final ExtensionListDto? list;
+
+  const ExtensionDrawingDto({
+    required this.exposure,
+    required this.revision,
+    required this.rows,
+    this.error,
+    this.list,
+  });
+
+  @override
+  int get hashCode =>
+      exposure.hashCode ^
+      revision.hashCode ^
+      rows.hashCode ^
+      error.hashCode ^
+      list.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionDrawingDto &&
+          runtimeType == other.runtimeType &&
+          exposure == other.exposure &&
+          revision == other.revision &&
+          rows == other.rows &&
+          error == other.error &&
+          list == other.list;
+}
+
+enum ExtensionDrawingErrorDto { invalid, newer, tooMuch }
 
 enum ExtensionFailureDto {
   unavailable,
@@ -192,6 +317,88 @@ enum ExtensionFailureDto {
 
   /// The selected attachment could not be read as a signed package.
   invalid,
+}
+
+class ExtensionLeafDto {
+  final ExtensionRoleDto role;
+  final int key;
+  final String label;
+  final bool enabled;
+  final bool checked;
+
+  const ExtensionLeafDto({
+    required this.role,
+    required this.key,
+    required this.label,
+    required this.enabled,
+    required this.checked,
+  });
+
+  @override
+  int get hashCode =>
+      role.hashCode ^
+      key.hashCode ^
+      label.hashCode ^
+      enabled.hashCode ^
+      checked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionLeafDto &&
+          runtimeType == other.runtimeType &&
+          role == other.role &&
+          key == other.key &&
+          label == other.label &&
+          enabled == other.enabled &&
+          checked == other.checked;
+}
+
+enum ExtensionListActionDto { start, open, more, first }
+
+/// Native choices belong to the current drawing. The guest never supplies
+/// an author's name, an original reference or a button that starts a list.
+class ExtensionListDto {
+  final bool selected;
+  final bool waiting;
+  final int missing;
+  final List<ExtensionStartDto> choices;
+  final bool more;
+  final bool back;
+  final String? notice;
+
+  const ExtensionListDto({
+    required this.selected,
+    required this.waiting,
+    required this.missing,
+    required this.choices,
+    required this.more,
+    required this.back,
+    this.notice,
+  });
+
+  @override
+  int get hashCode =>
+      selected.hashCode ^
+      waiting.hashCode ^
+      missing.hashCode ^
+      choices.hashCode ^
+      more.hashCode ^
+      back.hashCode ^
+      notice.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionListDto &&
+          runtimeType == other.runtimeType &&
+          selected == other.selected &&
+          waiting == other.waiting &&
+          missing == other.missing &&
+          choices == other.choices &&
+          more == other.more &&
+          back == other.back &&
+          notice == other.notice;
 }
 
 enum ExtensionPhaseDto { off, starting, on_, stopping, failed }
@@ -251,6 +458,8 @@ class ExtensionReviewDto {
           decision == other.decision;
 }
 
+enum ExtensionRoleDto { text, button, checkbox, field }
+
 /// Complete on every frame. Item IDs refer only to that frame's ordinary
 /// Chat page, including rows omitted because the app already has them.
 class ExtensionRunDto {
@@ -260,6 +469,7 @@ class ExtensionRunDto {
   final ExtensionPhaseDto phase;
   final ExtensionStopDto? reason;
   final List<String> marked;
+  final ExtensionDrawingDto? drawing;
 
   const ExtensionRunDto({
     required this.instance,
@@ -268,6 +478,7 @@ class ExtensionRunDto {
     required this.phase,
     this.reason,
     required this.marked,
+    this.drawing,
   });
 
   @override
@@ -277,7 +488,8 @@ class ExtensionRunDto {
       choices.hashCode ^
       phase.hashCode ^
       reason.hashCode ^
-      marked.hashCode;
+      marked.hashCode ^
+      drawing.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -289,7 +501,8 @@ class ExtensionRunDto {
           choices == other.choices &&
           phase == other.phase &&
           reason == other.reason &&
-          marked == other.marked;
+          marked == other.marked &&
+          drawing == other.drawing;
 }
 
 class ExtensionSettingsDto {
@@ -312,6 +525,24 @@ class ExtensionSettingsDto {
           decision == other.decision;
 }
 
+class ExtensionStartDto {
+  final String author;
+  final PlatformInt64 stampMs;
+
+  const ExtensionStartDto({required this.author, required this.stampMs});
+
+  @override
+  int get hashCode => author.hashCode ^ stampMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionStartDto &&
+          runtimeType == other.runtimeType &&
+          author == other.author &&
+          stampMs == other.stampMs;
+}
+
 enum ExtensionStopDto {
   cleanup,
   missingWorker,
@@ -320,4 +551,39 @@ enum ExtensionStopDto {
   unavailable,
   crashed,
   tooSlow,
+}
+
+class ExtensionViewDto {
+  final int width;
+  final int height;
+  final int scale;
+  final bool dark;
+  final bool focused;
+
+  const ExtensionViewDto({
+    required this.width,
+    required this.height,
+    required this.scale,
+    required this.dark,
+    required this.focused,
+  });
+
+  @override
+  int get hashCode =>
+      width.hashCode ^
+      height.hashCode ^
+      scale.hashCode ^
+      dark.hashCode ^
+      focused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionViewDto &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          scale == other.scale &&
+          dark == other.dark &&
+          focused == other.focused;
 }

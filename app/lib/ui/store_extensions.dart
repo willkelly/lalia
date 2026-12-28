@@ -18,6 +18,7 @@ ExtensionCopy _copyOf(ExtensionCopyDto copy) => (
   publisher: copy.publisher,
   digest: copy.digest,
   bytes: copy.bytes,
+  pane: copy.pane,
 );
 
 extension SavedExtensions on Store {
@@ -30,6 +31,10 @@ extension SavedExtensions on Store {
   Map<String, String> get extensionChannels =>
       _extensionHost?.extensionWindow.channels ?? const {};
   ExtensionRunDto? get extensionRun => _extensionHost?.extensionWindow.run;
+  ExtensionWindow? get paneHost =>
+      extensionsAvailable && !_disposed && _exit == null
+      ? _extensionHost!.extensionWindow
+      : null;
   ExtensionRunDto? runFor(ExtensionCopy copy) {
     final current = extensionRun;
     return current != null && _copyOf(current.copy) == copy ? current : null;
@@ -116,6 +121,7 @@ extension SavedExtensions on Store {
       channel: choices.channel,
       read: choices.read,
       mark: choices.mark,
+      pane: choices.pane,
     );
 
     Future<BigInt?> controls(ExtensionCopyDto expected) async {
@@ -207,6 +213,7 @@ extension SavedExtensions on Store {
         final run = window.run;
         final previous = old != null && old == run?.copy ? run?.choices : null;
         final channel = previous?.channel ?? card.file.key.chatIdHex;
+        final pane = result.incoming.pane != null;
         answer = IncomingExtension(
           _copyOf(result.incoming),
           poster: (name: result.author, device: result.device),
@@ -214,8 +221,9 @@ extension SavedExtensions on Store {
           allowed: button != null,
           choices: (
             channel: window.channels.containsKey(channel) ? channel : '',
-            read: previous?.read ?? (old == null),
-            mark: previous?.mark ?? (old == null),
+            read: !pane && (previous?.read ?? (old == null)),
+            mark: !pane && (previous?.mark ?? (old == null)),
+            pane: pane && (previous?.pane ?? (old == null)),
           ),
         );
       }

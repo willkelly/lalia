@@ -260,6 +260,65 @@ fn read(roots: Roots, stage: &str) {
 
 #[test]
 fn house_shares_the_disk_mounted_by_the_operator() {
+    // Slow, stalled and growing reads, with no publication in between.
+    // Advance the same monotonic times that drive the operator's reports.
+    let now = tokio::time::Instant::now();
+    let mut meter = media::Meter::default();
+    assert!(!meter.due(now, true));
+    assert!(!meter.due(now + std::time::Duration::from_secs(599), true));
+    let first = now + std::time::Duration::from_secs(600);
+    assert!(meter.due(first, true));
+    assert_eq!(
+        meter.report(first, true, 6_000_000_000, Some(576_000_000_000)),
+        "10.00 MB/s; about 16 h left"
+    );
+    let stalled = first + media::INTERVAL;
+    assert!(meter.due(stalled, true));
+    assert_eq!(
+        meter.report(stalled, true, 6_000_000_000, Some(580_000_000_000)),
+        "0.00 MB/s; finish unknown"
+    );
+    let end = stalled + std::time::Duration::from_secs(5);
+    assert!(meter.due(end, false));
+    assert_eq!(
+        meter.report(end, false, 6_500_000_000, Some(0)),
+        "100.00 MB/s; finished"
+    );
+    assert!(!meter.due(end, false));
+    // A channel with no sender reports its standstill just once. A
+    // different queue or the first byte brings the deadline back.
+    let mut channels = media::Channels::default();
+    let mut transfer = lalia_node::sync::files::Transfers {
+        pending: true,
+        ..Default::default()
+    };
+    assert!(channels.due(now, transfer, true));
+    channels.rate(now, transfer, Some(100));
+    for n in 1..600 {
+        assert!(!channels.due(now + std::time::Duration::from_secs(n), transfer, false));
+    }
+    assert!(channels.due(first, transfer, false));
+    assert_eq!(
+        channels.rate(first, transfer, Some(100)),
+        "0.00 MB/s; finish unknown"
+    );
+    assert_eq!(channels.next_report(), None);
+    assert!(!channels.due(stalled, transfer, false));
+    transfer.queue_change += 1;
+    assert!(!channels.due(stalled, transfer, false));
+    let again = stalled + media::INTERVAL;
+    assert_eq!(channels.next_report(), Some(again));
+    assert!(channels.due(again, transfer, false));
+    channels.rate(again, transfer, Some(200));
+    transfer.downloaded += 1;
+    assert!(!channels.due(again, transfer, false));
+    assert_eq!(channels.next_report(), Some(again + media::INTERVAL));
+    transfer.pending = false;
+    transfer.queue_change += 1;
+    assert!(channels.due(again, transfer, false));
+    channels.rate(again, transfer, Some(0));
+    assert!(!channels.due(again, transfer, false));
+    assert_eq!(channels.next_report(), None);
     let temp = prepare();
     let home = temp.path().join("house");
     let root = temp.path().join("Movies");
@@ -289,6 +348,10 @@ fn house_shares_the_disk_mounted_by_the_operator() {
             while matches!(node.first_look(), Some(FirstLook::Looking { .. })) {
                 wait(changes.changed()).unwrap();
             }
+            // A report wake between review and publication cannot start the share.
+            wait(media.report(&node, &node.own_folders().unwrap(), &mut log)).unwrap();
+            assert!(node.own_folders().unwrap().is_empty());
+            assert!(matches!(node.first_look(), Some(FirstLook::Reviewed(_))));
             wait(media.advance(&node, &mut log)).unwrap();
             let report = String::from_utf8_lossy(&log);
             assert!(
@@ -303,6 +366,12 @@ fn house_shares_the_disk_mounted_by_the_operator() {
             panic!("expected a saved share: {}", String::from_utf8_lossy(&log));
         };
         assert_eq!(folder.problem, None);
+        let reading = wait(node.folder_reading(&folder.share)).unwrap();
+        assert_eq!((reading.files, reading.ready), (1, 1));
+        assert_eq!(
+            (reading.bytes, reading.ready_bytes, reading.read_bytes),
+            (1, 1, 1)
+        );
         node.look_again((folder.share.chat, folder.share.share));
         wait(node.looks_end()).unwrap();
         wait(node.lists_read()).unwrap();

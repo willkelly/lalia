@@ -19,6 +19,7 @@ pub(super) fn next() -> Result<u64, Failure> {
 impl From<Details> for ExtensionCopyDto {
     fn from(copy: Details) -> Self {
         Self {
+            pane: copy.pane,
             name: copy.name,
             publisher: copy.publisher,
             digest: hex::encode(copy.pin),
@@ -196,8 +197,10 @@ impl From<RunStatus<String>> for ExtensionRunDto {
                 channel: run.channel,
                 read: run.rights.read,
                 mark: run.rights.mark,
+                pane: run.rights.pane,
             },
             marked: run.marks,
+            drawing: run.drawing,
         }
     }
 }
@@ -207,8 +210,22 @@ impl ExtensionChoicesDto {
         Rights {
             read: self.read,
             mark: self.mark,
+            pane: self.pane,
         }
     }
+}
+
+pub(in crate::api) fn pane(
+    session: u64,
+    key: &str,
+) -> Result<std::sync::Arc<super::super::packages::dialog::runner::Runner>, Failure> {
+    let rt = get_session(session).map_err(|_| Failure::Unavailable)?;
+    live(&rt).map_err(|_| Failure::Unavailable)?;
+    rt.extensions
+        .as_ref()
+        .and_then(|controls| controls.runner.current())
+        .filter(|run| run.copy.pane.as_deref() == Some(key))
+        .ok_or(Failure::Changed)
 }
 
 pub(in crate::api) fn install(

@@ -1,9 +1,16 @@
-//! Literal inputs are independent of both the reader and a future writer.
+//! Literal inputs are independent of both the reader and writer.
 #![cfg(feature = "keys")]
 
 use hegel::{TestCase, generators as gs};
-use lalia_proto::app::{Operation, Read, Root, read};
-use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
+use lalia_contract::{
+    CommandActor, CommandContext, CommandTarget, DecideResult, EventKey, FeatureDef, ItemEntry,
+    default_item_key,
+};
+use lalia_features::AppFeature;
+use lalia_features::app::{AppAction, AppCommand, AppRefuse, AppValue};
+use lalia_proto::app::{Cause, Operation, Read, Root, read};
+use lalia_proto::chat::{AuthorId, Count};
+use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, MemberId};
 use lalia_proto::wire::encode;
 
 // Stamp 1000, publisher 0x11 repeated, package "list", format 1, kind 2.
@@ -24,15 +31,19 @@ fn bytes(value: &str) -> Vec<u8> {
     hex::decode(value).unwrap()
 }
 
-#[test]
-fn exact_root_or_no_reference() {
-    let package = [[0x11; 32].as_slice(), b"list"].concat();
-    let root = Root {
+fn reference() -> Root {
+    Root {
         audience: AudienceId::from_bytes([0; 32]),
         device: DeviceId::from_bytes([0x22; 32]),
         event: EventId::from_bytes([0x33; 16]),
         hash: EntryHash::from_bytes([0x44; 32]),
-    };
+    }
+}
+
+#[test]
+fn exact_root_or_no_reference() {
+    let package = [[0x11; 32].as_slice(), b"list"].concat();
+    let root = reference();
     for (map, tail, reference) in [("a5", "", None), ("a6", REFERENCE, Some(root))] {
         let raw = bytes(&format!("{map}{HEAD}42ff00{tail}"));
         let expected = Operation {
@@ -42,6 +53,7 @@ fn exact_root_or_no_reference() {
             kind: 2,
             body: &[255, 0],
             root: reference,
+            cause: None,
         };
         assert_eq!(read(&raw), Read::Known(expected), "exact reference");
         for end in 0..raw.len() {
@@ -50,6 +62,220 @@ fn exact_root_or_no_reference() {
         let mut extra = raw;
         extra.push(0);
         assert_eq!(read(&extra), Read::Damaged(None), "trailing byte");
+    }
+}
+
+fn command(action: AppAction) -> AppCommand {
+    AppCommand {
+        package: [[0x11; 32].as_slice(), b"list"].concat(),
+        format: 1,
+        cause: Cause::Click,
+        action,
+    }
+}
+
+#[test]
+fn one_click_writes_one_quiet_item() {
+    let root = reference();
+    let actor = CommandActor {
+        author: AuthorId::Member(MemberId::from_bytes([8; 32])),
+        device: root.device,
+        event_key: EventKey::of(&[9; 32]),
+        action_id: "one".into(),
+    };
+    let context = CommandContext {
+        originals: vec![],
+        actor: &actor,
+        stamp_ms: 1000,
+        sent_ms: 900,
+        count: None,
+    };
+    let start = command(AppAction::Start);
+    assert!(AppFeature::command_originals(&start).is_empty());
+    assert_eq!(AppFeature::command_op(&start), "app");
+    assert!(matches!(
+        AppFeature::command_target(&start),
+        CommandTarget::New { .. }
+    ));
+    let start_bytes = bytes(&format!("a6{}40182000", HEAD.replace("0402", "0400")));
+    assert_eq!(
+        AppFeature::decide(None, None, &context, &start),
+        DecideResult::Write(start_bytes.clone())
+    );
+    let parent = AppFeature::start(Some(&ItemEntry {
+        device: root.device,
+        event_id: root.event,
+        author: actor.author,
+        stamp_ms: 1000,
+        nr: 1,
+        payload: &start_bytes,
+        decoded: (),
+    }))
+    .unwrap();
+    let add = Root {
+        event: EventId::from_bytes([0x55; 16]),
+        ..root
+    };
+    let target = REFERENCE[2..].replace(&"33".repeat(16), &"55".repeat(16));
+    let line = bytes(&format!(
+        "a6{}4463546561{REFERENCE}",
+        HEAD.replace("0402", "0401")
+    ));
+    for (kind, value, body) in [
+        (1, AppValue::Text("Tea".into()), "4463546561".to_owned()),
+        (2, AppValue::Checked(false), format!("587a82{target}f4")),
+        (2, AppValue::Checked(true), format!("587a82{target}f5")),
+        (3, AppValue::None, format!("587a82{target}f6")),
+    ] {
+        let cmd = command(AppAction::Apply {
+            root,
+            kind,
+            target: (kind != 1).then(|| Box::new(add)),
+            value,
+        });
+        let head = HEAD.replace("0402", &format!("04{kind:02x}"));
+        let raw = bytes(&format!("a7{head}{body}{REFERENCE}182000"));
+        let mut context = context.clone();
+        context.originals.push(start_bytes.clone());
+        if kind == 1 {
+            assert_eq!(AppFeature::command_originals(&cmd), vec![root]);
+        } else {
+            assert_eq!(AppFeature::command_originals(&cmd), vec![root, add]);
+            context.originals.push(line.clone());
+        }
+        assert_eq!(AppFeature::command_op(&cmd), "app");
+        assert_eq!(
+            AppFeature::command_target(&cmd),
+            CommandTarget::NewOn(default_item_key(root.device, root.event))
+        );
+        assert_eq!(
+            AppFeature::decide(Some(&parent), None, &context, &cmd),
+            DecideResult::Write(raw)
+        );
+        assert_eq!(
+            AppFeature::decide(None, None, &context, &cmd),
+            DecideResult::Refuse(AppRefuse::Unavailable)
+        );
+        for index in 0..context.originals.len() {
+            let original = hex::encode(&context.originals[index]);
+            for bad in [
+                original.replacen("6c697374", "6d697374", 1),
+                original.replacen("0301", "0302", 1),
+                if index == 0 {
+                    hex::encode(&line)
+                } else {
+                    original.replace(&"44".repeat(32), &"99".repeat(32))
+                },
+            ] {
+                let mut changed = context.clone();
+                changed.originals[index] = bytes(&bad);
+                assert_eq!(
+                    AppFeature::decide(Some(&parent), None, &changed, &cmd),
+                    DecideResult::Refuse(AppRefuse::Unavailable),
+                    "wrong original {index}: {bad}"
+                );
+            }
+        }
+    }
+    let triggered = AppCommand {
+        cause: Cause::Trigger,
+        ..start.clone()
+    };
+    assert_eq!(
+        AppFeature::decide(None, None, &context, &triggered),
+        DecideResult::Refuse(AppRefuse::Unavailable)
+    );
+    let counted = CommandContext {
+        count: Some(Count { now: 1, prev: 0 }),
+        ..context
+    };
+    assert_eq!(
+        AppFeature::decide(None, None, &counted, &start),
+        DecideResult::Refuse(AppRefuse::Unavailable)
+    );
+}
+
+#[test]
+fn exact_references_and_cause_belong_to_the_fingerprint() {
+    let first = reference();
+    let other = Root {
+        hash: EntryHash::from_bytes([0x99; 32]),
+        ..first
+    };
+    let set = |root, target, checked| {
+        command(AppAction::Apply {
+            root,
+            kind: 2,
+            target: Some(Box::new(target)),
+            value: AppValue::Checked(checked),
+        })
+    };
+    let fingerprint = |cmd: &AppCommand| AppFeature::command_fingerprint(cmd).unwrap();
+    for cmd in [command(AppAction::Start), set(first, other, true)] {
+        let original = fingerprint(&cmd);
+        let mut changed = cmd.clone();
+        changed.cause = Cause::Trigger;
+        assert_ne!(fingerprint(&changed), original, "cause");
+        changed = cmd.clone();
+        changed.package[0] ^= 1;
+        assert_ne!(fingerprint(&changed), original, "publisher");
+        changed = cmd.clone();
+        changed.format += 1;
+        assert_ne!(fingerprint(&changed), original, "format");
+    }
+    let original = fingerprint(&set(first, other, true));
+    assert_ne!(fingerprint(&set(other, other, true)), original, "root hash");
+    assert_ne!(fingerprint(&set(first, first, true)), original, "Add hash");
+    assert_ne!(fingerprint(&set(first, other, false)), original, "value");
+}
+
+#[test]
+fn the_encoded_body_including_the_target_must_fit() {
+    let text = |target: Option<Root>, value| {
+        command(AppAction::Apply {
+            root: reference(),
+            kind: 1,
+            target: target.map(Box::new),
+            value: AppValue::Text(value),
+        })
+    };
+    let line = "é".repeat(510) + "a";
+    assert_eq!(text(None, line.clone()).body().unwrap().len(), 1024);
+    for cmd in [
+        text(None, line.clone() + "b"),
+        text(Some(reference()), line),
+        text(None, "é".repeat(513)),
+    ] {
+        assert_eq!(cmd.body(), Err(AppRefuse::TooLarge));
+        assert_eq!(
+            AppFeature::command_fingerprint(&cmd),
+            Err(AppRefuse::TooLarge)
+        );
+    }
+}
+
+#[test]
+fn cause_is_an_optional_unsigned_statement_even_on_start() {
+    let head = HEAD.replace("0402", "0400");
+    for (value, cause) in [
+        ("00", Some(Cause::Click)),
+        ("01", Some(Cause::Trigger)),
+        ("02", None),
+        ("20", None),
+        ("f6", None),
+        ("f5", None),
+        ("6130", None),
+        ("8100", None),
+        ("1bffffffffffffffff", None),
+    ] {
+        let raw = bytes(&format!("a6{head}401820{value}"));
+        let Read::Known(op) = read(&raw) else {
+            panic!("ignored cause changed the operation: {value}");
+        };
+        assert_eq!(op.cause, cause, "{value}");
+        if cause.is_some() {
+            assert_eq!(encode(&op).unwrap(), raw);
+        }
     }
 }
 
@@ -142,6 +368,7 @@ fn opaque_bodies_and_future_fields(tc: TestCase) {
             };
             assert_eq!(value.body, body, "opaque bytes");
             assert_eq!(value.root, None);
+            assert_eq!(value.cause, None);
         }
     }
 }

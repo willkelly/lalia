@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/material.dart' show TextField;
 import 'package:flutter/widgets.dart' show Focus;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart' show handshakePing;
@@ -28,7 +29,7 @@ void main() {
     _ => throw StateError('Choose the ordinary or installed library.'),
   };
 
-  testWidgets('review the saved example in the window', (tester) async {
+  Future<void> exercise(WidgetTester tester, bool list) async {
     final exe = File('/proc/self/exe').resolveSymbolicLinksSync();
     final directory = Directory(root).resolveSymbolicLinksSync();
     expect(directory, startsWith('${Directory.systemTemp.path}/window-'));
@@ -39,7 +40,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await loadFontsForPictures();
-    final profile = '$directory/profile';
+    final profile = list ? '$directory/solo/profile' : '$directory/profile';
     final library = Directory('$profile/extensions');
     final slot = File('${library.path}/filter-friends.lalia');
     expect(await library.exists(), isFalse);
@@ -53,7 +54,7 @@ void main() {
     addTearDown(() async {
       if (!closed) await store.close();
     });
-    await until(store, (s) => s.core.fileUses?.length == 3);
+    await until(store, (s) => s.core.fileUses?.length == 4);
     FileUse saved(String name) => store.state.core.fileUses!.singleWhere(
       (use) => use.file.name == '$name.lalia',
     );
@@ -114,129 +115,205 @@ void main() {
 
     Future<void> choose(String label) => press(find.text(label));
     Future<void> review(String name) => press(card(name, 'Review extension'));
-    await review('invalid');
-    expect(page(), isA<ExtensionProblem>());
-    expect(
-      find.text('This file is not an extension Lalia can read.'),
-      findsOneWidget,
-    );
-    expect(find.text('Install'), findsNothing);
-    await choose('Close');
-    await review('other');
-    expect(page(), isA<IncomingExtension>());
-    expect(find.text('Install'), findsNothing);
-    await choose('Close');
-    await review('example');
-    expect(find.textContaining('Tester'), findsWidgets);
-    await choose('Details');
-    const digest =
-        'd837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c';
-    expect(find.text(digest), findsOneWidget);
-    await choose('Details');
-    await choose('Install');
-    expect(
-      find.text('Lalia couldn’t find or read the extension worker.'),
-      findsOneWidget,
-    );
-    expect(await slot.exists(), isFalse);
     final spare = File('$directory/spare');
-    await spare.rename(worker.path);
-    await choose('Look again');
-    expect(find.text('Install'), findsOneWidget);
     const read = 'Read messages shown to you in this channel';
-    await choose(read);
-    expect((page() as IncomingExtension).choices?.read, isFalse);
-    expect(await slot.exists(), isFalse);
-    await choose(read);
-    await choose('Install');
-    expect(page(), isA<InstalledExtension>());
-    final original = await File('$directory/example.lalia').readAsBytes();
-    expect(await slot.readAsBytes(), original);
-    await until(
-      store,
-      (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
-    );
-    await tester.pumpAndSettle();
-    expect(store.extensionRun!.choices.read, isTrue);
-    expect(store.extensionRun!.choices.mark, isTrue);
-    await choose('Turn on');
-    await until(
-      store,
-      (_) =>
-          store.extensionRun?.phase == ExtensionPhaseDto.on_ ||
-          store.extensionRun?.phase == ExtensionPhaseDto.failed,
-    );
-    expect(
-      store.extensionRun?.phase,
-      ExtensionPhaseDto.on_,
-      reason: 'worker: ${store.extensionRun?.reason}',
-    );
-    await choose('Close');
-    final film = store.state.core.rows.singleWhere(
-      (r) => r.text == 'Which film tonight?',
-    );
-    await until(store, (_) => store.markedBy(film) != null);
-    await tester.pumpAndSettle();
-    const label = 'Marked by friends';
-    final mark = find.byTooltip(label);
-    expect(mark, findsOneWidget);
-    expect(find.bySemanticsLabel(label), findsOneWidget);
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: tester.getCenter(mark));
-    await mouse.moveTo(tester.getCenter(mark));
-    await tester.pumpAndSettle();
-    expect(find.text(label, findRichText: true), findsOneWidget);
-    await mouse.removePointer();
-    await tester.pumpAndSettle();
-    Focus.of(tester.element(mark), createDependency: false).requestFocus();
-    await tester.pumpAndSettle();
-    expect(find.text(label, findRichText: true), findsOneWidget);
-    store.dispatch(const OpenSettings());
-    await tester.pumpAndSettle();
-    await choose('Extensions');
-    expect(page(), isA<InstalledExtension>());
-    expect(store.markedBy(film), 'friends');
-    await choose('Turn off');
-    expect(store.markedBy(film), isNull);
-    await until(
-      store,
-      (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
-    );
-    await tester.pumpAndSettle();
-    await choose('Mark messages on this device');
-    await until(store, (_) => store.extensionRun?.choices.mark == false);
-    expect(store.extensionRun!.choices.read, isTrue);
-    await choose('Close');
-    expect(mark, findsNothing);
-    await review('example');
-    expect((page() as IncomingExtension).choices?.mark, isFalse);
-    await choose('Replace');
-    expect(page(), isA<InstalledExtension>());
-    await until(store, (_) => store.extensionRun?.choices.mark == false);
-    expect(await slot.readAsBytes(), original);
-    await choose('Close');
-    await worker.rename(spare.path);
-    await review('example');
-    await choose('Show installed copy');
-    expect(page(), isA<InstalledExtension>());
-    await choose('Review removal');
-    expect(await slot.exists(), isTrue);
-    await choose('Remove');
-    expect(store.state.dialog, isNull);
-    expect(await slot.exists(), isFalse);
-    await review('example');
-    expect(find.text('Install'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    expect(store.state.dialog, isNull);
+    if (!list) {
+      await review('invalid');
+      expect(page(), isA<ExtensionProblem>());
+      expect(
+        find.text('This file is not an extension Lalia can read.'),
+        findsOneWidget,
+      );
+      expect(find.text('Install'), findsNothing);
+      await choose('Close');
+      await review('other');
+      expect(page(), isA<IncomingExtension>());
+      expect(find.text('Install'), findsNothing);
+      await choose('Close');
+      await review('example');
+      expect(find.textContaining('Tester'), findsWidgets);
+      await choose('Details');
+      const digest =
+          'd837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c';
+      expect(find.text(digest), findsOneWidget);
+      await choose('Details');
+      await choose('Install');
+      expect(
+        find.text('Lalia couldn’t find or read the extension worker.'),
+        findsOneWidget,
+      );
+      expect(await slot.exists(), isFalse);
+      await spare.rename(worker.path);
+      await choose('Look again');
+      expect(find.text('Install'), findsOneWidget);
+      await choose(read);
+      expect((page() as IncomingExtension).choices?.read, isFalse);
+      expect(await slot.exists(), isFalse);
+      await choose(read);
+      await choose('Install');
+      expect(page(), isA<InstalledExtension>());
+      final original = await File('$directory/example.lalia').readAsBytes();
+      expect(await slot.readAsBytes(), original);
+      await until(
+        store,
+        (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
+      );
+      await tester.pumpAndSettle();
+      expect(store.extensionRun!.choices.read, isTrue);
+      expect(store.extensionRun!.choices.mark, isTrue);
+      await choose('Turn on');
+      await until(
+        store,
+        (_) =>
+            store.extensionRun?.phase == ExtensionPhaseDto.on_ ||
+            store.extensionRun?.phase == ExtensionPhaseDto.failed,
+      );
+      expect(
+        store.extensionRun?.phase,
+        ExtensionPhaseDto.on_,
+        reason: 'worker: ${store.extensionRun?.reason}',
+      );
+      await choose('Close');
+      final film = store.state.core.rows.singleWhere(
+        (r) => r.text == 'Which film tonight?',
+      );
+      await until(store, (_) => store.markedBy(film) != null);
+      await tester.pumpAndSettle();
+      const label = 'Marked by friends';
+      final mark = find.byTooltip(label);
+      expect(mark, findsOneWidget);
+      expect(find.bySemanticsLabel(label), findsOneWidget);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(mark));
+      await mouse.moveTo(tester.getCenter(mark));
+      await tester.pumpAndSettle();
+      expect(find.text(label, findRichText: true), findsOneWidget);
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+      Focus.of(tester.element(mark), createDependency: false).requestFocus();
+      await tester.pumpAndSettle();
+      expect(find.text(label, findRichText: true), findsOneWidget);
+      store.dispatch(const OpenSettings());
+      await tester.pumpAndSettle();
+      await choose('Extensions');
+      expect(page(), isA<InstalledExtension>());
+      expect(store.markedBy(film), 'friends');
+      await choose('Turn off');
+      expect(store.markedBy(film), isNull);
+      await until(
+        store,
+        (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
+      );
+      await tester.pumpAndSettle();
+      await choose('Mark messages on this device');
+      await until(store, (_) => store.extensionRun?.choices.mark == false);
+      expect(store.extensionRun!.choices.read, isTrue);
+      await choose('Close');
+      expect(mark, findsNothing);
+      await review('example');
+      expect((page() as IncomingExtension).choices?.mark, isFalse);
+      await choose('Replace');
+      expect(page(), isA<InstalledExtension>());
+      await until(store, (_) => store.extensionRun?.choices.mark == false);
+      expect(await slot.readAsBytes(), original);
+      await choose('Close');
+      await worker.rename(spare.path);
+      await review('example');
+      await choose('Show installed copy');
+      expect(page(), isA<InstalledExtension>());
+      await choose('Review removal');
+      expect(await slot.exists(), isTrue);
+      await choose('Remove');
+      expect(store.state.dialog, isNull);
+      expect(await slot.exists(), isFalse);
+      await review('example');
+      expect(find.text('Install'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      expect(store.state.dialog, isNull);
 
-    // A dismissal while opening must close its late panel. An immediate
-    // second review gets its own button even for the same saved card.
-    store.reviewExtension(saved('example'));
-    expect(page(), isA<LookingForExtension>());
-    store.dispatch(const Escape());
-    store.reviewExtension(saved('example'));
-    await settled();
-    expect(find.text('Install'), findsOneWidget);
+      // A dismissal while opening must close its late panel. An immediate
+      // second review gets its own button even for the same saved card.
+      store.reviewExtension(saved('example'));
+      expect(page(), isA<LookingForExtension>());
+      store.dispatch(const Escape());
+      store.reviewExtension(saved('example'));
+      await settled();
+      expect(find.text('Install'), findsOneWidget);
+      await choose('Cancel');
+    } else {
+      await spare.rename(worker.path);
+      await review('list');
+      expect(find.text(read), findsNothing);
+      expect((page() as IncomingExtension).choices?.pane, isTrue);
+      await choose('Install');
+      await until(store, (_) => store.extensionRun?.copy.name == 'list');
+      expect(store.extensionRun!.phase, ExtensionPhaseDto.off);
+      expect(store.extensionRun!.choices.read, isFalse);
+      await tester.pumpAndSettle();
+      await choose('Turn on');
+      await until(
+        store,
+        (_) => store.extensionRun?.phase != ExtensionPhaseDto.starting,
+      );
+      expect(store.extensionRun!.phase, ExtensionPhaseDto.on_);
+      await choose('Open beside chat');
+      final key = store.extensionRun!.copy.pane!;
+      expect(store.state.activeChat, key);
+      var previous = BigInt.zero;
+      Future<ExtensionDrawingDto> drawn() async {
+        await until(store, (_) {
+          final run = store.extensionRun;
+          return run?.phase != ExtensionPhaseDto.on_ ||
+              (run?.drawing?.revision ?? BigInt.zero) > previous;
+        });
+        final drawing = store.extensionRun!.drawing!;
+        expect(drawing.error, isNull);
+        previous = drawing.revision;
+        await tester.pumpAndSettle();
+        return drawing;
+      }
+
+      expect((await drawn()).rows, isEmpty);
+      await choose('Start');
+      expect((await drawn()).rows.length, 1);
+      final field = find.descendant(
+        of: byId(ident('pane', key)),
+        matching: find.byType(TextField),
+      );
+      final tooLong = 'é' * 511;
+      await tester.enterText(field, tooLong);
+      await press(find.byTooltip('Add item'));
+      expect((await drawn()).rows.length, 1);
+      expect(find.text(tooLong), findsOneWidget);
+      expect(find.textContaining('1,024 bytes once encoded'), findsOneWidget);
+      await tester.enterText(field, 'Tea');
+      await tester.pumpAndSettle();
+      expect(store.extensionRun!.drawing!.revision, previous);
+      await press(find.byTooltip('Add item'));
+      expect((await drawn()).rows.last.first.label, 'Tea');
+      await choose('Tea');
+      expect((await drawn()).rows.last.first.checked, isTrue);
+      await choose('New list');
+      expect((await drawn()).rows.length, 1);
+      expect(
+        find.textContaining('another list here, by Tester'),
+        findsOneWidget,
+      );
+      await choose('Open');
+      expect((await drawn()).rows.last.first.checked, isTrue);
+      await choose('Remove');
+      expect((await drawn()).rows.length, 1);
+      await tester.enterText(field, 'Unsent');
+      store.dispatch(CloseItem(key));
+      await tester.pumpAndSettle();
+      store.dispatch(ShowPage(key));
+      await tester.pumpAndSettle();
+      expect((await drawn()).rows.length, 1);
+      expect(find.text('Unsent'), findsNothing);
+      await choose('Settings');
+      await choose('Turn off');
+      await worker.rename(spare.path);
+    }
     await store.close();
     closed = true;
     await core.close();
@@ -245,5 +322,16 @@ void main() {
       openExtension(sessionId: id),
       throwsA(ExtensionFailureDto.unavailable),
     );
-  });
+  }
+
+  testWidgets(
+    'review the saved example in the window',
+    (tester) => exercise(tester, false),
+  );
+  if (installed) {
+    testWidgets(
+      'share a list in the window',
+      (tester) => exercise(tester, true),
+    );
+  }
 }

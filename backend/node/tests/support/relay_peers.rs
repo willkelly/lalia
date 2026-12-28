@@ -214,6 +214,7 @@ async fn socket(
             start: *peer.as_bytes().first_chunk().unwrap(),
             version: 1,
             body_hash: [0; 32],
+            capabilities: None,
         };
         far_tx.write_all(&frame.encode().unwrap()).await.unwrap();
     }

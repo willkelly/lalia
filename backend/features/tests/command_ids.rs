@@ -105,6 +105,7 @@ fn every_command_keeps_its_event_id_across_releases() {
         ),
         (
             ChatCommand::Edit {
+                mentioned_member_ids: None,
                 target,
                 text: "new".into(),
                 link_preview: preview.clone(),
@@ -168,16 +169,25 @@ fn every_command_keeps_its_event_id_across_releases() {
             PersonalCommand::MarkRead(chat, target.device, 7),
             "7ee9cc93b76fd857672aeca3905dc8a4",
         ),
+        (
+            PersonalCommand::SetDiscordMe(std::num::NonZeroU64::new(u64::MAX)),
+            "22d56502284d3c5d21090fef30b7e4ac",
+        ),
+        (
+            PersonalCommand::SetDiscordMe(None),
+            "7809f44a6cabb33ecb2f026e7c27b6cf",
+        ),
     ];
-    let mut kinds = [false; 3];
+    let mut kinds = [false; 4];
     for (command, _) in &settings {
         kinds[match command {
             PersonalCommand::SetAlert(..) => 0,
             PersonalCommand::SetDim(..) => 1,
             PersonalCommand::MarkRead(..) => 2,
+            PersonalCommand::SetDiscordMe(_) => 3,
         }] = true;
     }
-    assert_eq!(kinds, [true; 3]);
+    assert_eq!(kinds, [true; 4]);
     check::<PersonalFeature>(AudienceId::from_bytes([0x22; 32]), settings);
 }
 

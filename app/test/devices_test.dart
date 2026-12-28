@@ -1112,11 +1112,41 @@ void main() {
     t.view.physicalSize = const Size(1400, 1400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    final port = _Screen(boss: true);
+    final port = _Screen(boss: true)..house = false;
     await t.pumpWidget(LaliaStart(port, devices: (_) => port));
     await t.pumpAndSettle();
     await t.tap(find.bySemanticsIdentifier('members'));
     await t.pumpAndSettle();
+    final retention = find.text(
+      'Keeps files people send, even after the message is deleted.',
+    );
+    expect(retention, findsNothing);
+    // A declaration alone refreshes Members without another roster read.
+    port
+      ..house = true
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(retention, findsOneWidget);
+    expect(port.asked, [null]);
+    // The service refreshes on each connection change. The last direct
+    // declaration stays visible through both changes.
+    port.show(online: false);
+    await t.pumpAndSettle();
+    expect(retention, findsOneWidget);
+    expect(port.asked, [null, null]);
+    port.show(online: true);
+    await t.pumpAndSettle();
+    expect(retention, findsOneWidget);
+    expect(port.asked, [null, null, null]);
+    t.view.physicalSize = const Size(320, 1400);
+    await t.pumpAndSettle();
+    expect(t.getRect(retention).right, lessThanOrEqualTo(320));
+    t.view.physicalSize = const Size(1400, 1400);
+    port
+      ..house = false
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(retention, findsNothing);
     await t.tap(find.textContaining('\u2068Al\u2069'));
     await t.pumpAndSettle();
     expect(find.text('old0 · Confirmed'), findsOneWidget);
@@ -1147,10 +1177,10 @@ void main() {
       find.textContaining('new0 is then their only device and becomes the '),
       findsOneWidget,
     );
-    expect(port.asked, [null]);
+    expect(port.asked, [null, null, null]);
     await t.tap(find.text('Remove').last);
     await t.pumpAndSettle();
-    expect(port.asked, [null, DeviceAct.remove]);
+    expect(port.asked, [null, null, null, DeviceAct.remove]);
     await t.tap(find.text('Close'));
     await t.pumpAndSettle();
     expect(find.text('Removed from this network'), findsOneWidget);
@@ -1188,6 +1218,7 @@ class _Screen implements Core, DevicesPort {
 
   /// Whether Al is an admin.
   bool admin = false;
+  bool? house;
   final List<DeviceAct?> asked = [];
   String? refused;
 
@@ -1220,6 +1251,7 @@ class _Screen implements Core, DevicesPort {
     code: name,
     member: member,
     active: here,
+    keepsFiles: member == 'House' && house == true,
     here: here,
     confirmed: confirmed,
     name: member,
@@ -1252,17 +1284,21 @@ class _Screen implements Core, DevicesPort {
           : 'old0',
     ),
     devices: [
+      if (house != null) _device('keep', 'House', true),
       _device('old0', 'Al', !old),
       if (!old) _device('new0', 'Al', false),
       _device('boss', 'Bo', !old),
       if (boss) _device('gone', 'Cy', false, here: false),
     ],
     networkMembers: {
+      if (house != null) _hex('keep'): 'House',
       _hex('boss'): 'Bo',
       _hex('old0'): 'Al',
       _hex('new0'): 'Al',
     },
     networkNames: {
+      if (house != null)
+        _hex('keep'): NetworkName.fromJson({'self_name': 'House'}),
       for (final (id, name) in const [
         ('boss', 'Bo'),
         ('old0', 'Al'),

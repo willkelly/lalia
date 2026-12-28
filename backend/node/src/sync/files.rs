@@ -46,6 +46,7 @@ use collect::{AskKeep, Collection, KeepAsked};
 use fetch::{PIECE, len, pieces};
 pub(super) use give::Give;
 pub use in_place::LeftFiles;
+pub use lalia_core::house::Progress as HouseProgress;
 
 /// How one use of a file stands now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +212,12 @@ struct View {
     /// What has come of a file through its chat, for as long as it is wanted. A
     /// fetch can end and begin again, and the table notes only the beginning.
     parts: BTreeMap<FileId, ChunkRanges>,
+    /// Newly received channel bytes. A restart or an already accounted
+    /// partial does not contribute to the transfer rate.
+    downloaded: u64,
+    /// The driver's last admission set, including transfers short of room.
+    queue: BTreeMap<FileId, u64>,
+    queue_change: u64,
     /// How much of each chosen file is read, by its number, and its size. A
     /// file that the person left out is taken from here, and its read ends.
     reading: BTreeMap<u32, ReadingFile>,
@@ -240,8 +247,24 @@ struct View {
 /// One place per player, most recent last.
 type Aims = BTreeMap<BlobHash, Vec<(u64, Arc<()>)>>;
 
+#[derive(Default)]
+pub(super) struct House {
+    inventory: OnceLock<lalia_core::house::Inventory>,
+    downloads: AtomicBool,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Transfers {
+    pub downloaded: u64,
+    pub partial: u64,
+    pub queue_change: u64,
+    pub pending: bool,
+}
+
 pub(crate) struct Files {
     dir: Option<PathBuf>,
+    /// Only House takes an inventory before allowing collection.
+    pub(super) house: Option<House>,
     /// Opened with the first file.
     store: Arc<tokio::sync::OnceCell<FsStore>>,
     closed: Arc<AtomicBool>,
@@ -312,6 +335,7 @@ impl Files {
         let (asks, asked) = mpsc::unbounded_channel();
         Self {
             dir,
+            house: None,
             store: Default::default(),
             closed: Default::default(),
             exchange: Mutex::new(Exchange::new(local, trust)),
@@ -726,6 +750,97 @@ impl Node {
         }
     }
 
+    /// What was on disk at startup, before the first collection or transfer.
+    pub async fn house_inventory(&self) -> Result<lalia_core::house::Inventory> {
+        self.files_ready().await?;
+        self.files
+            .house
+            .as_ref()
+            .and_then(|house| house.inventory.get())
+            .copied()
+            .context("no House inventory")
+    }
+
+    /// A full count for an operator report, independent of admission.
+    pub async fn house_progress(&self) -> Result<HouseProgress> {
+        self.file_input(|s| s.store.house_progress())
+            .await
+            .map_err(Fault::error)
+    }
+
+    /// Start alongside the operator's folders. A later match on a mount
+    /// suspends only a request in the same channel.
+    /// A zero budget still attaches live uses to completed pins.
+    pub async fn keep_house(&self, limit: u64, ready: impl FnOnce()) -> Result<()> {
+        let mut files = self.state.lock()?.store.watch_files();
+        self.files
+            .house
+            .as_ref()
+            .context("not House")?
+            .downloads
+            .store(limit > 0, Ordering::Release);
+        self.file_input(|s| s.store.begin_house())
+            .await
+            .map_err(Fault::error)?;
+        let mut ready = Some(ready);
+        let mut after = None;
+        loop {
+            files.borrow_and_update();
+            // Restored access can invalidate the cursor. Each page
+            // releases the writer, including during the initial look.
+            while self
+                .file_input(|s| s.store.scan_house())
+                .await
+                .map_err(Fault::error)?
+            {}
+            loop {
+                let page = self
+                    .file_input(move |s| s.store.next_house(after, limit))
+                    .await
+                    .map_err(Fault::error)?;
+                let Some(&(chat, _)) = page.last() else { break };
+                after = Some(chat);
+            }
+            if let Some(start) = ready.take() {
+                start();
+            }
+            files.changed().await?;
+        }
+    }
+
+    /// Count each transfer once, even with several posts in that channel.
+    pub fn house_transfers(&self) -> Transfers {
+        let view = locked(&self.files.view);
+        let partial = view
+            .parts
+            .iter()
+            .filter_map(|(file, parts)| Some(len(parts, *view.queue.get(file)?)));
+        Transfers {
+            downloaded: view.downloaded,
+            partial: partial.fold(0, u64::saturating_add),
+            queue_change: view.queue_change,
+            pending: !view.queue.is_empty(),
+        }
+    }
+
+    /// Report the smallest shortfall: other transfers may still fit.
+    pub fn house_pause(&self) -> Option<String> {
+        let view = locked(&self.files.view);
+        if let Some(error) = &view.faults.store {
+            return Some(format!("downloads paused: {error}"));
+        }
+        let short = view
+            .faults
+            .no_room
+            .values()
+            .flatten()
+            .map(|r| r.missing)
+            .min()?;
+        Some(format!(
+            "waiting for disk space; minimum shortfall in bytes: {short}"
+        ))
+    }
+
     /// Before a message names these. One that waits for it where the person
     /// has it may have changed since.
     pub async fn look_before_send(&self, files: Vec<(BlobHash, String)>) -> Result<()> {
@@ -1060,6 +1175,9 @@ impl Files {
     async fn store_failed(&self, node: &Node, reason: String) {
         self.is_refused(true);
         locked(&self.view).faults.store = Some(reason);
+        if self.house.is_some() {
+            self.view_changed();
+        }
         node.folder_failed().await;
         self.is_refused(false);
     }
@@ -1181,7 +1299,9 @@ impl Files {
         }
         {
             let view = &mut *locked(&self.view);
-            let wanted = rows.iter().filter(|row| row.bytes == Bytes::Wanted);
+            let wanted = rows.iter().filter(|row| {
+                row.bytes == Bytes::Wanted || self.house.is_some() && row.bytes == Bytes::Local
+            });
             let mut needed: BTreeSet<_> = wanted.map(id).collect();
             needed.extend(view.collection.closed.iter().map(|(key, hash)| FileId {
                 chat: key.chat,
@@ -1224,7 +1344,19 @@ impl Files {
         };
         // A missing store also settles any marks left in an older table.
         // Do not create it just to look, or mistake an error for absence.
-        let stored = if dir.join("blobs.db").try_exists()? {
+        let exists = dir.join("blobs.db").try_exists()?;
+        if let Some(house) = &self.house {
+            // The ordinary stray walk can recover uses for old messages.
+            // House discovers uses separately, after checking mounts and
+            // bridge sources. Merely finding the bytes supplies no receipt.
+            let counts = self.inventory(node, exists).await?;
+            house
+                .inventory
+                .set(counts)
+                .map_err(|_| anyhow::anyhow!("House inventory already taken"))?;
+            return Ok(true);
+        }
+        let stored = if exists {
             self.all_stored().await?
         } else {
             Vec::new()

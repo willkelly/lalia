@@ -2,6 +2,7 @@
 //! message first, over all chats at once (`doc/design/search.md`). It reads the
 //! file on a connection of its own, in short turns, so no save waits for it.
 mod arrivals;
+mod parents;
 mod unread;
 mod words;
 
@@ -13,6 +14,7 @@ use lalia_contract::{
     ChatStatus, FeatureDef, ItemStatus, WindowCursor, WindowPage, WindowPart, WindowReadError,
     WindowRow, default_item_key,
 };
+use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, NetworkId};
 
 use crate::changes::chat_status;
@@ -22,6 +24,7 @@ use crate::ordinary::{self, Spot};
 use crate::reader::{Reader, Source};
 use crate::window::{WindowVerifyCtx, query_window_conn};
 use arrivals::Arrivals;
+use parents::Missing;
 pub use unread::Tally;
 pub use words::Words;
 
@@ -74,10 +77,30 @@ struct Bounds {
     queued: i64,
 }
 
-/// A question about the projected data and reply, independent of the text.
+pub struct Candidate<'a> {
+    pub text: Option<&'a str>,
+    pub data: &'a [u8],
+    pub after: Option<&'a [u8]>,
+    pub named: Option<bool>,
+}
+
+/// A question about the projected message and, if requested, its parent.
 /// `None` means the feature could not read the data.
 pub trait Filter: std::fmt::Debug + Send + Sync {
-    fn matches(&self, data: &[u8], after: Option<&[u8]>) -> Option<bool>;
+    fn matches(&self, row: &Candidate<'_>, parent: Option<&[u8]>) -> Option<bool>;
+    fn needs_parent(&self, _row: &Candidate<'_>, _key: &[u8]) -> bool {
+        false
+    }
+    fn possible_parent(&self, _data: &[u8]) -> bool {
+        true
+    }
+    /// For a saved, shown item only: whose last entry can replace its recipients?
+    fn replacement(&self, _data: &[u8]) -> Option<(usize, AuthorId)> {
+        None
+    }
+    fn named(&self, _payload: &[u8]) -> Result<Option<bool>> {
+        Ok(None)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +130,7 @@ pub struct Search {
     // or delivery of its hits. Later arrivals wait for the next batch.
     arrivals: Option<Vec<Arrivals>>,
     waiting: BTreeMap<AudienceId, Arrivals>,
+    missing: BTreeMap<AudienceId, Missing>,
     /// Messages with the words. They are given out when no chat can bring a newer
     /// one. Of two chats at the same time, the one with the higher id comes first.
     found: Hits,
@@ -137,6 +161,7 @@ impl Search {
             bounds: BTreeMap::new(),
             arrivals: None,
             waiting: BTreeMap::new(),
+            missing: BTreeMap::new(),
             found: BTreeMap::new(),
             given: BTreeMap::new(),
             skipped: BTreeMap::new(),
@@ -164,6 +189,7 @@ impl Search {
             batch.retain(|a| keep(a.chat));
         }
         self.waiting.retain(|&chat, _| keep(chat));
+        self.missing.retain(|&chat, _| keep(chat));
         self.found.append(&mut self.given);
         self.found.retain(|(_, chat, _), _| keep(*chat));
         self.skipped.retain(|&chat, _| keep(chat));
@@ -190,6 +216,22 @@ impl Search {
                 through,
             });
         bounds.queued = through;
+    }
+
+    /// Revisit only after the frozen walk has finished. Reopening clears
+    /// these keys along with the old cursor of each affected chat.
+    pub fn repeat(&self) -> impl Iterator<Item = AudienceId> + '_ {
+        self.missing.iter().filter_map(|(&chat, missing)| {
+            (missing.repeat
+                && !self.fresh.contains(&chat)
+                && !self.walks.iter().any(|walk| walk.chat == chat)
+                && !self
+                    .arrivals
+                    .iter()
+                    .flatten()
+                    .any(|range| range.chat == chat))
+            .then_some(chat)
+        })
     }
 
     fn missed(&mut self, chat: AudienceId, count: u64) {
@@ -324,7 +366,14 @@ impl SearchReader {
                 search.close(chat, &status);
                 return Ok(Turn::Read);
             }
-            let page = range.read::<F>(of, &tx, &search.query, None, limit)?;
+            let page = range.read::<F>(
+                of,
+                &tx,
+                &search.query,
+                search.missing.entry(chat).or_default(),
+                None,
+                limit,
+            )?;
             if range.after == range.through {
                 batch.pop();
             }
@@ -403,7 +452,13 @@ impl SearchReader {
             {
                 continue;
             }
-            match of.has::<F>(&tx, chat, spot, &search.query)? {
+            match of.has::<F>(
+                &tx,
+                chat,
+                spot,
+                &search.query,
+                search.missing.entry(chat).or_default(),
+            )? {
                 Ok(Some(item)) => found.push(((at.place, chat, at), item)),
                 Ok(None) => {}
                 Err(Unreadable) => unreadable += 1,
@@ -430,15 +485,14 @@ type Look<T> = Result<Result<Option<T>, Unreadable>>;
 impl Query {
     fn fits(
         &self,
-        text: Option<&str>,
-        data: &[u8],
-        after: Option<&[u8]>,
+        row: &Candidate<'_>,
+        parent: Option<&[u8]>,
         names: impl FnOnce() -> Option<Vec<String>>,
     ) -> Result<bool, Unreadable> {
         match self {
-            Self::Data(filter) => filter.matches(data, after).ok_or(Unreadable),
+            Self::Data(filter) => filter.matches(row, parent).ok_or(Unreadable),
             Self::Words(words, place) => {
-                if *place != Place::Files && text.is_some_and(|text| words.are_in(text)) {
+                if *place != Place::Files && row.text.is_some_and(|text| words.are_in(text)) {
                     return Ok(true);
                 }
                 if *place == Place::Texts {
@@ -460,6 +514,7 @@ impl Source {
         chat: AudienceId,
         spot: Spot,
         query: &Query,
+        missing: &mut Missing,
     ) -> Look<Vec<u8>> {
         let (item, fits) = match spot {
             Spot::Row(row) => {
@@ -482,8 +537,29 @@ impl Source {
                 let text: Option<String> = r.get(3)?;
                 let data = r.get_ref(4)?.as_blob()?;
                 let after = r.get_ref(5)?.as_blob_or_null()?;
-                let fits = query.fits(text.as_deref(), data, after, || F::file_names(data));
-                (names::item_key(db, r.get(1)?)?, fits)
+                let item = names::item_key(db, r.get(1)?)?;
+                let mut named = None;
+                if let Query::Data(filter) = query
+                    && let Some(role) = filter.replacement(data)
+                {
+                    let winner = crate::effective::winner::<F>(db, chat, &item, role, |bytes| {
+                        filter.named(bytes)
+                    })?;
+                    let Some(current) = winner else {
+                        return Ok(Err(Unreadable));
+                    };
+                    named = current;
+                }
+                let row = Candidate {
+                    text: text.as_deref(),
+                    data,
+                    after,
+                    named,
+                };
+                let fits = self
+                    .parent::<F>(db, chat, &row, query, missing)?
+                    .and_then(|parent| query.fits(&row, parent.as_deref(), || F::file_names(data)));
+                (item, fits)
             }
             Spot::Ordinary(nr) => {
                 let Some(entry) = ordinary::by_number(db, chat, nr)? else {
@@ -506,16 +582,43 @@ impl Source {
                     false => F::file_names(&view.data),
                 };
                 let item = default_item_key(entry.device, entry.event_id);
-                let fits = query.fits(
-                    view.text.as_deref(),
-                    &view.data,
-                    view.after.as_deref(),
-                    named,
-                );
+                let row = Candidate {
+                    text: view.text.as_deref(),
+                    data: &view.data,
+                    after: view.after.as_deref(),
+                    named: None,
+                };
+                let fits = self
+                    .parent::<F>(db, chat, &row, query, missing)?
+                    .and_then(|parent| query.fits(&row, parent.as_deref(), named));
                 (item, fits)
             }
         };
         Ok(fits.map(|fits| fits.then_some(item)))
+    }
+
+    fn verified<F: FeatureDef>(
+        &self,
+        db: &Connection,
+        chat: AudienceId,
+        status: ChatStatus,
+        item: &[u8],
+    ) -> Result<WindowPage, WindowReadError> {
+        let context = WindowVerifyCtx {
+            network_id: self.network,
+            show_damaged: false,
+        };
+        query_window_conn::<F>(
+            db,
+            &self.registry,
+            chat,
+            status,
+            Some(item),
+            WindowPart::Newest,
+            1,
+            self.local_author,
+            Some(context),
+        )
     }
 
     /// The message as a window shows it, if it has the words there too.
@@ -527,39 +630,29 @@ impl Source {
         item: &[u8],
         search: &Search,
     ) -> Look<WindowPage> {
-        let context = WindowVerifyCtx {
-            network_id: self.network,
-            show_damaged: false,
-        };
-        let page = query_window_conn::<F>(
-            db,
-            &self.registry,
-            chat,
-            status,
-            Some(item),
-            WindowPart::Newest,
-            1,
-            self.local_author,
-            Some(context),
-        );
-        let page = match page {
+        let page = match self.verified::<F>(db, chat, status, item) {
             Ok(page) => page,
             Err(WindowReadError::StoreIntegrity(_)) => return Ok(Err(Unreadable)),
             Err(error @ WindowReadError::Store(_)) => return Err(error.into()),
         };
         ensure!(page.rows.len() <= 1, "one item with several rows");
         Ok(match page.rows.first() {
-            Some(WindowRow::Item { view, .. }) => {
+            Some(WindowRow::Item {
+                view, recipients, ..
+            }) => {
                 if view.status != ItemStatus::Shown {
                     return Ok(Ok(None));
                 }
                 let names = || F::file_names(&view.data);
-                let fits = search.query.fits(
-                    view.text.as_deref(),
-                    &view.data,
-                    view.after.as_deref(),
-                    names,
-                );
+                let row = Candidate {
+                    text: view.text.as_deref(),
+                    data: &view.data,
+                    after: view.after.as_deref(),
+                    named: recipients.map(|(_, named)| named),
+                };
+                let fits = self
+                    .parent::<F>(db, chat, &row, &search.query, &mut Missing::default())?
+                    .and_then(|parent| search.query.fits(&row, parent.as_deref(), names));
                 fits.map(|fits| fits.then_some(page))
             }
             Some(WindowRow::NotShown { .. }) => Err(Unreadable),

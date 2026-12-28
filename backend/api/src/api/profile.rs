@@ -3,10 +3,10 @@
 use super::observe::clock;
 use super::*;
 use lalia_node::roster::{MAX_NAME_BYTES, RosterBody, RosterError};
-use lalia_node::service::{DOMAIN_READ, ReadRequest};
+use lalia_node::service::{DOMAIN_READ, HouseLine, ReadRequest};
 use lalia_node::sync::profile::{
-    Admin, Ask, ChannelChange, ChannelRefusal, Member, Offer, Reach, Refusal, Relays, StoreInUse,
-    Writer,
+    Admin, Ask, ChannelChange, ChannelRefusal, Member, Offer, Opening, Reach, Refusal, Relays,
+    StoreInUse, Writer,
 };
 use lalia_node::{
     AudienceRecord, DeviceKind, DeviceProvenance, DeviceRecord, FIRST_FORM, IncompatibleStore,
@@ -59,6 +59,17 @@ struct Binding {
     service: DeviceId,
     #[n(2)]
     general: Option<AudienceId>,
+}
+
+/// Only the local trial build can name a second invented member. The same
+/// build fixes the devices known to its compatibility experiment, including
+/// offline readers. A roster entry alone cannot opt another device in.
+#[cfg(feature = "installed-extensions")]
+pub(super) fn list_trial(network: NetworkId, service: DeviceId) -> Option<&'static str> {
+    let (n, rest) = option_env!("LALIA_LIST_TRIAL")?.split_once(':')?;
+    let (s, devices) = rest.split_once(':')?;
+    (n == hex::encode(network.as_bytes()) && s == hex::encode(service.as_bytes()))
+        .then_some(devices)
 }
 
 /// A later version that changes how a profile is saved first adds a key here,
@@ -133,6 +144,10 @@ fn exists(path: &Path) -> Result<bool, ApiError> {
 
 /// The highest key of `Identity`.
 const LAST_KEY: u32 = 7;
+
+// An older House must not collect the files kept by a newer one. This
+// number is reserved in the identity only; SQLite keeps its usual form.
+const HOUSE_FORM: u32 = 8;
 
 /// The saved identity without the keys above `LAST_KEY`, and whether it had
 /// any. Nothing if it is no such map from its first to its last byte.
@@ -217,7 +232,12 @@ impl Identity {
         })
     }
 
-    fn read(file: &File) -> Result<Self, ApiError> {
+    fn house_member(&self, network: NetworkId) -> MemberId {
+        let device = SigningKey::from_bytes(&self.signing).verifying_key();
+        HouseLine::member(network, DeviceId::from_bytes(device.to_bytes()))
+    }
+
+    fn read(file: &File, opening: Opening) -> Result<Self, ApiError> {
         let mut raw = Vec::new();
         file.take(4097).read_to_end(&mut raw).map_err(unreadable)?;
         if raw.len() > 4096 {
@@ -247,8 +267,14 @@ impl Identity {
             return Err(ApiError::InvalidIdentity);
         }
         // Only now, so that nothing damaged is taken for something newer.
-        if newer || id.form > Some(STORE_FORM) {
+        let house = id
+            .binding
+            .is_some_and(|b| id.member == id.house_member(b.network));
+        if newer || id.form > Some(STORE_FORM) && !(house && id.form == Some(HOUSE_FORM)) {
             return Err(ApiError::NewerProfile);
+        }
+        if house && !matches!(opening, Opening::House { .. }) {
+            return Err(io("This folder belongs to House."));
         }
         Ok(id)
     }
@@ -467,7 +493,11 @@ impl Profile {
     }
 
     pub(super) fn inspect(dir: PathBuf) -> Result<Self, ApiError> {
-        match Self::find(dir)? {
+        Self::inspect_as(dir, Opening::App)
+    }
+
+    fn inspect_as(dir: PathBuf, opening: Opening) -> Result<Self, ApiError> {
+        match Self::find(dir, opening)? {
             (profile, true) => Err(ApiError::Damaged {
                 way_back: !profile.is_founder(),
             }),
@@ -478,7 +508,7 @@ impl Profile {
     /// The person chose to go on without the database, whatever a new look at
     /// it would find.
     pub(super) fn go_on(dir: PathBuf) -> Result<SessionOpenDto, ApiError> {
-        let (mut profile, _) = Self::find(dir)?;
+        let (mut profile, _) = Self::find(dir, Opening::App)?;
         if profile.is_founder() {
             return Err(ApiError::Damaged { way_back: false });
         }
@@ -498,7 +528,7 @@ impl Profile {
     }
 
     /// The profile, and whether its database is there and cannot be trusted.
-    fn find(dir: PathBuf) -> Result<(Self, bool), ApiError> {
+    fn find(dir: PathBuf, opening: Opening) -> Result<(Self, bool), ApiError> {
         let db = dir.join(DATABASE);
         let writer = Writer::acquire(&db).map_err(|e| {
             if e.is::<StoreInUse>() {
@@ -510,7 +540,7 @@ impl Profile {
         let path = dir.join(IDENTITY);
         let saved = if exists(&path)? {
             let file = File::open(&path).map_err(unreadable)?;
-            Some(Identity::read(&file)?)
+            Some(Identity::read(&file, opening)?)
         } else {
             None
         };
@@ -836,7 +866,7 @@ impl Profile {
         offer: Option<Offer>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
-        self.try_open(id, binding, offer, reach)
+        self.try_open(id, binding, offer, reach, Opening::App)
             .map_err(OpenError::into_api)
     }
 
@@ -846,6 +876,7 @@ impl Profile {
         binding: Binding,
         offer: Option<Offer>,
         reach: Reach,
+        opening: Opening,
     ) -> Result<SessionOpenDto, OpenError> {
         let handle = runtime().handle().clone();
         #[cfg(all(target_os = "macos", feature = "mac-films"))]
@@ -863,22 +894,44 @@ impl Profile {
             lalia_screen::Program::new(handle, program, Vec::new())
         };
         let mark = self.writer.mark_path().map_err(io)?;
-        if id.form < Some(STORE_FORM) {
+        let form = if matches!(opening, Opening::House { keep: true }) {
+            HOUSE_FORM.max(STORE_FORM)
+        } else {
+            STORE_FORM
+        };
+        if id.form < Some(form) {
             // Its database has today's form after this start. The number comes
             // first, so that no older version opens it from here on.
-            id.form = Some(STORE_FORM);
+            id.form = Some(form);
             id.save(&self.dir, true)?;
         }
         let member = id.member(binding);
+        #[cfg(feature = "installed-extensions")]
+        let trial = list_trial(binding.network, binding.service).is_some_and(|devices| {
+            let own = hex::encode(member.signing.verifying_key().as_bytes());
+            devices.split(',').any(|device| device == own)
+        });
+        #[cfg(all(
+            any(feature = "desktop-extensions", feature = "highlight-trial"),
+            not(feature = "installed-extensions")
+        ))]
+        let trial = false;
         #[cfg(all(
             any(feature = "highlight-trial", feature = "desktop-extensions"),
             any(target_os = "linux", target_os = "macos", windows)
         ))]
-        let extensions = (id.dev_signer.is_some()
+        let extensions = ((id.dev_signer.is_some() || trial)
             && matches!(reach, Reach::Local { .. })
             && self.dir.is_absolute())
         .then(|| packages::dialog::Controls::new(self.dir.join("extensions")));
-        let open = member.open(self.writer, reach, offer, clock(), Arc::new(screen));
+        let open = member.open(
+            self.writer,
+            reach,
+            offer,
+            clock(),
+            Arc::new(screen),
+            opening,
+        );
         let way_back = id.dev_signer.is_none();
         let node = runtime().block_on(open).map_err(|e| {
             let ended = e.downcast_ref() == Some(&Ended::Unreadable);
