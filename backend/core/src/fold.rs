@@ -257,7 +257,10 @@ impl<'a> FoldStmts<'a> {
             let stays = (shown_opt.as_ref()).filter(|p| ordinary::needs_no_row(entry, item_key, p));
             match stays {
                 Some(p) if ordinary => {
-                    changes.shown_row(chat, p.primary, entry.nr > self.arrived);
+                    if entry.nr > self.arrived {
+                        changes.arrived(chat);
+                    }
+                    changes.shown_row(chat, p.primary, false);
                     return Ok(());
                 }
                 Some(_) => ordinary::set_item(tx, self.chat, entry.nr, None)?,

@@ -2105,6 +2105,12 @@ class SessionFrameDto {
   final ExtensionRunDto? extensionRun;
   final BigInt showNumber;
   final BigInt stateRev;
+
+  /// The last frame that may have changed earlier hits or their readers.
+  final BigInt mentionHistory;
+
+  /// The last frame that may have changed the reader's marks.
+  final BigInt mentionMarks;
   final ChannelsViewDto channels;
   final List<WindowDto> windows;
 
@@ -2131,6 +2137,8 @@ class SessionFrameDto {
     this.extensionRun,
     required this.showNumber,
     required this.stateRev,
+    required this.mentionHistory,
+    required this.mentionMarks,
     required this.channels,
     required this.windows,
     this.files,
@@ -2147,6 +2155,8 @@ class SessionFrameDto {
       extensionRun.hashCode ^
       showNumber.hashCode ^
       stateRev.hashCode ^
+      mentionHistory.hashCode ^
+      mentionMarks.hashCode ^
       channels.hashCode ^
       windows.hashCode ^
       files.hashCode ^
@@ -2165,6 +2175,8 @@ class SessionFrameDto {
           extensionRun == other.extensionRun &&
           showNumber == other.showNumber &&
           stateRev == other.stateRev &&
+          mentionHistory == other.mentionHistory &&
+          mentionMarks == other.mentionMarks &&
           channels == other.channels &&
           windows == other.windows &&
           files == other.files &&

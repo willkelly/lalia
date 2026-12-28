@@ -334,6 +334,67 @@ void main() {
     });
   }
 
+  test('Mentions on real nodes keeps a read message in the list', () async {
+    final root = await Directory.systemTemp.createTemp('lalia-mentions-');
+    addTearDown(() => root.delete(recursive: true));
+    final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
+    addTearDown(alice.close);
+    final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+    final reader = Store(bob, clientId: 'bob');
+    addTearDown(() async {
+      await bob.close();
+      reader.dispose();
+    });
+    reader
+      ..dispatch(const ViewportChanged(fit: 2, lines: 40))
+      ..dispatch(const WindowFocusChanged(true));
+    await until(reader, (s) => s.canSendText(_general));
+    reader.dispatch(const SelectChat(_general));
+    await until(reader, (s) => s.activeChat == _general);
+    const named = 'Hello @Bob';
+    for (final (i, text) in [named, 'Plain'].indexed) {
+      alice.send(Command.submit(chat: _general, id: text, text: text), i + 1);
+      await until(reader, (s) => s.rowsOf(_general).any((r) => r.text == text));
+    }
+    await until(reader, (s) => s.unreadMentions == 1);
+    Row last() => reader.state.rowsOf(_general).last;
+    expect(reader.state.shouldReportDisplay(last()), isTrue);
+
+    Future<void> open() async {
+      reader.dispatch(const OpenMentions());
+      await until(
+        reader,
+        (s) => switch (s.dialog) {
+          MentionsDialog d => !d.reading,
+          _ => false,
+        },
+      );
+      final d = reader.state.dialog;
+      if (d is! MentionsDialog) fail('Mentions closed');
+      expect(d.failed || d.more || d.incomplete, isFalse);
+      final hit = d.rows.single;
+      expect(hit.chat, _general);
+      expect(hit.text, named);
+      expect(hit.namesMe, isTrue);
+      expect(reader.state.shouldReportDisplay(last()), isFalse);
+    }
+
+    await open();
+    expect(reader.state.chat(_general)!.unread, 2);
+    expect(reader.state.unreadMentions, 1);
+    reader.dispatch(const Escape());
+    expect(reader.state.dialog, isNull);
+    expect(reader.state.shouldReportDisplay(last()), isTrue);
+    reader.dispatch(Displayed(last()));
+    await until(
+      reader,
+      (s) => s.chat(_general)?.unread == 0 && s.unreadMentions == 0,
+    );
+    expect(reader.state.unreadMentions, 0);
+    await open();
+    expect(reader.state.unreadMentions, 0);
+  });
+
   test(
     'on real nodes, what stands below the screen stays unread',
     () async {

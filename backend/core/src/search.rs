@@ -1,9 +1,12 @@
 //! Search in messages: a walk through the lists that a window shows, newest
 //! message first, over all chats at once (`doc/design/search.md`). It reads the
 //! file on a connection of its own, in short turns, so no save waits for it.
+mod arrivals;
+mod unread;
 mod words;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use lalia_contract::{
@@ -18,6 +21,8 @@ use crate::names;
 use crate::ordinary::{self, Spot};
 use crate::reader::{Reader, Source};
 use crate::window::{WindowVerifyCtx, query_window_conn};
+use arrivals::Arrivals;
+pub use unread::Tally;
 pub use words::Words;
 
 /// How much is read before the search looks up again.
@@ -63,17 +68,51 @@ struct Walk {
     next: i64,
 }
 
+#[derive(Clone, Debug)]
+struct Bounds {
+    base: i64,
+    queued: i64,
+}
+
+/// A question about the projected data and reply, independent of the text.
+/// `None` means the feature could not read the data.
+pub trait Filter: std::fmt::Debug + Send + Sync {
+    fn matches(&self, data: &[u8], after: Option<&[u8]>) -> Option<bool>;
+}
+
+#[derive(Clone, Debug)]
+enum Query {
+    Words(Words, Place),
+    Data(Arc<dyn Filter>),
+}
+
+type Hits = BTreeMap<(i64, AudienceId, WindowCursor), Vec<u8>>;
+
+#[derive(Clone, Debug, Default)]
+struct Skipped {
+    unreadable: u64,
+    preparing: u64,
+}
+
 /// A question and how far it has come. A copy goes on from the same place.
 #[derive(Clone, Debug)]
 pub struct Search {
-    words: Words,
-    place: Place,
+    query: Query,
     /// Chats that nobody has looked at yet.
     fresh: Vec<AudienceId>,
     walks: Vec<Walk>,
+    /// The original walk ignores later messages even if they are backdated.
+    bounds: BTreeMap<AudienceId, Bounds>,
+    // A finite batch, followed by at least one turn of the original walk
+    // or delivery of its hits. Later arrivals wait for the next batch.
+    arrivals: Option<Vec<Arrivals>>,
+    waiting: BTreeMap<AudienceId, Arrivals>,
     /// Messages with the words. They are given out when no chat can bring a newer
     /// one. Of two chats at the same time, the one with the higher id comes first.
-    found: BTreeMap<(i64, AudienceId, WindowCursor), Vec<u8>>,
+    found: Hits,
+    /// Only for a list that can be opened again. Keep keys, never previews.
+    given: Hits,
+    skipped: BTreeMap<AudienceId, Skipped>,
     pub checked: u64,
     /// Messages that no window could show either.
     pub unreadable: u64,
@@ -83,33 +122,81 @@ pub struct Search {
 
 impl Search {
     pub fn new(words: Words, place: Place, chats: impl IntoIterator<Item = AudienceId>) -> Self {
+        Self::start(Query::Words(words, place), chats)
+    }
+
+    pub fn matching(filter: Arc<dyn Filter>, chats: impl IntoIterator<Item = AudienceId>) -> Self {
+        Self::start(Query::Data(filter), chats)
+    }
+
+    fn start(query: Query, chats: impl IntoIterator<Item = AudienceId>) -> Self {
         Self {
-            words,
-            place,
+            query,
             fresh: chats.into_iter().collect(),
             walks: Vec::new(),
+            bounds: BTreeMap::new(),
+            arrivals: None,
+            waiting: BTreeMap::new(),
             found: BTreeMap::new(),
+            given: BTreeMap::new(),
+            skipped: BTreeMap::new(),
             checked: 0,
             unreadable: 0,
             preparing: 0,
         }
     }
 
-    /// Whether the words are in the text, or in the name of a file. The names
-    /// are only read if that still matters.
-    fn fits(
-        &self,
-        text: Option<&str>,
-        names: impl FnOnce() -> Option<Vec<String>>,
-    ) -> Result<bool, Unreadable> {
-        if self.place != Place::Files && text.is_some_and(|text| self.words.are_in(text)) {
-            return Ok(true);
+    /// Start returning the list from the top again. Recheck the hits of
+    /// unchanged chats in the same merge as newly discovered ones. For
+    /// every other chat that is still listed, start a fresh walk.
+    pub fn reopen(
+        &mut self,
+        filter: Arc<dyn Filter>,
+        keep: impl Fn(AudienceId) -> bool,
+        fresh: impl IntoIterator<Item = AudienceId>,
+    ) {
+        self.query = Query::Data(filter);
+        self.fresh.retain(|&chat| keep(chat));
+        self.fresh.extend(fresh);
+        self.walks.retain(|w| keep(w.chat));
+        self.bounds.retain(|&chat, _| keep(chat));
+        if let Some(batch) = &mut self.arrivals {
+            batch.retain(|a| keep(a.chat));
         }
-        if self.place == Place::Texts {
-            return Ok(false);
+        self.waiting.retain(|&chat, _| keep(chat));
+        self.found.append(&mut self.given);
+        self.found.retain(|(_, chat, _), _| keep(*chat));
+        self.skipped.retain(|&chat, _| keep(chat));
+        self.unreadable = self.skipped.values().map(|s| s.unreadable).sum();
+        self.preparing = self.skipped.values().map(|s| s.preparing).sum();
+    }
+
+    /// Freeze the first walk of each chat. Later ordinary messages join
+    /// the same ordered hit queue, including any that predate its cursor.
+    pub fn follow(&mut self, chat: AudienceId, through: i64) {
+        let bounds = self.bounds.entry(chat).or_insert(Bounds {
+            base: through,
+            queued: through,
+        });
+        if through <= bounds.queued {
+            return;
         }
-        let names = names().ok_or(Unreadable)?;
-        Ok(names.iter().any(|name| self.words.are_in(name)))
+        self.waiting
+            .entry(chat)
+            .and_modify(|range| range.through = through)
+            .or_insert(Arrivals {
+                chat,
+                after: bounds.queued,
+                through,
+            });
+        bounds.queued = through;
+    }
+
+    fn missed(&mut self, chat: AudienceId, count: u64) {
+        if count > 0 {
+            self.unreadable += count;
+            self.skipped.entry(chat).or_default().unreadable += count;
+        }
     }
 
     /// All messages after this time are searched.
@@ -127,7 +214,10 @@ impl Search {
         self.leave(chat);
         self.found.retain(|(_, c, _), _| *c != chat);
         match status {
-            ChatStatus::Preparing { .. } | ChatStatus::Stalled { .. } => self.preparing += 1,
+            ChatStatus::Preparing { .. } | ChatStatus::Stalled { .. } => {
+                self.preparing += 1;
+                self.skipped.entry(chat).or_default().preparing += 1;
+            }
             ChatStatus::Ready { .. } | ChatStatus::Denied => {}
         }
     }
@@ -193,6 +283,10 @@ impl SearchReader {
     ) -> (Vec<Hit>, End) {
         let mut hits = Vec::new();
         let begun = search.checked;
+        if search.arrivals.is_none() && !search.waiting.is_empty() {
+            let batch = std::mem::take(&mut search.waiting);
+            search.arrivals = Some(batch.into_values().collect());
+        }
         loop {
             if !go_on() {
                 return (hits, End::Dropped);
@@ -200,6 +294,7 @@ impl SearchReader {
             match self.turn::<F>(search, pace.turn) {
                 Ok(Turn::Read) => {}
                 Ok(Turn::Hit(hit)) => hits.push(*hit),
+                Ok(Turn::Done) if !search.waiting.is_empty() => return (hits, End::More),
                 Ok(Turn::Done) => return (hits, End::Done),
                 Err(error) => return (hits, End::Failed(error)),
             }
@@ -219,6 +314,26 @@ impl SearchReader {
     fn turn<F: FeatureDef>(&mut self, search: &mut Search, limit: usize) -> Result<Turn> {
         let (of, tx) = self.reader.snapshot()?;
         let status = |chat| chat_status(&tx, chat, of.view_version, None);
+        if let Some(batch) = &mut search.arrivals
+            && let Some(range) = batch.last_mut()
+        {
+            let chat = range.chat;
+            let status = status(chat)?;
+            if !matches!(status, ChatStatus::Ready { .. }) {
+                batch.pop();
+                search.close(chat, &status);
+                return Ok(Turn::Read);
+            }
+            let page = range.read::<F>(of, &tx, &search.query, None, limit)?;
+            if range.after == range.through {
+                batch.pop();
+            }
+            search.checked += page.checked;
+            search.found.extend(page.hits);
+            search.missed(chat, page.unreadable);
+            return Ok(Turn::Read);
+        }
+        search.arrivals = None;
         if let Some(&chat) = search.fresh.last() {
             let status = status(chat)?;
             if matches!(status, ChatStatus::Ready { .. }) {
@@ -252,12 +367,17 @@ impl SearchReader {
                 return Ok(Turn::Read);
             }
             let hit = of.check::<F>(&tx, chat, status, item, search)?;
-            search.found.pop_last();
+            let (at, key) = search.found.pop_last().context("first search hit")?;
             return Ok(match hit {
-                Ok(Some(page)) => Turn::Hit(Box::new(Hit { chat, page })),
+                Ok(Some(page)) => {
+                    if matches!(search.query, Query::Data(_)) {
+                        search.given.insert(at, key);
+                    }
+                    Turn::Hit(Box::new(Hit { chat, page }))
+                }
                 Ok(None) => Turn::Read,
                 Err(Unreadable) => {
-                    search.unreadable += 1;
+                    search.missed(chat, 1);
                     Turn::Read
                 }
             });
@@ -278,7 +398,12 @@ impl SearchReader {
         let checked = u64::try_from(page.len())?;
         let last = page.last().map(|(at, _)| at.clone());
         for (at, spot) in page {
-            match of.has::<F>(&tx, chat, spot, search)? {
+            if let Spot::Ordinary(nr) = &spot
+                && search.bounds.get(&chat).is_some_and(|b| *nr > b.base)
+            {
+                continue;
+            }
+            match of.has::<F>(&tx, chat, spot, &search.query)? {
                 Ok(Some(item)) => found.push(((at.place, chat, at), item)),
                 Ok(None) => {}
                 Err(Unreadable) => unreadable += 1,
@@ -286,7 +411,7 @@ impl SearchReader {
         }
         search.found.extend(found);
         search.checked += checked;
-        search.unreadable += unreadable;
+        search.missed(chat, unreadable);
         match (last, next) {
             (Some(before), Some(next)) => {
                 let walk = search.walks.iter_mut().find(|w| w.chat == chat);
@@ -302,26 +427,44 @@ struct Unreadable;
 
 type Look<T> = Result<Result<Option<T>, Unreadable>>;
 
+impl Query {
+    fn fits(
+        &self,
+        text: Option<&str>,
+        data: &[u8],
+        after: Option<&[u8]>,
+        names: impl FnOnce() -> Option<Vec<String>>,
+    ) -> Result<bool, Unreadable> {
+        match self {
+            Self::Data(filter) => filter.matches(data, after).ok_or(Unreadable),
+            Self::Words(words, place) => {
+                if *place != Place::Files && text.is_some_and(|text| words.are_in(text)) {
+                    return Ok(true);
+                }
+                if *place == Place::Texts {
+                    return Ok(false);
+                }
+                let names = names().ok_or(Unreadable)?;
+                Ok(names.iter().any(|name| words.are_in(name)))
+            }
+        }
+    }
+}
+
 impl Source {
-    /// The key of the message, if it has the words. Quick, without the checks
+    /// The key of the message, if it matches. Quick, without the checks
     /// of a window.
     fn has<F: FeatureDef>(
         &self,
         db: &Connection,
         chat: AudienceId,
         spot: Spot,
-        search: &Search,
+        query: &Query,
     ) -> Look<Vec<u8>> {
-        let fits =
-            |status, text: Option<&str>, names: &dyn Fn() -> Option<Vec<String>>| match status {
-                ItemStatus::Shown => search.fits(text, names),
-                ItemStatus::Deleted => Ok(false),
-                ItemStatus::Failed | ItemStatus::Newer | ItemStatus::Damaged => Err(Unreadable),
-            };
         let (item, fits) = match spot {
             Spot::Row(row) => {
                 let mut stmt = db.prepare(
-                    "SELECT i.is_damage,i.item,i.status,t.text,i.data FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
+                    "SELECT i.is_damage,i.item,i.status,t.text,i.data,i.after FROM items i LEFT JOIN item_texts t ON t.row=i.row WHERE i.row=?1",
                 )?;
                 let mut rows = stmt.query([row])?;
                 let r = rows.next()?.context("a row of the page")?;
@@ -329,9 +472,17 @@ impl Source {
                     return Ok(Err(Unreadable));
                 }
                 let status = ItemStatus::from_i64(r.get(2)?).unwrap_or(ItemStatus::Damaged);
+                match status {
+                    ItemStatus::Shown => {}
+                    ItemStatus::Deleted => return Ok(Ok(None)),
+                    ItemStatus::Failed | ItemStatus::Newer | ItemStatus::Damaged => {
+                        return Ok(Err(Unreadable));
+                    }
+                }
                 let text: Option<String> = r.get(3)?;
                 let data = r.get_ref(4)?.as_blob()?;
-                let fits = fits(status, text.as_deref(), &|| F::file_names(data));
+                let after = r.get_ref(5)?.as_blob_or_null()?;
+                let fits = query.fits(text.as_deref(), data, after, || F::file_names(data));
                 (names::item_key(db, r.get(1)?)?, fits)
             }
             Spot::Ordinary(nr) => {
@@ -342,12 +493,26 @@ impl Source {
                 else {
                     return Ok(Err(Unreadable));
                 };
+                let view = p.view;
+                match view.status {
+                    ItemStatus::Shown => {}
+                    ItemStatus::Deleted => return Ok(Ok(None)),
+                    ItemStatus::Failed | ItemStatus::Newer | ItemStatus::Damaged => {
+                        return Ok(Err(Unreadable));
+                    }
+                }
                 let named = || match p.files.is_empty() {
                     true => Some(Vec::new()),
-                    false => F::file_names(&p.view.data),
+                    false => F::file_names(&view.data),
                 };
                 let item = default_item_key(entry.device, entry.event_id);
-                (item, fits(p.view.status, p.view.text.as_deref(), &named))
+                let fits = query.fits(
+                    view.text.as_deref(),
+                    &view.data,
+                    view.after.as_deref(),
+                    named,
+                );
+                (item, fits)
             }
         };
         Ok(fits.map(|fits| fits.then_some(item)))
@@ -389,7 +554,12 @@ impl Source {
                     return Ok(Ok(None));
                 }
                 let names = || F::file_names(&view.data);
-                let fits = search.fits(view.text.as_deref(), names);
+                let fits = search.query.fits(
+                    view.text.as_deref(),
+                    &view.data,
+                    view.after.as_deref(),
+                    names,
+                );
                 fits.map(|fits| fits.then_some(page))
             }
             Some(WindowRow::NotShown { .. }) => Err(Unreadable),

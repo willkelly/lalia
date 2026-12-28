@@ -146,6 +146,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinRequest dco_decode_box_autoadd_join_request(dynamic raw);
 
   @protected
+  MentionPageDto dco_decode_box_autoadd_mention_page_dto(dynamic raw);
+
+  @protected
   MyFilmDto dco_decode_box_autoadd_my_film_dto(dynamic raw);
 
   @protected
@@ -560,6 +563,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MarkDto dco_decode_mark_dto(dynamic raw);
 
   @protected
+  MentionPageDto dco_decode_mention_page_dto(dynamic raw);
+
+  @protected
   MissingListDto dco_decode_missing_list_dto(dynamic raw);
 
   @protected
@@ -659,6 +665,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_i_8(dynamic raw);
+
+  @protected
+  MentionPageDto? dco_decode_opt_box_autoadd_mention_page_dto(dynamic raw);
 
   @protected
   MyFilmDto? dco_decode_opt_box_autoadd_my_film_dto(dynamic raw);
@@ -1072,6 +1081,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   JoinRequest sse_decode_box_autoadd_join_request(SseDeserializer deserializer);
+
+  @protected
+  MentionPageDto sse_decode_box_autoadd_mention_page_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MyFilmDto sse_decode_box_autoadd_my_film_dto(SseDeserializer deserializer);
@@ -1590,6 +1604,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MarkDto sse_decode_mark_dto(SseDeserializer deserializer);
 
   @protected
+  MentionPageDto sse_decode_mention_page_dto(SseDeserializer deserializer);
+
+  @protected
   MissingListDto sse_decode_missing_list_dto(SseDeserializer deserializer);
 
   @protected
@@ -1721,6 +1738,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_i_8(SseDeserializer deserializer);
+
+  @protected
+  MentionPageDto? sse_decode_opt_box_autoadd_mention_page_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MyFilmDto? sse_decode_opt_box_autoadd_my_film_dto(
@@ -2228,6 +2250,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_join_request(
     JoinRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_mention_page_dto(
+    MentionPageDto self,
     SseSerializer serializer,
   );
 
@@ -2904,6 +2932,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_mark_dto(MarkDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_mention_page_dto(
+    MentionPageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_missing_list_dto(
     MissingListDto self,
     SseSerializer serializer,
@@ -3067,6 +3101,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_i_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_mention_page_dto(
+    MentionPageDto? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_my_film_dto(

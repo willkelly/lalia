@@ -21,6 +21,31 @@ typedef FoundName = ({String name, List<Mark> marks});
 /// it has no [marks] there, it was found by the names of its [files].
 typedef FoundMessage = ({Row row, List<Mark> marks, List<FoundName> files});
 
+/// Order across chats uses the stored place and the original chat ID.
+/// The message's displayed time and the UI name of General can differ.
+typedef MentionHit = ({Row row, int stamp, String chat, String tie});
+
+/// Pages of Mentions are tied to the revision of an actual session frame.
+typedef MentionPage = ({
+  List<MentionHit> hits,
+  bool replace,
+  bool more,
+  bool incomplete,
+});
+
+abstract interface class MentionsCore implements Core {
+  Future<int?> unreadMentions(int revision);
+
+  /// [after] is the last page the screen accepted. A close also has a
+  /// number so it cannot cancel a later opening.
+  Future<MentionPage?> mentions(
+    int revision,
+    int number, {
+    required bool open,
+    int? after,
+  });
+}
+
 extension FoundIn on FoundMessage {
   bool get isByFile => marks.isEmpty && files.isNotEmpty;
 }

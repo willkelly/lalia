@@ -1480,6 +1480,10 @@ class Store extends ChangeNotifier {
           core.send(command, seq);
         case AskSearch():
           unawaited(_findMessages(effect));
+        case CountMentions(:final revision):
+          unawaited(_countMentions(revision));
+        case ReadMentions():
+          unawaited(_readMentions(effect));
         case CallFolders():
           unawaited(_callFolders(effect));
         case StartJumpTimer(:final token):
@@ -1518,13 +1522,20 @@ class Store extends ChangeNotifier {
     final chats = visible(_state);
     final showText = _state.channelPrefs.messageText;
     final hits = _state.search?.hits;
-    if (before.search?.hits != hits) {
+    final mentions = _state.dialog;
+    if (before.search?.hits != hits ||
+        before.dialog != mentions &&
+            (before.dialog is MentionsDialog || mentions is MentionsDialog)) {
       // The search can have many pages by now. An unrelated frame, such
       // as the answer to this question, need not read them again.
       _hitWriters = {
         for (final hit in hits ?? const <FoundMessage>[])
           if (hit.row.outside != null)
             ...mentionedWriters(hit.row.text, hideSpoilers: true),
+        if (mentions is MentionsDialog)
+          for (final row in mentions.rows)
+            if (row.outside != null)
+              ...mentionedWriters(row.text, hideSpoilers: true),
       };
     } else if (before.core == _state.core &&
         event is! ToggleSpoiler &&
@@ -1561,6 +1572,35 @@ class Store extends ChangeNotifier {
       event = asked.failed('$e');
     }
     if (!_disposed && event != null) dispatch(event);
+  }
+
+  Future<void> _countMentions(int revision) async {
+    final from = core;
+    if (from is! MentionsCore) return;
+    int? count;
+    try {
+      count = await from.unreadMentions(revision);
+    } on Object catch (error) {
+      debugPrint('Could not count mentions: $error');
+    }
+    if (!_disposed) dispatch(MentionsCounted(revision, count));
+  }
+
+  Future<void> _readMentions(ReadMentions asked) async {
+    final from = core;
+    if (from is! MentionsCore) return;
+    MentionPage? page;
+    try {
+      page = await from.mentions(
+        asked.revision,
+        asked.number,
+        open: asked.open,
+        after: asked.after,
+      );
+    } on Object catch (error) {
+      debugPrint('Could not read mentions: $error');
+    }
+    if (!_disposed && asked.open) dispatch(MentionsRead(asked.number, page));
   }
 
   Future<void> _findMessages(AskSearch asked) async {

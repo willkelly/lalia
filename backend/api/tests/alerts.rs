@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hegel::{HealthCheck, TestCase, generators as gs};
+use lalia_api::api::search::{list_mentions, mention_count};
 use lalia_api::api::*;
 use lalia_node::{AudienceId, MemberId, NetworkId, derive_personal_replica_id};
 use tokio::runtime::Runtime;
@@ -99,6 +100,10 @@ fn request(chat: &str, feature: FeatureDto) -> WindowRequestDto {
 
 impl World {
     fn new() -> Self {
+        Self::with_group(false)
+    }
+
+    fn with_group(group: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = ["laptop", "phone", "mira"].map(|name| root.path().join(name));
         let [laptop, phone, other] = dirs.clone().map(|d| d.to_str().unwrap().to_owned());
@@ -109,6 +114,13 @@ impl World {
             let join = admit_member_device(first.session_id, request).unwrap();
             open_joined_session(dir, join, true).unwrap()
         };
+        let mut members = vec![first.member_id_hex.clone()];
+        if group {
+            let path = root.path().join("third");
+            let third = join(path.to_str().unwrap().into(), "Third", None);
+            members.push(third.member_id_hex);
+            close_session(third.session_id).unwrap();
+        }
         let second = join(phone, NAME, Some(first.member_id_hex.clone()));
         let mira = join(other, "Mira", None);
         let owner = MemberId::from_bytes(bytes(&first.member_id_hex));
@@ -118,7 +130,7 @@ impl World {
         for [a, b] in [[0, 1], [0, 2], [1, 2]] {
             connect_sessions(ids[a], ids[b]).unwrap();
         }
-        let direct = do_create_dm(ids[2], vec![first.member_id_hex.clone()]).unwrap();
+        let direct = do_create_dm(ids[2], members).unwrap();
         let chats = [first.default_chat_id_hex.clone(), direct.dm_id_hex];
         let [laptop, phone, mira_dir] = dirs;
         let mut world = Self {
@@ -1487,6 +1499,401 @@ mod trial {
             }
         }
     }
+}
+
+#[test]
+fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
+    let mut w = World::new();
+    let id = w.mine[0].as_ref().unwrap().id;
+    let phone = w.mine[1].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    let revision = || *node.watch_state().borrow();
+    let count = |w: &World, rev| w.calls.block_on(mention_count(id, rev)).unwrap();
+    let page = |w: &World, rev, n, after| {
+        w.calls
+            .block_on(list_mentions(id, rev, n, after, true))
+            .unwrap()
+    };
+    assert_eq!(count(&w, revision()), Some(0));
+    w.choose(0, 0, Some(AlertLevelDto::Nothing));
+    w.post(phone, 0, ("@Will Test", true), Way::Answer(0));
+    w.post(w.mira, 0, ("@Will Test", true), Way::Answer(2));
+    w.post(w.mira, 1, ("reply", false), Way::Answer(1));
+    w.post(w.mira, 1, ("@Will Testing", false), Way::Plain);
+    w.settle();
+    let before = revision();
+    assert_eq!(count(&w, before), Some(2));
+    let first = page(&w, before, 1, None).unwrap();
+    assert!(first.replace && !first.more && !first.incomplete);
+    let ids = |hits: &[search::SearchHitDto]| {
+        hits.iter()
+            .map(|hit| hit.row.id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let wanted = [7, 8].map(|i| w.posts[i].id.clone());
+    assert_eq!(first.hits.len(), 2);
+    assert_eq!(ids(&first.hits), BTreeSet::from(wanted.clone()));
+    let both = first.hits.iter().find(|h| h.row.id == wanted[0]).unwrap();
+    let body = both.row.body.chat.as_ref().unwrap();
+    assert!(body.names_me && body.answers_me);
+    assert_eq!(count(&w, before), Some(2));
+    w.look(1);
+    w.read(1, 0);
+    w.settle();
+    assert_eq!(count(&w, before), None);
+    assert!(page(&w, before, 2, Some(1)).is_none());
+    assert_eq!(count(&w, revision()), Some(1));
+    let again = page(&w, revision(), 3, None).unwrap();
+    assert_eq!(ids(&again.hits), ids(&first.hits));
+    let action = w.action();
+    do_withdraw_post(w.mira, w.chats[1].clone(), action, wanted[1].clone()).unwrap();
+    w.posts[8].deleted = true;
+    w.settle();
+    let changed = page(&w, revision(), 4, Some(3)).unwrap();
+    assert!(changed.replace && !changed.more && !changed.incomplete);
+    assert_eq!(ids(&changed.hits), BTreeSet::from([wanted[0].clone()]));
+    assert_eq!(count(&w, revision()), Some(0));
+    w.close(0);
+    assert_eq!(count(&w, before), None);
+    assert!(page(&w, before, 5, None).is_none());
+}
+
+#[test]
+fn mentions_recheck_a_saved_post_and_forget_a_group_after_leaving() {
+    let mut w = World::with_group(true);
+    let id = w.mine[0].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    let revision = || *node.watch_state().borrow();
+    let check = |w: &World, n, after, expected| {
+        let rev = revision();
+        let page = w.calls.block_on(list_mentions(id, rev, n, after, true));
+        let page = page.unwrap().unwrap();
+        assert!(page.replace && !page.more && !page.incomplete);
+        assert_eq!(page.hits.len(), expected);
+        let count = w.calls.block_on(mention_count(id, rev)).unwrap();
+        assert_eq!(count, Some(u32::try_from(expected).unwrap()));
+        page.hits
+    };
+    w.post(w.mira, 1, ("@Will Test", true), Way::Plain);
+    w.settle();
+    let first = check(&w, 1, None, 1);
+    let item = first[0].row.id.clone();
+    let chat = w.chats[1].clone();
+    let action = w.action();
+    let fire = do_set_reaction(id, chat.clone(), action, item.clone(), "🔥".into(), true);
+    assert_eq!(fire.unwrap().refusal, None);
+    let saved = check(&w, 2, Some(1), 1);
+    assert_eq!(saved[0].row.id, item);
+    assert_eq!(saved[0].row.body.chat.as_ref().unwrap().reactions.len(), 1);
+    // A namesake joins after the original writer named this member.
+    let path = w._root.path().join("another");
+    let network = export_join(id).unwrap();
+    let join = prepare_join(path.to_str().unwrap().into(), NAME.into(), None, network).unwrap();
+    admit_member_device(id, join).unwrap();
+    let fresh = check(&w, 3, Some(2), 1);
+    assert_eq!(fresh[0].row.id, item);
+    let before = revision();
+    do_leave_dm(id, chat).unwrap();
+    let stale = w
+        .calls
+        .block_on(list_mentions(id, before, 4, Some(3), true));
+    assert!(stale.unwrap().is_none());
+    check(&w, 5, Some(3), 0);
+    check(&w, 6, None, 0);
+}
+
+#[test]
+fn mentions_follow_a_phone_read_even_at_999_plus() {
+    use lalia_node::UnreadCount;
+
+    let mut w = World::new();
+    let id = w.mine[0].as_ref().unwrap().id;
+    let phone = w.mine[1].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    let chat = audience(&w.chats[0]);
+    w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+    w.settle();
+    // The phone saw only the mention. It sends its read much later.
+    w.look(1);
+    for _ in 0..1000 {
+        w.post(w.mira, 0, ("ordinary", false), Way::Plain);
+    }
+    let end = &w.posts.last().unwrap().id;
+    w.until(id, &request(&w.chats[0], FeatureDto::Chat), |rows| {
+        rows.last().is_some_and(|r| r.id == *end)
+    });
+    let summary = || {
+        let all = node.channels(&[chat], |_| Default::default()).unwrap();
+        let row = all
+            .list
+            .channels
+            .iter()
+            .find(|c| c.audience_id == chat)
+            .unwrap();
+        assert_eq!(row.summary.unread, UnreadCount::Known(1000));
+        (all.tokens[&chat], all.revision)
+    };
+    let (token, before) = summary();
+    assert_eq!(
+        w.calls.block_on(mention_count(id, before)).unwrap(),
+        Some(1)
+    );
+    w.read(1, 0);
+    let settings = request(&w.personal, FeatureDto::Personal);
+    let at = |rows: &[ItemRowDto]| {
+        rows.iter()
+            .map(|r| (r.id.clone(), r.place))
+            .collect::<BTreeSet<_>>()
+    };
+    let sent = at(rows(&read_window(phone, &settings).unwrap()));
+    assert!(!sent.is_empty());
+    w.until(id, &settings, |rows| at(rows).is_superset(&sent));
+    let (same, after) = summary();
+    assert_eq!(token, same);
+    assert_ne!(before, after);
+    assert_eq!(w.calls.block_on(mention_count(id, after)).unwrap(), Some(0));
+}
+
+#[test]
+fn mentions_discard_a_partial_count_when_the_phone_reads_between_turns() {
+    use lalia_node::UnreadCount;
+    use lalia_node::sync::search::Badge;
+
+    let mut w = World::new();
+    let id = w.mine[0].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+    w.settle();
+    w.look(1);
+    let mut badge = Badge::default();
+    let before = *node.watch_state().borrow();
+    let mut partial = None;
+    let stopped = badge.count(&node, before, |found| {
+        partial = Some(found);
+        found == 0
+    });
+    assert_eq!(stopped.unwrap(), None);
+    assert_eq!(partial, Some(1));
+    w.read(1, 0);
+    w.settle();
+    let after = *node.watch_state().borrow();
+    assert_ne!(before, after);
+    assert_eq!(
+        badge.count(&node, after, |_| true).unwrap(),
+        Some(UnreadCount::Known(0))
+    );
+}
+
+#[test]
+fn mentions_finish_the_count_under_arrivals_and_then_include_the_new_part() {
+    use lalia_node::UnreadCount::Known;
+    use lalia_node::sync::search::Badge;
+
+    let mut w = World::new();
+    let id = w.mine[0].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    let rev = || *node.watch_state().borrow();
+    let last = |w: &World| {
+        let end = &w.posts.last().unwrap().id;
+        w.until(id, &request(&w.chats[0], FeatureDto::Chat), |rows| {
+            rows.last().is_some_and(|r| r.id == *end)
+        });
+    };
+    let history = || node.channels(&[], |_| Default::default()).unwrap().history;
+    let before = history();
+    w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+    for _ in 0..520 {
+        w.post(w.mira, 0, ("ordinary", false), Way::Plain);
+    }
+    w.post(w.mira, 0, ("newest", false), Way::Answer(0));
+    last(&w);
+    let mut badge = Badge::default();
+    let mut arrivals = 0;
+    let first = badge.count(&node, rev(), |partial| {
+        if partial == 1 {
+            // Another hit arrives before the oldest one is counted.
+            w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+            last(&w);
+            arrivals += 1;
+        }
+        true
+    });
+    assert_eq!(first.unwrap(), Some(Known(2)));
+    assert!(arrivals > 0);
+    assert_eq!(history(), before);
+    let mut expected = 2 + arrivals;
+    assert_eq!(
+        badge.count(&node, rev(), |_| true).unwrap(),
+        Some(Known(expected))
+    );
+    // More than two whole turns arrive before the next question.
+    for i in 0..530 {
+        if i % 256 == 0 {
+            w.post(w.mira, 0, ("@Will Test", true), Way::Answer(0));
+            expected += 1;
+        } else {
+            w.post(w.mira, 0, ("ordinary", false), Way::Plain);
+        }
+    }
+    last(&w);
+    let mut between = false;
+    let count = badge.count(&node, rev(), |partial| {
+        between |= u64::from(partial) == expected - 1;
+        true
+    });
+    assert!(between);
+    assert_eq!(count.unwrap(), Some(Known(expected)));
+}
+
+#[test]
+fn mentions_finish_the_open_list_through_plain_posts_and_other_peoples_replies() {
+    use lalia_node::search::{End, Pace};
+    use lalia_node::sync::search::Mentions;
+
+    let mut w = World::with_group(true);
+    let id = w.mine[0].as_ref().unwrap().id;
+    let node = session_node(id).unwrap();
+    let dir = w._root.path().join("third");
+    let third = open_local_session(dir.to_str().unwrap().into(), true).unwrap();
+    let third = third.session_id;
+    connect_sessions(id, third).unwrap();
+    let window = request(&w.chats[0], FeatureDto::Chat);
+    w.until(third, &window, |rows| {
+        rows.iter().any(|r| r.id == w.posts[4].id)
+    });
+    w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+    for _ in 0..110 {
+        w.post(w.mira, 0, ("history", false), Way::Plain);
+    }
+    w.post(w.mira, 0, ("newest", false), Way::Answer(0));
+    w.settle();
+    let mut list = Mentions::default();
+    let pace = Pace {
+        turn: 2,
+        some: 2,
+        none: 5,
+        ..Pace::default()
+    };
+    let mut hits = Vec::new();
+    let mut reply = w.posts[4].id.clone();
+    let mut done = false;
+    for i in 0..=40 {
+        if i > 0 {
+            let to = (i > 20).then_some(reply);
+            let from = if i % 2 == 1 { third } else { w.mira };
+            let action = w.action();
+            let send = do_send_post(
+                from,
+                w.chats[0].clone(),
+                action,
+                format!("post {i}"),
+                to,
+                vec![],
+            );
+            reply = send.unwrap().item.unwrap();
+            for reader in [id, third, w.mira] {
+                w.until(reader, &window, |rows| rows.iter().any(|r| r.id == reply));
+            }
+        }
+        let rev = *node.watch_state().borrow();
+        let page = list
+            .page(&node, rev, i > 0, pace, || true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.0, i == 0);
+        for hit in page.1.hits {
+            hits.push(hit.page.places[0].clone());
+        }
+        assert!(!hits.is_empty());
+        if matches!(page.1.end, End::Done) {
+            assert!(i > 20);
+            done = true;
+        }
+    }
+    assert!(done);
+    assert_eq!(hits.len(), 2);
+    assert!(hits[0] > hits[1]);
+    let rev = *node.watch_state().borrow();
+    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(2));
+    close_session(third).unwrap();
+}
+
+#[test]
+fn mentions_cannot_report_zero_while_marks_or_messages_are_unknown() {
+    use lalia_node::UnreadCount;
+    use lalia_node::sync::search::Badge;
+
+    let mut w = World::new();
+    w.look(0);
+    w.read(0, 0);
+    w.settle();
+    // Pausing rebuild work does not stop incoming writes. Keep the same
+    // revision for both questions so cancellation cannot look like Unknown.
+    w.close(0);
+    let dir = w.mine[0].as_ref().err().unwrap().to_str().unwrap();
+    let id = open_local_session(dir.into(), true).unwrap().session_id;
+    w.opened(0, id);
+    let node = session_node(id).unwrap();
+    let mut badge = Badge::default();
+    let chats = [
+        (&w.personal, FeatureDto::Personal),
+        (&w.chats[0], FeatureDto::Chat),
+    ];
+    for (n, (chat, feature)) in chats.into_iter().enumerate() {
+        let window = request(chat, feature);
+        w.until(id, &window, |_| true);
+        let quiet = w.calls.block_on(node.pause_work());
+        w.calls.block_on(node.rebuild(audience(chat))).unwrap();
+        let rev = *node.watch_state().borrow();
+        let count = badge.count(&node, rev, |_| true).unwrap();
+        assert_eq!(count, Some(UnreadCount::Unknown), "rebuilding {chat}");
+        assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), None);
+        let number = u64::try_from(n + 1).unwrap();
+        let page = w.calls.block_on(list_mentions(id, rev, number, None, true));
+        assert_eq!(*node.watch_state().borrow(), rev, "rebuilding {chat}");
+        assert_eq!(page.unwrap().unwrap().incomplete, n == 1);
+        drop(quiet);
+        w.until(id, &window, |_| true);
+    }
+    let rev = *node.watch_state().borrow();
+    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(0));
+}
+
+#[test]
+fn mentions_recover_a_lost_page_and_stop_on_close() {
+    let mut w = World::new();
+    let id = w.mine[0].as_ref().unwrap().id;
+    for _ in 0..105 {
+        w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
+    }
+    w.settle();
+    let rev = *session_node(id).unwrap().watch_state().borrow();
+    let page = |n, after, open| {
+        w.calls
+            .block_on(list_mentions(id, rev, n, after, open))
+            .unwrap()
+    };
+    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(100));
+    let first = page(1, None, true).unwrap();
+    assert!(first.more && first.replace);
+    let lost = page(2, Some(1), true).unwrap();
+    assert!(lost.more && !lost.replace);
+    let again = page(3, Some(1), true).unwrap();
+    assert!(again.more && again.replace);
+    let second = page(4, Some(3), true).unwrap();
+    assert!(second.more && !second.replace);
+    let last = page(5, Some(4), true).unwrap();
+    assert!(!last.more && !last.replace);
+    let hits = again.hits.iter().chain(&second.hits).chain(&last.hits);
+    let shown: Vec<_> = hits.map(|h| &h.row.id).collect();
+    let expected: Vec<_> = w.posts[6..].iter().rev().map(|p| &p.id).collect();
+    assert_eq!(shown, expected);
+    assert!(page(7, None, false).is_none());
+    assert!(page(6, Some(5), true).is_none());
+    let opened = page(8, None, true).unwrap();
+    assert!(opened.replace && opened.more);
+    assert_eq!(opened.hits[0].row.id, first.hits[0].row.id);
+    assert_eq!(w.calls.block_on(mention_count(id, rev)).unwrap(), Some(100));
 }
 
 // Each case opens three whole profiles. Their time says nothing about the

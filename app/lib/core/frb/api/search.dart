@@ -7,9 +7,10 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `hit`, `new`, `search`, `waits`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Asked`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `found_row`, `hit`, `new`, `search`, `waits`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Asked`, `MentionList`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// Find in a loaded window. Each row contains the text and file names to
 /// check separately. No session, waiting or reading older messages.
@@ -26,6 +27,34 @@ Future<SearchPageDto?> searchMessages({
 }) => RustLib.instance.api.crateApiSearchSearchMessages(
   sessionId: sessionId,
   search: search,
+);
+
+/// After the first frame, separately from reading windows. Absence can never
+/// establish a count of zero. Ordinary arrivals do not cancel a count
+/// already under way; the next request accounts for them.
+Future<int?> mentionCount({
+  required BigInt sessionId,
+  required BigInt revision,
+}) => RustLib.instance.api.crateApiSearchMentionCount(
+  sessionId: sessionId,
+  revision: revision,
+);
+
+/// `number` increases even on closing. `after` names the last answer the
+/// screen accepted; without it the list starts at the top. Closing keeps
+/// only the positions in this session, and interrupts the reader.
+Future<MentionPageDto?> listMentions({
+  required BigInt sessionId,
+  required BigInt revision,
+  required BigInt number,
+  BigInt? after,
+  required bool open,
+}) => RustLib.instance.api.crateApiSearchListMentions(
+  sessionId: sessionId,
+  revision: revision,
+  number: number,
+  after: after,
+  open: open,
 );
 
 class FoundFileDto {
@@ -63,6 +92,37 @@ class MarkDto {
           runtimeType == other.runtimeType &&
           start == other.start &&
           end == other.end;
+}
+
+class MentionPageDto {
+  /// A new walk, a changed timeline or an answer the app did not receive.
+  final bool replace;
+  final List<SearchHitDto> hits;
+  final bool more;
+
+  /// A chat is being prepared or a message could not be read.
+  final bool incomplete;
+
+  const MentionPageDto({
+    required this.replace,
+    required this.hits,
+    required this.more,
+    required this.incomplete,
+  });
+
+  @override
+  int get hashCode =>
+      replace.hashCode ^ hits.hashCode ^ more.hashCode ^ incomplete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MentionPageDto &&
+          runtimeType == other.runtimeType &&
+          replace == other.replace &&
+          hits == other.hits &&
+          more == other.more &&
+          incomplete == other.incomplete;
 }
 
 /// A question, or the wish for more hits of the one before.

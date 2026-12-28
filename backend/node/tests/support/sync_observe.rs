@@ -205,28 +205,23 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
             assert_eq!(e.stamp, r.post.input.signed_time_ms);
             assert!(!row.is_damage);
             assert_eq!(row.item, key);
-            let mut view = Some(post_view(r, nr));
+            let view = post_view(r, nr);
             let status = ItemStatus::from_i64(row.status);
-            // A rebuild or not, it is damaged for everyone who reads it, and
-            // it counts as unread like before.
-            if r.damaged {
-                let view = view.as_ref().unwrap();
+            assert_eq!(
+                (row.stamp, row.unread, row.count),
+                (view.stamp, view.unread, view.count)
+            );
+            // Marking the record leaves a saved row untouched until refold.
+            // An ordinary message is made afresh. The checked window below
+            // must show damage from the first read in either case.
+            let retained = row.row > 0 && status == Some(ItemStatus::Shown);
+            if r.damaged && !retained {
                 assert_eq!(status, Some(ItemStatus::Failed));
-                assert_eq!(
-                    (row.stamp, row.unread, row.count),
-                    (view.stamp, view.unread, view.count)
-                );
                 assert!(row.data.is_empty() && row.text.is_none());
             } else {
-                let view = view.as_ref().unwrap();
                 assert_eq!(status, Some(view.status));
-                assert_eq!((row.stamp, row.unread), (view.stamp, view.unread));
                 assert_eq!(row.data, view.data);
-                assert_eq!(row.count, view.count);
                 assert_eq!(row.text, view.text);
-            }
-            if r.damaged {
-                view = None;
             }
             if preparing != Some(slot.0) {
                 assert_eq!(
@@ -243,7 +238,7 @@ fn projection(store: &CoreStore, m: &Model, s: &CoreSnapshot, preparing: Option<
                     store
                         .reconstruct_item_at_base(slot.0, feature, &key, nr, None)
                         .unwrap(),
-                    view
+                    (!r.damaged).then_some(view)
                 );
             }
         }

@@ -149,7 +149,43 @@ impl SessionRuntime {
         })
     }
 
-    pub(super) fn watched(
+    pub(super) fn windows(
+        &self,
+        requests: BTreeMap<Address, (WindowRequestDto, Result<Parsed, NotParsed>)>,
+        channels: &Channels,
+        watched: &mut BTreeMap<Address, WatchedWindow>,
+        taken: bool,
+    ) -> (Vec<WindowDto>, Option<String>) {
+        let mut store_error = None;
+        let mut before = std::mem::take(watched);
+        let mut windows = Vec::new();
+        for (address, (request, parsed)) in requests {
+            let token = parsed.as_ref().ok().map(|p| channels.tokens[&p.chat]);
+            let old = before.remove(&address);
+            let (now, same) = match old {
+                Some(old)
+                    if token.is_some()
+                        && old.token == token
+                        && (old.window.limit, &old.window.at) == (request.limit, &request.at) =>
+                {
+                    (old, true)
+                }
+                old => {
+                    let now = self.watched(&request, parsed, token, &mut store_error);
+                    let same = old.is_some_and(|old| old.rows == now.rows);
+                    (now, same)
+                }
+            };
+            windows.push(WindowDto {
+                rows: (!taken || !same).then(|| now.rows.clone()),
+                ..now.window.clone()
+            });
+            watched.insert(address, now);
+        }
+        (windows, store_error)
+    }
+
+    fn watched(
         &self,
         request: &WindowRequestDto,
         parsed: Result<Parsed, NotParsed>,

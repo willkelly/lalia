@@ -276,6 +276,9 @@ struct SessionRuntime {
     /// The highest number of a search. Only that one is answered.
     searches: tokio::sync::watch::Sender<u64>,
     asked: Mutex<Option<search::Asked>>,
+    mention_call: AtomicU64,
+    mentions: Mutex<search::MentionList>,
+    badge: Mutex<lalia_node::sync::search::Badge>,
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     films: crate::film::Films,
 }
@@ -676,6 +679,10 @@ pub struct SessionFrameDto {
     pub extension_run: Option<extension_window::ExtensionRunDto>,
     pub show_number: u64,
     pub state_rev: u64,
+    /// The last frame that may have changed earlier hits or their readers.
+    pub mention_history: u64,
+    /// The last frame that may have changed the reader's marks.
+    pub mention_marks: u64,
     pub channels: ChannelsViewDto,
     pub windows: Vec<WindowDto>,
     /// The files of the shown chats. Absent if they are as in the last frame.
@@ -1126,6 +1133,10 @@ fn get_session(session_id: u64) -> Result<Arc<SessionRuntime>, String> {
 struct Reader {
     /// Of the last frame, or 0 before the first.
     number: u64,
+    history: BTreeMap<AudienceId, TimelineToken>,
+    mention_history: u64,
+    personal: Option<(AudienceId, u64)>,
+    mention_marks: u64,
     #[cfg(feature = "installed-extensions")]
     extension_revision: u64,
     /// The show, state and file numbers that frame covers.
@@ -1274,32 +1285,8 @@ impl SessionRuntime {
             reader.writer_revisions = writer_revisions;
             return Ok(None);
         }
-        let mut store_error = None;
-        let mut before = std::mem::take(&mut reader.windows);
-        let mut windows = Vec::new();
-        for (address, (request, parsed)) in show.windows {
-            let token = parsed.as_ref().ok().map(|p| channels.tokens[&p.chat]);
-            let old = before.remove(&address);
-            let (now, same) = match old {
-                Some(old)
-                    if token.is_some()
-                        && old.token == token
-                        && (old.window.limit, &old.window.at) == (request.limit, &request.at) =>
-                {
-                    (old, true)
-                }
-                old => {
-                    let now = self.watched(&request, parsed, token, &mut store_error);
-                    let same = old.is_some_and(|old| old.rows == now.rows);
-                    (now, same)
-                }
-            };
-            windows.push(WindowDto {
-                rows: (!taken || !same).then(|| now.rows.clone()),
-                ..now.window.clone()
-            });
-            reader.windows.insert(address, now);
-        }
+        let (windows, store_error) =
+            self.windows(show.windows, &channels, &mut reader.windows, taken);
         #[cfg(feature = "installed-extensions")]
         let extension_run = {
             reader.extension_revision = show.extension_revision;
@@ -1320,6 +1307,14 @@ impl SessionRuntime {
         let folder_views = folders::answers(&answers, before, &channels.directory);
         reader.answers = answers;
         reader.number += 1;
+        if reader.history != channels.history {
+            reader.history = std::mem::take(&mut channels.history);
+            reader.mention_history = reader.number;
+        }
+        if reader.personal != channels.personal {
+            reader.personal = channels.personal;
+            reader.mention_marks = reader.number;
+        }
         reader.covers = covers;
         reader.writer_revisions = writer_revisions;
         if let Some(names) = &writer_names {
@@ -1330,6 +1325,8 @@ impl SessionRuntime {
             extension_run,
             show_number: show.number,
             state_rev: channels.revision,
+            mention_history: reader.mention_history,
+            mention_marks: reader.mention_marks,
             channels: self.build_channels_view(channels, store_error),
             windows,
             files: (!same_files).then_some(files),
@@ -2430,6 +2427,8 @@ pub fn stop_session(session_id: u64) -> Result<(), String> {
     shutdown_extensions(&rt);
     drop(rt.reader.lock());
     drop(rt.asked.lock());
+    drop(rt.mentions.lock());
+    drop(rt.badge.lock());
     runtime()
         .block_on(rt.node.stop())
         .map_err(|e| format!("{e:#}"))
@@ -2449,6 +2448,8 @@ pub fn close_session(session_id: u64) -> Result<(), String> {
     // Closing waits here for a search, which has the database open on its own.
     // No test is red without this line.
     drop(rt.asked.lock());
+    drop(rt.mentions.lock());
+    drop(rt.badge.lock());
     let leaves_films = rt.leaves_films.lock().unwrap().take();
     runtime().block_on(async {
         if let Some(task) = leaves_films {

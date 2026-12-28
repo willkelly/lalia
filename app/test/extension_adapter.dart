@@ -120,6 +120,8 @@ class ExtensionBridge extends QuietBridge {
       extensionRun: extensionRun,
       showNumber: f.showNumber,
       stateRev: f.stateRev,
+      mentionHistory: f.mentionHistory,
+      mentionMarks: f.mentionMarks,
       channels: f.channels,
       files: omitFiles ? null : f.files,
       windows: omitRows

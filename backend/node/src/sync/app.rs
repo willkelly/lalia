@@ -138,6 +138,10 @@ pub struct ChatList {
 
 pub struct Channels {
     pub revision: u64,
+    /// Changes that can invalidate a hit already on the screen.
+    pub history: BTreeMap<AudienceId, TimelineToken>,
+    /// Read marks can advance without changing the summary of any chat.
+    pub personal: Option<(AudienceId, u64)>,
     pub tokens: BTreeMap<AudienceId, TimelineToken>,
     pub directory: Directory,
     pub routes: BTreeMap<DeviceId, Route>,
@@ -230,6 +234,8 @@ impl Node {
             .collect();
         Ok(Channels {
             revision: s.store.state_rev(),
+            history: s.history(),
+            personal: s.personal_token(),
             tokens: shown
                 .iter()
                 .map(|&a| (a, s.timeline_token(a).expect("sync store")))
@@ -303,6 +309,24 @@ impl Node {
 }
 
 impl State {
+    pub(super) fn history(&self) -> BTreeMap<AudienceId, TimelineToken> {
+        let head = self.directory().trust.roster().body_hash();
+        self.store
+            .listed_chats()
+            .iter()
+            .map(|&a| {
+                let chat = self.store.history_token(a);
+                (a, TimelineToken { chat, head })
+            })
+            .collect()
+    }
+
+    pub(super) fn personal_token(&self) -> Option<(AudienceId, u64)> {
+        self.store
+            .personal_audience()
+            .map(|a| (a, self.store.chat_token(a)))
+    }
+
     pub(super) fn timeline_token(&self, a: AudienceId) -> Result<TimelineToken> {
         Ok(TimelineToken {
             chat: self.store.chat_token(a),

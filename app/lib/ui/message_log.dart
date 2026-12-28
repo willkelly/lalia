@@ -243,8 +243,13 @@ class _LogViewportWidget extends Viewport {
   );
 }
 
-class _LogScrollView extends CustomScrollView {
-  const _LogScrollView({super.controller, super.center, super.slivers});
+class LogScrollView extends CustomScrollView {
+  const LogScrollView({
+    super.key,
+    super.controller,
+    super.center,
+    super.slivers,
+  });
 
   @override
   Widget buildViewport(
@@ -886,7 +891,12 @@ class _LogState extends State<Log> with _TranscriptSelection {
     _revision = s.core.rev;
     if (changed) _follow(rows);
     final search = s.finding;
-    final match = search?.chat == widget.chat ? search?.target : null;
+    final back = s.mentionReturn;
+    final match = back?.chat == widget.chat
+        ? back?.target
+        : search?.chat == widget.chat
+        ? search?.target
+        : null;
     if (rows.isEmpty) {
       _opening = true;
       _line = null;
@@ -960,12 +970,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
         ),
       );
     }
-    final side =
-        MediaQuery.sizeOf(context).width < 360 &&
-            MediaQuery.sizeOf(context).width >=
-                6 * lineHeight * lineScale(context)
-        ? Lalia.gap
-        : Lalia.pad;
+    final side = _logSide(context);
     final end = logPadding / 2 * lineScale(context);
     // Bring the existing left inset inside the hit-test area. A star
     // shares the first line without changing the message's constraints.
@@ -1122,7 +1127,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
           _settle();
           return false;
         },
-        child: _LogScrollView(
+        child: LogScrollView(
           controller: _scroll,
           center: const ValueKey(false),
           slivers: [half(0), half(1)],

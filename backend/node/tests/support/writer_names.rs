@@ -138,6 +138,125 @@ fn save(db: &mut CoreStore, post: &Post) {
     assert_eq!(done.sync.outcomes, [Outcome::Stored]);
 }
 
+#[test]
+fn mentions_finish_a_burst_of_backdated_imports_while_more_arrive() {
+    use lalia_node::UnreadCount;
+    use lalia_node::search::{Filter, Tally};
+    use std::ops::ControlFlow;
+    use std::sync::Arc;
+
+    // A bridge cannot name a Lalia member. Match every post to check
+    // exactly which ones the two walks offer to the feature.
+    #[derive(Debug)]
+    struct All;
+    impl Filter for All {
+        fn matches(&self, _: &[u8], _: Option<&[u8]>) -> Option<bool> {
+            Some(true)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.sqlite");
+    let core = CoreConfig::persistent(path.clone(), builtin_features());
+    let (mut db, writers) = reader(1, core);
+    let chat = rooms()[0];
+    let mut read = db.search_source(network()).unwrap().open().unwrap();
+    let mut list = Search::matching(Arc::new(All), [chat]);
+    let mut badge = Tally::new(chat, Arc::new(All));
+    let pace = Pace {
+        turn: 2,
+        some: 4,
+        none: 4,
+        ..Pace::default()
+    };
+    let add = |db: &mut CoreStore, n: u64| {
+        let mut post = message(100 - i64::try_from(n).unwrap(), fixed(1, "Ada"));
+        if let ChatPayload::Post { count, .. } = &mut post
+            && (n == 1 || n == 7)
+        {
+            let prev = i64::from(n == 7);
+            *count = Some(lalia_proto::chat::Count {
+                now: prev + 1,
+                prev,
+            });
+        }
+        let post = record(&writers, 0, n, post);
+        save(db, &post);
+        post.id()
+    };
+    let count = |badge: &mut Tally, read: &mut _, through| loop {
+        let turn = badge.turn::<ChatFeature>(read, through, 2, 100).unwrap();
+        if let ControlFlow::Break(value) = turn {
+            break value;
+        }
+    };
+    let first = add(&mut db, 1);
+    let token = db.history_token(chat);
+    let start = db.arrival().unwrap();
+    list.follow(chat, start);
+    let (hits, end) = read.answer::<ChatFeature>(&mut list, pace, || true);
+    assert!(matches!(end, End::Done));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(count(&mut badge, &mut read, start), UnreadCount::Known(1));
+    for n in 2..=10 {
+        add(&mut db, n);
+    }
+    let mut stamps = Vec::new();
+    for batch in 0..5 {
+        if batch > 0 {
+            for n in 7..=10 {
+                add(&mut db, n + batch * 4);
+            }
+        }
+        let through = db.arrival().unwrap();
+        assert_eq!(db.history_token(chat), token);
+        list.follow(chat, through);
+        let checked = list.checked;
+        let (hits, end) = read.answer::<ChatFeature>(&mut list, pace, || true);
+        assert!(matches!(end, End::More));
+        assert!(list.checked - checked <= pace.none);
+        stamps.extend(hits.iter().map(|h| h.page.places[0].place));
+        assert_eq!(count(&mut badge, &mut read, through), UnreadCount::Known(2));
+    }
+    assert!(!stamps.is_empty(), "later arrivals held up the first burst");
+    loop {
+        let (hits, end) = read.answer::<ChatFeature>(&mut list, pace, || true);
+        stamps.extend(hits.iter().map(|h| h.page.places[0].place));
+        if matches!(end, End::Done) {
+            break;
+        }
+        assert!(matches!(end, End::More));
+    }
+    assert_eq!(stamps, (74..=98).rev().collect::<Vec<_>>());
+    assert_eq!(list.checked, 26);
+
+    // One counted original breaks while the badge is on screen. A window
+    // discovers it without a commit. As in Mentions, reuse the tally only
+    // while the history token holds.
+    let fault = DiskCorruption::CorruptSyncRecord {
+        audience_id: chat,
+        id: first,
+        bytes: vec![0xff, 0],
+    };
+    assert_eq!(
+        lalia_test_fixtures::corrupt_open_store(&path, fault).unwrap(),
+        1
+    );
+    let other = db.history_token(rooms()[1]);
+    read_damage(&db);
+    if db.history_token(chat) != token {
+        badge = Tally::new(chat, Arc::new(All));
+    }
+    let through = db.arrival().unwrap();
+    assert_eq!(count(&mut badge, &mut read, through), UnreadCount::Unknown);
+    let token = db.history_token(chat);
+    read_damage(&db);
+    assert_eq!(db.history_token(chat), token);
+    assert_eq!(db.history_token(rooms()[1]), other);
+    save(&mut db, &record(&writers, 0, 27, edit(7, None)));
+    assert_ne!(db.history_token(chat), token);
+}
+
 fn step(db: &mut CoreStore) -> bool {
     let worker = RebuildWorker::from_store(db).unwrap();
     db.step_writer_names::<ChatFeature>(&worker, network())
@@ -207,6 +326,26 @@ fn a_webhook_is_not_a_bot() {
     assert_eq!(resolve(&mut db, &[1, 2]), [Named("program".into()), Absent]);
 }
 
+fn read_damage(db: &CoreStore) {
+    let worker = RebuildWorker::from_store(db).unwrap();
+    let ctx = WindowVerifyCtx {
+        network_id: network(),
+        show_damaged: false,
+    };
+    let page = db.window_with_worker::<ChatFeature>(
+        rooms()[0],
+        &worker,
+        None,
+        WindowPart::Newest,
+        10,
+        Some(ctx),
+    );
+    assert!(matches!(
+        page,
+        Err(lalia_node::WindowReadError::StoreIntegrity(_))
+    ));
+}
+
 #[test]
 fn forged_and_damaged_origins_cannot_supply_a_name() {
     let (mut db, writers) = reader(1, memory());
@@ -236,29 +375,10 @@ fn forged_and_damaged_origins_cannot_supply_a_name() {
     assert_eq!(resolve(&mut db, &[1]), expected);
     db.commit_tx_plan(&newest.damage()).unwrap();
     assert_eq!(db.writer_names(&[1]), [Pending]);
-    let read = |db: &CoreStore| {
-        let worker = RebuildWorker::from_store(db).unwrap();
-        let ctx = WindowVerifyCtx {
-            network_id: network(),
-            show_damaged: false,
-        };
-        let page = db.window_with_worker::<ChatFeature>(
-            rooms()[0],
-            &worker,
-            None,
-            WindowPart::Newest,
-            10,
-            Some(ctx),
-        );
-        assert!(matches!(
-            page,
-            Err(lalia_node::WindowReadError::StoreIntegrity(_))
-        ));
-    };
-    read(&db);
+    read_damage(&db);
     assert_eq!(resolve(&mut db, &[1]), [Named("good".into())]);
     let watch = db.watch_writer_names();
-    read(&db);
+    read_damage(&db);
     assert_eq!(db.writer_names(&[1]), [Named("good".into())]);
     assert!(!watch.has_changed().unwrap());
     db.commit_tx_plan(&newest.receive(true)).unwrap();
@@ -376,7 +496,9 @@ fn denial_and_rebuild_exclude_a_chat_immediately() {
     assert_eq!(db.writer_names(&[1]), [Named("older".into())]);
     assert!(watch.has_changed().unwrap());
     watch.mark_unchanged();
+    let ready = db.history_token(a);
     db.rebuild_view(a, db.view_version()).unwrap();
+    assert_ne!(db.history_token(a), ready);
     assert_eq!(db.writer_names(&[1]), [Absent]);
     assert!(watch.has_changed().unwrap());
     let mut worker = RebuildWorker::from_store(&db).unwrap();
@@ -394,7 +516,9 @@ fn denial_and_rebuild_exclude_a_chat_immediately() {
     db.commit_tx_plan(&grant).unwrap();
     assert_eq!(db.writer_names(&[1]), [Pending]);
     assert_eq!(resolve(&mut db, &[1]), newer);
+    let preparing = db.history_token(a);
     lalia_core::observe::old::rebuild(&mut db).unwrap();
+    assert_ne!(db.history_token(a), preparing);
     assert_eq!(db.writer_names(&[1]), [Pending]);
     assert_eq!(resolve(&mut db, &[1]), newer);
 }

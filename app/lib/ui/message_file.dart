@@ -175,8 +175,17 @@ class FileName extends StatelessWidget {
       if (!fits(name)) {
         final all = name.characters, dot = name.lastIndexOf('.');
         final ending = dot < 0 ? 0 : name.substring(dot).characters.length;
-        for (final before in const [_before, 0]) {
-          final end = all.takeLast(ending > _ending ? before : before + ending);
+        // Even a short ending can be too wide. In that case keep the
+        // last three whole characters, as for a name without an ending.
+        for (final (length, minimum) in [
+          if (ending > 0 && ending <= _ending) ...[
+            (_before + ending, _least),
+            (ending, 0),
+          ],
+          (_before, 0),
+        ]) {
+          final end = all.takeLast(length);
+          if (!fits('…$end')) continue;
           // The longest beginning that leaves room for the ending.
           var least = 0, most = max(0, all.length - end.length - 1);
           while (least < most) {
@@ -185,8 +194,9 @@ class FileName extends StatelessWidget {
                 ? least = middle
                 : most = middle - 1;
           }
+          if (least < minimum) continue;
           shown = '${all.take(least)}…$end';
-          if (least >= _least) break;
+          break;
         }
       }
       painter.dispose();

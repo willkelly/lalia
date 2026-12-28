@@ -204,6 +204,8 @@
   pub field lalia_api::api::SessionFrameDto.files: Option<Vec<FileDto>>
   pub field lalia_api::api::SessionFrameDto.folder_views: Vec<folders::FolderViewDto>
   pub field lalia_api::api::SessionFrameDto.folders: Option<folders::FoldersDto>
+  pub field lalia_api::api::SessionFrameDto.mention_history: u64
+  pub field lalia_api::api::SessionFrameDto.mention_marks: u64
   pub field lalia_api::api::SessionFrameDto.number: u64
   pub field lalia_api::api::SessionFrameDto.reading: Vec<ReadingFileDto>
   pub field lalia_api::api::SessionFrameDto.show_number: u64
@@ -401,6 +403,10 @@
   pub field lalia_api::api::search::FoundFileDto.name: String
   pub field lalia_api::api::search::MarkDto.end: u32
   pub field lalia_api::api::search::MarkDto.start: u32
+  pub field lalia_api::api::search::MentionPageDto.hits: Vec<SearchHitDto>
+  pub field lalia_api::api::search::MentionPageDto.incomplete: bool
+  pub field lalia_api::api::search::MentionPageDto.more: bool
+  pub field lalia_api::api::search::MentionPageDto.replace: bool
   pub field lalia_api::api::search::SearchDto.chats: Vec<String>
   pub field lalia_api::api::search::SearchDto.more: bool
   pub field lalia_api::api::search::SearchDto.number: u64
@@ -793,6 +799,7 @@ impl Clone for lalia_api::api::folders::SharedFolderDto
 impl Clone for lalia_api::api::folders::WideDto
 impl Clone for lalia_api::api::search::FoundFileDto
 impl Clone for lalia_api::api::search::MarkDto
+impl Clone for lalia_api::api::search::MentionPageDto
 impl Clone for lalia_api::api::search::SearchDto
 impl Clone for lalia_api::api::search::SearchHitDto
 impl Clone for lalia_api::api::search::SearchPageDto
@@ -968,6 +975,7 @@ impl Debug for lalia_api::api::folders::SharedFolderDto
 impl Debug for lalia_api::api::folders::WideDto
 impl Debug for lalia_api::api::search::FoundFileDto
 impl Debug for lalia_api::api::search::MarkDto
+impl Debug for lalia_api::api::search::MentionPageDto
 impl Debug for lalia_api::api::search::SearchDto
 impl Debug for lalia_api::api::search::SearchHitDto
 impl Debug for lalia_api::api::search::SearchPageDto
@@ -1235,6 +1243,7 @@ impl IntoDart for lalia_api::api::folders::SharedFolderDto
 impl IntoDart for lalia_api::api::folders::WideDto
 impl IntoDart for lalia_api::api::search::FoundFileDto
 impl IntoDart for lalia_api::api::search::MarkDto
+impl IntoDart for lalia_api::api::search::MentionPageDto
 impl IntoDart for lalia_api::api::search::SearchDto
 impl IntoDart for lalia_api::api::search::SearchHitDto
 impl IntoDart for lalia_api::api::search::SearchPageDto
@@ -1361,6 +1370,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::folders::SharedFolderDto
 impl IntoDartExceptPrimitive for lalia_api::api::folders::WideDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::FoundFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::MarkDto
+impl IntoDartExceptPrimitive for lalia_api::api::search::MentionPageDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchHitDto
 impl IntoDartExceptPrimitive for lalia_api::api::search::SearchPageDto
@@ -1456,6 +1466,7 @@ impl IntoIntoDart<ListSeenDto> for lalia_api::api::folders::ListSeenDto
 impl IntoIntoDart<LookDto> for lalia_api::api::folders::LookDto
 impl IntoIntoDart<LookedFileDto> for lalia_api::api::files::LookedFileDto
 impl IntoIntoDart<MarkDto> for lalia_api::api::search::MarkDto
+impl IntoIntoDart<MentionPageDto> for lalia_api::api::search::MentionPageDto
 impl IntoIntoDart<MissingListDto> for lalia_api::api::folders::MissingListDto
 impl IntoIntoDart<MyFilmDto> for lalia_api::api::voice::MyFilmDto
 impl IntoIntoDart<MyShareDto> for lalia_api::api::voice::MyShareDto
@@ -1751,6 +1762,8 @@ pub async fn lalia_api::api::folders::do_get_when_ready(session_id: u64, file: F
 pub async fn lalia_api::api::folders::do_wait_for_file(session_id: u64, file: FolderSpotDto) -> Result<Option<String>, ApiError>
 pub async fn lalia_api::api::folders::is_in_shared_folder(session_id: u64, folder: String) -> Result<bool, ApiError>
 pub async fn lalia_api::api::next_frame(session_id: u64, last_number: u64) -> Result<Option<SessionFrameDto>, SessionEndDto>
+pub async fn lalia_api::api::search::list_mentions(session_id: u64, revision: u64, number: u64, after: Option<u64>, open: bool) -> Result<Option<MentionPageDto>, String>
+pub async fn lalia_api::api::search::mention_count(session_id: u64, revision: u64) -> Result<Option<u32>, String>
 pub async fn lalia_api::api::search::search_messages(session_id: u64, search: SearchDto) -> Option<SearchPageDto>
 pub async fn lalia_api::api::voice::next_voice(session_id: u64, last_number: u64) -> Option<VoiceFrameDto>
 pub const lalia_api::api::Mirror::NAME_BYTES: usize
@@ -2023,6 +2036,7 @@ pub struct lalia_api::api::folders::OwnFolderDto
 pub struct lalia_api::api::folders::SharedFolderDto
 pub struct lalia_api::api::search::FoundFileDto
 pub struct lalia_api::api::search::MarkDto
+pub struct lalia_api::api::search::MentionPageDto
 pub struct lalia_api::api::search::SearchDto
 pub struct lalia_api::api::search::SearchHitDto
 pub struct lalia_api::api::search::SearchPageDto

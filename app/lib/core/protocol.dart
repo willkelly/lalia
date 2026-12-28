@@ -1627,6 +1627,20 @@ class Snapshot {
   bool get findsMessages =>
       networkId != null && _extensions['finds_messages'] == true;
 
+  /// The store revision behind this frame, independent of window requests.
+  int? get mentionRevision => switch (_extensions['mention_revision']) {
+    final int rev when networkId != null => rev,
+    _ => null,
+  };
+
+  Object? get mentionHistory =>
+      _extensions['mention_history'] ?? mentionRevision;
+  Object? get mentionMarks => _extensions['mention_marks'] ?? mentionRevision;
+  bool denied(String chat) => switch (_extensions['denied_chats']) {
+    final List ids => ids.contains(chat),
+    _ => false,
+  };
+
   /// The chats that cannot be shown or searched yet.
   Iterable<String> get preparingChats =>
       (_extensions['preparing_chats'] as Map? ?? const {}).keys.cast();

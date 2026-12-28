@@ -339,6 +339,8 @@ void main() {
           number: BigInt.from(++number),
           showNumber: BigInt.from(show),
           stateRev: BigInt.one,
+          mentionHistory: BigInt.one,
+          mentionMarks: BigInt.one,
           channels: _channelsDto(chat, 1),
           alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           writerNames: names,
@@ -419,6 +421,8 @@ void main() {
                 reading: const [],
                 showNumber: currentShow,
                 stateRev: BigInt.from(i + 1),
+                mentionHistory: BigInt.from(i + 1),
+                mentionMarks: BigInt.from(i + 1),
                 channels: _channelsDto(
                   defHex,
                   i + 1,
@@ -455,6 +459,8 @@ void main() {
                 reading: const [],
                 showNumber: staleShow,
                 stateRev: BigInt.from(i + 1),
+                mentionHistory: BigInt.from(i + 1),
+                mentionMarks: BigInt.from(i + 1),
                 channels: _channelsDto(defHex, i + 1),
                 windows: [
                   _window(defHex, 1, [
@@ -561,6 +567,8 @@ void main() {
             number: BigInt.from(number),
             showNumber: BigInt.zero,
             stateRev: BigInt.from(number),
+            mentionHistory: BigInt.from(number),
+            mentionMarks: BigInt.from(number),
             channels: _channelsDto(chat, number),
             windows: [window],
             files: const [],
@@ -657,6 +665,8 @@ void main() {
           folderViews: const [],
           showNumber: sNum,
           stateRev: sRev,
+          mentionHistory: sRev,
+          mentionMarks: sRev,
           channels: _channelsDto(chatA, sRev.toInt()),
           windows: wins,
           files: const [],
@@ -952,6 +962,8 @@ void main() {
             reading: const [],
             showNumber: BigInt.one,
             stateRev: BigInt.one,
+            mentionHistory: BigInt.one,
+            mentionMarks: BigInt.one,
             channels: _channelsDto(defHex, 1),
             windows: [
               _window(defHex, 50, [
@@ -2516,6 +2528,8 @@ void main() {
           reading: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.one,
+          mentionHistory: BigInt.one,
+          mentionMarks: BigInt.one,
           channels: _channelsDto(defHex, 1),
           windows: [
             _window(defHex, 20, [

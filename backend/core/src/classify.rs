@@ -157,6 +157,10 @@ impl Entry<'_> {
             .iter()
             .find(|row| row.feature == self.feature && row.item == destination.item)
             .map(|row| row.nr);
+        // A replacement can have a new number and still stand alone.
+        if !rows.is_empty() || mode != Write::Winner {
+            changes.replaced(self.chat);
+        }
         if let Write::Rebuild { item, nr, .. } = mode {
             debug_assert_ne!(item, destination.item);
             rows.push(Membership {
@@ -222,7 +226,9 @@ impl Entry<'_> {
             ordinary::shared(tx, chat, self.feature, &entry)?
         } else {
             let item = names::item(tx, &destination.item)?;
-            ordinary::join(tx, chat, self.feature, &destination.item, item)?;
+            if ordinary::join(tx, chat, self.feature, &destination.item, item)? {
+                changes.replaced(self.chat);
+            }
             Some(item)
         };
         // Only a new membership sets first. A return reactivates the mark

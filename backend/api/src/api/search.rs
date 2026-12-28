@@ -1,11 +1,13 @@
 //! Search in messages, beside the frames of a session. The states are in
 //! `doc/design/search.md`.
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use flutter_rust_bridge::frb;
 use lalia_node::search::{End, Hit, Pace, Place, Search, Words};
 use lalia_node::sync::app::{Directory, Window};
-use lalia_node::{AudienceId, ChatFeature};
+use lalia_node::sync::search::Mentions;
+use lalia_node::{AudienceId, ChatFeature, UnreadCount};
 
 use super::{ItemRowDto, SessionRuntime, get_session, parse_hex32};
 use crate::view::item_row;
@@ -233,13 +235,7 @@ impl SessionRuntime {
         })
     }
 
-    fn hit(
-        &self,
-        hit: Hit,
-        names: &Directory,
-        words: &Words,
-        place: Place,
-    ) -> Option<SearchHitDto> {
+    fn found_row(&self, hit: Hit, names: &Directory) -> Option<SearchHitDto> {
         let mut window = Window {
             page: hit.page,
             directory: names.clone(),
@@ -247,6 +243,23 @@ impl SessionRuntime {
         let (row, at) = (window.page.rows.pop()?, window.page.places.pop()?);
         let (network, member) = (self.network_id, self.member_id);
         let row = item_row::<ChatFeature>(row, &at, &window, network, member, false);
+        row.body.chat.as_ref()?;
+        Some(SearchHitDto {
+            chat_id_hex: hex::encode(hit.chat.as_bytes()),
+            row,
+            marks: Vec::new(),
+            files: Vec::new(),
+        })
+    }
+
+    fn hit(
+        &self,
+        hit: Hit,
+        names: &Directory,
+        words: &Words,
+        place: Place,
+    ) -> Option<SearchHitDto> {
+        let mut hit = self.found_row(hit, names)?;
         let marks = |text: &str| -> Vec<_> {
             let marks = words.marks(text).into_iter();
             marks
@@ -256,24 +269,133 @@ impl SessionRuntime {
                 })
                 .collect()
         };
-        let chat = row.body.chat.as_ref()?;
+        let chat = hit.row.body.chat.as_ref()?;
         let in_text = place != Place::Files && words.are_in(&chat.text);
         let named = chat.files.iter().map(|file| &file.name);
         let named = named.filter(|name| place != Place::Texts && words.are_in(name));
-        Some(SearchHitDto {
-            chat_id_hex: hex::encode(hit.chat.as_bytes()),
-            marks: if in_text {
-                marks(&chat.text)
-            } else {
-                Vec::new()
-            },
-            files: named
-                .map(|name| FoundFileDto {
-                    name: name.clone(),
-                    marks: marks(name),
-                })
-                .collect(),
-            row,
-        })
+        if in_text {
+            hit.marks = marks(&chat.text);
+        }
+        hit.files = named
+            .map(|name| FoundFileDto {
+                name: name.clone(),
+                marks: marks(name),
+            })
+            .collect();
+        Some(hit)
     }
+}
+
+#[frb(ignore)]
+#[derive(Default)]
+pub(super) struct MentionList {
+    last: Option<u64>,
+    list: Mentions,
+}
+
+#[derive(Debug, Clone)]
+pub struct MentionPageDto {
+    /// A new walk, a changed timeline or an answer the app did not receive.
+    pub replace: bool,
+    pub hits: Vec<SearchHitDto>,
+    pub more: bool,
+    /// A chat is being prepared or a message could not be read.
+    pub incomplete: bool,
+}
+
+/// After the first frame, separately from reading windows. Absence can never
+/// establish a count of zero. Ordinary arrivals do not cancel a count
+/// already under way; the next request accounts for them.
+pub async fn mention_count(session_id: u64, revision: u64) -> Result<Option<u32>, String> {
+    let Ok(rt) = get_session(session_id) else {
+        return Ok(None);
+    };
+    let reading = Arc::clone(&rt);
+    let count = tokio::task::spawn_blocking(move || {
+        let rt = reading;
+        let mut badge = rt.badge.lock().unwrap_or_else(|e| e.into_inner());
+        badge
+            .count(&rt.node, revision, |_| !*rt.closed_tx.borrow())
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if *rt.closed_tx.borrow() {
+        return Ok(None);
+    }
+    match count? {
+        Some(UnreadCount::Known(n)) => Ok(Some(u32::try_from(n).map_err(|e| e.to_string())?)),
+        _ => Ok(None),
+    }
+}
+
+/// `number` increases even on closing. `after` names the last answer the
+/// screen accepted; without it the list starts at the top. Closing keeps
+/// only the positions in this session, and interrupts the reader.
+pub async fn list_mentions(
+    session_id: u64,
+    revision: u64,
+    number: u64,
+    after: Option<u64>,
+    open: bool,
+) -> Result<Option<MentionPageDto>, String> {
+    let Ok(rt) = get_session(session_id) else {
+        return Ok(None);
+    };
+    if rt.mention_call.fetch_max(number, Ordering::SeqCst) >= number || !open {
+        return Ok(None);
+    }
+    let current = move |rt: &SessionRuntime| {
+        !*rt.closed_tx.borrow() && rt.mention_call.load(Ordering::SeqCst) == number
+    };
+    let reading = Arc::clone(&rt);
+    let result = tokio::task::spawn_blocking(move || {
+        let rt = reading;
+        let mut reader = rt.mentions.lock().unwrap_or_else(|e| e.into_inner());
+        if !current(&rt) || *rt.node.watch_state().borrow() != revision {
+            return Ok(None);
+        }
+        // Even a cancelled read may advance cursors. Only a delivered
+        // answer can be continued without replaying the hits from the top.
+        let more = reader.last.take().is_some_and(|n| Some(n) == after);
+        let pace = Pace {
+            some: 256,
+            none: 4096,
+            ..Pace::default()
+        };
+        let page = reader
+            .list
+            .page(&rt.node, revision, more, pace, || {
+                !*rt.closed_tx.borrow() && rt.mention_call.load(Ordering::SeqCst) == number
+            })
+            .map_err(|e| format!("{e:#}"))?;
+        let Some((replace, found)) = page else {
+            return Ok(None);
+        };
+        let more = match found.end {
+            End::More => true,
+            End::Done => false,
+            End::Failed(e) => return Err(format!("{e:#}")),
+            End::Dropped => return Ok(None),
+        };
+        let mut incomplete = reader.list.incomplete();
+        let mut hits = Vec::new();
+        for hit in found.hits {
+            if let Some(row) = rt.found_row(hit, &found.directory) {
+                hits.push(row);
+            } else {
+                incomplete = true;
+            }
+        }
+        reader.last = Some(number);
+        Ok(Some(MentionPageDto {
+            replace,
+            hits,
+            more,
+            incomplete,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if current(&rt) { result } else { Ok(None) }
 }

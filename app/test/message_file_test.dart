@@ -193,6 +193,28 @@ void main() {
     }
   });
 
+  testWidgets('a wide ending still shows the last whole characters', (
+    tester,
+  ) async {
+    for (final (name, tail) in [
+      ('x.aaaaaaaaaaaaaaa👩‍🚀👩‍🚀y', '👩‍🚀👩‍🚀y'),
+      ('a long name.settingcontent-ms', '.settingcontent-ms'),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Center(child: SizedBox(width: 300, child: FileName(name))),
+          ),
+        ),
+      );
+      final text = tester.renderObject<RenderParagraph>(find.byType(RichText));
+      expect(text.didExceedMaxLines, false, reason: name);
+      final shown = tester.widget<Text>(find.byType(Text)).data!;
+      expect(shown, endsWith('…$tail'));
+      expect(find.bySemanticsLabel(name), findsOneWidget);
+    }
+  });
+
   testWidgets('a name stays on one line and keeps its ending', (tester) async {
     var whole = 0, cut = 0;
     await checkProperty((tc) async {
@@ -204,7 +226,8 @@ void main() {
         sampled(const ['', '.mkv', '.exe', '.webm', '.settingcontent-ms']),
       );
       final name = 'x${draw(40)}y$ending';
-      // Room for the longest ending.
+      // Room for every explicit ending above. A dot drawn in the name
+      // itself may be followed by much wider characters.
       final width = tc.draw(integers(min: 300, max: 600)).toDouble();
       await tester.pumpWidget(
         MaterialApp(
@@ -230,17 +253,30 @@ void main() {
       final [head, tail] = shown.split('…');
       expect(name, allOf(startsWith(head), endsWith(tail)));
       expect(tail, endsWith(ending));
+      double measure(String value) {
+        final painter = TextPainter(
+          text: TextSpan(
+            text: value,
+            style: tester.widget<RichText>(text).text.style,
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final result = painter.width;
+        painter.dispose();
+        return result;
+      }
+
+      final suffix = name.substring(name.lastIndexOf('.') + 1);
+      if (name.contains('.') && suffix.characters.length < 20) {
+        if (measure('….$suffix') <= width) {
+          expect(tail, endsWith('.$suffix'));
+        } else {
+          expect(tail, name.characters.takeLast(3).toString());
+        }
+      }
       // One more character would not fit.
       final next = name.characters.take(head.characters.length + 1);
-      final longer = TextPainter(
-        text: TextSpan(
-          text: '$next…$tail',
-          style: tester.widget<RichText>(text).text.style,
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      expect(longer.width, greaterThan(width));
-      longer.dispose();
+      expect(measure('$next…$tail'), greaterThan(width));
     });
     expect((whole > 0, cut > 0), (true, true));
   });

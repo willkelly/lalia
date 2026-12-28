@@ -151,6 +151,9 @@ pub(crate) struct Changes {
     registry: FeatureRegistry,
     global: bool,
     rows: BTreeSet<AudienceId>,
+    /// New ordinary entries can be read by number without rereading old rows.
+    arrivals: BTreeSet<AudienceId>,
+    replaced: BTreeSet<AudienceId>,
     notices: BTreeSet<(AudienceId, i64)>,
     pub(crate) lifecycle: BTreeSet<AudienceId>,
     repaired: BTreeSet<Identity>,
@@ -233,6 +236,14 @@ impl Changes {
         self.rows.insert(chat);
     }
 
+    pub(crate) fn arrived(&mut self, chat: AudienceId) {
+        self.arrivals.insert(chat);
+    }
+
+    pub(crate) fn replaced(&mut self, chat: AudienceId) {
+        self.replaced.insert(chat);
+    }
+
     pub(crate) fn writer(
         &mut self,
         chat: AudienceId,
@@ -300,16 +311,23 @@ impl Changes {
         }
         self.rows
             .extend(self.notices.into_iter().map(|(chat, _)| chat));
+        let mut only_arrivals = BTreeSet::new();
         for (chat, before) in self.before {
             let after = chat_status(&tx, chat, self.version, None)?;
             let ready = matches!(after, ChatStatus::Ready { .. });
             if changed.contains(&chat) || ready != matches!(before, ChatStatus::Ready { .. }) {
                 self.writers.reset.insert(chat, ready);
             }
+            let arrival = self.arrivals.contains(&chat);
             if !same_status(&before, &after)
-                || (!matches!(after, ChatStatus::Denied) && self.rows.contains(&chat))
+                || !matches!(after, ChatStatus::Denied) && self.rows.contains(&chat)
             {
                 changed.insert(chat);
+            } else if arrival && !matches!(after, ChatStatus::Denied) {
+                let first_change = changed.insert(chat);
+                if first_change && ready && !self.replaced.contains(&chat) {
+                    only_arrivals.insert(chat);
+                }
             }
         }
         commit.check()?;
@@ -327,7 +345,7 @@ impl Changes {
             }
         }
         self.global |= wakes.record_damage(&self.damage);
-        wakes.publish(&changed, self.global);
+        wakes.publish(&changed, self.global, &only_arrivals);
         if self.files {
             wakes.files_changed();
         }
@@ -352,6 +370,7 @@ pub(crate) struct Wakes {
     pub(crate) personal: Option<AudienceId>,
     pub(crate) integrity: Mutex<BTreeMap<Identity, StoreDamageRow>>,
     pub(crate) tokens: BTreeMap<AudienceId, u64>,
+    pub(crate) history: std::cell::RefCell<BTreeMap<AudienceId, u64>>,
     pub(crate) global: Arc<Global>,
     pub(crate) files: watch::Sender<u64>,
     pub(crate) writers: std::cell::RefCell<crate::writer_names::Writers>,
@@ -416,23 +435,40 @@ impl Wakes {
             if let std::collections::btree_map::Entry::Vacant(entry) = reports.entry(key) {
                 entry.insert(row.clone());
                 if let Ok(id) = row.chat_raw.as_slice().try_into() {
-                    self.writers
-                        .borrow_mut()
-                        .damaged(AudienceId::from_bytes(id));
+                    let chat = AudienceId::from_bytes(id);
+                    self.writers.borrow_mut().damaged(chat);
+                    self.history_changed(chat);
                 }
             }
         }
         reports.len() != old_len
     }
-    /// A transition of RAM-only worker state (stall or promotion) has no SQL writes.
-    pub(crate) fn worker_transition(&mut self, chats: impl IntoIterator<Item = AudienceId>) {
-        self.publish(&chats.into_iter().collect(), false);
+
+    // A read can discover damage without a commit. Count independently
+    // so the next commit cannot reuse the token issued by that read.
+    fn history_changed(&self, chat: AudienceId) {
+        let mut history = self.history.borrow_mut();
+        let rev = history.entry(chat).or_default();
+        *rev = rev.wrapping_add(1);
     }
 
-    fn publish(&mut self, chats: &BTreeSet<AudienceId>, global: bool) {
+    /// A transition of RAM-only worker state (stall or promotion) has no SQL writes.
+    pub(crate) fn worker_transition(&mut self, chats: impl IntoIterator<Item = AudienceId>) {
+        self.publish(&chats.into_iter().collect(), false, &BTreeSet::new());
+    }
+
+    fn publish(
+        &mut self,
+        chats: &BTreeSet<AudienceId>,
+        global: bool,
+        arrivals: &BTreeSet<AudienceId>,
+    ) {
         for &chat in chats {
             let rev = self.tokens.entry(chat).or_default();
             *rev = rev.wrapping_add(1);
+            if !arrivals.contains(&chat) {
+                self.history_changed(chat);
+            }
         }
         // Any chat may have an open window, not only a listed one.
         self.global

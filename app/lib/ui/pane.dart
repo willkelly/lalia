@@ -122,6 +122,12 @@ String _excerpt(Store store, UiState s, Row row, {bool copying = false}) {
 /// log the model shares out among the items of a stack.
 const double lineHeight = 25;
 
+double _logSide(BuildContext context) {
+  final width = MediaQuery.sizeOf(context).width;
+  final narrow = width < 360 && width >= 6 * lineHeight * lineScale(context);
+  return narrow ? Lalia.gap : Lalia.pad;
+}
+
 const safeAudience =
     'Safe mode: text only. Everyone on the network can read this channel. '
     'No conversation encryption. This device normally keeps messages for '
@@ -399,6 +405,15 @@ class PaneView extends StatelessWidget {
                     ),
                 ] else
                   _header(context, s, id, active, box.maxWidth, header, touch),
+                if (s.mentionReturn?.chat == id)
+                  if (s.missingMention case final reason?)
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: _logSide(context),
+                        vertical: 6,
+                      ),
+                      child: Semantics(liveRegion: true, child: Text(reason)),
+                    ),
                 if (s.page(id) != null)
                   Expanded(child: _page(id))
                 else ...[
@@ -853,6 +868,12 @@ class PaneView extends StatelessWidget {
               'Conversations',
               Icons.menu,
               const DrawerChanged(true),
+            ).button(target),
+          if (s.mentionReturn?.chat == id)
+            action(
+              'Back to Mentions',
+              Icons.arrow_back,
+              const OpenMentions(),
             ).button(target),
           if (!compact && s.numbers[id] != null) ...[
             Text(

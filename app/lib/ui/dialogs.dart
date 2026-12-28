@@ -31,6 +31,7 @@ import 'keys.dart' show KeyContext;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
+import 'mentions.dart';
 import 'message_picture.dart' show PictureView;
 import 'message_text.dart';
 import 'model.dart';
@@ -95,6 +96,11 @@ class DialogLayer extends StatelessWidget {
       ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
+      MentionsDialog() => (
+        'Mentions',
+        560.0,
+        Mentions(store: store, dialog: dialog),
+      ),
       NetworkSetupDialog(:final alerts) => (
         alerts ? 'Replacement alerts' : _devices(store.state),
         560.0,

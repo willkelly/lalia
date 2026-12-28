@@ -45,6 +45,7 @@ part 'extension_model.dart';
 part 'files_model.dart';
 part 'folder_model.dart';
 part 'library_model.dart';
+part 'mentions_model.dart';
 part 'poll_model.dart';
 part 'post_model.dart';
 part 'search_model.dart';
@@ -1143,6 +1144,11 @@ class UiState {
   /// What the open palette asks the core, and what came back.
   MessageSearch? search;
   int _searches = 0;
+  int? unreadMentions;
+  int? _counting, _readingMentions;
+  ({int revision, bool capped})? _counted;
+  int _mentionCalls = 0;
+  MentionReturn? mentionReturn;
   TitleEdit? title;
 
   /// The header of the active chat has a field with the keyboard.
@@ -1189,6 +1195,12 @@ class UiState {
       .._used = _used
       ..search = search
       .._searches = _searches
+      ..unreadMentions = unreadMentions
+      .._counting = _counting
+      .._counted = _counted
+      .._readingMentions = _readingMentions
+      .._mentionCalls = _mentionCalls
+      ..mentionReturn = mentionReturn
       .._editing = _editing
       ..core = core
       .._nameView = _nameView
@@ -3825,6 +3837,7 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   }
   s
     .._settleSearch(state, effects)
+    .._settleMentions(state, effects)
     .._settleFiles(effects);
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
@@ -4994,6 +5007,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         ..finding = (chat: chat, query: query, target: hit);
     case OpenFound():
       s._openFound(event);
+    case MentionEvent():
+      s._mentions(event);
     case SearchAnswered():
       s._found(event);
     case SearchFurther(:final index):

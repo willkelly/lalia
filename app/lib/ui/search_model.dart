@@ -222,16 +222,26 @@ extension _Searching on UiState {
   }
 
   void _openFound(OpenFound event) {
-    final row = event.row, chat = row.chat, d = dialog;
+    final d = dialog;
     if (d is! PickerDialog) return;
+    if (!_openResult(event.row, beside: d.beside || event.beside)) return;
+    finding = (
+      chat: event.row.chat,
+      query: d.query,
+      target: positionOf(event.row),
+    );
+  }
+
+  bool _openResult(Row row, {required bool beside}) {
+    final chat = row.chat;
     if (!listed(chat)) {
       lastError = 'This chat can no longer be opened.';
-      return;
+      return false;
     }
     final target = positionOf(row);
     dialog = null;
-    _select(this, chat, beside: d.beside || event.beside);
-    if (d.beside || event.beside) _focus(this, chat);
+    _select(this, chat, beside: beside);
+    if (beside) _focus(this, chat);
     final c = conv(chat);
     c
       ..atEnd = false
@@ -244,7 +254,7 @@ extension _Searching on UiState {
         ..jump = target;
     }
     title = null;
-    finding = (chat: chat, query: d.query, target: target);
+    return true;
   }
 
   /// There are no rows to jump to, mostly because they could not be read.

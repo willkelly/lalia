@@ -78,7 +78,9 @@
   pub field lalia_node::sync::app::Channel.unconfirmed_at_leave: Option<u64>
   pub field lalia_node::sync::app::Channel.unread: Option<super::alerts::Unread>
   pub field lalia_node::sync::app::Channels.directory: Directory
+  pub field lalia_node::sync::app::Channels.history: std::collections::BTreeMap<lalia_proto::ids::AudienceId, TimelineToken>
   pub field lalia_node::sync::app::Channels.list: ChatList
+  pub field lalia_node::sync::app::Channels.personal: Option<(lalia_proto::ids::AudienceId, u64)>
   pub field lalia_node::sync::app::Channels.problem: Option<String>
   pub field lalia_node::sync::app::Channels.relay_refusals: u32
   pub field lalia_node::sync::app::Channels.revision: u64
@@ -608,6 +610,8 @@ impl Default for lalia_node::sync::folders::Look
 impl Default for lalia_node::sync::folders::walk::LeftOut
 impl Default for lalia_node::sync::folders::walk::Walked
 impl Default for lalia_node::sync::profile::Relays
+impl Default for lalia_node::sync::search::Badge
+impl Default for lalia_node::sync::search::Mentions
 impl Default for lalia_node::voice::View
 impl Display for lalia_node::fido2::ProviderError
 impl Display for lalia_node::service_client::Unanswered
@@ -1086,6 +1090,9 @@ pub lalia_node::sync::profile::Member::async fn open(self: Self, writer: Writer,
 pub lalia_node::sync::profile::Member::fn has_roster(self: &Self, writer: &Writer) -> Result<bool>
 pub lalia_node::sync::profile::Relays::fn listening(port: std::num::NonZeroU16, operators: Option<[&str; 2]>) -> Result<Self>
 pub lalia_node::sync::profile::Relays::fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self
+pub lalia_node::sync::search::Badge::fn count(self: &mut Self, node: &Node, revision: u64, go_on: impl FnMut(u32) -> bool) -> Result<Option<UnreadCount>>
+pub lalia_node::sync::search::Mentions::fn incomplete(self: &Self) -> bool
+pub lalia_node::sync::search::Mentions::fn page(self: &mut Self, node: &Node, revision: u64, more: bool, pace: Pace, go_on: impl Fn() -> bool) -> Result<Option<(bool, Found)>>
 pub lalia_node::voice::Near::async fn changed(self: &Self)
 pub lalia_node::voice::Near::async fn ready(self: &Self, write: bool)
 pub lalia_node::voice::Near::fn end(self: &Self) -> &End
@@ -1168,7 +1175,9 @@ pub struct lalia_node::sync::profile::Member
 pub struct lalia_node::sync::profile::Offer
 pub struct lalia_node::sync::profile::PortUnavailable
 pub struct lalia_node::sync::profile::Relays
+pub struct lalia_node::sync::search::Badge
 pub struct lalia_node::sync::search::Found
+pub struct lalia_node::sync::search::Mentions
 pub struct lalia_node::voice::Film
 pub struct lalia_node::voice::Hold
 pub struct lalia_node::voice::Mine
@@ -1398,6 +1407,8 @@ pub use lalia_node::sync::profile::ServiceRefusal (= lalia_proto::service::Refus
 pub use lalia_node::sync::profile::StoreInUse (= lalia_core::StoreInUse)
 pub use lalia_node::sync::profile::Wish (= lalia_proto::signer::Wish)
 pub use lalia_node::sync::profile::Writer (= lalia_core::Writer)
+pub use lalia_node::sync::search::Badge (= mentions::Badge)
+pub use lalia_node::sync::search::Mentions (= mentions::Mentions)
 pub use lalia_node::unread_film (= lalia_core::unread_film)
 pub use lalia_node::unread_of (= lalia_core::unread_of)
 pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)

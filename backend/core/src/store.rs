@@ -254,6 +254,12 @@ impl CoreStore {
         self.wakes.tokens.get(&chat).copied().unwrap_or_default()
     }
 
+    /// Invalidates earlier answers, including on newly discovered damage.
+    /// New ordinary entries alone follow the old `arrival()` bound.
+    pub fn history_token(&self, chat: AudienceId) -> u64 {
+        *self.wakes.history.borrow().get(&chat).unwrap_or(&0)
+    }
+
     pub fn watch_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.wakes.global.state.subscribe()
     }

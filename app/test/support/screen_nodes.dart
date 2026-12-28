@@ -28,7 +28,13 @@ class News {
 /// The real core. It runs in real time while the screens have a test clock,
 /// and it counts what is still under way.
 class SeenCore
-    implements DraftStore, FilmStore, NotesCore, VoiceCore, SearchingCore {
+    implements
+        DraftStore,
+        FilmStore,
+        NotesCore,
+        VoiceCore,
+        SearchingCore,
+        MentionsCore {
   SeenCore(this.inner, this.news, this.real, this.now) {
     inner.snapshots.listen((s) {
       _checkFiles(s);
@@ -283,6 +289,18 @@ class SeenCore
     SearchQuestion question, {
     required bool more,
   }) => _call(() => inner.findMessages(question, more: more));
+
+  @override
+  Future<int?> unreadMentions(int revision) =>
+      _call(() => inner.unreadMentions(revision));
+
+  @override
+  Future<MentionPage?> mentions(
+    int revision,
+    int number, {
+    required bool open,
+    int? after,
+  }) => _call(() => inner.mentions(revision, number, open: open, after: after));
 
   @override
   Future<List<SavedDraft>> loadDrafts() => _call(inner.loadDrafts);

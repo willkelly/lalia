@@ -292,6 +292,8 @@ SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
       extensionRun: now.extensionRun,
       showNumber: now.showNumber,
       stateRev: now.stateRev,
+      mentionHistory: now.mentionHistory,
+      mentionMarks: now.mentionMarks,
       channels: now.channels,
       alerts: now.alerts,
       writerNames: now.writerNames ?? before?.writerNames,
@@ -759,6 +761,13 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
       });
       final baseExtensions = Map<String, Object?>.unmodifiable({
         ..._features,
+        'mention_revision': frame.stateRev.toInt(),
+        'mention_history': frame.mentionHistory.toInt(),
+        'mention_marks': frame.mentionMarks.toInt(),
+        'denied_chats': [
+          for (final c in dto.channels)
+            if (c.status.state == StateDto.noAccess) mapChat(c.idHex),
+        ],
         if (frame.writerNames case final names? when names.isNotEmpty)
           'writer_names': Map<String, String?>.unmodifiable({
             for (final answer in names) answer.writer: answer.name,
@@ -1149,6 +1158,7 @@ class FrbCore
         NoteIo,
         VoiceCore,
         SearchingCore,
+        MentionsCore,
         WriterNames,
         FolderStore {
   FrbCore._(this.dataDir, this.opened, {int limit = 200, this.downloads})
@@ -1779,6 +1789,52 @@ class FrbCore
   @override
   MatchWindow get matchWindow => matchLoaded;
 
+  Row? _foundRow(SearchHitDto hit) => _rowOf(
+    itemOf(FeatureDto.chat, hit.row),
+    _state.toUiChatId(hit.chatIdHex),
+    _state.toUiChatId,
+  );
+
+  @override
+  Future<int?> unreadMentions(int revision) => mentionCount(
+    sessionId: opened.sessionId,
+    revision: BigInt.from(revision),
+  );
+
+  @override
+  Future<MentionPage?> mentions(
+    int revision,
+    int number, {
+    required bool open,
+    int? after,
+  }) async {
+    final page = await listMentions(
+      sessionId: opened.sessionId,
+      revision: BigInt.from(revision),
+      number: BigInt.from(number),
+      after: after == null ? null : BigInt.from(after),
+      open: open,
+    );
+    if (page == null) return null;
+    final hits = [
+      for (final hit in page.hits)
+        if (_foundRow(hit) case final row?)
+          (
+            row: row,
+            stamp: hit.row.place.toInt(),
+            chat: hit.chatIdHex,
+            // For equal places, the cursor hex has the store's tie order.
+            tie: hit.row.at,
+          ),
+    ];
+    return (
+      hits: hits,
+      replace: page.replace,
+      more: page.more,
+      incomplete: page.incomplete || hits.length != page.hits.length,
+    );
+  }
+
   @override
   Future<FoundPage?> findMessages(
     SearchQuestion question, {
@@ -1807,12 +1863,7 @@ class FrbCore
     return FoundPage(
       hits: [
         for (final hit in page.hits)
-          if (_rowOf(
-                itemOf(FeatureDto.chat, hit.row),
-                _state.toUiChatId(hit.chatIdHex),
-                _state.toUiChatId,
-              )
-              case final row?)
+          if (_foundRow(hit) case final row?)
             (
               row: row,
               marks: marks(hit.marks),

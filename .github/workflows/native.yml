@@ -348,13 +348,41 @@ jobs:
           cmake -S tool/parts/sound -B target/speaker -A x64 -DSPEAKER_TRIAL=ON
           cmake --build target/speaker --config Release --target speaker_trials
           git diff --exit-code -- Cargo.lock
+          # The offline guest has no installed Visual C++ runtime.
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          with ZipFile("out/lalia-windows-films.zip") as pack:
+              for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+                  (Path("target/speaker/Release") / name).write_bytes(pack.read("lalia/" + name))
+          PY
           sha256sum target/speaker/Release/{speaker_trial,speaker_fault}.exe
+          sha256sum target/speaker/Release/{msvcp140,vcruntime140,vcruntime140_1}.dll
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lalia-wasapi-trial
           path: |
             target/speaker/Release/speaker_trial.exe
             target/speaker/Release/speaker_fault.exe
+            target/speaker/Release/msvcp140.dll
+            target/speaker/Release/vcruntime140.dll
+            target/speaker/Release/vcruntime140_1.dll
+          if-no-files-found: error
+          retention-days: 7
+      - name: Exchange messages and files, restart and take over a profile
+        if: ${{ !cancelled() && hashFiles('out/lalia-windows-films.zip') != '' }}
+        run: |
+          python3 tool/desktop-pack.py --unpack out unpacked
+          python3 tool/two-copies.py unpacked/lalia/lalia.exe out/tools/lalia-profile.exe result
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('result/**') != ''
+        with:
+          name: check-windows-films
+          path: |
+            result/*.png
+            result/*.txt
+            result/*.json
           if-no-files-found: error
           retention-days: 7
 

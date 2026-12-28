@@ -929,6 +929,9 @@ impl Profile {
             calls: tokio::sync::watch::Sender::default(),
             searches: tokio::sync::watch::Sender::default(),
             asked: Mutex::default(),
+            mention_call: AtomicU64::default(),
+            mentions: Mutex::default(),
+            badge: Mutex::default(),
             #[cfg(any(unix, all(windows, feature = "windows-films")))]
             films: Default::default(),
         });

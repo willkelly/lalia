@@ -173,6 +173,8 @@ SessionFrameDto _values(SessionFrameDto f) {
     number: f.number,
     showNumber: f.showNumber,
     stateRev: f.stateRev,
+    mentionHistory: f.mentionHistory,
+    mentionMarks: f.mentionMarks,
     channels: ChannelsViewDto(
       online: c.online,
       relayRefusals: c.relayRefusals,

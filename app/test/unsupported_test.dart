@@ -91,6 +91,8 @@ void main() {
         showNumber: BigInt.zero,
         alerts: AlertsDto(rings: BigInt.zero, chats: const []),
         stateRev: number,
+        mentionHistory: number,
+        mentionMarks: number,
         channels: ChannelsViewDto(
           online: true,
           relayRefusals: 0,

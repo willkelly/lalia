@@ -21,6 +21,11 @@ extension Reading on Store {
         if (hit.row.outside != null) yield* relativeTimes(hit.row.text);
       }
     }
+    if (state.dialog case MentionsDialog(:final rows)) {
+      for (final row in rows) {
+        if (row.outside != null) yield* relativeTimes(row.text);
+      }
+    }
     if (state.core.alerts case final alerts?
         when state.channelPrefs.messageText) {
       for (final alert in alerts.chats) {

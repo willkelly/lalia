@@ -1,7 +1,10 @@
 //! Search in messages. Only its beginning needs the state of the node; the
 //! reading has a connection of its own (`doc/design/search.md`).
+mod mentions;
+
 use lalia_core::search::{End, Hit, Pace, Place, Search, Words};
 use lalia_proto::ids::AudienceId;
+pub use mentions::{Badge, Mentions};
 
 use super::app::Directory;
 use super::*;

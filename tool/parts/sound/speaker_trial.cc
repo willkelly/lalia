@@ -328,11 +328,7 @@ bool play(Case which, int round) {
       talker.control.send(2, number(1) + '\1');
     }
     talker.media.drain([&](char tag, const std::string& body) {
-#ifdef TRIAL_OLD_WIRE
-      constexpr int offset = 8;
-#else
       constexpr int offset = 16;
-#endif
       require(tag == 33 && body.size() > offset + 4 &&
                   body.substr(0, 8) == number(1), "wrong packet or request");
       if (!packets++) first_packet = e.clock() - e.press.load();

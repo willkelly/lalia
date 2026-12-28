@@ -141,6 +141,8 @@ class QuietBridge extends Fake implements RustLibApi {
       number: _number,
       showNumber: show,
       stateRev: _number,
+      mentionHistory: _number,
+      mentionMarks: _number,
       alerts: AlertsDto(rings: BigInt.zero, chats: const []),
       files: [...files],
       reading: [...reading],

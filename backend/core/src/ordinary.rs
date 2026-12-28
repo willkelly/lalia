@@ -2,6 +2,9 @@
 //! own entry. `entries.item` is NULL exactly then: the entry is the only one of
 //! its item, and the item has the entry's own key (long-history.md, 5b).
 //! Everybody who reads both lists of messages does it here.
+mod unread;
+pub(crate) use unread::Unread;
+
 use crate::classify::{OwnedEntryRow, entry_rows, map_entry_row};
 use crate::db::{Connection, Transaction};
 use crate::names::{self, ItemNo, Short};
@@ -177,12 +180,12 @@ pub(crate) fn join(
     feature: u32,
     item: &[u8],
     number: ItemNo,
-) -> Result<()> {
+) -> Result<bool> {
     let Some((device, event)) = decode_default_item_key(item) else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(device) = names::find(tx, device.as_bytes())? else {
-        return Ok(());
+        return Ok(false);
     };
     let message = tx
         .prepare(
@@ -218,7 +221,7 @@ pub(crate) fn join(
             event.as_bytes()
         ])?;
     }
-    Ok(())
+    Ok(message.is_some())
 }
 
 /// Where a walk through all items goes on. First come those with a row, then

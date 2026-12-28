@@ -78,6 +78,8 @@ class _Node {
           folderViews: const [],
           showNumber: BigInt.zero,
           stateRev: BigInt.from(_revision),
+          mentionHistory: BigInt.from(_revision),
+          mentionMarks: BigInt.from(_revision),
           channels: ChannelsViewDto(
             online: true,
             relayRefusals: 0,

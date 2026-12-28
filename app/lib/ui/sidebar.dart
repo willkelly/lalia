@@ -60,7 +60,28 @@ class Sidebar extends StatelessWidget {
       }
     }
     // Only the groups the directory has; a heading is never left empty.
+    final unread = s.unreadMentions;
+    final count = unread == null || unread == 0
+        ? null
+        : unread > 99
+        ? '99+'
+        : '$unread';
     final groups = [
+      if (s.core.mentionRevision != null && s.coreStopped == null)
+        [
+          _RowBox(
+            identifier: 'mentions',
+            label: count == null ? 'Mentions' : 'Mentions, $count unread',
+            selected: s.dialog is MentionsDialog,
+            onTap: () => store.dispatch(const OpenMentions()),
+            children: [
+              const Glyph(Icons.alternate_email, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: _Line('Mentions', _type(15, Lalia.text))),
+              if (count != null) Badge(unread!, filled: true, label: count),
+            ],
+          ),
+        ],
       if (s.primary.isNotEmpty)
         [
           if (s.canCreateChannel)
@@ -431,11 +452,13 @@ class Badge extends StatelessWidget {
   const Badge(
     this.count, {
     super.key,
+    this.label,
     this.filled = false,
     this.direct = false,
     this.quiet = false,
   });
   final int count;
+  final String? label;
   final bool filled;
 
   /// Grey, as nothing is announced there.
@@ -455,7 +478,7 @@ class Badge extends StatelessWidget {
           : Lalia.text,
       weight: filled || direct && !quiet ? FontWeight.w700 : FontWeight.w500,
     ).copyWith(height: 1);
-    final label = UiState.unreadLabel(count);
+    final label = this.label ?? UiState.unreadLabel(count);
     final figure = Text(direct ? '@$label' : label, style: style);
     if (direct || !filled) return figure;
     return Container(

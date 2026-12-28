@@ -16,6 +16,39 @@ use super::*;
 #[path = "api/extension_points.rs"]
 mod extension_points;
 
+#[test]
+fn mentions_close_and_a_new_frame_cancel_pending_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let rt = get_session(sid).unwrap();
+    let revision = || *rt.node.watch_state().borrow();
+    let begin = |n| {
+        let mut call = Box::pin(list_mentions(sid, revision(), n, None, true));
+        let once = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx)));
+        assert!(runtime().block_on(once).is_pending());
+        call
+    };
+    // Hold the reader's place until the superseding action has completed.
+    let busy = rt.mentions.lock().unwrap();
+    let closed = begin(1);
+    let close = list_mentions(sid, revision(), 2, None, false);
+    assert!(runtime().block_on(close).unwrap().is_none());
+    drop(busy);
+    assert!(runtime().block_on(closed).unwrap().is_none());
+    let busy = rt.mentions.lock().unwrap();
+    let stale = begin(3);
+    let chat = session.default_chat_id_hex;
+    do_send_post(sid, chat, "x".into(), "new post".into(), None, vec![]).unwrap();
+    drop(busy);
+    assert!(runtime().block_on(stale).unwrap().is_none());
+    let fresh = list_mentions(sid, revision(), 4, None, true);
+    let page = runtime().block_on(fresh).unwrap().unwrap();
+    assert!(page.replace && page.hits.is_empty() && !page.more && !page.incomplete);
+    drop(rt);
+    close_session(sid).unwrap();
+}
+
 /// The rules of the call itself. What a search finds is compared with the
 /// windows in the histories of `sync_peers`.
 #[test]
@@ -416,6 +449,11 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     }
     // Nobody asked voice for anything, and it has ended too.
     assert!(runtime().block_on(next_voice(sid, call.number)).is_none());
+    let revision = *node.watch_state().borrow();
+    let count = runtime().block_on(mention_count(sid, revision));
+    assert!(count.is_err(), "{count:?}");
+    let page = runtime().block_on(list_mentions(sid, revision, 1, None, true));
+    assert!(page.is_err(), "{page:?}");
     for end in &worker {
         runtime().block_on(drain_line(end));
     }
@@ -661,6 +699,8 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         "next_frame",
         "next_voice",
         "search_messages",
+        "mention_count",
+        "list_mentions",
         "close_session",
         // Notes what the app wants to see. The call for a frame answers.
         "show_windows",

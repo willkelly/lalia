@@ -121,6 +121,8 @@ class Screen {
         folderViews: const [],
         showNumber: BigInt.from(answer.view.number),
         stateRev: BigInt.from(answer.revision),
+        mentionHistory: BigInt.from(answer.revision),
+        mentionMarks: BigInt.from(answer.revision),
         channels: ChannelsViewDto(
           online: true,
           relayRefusals: 0,

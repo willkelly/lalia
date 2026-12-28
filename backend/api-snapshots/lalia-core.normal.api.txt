@@ -1,5 +1,6 @@
   lalia_core::Clock::fn now_ms(self: &Self) -> i64
   lalia_core::clock::Clock::fn now_ms(self: &Self) -> i64
+  lalia_core::search::Filter::fn matches(self: &Self, data: &[u8], after: Option<&[u8]>) -> Option<bool>
   pub field lalia_core::AcceptedEntryWrite.envelope: lalia_proto::wire::SignedEnvelope
   pub field lalia_core::ChatRunState.cap: i64
   pub field lalia_core::ChatRunState.done_rows: u64
@@ -1036,6 +1037,7 @@ pub lalia_core::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
 pub lalia_core::CoreStore::fn forget_original(self: &mut Self, number: u32)
 pub lalia_core::CoreStore::fn forget_paths(self: &mut Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn get_folder_files(self: &mut Self, chat: AudienceId, share: &[u8], chosen: &[FolderFile]) -> Result<()>
+pub lalia_core::CoreStore::fn history_token(self: &Self, chat: AudienceId) -> u64
 pub lalia_core::CoreStore::fn holds_unshown(self: &Self, chat: AudienceId) -> Result<bool>
 pub lalia_core::CoreStore::fn imported<F: FeatureDef>(self: &Self, actor: &CommandActor, event_id: EventId, now_ms: i64, command: &<F>::Command) -> Result<Vec<u8>, CommandRefusal<<F>::Refuse>>
 pub lalia_core::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
@@ -1168,11 +1170,16 @@ pub lalia_core::registry::FeatureRegistry::fn register<F: FeatureDef>(self: &mut
 pub lalia_core::registry::FeatureRegistry::fn register_ops(self: &mut Self, ops: FeatureOps)
 pub lalia_core::registry::FeatureRegistry::fn view_fingerprint(self: &Self, label: FeatureLabel, view: &ItemRowView) -> [u8; 32]
 pub lalia_core::schema::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
+pub lalia_core::search::Search::fn follow(self: &mut Self, chat: AudienceId, through: i64)
+pub lalia_core::search::Search::fn matching(filter: Arc<dyn Filter>, chats: impl IntoIterator<Item = AudienceId>) -> Self
 pub lalia_core::search::Search::fn new(words: Words, place: Place, chats: impl IntoIterator<Item = AudienceId>) -> Self
 pub lalia_core::search::Search::fn reached(self: &Self) -> Option<i64>
+pub lalia_core::search::Search::fn reopen(self: &mut Self, filter: Arc<dyn Filter>, keep: impl Fn(AudienceId) -> bool, fresh: impl IntoIterator<Item = AudienceId>)
 pub lalia_core::search::SearchReader::fn answer<F: FeatureDef>(self: &mut Self, search: &mut Search, pace: Pace, go_on: impl FnMut() -> bool) -> (Vec<Hit>, End)
 pub lalia_core::search::SearchReader::fn is_unreadable(self: &Self) -> bool
 pub lalia_core::search::SearchSource::fn open(self: Self) -> Result<SearchReader>
+pub lalia_core::search::Tally::fn new(chat: AudienceId, filter: Arc<dyn Filter>) -> Self
+pub lalia_core::search::Tally::fn turn<F: FeatureDef>(self: &mut Self, reader: &mut SearchReader, through: i64, limit: usize, cap: u32) -> Result<ControlFlow<UnreadCount, u32>>
 pub lalia_core::search::Words::fn are_in(self: &Self, text: &str) -> bool
 pub lalia_core::search::Words::fn is_empty(self: &Self) -> bool
 pub lalia_core::search::Words::fn marks(self: &Self, text: &str) -> Vec<Range<u32>>
@@ -1232,6 +1239,7 @@ pub lalia_core::store::CoreStore::fn follows(self: &Self) -> Result<Vec<Follow>>
 pub lalia_core::store::CoreStore::fn forget_original(self: &mut Self, number: u32)
 pub lalia_core::store::CoreStore::fn forget_paths(self: &mut Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn get_folder_files(self: &mut Self, chat: AudienceId, share: &[u8], chosen: &[FolderFile]) -> Result<()>
+pub lalia_core::store::CoreStore::fn history_token(self: &Self, chat: AudienceId) -> u64
 pub lalia_core::store::CoreStore::fn holds_unshown(self: &Self, chat: AudienceId) -> Result<bool>
 pub lalia_core::store::CoreStore::fn imported<F: FeatureDef>(self: &Self, actor: &CommandActor, event_id: EventId, now_ms: i64, command: &<F>::Command) -> Result<Vec<u8>, CommandRefusal<<F>::Refuse>>
 pub lalia_core::store::CoreStore::fn is_readable(self: &Self, chat: AudienceId) -> Result<bool>
@@ -1443,6 +1451,7 @@ pub struct lalia_core::search::Pace
 pub struct lalia_core::search::Search
 pub struct lalia_core::search::SearchReader
 pub struct lalia_core::search::SearchSource
+pub struct lalia_core::search::Tally
 pub struct lalia_core::search::Words
 pub struct lalia_core::store::CoreStore
 pub struct lalia_core::store::UnreadableRecord
@@ -1483,6 +1492,7 @@ pub struct lalia_core::worker::RebuildWorker
 pub struct lalia_core::worker::StalledRun
 pub trait lalia_core::Clock
 pub trait lalia_core::clock::Clock
+pub trait lalia_core::search::Filter
 pub type lalia_core::FolderWish = ((lalia_proto::ids::AudienceId, Vec<u8>), String)
 pub type lalia_core::Place = (i64, Vec<u8>)
 pub type lalia_core::folders::FolderWish = ((lalia_proto::ids::AudienceId, Vec<u8>), String)
@@ -1553,6 +1563,7 @@ pub use lalia_core::folder_film (= folders::folder_film)
 pub use lalia_core::guarded (= registry::guarded)
 pub use lalia_core::is_below (= folders::is_below)
 pub use lalia_core::is_disk_full (= sqlite::is_disk_full)
+pub use lalia_core::search::Tally (= unread::Tally)
 pub use lalia_core::search::Words (= words::Words)
 pub use lalia_core::sync::Chunk (= directory::Chunk)
 pub use lalia_core::sync::Confirmation (= share::Confirmation)
