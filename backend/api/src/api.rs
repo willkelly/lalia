@@ -241,6 +241,8 @@ struct ShowSpec {
     number: u64,
     #[cfg(feature = "installed-extensions")]
     extension_revision: u64,
+    #[cfg(feature = "installed-extensions")]
+    extension_pane: Option<String>,
     windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, NotParsed>)>,
     /// The chats that somebody can see now.
     looking_at: BTreeSet<AudienceId>,
@@ -378,6 +380,8 @@ pub struct ChatBodyDto {
     pub reply_to: Option<String>,
     /// The signed message names me. A later rename cannot transfer it.
     pub names_me: bool,
+    /// Member IDs signed with this text. An old edit may have no list.
+    pub mentioned_member_ids: Option<Vec<String>>,
     /// Local number of the winning edit that names me, for display reports.
     pub mention_version: Option<i64>,
     /// The reply is to one of my devices.
@@ -1346,70 +1350,6 @@ impl SessionRuntime {
             folder_views,
         }))
     }
-
-    /// Decided with the list of chats, so both say the same.
-    fn alerts(
-        &self,
-        alerts: &mut Alerts,
-        channels: &mut Channels,
-        looking_at: &BTreeSet<AudienceId>,
-    ) -> AlertsDto {
-        // Without it there is no count either, and nothing is decided.
-        let of_channels = (channels.list.channel_alert).unwrap_or(AlertLevel::Mentions);
-        let now = channels.list.channels.iter_mut().map(|c| Now {
-            chat: c.audience_id,
-            gone: matches!(c.status, ChatStatus::Denied),
-            level: level(c.audience_id, c.summary.alert, of_channels),
-            looking: looking_at.contains(&c.audience_id),
-            unread: c.unread.take(),
-        });
-        let chats = alerts.step(now.collect(), channels.list.discord_me);
-        let read = |alert: Alert| {
-            // The same checked read as for a window. It can fail, or the
-            // message can be gone since: then only the text is missing.
-            let window = (self.node)
-                .window_with_names::<ChatFeature>(
-                    alert.chat,
-                    Some(&alert.item),
-                    WindowPart::Newest,
-                    1,
-                )
-                .ok();
-            let row = window.and_then(|mut window| {
-                let row = window.page.rows.pop()?;
-                Some(item_row::<ChatFeature>(
-                    row,
-                    window.page.places.last()?,
-                    &window,
-                    self.network_id,
-                    self.member_id,
-                    false,
-                ))
-            });
-            let row = row.filter(|row| row.status == RowStatusDto::Shown);
-            let (author, body) = row
-                .map(|row| (row.author_device_hex, row.body))
-                .unwrap_or_default();
-            let (text, channels, outside) = body
-                .chat
-                .map(|chat| (chat.text, chat.channels, chat.outside))
-                .unwrap_or_default();
-            AlertDto {
-                chat_id_hex: hex::encode(alert.chat.as_bytes()),
-                number: alert.number,
-                count: u32::try_from(alert.count).unwrap_or(u32::MAX),
-                item: hex::encode(&alert.item),
-                author_device_hex: author,
-                outside_name: outside.map(|o| o.name.unwrap_or_default()),
-                text,
-                channels,
-            }
-        };
-        AlertsDto {
-            rings: alerts.rings,
-            chats: chats.into_iter().map(read).collect(),
-        }
-    }
 }
 
 /// Why a session gives no more frames, although it was not closed.
@@ -2275,18 +2215,23 @@ pub fn do_enroll_fido2_reader_with_provider(
 }
 
 /// Doc 4 FIDO2 enrollment via `libfido2` (secret material NEVER crosses FRB).
-pub fn do_enroll_fido2_reader(
+pub async fn do_enroll_fido2_reader(
     session_id: u64,
     rp_id: Option<String>,
     pin: String,
 ) -> Result<Fido2EnrolledDto, ApiError> {
     #[cfg(feature = "libfido2")]
-    return do_enroll_fido2_reader_with_provider(
-        session_id,
-        rp_id,
-        pin,
-        &lalia_node::fido2::LibFido2Provider,
-    );
+    return runtime()
+        .spawn_blocking(move || {
+            do_enroll_fido2_reader_with_provider(
+                session_id,
+                rp_id,
+                pin,
+                &lalia_node::fido2::LibFido2Provider,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     #[cfg(not(feature = "libfido2"))]
     {
         let _ = (session_id, rp_id, pin);
@@ -2361,18 +2306,23 @@ pub fn do_recover_dms_with_provider(
 }
 
 /// Check the private chats here now. A later arrival needs another touch.
-pub fn do_recover_dms(
+pub async fn do_recover_dms(
     session_id: u64,
     rp_id: Option<String>,
     pin: String,
 ) -> Result<DmRecoveryReportDto, ApiError> {
     #[cfg(feature = "libfido2")]
-    return do_recover_dms_with_provider(
-        session_id,
-        rp_id,
-        pin,
-        &lalia_node::fido2::LibFido2Provider,
-    );
+    return runtime()
+        .spawn_blocking(move || {
+            do_recover_dms_with_provider(
+                session_id,
+                rp_id,
+                pin,
+                &lalia_node::fido2::LibFido2Provider,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     #[cfg(not(feature = "libfido2"))]
     {
         let _ = (session_id, rp_id, pin);
@@ -2418,8 +2368,13 @@ pub fn log_line(text: String) {
 /// faster, so opening can still be refused. The app cannot wait by itself: a
 /// blocked thread of Dart keeps the whole process from ending, and a person
 /// must be able to close the window.
-pub fn wait_for_profile(data_dir: String) -> Result<(), ApiError> {
-    Profile::wait_until_free(data_dir.as_ref())
+pub async fn wait_for_profile(data_dir: String) -> Result<(), ApiError> {
+    // The profile can belong to another session in this process. Its
+    // close_session needs a bridge worker even on a single-core machine.
+    runtime()
+        .spawn_blocking(move || Profile::wait_until_free(data_dir.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Save what was asked for and take no more. After this the process may end

@@ -9,12 +9,10 @@ use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Order, Preview as Read, Root, Selection, Update, View,
 };
 use lalia_node::sync::app_writer::{AppAction, AppRefuse, Grant};
-use lalia_node::{ChatAuthorId, CommandOutcome, CommandRefusal, DeviceId};
+use lalia_node::{ChatAuthorId, CommandOutcome, CommandRefusal};
 use reduction::Fold;
 use std::sync::Weak;
 use tokio::sync::oneshot;
-
-const FORMAT: u32 = 1;
 
 pub(super) struct Shared {
     pub(super) grant: Arc<Grant>,
@@ -26,23 +24,13 @@ impl Shared {
     pub(super) fn new(
         node: &Arc<Node>,
         access: &AccessWatch,
-        chat: AudienceId,
+        choices: Choices,
         copy: &Details,
-        trial: Option<&str>,
     ) -> io::Result<Self> {
-        // Only the local program is known unless the build names the
-        // invented trial's readers. Never infer compatibility from traffic.
-        let mut readers = std::collections::BTreeSet::from([node.device_id()]);
-        if let Some(devices) = trial {
-            for device in devices.split(',') {
-                let mut bytes = [0; 32];
-                hex::decode_to_slice(device, &mut bytes).map_err(io::Error::other)?;
-                readers.insert(DeviceId::from_bytes(bytes));
-            }
-        }
+        let chat = choices.chat;
         Ok(Self {
             grant: access
-                .grant_app(chat, copy.package.clone(), FORMAT, readers)
+                .grant_limited(chat, copy.package.clone(), FORMAT, choices.limits())
                 .map_err(io::Error::other)?,
             node: Arc::downgrade(node),
             view: node.app_chunks(chat),
@@ -65,8 +53,11 @@ pub(super) struct Pane {
     read: Option<tokio::task::JoinHandle<()>>,
     shown: Option<ExtensionListDto>,
     native: Option<Result<Tree, Error>>,
+    previous: Option<(u64, Tree)>,
+    pressing: Option<oneshot::Sender<()>>,
     pub(super) last: Vec<Vec<crate::api::extension_window::ExtensionLeafDto>>,
     saving: bool,
+    pub(super) full: bool,
     notice: Option<String>,
 }
 
@@ -90,6 +81,8 @@ impl Pane {
     }
 
     fn cancel(&mut self) {
+        self.previous = None;
+        self.pressing = None;
         self.reducing = None;
         if let Some(read) = self.read.take() {
             read.abort();
@@ -97,6 +90,13 @@ impl Pane {
         self.at = None;
         self.shown = None;
         self.native = None;
+    }
+
+    pub(super) fn drawn(&mut self) {
+        if let Some(press) = self.pressing.take() {
+            // A cancelled press has already dropped its receiver.
+            press.send(()).ok();
+        }
     }
 
     fn choose(&mut self, open: Option<Root>) {
@@ -145,6 +145,7 @@ impl Pane {
             })
             .collect();
         let shown = self.shown.insert(ExtensionListDto {
+            readers: None,
             selected: matches!(lists.selected, Read::Read { .. }),
             waiting: lists.waiting,
             missing: 0,
@@ -268,6 +269,10 @@ impl Ticket {
 
 impl Runner {
     pub(super) fn changed(self: &Arc<Self>) {
+        if self.access.has_changed().is_err() {
+            self.lost_access();
+            return;
+        }
         let mut page = self.page.lock().unwrap();
         if matches!(page.phase, Phase::On | Phase::Starting) && !self.current(&page) {
             // The worker publishes its final state after reaping. Expire
@@ -302,8 +307,15 @@ impl Runner {
         if revision.is_some() && revision == pane.at {
             return;
         }
+        let previous = match page.questions.pop() {
+            Some((Question::Draw(_), State::Judged(Reply::Drawing(Ok(tree))))) => {
+                Some((pane.preview.revision(), tree))
+            }
+            _ => None,
+        };
         page.questions.clear();
         pane.cancel();
+        pane.previous = previous;
         pane.preview.clear();
         let Some(at) = revision else {
             pane.forget();
@@ -361,6 +373,8 @@ impl Runner {
                     pane.applied = applied;
                     pane.fold = fold;
                     if lists.selected == Read::Preparing {
+                        pane.pressing = None;
+                        pane.previous = None;
                         return;
                     }
                     if pane.open.is_none()
@@ -384,8 +398,10 @@ impl Runner {
                         .push((Question::Draw(request), State::Waiting));
                     run.next.notify_one();
                 }
-                Ok(None) => pane.native = Some(Ok(Tree::default())),
-                Err(error) => pane.native = Some(Err(error)),
+                other => {
+                    pane.native = Some(other.map(|_| Tree::default()));
+                    pane.drawn();
+                }
             }
             (run.wake)();
         }));
@@ -432,6 +448,36 @@ impl Runner {
         let mut page = self.page.lock().unwrap();
         let shared = self.check_pane(&page, instance)?;
         self.refresh(&mut page);
+        if !page.pane.preview.accepts(&action) {
+            // Join the one redraw already under way. Cancellation, another
+            // revision or loss of focus drops the sender and expires the press.
+            if action.list.is_some()
+                || page.pane.previous.as_ref().map(|p| p.0) != Some(action.revision)
+                || page.pane.pressing.is_some()
+            {
+                return Err(Failure::Changed);
+            }
+            if page.pane.read.is_some()
+                || matches!(page.questions.as_slice(), [(Question::Draw(_), state)] if !matches!(state, State::Judged(_)))
+            {
+                let (send, receive) = oneshot::channel();
+                page.pane.pressing = Some(send);
+                drop(page);
+                // At most one local history read, two draws and one
+                // worker start. No further press or bridge call is needed.
+                receive.blocking_recv().map_err(|_| Failure::Changed)?;
+                page = self.page.lock().unwrap();
+                self.check_pane(&page, instance)?;
+                self.refresh(&mut page);
+            }
+            let (revision, old) = page.pane.previous.take().ok_or(Failure::Changed)?;
+            let [(_, State::Judged(Reply::Drawing(Ok(now))))] = page.questions.as_slice() else {
+                return Err(Failure::Changed);
+            };
+            if revision != action.revision || !page.pane.preview.recheck(&mut action, &old, now) {
+                return Err(Failure::Changed);
+            }
+        }
         let reading = page.reading.ok_or(Failure::Changed)?;
         let Page {
             questions, pane, ..
@@ -445,6 +491,7 @@ impl Runner {
             _ => return Err(Failure::Changed),
         };
         let action_id = std::mem::take(&mut action.action_id);
+        let confirmed = action.list == Some(Button::StartAnyway);
         let command = if let Some(button) = action.list {
             if action.text.is_some()
                 || action.checked.is_some()
@@ -453,7 +500,7 @@ impl Runner {
                 return Err(Failure::Changed);
             }
             match button {
-                Button::Start => Some(AppAction::Start),
+                Button::Start | Button::StartAnyway => Some(AppAction::Start),
                 Button::Open => {
                     let index = usize::try_from(action.control).map_err(|_| Failure::Changed)?;
                     pane.choose(Some(*pane.choices.get(index).ok_or(Failure::Changed)?));
@@ -491,6 +538,7 @@ impl Runner {
             Some(command)
         };
         pane.notice = None;
+        pane.full = false;
         pane.cancel();
         questions.clear();
         let Some(command) = command else {
@@ -501,7 +549,27 @@ impl Runner {
         drop(page);
         (self.wake)();
         let start = matches!(command, AppAction::Start);
-        let answer = runtime().block_on(shared.grant.click_at(reading, action_id, command));
+        let answer = runtime().block_on(async {
+            if confirmed {
+                let changed = || {
+                    Ok((
+                        CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
+                        None,
+                    ))
+                };
+                let Some(node) = shared.node.upgrade() else {
+                    return changed();
+                };
+                if node
+                    .acknowledge_readers(self.chat, lalia_node::sync::readers::ReaderKind::Lists)
+                    .await
+                    .is_err()
+                {
+                    return changed();
+                }
+            }
+            shared.grant.click_at(reading, action_id, command).await
+        });
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
         page.pane.saving = false;
@@ -515,11 +583,17 @@ impl Runner {
             Ok((CommandOutcome::Refused(reason), _)) => {
                 page.pane.notice = if matches!(
                     reason,
-                    CommandRefusal::NotFound | CommandRefusal::Feature(AppRefuse::Unavailable)
+                    CommandRefusal::NotFound
+                        | CommandRefusal::Feature(AppRefuse::Unavailable | AppRefuse::Readers)
                 ) {
                     None
                 } else if reason == CommandRefusal::NoAccess {
                     Some("Can’t save in this channel right now.".into())
+                } else if reason == CommandRefusal::Feature(AppRefuse::Full) {
+                    page.pane.full = true;
+                    None
+                } else if reason == CommandRefusal::Feature(AppRefuse::Limited) {
+                    Some(AppRefuse::Limited.to_string())
                 } else {
                     Some(crate::api::refusal::command(&reason).1)
                 };

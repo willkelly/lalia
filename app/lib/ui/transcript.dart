@@ -229,11 +229,13 @@ class _Inset {
     this.end, {
     this.link,
     this.label,
+    this.writer,
     this.closing = false,
   });
   final int start, end;
   final MessageLink? link;
   final String? label;
+  final String? writer;
   final bool closing;
 }
 
@@ -260,7 +262,13 @@ List<_Inset> _insets(Store store, Row row) {
         ),
     for (final sign in store.messageText(row).signs())
       if (visible(sign.start))
-        _Inset(sign.start, sign.end, link: sign.link, label: sign.label),
+        _Inset(
+          sign.start,
+          sign.end,
+          link: sign.link,
+          label: sign.label,
+          writer: sign.writer,
+        ),
   ]..sort((a, b) => a.start - b.start);
 }
 

@@ -45,6 +45,7 @@ impl Node {
                 } else {
                     s.keeping.remove(&h.peer);
                 }
+                s.meetings.met(h.peer, now, list);
                 s.work_ready();
             }
             s.contact_changed(h.peer);

@@ -8,11 +8,27 @@ pub use lalia_features::app::{AppAction, AppRefuse, AppValue};
 use lalia_proto::app::{Cause, Root};
 use std::collections::VecDeque;
 use std::sync::{Mutex, Weak};
+use std::time::{Duration, Instant};
+
+const PER_MINUTE: usize = 120;
+pub const MB: u64 = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub bytes: u64,
+}
+
+impl Limits {
+    pub const DEFAULT: Self = Self { bytes: 50 * MB };
+
+    pub fn valid(self) -> bool {
+        self.bytes > 0
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Permission {
     current: Weak<Grant>,
-    readers: BTreeSet<DeviceId>,
     losses: u64,
 }
 
@@ -35,42 +51,65 @@ pub struct Grant {
     usage: Mutex<Usage>,
 }
 
-#[derive(Default)]
 struct Usage {
     pending: usize,
-    saved: VecDeque<u64>,
+    saved: VecDeque<Instant>,
+    limits: Limits,
+    counted: Option<u64>,
+    used: u64,
+    commits: u64,
 }
 
 impl Usage {
-    // Monotonic milliseconds. Pending inputs count in both windows until
-    // resolved; a long queue cannot make an uncommitted reservation expire.
-    fn reserve(&mut self, now: u64) -> bool {
-        self.saved.retain(|&at| now.saturating_sub(at) < 86_400_000);
-        let recent = self
+    // Enqueued saves occupy slots until the writer settles them. Only
+    // the writer assigns a sequence number and knows the signed length.
+    fn reserve(&mut self, now: Instant) -> Result<(), AppRefuse> {
+        while self
             .saved
-            .iter()
-            .rev()
-            .take_while(|&&at| now.saturating_sub(at) < 60_000);
-        if self.saved.len() + self.pending >= 300 || recent.count() + self.pending >= 30 {
-            return false;
+            .front()
+            .is_some_and(|&time| now.duration_since(time) >= Duration::from_secs(60))
+        {
+            self.saved.pop_front();
+        }
+        if self.used >= self.limits.bytes {
+            return Err(AppRefuse::Full);
+        }
+        if self.saved.len() + self.pending >= PER_MINUTE {
+            return Err(AppRefuse::Limited);
         }
         self.pending += 1;
-        true
+        Ok(())
     }
 
-    fn finish(&mut self, now: u64, result: &Result<CommandOutcome<AppRefuse>>) {
+    fn finish(&mut self, committed: Option<u64>) {
         self.pending -= 1;
-        if !matches!(
-            result,
-            Ok(CommandOutcome::Refused(_) | CommandOutcome::Done { replayed: true, .. })
-        ) {
-            self.saved.push_back(now);
+        if let Some(bytes) = committed {
+            self.used += bytes;
+            self.commits += 1;
+            self.saved.push_back(Instant::now());
         }
+    }
+}
+
+// Only the checked writer below can issue a budget for one command.
+pub(super) struct Budget<R>(u64, R);
+
+impl<R> Budget<R> {
+    pub(super) fn source(&self) -> CommandSource {
+        CommandSource::Granted
+    }
+
+    pub(super) fn remaining(&self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn full(self) -> R {
+        self.1
     }
 }
 
 impl State {
-    fn can_save(&self, chat: AudienceId, readers: &BTreeSet<DeviceId>) -> Result<bool> {
+    fn can_save(&self, chat: AudienceId) -> Result<bool> {
         let read = self.store.sync()?;
         let trust = read.trust();
         let roster = trust.roster();
@@ -79,7 +118,6 @@ impl State {
             && !roster.audience_archived(chat)
             && rights.reads
             && rights.writes
-            && roster.active_readers(chat).is_subset(readers)
             && roster.device_owner(self.local).is_some_and(|member| {
                 roster.is_member_active(member)
                     && self.store.local_author() == Some(ChatAuthorId::Member(member))
@@ -88,21 +126,67 @@ impl State {
 }
 
 impl AccessWatch {
-    /// The native host has approved this package and the readers of this
-    /// channel under this observation of authority. Only one trial at a time.
-    /// `readers` is the host's set of compatible devices, including those
-    /// offline. No assertion in a received entry can put a device in it.
-    pub fn grant_app(
+    /// A cheap prerequisite for resuming a dormant extension. Recheck
+    /// authority when issuing a grant, even when this returns true.
+    pub fn extension_ready(&self, chat: AudienceId, writing: bool) -> Result<Option<(u64, u64)>> {
+        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+        let state = node.state.lock()?;
+        Ok((!state.stopped
+            && !state.work.read_failed
+            && !self.trust.has_changed()?
+            && (!writing || state.can_save(chat)?)
+            && matches!(
+                state.worker.chat_status(&state.store, chat)?,
+                ChatStatus::Ready { .. }
+            ))
+        .then(|| {
+            (
+                state.store.app_history_token(chat),
+                state.work.read_recoveries,
+            )
+        }))
+    }
+
+    /// Track the one installed extension's channel independently of roster
+    /// changes elsewhere. The node closes the channel on loss.
+    pub fn extension_read(&self, chat: AudienceId) -> Result<watch::Receiver<()>> {
+        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+        let mut state = node.state.lock()?;
+        ensure!(
+            !state.stopped
+                && !self.trust.has_changed()?
+                && chat.is_channel_id()
+                && state.store.sync()?.trust().rights(state.local, chat).reads,
+            "Cannot read this channel."
+        );
+        if let Some((watched, active)) = &state.extension_read
+            && *watched == chat
+        {
+            return Ok(active.subscribe());
+        }
+        let (active, token) = watch::channel(());
+        state.extension_read = Some((chat, active));
+        Ok(token)
+    }
+
+    /// Only one installation can write. Other devices' versions affect
+    /// the native warning at Start, never the writer's channel rights.
+    pub fn grant_app(&self, chat: AudienceId, package: Vec<u8>, format: u32) -> Result<Arc<Grant>> {
+        self.grant_limited(chat, package, format, Limits::DEFAULT)
+    }
+
+    pub fn grant_limited(
         &self,
         chat: AudienceId,
         package: Vec<u8>,
         format: u32,
-        readers: BTreeSet<DeviceId>,
+        limits: Limits,
     ) -> Result<Arc<Grant>> {
+        ensure!(limits.valid(), "Invalid save limits");
         let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
         let mut state = node.state.lock()?;
         ensure!(
-            !state.stopped && !self.trust.has_changed()? && state.can_save(chat, &readers)?,
+            !state.stopped && !self.trust.has_changed()? && state.can_save(chat)?,
             "Cannot save in this channel."
         );
         ensure!(
@@ -114,20 +198,96 @@ impl AccessWatch {
             chat,
             package,
             format,
-            usage: Mutex::default(),
+            usage: Mutex::new(Usage {
+                pending: 0,
+                saved: VecDeque::new(),
+                limits,
+                counted: None,
+                used: 0,
+                commits: 0,
+            }),
         });
         state.app_grant = Permission {
             current: Arc::downgrade(&grant),
-            readers,
             losses: 0,
         };
+        // Reserve the only writer before opening the snapshot; no caller
+        // can use it until we have counted and rechecked the channel.
+        drop(state);
+        grant.count(&node, 0)?;
+        ensure!(self.current(), "Channel changed");
         Ok(grant)
     }
 }
 
 impl Grant {
+    fn count(self: &Arc<Self>, node: &Node, reading: u64) -> Result<()> {
+        self.count_with(node, reading, None::<fn()>)
+    }
+
+    fn count_with(
+        self: &Arc<Self>,
+        node: &Node,
+        reading: u64,
+        closed: Option<impl FnOnce()>,
+    ) -> Result<()> {
+        let state = node.state.lock()?;
+        let history = state.store.app_history_token(self.chat);
+        let usage = self.usage.lock().unwrap();
+        // Expired controls may only recover a receipt. Leave that decision
+        // to the writer without opening a channel we can no longer read.
+        if reading != state.app_grant.losses
+            || !state.app_grant.current.ptr_eq(&Arc::downgrade(self))
+            || closed.is_none() && usage.counted == Some(history)
+        {
+            return Ok(());
+        }
+        let through = usage.commits;
+        drop(usage);
+        drop(state);
+        let (used, _) = node.app_space(self.chat, &self.package, false)?;
+        if let Some(closed) = closed {
+            closed();
+        }
+        let state = node.state.lock()?;
+        ensure!(
+            !state.stopped
+                && reading == state.app_grant.losses
+                && state.app_grant.current.ptr_eq(&Arc::downgrade(self))
+                && history == state.store.app_history_token(self.chat),
+            "App history changed"
+        );
+        let mut usage = self.usage.lock().unwrap();
+        // Another count can finish first and let a queued click commit.
+        // In that case its count plus finish() is already authoritative.
+        // Ordinary arrivals from other devices have no bearing on ours.
+        if through == usage.commits {
+            usage.used = used;
+            usage.counted = Some(history);
+        }
+        ensure!(usage.counted == Some(history), "App history changed");
+        Ok(())
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        self.usage.lock().unwrap().used
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.usage.lock().unwrap().limits
+    }
+
+    /// The host has durably approved more space for this exact grant.
+    /// Decreases or changes to scope require a fresh grant.
+    pub fn allow_more(&self, limits: Limits) -> Result<()> {
+        let mut usage = self.usage.lock().unwrap();
+        ensure!(limits.bytes > usage.limits.bytes, "Expected more space");
+        usage.limits = limits;
+        Ok(())
+    }
+
     /// A lost read ends a run even if the next roster restores it before
-    /// the host wakes. Only explicit revocation ends the allowance.
+    /// the host wakes. Regranting still counts the same signed saves.
     pub fn reading(self: &Arc<Self>) -> Option<u64> {
         let node = self.node.upgrade()?;
         let state = node.state.lock().ok()?;
@@ -138,26 +298,26 @@ impl Grant {
             .then_some(state.app_grant.losses)
     }
 
-    /// Update the host's compatibility decision without a new allowance.
-    /// The writer checks the actual roster again on every click.
-    pub fn set_readers(self: &Arc<Self>, readers: BTreeSet<DeviceId>) -> Result<()> {
-        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
-        let mut state = node.state.lock()?;
-        ensure!(
-            !state.stopped && state.app_grant.current.ptr_eq(&Arc::downgrade(self)),
-            "Permission ended."
-        );
-        state.app_grant.readers = readers;
-        Ok(())
-    }
-
     /// Returning acknowledges revocation. A late close cannot revoke a
     /// later grant, even one with exactly the same choices.
     pub fn revoke(self: &Arc<Self>) -> Result<()> {
+        self.invalidate(true)
+    }
+
+    /// Off keeps the permission but stale controls must not survive On.
+    pub fn cancel_pending(self: &Arc<Self>) -> Result<()> {
+        self.invalidate(false)
+    }
+
+    fn invalidate(self: &Arc<Self>, revoke: bool) -> Result<()> {
         if let Some(node) = self.node.upgrade() {
             let mut state = node.state.lock()?;
             if state.app_grant.current.ptr_eq(&Arc::downgrade(self)) {
-                state.app_grant = Permission::default();
+                if revoke {
+                    state.app_grant = Permission::default();
+                } else {
+                    state.app_grant.losses += 1;
+                }
             }
         }
         Ok(())
@@ -172,7 +332,15 @@ impl Grant {
         action_id: String,
         action: AppAction,
     ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
-        let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+        let changed = || {
+            Ok((
+                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
+                None,
+            ))
+        };
+        let Some(node) = self.node.upgrade() else {
+            return changed();
+        };
         let request = CommandRequest {
             chat: self.chat,
             action_id,
@@ -189,21 +357,22 @@ impl Grant {
         if let Err(why) = request.command.body() {
             return Ok((CommandOutcome::Refused(CommandRefusal::Feature(why)), None));
         }
-        let place = node
-            .inputs
-            .reserve()
-            .await
-            .map_err(|_| node.refused("writer closed"))?;
-        let clock = node.driver.clock.clone();
-        let reserved = self.usage.lock().unwrap().reserve(clock.now());
+        if self.count(&node, reading).is_err() {
+            return changed();
+        }
+        let Ok(place) = node.inputs.reserve().await else {
+            return changed();
+        };
+        let reserved = self.usage.lock().unwrap().reserve(Instant::now());
         // The writer settles the reservation even if the caller goes away.
         let grant = self.clone();
         node.input_at(place, move |s| {
             let result = grant.write(s, &request, reserved, reading);
-            if reserved {
-                grant.usage.lock().unwrap().finish(clock.now(), &result);
+            if reserved.is_ok() {
+                let bytes = result.as_ref().ok().and_then(|(_, bytes)| *bytes);
+                grant.usage.lock().unwrap().finish(bytes);
             }
-            let outcome = s.checked(result)?;
+            let (outcome, _) = s.checked(result)?;
             let mut started = None;
             if matches!(request.command.action, AppAction::Start)
                 && let CommandOutcome::Done {
@@ -233,9 +402,9 @@ impl Grant {
         self: &Arc<Self>,
         s: &mut State,
         request: &CommandRequest<AppCommand>,
-        reserved: bool,
+        reserved: Result<(), AppRefuse>,
         reading: u64,
-    ) -> Result<CommandOutcome<AppRefuse>> {
+    ) -> Result<(CommandOutcome<AppRefuse>, Option<u64>)> {
         // This lock is the writer's. Authority changes and revoke take it
         // too. An expired generation can only recover a receipt.
         let current = s.app_grant.current.ptr_eq(&Arc::downgrade(self))
@@ -243,22 +412,80 @@ impl Grant {
             && request.chat == self.chat
             && request.command.package == self.package
             && request.command.format == self.format
-            && s.can_save(self.chat, &s.app_grant.readers)?;
-        let source = if current && reserved {
-            CommandSource::Granted
+            && s.can_save(self.chat)?;
+        // A reader can join between the displayed Start and its turn on
+        // the writer. Ask in the new frame; an earlier receipt still wins.
+        let reserved = if current
+            && matches!(request.command.action, AppAction::Start)
+            && s.reader_warning(self.chat, readers::ReaderKind::Lists)?
+                .ask()
+        {
+            Err(AppRefuse::Readers)
         } else {
-            CommandSource::Ordinary
+            reserved
         };
+        let usage = self.usage.lock().unwrap();
+        let reserved = if usage.counted == Some(s.store.app_history_token(self.chat)) {
+            reserved
+        } else {
+            Err(AppRefuse::Unavailable)
+        };
+        let granted = current && reserved.is_ok();
+        let remaining = usage.limits.bytes.saturating_sub(usage.used);
+        drop(usage);
         // Even the last permitted click may have lost its answer.
-        let outcome = s.command_from::<AppFeature>(request, source, &[])?;
+        let (outcome, bytes) = s.command_from::<AppFeature>(
+            request,
+            &[],
+            granted.then_some(Budget(remaining, AppRefuse::Full)),
+        )?;
         if current
-            && !reserved
+            && let Err(reason) = reserved
             && matches!(outcome, CommandOutcome::Refused(CommandRefusal::NoAccess))
         {
-            return Ok(CommandOutcome::Refused(CommandRefusal::Feature(
-                AppRefuse::Limited,
-            )));
+            return Ok((
+                CommandOutcome::Refused(CommandRefusal::Feature(reason)),
+                None,
+            ));
         }
-        Ok(outcome)
+        Ok((outcome, bytes))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod observe {
+    use super::*;
+
+    impl Grant {
+        pub fn recount_observed(self: &Arc<Self>, closed: impl FnOnce()) -> Result<()> {
+            let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
+            let reading = self.reading().context("Lost permission")?;
+            self.count_with(&node, reading, Some(closed))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minute_ends_exactly_sixty_seconds_after_commit() {
+        let start = Instant::now();
+        let mut usage = Usage {
+            saved: VecDeque::from([start; PER_MINUTE]),
+            pending: 0,
+            counted: None,
+            used: 0,
+            commits: 0,
+            limits: Limits::DEFAULT,
+        };
+        let end = start + Duration::from_secs(60);
+        assert_eq!(
+            usage.reserve(end - Duration::from_nanos(1)),
+            Err(AppRefuse::Limited)
+        );
+        assert_eq!(usage.reserve(end), Ok(()));
+        assert!(usage.saved.is_empty());
     }
 }

@@ -9,7 +9,7 @@ import 'api/folders.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `alerts`, `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `post_command`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
+// These functions are ignored because they are not marked as `pub`: `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `post_command`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NotParsed`, `Parsed`, `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
@@ -1011,6 +1011,9 @@ class ChatBodyDto {
   /// The signed message names me. A later rename cannot transfer it.
   final bool namesMe;
 
+  /// Member IDs signed with this text. An old edit may have no list.
+  final List<String>? mentionedMemberIds;
+
   /// Local number of the winning edit that names me, for display reports.
   final PlatformInt64? mentionVersion;
 
@@ -1036,6 +1039,7 @@ class ChatBodyDto {
     required this.textNewer,
     this.replyTo,
     required this.namesMe,
+    this.mentionedMemberIds,
     this.mentionVersion,
     required this.answersMe,
     required this.reactions,
@@ -1054,6 +1058,7 @@ class ChatBodyDto {
       textNewer.hashCode ^
       replyTo.hashCode ^
       namesMe.hashCode ^
+      mentionedMemberIds.hashCode ^
       mentionVersion.hashCode ^
       answersMe.hashCode ^
       reactions.hashCode ^
@@ -1074,6 +1079,7 @@ class ChatBodyDto {
           textNewer == other.textNewer &&
           replyTo == other.replyTo &&
           namesMe == other.namesMe &&
+          mentionedMemberIds == other.mentionedMemberIds &&
           mentionVersion == other.mentionVersion &&
           answersMe == other.answersMe &&
           reactions == other.reactions &&

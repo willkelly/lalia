@@ -235,6 +235,9 @@ pub(crate) struct Changes {
     /// New ordinary entries can be read by number without rereading old rows.
     arrivals: BTreeSet<AudienceId>,
     replaced: BTreeSet<AudienceId>,
+    // Only a change to our own winners can affect a grant's running sum.
+    // A delivery receipt or another person's edits can change the timeline.
+    pub(crate) app_history: BTreeSet<AudienceId>,
     notices: BTreeSet<(AudienceId, i64)>,
     pub(crate) lifecycle: BTreeSet<AudienceId>,
     repaired: BTreeSet<Identity>,
@@ -426,6 +429,7 @@ impl Changes {
         wakes: &mut Wakes,
         commit: &mut crate::fault::Commit,
     ) -> Result<BTreeSet<AudienceId>> {
+        self.app_history.extend(&self.lifecycle);
         let mut changed = self.lifecycle;
         for (chat, before) in self.summaries {
             self.global |= before != summary(&tx, &self.registry, chat)?;
@@ -449,9 +453,11 @@ impl Changes {
                 self.writers.reset.insert(chat, ready);
             }
             let arrival = self.arrivals.contains(&chat);
-            if !same_status(&before, &after)
-                || !matches!(after, ChatStatus::Denied) && self.rows.contains(&chat)
-            {
+            let transition = !same_status(&before, &after);
+            if transition {
+                self.app_history.insert(chat);
+            }
+            if transition || !matches!(after, ChatStatus::Denied) && self.rows.contains(&chat) {
                 changed.insert(chat);
             } else if arrival && !matches!(after, ChatStatus::Denied) {
                 let first_change = changed.insert(chat);
@@ -472,6 +478,9 @@ impl Changes {
         }
         commit.check()?;
         wakes.commit(tx)?;
+        for chat in self.app_history {
+            wakes.app_history_changed(chat);
+        }
         let edits = wakes.edits.get_mut();
         for chat in self.writers.reset.keys() {
             edits.remove(chat);
@@ -560,6 +569,7 @@ pub(crate) struct Wakes {
     pub(crate) integrity: Mutex<BTreeMap<Identity, StoreDamageRow>>,
     pub(crate) tokens: BTreeMap<AudienceId, u64>,
     pub(crate) history: std::cell::RefCell<BTreeMap<AudienceId, u64>>,
+    pub(crate) app_history: std::cell::RefCell<BTreeMap<AudienceId, u64>>,
     pub(crate) global: Arc<Global>,
     pub(crate) files: watch::Sender<u64>,
     pub(crate) writers: std::cell::RefCell<crate::writer_names::Writers>,
@@ -631,6 +641,7 @@ impl Wakes {
                     let chat = AudienceId::from_bytes(id);
                     self.writers.borrow_mut().damaged(chat);
                     self.history_changed(chat);
+                    self.app_history_changed(chat);
                 }
             }
         }
@@ -645,9 +656,19 @@ impl Wakes {
         *rev = rev.wrapping_add(1);
     }
 
+    fn app_history_changed(&self, chat: AudienceId) {
+        let mut history = self.app_history.borrow_mut();
+        let rev = history.entry(chat).or_default();
+        *rev = rev.wrapping_add(1);
+    }
+
     /// A transition of RAM-only worker state (stall or promotion) has no SQL writes.
     pub(crate) fn worker_transition(&mut self, chats: impl IntoIterator<Item = AudienceId>) {
-        self.publish(&chats.into_iter().collect(), false, &BTreeSet::new());
+        let chats = chats.into_iter().collect();
+        for &chat in &chats {
+            self.app_history_changed(chat);
+        }
+        self.publish(&chats, false, &BTreeSet::new());
     }
 
     fn publish(

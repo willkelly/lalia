@@ -733,8 +733,8 @@ impl Node {
     }
 
     /// Wait until the store is known to have what the rows say. A message
-    /// must not name a file that this device lost. An error if this device
-    /// closes before.
+    /// must not name a file that this device lost. If the inventory fails,
+    /// tell the caller: the next action may be what lets the writer resume.
     pub async fn files_ready(&self) -> Result<()> {
         let mut changed = self.watch_files();
         loop {
@@ -743,12 +743,15 @@ impl Node {
                 if view.checked {
                     return Ok(());
                 }
-                if let Some(fault) = &view.faults.store {
+                let stopped = self.files.stopped.borrow();
+                if let Some(fault) = view.faults.store.as_ref().or(stopped.database.as_ref()) {
                     anyhow::bail!("{fault}");
                 }
             }
-            self.barrier().await?;
-            changed.changed().await?;
+            tokio::select! {
+                news = changed.changed() => news?,
+                () = self.inputs.closed() => return Err(self.refused("writer closed")),
+            }
         }
     }
 

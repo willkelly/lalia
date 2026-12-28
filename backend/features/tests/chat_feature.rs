@@ -97,7 +97,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         deleted: false,
         reactions: BTreeMap::new(),
         attachments: Vec::new(),
-        mentions: Vec::new(),
+        mentions: Some(Vec::new()),
         edit_mentions: None,
         post_newer: false,
         text_newer: false,
@@ -776,7 +776,7 @@ fn a_poll_that_is_half_understood_takes_no_votes() {
         attachments: Vec::new(),
         post_newer: newer,
         text_newer: false,
-        mentions: Vec::new(),
+        mentions: None,
         edit_mentions: None,
         poll: Some(PollView {
             choices: vec!["a".into(), "b".into()],

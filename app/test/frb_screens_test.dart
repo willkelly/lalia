@@ -4,10 +4,9 @@ import 'dart:io';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/foundation.dart'
-    show debugDefaultTargetPlatformOverride, debugPrintSynchronously;
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show FocusManager;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/open_io.dart';
@@ -73,23 +72,6 @@ void main() {
     );
     final other = Store(bob, clientId: 'bob');
 
-    String? previous;
-    void trace(String key, FrbCore core, Store store) {
-      final a = core.adapterState;
-      final s = store.state;
-      final line =
-          '$key session=${core.opened.sessionId} rev=${a.rev} phase=${a.phase} '
-          'show=${a.lastDeliveredShowNumber}/${a.showNumber} '
-          'store=${s.core.rev} coreStopped=${s.coreStopped} '
-          'activeChat=${s.activeChat} chats=${s.chats.length} '
-          'initialNetworkChat=${store.initialNetworkChat} '
-          'saved=${s.channelPrefs.lastChat} '
-          'busy=${store.channelPreferencesBusy} error=${store.channelError} '
-          'focus=${FocusManager.instance.primaryFocus?.runtimeType}';
-      if (line != previous) debugPrintSynchronously(line);
-      previous = line;
-    }
-
     Future<Store> window(FrbCore core, String key) async {
       final store = await pumpApp(
         tester,
@@ -97,10 +79,8 @@ void main() {
         key: key,
         disposeAtEnd: false,
       );
-      await until(store, (s) {
-        trace(key, core, store);
-        return s.activeChat == _general;
-      });
+      await until(store, (s) => s.activeChat != null);
+      expect(store.state.activeChat, _general);
       await tester.pumpAndSettle();
       return store;
     }
@@ -322,10 +302,7 @@ void main() {
     await tester.tap(byId(ident('chat', _general)));
     await until(mine, (s) => s.activeChat == _general);
 
-    // Close the window as the app does, then start again.
-    trace('closing tea=$tea general=$_general', alice, mine);
-    await traceWait(closeWindow(alice, () async {}));
-    mine.dispose();
+    expect(await closeForRestart(mine), isTrue);
     mine = await window(
       await traceWait(
         FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
@@ -400,7 +377,8 @@ void main() {
           key: start,
           disposeAtEnd: false,
         );
-        await until(mine, (s) => s.activeChat == _general);
+        await until(mine, (s) => s.activeChat != null);
+        expect(mine.state.activeChat, _general);
         await tester.pumpAndSettle();
         expect(paperclip, findsOneWidget, reason: '$start start');
         final name = '$start list.txt';
@@ -426,8 +404,7 @@ void main() {
         await until(mine, (s) => _post(s, 'from the $start start') != null);
         await tester.pumpAndSettle();
         expect(mine.state.waitingFiles(_general), isEmpty);
-        await traceWait(closeWindow(core, () async {}));
-        mine.dispose();
+        expect(await closeForRestart(mine), isTrue);
         if (start != 'third') {
           core = await traceWait(
             FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),

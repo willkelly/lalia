@@ -46,6 +46,8 @@ pub enum Damage {
 pub struct DamagedRemoval {
     pub name: String,
     pub reason: Damage,
+    #[cfg(feature = "installed-extensions")]
+    pub(super) decision: Option<u64>,
     pub(super) selection: Arc<()>,
     evidence: Evidence,
 }
@@ -92,8 +94,22 @@ fn inspect(path: &Path, name: &str) -> io::Result<Contents> {
 
 impl Library {
     pub(super) fn entries(&self) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
-        Ok(fs::read_dir(&self.dir)?
-            .filter(|e| !matches!(e, Ok(entry) if entry.file_name() == ".lock")))
+        let entries = fs::read_dir(&self.dir)?
+            .filter(|e| !matches!(e, Ok(entry) if entry.file_name() == ".lock"));
+        // At most one companion per slot. More than that still counts
+        // against the bounded inspection, even in a malformed library.
+        #[cfg(feature = "installed-extensions")]
+        let entries = {
+            let mut left = LIMIT;
+            entries.filter(move |entry| {
+                if left > 0 && matches!(entry, Ok(e) if e.file_name().to_str().and_then(super::permissions::record_name).is_some()) {
+                    left -= 1;
+                    return false;
+                }
+                true
+            })
+        };
+        Ok(entries)
     }
 
     #[cfg(any(feature = "highlight-trial", feature = "installed-extensions"))]
@@ -150,12 +166,18 @@ impl Library {
         Ok(DamagedRemoval {
             name: name.into(),
             reason,
+            #[cfg(feature = "installed-extensions")]
+            decision: None,
             selection: Arc::new(()),
             evidence,
         })
     }
 
-    pub(super) fn discard(&self, old: DamagedRemoval) -> io::Result<()> {
+    pub(super) fn discard(
+        &self,
+        old: DamagedRemoval,
+        #[cfg(feature = "installed-extensions")] retire: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = self.entry(&old.name)?;
         let Contents::Broken(reason, evidence) = inspect(&path, &old.name)? else {
             return Err(io::Error::other("installation is intact"));
@@ -163,6 +185,8 @@ impl Library {
         if reason != old.reason || evidence != old.evidence {
             return Err(io::Error::other("damaged slot changed"));
         }
+        #[cfg(feature = "installed-extensions")]
+        retire(&old.name)?;
         fs::remove_file(path)?;
         self.flush("removed")
     }

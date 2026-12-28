@@ -81,7 +81,7 @@ fn main() {
             folder: folder.to_str().unwrap().into(),
             is_own: false,
         };
-        assert!(do_want_file(id, key.clone(), Some(to)).unwrap());
+        assert!(wait(do_want_file(id, key.clone(), Some(to))).unwrap());
         loop {
             let frame = app.next().unwrap();
             if frame.files.is_some_and(|rows| {
@@ -103,6 +103,38 @@ fn main() {
 
     let profile = std::env::current_dir().unwrap().join("profile");
     let session = open_local_session(profile.to_str().unwrap().into(), true).unwrap();
+    if let Some(mode) = std::env::args()
+        .nth(1)
+        .and_then(|s| s.strip_prefix("cut-").map(str::to_owned))
+    {
+        use extension_window::*;
+        let id = session.session_id;
+        let panel = open_extension(id).unwrap();
+        let settings = review_extension_settings(id, panel);
+        match mode.as_str() {
+            "absent" => assert!(settings.unwrap().is_none()),
+            "damaged" => assert_eq!(settings.unwrap_err(), ExtensionFailureDto::Unavailable),
+            "old" | "new" => {
+                let settings = settings.unwrap().unwrap();
+                let saved = settings.choices.unwrap();
+                assert!(saved.read && saved.mark);
+                assert_eq!(saved.on, mode == "old");
+                assert_eq!(saved.channel, session.default_chat_id_hex);
+                switch_extension(id, panel, settings.decision.unwrap(), !saved.on).unwrap();
+            }
+            "review" => {
+                let settings = settings.unwrap().unwrap();
+                assert!(settings.choices.is_none());
+                if let Some(decision) = settings.decision {
+                    assert!(switch_extension(id, panel, decision, true).is_err());
+                }
+            }
+            _ => unreachable!(),
+        }
+        close_extension(id, panel);
+        close_session(id).unwrap();
+        return;
+    }
     show(&session);
     let id = session.session_id;
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -140,6 +172,70 @@ fn main() {
     let bytes = fs::read("example.lalia").unwrap();
     let example = || inspect("example.lalia").unwrap();
     match std::env::args().nth(1).unwrap().as_str() {
+        "records" => {
+            let rights = extensions::Rights {
+                read: true,
+                mark: true,
+                pane: false,
+            };
+            let path = slot.with_extension("permissions");
+            let old = panel
+                .install(&example(), &session.default_chat_id_hex, rights)
+                .unwrap();
+            old.turn_on().unwrap();
+            fs::copy(&path, "old-record").unwrap();
+            let next = panel
+                .install(&example(), &session.default_chat_id_hex, rights)
+                .unwrap();
+            assert!(old.status().is_err());
+            fs::copy(&path, "new-record").unwrap();
+            let edit = panel.settings().unwrap();
+            fs::remove_file(&path).unwrap();
+            assert!(next.turn_on().is_err());
+            assert!(
+                panel
+                    .change_rights(edit, &session.default_chat_id_hex, rights)
+                    .is_err()
+            );
+            assert!(!path.exists(), "a stale grant restored deleted permissions");
+            fs::copy("new-record", &path).unwrap();
+            next.turn_on().unwrap();
+            fs::copy("new-record", &path).unwrap();
+            panel.settings().unwrap();
+            assert!(next.status().is_err(), "kept running against an Off record");
+            let next = panel
+                .install(&example(), &session.default_chat_id_hex, rights)
+                .unwrap();
+            let replace = example();
+            fs::write(&path, b"broken").unwrap();
+            assert!(
+                panel
+                    .install(&replace, &session.default_chat_id_hex, rights)
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"broken");
+            panel.settings().unwrap();
+            assert!(
+                next.status().is_err(),
+                "kept a grant after finding a broken record"
+            );
+            fs::copy("new-record", &path).unwrap();
+            let next = panel
+                .install(&example(), &session.default_chat_id_hex, rights)
+                .unwrap();
+            panel.revoke().unwrap();
+            assert!(next.status().is_err() && !path.exists() && slot.exists());
+            panel
+                .install(&example(), &session.default_chat_id_hex, rights)
+                .unwrap();
+            panel.confirm(&panel.removal("friends").unwrap()).unwrap();
+            assert!(!path.exists() && !slot.exists());
+            // Reuse with identical bytes must not revive an orphan.
+            fs::copy("old-record", &path).unwrap();
+            panel.confirm(&example()).unwrap();
+            assert!(!path.exists() && panel.switch(panel.settings().unwrap(), true).is_err());
+            panel.confirm(&panel.removal("friends").unwrap()).unwrap();
+        }
         "install" => {
             let error = inspect("invalid.lalia").unwrap_err();
             assert!(error.to_string().starts_with("invalid package: Signature"));
@@ -232,7 +328,7 @@ fn drawing(
     let file = &files[i];
     let post = rows.iter().find(|r| r.id == file.key.item).unwrap();
     let decision = || {
-        inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed)
+        wait(inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed))
             .unwrap()
             .decision
             .unwrap()
@@ -242,7 +338,20 @@ fn drawing(
         read: false,
         mark: false,
         pane: false,
+        space_mb: 47,
+        on: false,
     };
+    {
+        let invalid = ExtensionChoicesDto {
+            space_mb: 0,
+            ..choices.clone()
+        };
+        assert_eq!(
+            install_extension(id, panel, decision(), invalid),
+            Err(ExtensionFailureDto::Changed)
+        );
+        assert!(review_extension_settings(id, panel).unwrap().is_none());
+    }
     for (read, mark) in [(true, false), (false, true)] {
         let button = decision();
         let mixed = ExtensionChoicesDto {
@@ -259,6 +368,14 @@ fn drawing(
         assert!(review_extension_settings(id, panel).unwrap().is_none());
     }
     let copy = install_extension(id, panel, decision(), choices.clone()).unwrap();
+    assert_eq!(
+        review_extension_settings(id, panel)
+            .unwrap()
+            .unwrap()
+            .choices
+            .as_ref(),
+        Some(&choices)
+    );
     let key = copy.pane.unwrap();
     let reducing = std::env::args().nth(2).as_deref() == Some("reducing");
     let publisher = if reducing {
@@ -352,6 +469,24 @@ fn drawing(
     let check = added.rows[1][0].key;
     assert_eq!(added.rows[1][0].label, "Tea");
     assert!(!added.rows[1][0].checked);
+    let review = || review_extension_settings(id, panel).unwrap().unwrap();
+    let after = review();
+    assert!(after.own_bytes.unwrap() > 0);
+    assert_eq!(after.own_bytes, after.total_bytes);
+    let saved = after.choices.unwrap();
+    assert_eq!(saved.space_mb, 47);
+    assert!(saved.on);
+    for mb in [46, 47] {
+        let lower = ExtensionChoicesDto { space_mb: mb, ..saved.clone() };
+        assert!(change_extension(id, panel, settings(), lower).is_err());
+        assert_eq!(review().choices.as_ref(), Some(&saved));
+    }
+    let more = ExtensionChoicesDto { space_mb: 55, ..saved };
+    change_extension(id, panel, settings(), more.clone()).unwrap();
+    let raised = review();
+    assert_eq!(raised.choices, Some(more));
+    assert_eq!(raised.own_bytes, after.own_bytes);
+    // This control is from before the increase, on the same live run.
     act(&added, check, None, Some(true)).unwrap();
     show(2, None).unwrap();
     assert!(show(1, Some(view)).is_err());
@@ -384,6 +519,7 @@ fn drawing(
     let removed = next(on, Some(4)).drawing.unwrap();
     assert_eq!(removed.rows, empty.rows);
     switch_extension(id, panel, settings(), false).unwrap();
+    assert_eq!(review().choices.unwrap().space_mb, 55);
     assert!(act(&removed, field, Some("Off"), None).is_err());
     switch_extension(id, panel, settings(), true).unwrap();
     assert!(show(5, Some(view)).is_err());
@@ -404,7 +540,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
         let i = files.iter().position(|f| f.file.name == name).unwrap();
         let file = &files[i];
         let post = rows.iter().find(|r| r.id == file.key.item).unwrap();
-        inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed)
+        wait(inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed))
     };
     let old = inspect(first, "example.lalia").unwrap().decision.unwrap();
     assert_eq!(
@@ -445,6 +581,8 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
         read: true,
         mark: false,
         pane: false,
+        space_mb: 50,
+        on: false,
     };
     let install = |n| install_extension(id, panel, n, choices.clone());
     let refused = same.decision.unwrap();
@@ -465,6 +603,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
     let stale = settings();
     let found = discover().unwrap().unwrap();
     assert_eq!(found.installed, copy);
+    assert_eq!(found.choices.as_ref(), Some(&choices));
     assert_eq!(
         switch_extension(id, panel, stale, true),
         Err(Failure::Changed)
@@ -478,6 +617,8 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
     assert!(change_extension(id, panel, edit, both).is_err());
     let start = settings();
     switch_extension(id, panel, start, true).unwrap();
+    let on = example().previous.unwrap();
+    assert!(on.on && on.read && on.mark);
     // Both copies are pinned. Refusing the second must leave the first
     // reachable through Settings with its original permission.
     let list = inspect(panel, "list.lalia").unwrap();
@@ -489,6 +630,8 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
         Err(Failure::Changed)
     );
     switch_extension(id, panel, settings(), false).unwrap();
+    let off = discover().unwrap().unwrap().choices.unwrap();
+    assert!(!off.on && off.read && off.mark);
     // A stale decision leaves a grant alone. A matching decision with
     // a changed destination stops it, even though the file stays put.
     let slot = "profile/extensions/filter-friends.lalia";
@@ -508,6 +651,19 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
     assert_eq!(confirm(pending), Err(Failure::Changed));
     let removal = |pin| review_extension_removal(id, panel, copy.name.clone(), pin);
     assert!(removal(other.incoming.digest).is_err());
+    // Neither a failed save nor a failed revocation may claim success.
+    // A directory in the record's place prevents both rename and unlink.
+    let record = Path::new(slot).with_extension("permissions");
+    fs::create_dir(&record).unwrap();
+    assert_eq!(
+        change_extension(id, panel, settings(), on),
+        Err(Failure::Uncertain)
+    );
+    assert!(discover().unwrap().unwrap().choices.is_none());
+    let blocked = removal(copy.digest.clone()).unwrap();
+    assert_eq!(confirm(blocked.decision), Err(Failure::Uncertain));
+    assert_eq!(status(), Ok(Some(copy.clone())));
+    fs::remove_dir(record).unwrap();
     let remove = removal(copy.digest.clone()).unwrap();
     assert_eq!(remove.installed, copy);
     assert_eq!(install(remove.decision), Err(Failure::Changed));
@@ -520,10 +676,33 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
     assert_eq!(discover().unwrap_err(), Failure::Unavailable);
     let problem = inspect(panel, "example.lalia").unwrap_err();
     assert_eq!(problem, Failure::Changed);
-    fs::remove_file(slot).unwrap();
+    let damaged = || review_damaged_extension(id, panel);
+    let stale = damaged().unwrap();
+    assert_eq!(stale.reason, ExtensionDamageDto::Invalid);
+    assert_eq!(stale.name, copy.name);
+    fs::write(slot, b"different damage").unwrap();
+    assert!(confirm(stale.decision).is_err());
+    assert_eq!(fs::read(slot).unwrap(), b"different damage");
+    let repaired = damaged().unwrap();
+    fs::copy("example.lalia", slot).unwrap();
+    assert!(confirm(repaired.decision).is_err());
+    assert_eq!(status(), Ok(Some(copy.clone())));
+    assert_eq!(damaged().unwrap_err(), Failure::Unavailable);
+    fs::write(slot, b"broken").unwrap();
+    fs::write("profile/extensions/unexpected", b"").unwrap();
+    assert_eq!(damaged().unwrap_err(), Failure::Unavailable);
+    fs::remove_file("profile/extensions/unexpected").unwrap();
+    fs::write("profile/extensions/filter-second.lalia", b"broken").unwrap();
+    assert_eq!(damaged().unwrap_err(), Failure::Unavailable);
+    fs::remove_file("profile/extensions/filter-second.lalia").unwrap();
+    let remove = damaged().unwrap();
+    assert_eq!(confirm(remove.decision), Ok(None));
+    assert_eq!(confirm(remove.decision), Err(Failure::Changed));
+    assert!(!Path::new(slot).exists());
     fs::write("profile/extensions/unexpected", b"").unwrap();
     assert_eq!(status(), Err(Failure::Unavailable));
     assert_eq!(discover().unwrap_err(), Failure::Unavailable);
+    assert_eq!(damaged().unwrap_err(), Failure::Unavailable);
     fs::remove_file("profile/extensions/unexpected").unwrap();
     assert_eq!(status(), Ok(None));
     close_extension(id, panel);

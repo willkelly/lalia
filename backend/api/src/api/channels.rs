@@ -113,4 +113,68 @@ impl SessionRuntime {
             last_error: store_error.or(snapshot.problem),
         }
     }
+
+    /// Decided with the list of chats, so both say the same.
+    pub(super) fn alerts(
+        &self,
+        alerts: &mut Alerts,
+        channels: &mut Channels,
+        looking_at: &BTreeSet<AudienceId>,
+    ) -> AlertsDto {
+        // Without it there is no count either, and nothing is decided.
+        let of_channels = (channels.list.channel_alert).unwrap_or(AlertLevel::Mentions);
+        let now = channels.list.channels.iter_mut().map(|c| Now {
+            chat: c.audience_id,
+            gone: matches!(c.status, ChatStatus::Denied),
+            level: level(c.audience_id, c.summary.alert, of_channels),
+            looking: looking_at.contains(&c.audience_id),
+            unread: c.unread.take(),
+        });
+        let chats = alerts.step(now.collect(), channels.list.discord_me);
+        let read = |alert: Alert| {
+            // The same checked read as for a window. It can fail, or the
+            // message can be gone since: then only the text is missing.
+            let window = (self.node)
+                .window_with_names::<ChatFeature>(
+                    alert.chat,
+                    Some(&alert.item),
+                    WindowPart::Newest,
+                    1,
+                )
+                .ok();
+            let row = window.and_then(|mut window| {
+                let row = window.page.rows.pop()?;
+                Some(item_row::<ChatFeature>(
+                    row,
+                    window.page.places.last()?,
+                    &window,
+                    self.network_id,
+                    self.member_id,
+                    false,
+                ))
+            });
+            let row = row.filter(|row| row.status == RowStatusDto::Shown);
+            let (author, body) = row
+                .map(|row| (row.author_device_hex, row.body))
+                .unwrap_or_default();
+            let (text, channels, outside) = body
+                .chat
+                .map(|chat| (chat.text, chat.channels, chat.outside))
+                .unwrap_or_default();
+            AlertDto {
+                chat_id_hex: hex::encode(alert.chat.as_bytes()),
+                number: alert.number,
+                count: u32::try_from(alert.count).unwrap_or(u32::MAX),
+                item: hex::encode(&alert.item),
+                author_device_hex: author,
+                outside_name: outside.map(|o| o.name.unwrap_or_default()),
+                text,
+                channels,
+            }
+        };
+        AlertsDto {
+            rings: alerts.rings,
+            chats: chats.into_iter().map(read).collect(),
+        }
+    }
 }

@@ -75,11 +75,11 @@ impl One {
     fn save(&self, key: &FileKeyDto, folder: &Path, is_own: bool) {
         let folder = folder.to_str().unwrap().to_owned();
         let to = Some(SaveToDto { folder, is_own });
-        assert!(do_want_file(self.session, key.clone(), to).unwrap());
+        assert!(wait(do_want_file(self.session, key.clone(), to)).unwrap());
     }
 
     fn try_again(&self, key: &FileKeyDto) {
-        assert!(do_want_file(self.session, key.clone(), None).unwrap());
+        assert!(wait(do_want_file(self.session, key.clone(), None)).unwrap());
     }
 
     /// What the app hears.
@@ -186,7 +186,7 @@ fn a_folder_that_cannot_be_looked_at_is_not_chosen() {
         folder: folder.clone(),
         is_own: false,
     };
-    let said = do_want_file(one.session, a.clone(), Some(to));
+    let said = wait(do_want_file(one.session, a.clone(), Some(to)));
     may_enter(0o700);
     let said = format!("{:?}", said.unwrap_err());
     assert!(

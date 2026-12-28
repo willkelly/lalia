@@ -225,6 +225,7 @@ pub(crate) fn failed_item(
         .unwrap_or(last);
     Ok(Some(Projection {
         recipients: None,
+        mentioned: None,
         view: ItemRowView {
             status: ItemStatus::Failed,
             stamp,

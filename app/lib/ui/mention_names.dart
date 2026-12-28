@@ -3,14 +3,16 @@ import 'dart:ui' show TextRange;
 import 'package:flutter/services.dart' show TextEditingValue;
 
 import '../core/devices.dart' show NetworkDevice;
+import '../core/links.dart' show codeRanges;
 import '../core/outside.dart' show outsideName;
 import '../core/protocol.dart'
-    show HistoryIdentity, NetworkName, Snapshot, singleLineChannelName;
+    show HistoryIdentity, NetworkName, Row, Snapshot, singleLineChannelName;
 
 enum MentionKind { member }
 
 typedef MentionName = ({MentionKind kind, String name, int count});
 typedef MentionChoices = ({TextRange prefix, List<MentionName> names});
+typedef MentionRange = ({TextRange range, bool mine});
 
 // Keep just the directory, never the messages of an old snapshot.
 typedef MentionRoster = (
@@ -52,9 +54,8 @@ class MentionNames {
     }
     // Use the first member ID's spelling for a tie, independent of device
     // order. Don't offer a label that would need rewriting to show safely.
-    final grouped = <String, MentionName>{};
+    final grouped = <String, ({String name, Set<String> ids})>{};
     final me = active[core.localEndpoint];
-    String? mine;
     for (final id in members.keys.toList()..sort()) {
       final name = members[id]!.trim();
       if (!singleLineChannelName(name) ||
@@ -62,13 +63,7 @@ class MentionNames {
         continue;
       }
       final key = name.runes.map(_lower).join();
-      if (id == me) mine = key;
-      final first = grouped[key];
-      grouped[key] = (
-        kind: MentionKind.member,
-        name: first?.name ?? name,
-        count: (first?.count ?? 0) + 1,
-      );
+      (grouped[key] ??= (name: name, ids: <String>{})).ids.add(id);
     }
     // Inserting in order also orders the children at each branch.
     for (final key in grouped.keys.toList()..sort()) {
@@ -76,8 +71,14 @@ class MentionNames {
       for (final unit in key.codeUnits) {
         node = node.children.putIfAbsent(unit, _Branch.new);
       }
-      node.name = grouped[key];
-      node.mine = key == mine;
+      final group = grouped[key]!;
+      node.name = (
+        kind: MentionKind.member,
+        name: group.name,
+        count: group.ids.length,
+      );
+      node.ids = group.ids;
+      if (group.ids.contains(me)) node.local = me;
       if (key.length > _longest) _longest = key.length;
     }
   }
@@ -115,14 +116,44 @@ class MentionNames {
     return null;
   }
 
+  Iterable<TextRange> matches(String text, {bool onlyMe = false}) =>
+      _matches(text, onlyMe: onlyMe).map((m) => m.range);
+
+  /// The longest spelling must still belong to a signed recipient. Only a
+  /// call to me can stand in for a missing list, never an explicit empty one.
+  Iterable<MentionRange> signed(Row row) sync* {
+    if (row.outside != null || !row.text.contains('@')) return;
+    final ids = row.mentionedMemberIds?.toSet();
+    if (ids == null ? row.outgoing || !row.namesMe : ids.isEmpty) return;
+    final code = codeRanges(row.text).iterator;
+    var more = code.moveNext();
+    for (final (:range, :mine) in _matches(
+      row.text,
+      ids: ids,
+      onlyMe: ids == null,
+    )) {
+      while (more && code.current.end <= range.start) {
+        more = code.moveNext();
+      }
+      if (!more || range.end <= code.current.start) {
+        yield (range: range, mine: mine && row.namesMe && !row.outgoing);
+      }
+    }
+  }
+
   /// Keep offsets in the original UTF-16, even when lowercase expands.
-  Iterable<TextRange> matches(String text, {bool onlyMe = false}) sync* {
+  Iterable<MentionRange> _matches(
+    String text, {
+    Set<String>? ids,
+    required bool onlyMe,
+  }) sync* {
     if (_longest == 0) return;
     var painted = 0;
     for (final at in _at.allMatches(text)) {
       final runes = RuneIterator.at(text, at.end);
       var node = _root;
       var end = 0;
+      var mine = false;
       while (runes.moveNext()) {
         final child = node.next(runes.current);
         if (child == null) break;
@@ -130,14 +161,16 @@ class MentionNames {
         final after = runes.rawIndex + runes.currentSize;
         if (node.name != null && _word.matchAsPrefix(text, after) == null) {
           // A longer name can belong to somebody else.
-          end = !onlyMe || node.mine ? after : 0;
+          end = ids == null || ids.any(node.ids.contains) ? after : 0;
+          mine = node.mine && (ids == null || ids.contains(node.local));
         }
       }
-      if (end > painted) {
-        yield TextRange(
+      if (end > painted && (!onlyMe || mine)) {
+        final range = TextRange(
           start: at.start < painted ? painted : at.start,
           end: end,
         );
+        yield (range: range, mine: mine);
         painted = end;
       }
     }
@@ -147,7 +180,9 @@ class MentionNames {
 class _Branch {
   final children = <int, _Branch>{};
   MentionName? name;
-  bool mine = false;
+  Set<String> ids = const {};
+  String? local;
+  bool get mine => local != null;
 
   _Branch? follow(Runes runes) {
     var node = this;

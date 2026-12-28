@@ -73,15 +73,16 @@ impl State {
         request: &CommandRequest<F::Command>,
         waiting: &[u32],
     ) -> Result<CommandOutcome<F::Refuse>> {
-        self.command_from::<F>(request, CommandSource::Ordinary, waiting)
+        self.command_from::<F>(request, waiting, None)
+            .map(|(outcome, _)| outcome)
     }
 
     pub(super) fn command_from<F: FeatureDef>(
         &mut self,
         request: &CommandRequest<F::Command>,
-        source: CommandSource,
         waiting: &[u32],
-    ) -> Result<CommandOutcome<F::Refuse>> {
+        grant: Option<app_writer::Budget<F::Refuse>>,
+    ) -> Result<(CommandOutcome<F::Refuse>, Option<u64>)> {
         let a = request.chat;
         let read = self.store.sync()?;
         let trust = read.trust().clone();
@@ -91,23 +92,28 @@ impl State {
         let inputs = read
             .readers(a)
             .and_then(|readers| self.keys().map(|keys| (readers, keys)));
-        let mut staging = false;
+        let mut staged = None;
+        let mut over_budget = false;
+        let mut consulted = false;
         let now = self.clock.now_ms();
         let (outcome, committed, result) = self.store.execute_command_tx::<F, _>(
             request,
-            source,
+            grant
+                .as_ref()
+                .map_or(CommandSource::Ordinary, app_writer::Budget::source),
             waiting,
             &actor,
             now,
             |event_id, plaintext, author_seq| {
-                staging = true;
+                let stamp = F::aim(plaintext).1;
+                consulted = true;
                 let (readers, keys) = inputs
                     .as_ref()
                     .map_err(|e| WireError::Decode(e.to_string()))?;
                 // The stamp was chosen by the feature transaction.
-                let hour = Hour::from_stamp(F::aim(plaintext).1)
+                let hour = Hour::from_stamp(stamp)
                     .ok_or_else(|| WireError::Decode("invalid assigned timestamp".into()))?;
-                publish::stage(StageEntryParams {
+                let write = publish::stage(StageEntryParams {
                     trust: &trust,
                     readers,
                     hour,
@@ -128,11 +134,37 @@ impl State {
                             .bytes()
                             .map_err(|_| StageError::EntropyUnavailable)?,
                     ),
-                })
+                })?;
+                if let Some(budget) = &grant {
+                    let actual = lalia_proto::seal::signed_content_len(&write.entry.envelope);
+                    let limit = usize::try_from(budget.remaining()).unwrap_or(usize::MAX);
+                    if actual > limit {
+                        over_budget = true;
+                        return Err(WireError::RecordTooLarge(crate::RecordTooLarge {
+                            actual,
+                            limit,
+                        })
+                        .into());
+                    }
+                    staged = Some(u64::try_from(actual).unwrap());
+                }
+                Ok(write)
             },
         );
         if let Some(committed) = committed {
             self.after_commit(&result, Some(committed), None);
+            return Ok((outcome, staged));
+        } else if over_budget
+            && let Some(budget) = grant
+            && matches!(
+                outcome,
+                CommandOutcome::Refused(CommandRefusal::RecordTooLarge(_))
+            )
+        {
+            return Ok((
+                CommandOutcome::Refused(CommandRefusal::Feature(budget.full())),
+                None,
+            ));
         } else if let CommandOutcome::Done {
             device,
             event_id,
@@ -141,10 +173,10 @@ impl State {
         } = &outcome
         {
             self.check_winner(a, *device, *event_id)?;
-        } else if staging && let Err(error) = inputs {
+        } else if consulted && let Err(error) = inputs {
             return Err(error);
         }
-        Ok(outcome)
+        Ok((outcome, None))
     }
 
     fn actor(&self, action_id: String) -> CommandActor {

@@ -420,6 +420,11 @@ pub(crate) fn commit_tx_plan_inner(
         for version in &versions {
             let chat = version.input.chat;
             let touched = touched_by_chat.entry(chat).or_default();
+            // A restored original of *any* feature can displace an App
+            // winner. A new local command is charged by its live grant.
+            if version.input.device == sync.local() && plan.sent_command.is_none() {
+                changes.app_history.insert(chat);
+            }
             let args = (&mut changes, touched, &mut ranks);
             if let Some(nr) = place(tx, wakes, registry, local_author, version, args)? {
                 let input = &version.input;

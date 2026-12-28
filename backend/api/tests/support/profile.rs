@@ -56,6 +56,9 @@ impl Person {
         self.until(|f| {
             let ready = |s: &StatusDto| s.state == StateDto::Ready;
             f.show_number == number
+                // The personal chat holds the settings and read marks.
+                // It can finish rebuilding after every listed chat.
+                && f.channels.channel_alert.is_some()
                 && f.channels.channels.iter().all(|c| ready(&c.status))
                 && f.windows.iter().all(|w| ready(&w.status))
         })
@@ -121,7 +124,7 @@ impl Person {
             folder: folder.to_str().unwrap().to_owned(),
             is_own: false,
         });
-        assert!(do_want_file(self.id, key.clone(), to).unwrap());
+        assert!(wait(do_want_file(self.id, key.clone(), to)).unwrap());
         let of = |f: &SessionFrameDto| {
             use FileStateDto::*;
             let file = f.files.as_ref()?.iter().find(|f| f.key == key)?;

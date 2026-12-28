@@ -22,7 +22,7 @@
   pub field lalia_features::ChatItemState.deleted: bool
   pub field lalia_features::ChatItemState.edit_mentions: Option<(i64, Vec<lalia_proto::ids::MemberId>)>
   pub field lalia_features::ChatItemState.edited: bool
-  pub field lalia_features::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
+  pub field lalia_features::ChatItemState.mentions: Option<Vec<lalia_proto::ids::MemberId>>
   pub field lalia_features::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
   pub field lalia_features::ChatItemState.poll: Option<crate::poll::PollView>
   pub field lalia_features::ChatItemState.poll_newer: std::collections::BTreeSet<crate::poll::PollPart>
@@ -85,7 +85,7 @@
   pub field lalia_features::chat::ChatItemState.deleted: bool
   pub field lalia_features::chat::ChatItemState.edit_mentions: Option<(i64, Vec<lalia_proto::ids::MemberId>)>
   pub field lalia_features::chat::ChatItemState.edited: bool
-  pub field lalia_features::chat::ChatItemState.mentions: Vec<lalia_proto::ids::MemberId>
+  pub field lalia_features::chat::ChatItemState.mentions: Option<Vec<lalia_proto::ids::MemberId>>
   pub field lalia_features::chat::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
   pub field lalia_features::chat::ChatItemState.poll: Option<crate::poll::PollView>
   pub field lalia_features::chat::ChatItemState.poll_newer: std::collections::BTreeSet<crate::poll::PollPart>
@@ -167,8 +167,10 @@
   variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
   variant lalia_features::app::AppAction::Apply { root: lalia_proto::app::Root, kind: u32, target: Option<Box<lalia_proto::app::Root>>, value: AppValue }
   variant lalia_features::app::AppAction::Start
+  variant lalia_features::app::AppRefuse::Full
   variant lalia_features::app::AppRefuse::Invalid
   variant lalia_features::app::AppRefuse::Limited
+  variant lalia_features::app::AppRefuse::Readers
   variant lalia_features::app::AppRefuse::TooLarge
   variant lalia_features::app::AppRefuse::Unavailable
   variant lalia_features::app::AppValue::Checked(bool)

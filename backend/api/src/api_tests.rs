@@ -606,7 +606,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_picture", said(wait(do_picture(sid, named(), 1)))),
         ("do_use_original", said(wait(do_use_original(sid, 1, true)))),
         ("do_remove_draft_file", said(do_remove_draft_file(sid, 1))),
-        ("do_want_file", said(do_want_file(sid, key(), None))),
+        ("do_want_file", said(wait(do_want_file(sid, key(), None)))),
         ("do_cancel_file", said(do_cancel_file(sid, key()))),
         ("do_file_name", said(rt.block_on(do_file_name(sid, key())))),
         ("do_film", said(rt.block_on(do_film(sid, key())))),
@@ -732,6 +732,11 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     ];
     show_windows(sid, 2, Vec::new(), Vec::new()).unwrap();
     show_writer_names(sid, 1, vec!["1".into()]).unwrap();
+    extension_window::resume_extension(sid, "lists".into());
+    assert!(matches!(
+        extension_window::review_damaged_extension(sid, 1),
+        Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
     stop_session(sid).unwrap();
     let named: BTreeSet<_> = calls
         .iter()

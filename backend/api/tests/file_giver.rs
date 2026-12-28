@@ -268,7 +268,7 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
     close_session(a).unwrap();
 
     let mut peer = run.block_on(Peer::start(as_member, b));
-    assert!(do_want_file(b, key.clone(), None).unwrap());
+    assert!(wait(do_want_file(b, key.clone(), None)).unwrap());
     let held = run.block_on(async {
         let Note::Want(wanted) = peer.hear().await else {
             panic!("no question");
@@ -302,7 +302,7 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         assert!(peer.link.close_reason().is_none());
     });
     // Another click is another question.
-    assert!(do_want_file(b, key, None).unwrap());
+    assert!(wait(do_want_file(b, key, None)).unwrap());
     let again = run.block_on(peer.hear());
     assert!(matches!(again, Note::Want(file) if file.hash == hash));
     close_session(b).unwrap();
@@ -349,14 +349,14 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
         part: 0,
     };
     assert!(
-        do_want_file(
+        wait(do_want_file(
             session,
             key.clone(),
             Some(SaveToDto {
                 folder: sub("Lalia"),
                 is_own: true
             })
-        )
+        ))
         .unwrap()
     );
     let run = Runtime::new().unwrap();
@@ -447,7 +447,7 @@ fn delete_the_copy(dir: &Path) {
 
 /// The row can be made as soon as the message has come.
 fn want(run: &Runtime, session: u64, key: &FileKeyDto, from: &mut u64) {
-    while !do_want_file(session, key.clone(), None).unwrap() {
+    while !wait(do_want_file(session, key.clone(), None)).unwrap() {
         *from = run
             .block_on(next_frame(session, *from))
             .unwrap()
@@ -581,7 +581,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
 
     let [first, second] = keys;
     let mut from = Vec::new();
-    assert!(do_want_file(b, first.clone(), None).unwrap());
+    assert!(wait(do_want_file(b, first.clone(), None)).unwrap());
     let Note::Want(mut wanted) = run.block_on(peer.hear()) else {
         panic!("no question");
     };
@@ -599,7 +599,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
             let held = peer.dialled().await;
             // One of the two is always wanted, so the device keeps what came.
             tokio::task::block_in_place(|| {
-                assert!(do_want_file(b, next.clone(), None).unwrap());
+                assert!(wait(do_want_file(b, next.clone(), None)).unwrap());
                 do_cancel_file(b, key.clone()).unwrap();
             });
             held.closed().await;
@@ -643,14 +643,14 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
     assert!(two < last && last <= two + 3 * MIB + PIECE, "{from:?}");
     let stored = sub("b/copy");
     std::fs::create_dir(&stored).unwrap();
-    do_want_file(
+    wait(do_want_file(
         b,
         first,
         Some(SaveToDto {
             folder: stored.clone(),
             is_own: false,
         }),
-    )
+    ))
     .unwrap();
     run.block_on(files(b, &mut seen, |f| first_is(f, FileStateDto::Saved)));
     let saved = std::path::Path::new(&stored).join("file.bin");
@@ -705,7 +705,7 @@ fn no_file_is_saved_where_the_mark_cannot_be_written() {
         folder: sub("Lalia"),
         is_own: true,
     };
-    assert!(do_want_file(session, key.clone(), Some(to)).unwrap());
+    assert!(wait(do_want_file(session, key.clone(), Some(to))).unwrap());
     let run = Runtime::new().unwrap();
     let mut seen = 0;
     let reason = std::cell::RefCell::new(None);

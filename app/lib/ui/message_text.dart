@@ -1,5 +1,6 @@
 import '../core/links.dart';
 import '../core/protocol.dart' show Row;
+import '../core/search.dart' show Mark, NameMark, SnippetPiece, snippet;
 import 'calendar_time.dart';
 import 'model.dart';
 import 'store.dart';
@@ -36,6 +37,35 @@ extension Reading on Store {
 
   String signTime(int ms, String style) =>
       messageTime(ms, style, calendarOffset, wallClock());
+
+  /// Keep the search words (or the call to me) as the excerpt's anchor.
+  List<SnippetPiece> excerpt(Row row, {List<Mark>? marks}) {
+    final message = messageText(row);
+    final names = <NameMark>[];
+    if (row.outside == null && row.text.contains('@')) {
+      final links = messageLinks(row.text).iterator;
+      var more = links.moveNext();
+      for (final (:range, :mine) in mentionNames.signed(row)) {
+        while (more &&
+            links.current.start + links.current.text.length <= range.start) {
+          more = links.moveNext();
+        }
+        if (!more || range.end <= links.current.start) {
+          names.add((start: range.start, end: range.end, mine: mine));
+        }
+      }
+    }
+    return snippet(
+      message,
+      marks ??
+          [
+            for (final n in names)
+              if (n.mine) (start: n.start, end: n.end),
+          ],
+      names: names,
+      discordMe: row.namesMe ? state.core.discordMe : null,
+    );
+  }
 
   /// A selection can be comparing an old view with the current one.
   MessageText messageText(Row row, {UiState? view}) {

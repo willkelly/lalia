@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
-    show CustomPaint, Focus, InkWell, Paint, Scrollable, ScrollableState;
+    show CustomPaint, Focus, InkWell, Paint, Scrollable, ScrollableState, Text;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
@@ -642,6 +642,10 @@ void main() {
       for (final label in [name, '@role', ':fox:', 'in 1 minute']) {
         final word = textIn('msg:$chat:one', label);
         expect(word, findsOneWidget);
+        expect(
+          t.widget<Text>(word).style!.color,
+          label == name ? Lalia.accent : Lalia.text,
+        );
         expect(
           find.ancestor(of: word, matching: find.byType(InkWell)),
           findsNothing,

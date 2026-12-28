@@ -1,11 +1,18 @@
-//! The review may close as soon as installation finishes. Only the session
-//! owns the grant. Neither a button nor the worker keeps the session alive.
+//! One checked path from saved choices to a live grant.
+use super::super::extension_window::{
+    ExtensionChoicesDto, ExtensionPhaseDto, ExtensionSettingsDto,
+};
 use super::super::packages::dialog::runner::{Message, Runner};
 pub use super::super::packages::dialog::runner::{Phase, Reason, Rights, Status as RunStatus};
+use super::super::packages::permissions::{Choices, Saved};
 use super::super::{FeatureDto, Reader, StateDto, parse_hex32};
 use super::{ChangeError, ChatFeature, ChatStatus, Details, Dialog, Panel, Proposal, RowStatusDto};
 use super::{SessionRuntime, WindowPart, get_session, live};
-use lalia_node::{AudienceId, sync::AccessWatch};
+use lalia_node::{
+    AudienceId,
+    sync::AccessWatch,
+    sync::app_writer::{Limits, MB},
+};
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::{Arc, Weak};
@@ -21,8 +28,9 @@ fn unavailable() -> io::Error {
     io::Error::other("extension unavailable")
 }
 
-fn readable(rt: &SessionRuntime, chat: AudienceId) -> io::Result<()> {
+fn readable(rt: &SessionRuntime, chat: AudienceId) -> io::Result<AccessWatch> {
     live(rt)?;
+    let access = rt.node.watch_access().map_err(io::Error::other)?;
     if !chat.is_channel_id() || rt.extensions.as_ref().unwrap().recovering() {
         return Err(unavailable());
     }
@@ -33,7 +41,233 @@ fn readable(rt: &SessionRuntime, chat: AudienceId) -> io::Result<()> {
     if !matches!(window.page.status, ChatStatus::Ready { .. }) {
         return Err(unavailable());
     }
-    Ok(())
+    Ok(access)
+}
+
+impl ExtensionChoicesDto {
+    fn off(channel: &str, rights: Rights) -> Self {
+        Self {
+            channel: channel.into(),
+            read: rights.read,
+            mark: rights.mark,
+            pane: rights.pane,
+            space_mb: u32::try_from(Limits::DEFAULT.bytes / MB).unwrap(),
+            on: false,
+        }
+    }
+
+    pub(super) fn validate(
+        &self,
+        rt: &SessionRuntime,
+        copy: Option<&Details>,
+    ) -> io::Result<(Saved, AccessWatch)> {
+        let copy = copy.ok_or_else(unavailable)?;
+        let choices = Choices {
+            chat: AudienceId::from_bytes(
+                parse_hex32("chat", &self.channel).map_err(io::Error::other)?,
+            ),
+            rights: Rights {
+                read: self.read,
+                mark: self.mark,
+                pane: self.pane,
+            },
+            space_bytes: u64::from(self.space_mb) * MB,
+            on: self.on,
+        };
+        let saved = Saved::new(rt.network_id, rt.node.device_id(), copy, choices)?;
+        Ok((saved, readable(rt, choices.chat)?))
+    }
+}
+
+impl From<Choices> for ExtensionChoicesDto {
+    fn from(c: Choices) -> Self {
+        Self {
+            space_mb: u32::try_from(c.space_bytes / MB).unwrap(),
+            on: c.on,
+            ..Self::off(&hex::encode(c.chat.as_bytes()), c.rights)
+        }
+    }
+}
+
+fn activate(
+    dialog: &Dialog,
+    rt: &SessionRuntime,
+    copy: Details,
+    saved: Saved,
+    access: AccessWatch,
+    resume: bool,
+) -> io::Result<Arc<Runner>> {
+    let controls = rt.extensions.as_ref().unwrap();
+    let chat = saved.choices.chat;
+    let on = saved.choices.on;
+    if dialog
+        .library
+        .saved(rt.network_id, rt.node.device_id(), &copy)
+        .as_ref()
+        != Some(&saved)
+    {
+        return Err(unavailable());
+    }
+    let show = rt.show_tx.clone();
+    let current = rt.show_tx.clone();
+    let closed = rt.closed_tx.clone();
+    let run = controls.runner.grant(
+        dialog,
+        (copy, saved),
+        access,
+        &rt.node,
+        move || show.send_modify(|spec| spec.extension_revision += 1),
+        move |number| {
+            let spec = current.borrow();
+            spec.number == number && spec.looking_at.contains(&chat) && !*closed.borrow()
+        },
+    )?;
+    if on && resume {
+        run.launch(false, None)?;
+    }
+    Ok(run)
+}
+
+struct Dormant {
+    copy: Details,
+    saved: Saved,
+    watch: Option<tokio::sync::watch::Receiver<()>>,
+    attempted: Option<(u64, u64)>,
+}
+
+fn ready(rt: &SessionRuntime, choices: Choices) -> Option<(u64, u64)> {
+    if rt.extensions.as_ref().unwrap().recovering() {
+        return None;
+    }
+    rt.node
+        .watch_access()
+        .ok()?
+        .extension_ready(choices.chat, choices.rights.pane)
+        .ok()?
+}
+
+fn wake(rt: &SessionRuntime) {
+    rt.show_tx.send_modify(|s| s.extension_revision += 1);
+}
+
+// Watch access even while dormant. A wake for an unrelated state change
+// must not reopen the package while the same prerequisites are missing.
+pub(in crate::api) fn resume_on_show(rt: &Arc<SessionRuntime>) {
+    let mut show = rt.show_tx.subscribe();
+    let mut closed = rt.closed_tx.subscribe();
+    let mut state = rt.node.watch_state();
+    let weak = Arc::downgrade(rt);
+    super::super::runtime().spawn(async move {
+        let mut waiting: Option<Dormant> = None;
+        loop {
+            let Some(rt) = weak.upgrade() else { return };
+            state.borrow_and_update();
+            let read = tokio::task::spawn_blocking(move || {
+                let controls = rt.extensions.as_ref()?;
+                let panel = controls.dialog.lock().unwrap();
+                if controls.runner.current().is_some() || live(&rt).is_err() {
+                    return None;
+                }
+                let temporary = std::cell::OnceCell::new();
+                let open = || {
+                    if !controls.dir.is_dir() {
+                        return None;
+                    }
+                    panel.as_ref().or_else(|| {
+                        temporary.get_or_init(|| Dialog::open(&controls.dir).ok()).as_ref()
+                    })
+                };
+                let (mut target, dialog) = match waiting {
+                    Some(target) => {
+                        if target.saved.choices.on && controls.runner.waiting().is_none() {
+                            return None;
+                        }
+                        (target, None)
+                    }
+                    None => {
+                        let dialog = open()?;
+                        let copy = dialog.installed_copy().ok()??;
+                        if !copy.pinned() {
+                            return None;
+                        }
+                        let saved = dialog.library.saved(rt.network_id, rt.node.device_id(), &copy)?;
+                        (Dormant { copy, saved, watch: None, attempted: None }, Some(dialog))
+                    }
+                };
+                let Dormant { copy, saved, watch, attempted } = &mut target;
+                let chat = saved.choices.chat;
+                let pane = copy.pane.clone();
+                let on = saved.choices.on;
+                let visible = {
+                    let spec = rt.show_tx.borrow();
+                    spec.looking_at.contains(&chat)
+                        || pane.is_some() && spec.extension_pane == pane
+                };
+                if watch.is_none() {
+                    *watch = rt.node.watch_access().and_then(|a| a.extension_read(chat)).ok();
+                }
+                let reason = if visible { ExtensionPhaseDto::WaitingHistory } else { ExtensionPhaseDto::WaitingOpen };
+                let generation = (on && visible).then(|| ready(&rt, saved.choices)).flatten();
+                let retry = generation.is_some() && generation != *attempted;
+                if generation.is_none() {
+                    *attempted = None;
+                }
+                // Acquire the next observation before checking the old one.
+                // A loss and restoration between the two cannot renew consent.
+                let access = retry.then(|| readable(&rt, chat).ok()).flatten();
+                if watch.as_ref().is_some_and(|w| w.has_changed().is_err())
+                    || rt.node.trust().is_ok_and(|t| !t.rights(rt.node.device_id(), chat).reads)
+                {
+                    if controls.runner.clear_waiting() {
+                        wake(&rt);
+                    }
+                    let dialog = dialog.or_else(open)?;
+                    if saved.reason != Some(Reason::AccessLost)
+                        && saved.switch(&dialog.library, copy, false, Some(Reason::AccessLost)).is_err()
+                    {
+                        eprintln!("Lalia: could not save lost extension access");
+                    }
+                    return None;
+                }
+                if on {
+                    if watch.is_some() && let Some(access) = access
+                    {
+                        *attempted = generation;
+                        let dialog = dialog.or_else(open)?;
+                        if dialog.verified(copy).is_err()
+                            || dialog.library.saved(rt.network_id, rt.node.device_id(), copy).as_ref() != Some(saved)
+                        {
+                            controls.runner.clear_waiting();
+                            wake(&rt);
+                            return None;
+                        }
+                        if activate(dialog, &rt, copy.clone(), saved.clone(), access, true).is_ok()
+                            || controls.runner.current().is_some()
+                        {
+                            return None;
+                        }
+                    }
+                    if controls.runner.wait_for(copy, saved.choices, reason).ok()? {
+                        wake(&rt);
+                    }
+                }
+                Some((chat, pane, on, visible, target))
+            });
+            let Ok(Some((chat, pane, on, visible, mut target))) = read.await else { return };
+            // An unready snapshot is not a refusal. Wait for a recovery
+            // wake, keeping a coalesced access loss ahead of activation.
+            tokio::select! {
+                _ = closed.changed() => return,
+                _ = async { target.watch.as_mut().unwrap().changed().await }, if target.watch.is_some() => {},
+                changed = state.changed(), if target.watch.is_none() || on && visible => if changed.is_err() { return },
+                shown = show.wait_for(|s| {
+                    let exposed = s.looking_at.contains(&chat) || pane.is_some() && s.extension_pane == pane;
+                    exposed != visible
+                }), if on => if shown.is_err() { return },
+            }
+            waiting = Some(target);
+        }
+    });
 }
 
 impl Panel {
@@ -45,19 +279,26 @@ impl Panel {
         change: impl FnOnce(
             &mut Dialog,
             &SessionRuntime,
-            &mut dyn FnMut(Option<&str>),
+            &mut dyn FnMut(Option<&str>, &dyn Fn() -> io::Result<()>) -> io::Result<()>,
         ) -> io::Result<Result<T, ChangeError>>,
     ) -> Result<T, ChangeError> {
         let rt = get_session(self.session).map_err(io::Error::other)?;
         let owner = &rt.extensions.as_ref().ok_or_else(unavailable)?.runner;
         let mut retired = None;
         let result = self.with(|dialog, rt| {
-            change(dialog, rt, &mut |name| {
+            change(dialog, rt, &mut |name, save| {
                 if let Some(run) = owner.current()
                     && name.is_none_or(|name| name == run.copy.name)
                 {
-                    run.cancel(true);
+                    let result = run.retire_with(save);
                     retired = Some(run);
+                    result
+                } else {
+                    let result = save();
+                    if owner.clear_waiting() {
+                        wake(rt);
+                    }
+                    result
                 }
             })
         });
@@ -67,43 +308,58 @@ impl Panel {
         result?
     }
 
-    fn choose(&self, channel: &str) -> io::Result<(AudienceId, AccessWatch)> {
-        let rt = get_session(self.session).map_err(io::Error::other)?;
-        let chat = AudienceId::from_bytes(parse_hex32("chat", channel).map_err(io::Error::other)?);
-        let access = rt.node.watch_access().map_err(io::Error::other)?;
-        readable(&rt, chat)?;
-        Ok((chat, access))
+    pub(super) fn saved(&self, copy: &Details) -> Option<Saved> {
+        self.with(|dialog, rt| {
+            dialog.verified(copy)?;
+            Ok(dialog
+                .library
+                .saved(rt.network_id, rt.node.device_id(), copy))
+        })
+        .ok()
+        .flatten()
     }
 
-    fn remember(
+    pub(super) fn save(
         &self,
         dialog: &Dialog,
         rt: &SessionRuntime,
-        (chat, access): (AudienceId, AccessWatch),
-        rights: Rights,
+        (saved, access): (Saved, AccessWatch),
         expected: &Details,
     ) -> io::Result<Permission> {
-        let controls = rt.extensions.as_ref().unwrap();
         let copy = dialog.verified(expected)?;
-        if !rights.compatible(&copy) {
-            return Err(unavailable());
-        }
-        readable(rt, chat)?;
-        let show = rt.show_tx.clone();
-        let current = rt.show_tx.clone();
-        let closed = rt.closed_tx.clone();
-        let trial = super::super::profile::list_trial(rt.network_id, rt.service_vk);
-        let run = controls.runner.grant(
-            dialog,
-            (chat, rights, copy),
-            access,
-            (&rt.node, trial),
-            move || show.send_modify(|spec| spec.extension_revision += 1),
-            move |number| {
-                let spec = current.borrow();
-                spec.number == number && spec.looking_at.contains(&chat) && !*closed.borrow()
-            },
-        )?;
+        dialog.library.save(&copy, &saved)?;
+        self.start_saved(dialog, rt, copy, saved, access)
+    }
+
+    fn start_saved(
+        &self,
+        dialog: &Dialog,
+        rt: &SessionRuntime,
+        copy: Details,
+        saved: Saved,
+        access: AccessWatch,
+    ) -> io::Result<Permission> {
+        // A newly confirmed On must not look successful after a failed
+        // grant (for example, an incomplete count).
+        // On restart resume_on_show waits for recovery.
+        let run = match activate(dialog, rt, copy.clone(), saved.clone(), access, true) {
+            Ok(run) => run,
+            Err(error) => {
+                if saved.choices.on && rt.extensions.as_ref().unwrap().runner.current().is_none() {
+                    let reason = if rt
+                        .node
+                        .trust()
+                        .is_ok_and(|t| !t.rights(rt.node.device_id(), saved.choices.chat).reads)
+                    {
+                        Reason::AccessLost
+                    } else {
+                        Reason::Unavailable
+                    };
+                    saved.switch(&dialog.library, &copy, false, Some(reason))?;
+                }
+                return Err(error);
+            }
+        };
         Ok(Permission {
             session: self.session,
             runner: Arc::downgrade(&run),
@@ -118,46 +374,20 @@ impl Panel {
         channel: &str,
         rights: Rights,
     ) -> io::Result<Permission> {
-        self.install_with(|_| Ok(proposal.clone()), channel, rights)
-            .map(|(_, permission)| permission)
-            .map_err(ChangeError::into_io)
+        self.install_with(
+            |_| Ok(proposal.clone()),
+            ExtensionChoicesDto::off(channel, rights),
+        )
+        .map(|(_, permission)| permission)
+        .map_err(ChangeError::into_io)
     }
 
     pub(super) fn install_with(
         &self,
         select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
-        channel: &str,
-        rights: Rights,
+        choices: ExtensionChoicesDto,
     ) -> Result<(Details, Permission), ChangeError> {
-        let choice = match self.choose(channel) {
-            Ok(choice) => choice,
-            Err(error) => {
-                // Even an invalid channel consumes this Install button, but
-                // never a different decision or the existing permission.
-                self.with(|dialog, _| {
-                    let proposal = select(dialog)?;
-                    proposal.incoming.as_ref().ok_or_else(unavailable)?;
-                    dialog.reject(&proposal)
-                })?;
-                return Err(error.into());
-            }
-        };
-        let mut permission = None;
-        let copy = self.apply_with(
-            |dialog| {
-                let proposal = select(dialog)?;
-                let incoming = proposal.incoming.as_ref().ok_or_else(unavailable)?;
-                if !rights.compatible(incoming) {
-                    dialog.reject(&proposal)?;
-                    return Err(unavailable());
-                }
-                Ok(proposal)
-            },
-            |dialog, rt, expected| {
-                permission = Some(self.remember(dialog, rt, choice, rights, expected)?);
-                Ok(())
-            },
-        )?;
+        let (copy, permission) = self.apply_with(select, Some(choices))?;
         Ok((
             copy.ok_or_else(unavailable)?,
             permission.ok_or_else(unavailable)?,
@@ -184,13 +414,56 @@ impl Panel {
     /// or closing the panel expires this edit, including during cleanup.
     pub fn settings(&self) -> io::Result<u64> {
         self.review_settings()?
-            .and_then(|(_, decision)| decision)
+            .and_then(|review| review.decision)
             .ok_or_else(unavailable)
     }
 
-    pub(super) fn review_settings(&self) -> io::Result<Option<(Details, Option<u64>)>> {
+    pub(super) fn review_settings(&self) -> io::Result<Option<ExtensionSettingsDto>> {
         let id = super::window::next().map_err(|_| unavailable())?;
-        self.with(|dialog, _| dialog.settings(id))
+        self.changing(|dialog, rt, retire| {
+            let result = dialog.settings(id);
+            let saved = match &result {
+                Ok(Some((copy, Some(_)))) => {
+                    dialog
+                        .library
+                        .saved(rt.network_id, rt.node.device_id(), copy)
+                }
+                _ => None,
+            };
+            // A broken or missing pair cannot leave the previous run live.
+            let owner = &rt.extensions.as_ref().unwrap().runner;
+            if let Some(run) = owner.current()
+                && !run.matches(saved.as_ref())
+            {
+                retire(None, &|| Ok(()))?;
+            } else if let Some(waiting) = owner.waiting()
+                && saved.as_ref().map(|s| s.choices.into()) != Some(waiting.choices)
+                && owner.clear_waiting()
+            {
+                wake(rt);
+            }
+            let space = saved
+                .as_ref()
+                .filter(|s| s.choices.rights.pane)
+                .and_then(|s| {
+                    let (copy, _) = result.as_ref().ok()?.as_ref()?;
+                    let access = rt.node.watch_access().ok()?;
+                    let sums = rt
+                        .node
+                        .app_space(s.choices.chat, &copy.package, true)
+                        .ok()?;
+                    access.current().then_some(sums)
+                });
+            Ok(Ok(result?.map(|(copy, decision)| ExtensionSettingsDto {
+                own_bytes: space.map(|v| v.0),
+                total_bytes: space.map(|v| v.1),
+                reason: saved.as_ref().and_then(|s| s.reason),
+                choices: saved.map(|s| s.choices.into()),
+                installed: copy.into(),
+                decision,
+            })))
+        })
+        .map_err(ChangeError::into_io)
     }
 
     pub fn switch(&self, decision: u64, on: bool) -> io::Result<()> {
@@ -198,23 +471,42 @@ impl Panel {
     }
 
     pub(super) fn switch_with(&self, decision: u64, on: bool) -> Result<(), ChangeError> {
-        let run = self.with(|dialog, rt| {
-            let (_, copy) = dialog.edit(decision)?;
+        let change = self.with(|dialog, rt| {
+            let edit = dialog.edit(decision)?;
+            let copy = edit.copy;
+            let record = edit.record.ok_or_else(unavailable)?;
             let controls = rt.extensions.as_ref().unwrap();
-            controls
-                .runner
-                .current()
-                .filter(|run| run.copy == copy)
-                .ok_or_else(unavailable)
+            if let Some(run) = controls.runner.current() {
+                return (run.copy == copy)
+                    .then_some(Some((run, record)))
+                    .ok_or_else(unavailable);
+            }
+            let saved = dialog
+                .library
+                .saved(rt.network_id, rt.node.device_id(), &copy)
+                .ok_or_else(unavailable)?;
+            if !on {
+                saved.switch(&dialog.library, &copy, false, None)?;
+                if controls.runner.clear_waiting() {
+                    wake(rt);
+                }
+                return Ok(None);
+            }
+            let access = readable(rt, saved.choices.chat)?;
+            activate(dialog, rt, copy, saved, access, false).map(|run| Some((run, record)))
         })?;
+        let Some((run, record)) = change else {
+            return Ok(());
+        };
         // An edit or replacement can only revoke this grant. Never look
         // up the runner a second time after dropping the panel lock.
         if on {
-            run.start().map_err(ChangeError::Check)
+            run.launch(true, Some(record))
+                .map_err(ChangeError::Uncertain)
         } else {
             // Even a failed join has already cleared the marks. A stale
             // decision above is the only refusal that can restore them.
-            run.stop(false).map_err(ChangeError::Check)
+            run.turn_off(Some(record)).map_err(ChangeError::Uncertain)
         }
     }
 
@@ -224,25 +516,58 @@ impl Panel {
         channel: &str,
         rights: Rights,
     ) -> io::Result<Permission> {
-        self.edit_rights(decision, channel, rights)
+        self.edit_rights(decision, ExtensionChoicesDto::off(channel, rights))
             .map_err(ChangeError::into_io)
     }
 
     pub(super) fn edit_rights(
         &self,
         decision: u64,
-        channel: &str,
-        rights: Rights,
+        choices: ExtensionChoicesDto,
     ) -> Result<Permission, ChangeError> {
-        let (selection, copy) = self.changing(|dialog, _, retire| {
-            let (token, copy) = dialog.edit(decision)?;
-            retire(Some(&copy.name));
-            Ok(Ok((token, copy)))
+        // Only a pane has a space allowance. An enabled marking filter
+        // still needs the ordinary save and retirement path.
+        if choices.on && choices.pane {
+            return self
+                .with(|dialog, rt| {
+                    let edit = dialog.edit(decision)?;
+                    let (saved, access) = choices.validate(rt, Some(&edit.copy))?;
+                    let run = rt
+                        .extensions
+                        .as_ref()
+                        .unwrap()
+                        .runner
+                        .current()
+                        .ok_or_else(unavailable)?;
+                    if !access.current() || run.copy != edit.copy {
+                        return Err(unavailable());
+                    }
+                    run.allow_more(edit.record.ok_or_else(unavailable)?, &saved)?;
+                    Ok(Permission {
+                        session: self.session,
+                        runner: Arc::downgrade(&run),
+                    })
+                })
+                .map_err(ChangeError::Check);
+        }
+        let (selection, copy, saved, access) = self.changing(|dialog, rt, retire| {
+            let edit = dialog.edit(decision)?;
+            let copy = edit.copy;
+            let (saved, access) = choices.validate(rt, Some(&copy))?;
+            let result = retire(Some(&copy.name), &|| {
+                if !access.current() || dialog.library.record_id(&copy.name) != edit.record {
+                    return Err(unavailable());
+                }
+                dialog.library.save(&copy, &saved)
+            });
+            Ok(result
+                .map(|()| (edit.token, copy, saved, access))
+                .map_err(ChangeError::Uncertain))
         })?;
-        let choice = self.choose(channel).map_err(ChangeError::Check)?;
         self.with(|dialog, rt| {
             dialog.edited(&selection)?;
-            self.remember(dialog, rt, choice, rights, &copy)
+            dialog.verified(&copy)?;
+            self.start_saved(dialog, rt, copy, saved, access)
         })
         .map_err(ChangeError::Check)
     }
@@ -256,11 +581,11 @@ impl Permission {
     }
 
     pub fn turn_on(&self) -> io::Result<()> {
-        self.current()?.start()
+        self.current()?.launch(true, None)
     }
 
     pub fn turn_off(&self) -> io::Result<()> {
-        self.current()?.stop(false)
+        self.current()?.turn_off(None)
     }
 
     pub fn status(&self) -> io::Result<RunStatus> {
@@ -276,7 +601,10 @@ pub(in crate::api) fn observe(
     number: u64,
     looking: &BTreeSet<AudienceId>,
 ) -> Option<super::super::extension_window::ExtensionRunDto> {
-    let run = rt.extensions.as_ref()?.runner.current()?;
+    let owner = &rt.extensions.as_ref()?.runner;
+    let Some(run) = owner.current() else {
+        return owner.waiting();
+    };
     let address = (hex::encode(run.chat.as_bytes()), FeatureDto::Chat, None);
     let page = reader
         .windows
@@ -302,5 +630,13 @@ pub(in crate::api) fn observe(
             })
         });
     run.offer(looking.contains(&run.chat).then_some(number), rows);
-    run.status(|row| row.item.clone()).ok().map(Into::into)
+    let mut status = run.status(|row| row.item.clone()).ok()?;
+    if let Some(list) = status.drawing.as_mut().and_then(|d| d.list.as_mut()) {
+        list.readers = super::super::extension_window::ReaderWarningDto::for_channel(
+            &rt.node,
+            run.chat,
+            lalia_node::sync::readers::ReaderKind::Lists,
+        );
+    }
+    Some(status.into())
 }

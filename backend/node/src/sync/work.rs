@@ -47,6 +47,8 @@ pub(crate) struct Work {
     pub(super) stalled: BTreeMap<WorkItem, String>,
     /// The app reads its failed windows and drafts again in its next frame.
     pub(super) read_failed: bool,
+    /// A failed read and its recovery may coalesce into one state wake.
+    pub(super) read_recoveries: u64,
     /// Chats whose view a failed read has rebuilt since the start. A second
     /// failure is not the view's, so it must not start another rebuild.
     pub(super) rebuilt: BTreeSet<AudienceId>,
@@ -290,6 +292,9 @@ impl State {
             self.work.writers.notify_one();
         }
         let read_failed = std::mem::take(&mut self.work.read_failed);
+        if read_failed {
+            self.work.read_recoveries += 1;
+        }
         let work = !self.work.stalled.is_empty() || read_failed;
         if work {
             let before = self.store.observe_state((self.work.problem(), read_failed));

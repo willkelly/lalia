@@ -78,7 +78,7 @@ impl Device {
     fn has_message(&mut self, key: &FileKeyDto) {
         let node = session_node(self.session).unwrap();
         self.rt.block_on(node.set_free_room(Some(-1))).unwrap();
-        while !do_want_file(self.session, key.clone(), None).unwrap() {
+        while !wait(do_want_file(self.session, key.clone(), None)).unwrap() {
             self.next();
         }
         do_cancel_file(self.session, key.clone()).unwrap();
@@ -197,7 +197,7 @@ fn history(older: Older, limit: Option<u64>) {
         connect_sessions(a.session, b.session).unwrap();
         b.shows(&[&chat]);
     }
-    assert!(do_want_file(b.session, of_theirs, None).unwrap());
+    assert!(wait(do_want_file(b.session, of_theirs, None)).unwrap());
     b.becomes("theirs.bin", Bytes::Here);
     let (of_own, own) = send(&b, &chat, "own.bin");
     a.has_message(&of_own);

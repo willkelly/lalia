@@ -88,8 +88,8 @@ def exercise(folder, build):
             shutil.copy(folder / name, root)
         subprocess.run([folder / "prepare", "--message"], cwd=root, check=True)
         if build == "installed":
-            # The offline sender of the highlighted message is an unknown
-            # reader. Exercise signed writes on a separate, single-user channel.
+            # The offline sender exercises the reader warning. Also check
+            # the same controls in a channel with no other readers.
             solo = root / "solo"
             solo.mkdir()
             for name in fixtures:

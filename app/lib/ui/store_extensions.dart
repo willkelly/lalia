@@ -11,15 +11,10 @@ class _SavedReview {
   final ExtensionWindow window;
   final ExtensionCard? card;
   BigInt? decision;
+  ExtensionChoices? saved;
+  ExtensionStopDto? reason;
+  BigInt? ownBytes, totalBytes;
 }
-
-ExtensionCopy _copyOf(ExtensionCopyDto copy) => (
-  name: copy.name,
-  publisher: copy.publisher,
-  digest: copy.digest,
-  bytes: copy.bytes,
-  pane: copy.pane,
-);
 
 extension SavedExtensions on Store {
   bool get extensionsAvailable =>
@@ -37,10 +32,14 @@ extension SavedExtensions on Store {
       : null;
   ExtensionRunDto? runFor(ExtensionCopy copy) {
     final current = extensionRun;
-    return current != null && _copyOf(current.copy) == copy ? current : null;
+    return current?.copy == copy ? current : null;
   }
 
   bool get hasExtensionControls => _review?.decision != null;
+  ExtensionChoices? get savedChoices => _review?.saved;
+  ExtensionStopDto? get savedStop => _review?.reason;
+  BigInt? get extensionOwnBytes => _review?.ownBytes;
+  BigInt? get extensionTotalBytes => _review?.totalBytes;
 
   bool canReviewExtension(FileUse use) =>
       !_disposed &&
@@ -109,29 +108,34 @@ extension SavedExtensions on Store {
     bool current() =>
         !_disposed &&
         identical(_review, review) &&
-        switch (_state.dialog) {
-          ExtensionDialog d => identical(d.request, request),
-          _ => false,
-        };
+        identical(_state.dialog, dialog);
+
     void say(ExtensionAction action) {
       if (current()) dispatch(ExtensionDecision(request, action));
     }
 
-    ExtensionChoicesDto dto(ExtensionChoices choices) => ExtensionChoicesDto(
-      channel: choices.channel,
-      read: choices.read,
-      mark: choices.mark,
-      pane: choices.pane,
-    );
-
-    Future<BigInt?> controls(ExtensionCopyDto expected) async {
-      if (!current()) return null;
+    // A named copy outside the pinned example remains removable.
+    Future<ExtensionFinding> controls([ExtensionCopy? expected]) async {
+      final installed = expected == null ? null : InstalledExtension(expected);
+      if (!current()) throw ExtensionFailureDto.changed;
       try {
         final result = await window.settings();
-        return result?.installed == expected ? result?.decision : null;
-      } on ExtensionFailureDto {
-        // A copy outside the pinned example remains removable.
-        return null;
+        if (!current()) throw ExtensionFailureDto.changed;
+        if (result == null) return installed ?? const AbsentExtension(null);
+        if (installed != null && expected != result.installed) return installed;
+        review.saved = result.choices;
+        review.reason = result.reason;
+        review.ownBytes = result.ownBytes;
+        review.totalBytes = result.totalBytes;
+        review.decision = result.decision;
+        return InstalledExtension(result.installed);
+      } on ExtensionFailureDto catch (error) {
+        if (installed != null) return installed;
+        if (error != ExtensionFailureDto.unavailable || !current()) rethrow;
+        final slot = await window.damaged();
+        if (!current()) rethrow;
+        review.decision = slot.decision;
+        return DamagedExtension(slot.name, slot.reason);
       }
     }
 
@@ -140,110 +144,89 @@ extension SavedExtensions on Store {
       final decision = review.decision;
       review.decision = null;
       if (page is ChangingExtension) {
-        if (decision == null) {
-          scheduleMicrotask(() => say(ExtensionAction.changed));
-          return;
-        }
+        if (decision == null) return scheduleMicrotask(() => say(.changed));
         if (page.choices case final choices?) {
-          await window.change(decision, dto(choices));
+          final run = runFor(page.copy);
+          final live = run?.phase == ExtensionPhaseDto.on_
+              ? run?.choices
+              : null;
+          await window.change(
+            decision,
+            choices.edit(
+              on: choices.increasesSpaceOnly(live) && live == review.saved,
+            ),
+          );
         } else {
           await window.switchRun(decision, page.on!);
         }
-        say(ExtensionAction.done);
-        return;
+        return say(.done);
       }
       if (page is CheckingExtension) {
-        if (decision == null) {
-          say(ExtensionAction.refused);
-          return;
-        }
         final expected = page.review;
         final choices = expected is IncomingExtension ? expected.choices : null;
-        if (expected is IncomingExtension &&
-            (choices == null ||
-                !window.channels.containsKey(choices.channel))) {
-          scheduleMicrotask(() => say(ExtensionAction.refused));
-          return;
+        if (decision == null ||
+            expected is IncomingExtension &&
+                !window.channels.containsKey(choices?.channel)) {
+          return scheduleMicrotask(() => say(.refused));
         }
         final installed = await window.confirm(
           decision,
-          choices == null ? null : dto(choices),
+          choices?.edit(on: page.start || choices.on_ && choices.enabled),
           expected.name,
         );
-        final success = expected is IncomingExtension
-            ? installed != null && _copyOf(installed) == expected.copy
-            : installed == null;
-        if (success && installed != null) {
-          final button = await controls(installed);
-          if (!current()) return;
-          review.decision = button;
-        }
-        say(success ? ExtensionAction.done : ExtensionAction.failed);
-        return;
+        final copy = expected is IncomingExtension ? expected.copy : null;
+        if (installed != copy) return say(.failed);
+        if (installed != null) await controls(installed);
+        return say(.done);
       }
       if (page is! LookingForExtension) return;
       final ExtensionFinding answer;
-      BigInt? button;
       if (page.remove case final copy?) {
         final result = await window.removal(copy.name, copy.digest);
-        answer = RemoveExtension(_copyOf(result.installed));
-        button = result.decision;
+        if (!current()) return;
+        answer = RemoveExtension(result.installed);
+        review.decision = result.decision;
       } else if (page.statusName case final name?) {
         final copy = await window.status(name);
-        if (copy != null) button = await controls(copy);
-        answer = copy == null
-            ? AbsentExtension(name)
-            : InstalledExtension(_copyOf(copy));
+        answer = copy == null ? AbsentExtension(name) : await controls(copy);
       } else if (review.card == null) {
-        final result = await window.settings();
-        button = result?.decision;
-        answer = result == null
-            ? const AbsentExtension(null)
-            : InstalledExtension(_copyOf(result.installed));
+        answer = await controls();
       } else {
         final original = review.card!;
         final card = first ? original : _currentCard(original);
-        if (card == null) {
-          scheduleMicrotask(() => say(ExtensionAction.chooseAgain));
-          return;
-        }
+        if (card == null) return scheduleMicrotask(() => say(.chooseAgain));
         final result = await window.inspect(card);
-        button = result.decision;
         final old = result.installed;
-        final run = window.run;
-        final previous = old != null && old == run?.copy ? run?.choices : null;
+        if (!current()) return;
+        review.decision = result.decision;
+        final previous = review.saved = result.previous;
         final channel = previous?.channel ?? card.file.key.chatIdHex;
         final pane = result.incoming.pane != null;
+        final requested = old == null || (old.pane != null) != pane;
+        final prior = previous ?? noAccess;
         answer = IncomingExtension(
-          _copyOf(result.incoming),
+          result.incoming,
           poster: (name: result.author, device: result.device),
-          installed: old == null ? null : _copyOf(old),
-          allowed: button != null,
-          choices: (
+          installed: old,
+          allowed: result.decision != null,
+          choices: prior.edit(
             channel: window.channels.containsKey(channel) ? channel : '',
-            read: !pane && (previous?.read ?? (old == null)),
-            mark: !pane && (previous?.mark ?? (old == null)),
-            pane: pane && (previous?.pane ?? (old == null)),
+            read: !pane && (requested || prior.read),
+            mark: !pane && (requested || prior.mark),
+            pane: pane && (requested || prior.pane),
           ),
         );
       }
       if (!current()) return;
-      review.decision = button;
       dispatch(ExtensionInspected(request, answer));
     } on ExtensionFailureDto catch (failure) {
-      if (dialog.page is ChangingExtension) {
-        say(ExtensionAction.failed);
-        return;
-      }
+      if (dialog.page is ChangingExtension) return say(.failed);
       say(switch (failure) {
-        ExtensionFailureDto.workerMissing => ExtensionAction.workerMissing,
-        ExtensionFailureDto.invalid => ExtensionAction.invalid,
-        ExtensionFailureDto.unavailable => ExtensionAction.unavailable,
-        ExtensionFailureDto.changed =>
-          dialog.page is CheckingExtension
-              ? ExtensionAction.refused
-              : ExtensionAction.changed,
-        ExtensionFailureDto.uncertain => ExtensionAction.failed,
+        .workerMissing => .workerMissing,
+        .invalid => .invalid,
+        .unavailable => .unavailable,
+        .changed => dialog.page is CheckingExtension ? .refused : .changed,
+        .uncertain => .failed,
       });
     } on Object {
       say(ExtensionAction.failed);

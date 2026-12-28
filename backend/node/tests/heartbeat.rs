@@ -34,7 +34,8 @@ fn run(every: Duration, test: impl AsyncFnOnce(Arc<Node>)) {
     worker::run_at(every, async {
         let node = harness::launch(&core).await;
         worker::watch(&node);
-        test(node).await;
+        test(node.clone()).await;
+        node.shutdown().await.unwrap();
     });
 }
 

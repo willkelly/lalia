@@ -131,6 +131,8 @@ pub struct Proposal {
     selection: Arc<()>,
     #[cfg(feature = "installed-extensions")]
     decision: Option<u64>,
+    #[cfg(feature = "installed-extensions")]
+    record: Option<[u8; 32]>,
 }
 
 #[cfg(feature = "highlight-trial")]
@@ -169,7 +171,7 @@ pub(crate) struct Dialog {
     #[cfg(not(feature = "installed-extensions"))]
     library: Library,
     #[cfg(feature = "installed-extensions")]
-    library: Arc<Library>,
+    pub(crate) library: Arc<Library>,
     reading: Option<Arc<()>>,
     pending: Option<Pending>,
     #[cfg(feature = "highlight-trial")]
@@ -208,7 +210,7 @@ enum Pending {
     #[cfg(feature = "installed-extensions")]
     Checking(Arc<()>),
     #[cfg(feature = "installed-extensions")]
-    Settings(u64, Details),
+    Settings(u64, Details, Option<[u8; 32]>),
     Discard(DamagedRemoval),
     #[cfg(feature = "highlight-trial")]
     Approve(Approval),
@@ -240,6 +242,10 @@ impl Dialog {
         posted_by: Option<PostedBy>,
     ) -> Proposal {
         let proposal = Proposal {
+            #[cfg(feature = "installed-extensions")]
+            record: current
+                .as_ref()
+                .and_then(|c| self.library.record_id(&c.name)),
             current,
             incoming,
             posted_by,
@@ -469,7 +475,7 @@ impl Dialog {
     pub(crate) fn confirm_damaged(
         &mut self,
         removal: &DamagedRemoval,
-        #[cfg(feature = "installed-extensions")] retire: impl FnOnce(&str),
+        #[cfg(feature = "installed-extensions")] retire: impl FnOnce(&str) -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(Pending::Discard(expected)) = self.pending.take_if(|pending| {
             matches!(pending, Pending::Discard(p) if Arc::ptr_eq(&p.selection, &removal.selection))
@@ -481,9 +487,11 @@ impl Dialog {
         }
         #[cfg(feature = "highlight-trial")]
         self.changing(&expected.name);
-        #[cfg(feature = "installed-extensions")]
-        retire(&expected.name);
-        self.library.discard(expected)
+        self.library.discard(
+            expected,
+            #[cfg(feature = "installed-extensions")]
+            retire,
+        )
     }
 
     fn take(&mut self, proposal: &Proposal) -> io::Result<(Proposal, Option<Review>)> {
@@ -497,6 +505,16 @@ impl Dialog {
         }
         if expected.posted_by != proposal.posted_by {
             return Err(io::Error::other("changed confirmation"));
+        }
+        #[cfg(feature = "installed-extensions")]
+        if expected.incoming.is_some()
+            && expected.record
+                != expected
+                    .current
+                    .as_ref()
+                    .and_then(|c| self.library.record_id(&c.name))
+        {
+            return Err(io::Error::other("permissions changed"));
         }
         // An expired saved post no longer authorizes confirmation. Keep
         // the publication checks too: teardown and verification can race

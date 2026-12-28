@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../core/protocol.dart' as chat show Row;
-import '../core/search.dart' show snippet;
 import 'calendar_time.dart' show shortDay;
 import 'ident.dart';
 import 'message_text.dart';
@@ -205,11 +204,7 @@ class _MentionsState extends State<Mentions> {
   Widget _message(chat.Row row, GlobalKey key, {required bool first}) {
     final store = widget.store;
     final state = store.state;
-    final pieces = snippet(store.messageText(row), [
-      if (row.namesMe)
-        for (final r in store.mentionNames.matches(row.text, onlyMe: true))
-          (start: r.start, end: r.end),
-    ]);
+    final pieces = store.excerpt(row);
     final reason = row.namesMe ? 'Mentioned you' : 'Replied to you';
     final who = '${state.writerName(row)} · ${state.labelName(row.chat)}';
     final when = [
@@ -265,11 +260,10 @@ class _MentionsState extends State<Mentions> {
                             for (final p in pieces)
                               TextSpan(
                                 text: p.text,
-                                style: p.marked
-                                    ? const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                      )
-                                    : null,
+                                style: TextStyle(
+                                  color: p.named ? Lalia.accent : null,
+                                  fontWeight: p.mine ? FontWeight.bold : null,
+                                ),
                               ),
                           ],
                         ),

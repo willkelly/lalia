@@ -30,9 +30,9 @@ mod session;
 #[cfg(feature = "installed-extensions")]
 pub(super) mod window;
 #[cfg(feature = "installed-extensions")]
-pub(super) use session::observe;
-#[cfg(feature = "installed-extensions")]
 pub use session::{Permission, Phase, Reason, Rights, RunStatus};
+#[cfg(feature = "installed-extensions")]
+pub(super) use session::{observe, resume_on_show};
 
 /// Only one panel may hold this session's library. Dropping it discards
 /// the pending review. Keeping it cannot keep a stopped session alive.
@@ -324,8 +324,8 @@ impl Panel {
         return self
             .changing(|dialog, _, retire| {
                 dialog.revoke();
-                retire(None);
-                Ok(Ok(()))
+                let result = retire(None, &|| dialog.library.revoke_all());
+                Ok(result.map_err(ChangeError::Uncertain))
             })
             .map_err(ChangeError::into_io);
         #[cfg(not(feature = "installed-extensions"))]
@@ -343,8 +343,9 @@ impl Panel {
         #[cfg(feature = "installed-extensions")]
         return self
             .changing(|dialog, _, retire| {
+                let library = dialog.library.clone();
                 Ok(dialog
-                    .confirm_damaged(removal, |name| retire(Some(name)))
+                    .confirm_damaged(removal, |name| retire(Some(name), &|| library.forget(name)))
                     .map_err(Into::into))
             })
             .map_err(ChangeError::into_io);
@@ -374,15 +375,15 @@ impl Panel {
         &self,
         select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
     ) -> Result<Option<Details>, ChangeError> {
-        self.apply_with(|dialog| select(dialog), |_, _, _| Ok(()))
+        self.apply_with(select, None).map(|(copy, _)| copy)
     }
 
     #[cfg(feature = "installed-extensions")]
     fn apply_with(
         &self,
-        select: impl FnOnce(&mut Dialog) -> io::Result<Proposal>,
-        installed: impl FnOnce(&Dialog, &SessionRuntime, &Details) -> io::Result<()>,
-    ) -> Result<Option<Details>, ChangeError> {
+        select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
+        choices: Option<super::extension_window::ExtensionChoicesDto>,
+    ) -> Result<(Option<Details>, Option<Permission>), ChangeError> {
         let available = |rt: &SessionRuntime| {
             live(rt)?;
             if rt.extensions.as_ref().unwrap().recovering() {
@@ -390,38 +391,63 @@ impl Panel {
             }
             Ok(())
         };
-        let (copy, check) = self.changing(|dialog, rt, retire| {
+        let (copy, check, grant) = self.changing(|dialog, rt, retire| {
             let proposal = select(dialog)?;
-            let mut accepted = false;
+            if choices.is_some() && proposal.incoming.is_none() {
+                return Err(io::Error::other("expected an installation"));
+            }
+            let library = dialog.library.clone();
+            let mut grant = None;
             let check = dialog.confirm(&proposal, || {
                 available(rt)?;
-                accepted = true;
+                if let Some(choices) = &choices {
+                    grant = Some(choices.validate(rt, proposal.incoming.as_ref())?);
+                }
                 if let Some(slot) = proposal.incoming.as_ref().or(proposal.current.as_ref()) {
-                    retire(Some(&slot.name));
+                    retire(Some(&slot.name), &|| {
+                        if proposal.incoming.is_none()
+                            || proposal
+                                .current
+                                .as_ref()
+                                .is_some_and(|old| !library.matches(old))
+                        {
+                            library.forget(&slot.name)?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(ChangeError::Uncertain)?;
                 }
                 Ok(())
             });
-            let check = if accepted {
-                check.map_err(ChangeError::after_stop)
-            } else {
-                check
-            };
-            Ok(check.map(|check| (proposal.incoming, check)))
+            Ok(check.map(|check| (proposal.incoming, check, grant)))
         })?;
-        if let Some(check) = check {
+        let permission = if let Some(check) = check {
             let expected = copy
                 .as_ref()
                 .ok_or_else(|| ChangeError::Check(io::Error::other("missing copy")))?;
             let checked = check.run().map_err(ChangeError::after_stop)?;
             self.with(|dialog, rt| {
-                Ok(dialog
-                    .publish(checked, || available(rt))
-                    .map_err(ChangeError::after_stop)
-                    .and_then(|()| installed(dialog, rt, expected).map_err(ChangeError::Uncertain)))
+                let publish = dialog
+                    .publish(checked, || {
+                        if grant.as_ref().is_some_and(|(_, access)| !access.current()) {
+                            return Err(io::Error::other("access changed during installation"));
+                        }
+                        available(rt)
+                    })
+                    .map_err(ChangeError::after_stop);
+                Ok(publish.and_then(|()| {
+                    match grant {
+                        Some(grant) => self.save(dialog, rt, grant, expected).map(Some),
+                        None => dialog.library.forget(&expected.name).map(|()| None),
+                    }
+                    .map_err(ChangeError::Uncertain)
+                }))
             })
-            .map_err(ChangeError::Check)??;
-        }
-        Ok(copy)
+            .map_err(ChangeError::Check)??
+        } else {
+            None
+        };
+        Ok((copy, permission))
     }
 
     #[cfg(not(any(feature = "highlight-trial", feature = "installed-extensions")))]

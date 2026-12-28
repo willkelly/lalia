@@ -180,7 +180,7 @@ impl Two {
 
     /// The other person clicks on Download, once the message is there.
     fn want(&mut self, key: &FileKeyDto) {
-        while !do_want_file(self.b, key.clone(), Some(self.to())).unwrap() {
+        while !wait(do_want_file(self.b, key.clone(), Some(self.to()))).unwrap() {
             let next = next_frame(self.b, self.seen[1]);
             let frame = self
                 .run
@@ -453,7 +453,7 @@ fn a_lost_copy_is_replaced_by_the_file_in_its_place() {
         folder: two.path("saved").to_str().unwrap().into(),
         is_own: false,
     };
-    assert!(do_want_file(two.a, key.clone(), Some(saved)).unwrap());
+    assert!(wait(do_want_file(two.a, key.clone(), Some(saved))).unwrap());
     two.state(0, &key, FileStateDto::Saved);
     two.restart_after(|dir| fs::remove_dir_all(dir.join("a/lalia.sqlite3-files")).unwrap());
     two.want(&key);
@@ -842,7 +842,7 @@ fn the_sender_plays_and_saves_it_from_its_place() {
         );
     }
 
-    assert!(do_want_file(two.a, key.clone(), Some(two.to())).unwrap());
+    assert!(wait(do_want_file(two.a, key.clone(), Some(two.to()))).unwrap());
     two.state(0, &key, FileStateDto::Saved);
     let saved = fs::read(two.dir.path().join("got/film.mp4")).unwrap();
     assert!(saved == bytes, "something else was saved");

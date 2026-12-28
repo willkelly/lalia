@@ -2,15 +2,53 @@ part of 'model.dart';
 
 // doc/design/extension-dialog.md and doc/design/extension-bridge.md.
 // No selection, path, review or permission goes into saved window state.
-typedef ExtensionCopy = ({
-  String name,
-  String publisher,
-  String digest,
-  int bytes,
-  String? pane,
-});
+typedef ExtensionCopy = ExtensionCopyDto;
 typedef ExtensionPoster = ({String name, String device});
-typedef ExtensionChoices = ({String channel, bool read, bool mark, bool pane});
+typedef ExtensionChoices = ExtensionChoicesDto;
+const noAccess = ExtensionChoices(
+  channel: '',
+  read: false,
+  mark: false,
+  pane: false,
+  spaceMb: 50,
+  on_: false,
+);
+
+extension ExtensionWaiting on ExtensionPhaseDto {
+  String? get waitingReason => switch (this) {
+    ExtensionPhaseDto.waitingHistory => 'This channel is catching up.',
+    ExtensionPhaseDto.waitingOpen =>
+      'Open this pane or its channel to start the extension.',
+    _ => null,
+  };
+}
+
+extension ExtensionLimits on ExtensionChoices {
+  bool get enabled => pane || read && mark;
+  bool get validSpace => spaceMb > 0 && spaceMb <= 0xffffffff;
+  bool get valid => channel.isNotEmpty && validSpace;
+  bool increasesSpaceOnly(ExtensionChoices? old) =>
+      old != null &&
+      old.on_ &&
+      old.pane &&
+      spaceMb > old.spaceMb &&
+      edit(on: true) == old.edit(spaceMb: spaceMb);
+  ExtensionChoices edit({
+    String? channel,
+    bool? read,
+    bool? mark,
+    bool? pane,
+    int? spaceMb,
+    bool? on,
+  }) => ExtensionChoices(
+    channel: channel ?? this.channel,
+    read: read ?? this.read,
+    mark: mark ?? this.mark,
+    pane: pane ?? this.pane,
+    spaceMb: spaceMb ?? this.spaceMb,
+    on_: on ?? on_,
+  );
+}
 
 // A restored place is only a name. The live, verified copy must match
 // the entire key before the host supplies a drawing.
@@ -35,20 +73,25 @@ PanePage? _extensionPage(String key, List<Item> items) {
 }
 
 class ExtensionDialog extends Dialog {
-  ExtensionDialog._(this.page, this.fromSettings)
-    : request = Object(),
-      details = false;
-  ExtensionDialog._toggle(ExtensionDialog old)
-    : page = old.page,
-      fromSettings = old.fromSettings,
-      request = old.request,
-      details = !old.details;
+  ExtensionDialog._(
+    this.page,
+    this.fromSettings, {
+    Object? token,
+    this.details = false,
+  }) : request = token ?? Object();
 
   final ExtensionPage page;
   @override
   final bool fromSettings;
   final Object request;
   final bool details;
+
+  // An edit expires the previous buttons but keeps the field and selection.
+  ExtensionCopy? get copy => switch (page) {
+    IncomingExtension(:final copy) || InstalledExtension(:final copy) => copy,
+    _ => null,
+  };
+  Object get screen => copy ?? request;
 
   @override
   Map<String, Object?> toJson() => {
@@ -64,12 +107,7 @@ sealed class ExtensionPage {
 }
 
 class LookingForExtension extends ExtensionPage {
-  const LookingForExtension([this.remove])
-    : statusName = null,
-      super('looking');
-  const LookingForExtension.status(this.statusName)
-    : remove = null,
-      super('looking');
+  const LookingForExtension({this.remove, this.statusName}) : super('looking');
   final ExtensionCopy? remove;
   final String? statusName;
 }
@@ -100,6 +138,7 @@ class IncomingExtension extends ExtensionReview {
   @override
   String get name => copy.name;
 
+  bool get canConfirm => allowed && matches && choices?.valid != false;
   bool get matches =>
       installed == null ||
       installed!.name == copy.name && installed!.publisher == copy.publisher;
@@ -112,7 +151,7 @@ class RemoveExtension extends ExtensionReview {
   String get name => copy.name;
 }
 
-enum ExtensionDamage { invalid, wrongName, tooLarge, unreadable }
+typedef ExtensionDamage = ExtensionDamageDto;
 
 class DamagedExtension extends ExtensionReview {
   const DamagedExtension(this.name, this.reason) : super('damaged');
@@ -122,13 +161,16 @@ class DamagedExtension extends ExtensionReview {
 }
 
 class CheckingExtension extends ExtensionPage {
-  const CheckingExtension(this.review) : super('checking');
+  const CheckingExtension(this.review, {this.start = false})
+    : super('checking');
   final ExtensionReview review;
+  final bool start;
 }
 
 class InstalledExtension extends ExtensionFinding {
-  const InstalledExtension(this.copy) : super('installed off');
+  const InstalledExtension(this.copy, [this.edit]) : super('installed off');
   final ExtensionCopy copy;
+  final ExtensionChoices? edit;
 }
 
 class ChangingExtension extends ExtensionPage {
@@ -154,11 +196,10 @@ enum ExtensionFailure {
 }
 
 class ExtensionProblem extends ExtensionPage {
-  const ExtensionProblem(bool changed, {this.statusName})
-    : reason = changed ? ExtensionFailure.changed : ExtensionFailure.uncertain,
-      super(changed ? 'changed meanwhile' : 'failed');
-  const ExtensionProblem.refusal(this.reason, {this.statusName})
-    : super('failed');
+  const ExtensionProblem(this.reason, [this.statusName])
+    : super(
+        reason == ExtensionFailure.changed ? 'changed meanwhile' : 'failed',
+      );
   final ExtensionFailure reason;
   final String? statusName;
   bool get changed => reason == ExtensionFailure.changed;
@@ -197,6 +238,8 @@ enum ExtensionAction {
   close,
   details,
   confirm,
+  installOn,
+  save,
   showInstalled,
   removal,
   turnOn,
@@ -224,15 +267,13 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
   void show(ExtensionPage page) =>
       s.dialog = ExtensionDialog._(page, fromSettings);
   if (event is OpenExtensionSettings && s.dialog is SettingsDialog) {
-    show(const LookingForExtension.status(null));
-    return;
+    return show(const LookingForExtension());
   }
   if (event is OpenExtension) {
     if (s.dialog != null) return;
     s.drawerOpen = false;
     s.jump = null;
-    show(const LookingForExtension());
-    return;
+    return show(const LookingForExtension());
   }
   final d = s.dialog;
   if (d is! ExtensionDialog ||
@@ -254,109 +295,76 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
           ),
         );
       } else if (page is InstalledExtension) {
-        show(ChangingExtension(page.copy, choices, null));
+        if (page.copy.pane != null) {
+          show(InstalledExtension(page.copy, choices.edit(on: false)));
+        } else if (choices.valid) {
+          show(ChangingExtension(page.copy, choices.edit(on: false), null));
+        }
       }
     case ExtensionInspected(:final review):
       if (page is! LookingForExtension) return;
-      if (page.remove case final expected?) {
-        if (review is! RemoveExtension || review.copy != expected) {
-          show(const ExtensionProblem(true));
-          return;
-        }
+      if (page.remove case final expected?
+          when review is! RemoveExtension || review.copy != expected) {
+        return show(const ExtensionProblem(ExtensionFailure.changed));
       }
       show(review);
     case ExtensionDecision(:final action):
-      switch (action) {
-        case ExtensionAction.close:
+      final lookup = page is LookingForExtension ? page.statusName : null;
+      switch ((action, page)) {
+        case (.close, _):
           _toChats(s);
-        case ExtensionAction.details:
-          if (page is IncomingExtension ||
-              page is RemoveExtension ||
-              page is InstalledExtension) {
-            s.dialog = ExtensionDialog._toggle(d);
+        case (.details, _) when d.copy != null || page is RemoveExtension:
+          s.dialog = ExtensionDialog._(
+            page,
+            fromSettings,
+            token: d.request,
+            details: !d.details,
+          );
+        case (.installOn, IncomingExtension p)
+            when p.installed == null && p.choices?.enabled == true:
+          if (p.canConfirm) show(CheckingExtension(p, start: true));
+        case (.confirm, ExtensionReview p):
+          if (p is IncomingExtension && !p.canConfirm) return;
+          show(CheckingExtension(p));
+        case (.save, InstalledExtension(:final copy, edit: final c?)):
+          if (c.valid) show(ChangingExtension(copy, c, null));
+        case (.turnOn || .turnOff, InstalledExtension(:final copy, edit: null)):
+          show(ChangingExtension(copy, null, action == ExtensionAction.turnOn));
+        case (.showInstalled, IncomingExtension(:final installed?)):
+          show(LookingForExtension(statusName: installed.name));
+        case (.removal, InstalledExtension(:final copy)):
+          show(LookingForExtension(remove: copy));
+        case (.again, ExtensionProblem p)
+            when p.reason != ExtensionFailure.chooseAgain:
+          show(LookingForExtension(statusName: p.statusName));
+        case (.refused, CheckingExtension()):
+          show(const ExtensionProblem(.changed));
+        case (.invalid, LookingForExtension()):
+          show(const ExtensionProblem(.invalid));
+        case (.chooseAgain, LookingForExtension()):
+          show(const ExtensionProblem(.chooseAgain));
+        case (.workerMissing, LookingForExtension() || CheckingExtension()):
+          show(ExtensionProblem(.workerMissing, lookup));
+        case (.unavailable, LookingForExtension() || CheckingExtension()):
+          show(ExtensionProblem(.unavailable, lookup));
+        // Once confirmed, the change may already be on disk.
+        case (.changed || .failed, ChangingExtension(:final copy)):
+          show(ExtensionProblem(.uncertain, copy.name));
+        case (.changed || .failed, CheckingExtension(:final review)):
+          show(ExtensionProblem(.uncertain, review.name));
+        case (.failed, LookingForExtension()):
+          show(ExtensionProblem(.uncertain, lookup));
+        case (.changed, _) when page is! ExtensionProblem:
+          show(ExtensionProblem(.changed, lookup));
+        case (.done, ChangingExtension(:final copy)):
+          show(LookingForExtension(statusName: copy.name));
+        case (.done, CheckingExtension(:final review)):
+          if (review is IncomingExtension) {
+            return show(InstalledExtension(review.copy));
           }
-        case ExtensionAction.confirm:
-          if (page is! ExtensionReview) return;
-          if (page is IncomingExtension && (!page.allowed || !page.matches)) {
-            return;
-          }
-          if (page is IncomingExtension && page.choices?.channel == '') return;
-          show(CheckingExtension(page));
-        case ExtensionAction.turnOn:
-        case ExtensionAction.turnOff:
-          if (page is InstalledExtension) {
-            show(
-              ChangingExtension(
-                page.copy,
-                null,
-                action == ExtensionAction.turnOn,
-              ),
-            );
-          }
-        case ExtensionAction.showInstalled:
-          if (page case IncomingExtension(:final installed?)) {
-            show(LookingForExtension.status(installed.name));
-          }
-        case ExtensionAction.removal:
-          if (page is InstalledExtension) show(LookingForExtension(page.copy));
-        case ExtensionAction.again:
-          if (page is ExtensionProblem &&
-              page.reason != ExtensionFailure.chooseAgain) {
-            show(LookingForExtension.status(page.statusName));
-          }
-        case ExtensionAction.refused:
-          if (page is CheckingExtension) show(const ExtensionProblem(true));
-        case ExtensionAction.invalid:
-          if (page is LookingForExtension) {
-            show(const ExtensionProblem.refusal(ExtensionFailure.invalid));
-          }
-        case ExtensionAction.chooseAgain:
-          if (page is LookingForExtension) {
-            show(const ExtensionProblem.refusal(ExtensionFailure.chooseAgain));
-          }
-        case ExtensionAction.workerMissing:
-        case ExtensionAction.unavailable:
-          if (page is LookingForExtension || page is CheckingExtension) {
-            show(
-              ExtensionProblem.refusal(
-                action == ExtensionAction.workerMissing
-                    ? ExtensionFailure.workerMissing
-                    : ExtensionFailure.unavailable,
-                statusName: page is LookingForExtension
-                    ? page.statusName
-                    : null,
-              ),
-            );
-          }
-        case ExtensionAction.changed:
-        case ExtensionAction.failed:
-          // Once confirmed, the change may already be on disk.
-          if (page is ChangingExtension) {
-            show(ExtensionProblem(false, statusName: page.copy.name));
-          } else if (page is CheckingExtension) {
-            show(ExtensionProblem(false, statusName: page.review.name));
-          } else if (page is LookingForExtension) {
-            show(
-              ExtensionProblem(
-                action == ExtensionAction.changed,
-                statusName: page.statusName,
-              ),
-            );
-          } else if (action == ExtensionAction.changed &&
-              page is! ExtensionProblem) {
-            show(const ExtensionProblem(true));
-          }
-        case ExtensionAction.done:
-          if (page is ChangingExtension) {
-            show(LookingForExtension.status(page.copy.name));
-            return;
-          }
-          if (page is! CheckingExtension) return;
-          if (page.review case IncomingExtension(:final copy)) {
-            show(InstalledExtension(copy));
-          } else {
-            s.dialog = null;
-          }
+          s.dialog = null;
+        default:
+          return;
       }
   }
 }

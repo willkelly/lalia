@@ -89,6 +89,67 @@ impl Read<'_> {
 }
 
 impl Snapshot<'_> {
+    /// Approximate signed bytes of the admitted App winners. The package is
+    /// inside the operation. This accounting read grants no authority and
+    /// never replaces verification when an original is actually used.
+    pub fn app_space(
+        &self,
+        local: DeviceId,
+        package: &[u8],
+        everyone: bool,
+        active: impl Fn() -> bool,
+    ) -> Result<(u64, u64)> {
+        use crate::original;
+        use lalia_proto::app::{Read, read};
+        // Newer and malformed entries have a notice instead of an
+        // ordinary item. Walk the two disjoint App ranges once each.
+        macro_rules! winners {
+            ($index:literal, $item:literal) => {
+                concat!(
+                    "SELECT ",
+                    original::content_columns!(),
+                    ",ifnull(r.size,0),e.device=?3 FROM entries e INDEXED BY ",
+                    $index,
+                    " LEFT JOIN sync_records r ON r.record_no=e.record
+                      WHERE e.chat=?1 AND e.feature=?2 AND (?4 OR e.device=?3)
+                        AND e.nr>=1 AND e.mark=0 AND e.item ",
+                    $item
+                )
+            };
+        }
+        let mut stmt = self.db.prepare(concat!(
+            winners!("idx_entries_ordinary", "IS NULL"),
+            " UNION ALL ",
+            winners!("idx_entries_item", "IS NOT NULL")
+        ))?;
+        let mut rows = stmt.query(params![
+            crate::names::find(self.db, self.chat.as_bytes())?,
+            FeatureLabel::App.to_tag(),
+            crate::names::find(self.db, local.as_bytes())?,
+            everyone,
+        ])?;
+        let (mut own, mut total) = (0u64, 0u64);
+        while let Some(row) = rows.next()? {
+            ensure!(active(), "App count cancelled");
+            let mine = row.get::<_, Option<bool>>(8)?.unwrap_or(false);
+            let bytes = original::content(self.db, row, 0)?;
+            let charge = match bytes.as_deref().map(read) {
+                Some(Read::Known(op)) => op.package == package,
+                // Until repair or upgrade, every local package accounts
+                // for these bytes. Never guess a foreign package.
+                _ => mine,
+            };
+            if charge {
+                let size = crate::schema::read_u64(row, 7)?;
+                total = total.checked_add(size).context("App space overflow")?;
+                if mine {
+                    own += size;
+                }
+            }
+        }
+        Ok((own, total))
+    }
+
     /// Entries in arrival order, including backdated ones. Charge every
     /// feature against the limit. These are lookup keys, not verified rows.
     /// Only extend an earlier read while its history token holds.

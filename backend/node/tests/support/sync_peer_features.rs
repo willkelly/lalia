@@ -1714,6 +1714,7 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
                     author,
                     entry,
                     recipients,
+                    mentioned,
                     view,
                     ..
                 } = row
@@ -1737,6 +1738,8 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
                     let expected =
                         edit.map(|(nr, ids)| (i64::try_from(*nr).unwrap(), ids.contains(&local)));
                     assert_eq!(*recipients, expected);
+                    let visible = !m.withdrawn && matches!(m.author, AuthorId::Member(_));
+                    assert_eq!(mentioned.as_ref(), m.signed.as_ref().filter(|_| visible));
                 }
                 received |= id.device != device.own;
             }

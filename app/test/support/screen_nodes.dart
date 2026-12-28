@@ -68,11 +68,10 @@ class SeenCore
   final _open = <int, String>{};
   var _calls = 0;
 
-  /// How often the app asked for something, or saved something.
-  int get asked => _asks;
-  var _asks = 0;
+  /// Commands and direct calls, in the order the app made them.
+  final asked = <String>[];
 
-  /// What it asked the node to do, by name and in order.
+  /// Just the commands sent through [send].
   final commands = <String>[];
 
   /// Every post, on both devices. The read answers identify the actual
@@ -258,7 +257,7 @@ class SeenCore
   void send(Command command, int seq) {
     if (command.op == 'submit') _posts[seq] = command;
     _open[seq] = command.op;
-    _asks++;
+    asked.add(command.op);
     commands.add(command.op);
     // Older and newer pages of a chat are asked for with more than its name.
     if (command case Command(
@@ -270,9 +269,9 @@ class SeenCore
     real.run(() => inner.send(command, seq));
   }
 
-  Future<T> _call<T>(Future<T> Function() run) {
+  Future<T> _call<T>(String name, Future<T> Function() run) {
     _calls++;
-    _asks++;
+    asked.add(name);
     return real.run(
       () => run().whenComplete(() {
         _calls--;
@@ -288,15 +287,15 @@ class SeenCore
   Future<FoundPage?> findMessages(
     SearchQuestion question, {
     required bool more,
-  }) => _call(() => inner.findMessages(question, more: more));
+  }) => _call('findMessages', () => inner.findMessages(question, more: more));
 
   @override
   Future<int?> unreadMentions(int revision) =>
-      _call(() => inner.unreadMentions(revision));
+      _call('unreadMentions', () => inner.unreadMentions(revision));
 
   @override
   Future<void> markEditsSeen(List<Row> rows) =>
-      _call(() => inner.markEditsSeen(rows));
+      _call('markEditsSeen', () => inner.markEditsSeen(rows));
 
   @override
   Future<MentionPage?> mentions(
@@ -304,21 +303,29 @@ class SeenCore
     int number, {
     required bool open,
     int? after,
-  }) => _call(() => inner.mentions(revision, number, open: open, after: after));
+  }) => _call(
+    'mentions',
+    () => inner.mentions(revision, number, open: open, after: after),
+  );
 
   @override
-  Future<List<SavedDraft>> loadDrafts() => _call(inner.loadDrafts);
+  Future<List<SavedDraft>> loadDrafts() =>
+      _call('loadDrafts', inner.loadDrafts);
 
   @override
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts) =>
-      _call(() => inner.saveDrafts(chat, drafts));
+      _call('saveDrafts', () => inner.saveDrafts(chat, drafts));
 
   @override
-  Future<List<int>?> loadSettings() => _call(inner.loadSettings);
+  Future<List<int>?> loadSettings() =>
+      _call('loadSettings', inner.loadSettings);
 
   @override
   Future<void> saveSettings(List<int> settings, {required bool keepOld}) =>
-      _call(() => inner.saveSettings(settings, keepOld: keepOld));
+      _call(
+        'saveSettings',
+        () => inner.saveSettings(settings, keepOld: keepOld),
+      );
 
   @override
   Future<bool> settled([Future<void> Function()? last]) {
@@ -327,7 +334,7 @@ class SeenCore
     _answerNotes();
     // It stays open if something could not be saved. Otherwise it ends, and
     // what the notes send again meanwhile gets its answer too.
-    return _call(() async {
+    return _call('settled', () async {
       var ends = false;
       try {
         return ends = await inner.settled(last);

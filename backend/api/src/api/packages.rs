@@ -1,5 +1,5 @@
-//! Local files for the disposable desktop trial. No activation on opening,
-//! no saved grants. Only the reviewed example may enter the worker.
+//! Local files for the disposable desktop trial. Only a reviewed example
+//! may enter the worker.
 #[cfg(feature = "highlight-trial")]
 use lalia_highlight_desktop::Worker;
 use lalia_release::package::{self, Package};
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
 pub mod dialog;
+#[cfg(feature = "installed-extensions")]
+pub(crate) mod permissions;
 pub mod recovery;
 
 #[cfg(test)]
@@ -277,6 +279,10 @@ impl Library {
         let mut tmp = NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(&review.bytes)?;
         tmp.as_file().sync_all()?;
+        #[cfg(feature = "installed-extensions")]
+        if previous.is_none() {
+            self.forget(review.details().name)?;
+        }
         live()?;
         review.current()?;
         if previous.is_some() {

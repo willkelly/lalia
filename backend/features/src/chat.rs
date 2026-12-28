@@ -89,7 +89,7 @@ pub struct ChatItemState {
     pub deleted: bool,
     pub reactions: BTreeMap<String, BTreeSet<AuthorId>>,
     pub attachments: Vec<AttachmentRef>,
-    pub mentions: Vec<MemberId>,
+    pub mentions: Option<Vec<MemberId>>,
     pub edit_mentions: Option<(i64, Vec<MemberId>)>,
     /// The post has a part, or got a change, that this version cannot show.
     pub post_newer: bool,
@@ -417,10 +417,9 @@ impl FeatureDef for ChatFeature {
                 Some(origin) => origin.files(),
                 None => attachments.clone().unwrap_or_default(),
             },
-            mentions: (mentioned_member_ids.iter().flatten())
-                .take(MENTION_LIMIT)
-                .copied()
-                .collect(),
+            mentions: mentioned_member_ids
+                .as_ref()
+                .map(|ids| ids.iter().take(MENTION_LIMIT).copied().collect()),
             edit_mentions: None,
             poll: poll
                 .as_ref()
@@ -522,10 +521,20 @@ impl FeatureDef for ChatFeature {
         (!state.deleted).then(|| Recipients {
             role: Self::EDIT,
             creator: state.creator,
-            original: state.mentions.contains(&me),
+            original: state.mentions.as_ref().is_some_and(|ids| ids.contains(&me)),
             version: *nr,
             named: ids.contains(&me),
         })
+    }
+
+    fn mentioned(state: &Self::State) -> Option<&[MemberId]> {
+        if state.deleted || matches!(state.creator, AuthorId::Device(_)) {
+            None
+        } else if state.edited {
+            state.edit_mentions.as_ref().map(|(_, ids)| ids.as_slice())
+        } else {
+            state.mentions.as_deref()
+        }
     }
 
     fn show(state: &Self::State, local_author: Option<AuthorId>) -> ItemRowView {
@@ -549,7 +558,7 @@ impl FeatureDef for ChatFeature {
             reactions,
             post_nr: state.post_nr.max(0) as u64,
             files: state.attachments.clone(),
-            mentions_me: (state.mentions.iter())
+            mentions_me: (state.mentions.iter().flatten())
                 .any(|&m| local_author == Some(AuthorId::Member(m))),
             newer: !state.deleted
                 && (state.post_newer || state.text_newer || !state.poll_newer.is_empty()),

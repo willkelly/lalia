@@ -765,19 +765,19 @@ pub fn do_check_folder_picks(
 /// Get these files, those of one folder together. Of a file that is here in
 /// another version, the new one comes beside it. What is not `Good` in the
 /// answer is not fetched.
-pub fn do_get_folder_files(
+pub async fn do_get_folder_files(
     session_id: u64,
     picks: Vec<FolderPickDto>,
 ) -> Result<Vec<FolderPickStateDto>, ApiError> {
     let rt = get_session(session_id)?;
     let picks = picks.into_iter().map(pick).collect::<Result<_, _>>()?;
-    let states = runtime().block_on(rt.node.get_folder_files(picks));
+    let states = rt.node.get_folder_files(picks).await;
     let states = states.map_err(|e| format!("{e:#}"))?;
     Ok(states.into_iter().map(Into::into).collect())
 }
 
 /// Follow a folder, or one inside it.
-pub fn do_follow_folder(
+pub async fn do_follow_folder(
     session_id: u64,
     share: String,
     path: String,
@@ -785,7 +785,7 @@ pub fn do_follow_folder(
 ) -> Result<(), ApiError> {
     let rt = get_session(session_id)?;
     let followed = rt.node.follow_folder(share_key(&share)?, path, only_later);
-    Ok(runtime().block_on(followed).map_err(|e| format!("{e:#}"))?)
+    Ok(followed.await.map_err(|e| format!("{e:#}"))?)
 }
 
 /// Saved files stay.
@@ -808,9 +808,9 @@ pub fn do_mark_folders_seen(session_id: u64, lists: Vec<ListSeenDto>) -> Result<
 }
 
 /// So much can be saved in the usual folder. None if its disk does not say.
-pub fn do_folder_room(session_id: u64) -> Result<Option<u64>, ApiError> {
+pub async fn do_folder_room(session_id: u64) -> Result<Option<u64>, ApiError> {
     let rt = get_session(session_id)?;
-    Ok(runtime().block_on(rt.node.folder_room()))
+    Ok(rt.node.folder_room().await)
 }
 
 /// Lalia saves files in `downloads`. Its own folders are looked through once

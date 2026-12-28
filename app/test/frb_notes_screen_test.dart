@@ -59,7 +59,8 @@ void main() {
         key: key,
         disposeAtEnd: false,
       );
-      await until(store, (s) => s.activeChat == _general);
+      await until(store, (s) => s.activeChat != null);
+      expect(store.state.activeChat, _general);
       await tester.pumpAndSettle();
       await tester.tap(await headerAction(tester, _general, 'notes'));
       await until(store, (s) => s.dialog is NotesDialog);
@@ -163,8 +164,7 @@ void main() {
 
     // Half a sentence is saved when the window closes.
     await tester.enterText(field, 'Shopping\nmilk 🥛\nand br');
-    await traceWait(closeWindow(alice, () async {}));
-    mine.dispose();
+    expect(await closeForRestart(mine), isTrue);
     final again = await traceWait(
       FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
     );

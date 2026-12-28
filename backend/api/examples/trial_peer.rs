@@ -251,6 +251,7 @@ fn row(r: &ItemRowDto) -> String {
         reply_to: None,
         names_me: false,
         mention_version: None,
+        mentioned_member_ids: None,
         answers_me: false,
         reactions: Vec::new(),
         outside: None,
@@ -502,7 +503,7 @@ impl Peer {
             folder: folder.to_owned(),
             is_own: false,
         });
-        match do_want_file(self.session, key, to).map_err(err)? {
+        match wait(do_want_file(self.session, key, to)).map_err(err)? {
             true => Ok("null".to_owned()),
             false => Err("the message is not here or has no such file".to_owned()),
         }
@@ -592,9 +593,11 @@ impl Peer {
             }
             ["share-folder", op] => Self::committed(do_share_folder(id, own(op))),
             ["stop-folder", share, op] => Self::committed(do_stop_folder(id, own(share), own(op))),
-            ["follow-folder", share] => do_follow_folder(id, own(share), String::new(), false)
-                .map(|()| "null".to_owned())
-                .map_err(err),
+            ["follow-folder", share] => {
+                wait(do_follow_folder(id, own(share), String::new(), false))
+                    .map(|()| "null".to_owned())
+                    .map_err(err)
+            }
             ["files", chat] => Ok(list(read_files(id, chat)?.iter().map(file))),
             ["bulk", chat, prefix, count] => {
                 let mut last = None;

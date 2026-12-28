@@ -141,6 +141,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     client_id: None,
                     delivered: false,
                     recipients: None,
+                    mentioned: None,
                 },
                 r.get(16)?,
             ))
@@ -203,7 +204,8 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 let now =
                     (made.as_ref()).is_some_and(|p| ordinary::needs_no_row(&entry, &item_key, p));
                 let place = entry.stamp_ms;
-                let view = made.map_or_else(|| unread_view(&entry), |p| p.view);
+                let (view, mentioned) =
+                    made.map_or_else(|| (unread_view(&entry), None), |p| (p.view, p.mentioned));
                 raw.push((
                     at,
                     WindowRow::Item {
@@ -215,6 +217,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         client_id: None,
                         delivered: false,
                         recipients: None,
+                        mentioned,
                     },
                     now,
                 ));
@@ -275,6 +278,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 entry: primary_id,
                 ref mut client_id,
                 ref mut recipients,
+                ref mut mentioned,
                 place,
                 ..
             } => {
@@ -306,6 +310,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         primary_id,
                         local_author,
                         recipients,
+                        mentioned,
                     )),
                     (None, None) => None,
                 };
@@ -414,6 +419,7 @@ fn check_item(
     primary: Option<(DeviceId, EventId)>,
     local_author: Option<AuthorId>,
     recipients: &mut Option<(i64, bool)>,
+    mentioned: &mut Option<Vec<MemberId>>,
 ) -> Result<std::result::Result<bool, Failure>> {
     let differs = Ok(Err((primary, DIFFERS)));
     let history = match reader.load(registry, chat, label, item_key, None) {
@@ -445,6 +451,7 @@ fn check_item(
                 && Some((p.primary.device, p.primary.event)) == primary =>
         {
             *recipients = p.recipients.map(|r| (r.version, r.named));
+            *mentioned = p.mentioned;
             Ok(Ok(delivered))
         }
         _ => differs,

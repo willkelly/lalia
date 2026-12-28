@@ -79,7 +79,7 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
     },
     deed: (w, d, press) async {
       final on = w.pick(_spoilers(d, open: !open));
-      final text = d.held.text(on.line)!, asked = d.core.asked;
+      final text = d.held.text(on.line)!, asked = [...d.core.asked];
       w.note(
         '${d.name}: ${open ? 'open' : 'hide'} spoiler ${on.which + 1} of '
         '"$text"${key == null ? '' : ' by ${key.debugName}'}',
@@ -94,7 +94,9 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
       expect(
         d.core.asked,
         asked,
-        reason: 'nobody else hears that a spoiler is turned',
+        reason:
+            'nobody else hears that a spoiler is turned; '
+            'extra calls: ${d.core.asked.skip(asked.length).join(', ')}',
       );
       expect(
         w.tester.getSemantics(button(d as Windowed, on)).label,

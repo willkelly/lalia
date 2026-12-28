@@ -1498,7 +1498,7 @@ fn fetch(
         folder,
         is_own: false,
     };
-    assert!(do_want_file(session, key, Some(to)).unwrap());
+    assert!(lalia_api::api::wait(do_want_file(session, key, Some(to))).unwrap());
     let mut last = None;
     let came = block_on(async {
         let mut seen = 0;

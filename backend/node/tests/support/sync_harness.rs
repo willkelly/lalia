@@ -134,10 +134,9 @@ impl Transport for ManualRoute {
     }
 
     fn opener(&self) -> Arc<dyn Opener> {
-        self.transport
-            .as_ref()
-            .expect("a history of Links")
-            .opener()
+        // A manual history never signals closure. The endpoint supplies
+        // the ordinary one-shot opener even before the first Link.
+        self.transport.as_deref().unwrap_or(&self.endpoint).opener()
     }
 
     fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {

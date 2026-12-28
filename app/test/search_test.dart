@@ -11,6 +11,7 @@ import 'package:lalia/core/outside.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/search.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/theme.dart' show Lalia;
 
 import 'support/app.dart';
 
@@ -55,6 +56,7 @@ class _Core implements SearchingCore, WriterNames {
     List<Row> rows = const [],
     String? alert,
     Map<String, String?>? writers,
+    String? me,
   }) => _out.add(
     // Named attachments belong to the native snapshot. The JSON trial
     // protocol only carries the older single file offer.
@@ -62,6 +64,11 @@ class _Core implements SearchingCore, WriterNames {
       rev: rev,
       networkId: 'a' * 64,
       localEndpoint: 'b' * 64,
+      networkMembers: me == null ? null : {'b' * 64: me},
+      networkNames: {
+        if (me != null)
+          'b' * 64: NetworkName.fromJson({'account': me, 'self_name': 'Me'}),
+      },
       defaultChat: generalChannel.id,
       chats: [
         generalChannel,
@@ -237,7 +244,7 @@ void main() {
   ) async {
     final core = _Core();
     final search = await pumpApp(tester, core: core);
-    const text = '😺 <@123> ||secret <@123>|| <#7> `<@123>`';
+    const text = '😺 <@123> ||secret <@123>|| <#7> `<@123>` <@4> <@5> <@&6>';
     final row = Row(
       chat: generalChannel.id,
       id: 'hit',
@@ -265,20 +272,66 @@ void main() {
     search.dispatch(const PickerQuery('123'));
     await tester.pumpAndSettle();
     expect(
-      find.text('😺 @… (spoiler) #General `<@123>`', findRichText: true),
+      find.text(
+        '😺 @… (spoiler) #General `<@123>` @… @… @role',
+        findRichText: true,
+      ),
       findsOneWidget,
     );
-    core.show(2, writers: {'123': 'A||B'});
+    core.show(2, writers: {'123': 'A||B', '4': 'Bea', '5': null});
     await tester.pumpAndSettle();
-    final hit = find.text('😺 @A||B (spoiler) #General `<@123>`');
-    final marked = <String>[];
-    tester.widget<Text>(hit).textSpan!.visitChildren((s) {
-      if (s.style?.fontWeight == FontWeight.w600) marked.add(s.toPlainText());
-      return true;
-    });
-    expect(marked, ['@A||B', '123']);
+    void check(String line, List<String> matches, List<String> names) {
+      final marked = <String>[];
+      final named = <String>[];
+      tester.widget<Text>(find.text(line)).textSpan!.visitChildren((s) {
+        if (s.style?.fontWeight == FontWeight.w600) {
+          expect(s.style?.color, Lalia.accent);
+          marked.add(s.toPlainText());
+        } else if (s.style?.color == Lalia.accent) {
+          expect(s.style?.fontWeight, isNull);
+          named.add(s.toPlainText());
+        }
+        return true;
+      });
+      expect(marked, matches);
+      expect(named, names);
+    }
+
+    check(
+      '😺 @A||B (spoiler) #General `<@123>` @Bea @someone @role',
+      ['@A||B', '123'],
+      ['@Bea'],
+    );
     expect(core.asked, [false]);
     expect(search.state.search!.hits.single.row.text, text);
+
+    // Colour a signed name, but reserve the heavier type for the match.
+    final me = '1' * 64;
+    core.show(3, me: me);
+    final signed = Row(
+      chat: generalChannel.id,
+      id: 'named',
+      author: 'c' * 64,
+      text: 'Hello @Me',
+      status: 'received',
+      namesMe: true,
+      mentionedMemberIds: [me],
+    );
+    for (final (word, start, name) in [('Hello', 0, '@Me'), ('Me', 7, '@')]) {
+      core.next = FoundPage(
+        hits: [
+          (
+            row: signed,
+            files: const [],
+            marks: [(start: start, end: start + word.length)],
+          ),
+        ],
+        more: false,
+      );
+      search.dispatch(PickerQuery(word.toLowerCase()));
+      await tester.pumpAndSettle();
+      check(signed.text, [word], [name]);
+    }
   });
 
   testWidgets('a fault is said, and nothing is missing without a word', (

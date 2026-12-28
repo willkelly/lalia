@@ -54,6 +54,105 @@ async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
 }
 
 #[tokio::test]
+async fn reader_warnings_follow_direct_meetings_across_restart() {
+    use super::readers::ReaderKind::{Groups, Lists};
+    use lalia_proto::{ids::MemberId, link::Capabilities};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("warnings.db");
+    let node = open(&path).await;
+    let mut devices = [
+        (1, true),
+        (2, true),
+        (3, true),
+        (4, true),
+        (5, true),
+        (6, true),
+    ];
+    let owner = |seed| match seed {
+        4 | 5 => 2,
+        6 => 1,
+        _ => seed,
+    };
+    node.apply_roster(peers::roster_with_owners(1, &devices, &[1, 2, 3], owner))
+        .await
+        .unwrap();
+    let chat = node
+        .trust()
+        .unwrap()
+        .roster()
+        .audience_ids()
+        .into_iter()
+        .find(|a| a.is_channel_id())
+        .unwrap();
+    let leo = MemberId::from_bytes([2; 32]);
+    let mia = MemberId::from_bytes([3; 32]);
+    let warn = || node.reader_warning(chat, Lists).unwrap();
+    assert_eq!(warn().unknown, [leo, mia].into());
+    let now = node.now_ms();
+    let month = 30 * 86_400_000;
+    let met = |at, list: Option<Capabilities>| {
+        let mut state = node.state.lock().unwrap();
+        let peer = peers::device(2);
+        state.store.remember_hello(peer, at, list.as_ref()).unwrap();
+        state.meetings.met(peer, at, list);
+    };
+    met(now - month - 1, None);
+    assert_eq!(warn().unknown, [leo, mia].into(), "two devices never met");
+    assert!(warn().old.is_empty());
+    assert_eq!(warn().inline, [leo].into());
+    met(now - month, None);
+    assert_eq!(warn().old, [leo].into());
+    assert_eq!(warn().unknown, [mia].into());
+    met(now, None);
+    let lists = Capabilities::decode(&[0x81, 0x82, 1, 1]).unwrap();
+    let other = |at, list| {
+        node.state
+            .lock()
+            .unwrap()
+            .meetings
+            .met(peers::device(4), at, list)
+    };
+    other(now - month, Some(lists.clone()));
+    assert!(warn().old.is_empty());
+    assert!(warn().inline.is_empty());
+    assert_eq!(warn().unknown, [mia].into());
+    other(now - month - 1, Some(lists.clone()));
+    assert_eq!(warn().old, [leo].into());
+    assert_eq!(warn().inline, [leo].into());
+    other(now, Some(lists.clone()));
+    assert!(warn().inline.is_empty());
+    other(now, None);
+    assert_eq!(warn().old, [leo].into());
+    other(now, Some(lists.clone()));
+    devices[3].1 = false;
+    node.apply_roster(peers::roster_with_owners(2, &devices, &[1, 2, 3], owner))
+        .await
+        .unwrap();
+    assert_eq!(warn().old, [leo].into());
+    node.acknowledge_readers(chat, Lists).await.unwrap();
+    assert!(!warn().ask());
+    assert_eq!(warn().inline, [leo].into());
+    node.shutdown().await.unwrap();
+    let node = open(&path).await;
+    let warning = |kind| node.reader_warning(chat, kind).unwrap();
+    assert!(!warning(Lists).ask());
+    assert_eq!(warning(Lists).inline, [leo].into());
+    assert_eq!(warning(Groups).old, [leo].into());
+    node.state
+        .lock()
+        .unwrap()
+        .meetings
+        .met(peers::device(2), now, Some(lists));
+    assert!(warning(Lists).inline.is_empty());
+    assert_eq!(warning(Groups).inline, [leo].into());
+    node.apply_roster(peers::roster_with_owners(3, &devices, &[1, 3], owner))
+        .await
+        .unwrap();
+    assert!(warning(Groups).inline.is_empty());
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn queued_clicks_survive_the_caller_but_not_revocation() {
     use super::app_writer::{AppAction::Start, AppRefuse};
     use crate::CommandOutcome::{Done, Refused};
@@ -74,15 +173,31 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
     let access = node.watch_access().unwrap();
     let install = move || {
         access
-            .grant_app(
-                chat,
-                [[7; 32].as_slice(), b"list"].concat(),
-                1,
-                [peers::device(1)].into(),
-            )
+            .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
             .unwrap()
     };
     let old = install();
+    let paused = old.clone();
+    node.tasks
+        .node(async move {
+            let mut click = pin!(paused.click("paused".into(), Start));
+            assert!(
+                poll_fn(|cx| Poll::Ready(click.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            paused.cancel_pending().unwrap();
+        })
+        .await
+        .unwrap();
+    node.barrier().await.unwrap();
+    assert!(
+        node.observe_snapshot()
+            .unwrap()
+            .accepted_ids(chat, 1)
+            .unwrap()
+            .is_empty()
+    );
     let current = node
         .tasks
         .node(async move {
@@ -96,7 +211,24 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
                     .is_pending()
             );
             old.revoke().unwrap();
-            let current = install();
+            install()
+        })
+        .await
+        .unwrap();
+    // The queue holds 64 inputs. Fill all but 30 places in the minute
+    // before queuing a further 31 together.
+    for n in 0..90 {
+        assert!(matches!(
+            current.click(format!("first-{n}"), Start).await.unwrap(),
+            Done {
+                replayed: false,
+                ..
+            }
+        ));
+    }
+    let (current, publish, count) = node
+        .tasks
+        .node(async move {
             for n in 0..31 {
                 let mut click = pin!(current.click(n.to_string(), Start));
                 assert!(
@@ -105,19 +237,37 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
                         .is_pending()
                 );
             }
-            current
+            // All 31 are pending when the snapshot is taken. Hold the
+            // result until the writer has settled every reservation.
+            let (closed, ready) = std::sync::mpsc::channel();
+            let (publish, resume) = std::sync::mpsc::channel();
+            let counting = current.clone();
+            let count = std::thread::spawn(move || {
+                counting.recount_observed(|| {
+                    closed.send(()).unwrap();
+                    resume.recv().unwrap();
+                })
+            });
+            ready.recv().unwrap();
+            (current, publish, count)
         })
         .await
         .unwrap();
     node.barrier().await.unwrap();
+    publish.send(()).unwrap();
+    count.join().unwrap().unwrap();
+    let package = [[7; 32].as_slice(), b"list"].concat();
+    let (used, total) = node.app_space(chat, &package, true).unwrap();
+    assert_eq!(used, total);
+    assert_eq!(current.used_bytes(), used);
     let ids = node
         .observe_snapshot()
         .unwrap()
-        .accepted_ids(chat, 32)
+        .accepted_ids(chat, 122)
         .unwrap();
     assert_eq!(
         ids.len(),
-        30,
+        120,
         "queued clicks crossed revocation or the limit"
     );
     assert!(matches!(
@@ -125,13 +275,34 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
         Done { replayed: true, .. }
     ));
     let limited = Refused(CommandRefusal::Feature(AppRefuse::Limited));
-    for id in ["late", "30"] {
+    for id in ["paused", "late", "30"] {
         assert_eq!(
             current.click(id.into(), Start).await.unwrap(),
             limited,
             "signed {id}"
         );
     }
+    // Queue a rebuild before a counted press in the same turn. A moved
+    // history takes precedence over the rate limit and does not sign.
+    let caller = node.clone();
+    let queued = current.clone();
+    let answer = node
+        .tasks
+        .node(async move {
+            let (rebuild, click) = tokio::join!(
+                biased;
+                caller.rebuild(chat),
+                queued.click("changed".into(), Start)
+            );
+            rebuild.unwrap();
+            click.unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        answer,
+        Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+    );
     current.revoke().unwrap();
     assert!(matches!(
         current.click("29".into(), Start).await.unwrap(),
@@ -197,6 +368,9 @@ async fn a_test_that_waits_for_files_of_a_closed_node_hears_of_it() {
 
 #[test]
 fn an_action_that_meets_the_end_is_answered_with_what_happened() {
+    use n0_future::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut seen = BTreeMap::new();
     Hegel::new(|tc| {
@@ -243,6 +417,19 @@ fn an_action_that_meets_the_end_is_answered_with_what_happened() {
                 expected.extend(done);
             }
             *seen.entry("saved").or_insert(0) += usize::from(before);
+            if broken {
+                // The writer has ended. Even though it answered every caller,
+                // the test must also hear of the one planted panic.
+                let fault = AssertUnwindSafe(node.shutdown())
+                    .catch_unwind()
+                    .await
+                    .expect_err("lost the writer panic");
+                assert_eq!(
+                    *fault.downcast::<String>().unwrap(),
+                    r#"node tasks panicked: ["a fault in the code"]"#
+                );
+                assert_eq!(saved(&path), expected);
+            }
             node.shutdown().await.unwrap();
             drop(node);
             assert_eq!(saved(&path), expected);

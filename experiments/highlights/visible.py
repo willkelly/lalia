@@ -35,7 +35,10 @@ def exercise(worker, pin):
             local, other = (str(s.getsockname()[1]) for s in (a, b))
         subprocess.run([app, "exercise"], cwd=folder, check=True,
                        env=dict(os.environ, LALIA_V2_PORT=local, LALIA_V2_PEER_PORTS=other))
+        subprocess.run([app, "changed"], cwd=folder, check=True)
+        subprocess.run([app, "resume"], cwd=folder, check=True)
         (folder / worker.name).unlink()
+        subprocess.run([app, "missing"], cwd=folder, check=True)
         subprocess.run([app, "restart"], cwd=folder, check=True)
 
 

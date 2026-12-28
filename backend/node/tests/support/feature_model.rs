@@ -42,6 +42,7 @@ pub struct Message {
     pub reactions: BTreeSet<(AuthorId, String)>,
     pub files: Vec<AttachmentRef>,
     pub mentions: Vec<AuthorId>,
+    pub signed: Option<Vec<lalia_proto::ids::MemberId>>,
     pub edit_mentions: Option<(u64, Vec<AuthorId>)>,
     /// The post (or a change of it), and the text, have a part that is not
     /// shown.
@@ -639,6 +640,9 @@ pub fn view(facts: &Facts) -> View {
                         origin,
                         reactions: BTreeSet::new(),
                         files,
+                        signed: mentioned_member_ids
+                            .as_ref()
+                            .map(|ids| ids.iter().copied().take(64).collect()),
                         mentions: (mentioned_member_ids.into_iter().flatten())
                             .take(64)
                             .map(AuthorId::Member)
@@ -681,6 +685,9 @@ pub fn view(facts: &Facts) -> View {
                     match &mut m.origin {
                         None => {
                             m.edited = true;
+                            m.signed = mentioned_member_ids
+                                .as_ref()
+                                .map(|ids| ids.iter().copied().take(64).collect());
                             m.edit_mentions = mentioned_member_ids.map(|ids| {
                                 let members = ids.into_iter().take(64).map(AuthorId::Member);
                                 (f.arrival, members.collect())

@@ -81,6 +81,7 @@ impl View for ChatFeature {
                 text_newer: data.text_newer,
                 reply_to: item.after.as_deref().map(id).transpose()?,
                 names_me: other && facts.names_me,
+                mentioned_member_ids: None,
                 mention_version: None,
                 answers_me: other && facts.answers_me,
                 reactions: data.reactions.into_iter().map(reaction).collect(),
@@ -302,7 +303,7 @@ pub(crate) fn item_row<F: View>(
     open: bool,
 ) -> ItemRowDto {
     let at = hex::encode(at.to_bytes());
-    let (key, place, view, author, entry, client_id, delivered, recipients) = match row {
+    let (key, place, view, author, entry, client_id, delivered, recipients, mentioned) = match row {
         WindowRow::NotShown {
             nr,
             entry,
@@ -327,8 +328,9 @@ pub(crate) fn item_row<F: View>(
             client_id,
             delivered,
             recipients,
+            mentioned,
         } => (
-            item_key, place, view, author, entry, client_id, delivered, recipients,
+            item_key, place, view, author, entry, client_id, delivered, recipients, mentioned,
         ),
     };
     let (changed, unread) = (view.changed, view.unread);
@@ -359,6 +361,10 @@ pub(crate) fn item_row<F: View>(
         Err(lalia_node::Failed) => return damaged(CANNOT_SHOW),
     };
     let mine = author == AuthorId::Member(me);
+    if let Some(chat) = &mut body.chat {
+        chat.mentioned_member_ids =
+            mentioned.map(|ids| ids.iter().map(|id| hex::encode(id.as_bytes())).collect());
+    }
     if let (Some(chat), Some((version, names))) = (&mut body.chat, recipients) {
         chat.mention_version = (!mine && names && !chat.names_me && unread > 0).then_some(version);
         chat.names_me = !mine && names;

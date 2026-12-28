@@ -15,6 +15,12 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals, setEquals;
 import 'package:crypto/crypto.dart';
 
 import '../core/devices.dart' show NetworkDevice;
+import '../core/frb/api/extension_window.dart'
+    show
+        ExtensionChoicesDto,
+        ExtensionCopyDto,
+        ExtensionDamageDto,
+        ExtensionPhaseDto;
 import '../core/frb/api/folders.dart';
 import '../core/links.dart';
 import '../core/outside.dart';

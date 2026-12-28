@@ -68,12 +68,17 @@ impl Kit {
         } else {
             ("Start", AppAction::Start, 0, Vec::new())
         };
-        let readers = p.node.trust().unwrap().roster().active_readers(chat);
+        if matches!(action, AppAction::Start) {
+            p.node
+                .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Lists)
+                .await
+                .unwrap();
+        }
         let grant = p
             .node
             .watch_access()
             .unwrap()
-            .grant_app(chat, package.clone(), 1, readers)
+            .grant_app(chat, package.clone(), 1)
             .unwrap();
         let send = || async {
             let answer = grant

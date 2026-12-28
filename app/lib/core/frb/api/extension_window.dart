@@ -7,7 +7,17 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+/// A restored pane can be visible before there is a worker instance.
+/// This asks the host to check its own saved choice; it grants no rights.
+Future<void> resumeExtension({
+  required BigInt sessionId,
+  required String key,
+}) => RustLib.instance.api.crateApiExtensionWindowResumeExtension(
+  sessionId: sessionId,
+  key: key,
+);
 
 /// None withdraws the exposure, including on close. Later reports win
 /// even when bridge calls complete out of order.
@@ -103,7 +113,7 @@ Future<void> closeExtension({
   panel: panel,
 );
 
-/// Install or replace and remember these choices, initially off.
+/// Install or replace and remember the displayed choices, including On.
 Future<ExtensionCopyDto> installExtension({
   required BigInt sessionId,
   required BigInt panel,
@@ -130,6 +140,16 @@ Future<ExtensionSettingsDto?> reviewExtensionSettings({
   required BigInt sessionId,
   required BigInt panel,
 }) => RustLib.instance.api.crateApiExtensionWindowReviewExtensionSettings(
+  sessionId: sessionId,
+  panel: panel,
+);
+
+/// A damaged slot has no verified publisher or rights. Only its removal
+/// can be confirmed, and only while the same damage is present.
+Future<ExtensionDiscardDto> reviewDamagedExtension({
+  required BigInt sessionId,
+  required BigInt panel,
+}) => RustLib.instance.api.crateApiExtensionWindowReviewDamagedExtension(
   sessionId: sessionId,
   panel: panel,
 );
@@ -210,17 +230,26 @@ class ExtensionChoicesDto {
   final bool read;
   final bool mark;
   final bool pane;
+  final int spaceMb;
+  final bool on_;
 
   const ExtensionChoicesDto({
     required this.channel,
     required this.read,
     required this.mark,
     required this.pane,
+    required this.spaceMb,
+    required this.on_,
   });
 
   @override
   int get hashCode =>
-      channel.hashCode ^ read.hashCode ^ mark.hashCode ^ pane.hashCode;
+      channel.hashCode ^
+      read.hashCode ^
+      mark.hashCode ^
+      pane.hashCode ^
+      spaceMb.hashCode ^
+      on_.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -230,7 +259,9 @@ class ExtensionChoicesDto {
           channel == other.channel &&
           read == other.read &&
           mark == other.mark &&
-          pane == other.pane;
+          pane == other.pane &&
+          spaceMb == other.spaceMb &&
+          on_ == other.on_;
 }
 
 class ExtensionCopyDto {
@@ -268,6 +299,32 @@ class ExtensionCopyDto {
           digest == other.digest &&
           bytes == other.bytes &&
           pane == other.pane;
+}
+
+enum ExtensionDamageDto { invalid, wrongName, tooLarge, unreadable }
+
+class ExtensionDiscardDto {
+  final String name;
+  final ExtensionDamageDto reason;
+  final BigInt decision;
+
+  const ExtensionDiscardDto({
+    required this.name,
+    required this.reason,
+    required this.decision,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ reason.hashCode ^ decision.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionDiscardDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          reason == other.reason &&
+          decision == other.decision;
 }
 
 class ExtensionDrawingDto {
@@ -354,11 +411,12 @@ class ExtensionLeafDto {
           checked == other.checked;
 }
 
-enum ExtensionListActionDto { start, open, more, first }
+enum ExtensionListActionDto { start, open, more, first, startAnyway }
 
 /// Native choices belong to the current drawing. The guest never supplies
 /// an author's name, an original reference or a button that starts a list.
 class ExtensionListDto {
+  final ReaderWarningDto? readers;
   final bool selected;
   final bool waiting;
   final int missing;
@@ -368,6 +426,7 @@ class ExtensionListDto {
   final String? notice;
 
   const ExtensionListDto({
+    this.readers,
     required this.selected,
     required this.waiting,
     required this.missing,
@@ -379,6 +438,7 @@ class ExtensionListDto {
 
   @override
   int get hashCode =>
+      readers.hashCode ^
       selected.hashCode ^
       waiting.hashCode ^
       missing.hashCode ^
@@ -392,6 +452,7 @@ class ExtensionListDto {
       identical(this, other) ||
       other is ExtensionListDto &&
           runtimeType == other.runtimeType &&
+          readers == other.readers &&
           selected == other.selected &&
           waiting == other.waiting &&
           missing == other.missing &&
@@ -401,7 +462,15 @@ class ExtensionListDto {
           notice == other.notice;
 }
 
-enum ExtensionPhaseDto { off, starting, on_, stopping, failed }
+enum ExtensionPhaseDto {
+  off,
+  starting,
+  on_,
+  stopping,
+  failed,
+  waitingHistory,
+  waitingOpen,
+}
 
 class ExtensionRemovalDto {
   final ExtensionCopyDto installed;
@@ -424,6 +493,7 @@ class ExtensionRemovalDto {
 class ExtensionReviewDto {
   final ExtensionCopyDto incoming;
   final ExtensionCopyDto? installed;
+  final ExtensionChoicesDto? previous;
   final String author;
   final String device;
 
@@ -433,6 +503,7 @@ class ExtensionReviewDto {
   const ExtensionReviewDto({
     required this.incoming,
     this.installed,
+    this.previous,
     required this.author,
     required this.device,
     this.decision,
@@ -442,6 +513,7 @@ class ExtensionReviewDto {
   int get hashCode =>
       incoming.hashCode ^
       installed.hashCode ^
+      previous.hashCode ^
       author.hashCode ^
       device.hashCode ^
       decision.hashCode;
@@ -453,6 +525,7 @@ class ExtensionReviewDto {
           runtimeType == other.runtimeType &&
           incoming == other.incoming &&
           installed == other.installed &&
+          previous == other.previous &&
           author == other.author &&
           device == other.device &&
           decision == other.decision;
@@ -468,6 +541,7 @@ class ExtensionRunDto {
   final ExtensionChoicesDto choices;
   final ExtensionPhaseDto phase;
   final ExtensionStopDto? reason;
+  final ExtensionSpaceDto? space;
   final List<String> marked;
   final ExtensionDrawingDto? drawing;
 
@@ -477,6 +551,7 @@ class ExtensionRunDto {
     required this.choices,
     required this.phase,
     this.reason,
+    this.space,
     required this.marked,
     this.drawing,
   });
@@ -488,6 +563,7 @@ class ExtensionRunDto {
       choices.hashCode ^
       phase.hashCode ^
       reason.hashCode ^
+      space.hashCode ^
       marked.hashCode ^
       drawing.hashCode;
 
@@ -501,20 +577,40 @@ class ExtensionRunDto {
           choices == other.choices &&
           phase == other.phase &&
           reason == other.reason &&
+          space == other.space &&
           marked == other.marked &&
           drawing == other.drawing;
 }
 
 class ExtensionSettingsDto {
   final ExtensionCopyDto installed;
+  final ExtensionChoicesDto? choices;
+  final ExtensionStopDto? reason;
+
+  /// Approximate signed bytes in the saved channel, across formats.
+  final BigInt? ownBytes;
+  final BigInt? totalBytes;
 
   /// A verified copy outside the pinned example can only be removed.
   final BigInt? decision;
 
-  const ExtensionSettingsDto({required this.installed, this.decision});
+  const ExtensionSettingsDto({
+    required this.installed,
+    this.choices,
+    this.reason,
+    this.ownBytes,
+    this.totalBytes,
+    this.decision,
+  });
 
   @override
-  int get hashCode => installed.hashCode ^ decision.hashCode;
+  int get hashCode =>
+      installed.hashCode ^
+      choices.hashCode ^
+      reason.hashCode ^
+      ownBytes.hashCode ^
+      totalBytes.hashCode ^
+      decision.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -522,8 +618,14 @@ class ExtensionSettingsDto {
       other is ExtensionSettingsDto &&
           runtimeType == other.runtimeType &&
           installed == other.installed &&
+          choices == other.choices &&
+          reason == other.reason &&
+          ownBytes == other.ownBytes &&
+          totalBytes == other.totalBytes &&
           decision == other.decision;
 }
+
+enum ExtensionSpaceDto { near, full }
 
 class ExtensionStartDto {
   final String author;
@@ -551,6 +653,8 @@ enum ExtensionStopDto {
   unavailable,
   crashed,
   tooSlow,
+  accessLost,
+  saveFailed,
 }
 
 class ExtensionViewDto {
@@ -586,4 +690,29 @@ class ExtensionViewDto {
           scale == other.scale &&
           dark == other.dark &&
           focused == other.focused;
+}
+
+/// Native UI only. Do not include these names in the worker request.
+class ReaderWarningDto {
+  final List<String> old;
+  final List<String> unknown;
+  final List<String> inline;
+
+  const ReaderWarningDto({
+    required this.old,
+    required this.unknown,
+    required this.inline,
+  });
+
+  @override
+  int get hashCode => old.hashCode ^ unknown.hashCode ^ inline.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReaderWarningDto &&
+          runtimeType == other.runtimeType &&
+          old == other.old &&
+          unknown == other.unknown &&
+          inline == other.inline;
 }

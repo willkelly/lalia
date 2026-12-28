@@ -192,13 +192,26 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
 }
 
 /// A message with a file waits until the store has been looked at. The
-/// device can close before that.
+/// device can close or the database can fail before that.
 #[tokio::test]
 async fn whoever_waits_for_the_store_hears_the_end_of_the_node() {
+    use n0_future::future::poll_once;
+
     let dir = tempfile::tempdir().unwrap();
     let node = input_tests::open(&dir.path().join("store.db")).await;
     node.files_ready().await.unwrap();
+    node.files_rest().await.unwrap();
+    let _held = node.hold_file_driver().await;
     locked(&node.files.view).checked = false;
+    let mut waiting = std::pin::pin!(node.files_ready());
+    assert!(poll_once(&mut waiting).await.is_none());
+    node.files.stop("inventory failed");
+    let fresh = poll_once(node.files_ready())
+        .await
+        .expect("waited for recovery");
+    assert_eq!(fresh.unwrap_err().to_string(), "inventory failed");
+    assert_eq!(waiting.await.unwrap_err().to_string(), "inventory failed");
+    node.files.go_on();
     let waits = async {
         let ready = tokio::time::timeout(Duration::from_secs(60), node.files_ready());
         ready.await.expect("waits for a closed device")

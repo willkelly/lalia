@@ -16,6 +16,7 @@
   lalia_contract::FeatureDef::fn decide(now: Option<&<Self>::State>, base: Option<&<Self>::State>, context: &CommandContext<'_>, cmd: &<Self>::Command) -> DecideResult<<Self>::Refuse>
   lalia_contract::FeatureDef::fn file_names(_data: &[u8]) -> Option<Vec<String>>
   lalia_contract::FeatureDef::fn files(_state: &<Self>::State) -> Vec<FileRef>
+  lalia_contract::FeatureDef::fn mentioned(_state: &<Self>::State) -> Option<&[MemberId]>
   lalia_contract::FeatureDef::fn recipients(_state: &<Self>::State, _local: AuthorId) -> Option<Recipients>
   lalia_contract::FeatureDef::fn requested_time_ms(_cmd: &<Self>::Command) -> Option<i64>
   lalia_contract::FeatureDef::fn show(state: &<Self>::State, local_author: Option<AuthorId>) -> ItemRowView
@@ -98,6 +99,7 @@
   pub field lalia_contract::Primary.event: lalia_proto::ids::EventId
   pub field lalia_contract::Projection.effect: Option<SummaryEffect>
   pub field lalia_contract::Projection.files: Vec<FileRef>
+  pub field lalia_contract::Projection.mentioned: Option<Vec<lalia_proto::ids::MemberId>>
   pub field lalia_contract::Projection.named_by: std::collections::BTreeMap<lalia_proto::ids::BlobHash, Naming>
   pub field lalia_contract::Projection.placed_by: Vec<Naming>
   pub field lalia_contract::Projection.primary: Primary
@@ -206,7 +208,7 @@
   variant lalia_contract::WindowPart::Newest
   variant lalia_contract::WindowReadError::Store(String)
   variant lalia_contract::WindowReadError::StoreIntegrity(Vec<StoreDamageRow>)
-  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool, recipients: Option<(i64, bool)> }
+  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool, recipients: Option<(i64, bool)>, mentioned: Option<Vec<lalia_proto::ids::MemberId>> }
   variant lalia_contract::WindowRow::NotShown { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, item_key: Vec<u8>, place: i64, why: NotShown, reason: String }
   variant lalia_contract::WriteWho::Anyone
   variant lalia_contract::WriteWho::Creator

@@ -585,6 +585,7 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
         replyEvent: body.replyTo,
         namesMe: body.namesMe,
+        mentionedMemberIds: body.mentionedMemberIds,
         mentionVersion: body.mentionVersion?.toInt(),
         answersMe: body.answersMe,
         // The author's own clock. The order comes from `place` alone.

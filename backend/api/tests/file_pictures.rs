@@ -49,6 +49,84 @@ fn files(rt: &Runtime, session: u64, last: &mut u64) -> Vec<FileDto> {
 }
 
 #[test]
+fn a_failed_inventory_keeps_the_picture_and_text_until_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let opened = create_profile(path.clone(), "one".into(), true).unwrap();
+    let chat = opened.default_chat_id_hex;
+    let a = opened.session_id;
+    let picture = choose_picture(a, chat.clone(), "Paste.bmp".into(), pixels()).unwrap();
+    let draft = DraftDto {
+        chat_id_hex: chat.clone(),
+        item_hex: String::new(),
+        action_id: "paste".into(),
+        text: "Three colours".into(),
+        base_fp_hex: String::new(),
+        files: vec![picture.file.clone()],
+    };
+    do_save_drafts(a, chat.clone(), vec![draft.clone()]).unwrap();
+    close_session(a).unwrap();
+
+    // The first inventory removes a line for bytes no longer in the store.
+    let db = rusqlite::Connection::open(dir.path().join("lalia.sqlite3")).unwrap();
+    db.execute_batch(
+        "INSERT INTO pending_strays(hash,size) VALUES(zeroblob(32),1);
+         CREATE TRIGGER refuse BEFORE DELETE ON pending_strays
+         BEGIN SELECT RAISE(ABORT,'inventory failed'); END;",
+    )
+    .unwrap();
+    let a = open_local_session(path, true).unwrap().session_id;
+    let mut last = 0;
+    let problem = loop {
+        let frame = wait(next_frame(a, last)).unwrap().unwrap();
+        last = frame.number;
+        if let Some(error) = frame.channels.last_error {
+            break error;
+        }
+    };
+    assert!(problem.contains("Files stalled: "), "{problem}");
+    assert!(problem.contains("inventory failed"), "{problem}");
+    let send = || {
+        do_send_post(
+            a,
+            chat.clone(),
+            draft.action_id.clone(),
+            draft.text.clone(),
+            None,
+            looked(a, vec![picture.clone()]).unwrap(),
+        )
+    };
+    let error = send().unwrap_err();
+    assert!(error.to_string().contains("inventory failed"), "{error}");
+    let drafts = do_load_drafts(a).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].action_id, draft.action_id);
+    assert_eq!(drafts[0].text, draft.text);
+    let node = session_node(a).unwrap();
+    wait(node.files_loaded()).unwrap();
+    let rows = read_files(a, &chat).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, FileStateDto::Draft);
+    assert_eq!(rows[0].key.part, picture.number);
+    assert_eq!(rows[0].file, picture.file);
+
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    do_set_file_limit(a, Some(10_000_000)).unwrap();
+    let sent = send().unwrap();
+    assert!(sent.entry.is_some(), "{sent:?}");
+    assert!(do_load_drafts(a).unwrap().is_empty());
+    wait(node.files_loaded()).unwrap();
+    let rows = read_files(a, &chat).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key.item, sent.item.unwrap());
+    assert_eq!(rows[0].file, picture.file);
+    assert_eq!(rows[0].state, FileStateDto::Here);
+    let recovered = wait(next_frame(a, last)).unwrap().unwrap();
+    assert_eq!(recovered.channels.last_error, None);
+    close_session(a).unwrap();
+}
+
+#[test]
 fn a_picture_arrives_with_its_shape_and_without_its_place() {
     let rt = Runtime::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -132,7 +210,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     assert_eq!(wait(do_picture(b, photo.file.clone(), 100)).unwrap(), None);
     let mut last = 0;
     for part in [0, 1] {
-        while !do_want_file(b, key(part), None).unwrap() {
+        while !wait(do_want_file(b, key(part), None)).unwrap() {
             last = rt.block_on(next_frame(b, last)).unwrap().unwrap().number;
         }
     }
@@ -178,7 +256,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         }
     }
     close_session(a).unwrap();
-    assert!(do_want_file(b, key, None).unwrap());
+    assert!(wait(do_want_file(b, key, None)).unwrap());
     assert_eq!(wait(do_picture(b, paste.file, 100)).unwrap(), None);
     close_session(b).unwrap();
 }
@@ -236,7 +314,7 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
         at: None,
     };
     show_windows(b, 1, vec![window], vec![]).unwrap();
-    while !do_want_file(b, key.clone(), None).unwrap() {
+    while !wait(do_want_file(b, key.clone(), None)).unwrap() {
         last = rt.block_on(next_frame(b, last)).unwrap().unwrap().number;
     }
     let state = |last: &mut u64| files(&rt, b, last).first().map(|f| f.state);
@@ -250,14 +328,14 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
     // It is not saved either.
     fs::create_dir(sub("saved")).unwrap();
     assert!(
-        !do_want_file(
+        !wait(do_want_file(
             b,
             key,
             Some(SaveToDto {
                 folder: sub("saved"),
                 is_own: false
             })
-        )
+        ))
         .unwrap_or(false)
     );
     let node = session_node(b).unwrap();

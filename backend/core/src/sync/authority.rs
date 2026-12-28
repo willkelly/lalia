@@ -625,6 +625,7 @@ impl Batch<'_, '_> {
                             self.queue(JobKind::Seals, Some(a), Some(target))?;
                         }
                         if row.kind == Kind::Entry {
+                            changes.app_history.insert(a);
                             if changes.watch_edits
                                 && let Some((key, nr)) = records::damaged_message(self.tx, a, &row)?
                             {

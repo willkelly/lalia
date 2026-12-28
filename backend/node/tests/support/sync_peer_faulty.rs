@@ -106,6 +106,9 @@ impl<F: Planted, const READING: bool> FeatureDef for Faulty<F, READING> {
     fn recipients(state: &Self::State, local: AuthorId) -> Option<lalia_contract::Recipients> {
         F::recipients(state, local)
     }
+    fn mentioned(state: &Self::State) -> Option<&[lalia_proto::ids::MemberId]> {
+        F::mentioned(state)
+    }
     fn writer(data: &[u8]) -> Option<(u64, Option<String>)> {
         F::writer(data)
     }

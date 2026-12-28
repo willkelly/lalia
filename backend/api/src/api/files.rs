@@ -156,7 +156,7 @@ pub struct SaveToDto {
 /// Fetch a file, and save it if a place is given. False if the item is not
 /// here or names no such file. Asking again changes nothing in what is wanted,
 /// but ends every wait that a click can help, such as for a missing folder.
-pub fn do_want_file(
+pub async fn do_want_file(
     session_id: u64,
     key: FileKeyDto,
     to: Option<SaveToDto>,
@@ -164,8 +164,8 @@ pub fn do_want_file(
     let (rt, key) = file_key(session_id, key)?;
     let to = to.map(|SaveToDto { folder, is_own }| SaveTo { folder, is_own });
     // The disk of a chosen folder may never answer.
-    let asked = runtime().block_on(until_closed(&rt, rt.node.want_file(key, to)));
-    Ok(asked? == Asked::Done)
+    let asked = until_closed(&rt, rt.node.want_file(key, to)).await?;
+    Ok(asked == Asked::Done)
 }
 
 /// The name of a file, as in its row. None as long as its item is not here.

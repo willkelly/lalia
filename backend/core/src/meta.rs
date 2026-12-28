@@ -1,6 +1,6 @@
 use crate::db::{Connection, Transaction};
 use anyhow::{Context, Result};
-use lalia_proto::ids::DeviceId;
+use lalia_proto::ids::{AudienceId, DeviceId};
 use lalia_proto::link::Capabilities;
 use lalia_proto::roster::RosterState;
 use minicbor::bytes::ByteVec;
@@ -46,6 +46,26 @@ pub(crate) fn forget_hellos(db: &Connection, roster: &RosterState, local: Device
 }
 
 impl crate::CoreStore {
+    /// The store belongs to one local device. An acknowledgement is
+    /// independent of installed packages, roster changes and later Hellos.
+    pub fn readers_acknowledged(&self, chat: AudienceId, kind: u64) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM meta WHERE k='readers:'||?1||':'||hex(?2) AND v=X'01'")?
+            .exists(params![i64::try_from(kind)?, chat.as_bytes()])?)
+    }
+
+    pub fn acknowledge_readers(&mut self, chat: AudienceId, kind: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO meta(k,v) VALUES('readers:'||?1||':'||hex(?2),X'01')
+             ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            params![i64::try_from(kind)?, chat.as_bytes()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// This profile belongs to one network. A missing list means we met
     /// this device but do not know what it supports.
     pub fn last_hello(&self, device: DeviceId) -> Result<Option<(i64, Option<Capabilities>)>> {

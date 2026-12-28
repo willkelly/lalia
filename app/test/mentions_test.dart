@@ -9,6 +9,7 @@ import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/search.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart' show Store;
+import 'package:lalia/ui/theme.dart' show Lalia;
 
 import 'support/app.dart';
 import 'support/fonts.dart';
@@ -244,6 +245,9 @@ Future<void> _discord(
   expect(store.state.dialog, isNull);
   core.frame(8, rows: [post, reply], writer: id, names: names);
   await tester.pumpAndSettle();
+  for (final sign in ['@Ada', '@Mira']) {
+    expect(tester.widget<Text>(find.text(sign)).style!.color, Lalia.accent);
+  }
   expect(
     tester.widget<Text>(find.text('@Ada')).style!.fontWeight,
     FontWeight.bold,

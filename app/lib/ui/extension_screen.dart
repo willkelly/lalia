@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../core/frb/api/extension_window.dart'
-    show ExtensionPhaseDto, ExtensionStopDto;
+import '../core/frb/api/extension_window.dart' show ExtensionPhaseDto;
 import '../core/outside.dart' show isolated, labelControls;
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -10,17 +9,21 @@ import 'store.dart';
 import 'theme.dart';
 
 String extensionTitle(ExtensionPage page, Store store) => switch (page) {
-  LookingForExtension() => 'Extension',
+  LookingForExtension() ||
+  CheckingExtension() ||
+  ChangingExtension() => 'Extension',
   IncomingExtension() => 'Review extension',
   RemoveExtension() => 'Remove extension?',
-  DamagedExtension() => 'Damaged extension',
-  CheckingExtension() || ChangingExtension() => 'Extension',
-  InstalledExtension(:final copy) => switch (store.hasExtensionControls
-      ? store.runFor(copy)?.phase
-      : null) {
+  DamagedExtension() => 'Off · Review permissions',
+  InstalledExtension() when !store.hasExtensionControls => 'Installed · Off',
+  InstalledExtension(:final copy) => switch (store.runFor(copy)?.phase) {
     ExtensionPhaseDto.starting => 'Installed · Starting',
     ExtensionPhaseDto.on_ => 'Installed · On',
     ExtensionPhaseDto.stopping => 'Installed · Stopping',
+    ExtensionPhaseDto.waitingHistory ||
+    ExtensionPhaseDto.waitingOpen => 'On · Waiting',
+    null when store.savedChoices?.on_ == true => 'On · Waiting',
+    null when store.savedChoices == null => 'Off · Review permissions',
     _ => 'Installed · Off',
   },
   AbsentExtension() => 'Not installed',
@@ -40,111 +43,131 @@ class ExtensionScreen extends StatelessWidget {
   final Store store;
   final ExtensionDialog dialog;
 
-  void _choose(ExtensionAction action) =>
-      store.dispatch(ExtensionDecision(dialog.request, action));
-
-  Widget _confirmation(String label) {
-    void confirm() => _choose(ExtensionAction.confirm);
-    return dialog.page is IncomingExtension
-        ? OutlinedButton(onPressed: confirm, child: Text(label))
-        : FilledButton(onPressed: confirm, child: Text(label));
-  }
-
-  Widget _choices(ExtensionChoices choices, bool hasPane) {
-    final channels = store.extensionChannels;
-    final selected = channels.containsKey(choices.channel)
-        ? choices.channel
-        : null;
-    void change({String? channel, bool? read, bool? mark, bool? pane}) {
-      store.dispatch(
-        ChooseExtensionRights(dialog.request, (
-          channel: channel ?? choices.channel,
-          read: read ?? choices.read,
-          mark: mark ?? choices.mark,
-          pane: pane ?? choices.pane,
-        )),
-      );
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DropdownButton<String>(
-          isExpanded: true,
-          value: selected,
-          hint: Text(
-            channels.isEmpty ? 'No channel available' : 'Choose a channel',
-          ),
-          items: [
-            for (final e in channels.entries)
-              DropdownMenuItem(
-                value: e.key,
-                child: Text(_quoted(e.value), overflow: TextOverflow.ellipsis),
-              ),
-          ],
-          onChanged: (channel) => change(channel: channel),
+  List<Widget> _choices(
+    ExtensionChoices c,
+    bool hasPane,
+    Map<String, String> channels,
+  ) {
+    final selected = channels.containsKey(c.channel);
+    void change(ExtensionChoices next) =>
+        store.dispatch(ChooseExtensionRights(dialog.request, next));
+    Widget right(String title, bool value, ExtensionChoices toggled) =>
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: value,
+          title: Text(title),
+          onChanged: selected ? (_) => change(toggled) : null,
+        );
+    return [
+      DropdownButton<String>(
+        isExpanded: true,
+        value: selected ? c.channel : null,
+        hint: Text(
+          channels.isEmpty ? 'No channel available' : 'Choose a channel',
         ),
-        if (hasPane) ...[
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: choices.pane,
-            title: const Text(
-              'Show a pane and share list changes in this channel',
+        items: [
+          for (final e in channels.entries)
+            DropdownMenuItem(
+              value: e.key,
+              child: Text(_quoted(e.value), overflow: TextOverflow.ellipsis),
             ),
-            onChanged: selected == null ? null : (pane) => change(pane: pane),
-          ),
-          const Text(
-            'The extension can read its lists here. People in this channel can see '
-            'what you submit and the changes you make. Typing stays private until '
-            'you submit. Turning it off keeps shared changes. Permission lasts '
-            'until you close Lalia. While this permission is active: up to '
-            '30 changes in a minute and 300 in 24 hours.',
-          ),
-        ] else ...[
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: choices.read,
-            title: const Text('Read messages shown to you in this channel'),
-            subtitle: const Text(
-              'Includes older messages when you scroll back.',
-            ),
-            onChanged: selected == null ? null : (read) => change(read: read),
-          ),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: choices.mark,
-            title: const Text('Mark messages on this device'),
-            onChanged: selected == null ? null : (mark) => change(mark: mark),
-          ),
-          const Text(
-            'Both permissions are needed to turn it on. They last until you close Lalia.',
-          ),
         ],
+        onChanged: (v) => change(c.edit(channel: v)),
+      ),
+      if (hasPane) ...[
+        right(
+          'Show a pane and share list changes in this channel',
+          c.pane,
+          c.edit(pane: !c.pane),
+        ),
+        const Text(
+          'The extension can read its lists here. People in this channel can see '
+          'what you submit and the changes you make. Typing stays private until '
+          'you submit. Turning it off keeps shared changes.',
+        ),
+        if (!c.pane) const Text('List access is needed to turn it on.'),
+        TextFormField(
+          initialValue: '${c.spaceMb}',
+          enabled: selected,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(
+            labelText: 'Space for my changes here (MB)',
+            errorText: c.validSpace
+                ? null
+                : 'Enter a whole number of MB, at least 1.',
+          ),
+          onChanged: (v) => change(c.edit(spaceMb: int.tryParse(v) ?? 0)),
+        ),
+        if (dialog.page is InstalledExtension &&
+            c.channel == store.savedChoices?.channel) ...[
+          if ((store.extensionOwnBytes, store.extensionTotalBytes) case (
+            final own?,
+            final total?,
+          )) ...[
+            Text('My entries from this device: about ${_space(own)}'),
+            Text('Everyone’s entries, including mine: about ${_space(total)}'),
+            const Text(
+              'Only my entries from this device count toward the limit.',
+            ),
+          ] else if (store.savedChoices?.pane == true)
+            const Text(
+              'Space used is unavailable while this channel catches up.',
+            ),
+        ],
+      ] else ...[
+        right(
+          'Read messages shown to you in this channel',
+          c.read,
+          c.edit(read: !c.read),
+        ),
+        const Text('Includes older messages when you scroll back.'),
+        right('Mark messages on this device', c.mark, c.edit(mark: !c.mark)),
+        if (!c.enabled)
+          const Text('Both permissions are needed to turn it on.'),
       ],
-    );
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
     final page = dialog.page;
-    final pane = switch (page) {
-      IncomingExtension(:final copy) ||
-      InstalledExtension(:final copy) => copy.pane,
-      _ => null,
-    };
+    VoidCallback? choose(ExtensionAction? action) => action == null
+        ? null
+        : () => store.dispatch(ExtensionDecision(dialog.request, action));
+    Widget link(String label, ExtensionAction action) =>
+        TextButton(onPressed: choose(action), child: Text(label));
+    Widget button(String label, ExtensionAction? action) =>
+        OutlinedButton(onPressed: choose(action), child: Text(label));
+    Widget primary(String label, ExtensionAction? action) =>
+        FilledButton(onPressed: choose(action), child: Text(label));
+
+    final pane = dialog.copy?.pane;
     final details = <Widget>[];
     const others = 'Your other extensions keep running.';
-    const stops =
-        'This extension turns off and loses its permissions, even if '
-        'the change fails. $others';
-    const stays = 'Your messages and saved files will stay. $stops';
+    const stays =
+        'Removing it clears its permissions. Messages, saved files and shared changes stay. $others';
     String summary;
     String? note, confirm;
     ExtensionChoices? choices;
     final run = page is InstalledExtension ? store.runFor(page.copy) : null;
-    final running =
-        run?.phase == ExtensionPhaseDto.on_ ||
-        run?.phase == ExtensionPhaseDto.starting;
+    final saved = store.savedChoices;
+    final channels = store.extensionChannels;
+    final waiting =
+        run?.phase.waitingReason ??
+        (run == null && saved?.on_ == true
+            ? ExtensionPhaseDto.waitingOpen.waitingReason
+            : null);
+    final raising =
+        page is InstalledExtension &&
+        run?.phase == ExtensionPhaseDto.on_ &&
+        run?.choices == saved &&
+        page.edit?.increasesSpaceOnly(saved) == true;
+    final running = run == null
+        ? saved?.on_ == true
+        : waiting != null ||
+              run.phase == ExtensionPhaseDto.on_ ||
+              run.phase == ExtensionPhaseDto.starting;
     switch (page) {
       case LookingForExtension():
         summary = 'Reading the extension…';
@@ -153,50 +176,53 @@ class ExtensionScreen extends StatelessWidget {
             ? 'You chose ${_quoted(copy.name)} from a local file.'
             : '${_quoted(poster.name)} shared the extension ${_quoted(copy.name)}.';
         summary = '$who Lalia does not know who made it.';
-        note = '';
-        if (installed != null) {
-          note += installed.publisher != copy.publisher
-              ? ' The publisher key is different.'
-              : ' The publisher keys match.';
-          if (copy.name != installed.name) note += ' The name is different.';
-        }
-        if (!page.matches) {
-          note += ' This file can’t replace your copy.';
-        } else if (!page.allowed) {
-          note += ' You can only inspect this file.';
-        } else {
-          confirm = installed == null ? 'Install' : 'Replace';
+        if (page.allowed && page.matches) {
+          confirm = installed == null ? 'Install only' : 'Replace';
           choices = page.choices;
-          if (choices != null &&
-              !store.extensionChannels.containsKey(choices.channel)) {
-            confirm = null;
-          }
-          final effect = installed == null ? others : stops;
-          note += ' Installing does not turn it on. $effect';
         }
-        note = note.trimLeft();
-        if (pane == null) {
-          details.add(
+        note = [
+          if (installed != null) ...[
+            installed.publisher == copy.publisher
+                ? 'The publisher keys match.'
+                : 'The publisher key is different.',
+            if (copy.name != installed.name) 'The name is different.',
+          ],
+          if (!page.matches)
+            'This file can’t replace your copy.'
+          else if (!page.allowed)
+            'You can only inspect this file.'
+          else ...[
+            'Choices are saved on this device. $others',
+            if (installed != null)
+              choices != null && choices.enabled && choices.on_
+                  ? 'It will stay on.'
+                  : 'It will be off.',
+          ],
+        ].join(' ');
+        if (pane == null && choices == null) {
+          summary +=
+              ' It can: read messages shown to you in this channel and mark them on this device.';
+        }
+        summary += pane == null
+            ? ' It cannot: read other channels, send anything, or change your notifications.'
+            : ' It cannot read chat, send messages or change notifications.';
+        details.addAll([
+          if (pane == null)
             const Text(
               'This includes older messages when you open the channel or '
               'scroll back. It skips your own messages and spoilers.',
             ),
-          );
-        }
-        if (installed == null) {
-          details.addAll(_details('New copy', copy));
-        } else {
-          details.add(_comparison(copy, installed));
-        }
-        if (poster != null) {
-          details.addAll(_field('Posting device', _quoted(poster.device)));
-        }
-        details.add(
+          if (installed == null)
+            ..._details('New copy', copy)
+          else
+            _comparison(copy, installed),
+          if (poster != null)
+            ..._field('Posting device', _quoted(poster.device)),
           const Text(
             'Compare the publisher key and SHA-256 with the author '
             'over a trusted channel. The sender may have forwarded the file.',
           ),
-        );
+        ]);
       case RemoveExtension(:final copy):
         summary = 'Remove ${_quoted(copy.name)} from this device?';
         note = stays;
@@ -204,25 +230,24 @@ class ExtensionScreen extends StatelessWidget {
         details.addAll(_details('Installed copy', copy));
       case DamagedExtension(:final name, :final reason):
         final why = switch (reason) {
-          ExtensionDamage.invalid => 'The file didn’t pass verification.',
-          ExtensionDamage.wrongName => 'The name inside the file is different.',
-          ExtensionDamage.tooLarge => 'The file is too large to check.',
-          ExtensionDamage.unreadable => 'Lalia can’t read the file.',
+          .invalid => 'The file didn’t pass verification.',
+          .wrongName => 'The name inside the file is different.',
+          .tooLarge => 'The file is too large to check.',
+          .unreadable => 'Lalia can’t read the file.',
         };
         summary = '${_quoted(name)} won’t run. $why';
         note = 'Remove the damaged copy from this device? $stays';
         confirm = 'Remove';
       case CheckingExtension(:final review):
-        summary = switch (review) {
-          IncomingExtension(:final copy, installed: null) =>
-            'Checking ${_quoted(copy.name)} before installation…',
-          IncomingExtension(:final copy) =>
-            'Checking ${_quoted(copy.name)} before replacement…',
-          RemoveExtension(:final copy) =>
-            'Checking ${_quoted(copy.name)} before removal…',
-          DamagedExtension(:final name) =>
-            'Checking the damaged copy of ${_quoted(name)} before removal…',
+        final operation = switch (review) {
+          IncomingExtension(installed: null) => 'installation',
+          IncomingExtension() => 'replacement',
+          RemoveExtension() || DamagedExtension() => 'removal',
         };
+        final damaged = review is DamagedExtension
+            ? 'the damaged copy of '
+            : '';
+        summary = 'Checking $damaged${_quoted(review.name)} before $operation…';
         note =
             'Closing this window won’t undo a change. Open it again to '
             'see the result.';
@@ -231,29 +256,31 @@ class ExtensionScreen extends StatelessWidget {
       case InstalledExtension(:final copy):
         summary = '${_quoted(copy.name)} is installed on this device.';
         if (store.hasExtensionControls) {
-          final saved = run?.choices;
-          choices = (
-            channel: saved?.channel ?? '',
-            read: saved?.read ?? false,
-            mark: saved?.mark ?? false,
-            pane: saved?.pane ?? false,
-          );
-          note = switch (run?.reason) {
-            ExtensionStopDto.cleanup =>
-              '${copy.name} is off. Turn on will try to finish closing the previous worker.',
-            ExtensionStopDto.missingWorker =>
-              '${copy.name} is off. Lalia couldn’t find or read its worker.',
-            ExtensionStopDto.invalidWorker =>
-              'Lalia couldn’t verify the extension worker.',
-            ExtensionStopDto.damagedCopy =>
-              'The installed copy changed. Review the file again.',
-            ExtensionStopDto.unavailable =>
-              '${copy.name} is unavailable and is off.',
-            ExtensionStopDto.crashed =>
-              'The extension worker stopped unexpectedly. ${copy.name} is off.',
-            ExtensionStopDto.tooSlow => '${copy.name} was too slow and is off.',
-            null => running ? 'Changing these settings turns it off.' : null,
-          };
+          choices = page.edit ?? saved ?? noAccess;
+          note =
+              waiting ??
+              switch (run == null ? store.savedStop : run.reason) {
+                .accessLost =>
+                  'Access to this channel was lost. Choose permissions again.',
+                .saveFailed => 'Couldn’t save. Previous settings may return.',
+                .cleanup =>
+                  '${copy.name} is off. Turn on will try to finish closing the previous worker.',
+                .missingWorker =>
+                  '${copy.name} is off. Lalia couldn’t find or read its worker.',
+                .invalidWorker => 'Lalia couldn’t verify the extension worker.',
+                .damagedCopy =>
+                  'The installed copy changed. Review the file again.',
+                .unavailable => '${copy.name} is unavailable and is off.',
+                .crashed =>
+                  'The extension worker stopped unexpectedly. ${copy.name} is off.',
+                .tooSlow => '${copy.name} was too slow and is off.',
+                null when saved == null =>
+                  'No matching permissions. Check the copy and channel, then choose permissions again.',
+                null =>
+                  running && !raising
+                      ? 'Changing access or lowering the limit turns it off.'
+                      : null,
+              };
         } else {
           note = 'You can review removal here.';
         }
@@ -264,139 +291,167 @@ class ExtensionScreen extends StatelessWidget {
             : '${_quoted(name)} isn’t installed on this device.';
       case ExtensionProblem(:final reason):
         summary = switch (reason) {
-          ExtensionFailure.changed =>
+          .changed =>
             'The file or your access changed. Review it again before continuing.',
-          ExtensionFailure.uncertain =>
-            'Lalia could not tell whether this worked. Look again.',
-          ExtensionFailure.workerMissing =>
-            'Lalia couldn’t find or read the extension worker.',
-          ExtensionFailure.unavailable =>
+          .uncertain =>
+            'Couldn’t save. Previous settings may return. Look again.',
+          .workerMissing => 'Lalia couldn’t find or read the extension worker.',
+          .unavailable =>
             'Lalia couldn’t check the extension. Review it again.',
-          ExtensionFailure.invalid =>
-            'This file is not an extension Lalia can read.',
-          ExtensionFailure.chooseAgain =>
+          .invalid => 'This file is not an extension Lalia can read.',
+          .chooseAgain =>
             'The saved file changed or is no longer shown. '
                 'Close this window and choose a saved file again.',
         };
     }
+    final valid =
+        choices != null &&
+        choices.valid &&
+        channels.containsKey(choices.channel);
+    final canStart = valid && choices.enabled;
+    final install =
+        page is IncomingExtension && page.installed == null && choices != null;
+    final accept = choices == null || valid ? ExtensionAction.confirm : null;
+    final confirmButton = page is IncomingExtension ? button : primary;
+    final save = raising
+        ? 'Allow more'
+        : running
+        ? 'Save and turn off'
+        : 'Save';
     return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: Lalia.gap,
-        children: [
-          Semantics(
-            identifier: 'extension-status',
-            liveRegion: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: Lalia.gap,
-              children: [
-                Text(summary),
-                if (page is IncomingExtension) ...[
-                  if (pane != null)
-                    const Text(
-                      'It cannot read chat, send messages or change notifications.',
-                    )
-                  else ...[
-                    if (choices == null)
-                      const Text(
-                        'It can: read messages shown to you in this channel '
-                        'and mark them on this device.',
-                      ),
-                    const Text(
-                      'It cannot: read other channels, send anything, '
-                      'or change your notifications.',
-                    ),
-                  ],
-                ],
-                if (note != null)
-                  Text(
-                    note,
-                    style: const TextStyle(color: Lalia.soft, fontSize: 13),
-                  ),
-              ],
-            ),
-          ),
-          if (choices != null) _choices(choices, pane != null),
-          Wrap(
-            spacing: Lalia.gap,
-            children: [
-              OutlinedButton(
-                autofocus: true,
-                onPressed: () => _choose(ExtensionAction.close),
-                child: Text(confirm == null ? 'Close' : 'Cancel'),
+      child: _column([
+        Semantics(
+          identifier: 'extension-status',
+          liveRegion: true,
+          child: _column([
+            Text(summary),
+            if (note != null)
+              Text(
+                note,
+                style: const TextStyle(color: Lalia.soft, fontSize: 13),
               ),
-              if (confirm != null)
-                Focus(
-                  canRequestFocus: false,
-                  onKeyEvent: (_, event) =>
-                      event.logicalKey == LogicalKeyboardKey.enter ||
-                          event.logicalKey == LogicalKeyboardKey.numpadEnter
-                      ? KeyEventResult.handled
-                      : KeyEventResult.ignored,
-                  child: _confirmation(confirm),
+          ]),
+        ),
+        if (choices != null) ...[
+          if (page is IncomingExtension) ...[
+            ..._field('Publisher key', page.copy.publisher),
+            if (saved != null) ..._changes(saved, choices, channels),
+          ],
+          ..._choices(choices, pane != null, channels),
+        ],
+        Wrap(
+          spacing: Lalia.gap,
+          children: [
+            OutlinedButton(
+              autofocus: true,
+              onPressed: choose(.close),
+              child: Text(confirm == null ? 'Close' : 'Cancel'),
+            ),
+            if (confirm != null)
+              Focus(
+                canRequestFocus: false,
+                onKeyEvent: (_, event) =>
+                    event.logicalKey == LogicalKeyboardKey.enter ||
+                        event.logicalKey == LogicalKeyboardKey.numpadEnter
+                    ? KeyEventResult.handled
+                    : KeyEventResult.ignored,
+                child: Wrap(
+                  spacing: Lalia.gap,
+                  children: [
+                    if (install)
+                      primary(
+                        'Install and turn on',
+                        canStart ? .installOn : null,
+                      ),
+                    confirmButton(confirm, accept),
+                  ],
                 ),
-              if (page is IncomingExtension && page.installed != null)
-                TextButton(
-                  onPressed: () => _choose(ExtensionAction.showInstalled),
-                  child: const Text('Show installed copy'),
-                ),
-              if (page is InstalledExtension && store.hasExtensionControls)
+              ),
+            if (page is IncomingExtension && page.installed != null)
+              link('Show installed copy', .showInstalled),
+            if (page is InstalledExtension) ...[
+              if (page.edit != null)
+                primary(save, valid ? .save : null)
+              else if (choices != null &&
+                  run?.phase != ExtensionPhaseDto.stopping)
                 if (running)
-                  OutlinedButton(
-                    onPressed: () => _choose(ExtensionAction.turnOff),
-                    child: const Text('Turn off'),
-                  )
-                else if (choices != null &&
-                    run?.phase != ExtensionPhaseDto.stopping)
-                  OutlinedButton(
-                    onPressed:
-                        (pane == null
-                                ? choices.read && choices.mark
-                                : choices.pane) &&
-                            store.extensionChannels.containsKey(choices.channel)
-                        ? () => _choose(ExtensionAction.turnOn)
-                        : null,
-                    child: const Text('Turn on'),
-                  ),
-              if (page is InstalledExtension &&
-                  pane != null &&
-                  store.hasExtensionControls)
+                  button('Turn off', .turnOff)
+                else
+                  button('Turn on', canStart ? .turnOn : null),
+              if (pane != null && choices != null && page.edit == null)
                 FilledButton(
                   onPressed: () => store.dispatch(ShowPage(pane)),
                   child: const Text('Open beside chat'),
                 ),
-              if (page is InstalledExtension)
-                TextButton(
-                  onPressed: () => _choose(ExtensionAction.removal),
-                  child: const Text('Review removal'),
-                ),
-              if (page is ExtensionProblem &&
-                  page.reason != ExtensionFailure.chooseAgain)
-                TextButton(
-                  onPressed: () => _choose(ExtensionAction.again),
-                  child: const Text('Look again'),
-                ),
+              link('Review removal', .removal),
             ],
-          ),
-          if (details.isNotEmpty)
-            TextButton.icon(
-              onPressed: () => _choose(ExtensionAction.details),
-              icon: Glyph(
-                dialog.details ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-              ),
-              label: Semantics(
-                expanded: dialog.details,
-                child: const Text('Details'),
-              ),
+            if (page is ExtensionProblem &&
+                page.reason != ExtensionFailure.chooseAgain)
+              link('Look again', .again),
+          ],
+        ),
+        if (details.isNotEmpty)
+          TextButton.icon(
+            onPressed: choose(.details),
+            icon: Glyph(
+              dialog.details ? Icons.expand_less : Icons.expand_more,
+              size: 18,
             ),
-          if (dialog.details) ...details,
-        ],
-      ),
+            label: Semantics(
+              expanded: dialog.details,
+              child: const Text('Details'),
+            ),
+          ),
+        if (dialog.details) ...details,
+      ]),
     );
   }
 }
+
+List<Widget> _changes(
+  ExtensionChoices old,
+  ExtensionChoices next,
+  Map<String, String> channels,
+) {
+  String describe(ExtensionChoices c) => [
+    _quoted(channels[c.channel] ?? 'Unavailable'),
+    if (c.read) 'Read',
+    if (c.mark) 'Mark',
+    if (c.pane) 'Lists · ${c.spaceMb} MB',
+    if (!c.read && !c.mark && !c.pane) 'No access',
+  ].join(' · ');
+  final more =
+      next.channel != old.channel ||
+      next.read && !old.read ||
+      next.mark && !old.mark ||
+      next.pane && !old.pane ||
+      next.spaceMb > old.spaceMb;
+  return [
+    if (more)
+      const Text('Check the increased limits or new access before replacing.'),
+    Wrap(
+      spacing: Lalia.gap,
+      children: [
+        Text('Current: ${describe(old)}'),
+        Text('Proposed: ${describe(next)}'),
+      ],
+    ),
+  ];
+}
+
+String _space(BigInt bytes) {
+  if (bytes < BigInt.from(1000)) return '$bytes bytes';
+  if (bytes < BigInt.from(1000000)) {
+    return '${(bytes.toDouble() / 1000).toStringAsFixed(1)} kB';
+  }
+  return '${(bytes.toDouble() / 1000000).toStringAsFixed(1)} MB';
+}
+
+Widget _column(List<Widget> children) => Column(
+  crossAxisAlignment: CrossAxisAlignment.start,
+  spacing: Lalia.gap,
+  children: children,
+);
 
 Widget _comparison(ExtensionCopy incoming, ExtensionCopy installed) =>
     LayoutBuilder(
@@ -413,11 +468,7 @@ Widget _comparison(ExtensionCopy incoming, ExtensionCopy installed) =>
             ])
               SizedBox(
                 width: wide ? (size.maxWidth - Lalia.gap) / 2 : size.maxWidth,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: Lalia.gap,
-                  children: _details(label, copy),
-                ),
+                child: _column(_details(label, copy)),
               ),
           ],
         );

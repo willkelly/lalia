@@ -167,6 +167,22 @@ impl Preview {
             && self.view.is_some_and(|v| v.focused)
     }
 
+    // Only a guest control may survive a redraw in the same exposure.
+    // The operation and target matter even when the label is identical.
+    // Target numbers are never recycled and fields all use the same rule.
+    pub fn recheck(&self, action: &mut Action, old: &Tree, now: &Tree) -> bool {
+        let key = action.control;
+        if action.list.is_some()
+            || !old.enabled.contains_key(&key)
+            || old.enabled.get(&key) != now.enabled.get(&key)
+            || old.leaf(key) != now.leaf(key)
+        {
+            return false;
+        }
+        action.revision = self.revision;
+        self.accepts(action)
+    }
+
     pub fn activate(&mut self, root: Root, tree: &Tree, action: Action) -> Option<AppAction> {
         if !self.accepts(&action) || self.full || action.list.is_some() {
             return None;
@@ -536,6 +552,114 @@ mod tests {
     }
 
     #[hegel::test]
+    fn a_press_depends_only_on_its_own_leaf_and_dispatch(tc: TestCase) {
+        let checked = tc.draw(gs::booleans());
+        let mut pane = Preview::default();
+        let view = View {
+            width: 320,
+            height: 240,
+            scale: 1000,
+            dark: false,
+            focused: true,
+        };
+        assert!(pane.expose(1, Some(view)));
+        let log = || {
+            vec![
+                entry(1, 1, b"\x63Tea".to_vec()),
+                entry(2, 1, b"\x63Jam".to_vec()),
+            ]
+        };
+        let draw = |label: &str, tick: bool, earlier: bool, gone: bool| {
+            let mut e = Encoder::new(Vec::new());
+            e.array(1 + u64::from(earlier) + u64::from(!gone)).unwrap();
+            e.array(1)
+                .unwrap()
+                .encode((3, 1, "Add", true, 1, 0))
+                .unwrap();
+            if earlier {
+                e.array(1)
+                    .unwrap()
+                    .encode((2, 4, "Jam", true, 2, 2, false))
+                    .unwrap();
+            }
+            if !gone {
+                e.array(2)
+                    .unwrap()
+                    .encode((2, 2, label, true, 2, 1, tick))
+                    .unwrap();
+                e.encode((1, 3, "Remove", true, 3, 1)).unwrap();
+            }
+            Tree::read(&e.into_writer(), &[1, 2]).unwrap()
+        };
+        let old = draw("Tea", checked, false, false);
+        for control in 1..=3 {
+            // Credit, unrelated insertion, tick, removal, rename, no change.
+            let change = tc.draw(gs::integers::<u8>().max_value(5));
+            pane.load(log()).unwrap();
+            let revision = pane.revision;
+            let press = || Action {
+                action_id: "one".into(),
+                exposure: 1,
+                revision,
+                control,
+                list: None,
+                text: (control == 1).then(|| "Milk".into()),
+                checked: (control == 2).then_some(!checked),
+            };
+            if change != 5 {
+                pane.load(log()).unwrap();
+            }
+            let now = draw(
+                if change == 4 { "Coffee" } else { "Tea" },
+                checked ^ (change == 2),
+                change == 1,
+                change == 3,
+            );
+            let expected = match control {
+                1 => true,
+                2 => !matches!(change, 2..=4),
+                _ => change != 3,
+            };
+            let mut action = press();
+            let accepted = pane.accepts(&action) || pane.recheck(&mut action, &old, &now);
+            assert_eq!(accepted, expected, "change {change}, key {control}");
+            if accepted {
+                assert_eq!(
+                    pane.activate(original(0), &now, action),
+                    Some(AppAction::Apply {
+                        root: original(0),
+                        kind: control,
+                        target: (control != 1).then(|| Box::new(original(1))),
+                        value: match control {
+                            1 => Value::Text("Milk".into()),
+                            2 => Value::Checked(!checked),
+                            _ => Value::None,
+                        },
+                    })
+                );
+            }
+            assert!(pane.activate(original(0), &now, press()).is_none());
+        }
+        for dispatch in [None, Some((Role::Button, 3, 2)), Some((Role::Button, 7, 1))] {
+            let mut now = draw("Tea", checked, false, false);
+            now.enabled.remove(&3);
+            if let Some(op) = dispatch {
+                now.enabled.insert(3, op);
+            }
+            let mut action = Action {
+                action_id: "different".into(),
+                exposure: 1,
+                revision: 1,
+                control: 3,
+                list: None,
+                text: None,
+                checked: None,
+            };
+            assert!(!pane.recheck(&mut action, &old, &now));
+        }
+    }
+
+    #[hegel::test]
     fn a_target_must_be_ready_and_exact_in_this_read(tc: TestCase) {
         let mut pane = Preview::default();
         let add = |n| entry(n, 1, b"\x61A".to_vec());
@@ -604,6 +728,10 @@ fn array(d: &mut Decoder<'_>) -> Result<u64, Error> {
 }
 
 impl Tree {
+    fn leaf(&self, key: u32) -> Option<&Leaf> {
+        self.rows.iter().flatten().find(|leaf| leaf.key == key)
+    }
+
     pub fn read(bytes: &[u8], ids: &[u32]) -> Result<Self, Error> {
         if bytes.len() > 64 << 10 {
             return Err(Error::TooMuch);

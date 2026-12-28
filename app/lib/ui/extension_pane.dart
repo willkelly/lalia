@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../core/extensions.dart';
@@ -11,6 +12,7 @@ import 'calendar_time.dart';
 import 'key_fence.dart';
 import 'model.dart';
 import 'pane.dart' show listRowHeight;
+import 'reader_warning.dart';
 import 'store.dart';
 import 'theme.dart';
 
@@ -76,8 +78,13 @@ class ExtensionPane extends StatelessWidget {
     if (!visible || ModalRoute.isCurrentOf(context) == false) {
       return const SizedBox.shrink();
     }
+    if (run == null || run.phase == ExtensionPhaseDto.waitingOpen) {
+      host?.resume(id);
+    }
     final status = switch (run?.phase) {
       null => 'Unavailable',
+      ExtensionPhaseDto.waitingHistory || ExtensionPhaseDto.waitingOpen =>
+        'On · Waiting\n${run!.phase.waitingReason}',
       ExtensionPhaseDto.starting => 'Starting…',
       ExtensionPhaseDto.stopping || ExtensionPhaseDto.off => 'Off',
       ExtensionPhaseDto.failed => switch (run?.reason) {
@@ -87,6 +94,11 @@ class ExtensionPane extends StatelessWidget {
       },
       ExtensionPhaseDto.on_ => run!.choices.pane ? null : 'Permission needed',
     };
+    void settings() {
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+    }
+
     void activate() {
       if (visible && store.state.activeChat != id && focus.context != null) {
         store.dispatch(FocusItem(id));
@@ -121,14 +133,26 @@ class ExtensionPane extends StatelessWidget {
                       ),
                       if (host != null)
                         TextButton(
-                          onPressed: () {
-                            store.dispatch(const OpenSettings());
-                            store.dispatch(const OpenExtensionSettings());
-                          },
+                          onPressed: settings,
                           child: const Text('Settings'),
                         ),
                     ],
                   ),
+                  if (status == null && run?.space != null)
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          run!.space == ExtensionSpaceDto.full
+                              ? 'This extension has used its ${run.choices.spaceMb} MB here.'
+                              : 'This extension has used at least 80% of its ${run.choices.spaceMb} MB here.',
+                        ),
+                        TextButton(
+                          onPressed: settings,
+                          child: const Text('Allow more'),
+                        ),
+                      ],
+                    ),
                   if (status != null || host == null || run == null)
                     Text(status ?? 'Unavailable')
                   else if (box.maxHeight >= 1 && box.maxWidth >= 1)
@@ -180,6 +204,7 @@ class _DrawingState extends State<_Drawing> {
   late BigInt _exposure;
   BigInt? _sent;
   ExtensionDrawingDto? _held;
+  ExtensionDrawingDto? _confirm;
   String? _error;
 
   // Controls can move between rows when an earlier change arrives.
@@ -203,6 +228,7 @@ class _DrawingState extends State<_Drawing> {
   void _withdraw() {
     if (_withdrawn) return;
     _withdrawn = true;
+    _confirm = null;
     _held = null;
     unawaited(_report(_exposure + BigInt.one, null));
   }
@@ -223,6 +249,23 @@ class _DrawingState extends State<_Drawing> {
       _show();
     }
     final drawing = widget.run.drawing;
+    // The bridge decodes fresh lists even for an unrelated Chat frame.
+    // Keep the question only while the control and its audience agree.
+    final confirmed = _confirm;
+    if (confirmed != null) {
+      final before = confirmed.list?.readers;
+      final after = drawing?.list?.readers;
+      _confirm =
+          drawing != null &&
+              drawing.exposure == confirmed.exposure &&
+              drawing.revision == confirmed.revision &&
+              before != null &&
+              after != null &&
+              listEquals(before.old, after.old) &&
+              listEquals(before.unknown, after.unknown)
+          ? drawing
+          : null;
+    }
     if (drawing == null || drawing.exposure != _exposure || drawing == _held) {
       return;
     }
@@ -245,6 +288,7 @@ class _DrawingState extends State<_Drawing> {
 
   void _show() {
     _withdrawn = false;
+    _confirm = null;
     _error = null;
     final number = _exposure = widget.host.nextExposure();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -289,13 +333,18 @@ class _DrawingState extends State<_Drawing> {
     bool? checked,
     ExtensionListActionDto? list,
   }) async {
-    if (!mounted ||
-        _withdrawn ||
+    if (!mounted) return;
+    final run = widget.host.pane(widget.pane.id);
+    final sharedControl = drawing.list != null && list == null;
+    if (_withdrawn ||
         !widget.pane.visible ||
         ModalRoute.of(context)?.isCurrent == false ||
         !widget.view.focused ||
         !widget.pane.focused ||
-        widget.host.pane(widget.pane.id)?.drawing != drawing ||
+        run == null ||
+        run.instance != widget.run.instance ||
+        run.phase != ExtensionPhaseDto.on_ ||
+        (sharedControl ? _held != drawing : run.drawing != drawing) ||
         drawing.exposure != _exposure ||
         _sent == drawing.revision ||
         (drawing.error != null && list == null)) {
@@ -303,6 +352,14 @@ class _DrawingState extends State<_Drawing> {
     }
     if (field?.beforePreedit != null ||
         field?.value.composing.isValid == true) {
+      return;
+    }
+    if (list == ExtensionListActionDto.start &&
+        drawing.list?.readers?.ask == true) {
+      setState(() => _confirm = drawing);
+      return;
+    }
+    if (list == ExtensionListActionDto.startAnyway && _confirm != drawing) {
       return;
     }
     final text = field?.text;
@@ -316,6 +373,7 @@ class _DrawingState extends State<_Drawing> {
       return;
     }
     setState(() {
+      _confirm = null;
       _sent = drawing.revision;
       _error = null;
     });
@@ -338,11 +396,11 @@ class _DrawingState extends State<_Drawing> {
       }
       if (mounted && _error != null) setState(() => _error = null);
     } on ExtensionFailureDto catch (reason) {
-      // Shared lists supply a fresh drawing with a specific refusal, or
-      // just redraw if the item disappeared while the click was in flight.
-      if (mounted &&
-          _exposure == drawing.exposure &&
-          (drawing.list == null || reason == ExtensionFailureDto.unavailable)) {
+      if (!mounted || _withdrawn || _exposure != drawing.exposure) return;
+      if (sharedControl && reason == ExtensionFailureDto.changed) {
+        setState(() => _error = 'This changed just now. Look again.');
+      } else if (drawing.list == null ||
+          reason == ExtensionFailureDto.unavailable) {
         setState(() => _error = 'This control changed. Check the pane again.');
       }
     }
@@ -370,7 +428,9 @@ class _DrawingState extends State<_Drawing> {
       ExtensionDrawingErrorDto.invalid => 'Lalia couldn’t display this pane.',
       ExtensionDrawingErrorDto.tooMuch =>
         list == null ? 'Too much to show here' : 'This list is full',
-      null => _error ?? list?.notice,
+      null =>
+        list?.notice ??
+            (widget.run.space == ExtensionSpaceDto.full ? null : _error),
     };
     Widget button(
       String label,
@@ -380,14 +440,21 @@ class _DrawingState extends State<_Drawing> {
       onPressed: () => _activate(drawing, index, list: action),
       child: Text(label),
     );
-    // Keep native focus through a turn. Ignore pointer and semantics taps;
-    // _activate also checks the current revision for keyboard callbacks.
+    // Shared controls stay usable through one redraw. The host compares
+    // the pressed leaf before acting. Native choices need the exact frame.
     return IgnorePointer(
-      ignoring: _sent == drawing.revision || widget.run.drawing != drawing,
+      ignoring:
+          _sent == drawing.revision ||
+          drawing.exposure != _exposure ||
+          (list == null && widget.run.drawing != drawing),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (error != null) Semantics(liveRegion: true, child: Text(error)),
+          if (list != null &&
+              (list.selected || list.waiting || list.choices.isNotEmpty) &&
+              list.readers != null)
+            OlderReaders(list.readers!.inline),
           if (list != null && !list.selected && drawing.error == null)
             Text(
               list.waiting ? 'This list is not here yet.' : 'No list here yet',
@@ -429,10 +496,28 @@ class _DrawingState extends State<_Drawing> {
                   button('First lists', ExtensionListActionDto.first),
                 if (list.more)
                   button('More lists', ExtensionListActionDto.more),
-                button(
-                  list.selected || list.waiting ? 'New list' : 'Start',
-                  ExtensionListActionDto.start,
-                ),
+                if (_confirm == drawing && list.readers != null)
+                  ConfirmReaders(
+                    warning: list.readers!,
+                    kind: ReaderKind.lists,
+                    channel:
+                        widget.pane.store.extensionChannels[widget
+                            .run
+                            .choices
+                            .channel] ??
+                        'this channel',
+                    cancel: () => setState(() => _confirm = null),
+                    start: () => _activate(
+                      drawing,
+                      0,
+                      list: ExtensionListActionDto.startAnyway,
+                    ),
+                  )
+                else
+                  button(
+                    list.selected || list.waiting ? 'New list' : 'Start',
+                    ExtensionListActionDto.start,
+                  ),
               ],
             ),
           ],

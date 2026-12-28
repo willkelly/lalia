@@ -33,6 +33,8 @@ class _Host extends ExtensionWindow {
   @override
   Future<bool> available() async => true;
   @override
+  void resume(String key) => expect(key, _key);
+  @override
   ExtensionRunDto? run;
 
   var instance = BigInt.zero, exposure = BigInt.zero, revision = BigInt.zero;
@@ -83,6 +85,8 @@ class _Host extends ExtensionWindow {
             choices: ExtensionChoicesDto(
               channel: d.chat,
               pane: allowed,
+              spaceMb: 50,
+              on_: phase == ExtensionPhaseDto.on_,
               read: false,
               mark: false,
             ),

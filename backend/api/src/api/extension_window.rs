@@ -30,6 +30,7 @@ pub struct ExtensionCopyDto {
 pub struct ExtensionReviewDto {
     pub incoming: ExtensionCopyDto,
     pub installed: Option<ExtensionCopyDto>,
+    pub previous: Option<ExtensionChoicesDto>,
     pub author: String,
     pub device: String,
     /// Absent for inspection only. Never reuse after confirmation.
@@ -42,9 +43,29 @@ pub struct ExtensionRemovalDto {
     pub decision: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionDamageDto {
+    Invalid,
+    WrongName,
+    TooLarge,
+    Unreadable,
+}
+
+#[derive(Debug)]
+pub struct ExtensionDiscardDto {
+    pub name: String,
+    pub reason: ExtensionDamageDto,
+    pub decision: u64,
+}
+
 #[derive(Debug)]
 pub struct ExtensionSettingsDto {
     pub installed: ExtensionCopyDto,
+    pub choices: Option<ExtensionChoicesDto>,
+    pub reason: Option<ExtensionStopDto>,
+    /// Approximate signed bytes in the saved channel, across formats.
+    pub own_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
     /// A verified copy outside the pinned example can only be removed.
     pub decision: Option<u64>,
 }
@@ -55,6 +76,8 @@ pub struct ExtensionChoicesDto {
     pub read: bool,
     pub mark: bool,
     pub pane: bool,
+    pub space_mb: u32,
+    pub on: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +126,7 @@ pub struct ExtensionDrawingDto {
 /// an author's name, an original reference or a button that starts a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionListDto {
+    pub readers: Option<ReaderWarningDto>,
     pub selected: bool,
     pub waiting: bool,
     pub missing: u32,
@@ -110,6 +134,40 @@ pub struct ExtensionListDto {
     pub more: bool,
     pub back: bool,
     pub notice: Option<String>,
+}
+
+/// Native UI only. Do not include these names in the worker request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderWarningDto {
+    pub old: Vec<String>,
+    pub unknown: Vec<String>,
+    pub inline: Vec<String>,
+}
+
+#[cfg(feature = "installed-extensions")]
+impl ReaderWarningDto {
+    pub(crate) fn for_channel(
+        node: &lalia_node::sync::Node,
+        chat: lalia_node::AudienceId,
+        kind: lalia_node::sync::readers::ReaderKind,
+    ) -> Option<Self> {
+        let warning = node.reader_warning(chat, kind).ok()?;
+        if !warning.ask() && warning.inline.is_empty() {
+            return None;
+        }
+        let directory = node.directory().ok()?;
+        let name = |id| {
+            directory
+                .member_name(id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| hex::encode(&id.as_bytes()[..4]))
+        };
+        Some(Self {
+            old: warning.old.into_iter().map(name).collect(),
+            unknown: warning.unknown.into_iter().map(name).collect(),
+            inline: warning.inline.into_iter().map(name).collect(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +182,7 @@ pub enum ExtensionListActionDto {
     Open,
     More,
     First,
+    StartAnyway,
 }
 
 /// The host recovers the operation from the displayed control.
@@ -146,17 +205,37 @@ pub enum ExtensionPhaseDto {
     On,
     Stopping,
     Failed,
+    WaitingHistory,
+    WaitingOpen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionSpaceDto {
+    Near,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+#[cbor(index_only)]
 pub enum ExtensionStopDto {
+    #[n(0)]
     Cleanup,
+    #[n(1)]
     MissingWorker,
+    #[n(2)]
     InvalidWorker,
+    #[n(3)]
     DamagedCopy,
+    #[n(4)]
     Unavailable,
+    #[n(5)]
     Crashed,
+    #[n(6)]
     TooSlow,
+    #[n(7)]
+    AccessLost,
+    #[n(8)]
+    SaveFailed,
 }
 
 /// Complete on every frame. Item IDs refer only to that frame's ordinary
@@ -168,8 +247,23 @@ pub struct ExtensionRunDto {
     pub choices: ExtensionChoicesDto,
     pub phase: ExtensionPhaseDto,
     pub reason: Option<ExtensionStopDto>,
+    pub space: Option<ExtensionSpaceDto>,
     pub marked: Vec<String>,
     pub drawing: Option<ExtensionDrawingDto>,
+}
+
+/// A restored pane can be visible before there is a worker instance.
+/// This asks the host to check its own saved choice; it grants no rights.
+pub fn resume_extension(session_id: u64, key: String) {
+    #[cfg(feature = "installed-extensions")]
+    if let Ok(rt) = super::get_session(session_id)
+        && rt.extensions.is_some()
+    {
+        rt.show_tx
+            .send_modify(|show| show.extension_pane = Some(key));
+    }
+    #[cfg(not(feature = "installed-extensions"))]
+    let _ = (session_id, key);
 }
 
 /// None withdraws the exposure, including on close. Later reports win
@@ -225,7 +319,7 @@ pub fn open_extension(session_id: u64) -> Result<u64, ExtensionFailureDto> {
     }
 }
 
-pub fn inspect_extension(
+pub async fn inspect_extension(
     session_id: u64,
     panel: u64,
     index: u32,
@@ -233,7 +327,10 @@ pub fn inspect_extension(
     changed: i64,
 ) -> Result<ExtensionReviewDto, ExtensionFailureDto> {
     #[cfg(feature = "installed-extensions")]
-    return host::inspect(session_id, panel, index, &file, changed);
+    return super::runtime()
+        .spawn_blocking(move || host::inspect(session_id, panel, index, &file, changed))
+        .await
+        .map_err(|_| ExtensionFailureDto::Changed)?;
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, panel, index, file, changed);
@@ -293,7 +390,7 @@ pub fn close_extension(session_id: u64, panel: u64) {
     let _ = (session_id, panel);
 }
 
-/// Install or replace and remember these choices, initially off.
+/// Install or replace and remember the displayed choices, including On.
 pub fn install_extension(
     session_id: u64,
     panel: u64,
@@ -327,6 +424,21 @@ pub fn review_extension_settings(
 ) -> Result<Option<ExtensionSettingsDto>, ExtensionFailureDto> {
     #[cfg(feature = "installed-extensions")]
     return host::review_settings(session_id, panel);
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, panel);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+/// A damaged slot has no verified publisher or rights. Only its removal
+/// can be confirmed, and only while the same damage is present.
+pub fn review_damaged_extension(
+    session_id: u64,
+    panel: u64,
+) -> Result<ExtensionDiscardDto, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::damaged(session_id, panel);
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, panel);

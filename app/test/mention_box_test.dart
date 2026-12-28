@@ -1,12 +1,14 @@
-import 'dart:ui' show Tristate;
+import 'dart:ui' show PointerDeviceKind, Tristate;
 
 import 'package:flutter/material.dart' hide Row;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/devices.dart' show NetworkDevice;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/voice.dart' show Hush, Talk;
 import 'package:lalia/ui/mention_names.dart';
+import 'package:lalia/ui/message_text.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart' show Lalia;
@@ -154,13 +156,17 @@ void main() {
       await loadPackedFonts();
     });
     core = Staged();
-    await pumpApp(tester, core: core);
+    final store = await pumpApp(tester, core: core);
     var rev = 0;
-    Future<void> show(
+    Future<Row> show(
       String text, {
       bool names = false,
       bool answers = false,
       bool bold = false,
+      bool own = false,
+      bool renamed = false,
+      List<String>? signed,
+      List<String>? accent,
       String? shot,
     }) async {
       final id = (++rev).toRadixString(16).padLeft(64, '0');
@@ -168,14 +174,15 @@ void main() {
         chat: _chat,
         id: id,
         eventId: id,
-        author: 'b' * 64,
+        author: own ? localMember : 'b' * 64,
         text: text,
         namesMe: names,
+        mentionedMemberIds: signed,
         answersMe: answers,
         replyEvent: answers ? _post : null,
         status: 'confirmed',
       );
-      core.out.add(_snapshot(rev: rev, received: row));
+      core.out.add(_snapshot(rev: rev, received: row, renamed: renamed));
       await tester.pumpAndSettle();
       final line = byId('msg:$_chat:$id');
       expect(line, findsOneWidget);
@@ -202,19 +209,154 @@ void main() {
               if (span.style?.fontWeight == FontWeight.bold) span.toPlainText(),
       ];
       expect(strong, [if (bold) '@Me']);
+      final expected = accent ?? [if (bold) '@Me'];
+      expect([
+        for (final word in words)
+          if (word.textSpan case TextSpan(:final children?))
+            for (final span in children)
+              if (span.style?.color == Lalia.accent) span.toPlainText(),
+      ], expected);
+      for (final marks in [null, <({int start, int end})>[]]) {
+        final pieces = store.excerpt(row, marks: marks);
+        expect([
+          for (final p in pieces)
+            if (p.named) p.text,
+        ], expected);
+        expect(
+          [
+            for (final p in pieces)
+              if (p.mine) p.text,
+          ],
+          [if (bold) '@Me'],
+        );
+      }
+      expect(store.messageText(row).read(copying: true), text);
       expect(
         within(find.text('Mentioned you')),
         names && !bold ? findsOneWidget : findsNothing,
       );
       if (shot != null) await tester.runAsync(() => picture(tester, shot));
+      return row;
+    }
+
+    Future<void> selectAcrossNames(Row row) async {
+      final body = find.descendant(
+        of: byId('msg:$_chat:${row.id}'),
+        matching: find.text(row.text, findRichText: true),
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(body);
+      final selection = TextSelection(
+        baseOffset: 1,
+        extentOffset: row.text.length - 1,
+      );
+      final boxes = paragraph.getBoxesForSelection(selection);
+      final drag = await tester.startGesture(
+        paragraph.localToGlobal(boxes.first.toRect().centerLeft),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(
+        paragraph.localToGlobal(boxes.last.toRect().centerRight),
+      );
+      await tester.pump();
+      await drag.up();
+      await drag.removePointer();
+      await tester.pump();
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+      expect(copied, selection.textInside(row.text));
     }
 
     await show('A different person once used @Me.');
+    final me = '1' * 64, will = '2' * 64, otherWill = '3' * 64, full = '4' * 64;
+    await show('@Me and @Will', own: true);
+    await show('@Me and @Will', names: true, bold: true);
+    await show('@Me and @Will', signed: []);
+    await show('@Will Test', signed: [will]);
+    await show('@Will Test', signed: [full], renamed: true);
+    await show('@Will', signed: [otherWill], accent: ['@Will']);
+    final hit = await show(
+      'A long lead before this word @Will and @Me.',
+      names: true,
+      bold: true,
+      signed: [will, me],
+      accent: ['@Will', '@Me'],
+    );
+    final start = hit.text.indexOf('Me');
+    final excerpt = store.excerpt(hit, marks: [(start: start, end: start + 2)]);
+    expect(excerpt.first.text, '…');
+    expect(
+      [
+        for (final p in excerpt)
+          if (p.named) p.text,
+      ],
+      ['@Will', '@', 'Me'],
+    );
+    expect(
+      [
+        for (final p in excerpt)
+          if (p.mine) p.text,
+      ],
+      ['@', 'Me'],
+    );
+    expect(
+      [
+        for (final p in excerpt)
+          if (p.marked) p.text,
+      ],
+      ['Me'],
+    );
+    await show('`@Me` ```@Will``` ||@Will||', signed: [me, will], names: true);
+    await show(
+      '@Old Name and @Will',
+      signed: [me, will],
+      names: true,
+      accent: ['@Will'],
+    );
     await show('Thanks, @Old Name!', names: true);
     await show('Guess who: ||@Me||', names: true, answers: true);
     expect(find.textContaining('@Me', findRichText: true), findsNothing);
     for (final width in [1100, 320]) {
       tester.view.physicalSize = Size(width.toDouble(), 800);
+      await show(
+        'Thanks, @Will Test!',
+        own: true,
+        signed: [full],
+        accent: ['@Will Test'],
+        shot: 'colour-own-$width',
+      );
+      await show(
+        'I’m @Me.',
+        own: true,
+        signed: [me],
+        accent: ['@Me'],
+        shot: 'colour-self-$width',
+      );
+      await show('Did @nobody reply?', own: true, shot: 'colour-plain-$width');
+      final called = await show(
+        '@Me, can you bring @Will?',
+        names: true,
+        bold: true,
+        signed: [me, will, otherWill],
+        accent: ['@Me', '@Will'],
+        shot: 'colour-called-$width',
+      );
+      await selectAcrossNames(called);
       await show(
         'Ready, @Me?',
         names: true,
@@ -235,14 +377,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    final will = byId('mention:$_chat:2');
+    final choiceOfWill = byId('mention:$_chat:2');
     for (final width in [1100, 320]) {
       tester.view.physicalSize = Size(width.toDouble(), 800);
       await tester.pumpAndSettle();
       for (var i = 0; i < 5; i++) {
         expect(byId('mention:$_chat:$i').hitTestable(), findsOneWidget);
       }
-      final choice = tester.getSemantics(will);
+      final choice = tester.getSemantics(choiceOfWill);
       expect(choice.flagsCollection.isSelected, Tristate.isTrue);
       expect(choice.label, contains('mentions both'));
       expect(find.text(' · mentions both').hitTestable(), findsOneWidget);

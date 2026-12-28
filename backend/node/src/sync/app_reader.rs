@@ -267,6 +267,22 @@ impl View {
 }
 
 impl Node {
+    /// The second total includes this device. Only Settings asks for it.
+    pub fn app_space(
+        &self,
+        chat: AudienceId,
+        package: &[u8],
+        everyone: bool,
+    ) -> Result<(u64, u64)> {
+        self.app_snapshot(chat, None, &|_| true, |scan, active| {
+            let Some(scan) = scan else { return Ok(None) };
+            scan.snapshot
+                .app_space(self.local, package, everyone, || active(Step::Root))
+                .map(Some)
+        })?
+        .context("App history is incomplete")
+    }
+
     pub fn app_view(self: &Arc<Self>, chat: AudienceId) -> View {
         self.view(chat)
     }

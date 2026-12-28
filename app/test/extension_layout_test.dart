@@ -11,6 +11,7 @@ import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/key_fence.dart' show focusedController;
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/reader_warning.dart';
 import 'package:lalia/ui/store.dart';
 
 import 'extension_adapter.dart' show ExtensionBridge;
@@ -19,6 +20,45 @@ import 'support/fonts.dart';
 import 'support/quiet_bridge.dart';
 
 void main() {
+  testWidgets('restart restores the On pane without a click or an old draft', (
+    tester,
+  ) async {
+    await tester.runAsync(loadFontsForPictures);
+    final first = ExtensionBridge()..installed = _list;
+    final field = find.descendant(
+      of: byId(ident('pane', _key)),
+      matching: find.byType(TextField),
+    );
+    for (final bridge in [first, ExtensionBridge()..installed = _list]) {
+      final restarting = bridge != first;
+      if (restarting) bridge.preferences = first.preferences!;
+      RustLib.initMock(api: bridge);
+      final core = await FrbCore.openLocal(dataDir: 'unused');
+      final store = await pumpApp(tester, core: core, disposeAtEnd: false);
+      try {
+        await tester.pumpAndSettle();
+        if (!restarting) store.dispatch(ShowPage(_key));
+        await tester.pumpAndSettle();
+        expect(store.state.activeChat, _key);
+        expect(bridge.resumed, [_key]);
+        expect(bridge.switches, isEmpty);
+        expect(bridge.actions, isEmpty);
+        await _pane(tester, 1280, store, bridge, restart: true);
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        if (!restarting) {
+          await tester.enterText(field, 'private old draft');
+          await tester.pumpAndSettle();
+          expect(find.text('private old draft'), findsOneWidget);
+        }
+        expect(bridge.actions, isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await store.close();
+        await core.close();
+        RustLib.dispose();
+      }
+    }
+  });
   for (final width in [320.0, 1100.0]) {
     testWidgets('only Submit releases pane text at $width', (tester) async {
       await tester.runAsync(loadFontsForPictures);
@@ -99,8 +139,9 @@ Future<void> _pane(
   WidgetTester tester,
   double width,
   Store store,
-  ExtensionBridge bridge,
-) async {
+  ExtensionBridge bridge, {
+  bool restart = false,
+}) async {
   var revision = 0;
   ExtensionLeafDto leaf(
     ExtensionRoleDto role,
@@ -116,18 +157,24 @@ Future<void> _pane(
   );
   Future<void> publish({
     BigInt? exposure,
+    bool sameRevision = false,
     bool items = false,
     bool tea = false,
     bool earlier = false,
     int fieldKey = 1,
     ExtensionDrawingErrorDto? error,
+    ExtensionSpaceDto? space,
+    ExtensionPhaseDto phase = ExtensionPhaseDto.on_,
     ExtensionListDto? list,
   }) async {
     bridge.extensionRun = ExtensionRunDto(
       instance: BigInt.one,
       copy: _list,
-      phase: ExtensionPhaseDto.on_,
+      phase: phase,
+      space: space,
       choices: ExtensionChoicesDto(
+        spaceMb: 50,
+        on_: true,
         channel: quietChat,
         read: false,
         mark: false,
@@ -138,7 +185,7 @@ Future<void> _pane(
           ? null
           : ExtensionDrawingDto(
               exposure: exposure,
-              revision: BigInt.from(++revision),
+              revision: BigInt.from(sameRevision ? revision : ++revision),
               error: error,
               list: list,
               rows: list?.selected == false || (error != null && !items)
@@ -179,6 +226,12 @@ Future<void> _pane(
 
   await tester.pumpAndSettle();
   await publish();
+  if (restart) {
+    final (exposure, view) = bridge.views.last;
+    expect(view, isNotNull);
+    await publish(exposure: exposure);
+    return;
+  }
   store.dispatch(const OpenSettings());
   store.dispatch(const OpenExtensionSettings());
   await tester.pumpAndSettle();
@@ -211,6 +264,15 @@ Future<void> _pane(
   }
 
   await type('Tea');
+  await publish(exposure: first, space: ExtensionSpaceDto.near);
+  expect(find.textContaining('80% of its 50 MB'), findsOneWidget);
+  await publish(exposure: first, space: ExtensionSpaceDto.full);
+  expect(find.text('This extension has used its 50 MB here.'), findsOneWidget);
+  expect(find.text('Allow more'), findsOneWidget);
+  expect(find.text('Tea'), findsOneWidget);
+  await publish(exposure: first);
+  expect(find.text('Allow more'), findsNothing);
+  expect(focusedController?.text, 'Tea');
   expect(bridge.actions, isEmpty, reason: 'text before Submit');
   await tester.sendKeyEvent(LogicalKeyboardKey.enter);
   await tester.pumpAndSettle();
@@ -409,6 +471,23 @@ Future<void> _pane(
   expect(find.bySemanticsLabel('Apples'), findsNothing);
   expect(find.text('revoked'), findsNothing);
   expect(find.text('Unavailable'), findsOneWidget);
+  for (final phase in [
+    ExtensionPhaseDto.waitingHistory,
+    ExtensionPhaseDto.waitingOpen,
+  ]) {
+    await publish(phase: phase);
+    expect(find.text('On · Waiting\n${phase.waitingReason}'), findsOneWidget);
+    expect(field, findsNothing);
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await tester.pumpAndSettle();
+    expect(find.text('On · Waiting'), findsOneWidget);
+    expect(find.text(phase.waitingReason!), findsOneWidget);
+    final close = find.text('Close').last;
+    await tester.ensureVisible(close);
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+  }
   await publish();
   await publish(exposure: bridge.views.last.$1);
   expect(field, findsOneWidget);
@@ -432,6 +511,70 @@ Future<void> _pane(
   }
 
   final current = bridge.views.last.$1;
+  const warning = ReaderWarningDto(
+    old: ['Leo'],
+    unknown: ['Mia'],
+    inline: ['Leo', 'Kim', 'Jo'],
+  );
+  expect(
+    warning.question(ReaderKind.groups, 'General'),
+    "Leo's Lalia is too old to show groups. Leo will see a notice in General "
+    "until the next update. We don't know if Mia's Lalia can show groups.",
+  );
+  const warned = ExtensionListDto(
+    selected: false,
+    waiting: true,
+    missing: 0,
+    choices: [],
+    more: false,
+    back: false,
+    readers: warning,
+  );
+  await publish(exposure: current, list: warned);
+  final count = find.text('3 people can’t see this yet');
+  await tester.ensureVisible(count);
+  await tester.tap(count);
+  await tester.pumpAndSettle();
+  expect(find.text('Leo, Kim and Jo'), findsOneWidget);
+  Future<void> tapOnly(String label) async {
+    final button = find.text(label).last;
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(bridge.actions, hasLength(4));
+  }
+
+  await tapOnly('New list');
+  expect(
+    find.text(warning.question(ReaderKind.lists, 'General')),
+    findsOneWidget,
+  );
+  await tapOnly('Cancel');
+  expect(find.text('Start anyway'), findsNothing);
+  await tapOnly('New list');
+  await publish(exposure: current, list: warned, sameRevision: true);
+  expect(find.text('Start anyway'), findsOneWidget, reason: 'unrelated frame');
+  await publish(
+    exposure: current,
+    sameRevision: true,
+    list: const ExtensionListDto(
+      selected: false,
+      waiting: true,
+      missing: 0,
+      choices: [],
+      more: false,
+      back: false,
+      readers: ReaderWarningDto(old: ['Jo'], unknown: [], inline: ['Jo']),
+    ),
+  );
+  expect(find.text('Start anyway'), findsNothing, reason: 'reader changed');
+  await publish(exposure: current, list: warned, sameRevision: true);
+  await tapOnly('New list');
+  await publish(exposure: current, list: warned);
+  expect(find.text('Start anyway'), findsNothing, reason: 'stale confirmation');
+  await tapOnly('New list');
+  await press('Start anyway', ExtensionListActionDto.startAnyway);
   await publish(
     exposure: current,
     list: const ExtensionListDto(
@@ -444,6 +587,7 @@ Future<void> _pane(
     ),
   );
   expect(find.text('This list is not here yet.'), findsOneWidget);
+  expect(count, findsNothing);
   expect(field, findsNothing);
   await press('New list', ExtensionListActionDto.start);
   for (final back in [false, true]) {
@@ -482,6 +626,33 @@ Future<void> _pane(
       expect(bridge.actions.last.control, 1);
     }
   }
+  expect(bridge.actions, hasLength(8));
+  const selected = ExtensionListDto(
+    selected: true,
+    waiting: false,
+    missing: 0,
+    choices: [],
+    more: false,
+    back: false,
+  );
+  await publish(exposure: current, list: selected);
+  await type('Milk');
+  final shown = revision;
+  await publish();
+  bridge.actionFailure = ExtensionFailureDto.changed;
+  await tester.tap(find.byTooltip('Add item'));
+  await tester.pumpAndSettle();
+  expect(bridge.actions, hasLength(9));
+  expect(bridge.actions.last.revision, BigInt.from(shown));
+  expect(bridge.actions.last.text, 'Milk');
+  await publish(exposure: current, list: selected, earlier: true);
+  expect(find.text('This changed just now. Look again.'), findsOneWidget);
+  expect(find.text('Milk'), findsOneWidget);
+  bridge.actionFailure = null;
+  await tester.tap(find.byTooltip('Add item'));
+  await tester.pumpAndSettle();
+  expect(find.text('This changed just now. Look again.'), findsNothing);
+  expect(find.text('Milk'), findsNothing);
   final other = _key.replaceFirst('93b6c2cd', '12345678');
   store.dispatch(ShowPage(other));
   expect(store.state.name(_key), 'list · 93b6c2cd');
@@ -491,7 +662,7 @@ Future<void> _pane(
   store.dispatch(const CloseItem(_key));
   await tester.pumpAndSettle();
   await tester.pump();
-  expect(bridge.actions, hasLength(7));
+  expect(bridge.actions, hasLength(10));
 }
 
 Future<void> _check(
@@ -538,6 +709,8 @@ Future<void> _check(
       instance: BigInt.one,
       copy: copy,
       choices: ExtensionChoicesDto(
+        spaceMb: 50,
+        on_: true,
         channel: quietChat,
         read: true,
         mark: true,
@@ -574,6 +747,8 @@ Future<void> _check(
       instance: BigInt.two,
       copy: copy,
       choices: ExtensionChoicesDto(
+        spaceMb: 50,
+        on_: false,
         channel: quietChat,
         read: true,
         mark: true,
@@ -600,6 +775,8 @@ Future<void> _check(
         bytes: 42,
       ),
       choices: ExtensionChoicesDto(
+        spaceMb: 50,
+        on_: true,
         channel: quietChat,
         read: true,
         mark: true,

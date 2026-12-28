@@ -121,49 +121,78 @@ bool hasWords(String text, List<String> words) {
 /// How many characters before the first word stay in a [snippet].
 const _before = 16;
 
+typedef SnippetPiece = ({String text, bool marked, bool named, bool mine});
+typedef NameMark = ({int start, int end, bool mine});
+
 /// One line of [message] with its [marks]. It begins shortly before the first
 /// of them, and what a spoiler hides is not in it.
-List<({String text, bool marked})> snippet(
+List<SnippetPiece> snippet(
   MessageText message,
-  List<Mark> marks,
-) => _marked(message.text, marks, message);
+  List<Mark> marks, {
+  List<NameMark> names = const [],
+  String? discordMe,
+}) => _marked(message.text, marks, message, names, discordMe);
 
 /// Keep the whole file name, including anything resembling message markup.
-List<({String text, bool marked})> markedName(String name, List<Mark> marks) =>
-    _marked(name, marks, null);
+List<SnippetPiece> markedName(String name, List<Mark> marks) =>
+    _marked(name, marks, null, const [], null);
 
-List<({String text, bool marked})> _marked(
+List<SnippetPiece> _marked(
   String text,
   List<Mark> marks,
   MessageText? message,
+  List<NameMark> names,
+  String? discordMe,
 ) {
-  final pieces = <({String text, bool marked})>[];
-  void add(String text, {required bool marked}) {
+  final pieces = <SnippetPiece>[];
+  void add(
+    String text, {
+    required bool marked,
+    bool named = false,
+    bool mine = false,
+  }) {
     final line = text.replaceAll(RegExp(r'\s+'), ' ');
-    if (line.isNotEmpty) pieces.add((text: line, marked: marked));
+    if (line.isNotEmpty) {
+      pieces.add((text: line, marked: marked, named: named, mine: mine));
+    }
   }
 
   var at = 0;
   var index = 0;
+  var name = 0;
   void advance() {
     while (index < marks.length && marks[index].end <= at) {
       index++;
+    }
+    while (name < names.length && names[name].end <= at) {
+      name++;
     }
   }
 
   // Up to [end], with the marks that lie before it.
   void plain(int end) {
-    while (index < marks.length && marks[index].start < end) {
-      final mark = marks[index];
-      final start = mark.start.clamp(at, end);
-      final last = mark.end.clamp(start, end);
-      add(text.substring(at, start), marked: false);
-      add(text.substring(start, last), marked: true);
+    while (at < end) {
+      var last = end;
+      bool inside(int start, int stop) {
+        final active = start <= at;
+        final edge = active ? stop : start;
+        if (edge < last) last = edge;
+        return active;
+      }
+
+      final marked =
+          index < marks.length && inside(marks[index].start, marks[index].end);
+      final named =
+          name < names.length && inside(names[name].start, names[name].end);
+      add(
+        text.substring(at, last),
+        marked: marked,
+        named: named,
+        mine: named && names[name].mine,
+      );
       at = last;
       advance();
-      if (at == end) break;
     }
-    if (at < end) add(text.substring(at, end), marked: false);
   }
 
   // A match in any part of a sign marks the entire displayed label.
@@ -174,6 +203,8 @@ List<({String text, bool marked})> _marked(
       sign.label,
       marked:
           !sign.hidden && index < marks.length && marks[index].start < sign.end,
+      named: sign.writer != null && message?.writers?[sign.writer] != null,
+      mine: sign.writer != null && sign.writer == discordMe,
     );
     at = sign.end;
     advance();
@@ -187,8 +218,22 @@ List<({String text, bool marked})> _marked(
   final kept = String.fromCharCodes(lead.skip(lead.length - _before));
   // It begins with a whole word, if one begins there.
   final word = kept.indexOf(' ') + 1;
+  var remaining = kept.length - word;
+  final prefix = <SnippetPiece>[];
+  for (var i = first - 1; remaining > 0; i--) {
+    final p = pieces[i];
+    final start = (p.text.length - remaining).clamp(0, p.text.length);
+    prefix.add((
+      text: p.text.substring(start),
+      marked: false,
+      named: p.named,
+      mine: p.mine,
+    ));
+    remaining -= p.text.length;
+  }
   return [
-    (text: '…${kept.substring(word)}', marked: false),
+    (text: '…', marked: false, named: false, mine: false),
+    ...prefix.reversed,
     ...pieces.skip(first),
   ];
 }

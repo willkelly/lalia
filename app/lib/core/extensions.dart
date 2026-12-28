@@ -47,6 +47,11 @@ class ExtensionWindow {
   BigInt _retired = BigInt.zero;
   BigInt _forgotten = BigInt.zero;
   final _stopping = <Object, BigInt>{};
+  final _shown = <String>{};
+
+  void resume(String key) {
+    if (_shown.add(key)) resumeExtension(sessionId: session, key: key).ignore();
+  }
 
   ExtensionRunDto? pane(String key) {
     final current = run;
@@ -225,15 +230,18 @@ class ExtensionWindow {
   Future<ExtensionSettingsDto?> settings() async =>
       reviewExtensionSettings(sessionId: session, panel: await _panel());
 
-  Future<void> change(BigInt decision, ExtensionChoicesDto choices) =>
-      _stoppingRun(() async {
-        return changeExtension(
-          sessionId: session,
-          panel: await _panel(),
-          decision: decision,
-          choices: choices,
-        );
-      }, forget: true);
+  Future<ExtensionDiscardDto> damaged() async =>
+      reviewDamagedExtension(sessionId: session, panel: await _panel());
+
+  Future<void> change(BigInt decision, ExtensionChoicesDto choices) {
+    Future<void> apply() async => changeExtension(
+      sessionId: session,
+      panel: await _panel(),
+      decision: decision,
+      choices: choices,
+    );
+    return choices.on_ ? apply() : _stoppingRun(apply, forget: true);
+  }
 
   Future<void> switchRun(BigInt decision, bool on) {
     Future<void> apply() async => switchExtension(

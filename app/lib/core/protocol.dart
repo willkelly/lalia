@@ -422,6 +422,7 @@ class Row {
     this.reply,
     this.replyEvent,
     this.namesMe = false,
+    this.mentionedMemberIds,
     this.mentionVersion,
     this.answersMe = false,
     this.replyUnavailable = false,
@@ -501,6 +502,9 @@ class Row {
   /// The body remains readable even while the parent cannot be verified.
   final String? replyEvent;
   final bool namesMe;
+
+  /// Signed with the displayed text. Absent on older posts and edits.
+  final List<String>? mentionedMemberIds;
 
   /// Local number of the edit that names me, for display reports only.
   final int? mentionVersion;

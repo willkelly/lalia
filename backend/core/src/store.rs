@@ -261,6 +261,12 @@ impl CoreStore {
         *self.wakes.history.borrow().get(&chat).unwrap_or(&0)
     }
 
+    /// A delivery receipt changes the timeline without changing space.
+    /// A restored local App original can change space even on plain arrival.
+    pub fn app_history_token(&self, chat: AudienceId) -> u64 {
+        *self.wakes.app_history.borrow().get(&chat).unwrap_or(&0)
+    }
+
     pub fn watch_state(&self) -> tokio::sync::watch::Receiver<u64> {
         self.wakes.global.state.subscribe()
     }

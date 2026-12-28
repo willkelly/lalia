@@ -1,9 +1,10 @@
-//! One session grant for the exact signed example. The worker thread owns
+//! One live grant for the exact signed example. The worker thread owns
 //! the pipes. The frame reader replaces a bounded set of questions.
+use super::super::permissions::{Choices, FORMAT, Saved};
 use super::{Details, Dialog, Library};
 use crate::api::extension_window::{
     ExtensionActionDto, ExtensionDrawingDto, ExtensionDrawingErrorDto,
-    ExtensionFailureDto as Failure, ExtensionViewDto,
+    ExtensionFailureDto as Failure, ExtensionSpaceDto, ExtensionViewDto,
 };
 use crate::api::extensions::drawing::reduction::{self, Indices};
 use crate::api::extensions::drawing::{Preview, Request, Tree};
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(crate) struct Owner {
     current: Mutex<Option<Arc<Runner>>>,
+    waiting: Mutex<Option<crate::api::extension_window::ExtensionRunDto>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,16 +36,7 @@ pub enum Phase {
     Failed(Reason),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    Cleanup,
-    MissingWorker,
-    InvalidWorker,
-    DamagedCopy,
-    Unavailable,
-    Crashed,
-    TooSlow,
-}
+pub use crate::api::extension_window::ExtensionStopDto as Reason;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
@@ -51,14 +44,21 @@ pub struct Message {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 pub struct Rights {
+    #[n(0)]
     pub read: bool,
+    #[n(1)]
     pub mark: bool,
+    #[n(2)]
     pub pane: bool,
 }
 
 impl Rights {
+    pub(crate) fn enabled(self) -> bool {
+        self.pane || self.read && self.mark
+    }
+
     pub(crate) fn compatible(self, copy: &Details) -> bool {
         match copy.interface {
             Interface::Highlight => !self.pane,
@@ -73,6 +73,8 @@ pub struct Status<T = Message> {
     pub copy: Details,
     pub channel: String,
     pub rights: Rights,
+    pub limits: lalia_node::sync::app_writer::Limits,
+    pub space: Option<ExtensionSpaceDto>,
     pub phase: Phase,
     pub pending: usize,
     pub dispatched: u64,
@@ -137,9 +139,9 @@ struct Page {
 pub(crate) struct Runner {
     pub(crate) copy: Details,
     pub(crate) chat: AudienceId,
-    rights: Rights,
+    saved: Saved,
     library: Arc<Library>,
-    access: AccessWatch,
+    access: tokio::sync::watch::Receiver<()>,
     shared: Option<Shared>,
     page: Mutex<Page>,
     next: Condvar,
@@ -160,6 +162,39 @@ fn instance() -> io::Result<u64> {
 }
 
 impl Owner {
+    pub(crate) fn waiting(&self) -> Option<crate::api::extension_window::ExtensionRunDto> {
+        self.waiting.lock().unwrap().clone()
+    }
+
+    pub(crate) fn clear_waiting(&self) -> bool {
+        self.waiting.lock().unwrap().take().is_some()
+    }
+
+    pub(crate) fn wait_for(
+        &self,
+        copy: &Details,
+        choices: Choices,
+        phase: crate::api::extension_window::ExtensionPhaseDto,
+    ) -> io::Result<bool> {
+        let mut waiting = self.waiting.lock().unwrap();
+        if let Some(status) = waiting.as_mut() {
+            let changed = status.phase != phase;
+            status.phase = phase;
+            return Ok(changed);
+        }
+        *waiting = Some(crate::api::extension_window::ExtensionRunDto {
+            instance: instance()?,
+            copy: copy.clone().into(),
+            choices: choices.into(),
+            phase,
+            reason: None,
+            space: None,
+            marked: vec![],
+            drawing: None,
+        });
+        Ok(true)
+    }
+
     pub(crate) fn current(&self) -> Option<Arc<Runner>> {
         self.current.lock().unwrap().clone()
     }
@@ -179,25 +214,30 @@ impl Owner {
     pub(crate) fn grant(
         &self,
         dialog: &Dialog,
-        choice: (AudienceId, Rights, Details),
+        (copy, saved): (Details, Saved),
         access: AccessWatch,
-        (node, trial): (&Arc<Node>, Option<&str>),
+        node: &Arc<Node>,
         wake: impl Fn() + Send + Sync + 'static,
         looking: impl Fn(u64) -> bool + Send + Sync + 'static,
     ) -> io::Result<Arc<Runner>> {
-        let mut current = self.current.lock().unwrap();
-        if current.is_some() || !access.current() {
+        // The dialog serializes grants. Keep frame readers out of the
+        // potentially long scan of signed originals.
+        if self.current().is_some() || !access.current() {
             return Err(expired());
         }
-        let shared = if choice.1.pane {
-            Some(Shared::new(node, &access, choice.0, &choice.2, trial)?)
+        let choices = saved.choices;
+        let shared = if choices.rights.pane {
+            Some(Shared::new(node, &access, choices, &copy)?)
         } else {
             None
         };
+        let mut access = access
+            .extension_read(choices.chat)
+            .map_err(io::Error::other)?;
         let runner = Arc::new(Runner {
-            chat: choice.0,
-            rights: choice.1,
-            copy: choice.2,
+            chat: choices.chat,
+            saved,
+            copy,
             access: access.clone(),
             shared,
             library: dialog.library.clone(),
@@ -219,21 +259,24 @@ impl Owner {
             watcher: Mutex::default(),
         });
         let weak = Arc::downgrade(&runner);
-        let mut changes = runner.shared.as_ref().map(|_| node.watch_state());
+        let mut changes = node.watch_state();
         *runner.watcher.lock().unwrap() = Some(runtime().spawn(async move {
-            if let Some(changes) = &mut changes {
-                while changes.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    _ = access.changed() => break,
+                    changed = changes.changed() => if changed.is_err() { return },
+                }
+                if choices.rights.pane {
                     let Some(run) = weak.upgrade() else { return };
                     run.changed();
                 }
-            } else {
-                access.invalidated().await;
             }
             if let Some(runner) = weak.upgrade() {
-                runner.cancel(true);
+                runner.lost_access();
             }
         }));
-        *current = Some(runner.clone());
+        *self.current.lock().unwrap() = Some(runner.clone());
+        self.clear_waiting();
         (runner.wake)();
         Ok(runner)
     }
@@ -241,7 +284,7 @@ impl Owner {
     /// Keep the grant and its library lock until successful reap, even
     /// on a refusal. A failed cleanup cannot restore permission.
     pub(crate) fn retire(&self, run: &Arc<Runner>) -> io::Result<()> {
-        run.stop(true)?;
+        run.finish()?;
         self.current
             .lock()
             .unwrap()
@@ -250,20 +293,98 @@ impl Owner {
     }
 
     pub(crate) fn end(&self) {
-        if let Some(run) = self.current()
-            && self.retire(&run).is_err()
-        {
-            eprintln!("Lalia: extension cleanup is incomplete");
+        self.clear_waiting();
+        if let Some(run) = self.current() {
+            run.lost_access();
+            let result = run.retire_with(&|| Ok(()));
+            if self.retire(&run).is_err() || result.is_err() {
+                eprintln!("Lalia: extension cleanup is incomplete");
+            }
         }
     }
 }
 
 impl Runner {
-    fn current(&self, page: &Page) -> bool {
-        match &self.shared {
-            None => self.access.current(),
-            Some(shared) => page.reading.is_some() && shared.grant.reading() == page.reading,
+    fn saved(&self) -> Saved {
+        let mut saved = self.saved.clone();
+        if let Some(shared) = &self.shared {
+            saved.choices.space_bytes = shared.grant.limits().bytes;
         }
+        saved
+    }
+
+    pub(crate) fn allow_more(&self, record: [u8; 32], saved: &Saved) -> io::Result<()> {
+        let mut page = self.page.lock().unwrap();
+        self.check_switch(&page, Some(record))?;
+        let shared = self.shared.as_ref().ok_or_else(expired)?;
+        let mut expected = self.saved();
+        let limits = saved.choices.limits();
+        if page.phase != Phase::On
+            || !self.current(&page)
+            || !saved.choices.on
+            || limits.bytes <= expected.choices.space_bytes
+        {
+            return Err(expired());
+        }
+        expected.choices.space_bytes = limits.bytes;
+        if !expected.same_grant(saved) || !self.library.matches(&self.copy) {
+            return Err(expired());
+        }
+        if let Err(error) = self.library.save(&self.copy, saved) {
+            self.cancel(&mut page, true);
+            shared.grant.revoke().map_err(io::Error::other)?;
+            return Err(error);
+        }
+        shared.grant.allow_more(limits).map_err(io::Error::other)?;
+        page.pane.full = false;
+        (self.wake)();
+        Ok(())
+    }
+
+    pub(crate) fn matches(&self, saved: Option<&Saved>) -> bool {
+        let page = self.page.lock().unwrap();
+        saved.is_some_and(|record| {
+            self.saved().same_grant(record)
+                && (record.choices.on || !matches!(page.phase, Phase::On | Phase::Starting))
+        })
+    }
+
+    fn current(&self, page: &Page) -> bool {
+        self.access.has_changed().is_ok()
+            && self.shared.as_ref().is_none_or(|shared| {
+                page.reading.is_some() && shared.grant.reading() == page.reading
+            })
+    }
+
+    fn lost_access(&self) {
+        let mut page = self.page.lock().unwrap();
+        if !page.revoked && self.access.has_changed().is_err() {
+            page.startup.cancel();
+            self.phase(&mut page, Phase::Failed(Reason::AccessLost));
+        }
+    }
+
+    fn check_switch(&self, page: &Page, record: Option<[u8; 32]>) -> io::Result<()> {
+        if page.revoked || record.is_some() && record != self.library.record_id(&self.copy.name) {
+            return Err(expired());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn turn_off(&self, record: Option<[u8; 32]>) -> io::Result<()> {
+        let mut task = self.task.lock().unwrap();
+        let result = {
+            let mut page = self.page.lock().unwrap();
+            self.check_switch(&page, record)?;
+            let result = self.saved().switch(&self.library, &self.copy, false, None);
+            self.cancel(&mut page, false);
+            if let Some(shared) = &self.shared {
+                shared.grant.cancel_pending().map_err(io::Error::other)?;
+            }
+            result
+        };
+        self.reap(&mut task)?;
+        result
     }
 
     pub(crate) fn status<T>(
@@ -278,11 +399,24 @@ impl Runner {
             return Err(expired());
         }
         self.refresh(&mut page);
+        let limits = self.saved().choices.limits();
         let mut answer = Status {
             instance: page.instance,
             copy: self.copy.clone(),
             channel: hex::encode(self.chat.as_bytes()),
-            rights: self.rights,
+            rights: self.saved.choices.rights,
+            limits,
+            space: self.shared.as_ref().and_then(|shared| {
+                let used = shared.grant.used_bytes();
+                let limit = limits.bytes;
+                if page.pane.full || used >= limit {
+                    Some(ExtensionSpaceDto::Full)
+                } else if used >= limit - limit / 5 {
+                    Some(ExtensionSpaceDto::Near)
+                } else {
+                    None
+                }
+            }),
             phase: page.phase,
             pending: 0,
             dispatched: page.dispatched,
@@ -332,19 +466,58 @@ impl Runner {
     }
 
     fn phase(&self, page: &mut Page, phase: Phase) {
-        page.phase = phase;
+        page.phase = match phase {
+            Phase::Failed(reason) if !page.revoked => {
+                let why = if self.access.has_changed().is_err() {
+                    Reason::AccessLost
+                } else {
+                    reason
+                };
+                let saved = self
+                    .saved()
+                    .switch(&self.library, &self.copy, false, Some(why));
+                // The worker and the access watcher can see the loss in
+                // either order. Retire under the same lock as the save.
+                if why == Reason::AccessLost {
+                    page.revoked = true;
+                    if let Some(shared) = &self.shared
+                        && shared.grant.revoke().is_err()
+                    {
+                        eprintln!("Lalia: could not retire the extension grant");
+                    }
+                }
+                if saved.is_err() {
+                    Phase::Failed(Reason::SaveFailed)
+                } else {
+                    Phase::Failed(why)
+                }
+            }
+            Phase::Off | Phase::Starting | Phase::On | Phase::Stopping | Phase::Failed(_) => phase,
+        };
         page.questions.clear();
         page.pane = Pane::default();
         (self.wake)();
         self.next.notify_one();
     }
 
-    pub(crate) fn cancel(&self, revoke: bool) {
+    /// Serialize the durable decision with switches and worker failure.
+    /// Even if the disk failed, stop admitting input locally. Joining a
+    /// worker waits until after the caller releases the dialog lock.
+    pub(crate) fn retire_with(&self, save: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
         let mut page = self.page.lock().unwrap();
+        let result = save();
+        self.cancel(&mut page, true);
+        if let Some(shared) = &self.shared {
+            shared.grant.revoke().map_err(io::Error::other)?;
+        }
+        result
+    }
+
+    fn cancel(&self, page: &mut Page, revoke: bool) {
         page.revoked |= revoke;
         if matches!(page.phase, Phase::Starting | Phase::On) {
             page.startup.cancel();
-            self.phase(&mut page, Phase::Stopping);
+            self.phase(page, Phase::Stopping);
         } else if revoke {
             (self.wake)();
         }
@@ -359,14 +532,12 @@ impl Runner {
         cleanup()
     }
 
-    pub(crate) fn stop(&self, revoke: bool) -> io::Result<()> {
-        self.cancel(revoke);
-        if revoke && let Some(shared) = &self.shared {
-            shared.grant.revoke().map_err(io::Error::other)?;
-        }
-        let mut task = self.task.lock().unwrap();
-        self.cancel(revoke);
-        if let Err(error) = Self::join(&mut task) {
+    fn finish(&self) -> io::Result<()> {
+        self.reap(&mut self.task.lock().unwrap())
+    }
+
+    fn reap(&self, task: &mut Option<JoinHandle<io::Result<()>>>) -> io::Result<()> {
+        if let Err(error) = Self::join(task) {
             self.phase(
                 &mut self.page.lock().unwrap(),
                 Phase::Failed(Reason::Cleanup),
@@ -380,23 +551,28 @@ impl Runner {
         Ok(())
     }
 
-    pub(crate) fn start(self: &Arc<Self>) -> io::Result<()> {
+    pub(crate) fn launch(
+        self: &Arc<Self>,
+        switch: bool,
+        record: Option<[u8; 32]>,
+    ) -> io::Result<()> {
         let mut task = self
             .task
             .try_lock()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
         {
             let mut page = self.page.lock().unwrap();
-            let allowed = match self.copy.interface {
-                Interface::Highlight => self.rights.read && self.rights.mark,
-                Interface::Drawing | Interface::Reducing => self.rights.pane,
-            };
-            if page.revoked || !allowed || !matches!(page.phase, Phase::Off | Phase::Failed(_)) {
+            self.check_switch(&page, record)?;
+            let allowed = self.saved.choices.rights.enabled();
+            if !allowed || !matches!(page.phase, Phase::Off | Phase::Failed(_)) {
                 return Err(expired());
             }
             page.reading = self.shared.as_ref().and_then(|s| s.grant.reading());
             if !self.current(&page) {
                 return Err(expired());
+            }
+            if switch {
+                self.saved().switch(&self.library, &self.copy, true, None)?;
             }
             page.instance = instance()?;
             page.startup = Startup::default();
@@ -549,6 +725,7 @@ impl Runner {
                         page.pane.reduced(indices);
                     } else {
                         *state = State::Judged(reply.unwrap_or(Reply::Mark(false)));
+                        page.pane.drawn();
                         (self.wake)();
                     }
                 }
@@ -571,7 +748,9 @@ impl Runner {
         while page.phase == Phase::On && self.current(&page) {
             let visible = match self.copy.interface {
                 Interface::Highlight => page.looking.is_some_and(&self.looking),
-                Interface::Drawing | Interface::Reducing => self.rights.pane && !page.revoked,
+                Interface::Drawing | Interface::Reducing => {
+                    self.saved.choices.rights.pane && !page.revoked
+                }
             };
             if visible
                 && let Some((question, state)) = page

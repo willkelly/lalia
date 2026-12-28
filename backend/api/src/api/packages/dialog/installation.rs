@@ -1,5 +1,5 @@
 //! Only a checked, still-current saved attachment can reach publication.
-use super::super::recovery::Slot;
+use super::super::recovery::{DamagedRemoval, Slot};
 use super::{Details, Dialog, Pending, Proposal, Review};
 use crate::api::extension_window::ExtensionViewDto;
 use crate::api::extensions::drawing::{Preview, Tree};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 // SHA-256 of the complete signed file, including the publisher and signature.
 impl Details {
-    pub(super) fn pinned(&self) -> bool {
+    pub(crate) fn pinned(&self) -> bool {
         let expected = match self.interface {
             Interface::Highlight => {
                 "d837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c"
@@ -43,9 +43,16 @@ pub(crate) struct Check {
     review: Review,
     pin: [u8; 32],
     previous: Option<[u8; 32]>,
+    record: Option<[u8; 32]>,
 }
 
 pub(crate) struct Checked(Check);
+
+pub(crate) struct Edit {
+    pub token: Arc<()>,
+    pub copy: Details,
+    pub record: Option<[u8; 32]>,
+}
 
 #[derive(Debug)]
 pub(crate) enum ChangeError {
@@ -80,12 +87,33 @@ impl ChangeError {
 }
 
 impl Dialog {
-    pub(crate) fn verified(&self, expected: &Details) -> io::Result<Details> {
-        let copy = Details::from(&self.library.installed(&expected.name)?);
-        if copy != *expected || !copy.pinned() {
+    pub(crate) fn review_damage(&mut self, id: u64) -> io::Result<DamagedRemoval> {
+        self.revoke();
+        let listing = self.status()?;
+        let [Slot::Damaged { name, .. }] = listing.slots.as_slice() else {
+            return Err(expired());
+        };
+        if listing.more || listing.unexpected {
             return Err(expired());
         }
-        Ok(copy)
+        let mut removal = self.library.damaged(name)?;
+        removal.decision = Some(id);
+        self.pending = Some(Pending::Discard(removal.clone()));
+        Ok(removal)
+    }
+
+    pub(crate) fn discard_decision(&self, id: u64) -> Option<DamagedRemoval> {
+        match &self.pending {
+            Some(Pending::Discard(r)) if r.decision == Some(id) => Some(r.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn verified(&self, expected: &Details) -> io::Result<Details> {
+        if !expected.pinned() || !self.library.matches(expected) {
+            return Err(expired());
+        }
+        Ok(expected.clone())
     }
 
     /// The disposable trial has one grant. Never install a second runnable
@@ -102,15 +130,27 @@ impl Dialog {
 
     pub(crate) fn settings(&mut self, id: u64) -> io::Result<Option<(Details, Option<u64>)>> {
         self.revoke();
+        let Some(copy) = self.installed_copy()? else {
+            return Ok(None);
+        };
+        let decision = copy.pinned().then(|| {
+            self.pending = Some(Pending::Settings(
+                id,
+                copy.clone(),
+                self.library.record_id(&copy.name),
+            ));
+            id
+        });
+        Ok(Some((copy, decision)))
+    }
+
+    pub(crate) fn installed_copy(&self) -> io::Result<Option<Details>> {
         let listing = self.status()?;
         let mut incomplete = listing.more || listing.unexpected;
         let mut other = None;
         for slot in listing.slots {
             match slot {
-                Slot::Installed(copy) if copy.pinned() => {
-                    self.pending = Some(Pending::Settings(id, copy.clone()));
-                    return Ok(Some((copy, Some(id))));
-                }
+                Slot::Installed(copy) if copy.pinned() => return Ok(Some(copy)),
                 Slot::Installed(copy) => incomplete |= other.replace(copy).is_some(),
                 Slot::Damaged { .. } | Slot::Unavailable(_) => incomplete = true,
             }
@@ -118,17 +158,25 @@ impl Dialog {
         if incomplete {
             return Err(expired());
         }
-        Ok(other.map(|copy| (copy, None)))
+        Ok(other)
     }
 
-    pub(crate) fn edit(&mut self, id: u64) -> io::Result<(Arc<()>, Details)> {
-        let Some(Pending::Settings(_, copy)) = self
+    pub(crate) fn edit(&mut self, id: u64) -> io::Result<Edit> {
+        let Some(Pending::Settings(_, copy, record)) = self
             .pending
-            .take_if(|pending| matches!(pending, Pending::Settings(old, _) if *old == id))
+            .take_if(|pending| matches!(pending, Pending::Settings(old, ..) if *old == id))
         else {
             return Err(expired());
         };
-        Ok((self.begin(), copy))
+        if record != self.library.record_id(&copy.name) {
+            return Err(expired());
+        }
+        self.verified(&copy)?;
+        Ok(Edit {
+            token: self.begin(),
+            copy,
+            record,
+        })
     }
 
     pub(crate) fn edited(&mut self, token: &Arc<()>) -> io::Result<()> {
@@ -159,18 +207,23 @@ impl Dialog {
         Err(expired())
     }
 
-    pub(crate) fn reject(&mut self, proposal: &Proposal) -> io::Result<()> {
-        self.take(proposal).map(drop)
-    }
-
     pub(crate) fn confirm(
         &mut self,
         proposal: &Proposal,
-        available: impl FnOnce() -> io::Result<()>,
+        available: impl FnOnce() -> Result<(), ChangeError>,
     ) -> Result<Option<Check>, ChangeError> {
         let (expected, review) = self.take(proposal)?;
         // A refusal during recovery must consume the matching button.
         available()?;
+        self.prepare(expected, review)
+            .map_err(ChangeError::after_stop)
+    }
+
+    fn prepare(
+        &mut self,
+        expected: Proposal,
+        review: Option<Review>,
+    ) -> Result<Option<Check>, ChangeError> {
         match (review, expected.incoming, expected.current) {
             (None, None, Some(old)) => {
                 self.library.unlink(&old.name, old.pin)?;
@@ -197,6 +250,7 @@ impl Dialog {
                     review,
                     pin: new.pin,
                     previous,
+                    record: expected.record,
                 }))
             }
             _ => Err(io::Error::other("incomplete review").into()),
@@ -215,9 +269,13 @@ impl Dialog {
                 |pending| matches!(pending, Pending::Checking(id) if Arc::ptr_eq(id, &selection)),
             )
             .ok_or_else(expired)?;
+        let package = check.review.details();
+        if check.previous.is_some() && check.record != self.library.record_id(package.name) {
+            return Err(expired().into());
+        }
         let dest = self
             .library
-            .destination(&check.review.details(), check.pin, check.previous)?;
+            .destination(&package, check.pin, check.previous)?;
         self.library
             .persist(check.review, dest, check.previous, live)?;
         self.library

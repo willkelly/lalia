@@ -61,9 +61,8 @@ struct Binding {
     general: Option<AudienceId>,
 }
 
-/// Only the local trial build can name a second invented member. The same
-/// build fixes the devices known to its compatibility experiment, including
-/// offline readers. A roster entry alone cannot opt another device in.
+/// Only the local trial build can name a second invented member. This
+/// allows opening the local trial; reader warnings come from direct Hellos.
 #[cfg(feature = "installed-extensions")]
 pub(super) fn list_trial(network: NetworkId, service: DeviceId) -> Option<&'static str> {
     let (n, rest) = option_env!("LALIA_LIST_TRIAL")?.split_once(':')?;
@@ -1029,6 +1028,10 @@ impl Profile {
         };
         let leaves = runtime().spawn(voice::leave_deleted_films(rt.clone()));
         *rt.leaves_films.lock().unwrap() = Some(leaves);
+        #[cfg(feature = "installed-extensions")]
+        if rt.extensions.is_some() {
+            extensions::resume_on_show(&rt);
+        }
         sessions().lock().unwrap().insert(dto.session_id, rt);
         Ok(dto)
     }

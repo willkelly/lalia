@@ -10,10 +10,10 @@ import '../core/core.dart';
 import '../core/extensions.dart';
 import '../core/frb/api/extension_window.dart'
     show
-        ExtensionChoicesDto,
-        ExtensionCopyDto,
         ExtensionFailureDto,
-        ExtensionRunDto;
+        ExtensionRunDto,
+        ExtensionStopDto,
+        ExtensionPhaseDto;
 import '../core/frb/api/folders.dart' show FileChangeDto, FolderFileDto;
 import '../core/line_core.dart';
 import '../core/links.dart' show mentionedWriters;
@@ -258,18 +258,23 @@ class Store extends ChangeNotifier {
 
   final Core core;
   ExtensionHost? _extensionHost;
+  bool _checkingExtensions = false;
   _SavedReview? _review;
 
   Future<void> _checkExtensions(ExtensionHost host) async {
+    _checkingExtensions = true;
     try {
-      if (!await host.extensionWindow.available()) return;
+      if (await host.extensionWindow.available() &&
+          !_disposed &&
+          _state.coreStopped == null) {
+        _extensionHost = host;
+      }
     } on Object {
       // An unavailable host has no action on a saved card.
-      return;
+    } finally {
+      _checkingExtensions = false;
+      if (!_disposed) notifyListeners();
     }
-    if (_disposed || _state.coreStopped != null) return;
-    _extensionHost = host;
-    notifyListeners();
   }
 
   /// Why the core stopped, if its database is damaged.
@@ -434,12 +439,17 @@ class Store extends ChangeNotifier {
 
   /// Wait for the first read before acting on an invitation. Saving mute
   /// or dim options need not delay reopening an already known selection.
-  String? get initialNetworkChat =>
-      _state.initialPane == null &&
-          channelPreferencesBusy &&
-          _state.channelPrefs.lastChat == null
-      ? null
-      : _state.initialNetworkChat;
+  String? get initialNetworkChat {
+    final last = _state.channelPrefs.lastChat;
+    if (_state.initialPane == null) {
+      if (channelPreferencesBusy && last == null) return null;
+      if (last != null && extensionPublisher(last) != null) {
+        if (_checkingExtensions) return null;
+        if (extensionsAvailable) return last;
+      }
+    }
+    return _state.initialNetworkChat;
+  }
 
   void _channelPreferences(UiState previous, UiEvent event) {
     if (_state.core.recoveryHold) {
@@ -496,7 +506,9 @@ class Store extends ChangeNotifier {
     } else if (_state.core.networkId != null &&
         previous.activeChat != _state.activeChat &&
         _state.activeChat != null &&
-        _state.composes(_state.activeChat!)) {
+        (_state.composes(_state.activeChat!) ||
+            extensionsAvailable &&
+                extensionPublisher(_state.activeChat!) != null)) {
       // Saved at once, for an app that is never closed in order. During a
       // read or a write only the last of several changes waits.
       final history = _channelHistory;

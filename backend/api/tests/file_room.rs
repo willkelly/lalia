@@ -123,7 +123,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         folder: sub("b"),
         last: 0,
     };
-    while !do_want_file(b.session, y.clone(), None).unwrap() {
+    while !wait(do_want_file(b.session, y.clone(), None)).unwrap() {
         b.last = rt
             .block_on(next_frame(b.session, b.last))
             .unwrap()
@@ -131,7 +131,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
             .number;
     }
     b.becomes(&[(y, Some(Here))]);
-    assert!(do_want_file(b.session, x.clone(), None).unwrap());
+    assert!(wait(do_want_file(b.session, x.clone(), None)).unwrap());
     b.becomes(&[(x, Some(Here)), (y, Some(Here))]);
     assert!(on_disk(Path::new(&b.folder), hash(0)));
 
@@ -144,7 +144,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     );
     let two = u64::try_from(2 * SIZE).unwrap();
     do_set_file_limit(b.session, Some(two)).unwrap();
-    assert!(do_want_file(b.session, z.clone(), None).unwrap());
+    assert!(wait(do_want_file(b.session, z.clone(), None)).unwrap());
     b.becomes(&[(x, None), (y, Some(Here)), (z, Some(Here))]);
     b.waits_until_on_disk(hash(0), false);
 
@@ -153,16 +153,16 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         folder: sub("saved"),
         is_own: true,
     });
-    assert!(do_want_file(b.session, z.clone(), folder).unwrap());
+    assert!(wait(do_want_file(b.session, z.clone(), folder)).unwrap());
     b.becomes(&[(z, Some(Saved))]);
-    assert!(do_want_file(b.session, x.clone(), None).unwrap());
+    assert!(wait(do_want_file(b.session, x.clone(), None)).unwrap());
     b.becomes(&[(x, Some(Here)), (y, Some(Here)), (z, Some(Saved))]);
     b.waits_until_on_disk(hash(2), false);
     assert_eq!(fs::read(sub("saved/2.bin")).unwrap(), picture(2));
 
     // The saved one on the screen: its bytes come back, the copy stays known.
     do_set_file_limit(b.session, None).unwrap();
-    assert!(do_want_file(b.session, z.clone(), None).unwrap());
+    assert!(wait(do_want_file(b.session, z.clone(), None)).unwrap());
     b.waits_until_on_disk(hash(2), true);
     // No frame may say so: for the person nothing has changed.
     let rows = session_node(b.session).unwrap().file_table().unwrap();
@@ -181,7 +181,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
     do_set_file_limit(b.session, Some(10_000_000_000)).unwrap();
     rt.block_on(node.set_disk_size(u64::try_from(3 * SIZE + SIZE / 2).unwrap()))
         .unwrap();
-    assert!(do_want_file(b.session, w.clone(), None).unwrap());
+    assert!(wait(do_want_file(b.session, w.clone(), None)).unwrap());
     b.becomes(&[(x, Some(Here)), (y, Some(Here)), (w, Some(Here))]);
     rt.block_on(node.stored_files()).unwrap();
     let left = [0, 1, 2, 3].map(|n| on_disk(Path::new(&b.folder), hash(n)));

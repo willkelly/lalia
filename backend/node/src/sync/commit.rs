@@ -405,8 +405,11 @@ impl State {
         let read = self.store.sync().expect("sync store");
         let trust = read.trust();
         self.app_grant.observe(trust, self.local);
+        self.extension_read
+            .take_if(|(chat, _)| !trust.rights(self.local, *chat).reads);
         let roster = trust.roster();
         if roster_changed {
+            self.meetings.retain(roster, self.local);
             self.keeping.retain(|&peer| {
                 roster.is_device_active(self.local) && network::is_house(roster, peer)
             });

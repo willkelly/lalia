@@ -4,10 +4,11 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/material.dart' show TextField;
-import 'package:flutter/widgets.dart' show Focus;
+import 'package:flutter/material.dart' show TextField, TextFormField;
+import 'package:flutter/widgets.dart' show Focus, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/frb/api.dart' show handshakePing;
+import 'package:lalia/core/frb/api.dart'
+    show doArchiveChannel, doCreateChannel, handshakePing;
 import 'package:lalia/core/frb/api/extension_window.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
@@ -88,6 +89,10 @@ void main() {
         reviewExtensionSettings(sessionId: id, panel: BigInt.one),
         throwsA(ExtensionFailureDto.unavailable),
       );
+      await expectLater(
+        reviewDamagedExtension(sessionId: id, panel: BigInt.one),
+        throwsA(ExtensionFailureDto.unavailable),
+      );
       expect(await library.exists(), isFalse);
       return;
     }
@@ -124,11 +129,11 @@ void main() {
         find.text('This file is not an extension Lalia can read.'),
         findsOneWidget,
       );
-      expect(find.text('Install'), findsNothing);
+      expect(find.text('Install only'), findsNothing);
       await choose('Close');
       await review('other');
       expect(page(), isA<IncomingExtension>());
-      expect(find.text('Install'), findsNothing);
+      expect(find.text('Install only'), findsNothing);
       await choose('Close');
       await review('example');
       expect(find.textContaining('Tester'), findsWidgets);
@@ -137,7 +142,7 @@ void main() {
           'd837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c';
       expect(find.text(digest), findsOneWidget);
       await choose('Details');
-      await choose('Install');
+      await choose('Install only');
       expect(
         find.text('Lalia couldn’t find or read the extension worker.'),
         findsOneWidget,
@@ -145,12 +150,12 @@ void main() {
       expect(await slot.exists(), isFalse);
       await spare.rename(worker.path);
       await choose('Look again');
-      expect(find.text('Install'), findsOneWidget);
+      expect(find.text('Install only'), findsOneWidget);
       await choose(read);
       expect((page() as IncomingExtension).choices?.read, isFalse);
       expect(await slot.exists(), isFalse);
       await choose(read);
-      await choose('Install');
+      await choose('Install only');
       expect(page(), isA<InstalledExtension>());
       final original = await File('$directory/example.lalia').readAsBytes();
       expect(await slot.readAsBytes(), original);
@@ -227,7 +232,7 @@ void main() {
       expect(store.state.dialog, isNull);
       expect(await slot.exists(), isFalse);
       await review('example');
-      expect(find.text('Install'), findsOneWidget);
+      expect(find.text('Install only'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       expect(store.state.dialog, isNull);
 
@@ -238,23 +243,135 @@ void main() {
       store.dispatch(const Escape());
       store.reviewExtension(saved('example'));
       await settled();
-      expect(find.text('Install'), findsOneWidget);
+      expect(find.text('Install only'), findsOneWidget);
       await choose('Cancel');
+      await slot.writeAsString('broken');
+      store.dispatch(const OpenSettings());
+      await tester.pumpAndSettle();
+      await choose('Extensions');
+      expect(page(), isA<DamagedExtension>());
+      expect(find.text('Off · Review permissions'), findsOneWidget);
+      expect(find.text('Turn on'), findsNothing);
+      await choose('Remove');
+      expect(await slot.exists(), isFalse);
+      // A readable archive cannot grant writes. A failed grant must
+      // leave the installed copy Off, even after looking again.
+      final created = await doCreateChannel(
+        sessionId: id,
+        actionId: 'archive',
+        name: 'Archive',
+      );
+      expect(created.answer.refusal, isNull);
+      final archive = created.answer.item!;
+      final archived = await doArchiveChannel(
+        sessionId: id,
+        chatIdHex: archive,
+        archived: true,
+      );
+      expect(archived.answer.refusal, isNull);
+      final archiveId = nativeChannelId(archive);
+      await until(
+        store,
+        (s) => s.core.chats.any((c) => c.id == archiveId && c.archived),
+      );
+      expect(store.extensionChannels[archive], 'Archive');
+      await spare.rename(worker.path);
+      // Render the new roster before using a card from this frame.
+      await until(store, (_) => store.canReviewExtension(saved('list')));
+      await tester.pumpAndSettle();
+      await review('list');
+      expect(page(), isA<IncomingExtension>());
+      final dialog = store.state.dialog as ExtensionDialog;
+      final choices = (dialog.page as IncomingExtension).choices!;
+      store.dispatch(
+        ChooseExtensionRights(dialog.request, choices.edit(channel: archive)),
+      );
+      await tester.pumpAndSettle();
+      await choose('Install and turn on');
+      expect(page(), isA<ExtensionProblem>());
+      await choose('Look again');
+      expect(page(), isA<InstalledExtension>());
+      expect(store.savedChoices!.channel, archive);
+      expect(store.savedChoices!.on_, isFalse);
+      expect(store.savedStop, ExtensionStopDto.unavailable);
+      expect(store.extensionRun, isNull);
+      await choose('Review removal');
+      await choose('Remove');
+
+      // Mira sent the film post before going offline. Her Hello has
+      // no declaration. Ask at Start, and keep her name after consent.
+      await review('list');
+      await choose('Install and turn on');
+      expect(page(), isA<InstalledExtension>());
+      await until(
+        store,
+        (_) =>
+            store.extensionRun?.phase == ExtensionPhaseDto.on_ ||
+            store.extensionRun?.phase == ExtensionPhaseDto.failed,
+      );
+      expect(store.extensionRun!.phase, ExtensionPhaseDto.on_);
+      await tester.pumpAndSettle();
+      await choose('Open beside chat');
+      await until(store, (_) => store.extensionRun?.drawing != null);
+      await tester.pumpAndSettle();
+      expect(find.text('Start anyway'), findsNothing);
+      await choose('Start');
+      expect(
+        find.textContaining("Mira's Lalia is too old to show shared lists."),
+        findsOneWidget,
+      );
+      await choose('Cancel');
+      expect(find.text('Start anyway'), findsNothing);
+      expect(find.text('No list here yet'), findsOneWidget);
+      await choose('Start');
+      await choose('Start anyway');
+      await until(
+        store,
+        (_) => store.extensionRun?.drawing?.list?.selected == true,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mira can’t see this yet'), findsOneWidget);
+      await choose('New list');
+      await until(
+        store,
+        (_) => store.extensionRun?.drawing?.list?.choices.length == 1,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Start anyway'), findsNothing);
+      expect(find.text('Mira can’t see this yet'), findsOneWidget);
+      await choose('Settings');
+      await choose('Review removal');
+      await choose('Remove');
+      await worker.rename(spare.path);
     } else {
       await spare.rename(worker.path);
       await review('list');
       expect(find.text(read), findsNothing);
       expect((page() as IncomingExtension).choices?.pane, isTrue);
-      await choose('Install');
-      await until(store, (_) => store.extensionRun?.copy.name == 'list');
-      expect(store.extensionRun!.phase, ExtensionPhaseDto.off);
-      expect(store.extensionRun!.choices.read, isFalse);
+      final space = find.byType(TextFormField).last;
+      await tester.ensureVisible(space);
+      await tester.enterText(space, '0');
       await tester.pumpAndSettle();
-      await choose('Turn on');
+      expect(
+        find.text('Enter a whole number of MB, at least 1.'),
+        findsOneWidget,
+      );
+      await choose('Install and turn on');
+      expect(page(), isA<IncomingExtension>());
+      await tester.enterText(space, '5');
+      await tester.pumpAndSettle();
+      await choose('Install and turn on');
       await until(
         store,
-        (_) => store.extensionRun?.phase != ExtensionPhaseDto.starting,
+        (_) =>
+            store.extensionRun?.phase == ExtensionPhaseDto.on_ ||
+            store.extensionRun?.phase == ExtensionPhaseDto.failed,
       );
+      expect(store.extensionRun!.copy.name, 'list');
+      expect(store.extensionRun!.choices.read, isFalse);
+      expect(store.extensionRun!.choices.on_, isTrue);
+      expect(store.extensionRun!.choices.spaceMb, 5);
+      await tester.pumpAndSettle();
       expect(store.extensionRun!.phase, ExtensionPhaseDto.on_);
       await choose('Open beside chat');
       final key = store.extensionRun!.copy.pane!;
@@ -304,6 +421,18 @@ void main() {
       await choose('Remove');
       expect((await drawn()).rows.length, 1);
       await tester.enterText(field, 'Unsent');
+      final instance = store.extensionRun!.instance;
+      await choose('Settings');
+      expect(store.extensionOwnBytes!, greaterThan(BigInt.zero));
+      expect(store.extensionTotalBytes, store.extensionOwnBytes);
+      await tester.enterText(space, '9');
+      await tester.pumpAndSettle();
+      await choose('Allow more');
+      await until(store, (_) => store.extensionRun?.choices.spaceMb == 9);
+      expect(store.extensionRun!.instance, instance);
+      await choose('Open beside chat');
+      expect((await drawn()).rows.length, 1);
+      expect(find.text('Unsent'), findsOneWidget);
       store.dispatch(CloseItem(key));
       await tester.pumpAndSettle();
       store.dispatch(ShowPage(key));
@@ -312,7 +441,24 @@ void main() {
       expect(find.text('Unsent'), findsNothing);
       await choose('Settings');
       await choose('Turn off');
-      await worker.rename(spare.path);
+      await tester.enterText(space, '17');
+      await tester.pumpAndSettle();
+      expect(store.extensionRun!.choices.spaceMb, 9);
+      await choose('Save');
+      await until(store, (_) => store.extensionRun?.choices.spaceMb == 17);
+      expect(store.extensionRun!.phase, ExtensionPhaseDto.off);
+      await choose('Turn on');
+      await until(
+        store,
+        (_) => store.extensionRun?.phase == ExtensionPhaseDto.on_,
+      );
+      await choose('Open beside chat');
+      await until(store, (_) => store.extensionRun?.drawing != null);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Never submitted');
+      await tester.pumpAndSettle();
+      expect(find.text('Never submitted'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
     }
     await store.close();
     closed = true;
@@ -322,6 +468,37 @@ void main() {
       openExtension(sessionId: id),
       throwsA(ExtensionFailureDto.unavailable),
     );
+    if (list) {
+      final reopened = await FrbCore.openLocal(
+        dataDir: profile,
+        localOnly: true,
+      );
+      addTearDown(reopened.close);
+      final restored = await pumpApp(
+        tester,
+        core: reopened,
+        disposeAtEnd: false,
+      );
+      try {
+        await until(restored, (_) => restored.extensionRun?.drawing != null);
+        await tester.pumpAndSettle();
+        final run = restored.extensionRun!;
+        expect(restored.state.activeChat, run.copy.pane);
+        expect(run.phase, ExtensionPhaseDto.on_);
+        expect(run.choices.spaceMb, 17);
+        final field = find.descendant(
+          of: byId(ident('pane', run.copy.pane!)),
+          matching: find.byType(TextField),
+        );
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        expect(find.text('Never submitted'), findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await restored.close();
+        await reopened.close();
+        await worker.rename(spare.path);
+      }
+    }
   }
 
   testWidgets(

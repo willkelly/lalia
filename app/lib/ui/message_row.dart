@@ -220,30 +220,22 @@ class _MessageLineState extends State<MessageLine> {
 
   // A signed mention has no offsets. Never decorate the contents of a
   // closed spoiler, or part of a name replaced by a link or a sign.
-  Iterable<TextRange> _visibleNames() sync* {
+  Iterable<MentionRange> _visibleNames() sync* {
     final parts = widget._parts;
-    if (row.outside != null) return;
     var i = 0;
-    for (final range in store.mentionNames.matches(row.text, onlyMe: true)) {
+    for (final name in store.mentionNames.signed(row)) {
+      final range = name.range;
       while (i < parts.length && parts[i].end <= range.start) {
         i++;
       }
-      if (i == parts.length || parts[i].start >= range.end) yield range;
+      if (i == parts.length || parts[i].start >= range.end) yield name;
     }
   }
 
-  bool _mySign(_Inset part) {
-    final id = store.state.core.discordMe;
-    if (id == null ||
-        !row.namesMe ||
-        row.outside == null ||
-        part.link != null ||
-        part.label == null) {
-      return false;
-    }
-    final raw = row.text.substring(part.start, part.end);
-    return raw == '<@$id>' || raw == '<@!$id>';
-  }
+  bool _mySign(_Inset part) =>
+      row.namesMe &&
+      part.writer != null &&
+      part.writer == store.state.core.discordMe;
 
   @override
   Widget build(BuildContext context) {
@@ -278,9 +270,9 @@ class _MessageLineState extends State<MessageLine> {
     final empty = blank && row.files.isEmpty && notes.isEmpty;
     // Something else stands in for the text.
     final bare = file != null || blank;
-    final names = row.namesMe && !bare && row.text.contains('@')
+    final names = !bare && row.text.contains('@')
         ? _visibleNames().toList()
-        : const <TextRange>[];
+        : const <MentionRange>[];
     final called = row.namesMe || row.answersMe;
     final gif =
         store.externalMedia &&
@@ -462,7 +454,7 @@ class _MessageLineState extends State<MessageLine> {
                   children: [
                     if (above) author,
                     if (row.namesMe &&
-                        names.isEmpty &&
+                        !names.any((n) => n.mine) &&
                         (bare || !widget._parts.any(_mySign)))
                       const ExcludeSemantics(
                         child: Text(
@@ -648,7 +640,7 @@ class _MessageLineState extends State<MessageLine> {
     bool unsent,
     double scale, {
     bool body = true,
-    List<TextRange> names = const [],
+    List<MentionRange> names = const [],
   }) {
     final spans = <InlineSpan>[];
     final insets = body ? widget._parts : const <_Inset>[];
@@ -660,8 +652,8 @@ class _MessageLineState extends State<MessageLine> {
     var at = 0;
     var name = 0;
     void write(int end, TextStyle? style) {
-      while (name < names.length && names[name].end <= end) {
-        final match = names[name++];
+      while (name < names.length && names[name].range.end <= end) {
+        final (range: match, :mine) = names[name++];
         if (at < match.start) {
           spans.add(
             TextSpan(text: row.text.substring(at, match.start), style: style),
@@ -670,7 +662,10 @@ class _MessageLineState extends State<MessageLine> {
         spans.add(
           TextSpan(
             text: match.textInside(row.text),
-            style: const TextStyle(fontWeight: FontWeight.bold).merge(style),
+            style: TextStyle(
+              color: Lalia.accent,
+              fontWeight: mine ? FontWeight.bold : null,
+            ).merge(style),
           ),
         );
         at = match.end;
@@ -718,7 +713,11 @@ class _MessageLineState extends State<MessageLine> {
                 style: _styleFor(label).copyWith(
                   fontSize: _logFontSize,
                   fontWeight: _mySign(inset) ? FontWeight.bold : null,
-                  color: Lalia.text,
+                  color:
+                      inset.writer != null &&
+                          store.state.core.writerNames[inset.writer] != null
+                      ? Lalia.accent
+                      : Lalia.text,
                   backgroundColor:
                       open.any((s) => start >= s.start && start < s.end)
                       ? Lalia.panelRaised

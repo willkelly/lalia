@@ -108,7 +108,7 @@ fn saved_behind_a_link(itself: bool, mark_is_lost: bool) {
         folder: text(&downloads),
         is_own: true,
     };
-    assert!(do_want_file(session, key.clone(), Some(to)).unwrap());
+    assert!(wait(do_want_file(session, key.clone(), Some(to))).unwrap());
     frames.until("the saved file", |frame| {
         let mut files = frame.files.iter().flatten();
         files

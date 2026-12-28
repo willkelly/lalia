@@ -42,7 +42,9 @@ pub enum AppValue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppRefuse {
+    Readers,
     Limited,
+    Full,
     TooLarge,
     Invalid,
     Unavailable,
@@ -51,7 +53,9 @@ pub enum AppRefuse {
 impl std::fmt::Display for AppRefuse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Limited => "This permission allows 30 changes a minute and 300 in 24 hours.",
+            Self::Readers => "Check who can see this list before starting it.",
+            Self::Limited => "Too many saves. Try again in a minute.",
+            Self::Full => "This extension needs more space here.",
             Self::TooLarge => "This change is over 1,024 bytes once encoded.",
             Self::Invalid => "This change could not be encoded.",
             Self::Unavailable => "This action is no longer available.",

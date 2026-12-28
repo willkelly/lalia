@@ -66,6 +66,61 @@ def fixtures(folder):
     (folder / "invalid.lalia").write_bytes(original + signature + component)
 
 
+def interruptions(folder, app, worker):
+    """Reopen each file state in a fresh process, including before directory sync.
+
+    Both pinned replacements of friends have identical signed bytes. Until
+    the record rename the old pair must work. Also substitute another
+    signed publisher, damaged bytes and a different profile's record.
+    """
+    shutil.copy(worker, folder)
+    subprocess.run([app, "records"], cwd=folder, check=True)
+    library = folder / "profile/extensions"
+    slot = library / "filter-friends.lalia"
+    record = slot.with_suffix(".permissions")
+    staging = library / ".tmp-cut"
+    package, other, old, new = [
+        (folder / name).read_bytes()
+        for name in ("example.lalia", "other.lalia", "old-record", "new-record")]
+    assert old != new
+
+    def restart(expected, copy, saved, pending=None):
+        for path, data in ((slot, copy), (record, saved), (staging, pending)):
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        subprocess.run([app, "cut-" + expected], cwd=folder, check=True)
+
+    for current, saved, before, after in [
+            (None, None, "absent", "review"),
+            (package, old, "old", "old")]:
+        restart(before, current, saved)
+        for temporary in (b"", package[:32], package):
+            # A leftover temp alone is unexpected, never a verified slot.
+            restart("damaged" if current is None else before, current, saved, temporary)
+        restart(after, package, saved)
+        for temporary in (b"", new[:32], new):
+            restart(after, package, saved, temporary)
+        restart("new", package, new)
+    for saved in (None, old[:32], old + b"x", old[:-1] + bytes([old[-1] ^ 1]), b"x" * 4097):
+        restart("review", package, saved)
+    restart("review", other, old)
+    restart("damaged", package[:-1], old)
+    foreign = folder / "first-record"
+    if foreign.exists():
+        restart("review", package, foreign.read_bytes())
+    else:
+        foreign.write_bytes(old)
+    for remove in (False, True):
+        restart("old", package, old)
+        restart("review", package, None)
+        if remove:
+            restart("absent", None, None)
+    (folder / worker.name).unlink()
+    print("Restart after install, replace, revoke and removal boundaries passed", flush=True)
+
+
 def check(worker, pin):
     # The pinned caller gets only the installed feature. Cargo enables
     # test support for API dev targets, so link the ordinary rlib directly.
@@ -92,6 +147,7 @@ def check(worker, pin):
                 (folder / "list.lalia").write_bytes(
                     header.read_bytes() + (HERE / "reducing-list.wat").read_bytes())
                 subprocess.run([setup, "--with-list"], cwd=folder, check=True)
+            interruptions(folder, app, worker)
             for action in ("install", "replace", "remove"):
                 if action == "remove":
                     (folder / worker.name).unlink()

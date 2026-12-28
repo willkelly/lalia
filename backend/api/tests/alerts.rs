@@ -71,6 +71,7 @@ struct World {
     /// A channel and a private chat.
     chats: [String; 2],
     mira: u64,
+    owner: String,
     mira_dir: PathBuf,
     /// A closed device keeps its folder.
     mine: [Result<Device, PathBuf>; 2],
@@ -143,6 +144,7 @@ impl World {
             calls: Runtime::new().unwrap(),
             personal,
             mira: ids[2],
+            owner: first.member_id_hex,
             mira_dir,
             mine: [Err(laptop), Err(phone)],
             chats,
@@ -318,11 +320,19 @@ impl World {
                     if shown.collect::<BTreeMap<_, _>>() != wanted {
                         return false;
                     }
-                    if device != self.mira {
-                        for row in rows {
-                            let post = self.posts.iter().find(|p| p.id == row.id).unwrap();
+                    for row in rows {
+                        let post = self.posts.iter().find(|p| p.id == row.id).unwrap();
+                        let body = row.body.chat.as_ref().unwrap();
+                        let signed = if post.deleted {
+                            None
+                        } else if post.names {
+                            Some(std::slice::from_ref(&self.owner))
+                        } else {
+                            body.edited.then_some([].as_slice())
+                        };
+                        assert_eq!(body.mentioned_member_ids.as_deref(), signed, "{post:?}");
+                        if device != self.mira {
                             let other = post.foreign && !post.deleted;
-                            let body = row.body.chat.as_ref().unwrap();
                             assert_eq!(body.names_me, other && post.names, "{post:?}");
                             assert_eq!(body.answers_me, other && post.answers_us, "{post:?}");
                         }
@@ -604,7 +614,7 @@ mod attachments {
             folder: folder.to_str().unwrap().into(),
             is_own: false,
         };
-        assert!(do_want_file(id, key.clone(), Some(to)).unwrap());
+        assert!(wait(do_want_file(id, key.clone(), Some(to))).unwrap());
         loop {
             let frame = app.next().unwrap();
             if let Some(files) = frame.files
@@ -934,7 +944,7 @@ mod trial {
         let previous = row();
         assert_eq!(previous.bytes, lalia_node::Bytes::Gone);
         assert!(node.saved_copy(&previous.key).unwrap().is_some());
-        assert!(files::do_want_file(id, direct_key.clone(), None).unwrap());
+        assert!(wait(files::do_want_file(id, direct_key.clone(), None)).unwrap());
         let fetching = row();
         assert_eq!(fetching.bytes, lalia_node::Bytes::Wanted);
         assert_eq!(fetching.save, previous.save);
@@ -1566,6 +1576,10 @@ fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
     let both = first.hits.iter().find(|h| h.row.id == wanted[0]).unwrap();
     let body = both.row.body.chat.as_ref().unwrap();
     assert!(body.names_me && body.answers_me);
+    assert_eq!(
+        body.mentioned_member_ids.as_deref(),
+        Some(std::slice::from_ref(&w.owner))
+    );
     assert_eq!(mentions::count(&w.calls, id), 2);
     w.look(1);
     w.read(1, 0);

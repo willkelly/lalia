@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use lalia_proto::chat::{AuthorId, Count, MAX_ORDER_TIMESTAMP_MS};
-use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EntryRef, EventId};
+use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EntryRef, EventId, MemberId};
 use lalia_proto::personal::AlertLevel;
 use lalia_proto::sender_keys::CryptoError;
 use lalia_proto::sync_gate::FeatureLabel;
@@ -386,6 +386,8 @@ pub enum WindowRow {
         delivered: bool,
         /// Winning entry and whether it names me, if it replaces the original recipients.
         recipients: Option<(i64, bool)>,
+        /// Signed names of the text on display, including on my own messages.
+        mentioned: Option<Vec<MemberId>>,
     },
     /// An entry or an item that cannot be shown. It never counts as unread.
     NotShown {
@@ -763,6 +765,10 @@ pub trait FeatureDef: 'static {
     fn recipients(_state: &Self::State, _local: AuthorId) -> Option<Recipients> {
         None
     }
+    /// Display only. Absent and explicitly empty lists differ on older edits.
+    fn mentioned(_state: &Self::State) -> Option<&[MemberId]> {
+        None
+    }
     /// External writer of a shown item. A writer without a name supersedes
     /// earlier spellings too.
     fn writer(_data: &[u8]) -> Option<(u64, Option<String>)> {
@@ -828,6 +834,7 @@ pub struct Recipients {
 pub struct Projection {
     pub view: ItemRowView,
     pub recipients: Option<Recipients>,
+    pub mentioned: Option<Vec<MemberId>>,
     pub primary: Primary,
     pub effect: Option<SummaryEffect>,
     pub files: Vec<FileRef>,
@@ -1458,6 +1465,7 @@ impl<F: FeatureDef> Folded<F> {
         Some(Projection {
             view,
             recipients: local_author.and_then(|me| F::recipients(&self.state, me)),
+            mentioned: F::mentioned(&self.state).map(<[_]>::to_vec),
             primary,
             effect: F::SUMMARY_EFFECT.and_then(|effect| effect(&self.state)),
             files: F::files(&self.state),

@@ -29,6 +29,7 @@ mod observe {
 }
 mod pairs;
 pub mod profile;
+pub mod readers;
 mod recovery;
 mod relays;
 pub mod search;
@@ -161,6 +162,7 @@ pub(crate) struct State {
     devices: Links,
     /// Only the latest direct Hello of an active House can set this.
     keeping: BTreeSet<DeviceId>,
+    meetings: readers::Meetings,
     lists: Lists,
     pairs: pairs::Pairs,
     network_wake: watch::Sender<()>,
@@ -170,6 +172,9 @@ pub(crate) struct State {
     encryption: Option<X25519Secret>,
     cached_keys: Option<Arc<SenderKeyState>>,
     recovery_run: std::sync::Weak<recovery::Run>,
+    // The installed extension can read one channel. A loss, even between
+    // two observations of a readable channel, ends that permission.
+    extension_read: Option<(AudienceId, watch::Sender<()>)>,
     app_grant: app_writer::Permission,
     stream_id: [u8; 16],
     pub(crate) worker: RebuildWorker,
@@ -249,12 +254,15 @@ impl Node {
             };
             let trust = store.sync()?.shared_trust();
             let mut keeping = BTreeSet::new();
+            let mut meetings = readers::Meetings::default();
             for peer in trust.roster().known_devices() {
-                if network::is_house(trust.roster(), peer)
-                    && let Some((_, Some(list))) = store.last_hello(peer)?
-                    && list.keeps_files()
-                {
-                    keeping.insert(peer);
+                if let Some((met, list)) = store.last_hello(peer)? {
+                    if network::is_house(trust.roster(), peer)
+                        && list.as_ref().is_some_and(|list| list.keeps_files())
+                    {
+                        keeping.insert(peer);
+                    }
+                    meetings.met(peer, met, list);
                 }
             }
             let mut files = files::Files::new(path.as_deref(), local, trust);
@@ -264,6 +272,7 @@ impl Node {
             let mut state = State {
                 observer: Default::default(),
                 keeping,
+                meetings,
                 devices: Links::new(
                     local,
                     store.sync()?.trust().roster(),
@@ -279,6 +288,7 @@ impl Node {
                 encryption: setup.encryption,
                 cached_keys: None,
                 recovery_run: Default::default(),
+                extension_read: None,
                 app_grant: Default::default(),
                 stream_id,
                 worker: RebuildWorker::from_store(&store)?,
@@ -499,7 +509,7 @@ impl Node {
         match &*shutdown {
             RouterShutdown::Running => {
                 self.stop_inputs().await?;
-                self.tasks.shutdown().await;
+                self.tasks.drain().await;
                 if let Ok(mut state) = self.state.lock() {
                     state.devices.drained();
                 }
@@ -520,7 +530,10 @@ impl Node {
             RouterShutdown::Failed(error) => return Err(error.clone().into()),
             RouterShutdown::Stopped => {}
         }
-        self.state.release_writer()
+        let released = self.state.release_writer();
+        // A failed history can still need the profile to inspect the fault.
+        self.tasks.check_panics();
+        released
     }
 
     pub fn now_ms(&self) -> i64 {

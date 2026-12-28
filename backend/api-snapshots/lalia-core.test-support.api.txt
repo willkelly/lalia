@@ -1553,10 +1553,12 @@ pub lalia_core::CoreConfig::fn memory(features: Vec<FeatureOps>) -> Self
 pub lalia_core::CoreConfig::fn persistent(path: impl Into<PathBuf>, features: Vec<FeatureOps>) -> Self
 pub lalia_core::CoreStore::fn abandoned_house(self: &Self) -> Result<Vec<BlobHash>>
 pub lalia_core::CoreStore::fn access_grants(self: &Self) -> Result<BTreeSet<AudienceId>>
+pub lalia_core::CoreStore::fn acknowledge_readers(self: &mut Self, chat: AudienceId, kind: u64) -> Result<()>
 pub lalia_core::CoreStore::fn add_download_folder(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn add_draft_file(self: &mut Self, part: u32, chat: AudienceId, feature: FeatureLabel, file: &FileRef, chosen: Chosen) -> Result<bool>
 pub lalia_core::CoreStore::fn add_own_path(self: &mut Self, file: &FileRef, at: &OwnPath) -> Result<()>
 pub lalia_core::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
+pub lalia_core::CoreStore::fn app_history_token(self: &Self, chat: AudienceId) -> u64
 pub lalia_core::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::CoreStore::fn arrived(self: &Self, chat: AudienceId, feature: FeatureLabel, after: i64, through: i64) -> Result<bool>
 pub lalia_core::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, volume: Option<&[u8]>, files: &[SharedFile], looked_ms: i64) -> Result<()>
@@ -1664,6 +1666,7 @@ pub lalia_core::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, path: &
 pub lalia_core::CoreStore::fn pending_edits(self: &Self, chat: AudienceId) -> impl Iterator<Item = (DeviceId, i64)> + '_
 pub lalia_core::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::CoreStore::fn readers_acknowledged(self: &Self, chat: AudienceId, kind: u64) -> Result<bool>
 pub lalia_core::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>
 pub lalia_core::CoreStore::fn recent_edits(self: &Self, chat: AudienceId, above: i64, open: &BTreeSet<i64>, each: impl FnMut(&[u8], &Edit) -> Result<()>) -> Result<()>
@@ -1826,10 +1829,12 @@ pub lalia_core::search::Words::fn marks(self: &Self, text: &str) -> Vec<Range<u3
 pub lalia_core::search::Words::fn new(question: &str) -> Self
 pub lalia_core::store::CoreStore::fn abandoned_house(self: &Self) -> Result<Vec<BlobHash>>
 pub lalia_core::store::CoreStore::fn access_grants(self: &Self) -> Result<BTreeSet<AudienceId>>
+pub lalia_core::store::CoreStore::fn acknowledge_readers(self: &mut Self, chat: AudienceId, kind: u64) -> Result<()>
 pub lalia_core::store::CoreStore::fn add_download_folder(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn add_draft_file(self: &mut Self, part: u32, chat: AudienceId, feature: FeatureLabel, file: &FileRef, chosen: Chosen) -> Result<bool>
 pub lalia_core::store::CoreStore::fn add_own_path(self: &mut Self, file: &FileRef, at: &OwnPath) -> Result<()>
 pub lalia_core::store::CoreStore::fn alert_of_channels(self: &Self) -> Result<Option<AlertLevel>>
+pub lalia_core::store::CoreStore::fn app_history_token(self: &Self, chat: AudienceId) -> u64
 pub lalia_core::store::CoreStore::fn arrival(self: &Self) -> Result<i64>
 pub lalia_core::store::CoreStore::fn arrived(self: &Self, chat: AudienceId, feature: FeatureLabel, after: i64, through: i64) -> Result<bool>
 pub lalia_core::store::CoreStore::fn await_share(self: &mut Self, chat: AudienceId, root: &str, volume: Option<&[u8]>, files: &[SharedFile], looked_ms: i64) -> Result<()>
@@ -1937,6 +1942,7 @@ pub lalia_core::store::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, 
 pub lalia_core::store::CoreStore::fn pending_edits(self: &Self, chat: AudienceId) -> impl Iterator<Item = (DeviceId, i64)> + '_
 pub lalia_core::store::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::store::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::store::CoreStore::fn readers_acknowledged(self: &Self, chat: AudienceId, kind: u64) -> Result<bool>
 pub lalia_core::store::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::store::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>
 pub lalia_core::store::CoreStore::fn recent_edits(self: &Self, chat: AudienceId, above: i64, open: &BTreeSet<i64>, each: impl FnMut(&[u8], &Edit) -> Result<()>) -> Result<()>
@@ -2036,6 +2042,7 @@ pub lalia_core::sync::Read::fn withdrawn(self: &Self, chat: AudienceId, device: 
 pub lalia_core::sync::Read::fn work(self: &Self, position: &Position) -> Result<Work>
 pub lalia_core::sync::Staged::fn change(self: &Self) -> &trust::Change
 pub lalia_core::sync::Staged::fn trust(self: &Self) -> &Trust
+pub lalia_core::sync::windows::Snapshot::fn app_space(self: &Self, local: DeviceId, package: &[u8], everyone: bool, active: impl Fn() -> bool) -> Result<(u64, u64)>
 pub lalia_core::sync::windows::Snapshot::fn arrivals<F: FeatureDef>(self: &Self, after: i64, through: i64, limit: usize) -> Result<Arrivals>
 pub lalia_core::sync::windows::Snapshot::fn page<F: FeatureDef>(self: &Self, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize) -> Result<WindowPage>
 pub lalia_core::sync::windows::Snapshot::fn verified_entry(self: &Self, id: EntryHash) -> Result<Option<SignedEnvelope>>

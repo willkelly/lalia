@@ -46,20 +46,35 @@ final _token = RegExp(
 // A run of backticks quotes through the matching run. Inside a fence
 // shorter runs are text. Keep the context even when only copying a word
 // or when a spoiler hides one of the delimiters.
-Iterable<RegExpMatch> _signs(String text) sync* {
-  if (!text.contains('<')) return;
+Iterable<({int start, int end})> codeRanges(String text) sync* {
+  if (!text.contains('`')) return;
   var code = 0;
+  var start = 0;
   for (final m in _token.allMatches(text)) {
     if (text[m.start] == '`') {
       final count = m.end - m.start;
       if (code == 0) {
         code = count;
+        start = m.start;
       } else if (count == code || code >= 3 && count > code) {
+        yield (start: start, end: m.end);
         code = 0;
       }
-    } else if (code == 0) {
-      yield m;
     }
+  }
+  if (code != 0) yield (start: start, end: text.length);
+}
+
+Iterable<RegExpMatch> _signs(String text) sync* {
+  if (!text.contains('<')) return;
+  final code = codeRanges(text).iterator;
+  var more = code.moveNext();
+  for (final m in _token.allMatches(text)) {
+    if (text[m.start] == '`') continue;
+    while (more && code.current.end <= m.start) {
+      more = code.moveNext();
+    }
+    if (!more || m.start < code.current.start) yield m;
   }
 }
 
@@ -135,6 +150,7 @@ typedef MessageSign = ({
   String label,
   MessageLink? link,
   bool hidden,
+  String? writer,
 });
 
 final _direction = RegExp(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]');
@@ -201,6 +217,7 @@ class MessageText {
         label: label,
         link: link,
         hidden: sign == null,
+        writer: sign?.namedGroup('writer'),
       );
     }
   }

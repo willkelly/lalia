@@ -12,7 +12,7 @@ import 'support/app.dart';
 import 'support/fonts.dart';
 import 'support/hegel.dart';
 
-const _copy = (
+const _copy = ExtensionCopy(
   name: 'friends',
   publisher:
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
@@ -25,7 +25,7 @@ const _incoming = IncomingExtension(
   poster: (name: 'Mira', device: '00a3cc9267001ee9023512fea31346ad'),
   allowed: true,
 );
-final ExtensionCopy _older = (
+final _older = ExtensionCopy(
   name: _copy.name,
   publisher: _copy.publisher,
   digest: 'a' * 64,
@@ -104,8 +104,8 @@ void main() {
         reason: 'live status',
       );
       const others = 'Your other extensions keep running.';
-      const ends = 'loses its permissions, even if the change fails';
-      expect(status.label, contains('Installing does not turn it on.'));
+      const ends = 'Removing it clears its permissions';
+      expect(status.label, contains('Choices are saved on this device.'));
       expect(status.label, contains('messages shown to you in this channel'));
       expect(status.label, contains('change your notifications'));
       expect(status.label, contains(others));
@@ -113,14 +113,17 @@ void main() {
       expect(find.textContaining('includes older messages'), findsNothing);
       expect(find.text(_copy.digest), findsNothing, reason: 'hidden digest');
       expect(find.widgetWithText(OutlinedButton, 'Cancel'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, 'Install'), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, 'Install only'),
+        findsOneWidget,
+      );
       expect(
         Focus.of(tester.element(find.text('Cancel'))).hasPrimaryFocus,
         true,
       );
       final ready = request();
       await key(LogicalKeyboardKey.tab);
-      final install = find.text('Install');
+      final install = find.text('Install only');
       expect(Focus.of(tester.element(install)).hasPrimaryFocus, true);
       for (final enter in [
         LogicalKeyboardKey.enter,
@@ -200,7 +203,7 @@ void main() {
       await see('changed meanwhile', 'access changed', pictureName: 'changed');
       await _press(tester, 'Look again');
       answer(ExtensionAction.failed);
-      await see('failed', 'could not tell');
+      await see('failed', 'Couldn’t save');
       await _press(tester, 'Look again');
       expectLookup(null);
       answer(ExtensionAction.chooseAgain);
@@ -243,13 +246,13 @@ void main() {
       }
       inspect(_incoming);
       await tester.pumpAndSettle();
-      await _press(tester, 'Install');
+      await _press(tester, 'Install only');
       final uncertain = request();
       answer(ExtensionAction.changed);
       store.dispatch(ExtensionDecision(uncertain, ExtensionAction.done));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('could not tell whether this worked'),
+        find.textContaining('Previous settings may return'),
         findsOneWidget,
         reason: 'uncertain outcome',
       );
@@ -286,7 +289,7 @@ void main() {
       expect(find.textContaining('publisher keys match'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, 'Replace'), findsOneWidget);
       expect(find.textContaining(others), findsOneWidget);
-      expect(find.textContaining(ends), findsOneWidget);
+      expect(find.textContaining('It will be off.'), findsOneWidget);
       await _press(tester, 'Details');
       await see('reviewed', 'Installed copy', pictureName: 'compare');
       await _press(tester, 'Replace');
@@ -307,9 +310,9 @@ void main() {
       store.dispatch(const OpenExtension());
       inspect(_incoming);
       tester.view.physicalSize = const Size(360, 720);
-      await see('reviewed', 'Install', pictureName: 'narrow');
+      await see('reviewed', 'Install only', pictureName: 'narrow');
       expect(install.hitTestable(), findsOneWidget);
-      await _press(tester, 'Install');
+      await _press(tester, 'Install only');
       answer(ExtensionAction.done);
       await tester.pumpAndSettle();
       expect(_dialog(store).page, isA<InstalledExtension>());
@@ -397,7 +400,7 @@ void main() {
       final poster = draw();
       final update = draw();
       final sameName = draw(), sameKey = draw(), allowed = draw();
-      final installed = (
+      final installed = ExtensionCopy(
         name: sameName ? _copy.name : 'other',
         publisher: sameKey ? _copy.publisher : 'another key',
         digest: 'b' * 64,
@@ -436,7 +439,7 @@ void main() {
       final provenance = poster ? '“\u2068אב"���M\u2069” shared' : 'local file';
       expect(find.textContaining(provenance), findsOneWidget);
       final can = allowed && (!update || sameName && sameKey);
-      final label = update ? 'Replace' : 'Install';
+      final label = update ? 'Replace' : 'Install only';
       expect(find.text(label), can ? findsOneWidget : findsNothing);
       expect(
         find.text('Show installed copy'),
@@ -447,7 +450,7 @@ void main() {
         can ? findsOneWidget : findsNothing,
       );
       expect(
-        find.textContaining('loses its permissions'),
+        find.textContaining('It will be off.'),
         can && update ? findsOneWidget : findsNothing,
       );
       final review = current();
@@ -501,7 +504,7 @@ void main() {
         IncomingExtension(
           _copy,
           allowed: true,
-          installed: (
+          installed: ExtensionCopy(
             name: byName ? 'different' : _copy.name,
             publisher: byName ? _copy.publisher : 'different',
             digest: _older.digest,

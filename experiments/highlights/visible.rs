@@ -264,14 +264,100 @@ impl Page {
     }
 }
 
-/// Start a new process with the same profile, without the worker or a peer.
-fn restart() {
-    assert!(!Path::new("lalia-highlight-worker").exists());
-    let id = open_local_session(profile("profile"), true)
-        .unwrap()
-        .session_id;
+/// Start a new process without a peer, first with and then without the worker.
+fn restart(mode: &str) {
+    use extension_window::*;
+    let session = open_local_session(profile("profile"), true).unwrap();
+    let id = session.session_id;
+    let window = open_extension(id).unwrap();
+    let settings = review_extension_settings(id, window).unwrap().unwrap();
+    assert_eq!(
+        settings.reason,
+        (mode == "restart").then_some(ExtensionStopDto::MissingWorker)
+    );
+    let saved = settings.choices.unwrap();
+    assert!(saved.read && saved.mark && !saved.pane);
+    assert_eq!(saved.on, mode != "restart");
+    assert_ne!(saved.channel, session.default_chat_id_hex);
+    assert_eq!(
+        Path::new("lalia-highlight-worker").exists(),
+        matches!(mode, "resume" | "changed")
+    );
+    close_extension(id, window);
     let panel = Panel::open(id).unwrap();
     assert!(panel.permission().unwrap().is_none());
+    show_windows(id, 1, vec![], vec![session.default_chat_id_hex.clone()]).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut last = 0;
+    loop {
+        let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+        last = frame.number;
+        if !saved.on {
+            assert!(frame.extension_run.is_none());
+            break;
+        }
+        if let Some(run) = frame.extension_run {
+            assert_eq!(run.phase, ExtensionPhaseDto::WaitingOpen);
+            assert_eq!(run.choices, saved);
+            assert!(run.drawing.is_none() && run.marked.is_empty());
+            assert!(panel.permission().unwrap().is_none());
+            break;
+        }
+    }
+    let slot = Path::new("profile/extensions/filter-friends.lalia");
+    if mode == "changed" {
+        // A new show number wakes observers. Opening the wrong channel
+        // must not consult the changed file or lose the waiting state.
+        std::fs::copy("other.lalia", slot).unwrap();
+        for number in 2..=5 {
+            show_windows(id, number, vec![], vec![session.default_chat_id_hex.clone()]).unwrap();
+            loop {
+                let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+                last = frame.number;
+                assert_eq!(frame.extension_run.unwrap().phase, ExtensionPhaseDto::WaitingOpen);
+                if frame.show_number == number {
+                    break;
+                }
+            }
+        }
+    }
+    show_windows(id, 6, vec![], vec![saved.channel.clone()]).unwrap();
+    loop {
+        let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+        last = frame.number;
+        if mode == "changed" {
+            if let Some(run) = frame.extension_run {
+                assert_eq!(run.phase, ExtensionPhaseDto::WaitingOpen);
+                continue;
+            }
+            assert!(panel.permission().unwrap().is_none());
+            drop(panel);
+            close_session(id).unwrap();
+            std::fs::copy("example.lalia", slot).unwrap();
+            println!("Repeated unrelated wakes kept waiting; changed package refused on exposure");
+            return;
+        }
+        if mode == "restart" {
+            assert!(frame.extension_run.is_none());
+            break;
+        }
+        if let Some(run) = frame.extension_run {
+            assert_eq!(run.choices.channel, saved.channel);
+            match run.phase {
+                ExtensionPhaseDto::Starting | ExtensionPhaseDto::Off
+                | ExtensionPhaseDto::WaitingOpen | ExtensionPhaseDto::WaitingHistory => continue,
+                ExtensionPhaseDto::On => assert_eq!(mode, "resume"),
+                ExtensionPhaseDto::Failed => {
+                    assert_eq!(mode, "missing");
+                    assert_eq!(run.reason, Some(ExtensionStopDto::MissingWorker));
+                }
+                ExtensionPhaseDto::Stopping => panic!("unexpected stop"),
+            }
+            drop(panel);
+            close_session(id).unwrap();
+            return;
+        }
+    }
     let status = panel.status().unwrap();
     let [Slot::Installed(copy)] = status.slots.as_slice() else {
         panic!("the installed copy did not survive restart");
@@ -280,13 +366,12 @@ fn restart() {
     let package = lalia_release::package::open(&bytes).unwrap();
     assert_eq!(copy.name, package.name);
     assert_eq!(copy.pin, package.pin);
-    assert!(panel.switch(panel.settings().unwrap(), true).is_err());
     assert!(panel.permission().unwrap().is_none());
     panel.confirm(&panel.removal(&copy.name).unwrap()).unwrap();
     assert!(panel.status().unwrap().slots.is_empty());
     drop(panel);
     close_session(id).unwrap();
-    println!("Restart: verified copy, no grant, no start, removable without a worker");
+    println!("Restart: lazy On, missing worker saved Off, removable without a worker");
 }
 
 fn exercise() {
@@ -554,10 +639,11 @@ fn exercise() {
     assert!(child.wait().unwrap().success());
     let authority = page.install(&panel);
     page.start(&authority);
+    let active = authority.status().unwrap().instance;
     let change = do_create_channel(id, "extra".into(), "Second".into()).unwrap();
     assert!(change.request.is_none() && change.answer.refusal.is_none());
-    assert!(authority.status().is_err(), "old authority stayed valid");
-    assert!(authority.turn_on().is_err());
+    assert_eq!(authority.status().unwrap().instance, active);
+    assert_eq!(authority.status().unwrap().phase, Phase::On);
     page.until(|_| true);
     let last = page.install(&panel);
     page.start(&last);
@@ -592,7 +678,7 @@ fn main() {
         Some("enroll") => enroll(),
         Some("mira") => mira(),
         Some("exercise") => exercise(),
-        Some("restart") => restart(),
+        Some(mode @ ("restart" | "resume" | "missing" | "changed")) => restart(mode),
         _ => panic!("expected disposable exercise"),
     }
 }

@@ -6,6 +6,7 @@ use lalia_node::search::{Place, Words};
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Operation, Preview, Selection, Update, View, observe::Step,
 };
+use lalia_node::sync::readers::ReaderKind;
 use lalia_node::{AppFeature, FeatureLabel, WindowRow};
 use lalia_proto::app::Root;
 use std::sync::mpsc;
@@ -375,6 +376,27 @@ fn fixed_writer(test: impl Future<Output = ()>) {
     evidence::fixed(|| worker::run(test));
 }
 
+// Pause after the read transaction closes, before publication. The
+// writer must be able to advance while this answer is outstanding.
+fn counting(
+    grant: &Arc<lalia_node::sync::app_writer::Grant>,
+) -> impl FnOnce() -> anyhow::Result<()> + use<> {
+    let grant = grant.clone();
+    let (closed, ready) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let task = std::thread::spawn(move || {
+        grant.recount_observed(|| {
+            closed.send(()).unwrap();
+            wait.recv().ok();
+        })
+    });
+    ready.recv().unwrap();
+    move || {
+        resume.send(()).unwrap();
+        task.join().unwrap()
+    }
+}
+
 #[test]
 fn a_click_is_bound_to_one_install_permission() {
     use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue};
@@ -386,25 +408,41 @@ fn a_click_is_bound_to_one_install_permission() {
         let access = node.watch_access().unwrap();
         let chat = Channel.a();
         let package = [[7; 32].as_slice(), b"list"].concat();
-        let readers = BTreeSet::from([id(1), id(2)]);
-        let install = || access.grant_app(chat, package.clone(), 1, readers.clone());
+        let install = || access.grant_app(chat, package.clone(), 1);
         for private in [Home(2), Direct] {
             assert!(
-                access
-                    .grant_app(private.a(), package.clone(), 1, readers.clone())
-                    .is_err(),
+                access.grant_app(private.a(), package.clone(), 1).is_err(),
                 "granted a private chat"
             );
         }
-        assert!(
-            access
-                .grant_app(chat, package.clone(), 1, [id(2)].into())
-                .is_err(),
-            "unknown offline reader"
-        );
         let grant = install().unwrap();
         assert!(install().is_err(), "second live grant");
         let reading = grant.reading().unwrap();
+        let warning = || node.reader_warning(chat, ReaderKind::Lists).unwrap();
+        assert_eq!(warning().unknown.len(), 1);
+        assert_eq!(
+            grant.click("one".into(), AppAction::Start).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers))
+        );
+        assert!(warning().ask());
+        assert_eq!(grant.used_bytes(), 0);
+        node.acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        assert!(!warning().ask());
+        assert!(node.reader_warning(chat, ReaderKind::Groups).unwrap().ask());
+        assert!(
+            node.reader_warning(Bridged.a(), ReaderKind::Lists)
+                .unwrap()
+                .ask()
+        );
+        assert!(
+            h.peers[0]
+                .node
+                .reader_warning(chat, ReaderKind::Lists)
+                .unwrap()
+                .ask()
+        );
         let (started, chosen) = grant
             .click_at(reading, "one".into(), AppAction::Start)
             .await
@@ -505,7 +543,7 @@ fn a_click_is_bound_to_one_install_permission() {
         grant.revoke().unwrap();
         let again = install().unwrap();
         grant.revoke().unwrap();
-        assert!(grant.set_readers(BTreeSet::new()).is_err(), "late policy");
+        assert!(!warning().ask(), "replacement asked again");
         let denied = CommandOutcome::Refused(CommandRefusal::NoAccess);
         let late = grant
             .click("three".into(), add("late".into()))
@@ -593,19 +631,20 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
             node.apply_roster(head.signed()).await.unwrap();
         }
         let chat = Bridged.a();
-        let install = |node: &Arc<Node>, devices: &[u8]| {
-            node.watch_access().unwrap().grant_app(
-                chat,
-                [[7; 32].as_slice(), b"list"].concat(),
-                1,
-                devices.iter().copied().map(id).collect(),
-            )
+        let install = |node: &Arc<Node>| {
+            node.watch_access()
+                .unwrap()
+                .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
         };
-        let all = &[1, 2, 4];
         assert!(bridge.trust().unwrap().rights(id(4), chat).writes);
-        assert!(install(&bridge, all).is_err(), "gave bridge a local writer");
-        assert!(install(&member, &[1, 2]).is_err(), "ignored bridge reader");
-        let grant = install(&member, all).unwrap();
+        assert!(install(&bridge).is_err(), "gave bridge a local writer");
+        let warning = member.reader_warning(chat, ReaderKind::Lists).unwrap();
+        assert_eq!(warning.unknown.len(), 1, "included the bridge");
+        member
+            .acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        let grant = install(&member).unwrap();
         let start = grant.click("start".into(), AppAction::Start).await.unwrap();
         assert!(
             matches!(
@@ -634,15 +673,14 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
             "saved in archived channel"
         );
         grant.revoke().unwrap();
-        assert!(install(&member, all).is_err(), "granted archived channel");
+        assert!(install(&member).is_err(), "granted archived channel");
         bridge.shutdown().await.unwrap();
         member.shutdown().await.unwrap();
     });
 }
 
 #[test]
-fn click_limits_follow_the_permission_and_the_monotonic_clock() {
-    use lalia_node::LinkClock;
+fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
     use lalia_node::sync::app_writer::{AppAction, AppRefuse};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -653,14 +691,13 @@ fn click_limits_follow_the_permission_and_the_monotonic_clock() {
             .node
             .watch_access()
             .unwrap()
-            .grant_app(
-                chat,
-                [[7; 32].as_slice(), b"list"].concat(),
-                1,
-                [id(1), id(2)].into(),
-            )
+            .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
             .unwrap();
-        let time = p.route.now();
+        let time = START.stamp;
+        p.node
+            .acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
         let click = |n: usize| grant.click(n.to_string(), AppAction::Start);
         let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Limited));
         let fresh = |result| {
@@ -681,25 +718,32 @@ fn click_limits_follow_the_permission_and_the_monotonic_clock() {
             click(0).await.unwrap(),
             CommandOutcome::Refused(CommandRefusal::StoreError(_))
         ));
+        assert_eq!(grant.used_bytes(), 0);
         fresh(click(0).await.unwrap());
+        let first = grant.used_bytes();
+        assert!(first > 0);
         assert!(matches!(
             click(0).await.unwrap(),
             CommandOutcome::Done { replayed: true, .. }
         ));
+        assert_eq!(grant.used_bytes(), first);
         let before = grant.reading().unwrap();
+        let access = p.node.watch_access().unwrap().extension_read(chat).unwrap();
         let joined = h.head.next().with(4, Member(2));
         p.node.apply_roster(joined.signed()).await.unwrap();
+        assert!(!access.has_changed().unwrap());
         assert_eq!(
             grant.reading(),
             Some(before),
             "an unrelated join ended the run"
         );
-        assert_eq!(
-            click(1).await.unwrap(),
-            CommandOutcome::Refused(CommandRefusal::NoAccess),
-            "new reader of unknown version"
+        fresh(click(1).await.unwrap());
+        assert!(
+            !p.node
+                .reader_warning(chat, ReaderKind::Lists)
+                .unwrap()
+                .ask()
         );
-        grant.set_readers([id(1), id(2), id(4)].into()).unwrap();
         let mut lost = joined.next();
         lost.barred = Some((Channel, 1));
         let mut restored = lost.next();
@@ -707,41 +751,226 @@ fn click_limits_follow_the_permission_and_the_monotonic_clock() {
         p.node.apply_roster(lost.signed()).await.unwrap();
         p.node.apply_roster(restored.signed()).await.unwrap();
         assert_ne!(grant.reading().unwrap(), before, "coalesced read loss");
-        // The same click can now succeed. The minute still includes #0.
-        for minute in 0..10 {
-            p.route.advance(time + minute * 60_000);
-            let start = usize::try_from(minute).unwrap() * 30;
-            for i in start.max(1)..start + 30 {
-                fresh(click(i).await.unwrap());
-            }
-            // A replacement worker uses the same permission.
-            let again = grant.clone();
-            p.clock.set_ms(1);
-            p.route.advance(time + minute * 60_000 + 59_999);
-            assert_eq!(
-                again.click("extra".into(), AppAction::Start).await.unwrap(),
-                limited,
-                "rolling minute"
-            );
+        assert!(
+            access.has_changed().is_err(),
+            "restored an expired permission"
+        );
+        for i in 2..120 {
+            fresh(click(i).await.unwrap());
         }
-        p.route.advance(time + 86_399_999);
-        assert_eq!(click(300).await.unwrap(), limited, "rolling day");
+        p.clock.set_ms(1);
+        assert_eq!(click(120).await.unwrap(), limited);
+        p.clock.set_ms(time + 86_400_000);
+        assert_eq!(click(120).await.unwrap(), limited);
         assert!(
             matches!(
-                click(299).await.unwrap(),
+                click(119).await.unwrap(),
                 CommandOutcome::Done { replayed: true, .. }
             ),
             "lost last receipt"
         );
-        p.route.advance(time + 86_400_000);
-        fresh(click(300).await.unwrap());
         let ids = p
             .node
             .observe_snapshot()
             .unwrap()
-            .accepted_ids(chat, 302)
+            .accepted_ids(chat, 121)
             .unwrap();
-        assert_eq!(ids.len(), 301);
+        assert_eq!(ids.len(), 120);
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn restored_own_original_spends_space_before_the_next_click() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse, Limits};
+    use restore::Step::{Copy, PutBack};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let trace = &mut Trace::default();
+        let chat = Channel.a();
+        let package = selection(None).package;
+        h.post_text(0, Channel, "before copy".into(), totals).await;
+        h.restore(Copy(0), trace, totals).await;
+        let root = h.send_app(0, Channel, START, totals).await;
+        let size = h.peers[0].node.app_space(chat, &package, false).unwrap().0;
+        assert!(size > 0);
+        h.connect().await;
+        h.drain(0).await;
+        h.disconnect(trace).await;
+        h.restore(PutBack(0), trace, totals).await;
+        let node = h.peers[0].node.clone();
+        let grant = node
+            .watch_access()
+            .unwrap()
+            .grant_limited(chat, package, 1, Limits { bytes: size })
+            .unwrap();
+        assert_eq!(grant.used_bytes(), 0);
+        let publish = counting(&grant);
+        h.connect().await;
+        h.drain(1).await;
+        h.disconnect(trace).await;
+        check(&node, root, &[]);
+        assert_eq!(publish().unwrap_err().to_string(), "App history changed");
+        node.acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        assert_eq!(
+            grant.click("new".into(), AppAction::Start).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+        );
+        assert_eq!(grant.used_bytes(), size);
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn signed_space_survives_replacement_restart_and_reinstall() {
+    use lalia_node::sync::app_writer::{AppAction::Start, AppRefuse, Limits};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let install = |node: &Arc<Node>, publisher, format, bytes| {
+            node.watch_access().unwrap().grant_limited(
+                Channel.a(),
+                [[publisher; 32].as_slice(), b"list"].concat(),
+                format,
+                Limits { bytes },
+            )
+        };
+        let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full));
+        let fresh = |answer| {
+            assert!(
+                matches!(
+                    answer,
+                    CommandOutcome::Done {
+                        replayed: false,
+                        ..
+                    }
+                ),
+                "{answer:?}"
+            )
+        };
+        let node = &h.peers[0].node;
+        node.acknowledge_readers(Channel.a(), ReaderKind::Lists)
+            .await
+            .unwrap();
+        assert!(install(node, 7, 1, 0).is_err());
+        let old = install(node, 7, 1, 10_000).unwrap();
+        let publish = counting(&old);
+        let (answer, root) = old
+            .click_at(old.reading().unwrap(), "first".into(), Start)
+            .await
+            .unwrap();
+        fresh(answer);
+        publish().unwrap();
+        let root = root.unwrap();
+        let raw = node
+            .observe_snapshot()
+            .unwrap()
+            .accepted_envelope(Channel.a(), root.device, root.event)
+            .unwrap()
+            .unwrap();
+        let size = u64::try_from(lalia_proto::seal::signed_content_len(
+            &SignedEnvelope::from_bytes(&raw).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(old.used_bytes(), size);
+        old.revoke().unwrap();
+        let other = install(node, 8, 1, size).unwrap();
+        assert_eq!(other.used_bytes(), 0);
+        fresh(other.click("other".into(), Start).await.unwrap());
+        other.revoke().unwrap();
+        let update = install(node, 7, 2, 2 * size - 1).unwrap();
+        assert_eq!(update.used_bytes(), size);
+        assert_eq!(update.click("second".into(), Start).await.unwrap(), limited);
+        assert_eq!(update.used_bytes(), size);
+        assert!(update.allow_more(Limits { bytes: size }).is_err());
+        update.allow_more(Limits { bytes: 2 * size }).unwrap();
+        fresh(update.click("second".into(), Start).await.unwrap());
+        assert_eq!(update.used_bytes(), 2 * size);
+        assert!(matches!(
+            update.click("second".into(), Start).await.unwrap(),
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        assert_eq!(update.used_bytes(), 2 * size);
+        node.shutdown().await.unwrap();
+        h.reopen(0, None).await;
+        let p = &h.peers[0];
+        p.clock.set_ms(START.stamp - 1);
+        let resumed = install(&p.node, 7, 2, 2 * size).unwrap();
+        assert!(
+            !p.node
+                .reader_warning(Channel.a(), ReaderKind::Lists)
+                .unwrap()
+                .ask()
+        );
+        assert_eq!(resumed.used_bytes(), 2 * size);
+        assert_eq!(resumed.click("third".into(), Start).await.unwrap(), limited);
+        resumed.revoke().unwrap();
+        p.clock.set_ms(START.stamp + 86_399_999);
+        let reinstall = install(&p.node, 7, 1, 2 * size).unwrap();
+        assert_eq!(
+            reinstall.click("third".into(), Start).await.unwrap(),
+            limited
+        );
+        reinstall.revoke().unwrap();
+        p.clock.set_ms(START.stamp + 3 * 86_400_000);
+        let forward = install(&p.node, 7, 1, 2 * size).unwrap();
+        p.clock.set_ms(START.stamp);
+        assert_eq!(
+            forward.click("rollback".into(), Start).await.unwrap(),
+            limited
+        );
+        forward.revoke().unwrap();
+        let fault = DiskCorruption::CorruptSyncRecord {
+            audience_id: Channel.a(),
+            id: root.hash,
+            bytes: vec![0xff],
+        };
+        assert_eq!(
+            corrupt_open_store(p.core.path.as_deref().unwrap(), fault).unwrap(),
+            1
+        );
+        // An unreadable local save counts in full, even against a
+        // package that never signed anything.
+        for (publisher, expected) in [(7, 2 * size), (8, 2 * size), (9, size)] {
+            let grant = install(&p.node, publisher, 1, expected).unwrap();
+            assert_eq!(grant.used_bytes(), expected);
+            assert_eq!(grant.click("full".into(), Start).await.unwrap(), limited);
+            grant.revoke().unwrap();
+        }
+        // A count cannot publish damage. The ordinary verified reader can.
+        assert!(matches!(
+            p.node
+                .app_preview(Channel.a(), root)
+                .unwrap_err()
+                .downcast_ref::<lalia_node::WindowReadError>(),
+            Some(lalia_node::WindowReadError::StoreIntegrity(_))
+        ));
+        assert_eq!(
+            p.node.app_preview(Channel.a(), root).unwrap(),
+            Preview::Incomplete
+        );
+        assert!(
+            p.node
+                .record(Channel.a(), root.hash)
+                .unwrap()
+                .unwrap()
+                .damage
+                .is_some()
+        );
+        let withdrawn = install(&p.node, 7, 1, 2).unwrap();
+        assert_eq!(withdrawn.used_bytes(), 2 * size, "forgot a withdrawn save");
+        assert_eq!(
+            withdrawn.click("full".into(), Start).await.unwrap(),
+            limited
+        );
         for peer in &h.peers {
             peer.node.shutdown().await.unwrap();
         }
@@ -854,10 +1083,25 @@ fn independent_app_entries() {
             // The node here advances its rebuild only as the history runs
             // its jobs. An exposed pane must wait and then wake on completion.
             let showing = choices.baseline().unwrap();
+            let grant = node
+                .watch_access()
+                .unwrap()
+                .grant_app(chat, selection(None).package, 1)
+                .unwrap();
+            let counted = counting(&grant);
             node.rebuild(chat).await.unwrap();
             follow.check(root).await;
             let rebuilding = choices.revision().unwrap();
             assert_ne!(rebuilding, showing, "missed rebuild");
+            use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+            assert_eq!(
+                grant
+                    .click("during".into(), AppAction::Start)
+                    .await
+                    .unwrap(),
+                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
+                "a failed count has a definite answer"
+            );
             assert_eq!(
                 lists(&choices, selection(Some(root))).await.selected,
                 Preview::Preparing,
@@ -865,6 +1109,8 @@ fn independent_app_entries() {
             );
             let state = node.watch_state();
             h.finish(&[i]).await;
+            assert_eq!(counted().unwrap_err().to_string(), "App history changed");
+            grant.revoke().unwrap();
             follow.check(root).await;
             assert!(state.has_changed().unwrap(), "no wake after rebuild");
             let done = choices.revision().unwrap();
@@ -945,8 +1191,24 @@ fn independent_app_entries() {
             );
             assert_eq!(held.steps.into_iter().collect::<Vec<_>>(), [Step::Closed]);
             let stale = Hold::open(&choices, root, Step::Closed);
+            let node = h.peers[i].node.clone();
+            let package = selection(None).package;
+            let grant = node
+                .watch_access()
+                .unwrap()
+                .grant_app(chat, package.clone(), 1)
+                .unwrap();
+            let before = node.app_space(chat, &package, true).unwrap();
+            assert_eq!(before.0, grant.used_bytes());
+            let publish = counting(&grant);
             h.connect().await;
             h.drain(i).await;
+            publish().unwrap();
+            let after = node.app_space(chat, &package, true).unwrap();
+            assert!(after.1 > before.1);
+            assert_eq!(before.0, after.0);
+            assert_eq!(after.0, grant.used_bytes());
+            grant.revoke().unwrap();
             assert_ne!(live.revision().unwrap(), current, "missed foreign changes");
             stale.release.send(()).unwrap();
             assert!(
@@ -1069,6 +1331,19 @@ fn unattributed_app_notices() {
                 let node = &h.peers[i].node;
                 let raw = node.record(chat, id.hash).unwrap().unwrap();
                 assert_eq!(raw.status, Status::Admitted);
+                let other = [[8; 32].as_slice(), b"unrelated"].concat();
+                let bytes = u64::try_from(lalia_proto::seal::signed_content_len(
+                    &SignedEnvelope::from_bytes(&raw.raw).unwrap(),
+                ))
+                .unwrap();
+                let grant = node
+                    .watch_access()
+                    .unwrap()
+                    .grant_app(chat, other.clone(), 1)
+                    .unwrap();
+                assert_eq!(grant.used_bytes(), bytes, "{shape:?}");
+                assert_eq!(node.app_space(chat, &other, true).unwrap(), (bytes, bytes));
+                grant.revoke().unwrap();
                 assert_eq!(node.app_preview(chat, id).unwrap(), Preview::Incomplete);
                 let answer = node.app_preview(chat, root).unwrap();
                 assert_eq!(
@@ -1090,6 +1365,10 @@ fn unattributed_app_notices() {
                 h.disconnect(trace).await;
                 h.restart(j, trace).await;
                 h.finish(&[i, j]).await;
+                assert_eq!(
+                    h.peers[j].node.app_space(chat, &other, true).unwrap(),
+                    (0, 0)
+                );
                 for p in &h.peers {
                     h.features.check(p, Personal.a(), &[chat], &BTreeSet::new());
                     assert_eq!(p.node.record(chat, id.hash).unwrap().unwrap().raw, raw.raw);
@@ -1125,6 +1404,15 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             };
             let child = h.send_app(i, Channel, op, totals).await;
             let local = h.peers[j].seed;
+            let package = selection(None).package;
+            let length = |id: Root| {
+                let record = h.peers[i].node.record(chat, id.hash).unwrap().unwrap();
+                u64::try_from(lalia_proto::seal::signed_content_len(
+                    &SignedEnvelope::from_bytes(&record.raw).unwrap(),
+                ))
+                .unwrap()
+            };
+            let (start_bytes, child_bytes) = (length(root), length(child));
             h.connect().await;
             h.drain(i).await;
             h.disconnect(trace).await;
@@ -1174,6 +1462,21 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 let node = &h.peers[j].node;
                 let bad = node.record(chat, hash).unwrap().unwrap();
                 assert_eq!((bad.raw, bad.damage), (bytes, None));
+                let remaining = if hash == root.hash {
+                    child_bytes
+                } else {
+                    start_bytes
+                };
+                let grant = node
+                    .watch_access()
+                    .unwrap()
+                    .grant_app(chat, package.clone(), 1)
+                    .unwrap();
+                assert_eq!(grant.used_bytes(), 0);
+                assert_eq!(
+                    node.app_space(chat, &package, true).unwrap(),
+                    (0, remaining)
+                );
                 let view = node.app_view(chat);
                 let good = view.revision().unwrap();
                 let stale = Hold::at(&view, root, Step::Closed);
@@ -1185,6 +1488,10 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                     Some(lalia_node::WindowReadError::StoreIntegrity(_))
                 ));
                 assert!(node.record(chat, hash).unwrap().unwrap().damage.is_some());
+                assert_eq!(
+                    node.app_space(chat, &package, true).unwrap(),
+                    (0, remaining)
+                );
                 let damaged = view.revision().unwrap();
                 assert_ne!(damaged, good, "missed damage");
                 assert_eq!(duplicate.finish().await.unwrap(), Preview::Incomplete);
@@ -1218,6 +1525,11 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 let node = &h.peers[j].node;
                 let repaired = node.record(chat, hash).unwrap().unwrap();
                 assert!(repaired.damage.is_none() && repaired.origin.is_some());
+                assert_eq!(
+                    node.app_space(chat, &package, true).unwrap(),
+                    (0, start_bytes + child_bytes)
+                );
+                grant.revoke().unwrap();
                 assert_ne!(view.revision().unwrap(), damaged, "missed repair");
                 follow.check(root).await;
                 keeping.check(&follow.cold, root).await;
@@ -1232,6 +1544,42 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 }
                 check(node, root, &[(child, op)]);
             }
+            // This time damage the author's copy. Restoring it must
+            // release the conservative charge on the unrelated package.
+            let other = [[8; 32].as_slice(), b"unrelated"].concat();
+            let author = h.peers[i].seed;
+            h.corrupt(i, chat, root.hash).await;
+            h.quiet.missing = Some((author, Channel, root.hash));
+            let node = &h.peers[i].node;
+            assert!(matches!(
+                node.app_preview(chat, root)
+                    .unwrap_err()
+                    .downcast_ref::<lalia_node::WindowReadError>(),
+                Some(lalia_node::WindowReadError::StoreIntegrity(_))
+            ));
+            let grant = node
+                .watch_access()
+                .unwrap()
+                .grant_app(chat, other.clone(), 1)
+                .unwrap();
+            assert_eq!(grant.used_bytes(), start_bytes);
+            assert_eq!(
+                node.app_space(chat, &package, true).unwrap(),
+                (start_bytes + child_bytes, start_bytes + child_bytes)
+            );
+            h.peers[i].model.saved.remove(&(Channel, root.hash));
+            h.hole(author, Channel, root.hash);
+            h.connect().await;
+            h.settle_edges(&[1], &[]).await;
+            h.quiet.missing = None;
+            h.drain(i).await;
+            h.disconnect(trace).await;
+            let node = &h.peers[i].node;
+            check(node, root, &[(child, op)]);
+            assert_eq!(node.app_space(chat, &other, true).unwrap(), (0, 0));
+            grant.recount_observed(|| {}).unwrap();
+            assert_eq!(grant.used_bytes(), 0);
+            grant.revoke().unwrap();
             let view = h.peers[1].node.app_view(chat);
             let mut allowed = Following::new(&h.peers[0].node);
             allowed.check(root).await;
@@ -1561,6 +1909,17 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 let child = h.send_app(j, Channel, op, totals).await;
                 let mut follow = Following::new(&h.peers[j].node);
                 follow.check(old).await;
+                let package = selection(None).package;
+                let space = |node: &Node| node.app_space(chat, &package, true).unwrap();
+                let (local, both) = space(&h.peers[j].node);
+                assert!(both > local && local > 0);
+                let grant = h.peers[j]
+                    .node
+                    .watch_access()
+                    .unwrap()
+                    .grant_app(chat, package.clone(), 1)
+                    .unwrap();
+                let publish = counting(&grant);
                 let live = h.peers[j].node.app_view(chat);
                 let before = live.revision().unwrap();
                 h.restore(PutBack(i), trace, totals).await;
@@ -1591,7 +1950,14 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 h.drain(i).await;
                 h.disconnect(trace).await;
                 assert_ne!(live.revision().unwrap(), before, "missed replacement");
+                publish().unwrap();
+                assert_eq!(grant.used_bytes(), local, "foreign displacement");
+                grant.revoke().unwrap();
                 follow.check(old).await;
+                let (replaced, total) = space(&h.peers[j].node);
+                assert_eq!(replaced, local);
+                assert_eq!(total, local + space(&h.peers[i].node).0);
+                assert_eq!(total == local, as_chat);
                 for p in &h.peers {
                     assert_eq!(p.node.app_preview(chat, old).unwrap(), Preview::Pending);
                     if !as_chat {

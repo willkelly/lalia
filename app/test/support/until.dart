@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
+import 'package:lalia/core/open_io.dart' show closeWindow;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -21,6 +22,11 @@ Future<T> traceWait<T>(Future<T> result) {
 extension LiveWait<T> on Stream<T> {
   Future<T> awaitWhere(bool Function(T) test) => traceWait(firstWhere(test));
 }
+
+/// As in the app, save the last chat choice before the core stops taking writes.
+Future<bool> closeForRestart(Store store) => traceWait(
+  store.requestExit(closeWindow: () => closeWindow(store.core, () async {})),
+);
 
 /// Completes when [store]'s state first satisfies [test], and fails if
 /// the core stops before that.

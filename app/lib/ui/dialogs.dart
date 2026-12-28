@@ -91,7 +91,7 @@ class DialogLayer extends StatelessWidget {
       ExtensionDialog d => (
         extensionTitle(d.page, store),
         620.0,
-        ExtensionScreen(key: ObjectKey(d.request), store: store, dialog: d),
+        ExtensionScreen(key: ObjectKey(d.screen), store: store, dialog: d),
       ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
@@ -1545,7 +1545,7 @@ typedef _Hit = ({
   IconData icon,
   UiEvent event,
   // The title of a message or a file of one, with the words marked.
-  List<({String text, bool marked})>? pieces,
+  List<SnippetPiece>? pieces,
 });
 
 class _PickerState extends State<_Picker> {
@@ -1656,10 +1656,10 @@ class _PickerState extends State<_Picker> {
       if (name == null || d.beside && row.chat == s.activeChat) continue;
       final pieces = [
         if (!hit.isByFile)
-          ...snippet(store.messageText(row), marks)
+          ...store.excerpt(row, marks: marks)
         else
           for (final (n, (:name, :marks)) in files.indexed) ...[
-            if (n > 0) (text: ', ', marked: false),
+            if (n > 0) (text: ', ', marked: false, named: false, mine: false),
             ...markedName(name, marks),
           ],
       ];
@@ -2030,12 +2030,18 @@ class _PickerState extends State<_Picker> {
                     Text.rich(
                       TextSpan(
                         children: [
-                          for (final piece
-                              in hit.pieces ?? [(text: name, marked: false)])
-                            TextSpan(
-                              text: piece.text,
-                              style: piece.marked ? _marked : null,
-                            ),
+                          if (hit.pieces case final pieces?)
+                            for (final piece in pieces)
+                              TextSpan(
+                                text: piece.text,
+                                style: piece.marked
+                                    ? _marked
+                                    : piece.named
+                                    ? const TextStyle(color: Lalia.accent)
+                                    : null,
+                              )
+                          else
+                            TextSpan(text: name),
                         ],
                       ),
                       maxLines: 1,

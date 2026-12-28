@@ -2,10 +2,12 @@
 use super::super::extension_window::{
     ExtensionChoicesDto, ExtensionCopyDto, ExtensionFailureDto as Failure, ExtensionPhaseDto,
     ExtensionRemovalDto, ExtensionReviewDto, ExtensionRunDto, ExtensionSettingsDto,
-    ExtensionStopDto,
 };
-use super::{ChangeError, Details, FileDto, Panel, Proposal, Review, Slot, get_session, live};
-use super::{Phase, Reason, Rights, RunStatus};
+use super::super::extension_window::{ExtensionDamageDto, ExtensionDiscardDto};
+use super::{
+    ChangeError, Damage, Details, FileDto, Panel, Proposal, Review, Slot, get_session, live,
+};
+use super::{Phase, RunStatus};
 use lalia_highlight_desktop::Preparation;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,7 +94,13 @@ pub(in crate::api) fn inspect(
         .then(|| number(&panel, &proposal))
         .transpose()?;
     let poster = proposal.posted_by.ok_or(Failure::Changed)?;
+    let previous = proposal
+        .current
+        .as_ref()
+        .and_then(|copy| panel.saved(copy))
+        .map(|s| s.choices.into());
     Ok(ExtensionReviewDto {
+        previous,
         incoming: proposal.incoming.ok_or(Failure::Changed)?.into(),
         installed: proposal.current.map(Into::into),
         author: poster.author,
@@ -145,12 +153,39 @@ pub(in crate::api) fn removal(
     })
 }
 
+pub(in crate::api) fn damaged(session: u64, id: u64) -> Result<ExtensionDiscardDto, Failure> {
+    let decision = next()?;
+    let removal = handle(session, id)
+        .with(|dialog, _| dialog.review_damage(decision))
+        .map_err(|_| Failure::Unavailable)?;
+    Ok(ExtensionDiscardDto {
+        name: removal.name,
+        reason: match removal.reason {
+            Damage::Invalid => ExtensionDamageDto::Invalid,
+            Damage::WrongSlot => ExtensionDamageDto::WrongName,
+            Damage::TooLarge => ExtensionDamageDto::TooLarge,
+            Damage::Unreadable => ExtensionDamageDto::Unreadable,
+        },
+        decision,
+    })
+}
+
 pub(in crate::api) fn confirm(
     session: u64,
     id: u64,
     decision: u64,
 ) -> Result<Option<ExtensionCopyDto>, Failure> {
-    handle(session, id)
+    let panel = handle(session, id);
+    if let Some(removal) = panel
+        .with(|d, _| Ok(d.discard_decision(decision)))
+        .map_err(|_| Failure::Changed)?
+    {
+        return panel
+            .confirm_damaged(&removal)
+            .map(|()| None)
+            .map_err(|_| Failure::Uncertain);
+    }
+    panel
         .check_and_apply(|d| d.selected(decision))
         .map(|copy| copy.map(Into::into))
         .map_err(failure)
@@ -177,15 +212,7 @@ impl From<RunStatus<String>> for ExtensionRunDto {
             Phase::Failed(_) => ExtensionPhaseDto::Failed,
         };
         let reason = match run.phase {
-            Phase::Failed(why) => Some(match why {
-                Reason::Cleanup => ExtensionStopDto::Cleanup,
-                Reason::MissingWorker => ExtensionStopDto::MissingWorker,
-                Reason::InvalidWorker => ExtensionStopDto::InvalidWorker,
-                Reason::DamagedCopy => ExtensionStopDto::DamagedCopy,
-                Reason::Unavailable => ExtensionStopDto::Unavailable,
-                Reason::Crashed => ExtensionStopDto::Crashed,
-                Reason::TooSlow => ExtensionStopDto::TooSlow,
-            }),
+            Phase::Failed(why) => Some(why),
             Phase::Starting | Phase::On | Phase::Stopping | Phase::Off => None,
         };
         Self {
@@ -193,24 +220,18 @@ impl From<RunStatus<String>> for ExtensionRunDto {
             copy: run.copy.into(),
             phase,
             reason,
+            space: run.space,
             choices: ExtensionChoicesDto {
                 channel: run.channel,
                 read: run.rights.read,
                 mark: run.rights.mark,
                 pane: run.rights.pane,
+                space_mb: u32::try_from(run.limits.bytes / lalia_node::sync::app_writer::MB)
+                    .unwrap(),
+                on: matches!(run.phase, Phase::Starting | Phase::On),
             },
             marked: run.marks,
             drawing: run.drawing,
-        }
-    }
-}
-
-impl ExtensionChoicesDto {
-    fn rights(&self) -> Rights {
-        Rights {
-            read: self.read,
-            mark: self.mark,
-            pane: self.pane,
         }
     }
 }
@@ -235,7 +256,7 @@ pub(in crate::api) fn install(
     choices: ExtensionChoicesDto,
 ) -> Result<ExtensionCopyDto, Failure> {
     handle(session, id)
-        .install_with(|d| d.selected(decision), &choices.channel, choices.rights())
+        .install_with(|d| d.selected(decision), choices)
         .map(|(copy, _)| copy.into())
         .map_err(failure)
 }
@@ -248,13 +269,9 @@ pub(in crate::api) fn review_settings(
     session: u64,
     id: u64,
 ) -> Result<Option<ExtensionSettingsDto>, Failure> {
-    let result = handle(session, id)
+    handle(session, id)
         .review_settings()
-        .map_err(|_| Failure::Unavailable)?;
-    Ok(result.map(|(copy, decision)| ExtensionSettingsDto {
-        installed: copy.into(),
-        decision,
-    }))
+        .map_err(|_| Failure::Unavailable)
 }
 
 pub(in crate::api) fn change(
@@ -264,7 +281,7 @@ pub(in crate::api) fn change(
     choices: ExtensionChoicesDto,
 ) -> Result<(), Failure> {
     handle(session, id)
-        .edit_rights(decision, &choices.channel, choices.rights())
+        .edit_rights(decision, choices)
         .map(drop)
         .map_err(failure)
 }
