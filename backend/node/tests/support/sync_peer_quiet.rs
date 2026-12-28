@@ -1089,10 +1089,15 @@ impl History {
         self.remove_writer(i, r, totals).await;
         self.finish(&self.everyone()).await;
         self.restore_writer(i, totals).await;
-        let others: Vec<_> = (0..self.peers.len()).filter(|&j| j != late).collect();
-        self.finish(&others).await;
         let ready =
             |h: &Self, j: usize, r: Room| h.peers[j].node.inclusion_page(r.a(), 0, 1).unwrap().1;
+        // If nobody else has a record by the writer, only its own inclusion
+        // work can hold up a shared room.
+        let only_writer =
+            (0..self.peers.len()).all(|j| j == i || SHARED.iter().all(|&r| ready(self, j, r)));
+        let late = if only_writer { i } else { late };
+        let others: Vec<_> = (0..self.peers.len()).filter(|&j| j != late).collect();
+        self.finish(&others).await;
         assert!(SHARED.iter().any(|&r| !ready(self, late, r)));
         self.connect().await;
         for leaf in 1..self.peers.len() {
@@ -1223,7 +1228,13 @@ impl History {
                 envelope: original.env.clone(),
             };
             p.model.leaver = p.model.head.kind(by).member().unwrap();
-            p.learn(&Depart(by), Some(&event));
+            let players = self.features.films.players_in(p, a);
+            let before = p.learn(&Depart(by), Some(&event));
+            if before.reads(Group, p.seed) && !p.model.reads(Group, p.seed) {
+                self.features
+                    .seen
+                    .many("film barred by a departure", players);
+            }
             assert!(p.model.departed(Group, by));
         }
     }

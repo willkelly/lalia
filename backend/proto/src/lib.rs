@@ -2,6 +2,8 @@
 //!
 //! Pure, zero-I/O state machines and additive `minicbor` wire records.
 
+#[cfg(feature = "keys")]
+pub mod app;
 pub mod chat;
 pub mod dm;
 #[cfg(feature = "keys")]

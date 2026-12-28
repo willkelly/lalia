@@ -26,16 +26,25 @@ use crate::LinkClock;
 use crate::sync::Node;
 use crate::tasks::NodeTasks;
 
+#[cfg(test)]
+#[path = "../../test_common.rs"]
+mod common;
+mod hold;
+#[cfg(test)]
+mod hold_tests;
 mod line;
 mod near;
 #[cfg(test)]
 mod picked_tests;
 mod places;
+mod progress;
 mod recording;
 mod screen;
 mod worker;
 
+pub use hold::{Hold, Source};
 pub use near::Near;
+pub use progress::Outgoing;
 pub use screen::Stream;
 use screen::{FromScreen, Screens, Watched};
 
@@ -80,6 +89,7 @@ pub struct Mine {
     /// Exactly in the room of a film.
     pub film: Option<Film>,
     pub mic: Mic,
+    pub outgoing: Outgoing,
     /// What the others are told: nobody hears me until I do something.
     pub muted: bool,
     /// The microphone did not open.
@@ -167,10 +177,9 @@ pub enum Command {
     Join(Place),
     Leave,
     Way(Way),
-    /// The key is down in this join, for `Way::Hold`. A press for an earlier
-    /// one, which was still on the screen, does nothing.
-    Talk(u64),
-    Hush,
+    /// The original down on `Voice::micros`. Ignored for a local source.
+    Talk(Hold, i64),
+    Hush(Hold),
     /// In this join.
     Mute(u64, bool),
     Volume(MemberId, u8),
@@ -212,7 +221,7 @@ impl Command {
     fn opens(&self) -> bool {
         match self {
             Self::Join(_)
-            | Self::Talk(_)
+            | Self::Talk(..)
             | Self::Mute(_, false)
             | Self::Share
             | Self::ShareSound(Some(_), _)
@@ -220,7 +229,7 @@ impl Command {
             | Self::Press(..) => true,
             Self::Leave
             | Self::Way(_)
-            | Self::Hush
+            | Self::Hush(_)
             | Self::Mute(_, true)
             | Self::Volume(..)
             | Self::Place(..)
@@ -350,6 +359,8 @@ impl Voice {
             deadlines: setup.deadlines,
             trust: trust.borrow_and_update().clone(),
             links: BTreeMap::new(),
+            holds: hold::Holds::default(),
+            progress: progress::Progress::default(),
             worker: None,
             listeners: BTreeSet::new(),
             volumes: setup.choices.volumes,
@@ -418,12 +429,25 @@ impl Voice {
 
     /// Nothing happens after the node has stopped.
     pub fn send(&self, command: Command) {
+        self.try_send(command);
+    }
+
+    /// Whether the driver accepted delivery, including of a stop.
+    pub fn try_send(&self, mut command: Command) -> bool {
+        // A future stamp must not become valid while waiting in the queue.
+        if let Command::Talk(hold, down_us) = &mut command
+            && hold.source == Source::Global
+            && *down_us > self.micros()
+        {
+            *down_us = -1;
+        }
         if let Some(commands) = &*self.commands.lock().unwrap() {
             if let Some(key) = command.stops_sound() {
                 self.recordings.stop(key);
             }
-            commands.send((self.deadlines.slept(), command)).ok();
+            return commands.send((self.deadlines.slept(), command)).is_ok();
         }
+        false
     }
 
     /// The lines to its sound worker, controls first. They are given once for
@@ -486,6 +510,8 @@ struct Driver {
     deadlines: Arc<dyn LinkClock>,
     trust: Arc<Trust>,
     links: BTreeMap<Handle, Line>,
+    holds: hold::Holds,
+    progress: progress::Progress,
     worker: Option<Worker>,
     /// My voice goes to these.
     listeners: BTreeSet<Handle>,
@@ -517,6 +543,7 @@ impl Driver {
     ) {
         let mut woken = deadlines.woken();
         loop {
+            let expiry = hold::alarm(&*deadlines, self.holds.deadline());
             let ready = async {
                 match &self.worker {
                     Some(worker) => worker.ready().await,
@@ -529,7 +556,9 @@ impl Driver {
                     None => std::future::pending().await,
                 }
             };
+            let mut changed = true;
             tokio::select! {
+                () = expiry => {}
                 click = clicks.recv() => match click {
                     Some((slept, command)) => {
                         // A click right after a new roster counts on it.
@@ -544,15 +573,13 @@ impl Driver {
                     }
                 },
                 Some(input) = links.recv() => self.link(input),
-                Some((link, raw)) = packets.recv() => if !self.hear(link, &raw) {
-                    continue;
-                },
+                Some((link, raw)) = packets.recv() => changed = self.hear(link, &raw),
                 Some(said) = pictures.recv() => self.screen(said),
                 () = self.screens.changed() => {
                     self.woke();
                 }
-                changed = trust.changed() => {
-                    if changed.is_err() {
+                roster = trust.changed() => {
+                    if roster.is_err() {
                         self.step(Event::Leave);
                         return self.settle();
                     }
@@ -561,18 +588,16 @@ impl Driver {
                 () = &mut woken => {
                     // The new wait comes first, so no sleep is missed.
                     woken = deadlines.woken();
-                    if !self.woke() {
-                        continue;
-                    }
+                    changed = self.woke();
                 }
-                () = ready => if !self.listen() {
-                    continue;
-                },
-                () = records => if !self.record() {
-                    continue;
-                },
+                () = ready => changed = self.listen(&clicks),
+                () = records => changed = self.record(),
             }
-            self.settle();
+            // Even a wake for an unrelated packet can be the first sign
+            // that an open microphone has made no progress for a second.
+            if changed || self.outgoing_changed() {
+                self.settle();
+            }
         }
     }
 
@@ -605,6 +630,16 @@ impl Driver {
                 }
             }
         }
+        self.holds
+            .follow(self.live.way(), self.live.mine().map(|m| (m.number, m.mic)));
+    }
+
+    fn expire(&mut self) -> bool {
+        let expired = self.holds.expire(&*self.deadlines);
+        if expired {
+            self.step(Event::Talk(false));
+        }
+        expired
     }
 
     fn command(&mut self, clicked: Duration, command: Command) {
@@ -612,7 +647,9 @@ impl Driver {
             self.recordings.stopped();
         }
         self.woke();
-        if let Command::Talk(join)
+        self.expire();
+        if let Command::Talk(Hold { join, .. }, _)
+        | Command::Hush(Hold { join, .. })
         | Command::Mute(join, _)
         | Command::Press(join, _)
         | Command::Sign(join, _)
@@ -637,8 +674,19 @@ impl Driver {
             }
             Command::Leave => Event::Leave,
             Command::Way(way) => Event::Way(way),
-            Command::Talk(_) => Event::Talk(true),
-            Command::Hush => Event::Talk(false),
+            Command::Talk(hold, down_us) => {
+                let now = self.deadlines.micros();
+                if !self.holds.down(hold, down_us, now, self.live.way()) {
+                    return;
+                }
+                Event::Talk(true)
+            }
+            Command::Hush(hold) => {
+                if !self.holds.up(hold) {
+                    return;
+                }
+                Event::Talk(false)
+            }
             Command::Mute(_, muted) => Event::Mute(muted),
             Command::Press(_, press) => Event::Press(press),
             Command::Sign(_, sign) => Event::Sign(sign),
@@ -678,6 +726,7 @@ impl Driver {
                 self.step(Event::LinkUp(link, run));
             }
             FromLink::Down(link) => {
+                // A listener can return in the middle of the same press.
                 self.links.remove(&link);
                 self.step(Event::LinkDown(link));
             }
@@ -767,12 +816,23 @@ impl Driver {
     }
 
     /// Whether the state may have changed.
-    fn listen(&mut self) -> bool {
-        while let Some(worker) = &mut self.worker {
-            match worker.pump() {
+    fn listen(&mut self, clicks: &mpsc::UnboundedReceiver<Click>) -> bool {
+        while clicks.is_empty() && !clicks.is_closed() {
+            if self.expire() {
+                return true;
+            }
+            let Some(worker) = &mut self.worker else {
+                break;
+            };
+            let allowed = || !self.holds.expired(&*self.deadlines);
+            match worker.pump(allowed) {
                 Ok(None) => return false,
-                Ok(Some(Said::Voice { request, packet })) => {
-                    if self.woke() {
+                Ok(Some(Said::Voice {
+                    request,
+                    first_us,
+                    packet,
+                })) => {
+                    if self.woke() || self.expire() {
                         return true;
                     }
                     // Its answer comes through the other line, and can be
@@ -782,10 +842,16 @@ impl Driver {
                         self.step(Event::MicAnswer { request, open });
                         self.settle();
                     }
-                    self.speak(request, packet.sequence(), packet.opus());
+                    self.speak(request, first_us, packet.sequence(), packet.opus());
                     continue;
                 }
-                Ok(Some(Said::Ready)) => {}
+                Ok(Some(Said::Playback)) => {}
+                Ok(Some(Said::Stale(request))) => {
+                    if self.live.mine().is_some_and(|m| m.mic == Mic::On(request)) {
+                        self.progress.expired();
+                    }
+                    continue;
+                }
                 Ok(Some(Said::Second)) => {
                     // Only the clocks of a room are asked then.
                     if self.live.mine().is_none_or(|m| m.film.is_none()) {
@@ -794,11 +860,15 @@ impl Driver {
                     let now_us = self.deadlines.micros();
                     self.step(Event::SecondPlayed { now_us });
                 }
-                Ok(Some(Said::Lost { chosen })) => self.step(Event::DeviceChanged { chosen }),
+                Ok(Some(Said::DeviceChanged { chosen })) => {
+                    self.step(Event::DeviceChanged { chosen });
+                }
                 // A device that was opened can still be asleep. That sound
                 // comes is the one sign that it is on.
                 Ok(Some(Said::Mic(request, open))) => {
-                    self.step(Event::MicAnswer { request, open });
+                    if !self.expire() {
+                        self.step(Event::MicAnswer { request, open });
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the sound worker is gone");
@@ -857,7 +927,7 @@ impl Driver {
         });
     }
 
-    fn speak(&self, request: u64, sequence: u32, opus: &[u8]) {
+    fn speak(&mut self, request: u64, first_us: i64, sequence: u32, opus: &[u8]) {
         let Some(mine) = self.live.mine().filter(|m| m.mic == Mic::On(request)) else {
             return;
         };
@@ -868,16 +938,41 @@ impl Driver {
             opus,
         };
         let raw = voice.encode();
+        let mut accepted = false;
+        let mut stale = false;
         for link in &self.listeners {
             let line = self.links.get(link);
             if let Some(socket) = line.and_then(|line| line.socket.upgrade()) {
-                socket.send_datagram(raw.clone());
+                if self.live.woke(self.deadlines.slept()) || self.holds.expired(&*self.deadlines) {
+                    break;
+                }
+                if !lalia_voice::wire::fresh(first_us, self.deadlines.micros()) {
+                    stale = true;
+                    break;
+                }
+                accepted |= socket.send_datagram(raw.clone());
             }
         }
+        self.progress
+            .packet(self.deadlines.micros(), accepted, stale);
+    }
+
+    fn outgoing(&self) -> Outgoing {
+        self.progress
+            .shown(self.deadlines.micros(), self.live.way())
+    }
+
+    fn outgoing_changed(&self) -> bool {
+        self.view
+            .borrow()
+            .mine
+            .as_ref()
+            .is_some_and(|mine| mine.outgoing != self.outgoing())
     }
 
     /// Make everything outside as the state wants it.
     fn settle(&mut self) {
+        self.expire();
         while let Err(error) = self.sound() {
             tracing::warn!(%error, "the sound worker failed");
             self.worker = None;
@@ -902,6 +997,12 @@ impl Driver {
             }
         }
         self.listeners = wanted.voice;
+        let open = self.live.mine().and_then(|m| match m.mic {
+            Mic::On(request) => Some((m.number, request)),
+            Mic::Opening(_) | Mic::Off => None,
+        });
+        self.progress
+            .follow(open, self.listeners.is_empty(), self.deadlines.micros());
         self.viewers = wanted.pictures;
         self.publish(picked);
     }
@@ -973,6 +1074,7 @@ impl Driver {
         worker.settle(&worker::Wanted {
             mic: wanted.mic,
             way: self.live.way(),
+            deadline_us: self.holds.deadline(),
             people: people.collect(),
             app,
         })
@@ -1027,6 +1129,7 @@ impl Driver {
                     waits: self.live.film_waits(&*self.trust),
                 }),
                 mic: m.mic,
+                outgoing: self.outgoing(),
                 muted: self.live.muted_here(),
                 unheard: m.unheard,
                 sound: self.worker.as_ref().map_or(Sound::Starting, Worker::sound),

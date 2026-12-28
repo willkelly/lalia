@@ -317,8 +317,7 @@ struct LaliaApm {
   Gain gain;
   bool paused = true;
   bool failed = false;
-  // What was played last while the microphone was closed, the oldest at
-  // `next`. Its echo is still in the room when the microphone opens.
+  // Opening history, the oldest at `next`. Its echo is still in the room.
   Block played[kPlayed]{};
   size_t next = 0;
   // Blocks since the microphone opened, up to kDeaf.
@@ -330,6 +329,7 @@ struct LaliaApm {
     if (!paused || !echo.runs()) return true;
     for (size_t i = 0; i < kPlayed; ++i) {
       if (!echo.render(played[(next + i) % kPlayed])) return false;
+      std::fill_n(played[(next + i) % kPlayed], LALIA_VOICE_SAMPLES, 0.f);
       Block silence{};
       if (i + 1 < kPlayed && !echo.process(silence)) return false;
     }
@@ -409,7 +409,7 @@ bool lalia_apm_render(LaliaApm* apm, const float* render) {
   }
 }
 
-bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
+bool lalia_apm_capture(LaliaApm* apm, LaliaDelay delay, const float* capture,
                        float* output) {
   if (!apm || apm->failed) return false;
   // Never pass unprocessed input through on a warning, error or exception.
@@ -417,8 +417,10 @@ bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
   Block samples;
   if (!output || !normalize(capture, samples)) return false;
   if (apm->echo.runs()) {
-    if (delay_ms < 0 || delay_ms > 500) return false;
-    apm->echo.delay_ms = delay_ms;
+    if (delay.reference_ms < 0 || delay.reference_ms > delay.total_ms ||
+        delay.total_ms > 500)
+      return false;
+    apm->echo.delay_ms = delay.total_ms - delay.reference_ms;
   }
   // It follows on silence.
   for (int i = 0; apm->paused && i < LALIA_VOICE_SAMPLES; ++i)

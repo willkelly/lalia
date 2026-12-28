@@ -10,6 +10,33 @@ fn id(n: u64) -> Serial {
     Serial::new(n).unwrap()
 }
 
+#[test]
+fn echo_off_forgets_the_played_sound_even_on_an_immediate_return() {
+    let mut link = Link::new();
+    let device = &mut *link.device;
+    let mut out = [[0.; BLOCK]; OPEN];
+    lalia_device_echoes(Some(device), true);
+    lalia_device_played(Some(device), Some(&[0.7; BLOCK]));
+    lalia_device_echoes(Some(device), true);
+    assert_eq!(
+        lalia_device_reference(Some(device), 0, true, Some(&mut out)),
+        0
+    );
+    assert_eq!(out[OPEN - 1], [0.7; BLOCK]);
+    lalia_device_echoes(Some(device), false);
+    lalia_device_played(Some(device), Some(&[0.3; BLOCK]));
+    assert_eq!(
+        lalia_device_reference(Some(device), 0, true, Some(&mut out)),
+        -1
+    );
+    lalia_device_echoes(Some(device), true);
+    assert_eq!(
+        lalia_device_reference(Some(device), 0, true, Some(&mut out)),
+        0
+    );
+    assert_eq!(out, [[0.; BLOCK]; OPEN]);
+}
+
 // Declared last in Link so the device has already gone away at drop.
 struct Owned([Line; 2]);
 
@@ -35,9 +62,14 @@ impl Link {
     }
 
     fn with_lines([control, c]: [End; 2], [media, m]: [End; 2]) -> Self {
+        extern "C" fn clock() -> i64 {
+            1_000_000
+        }
         let lines = [c, m].map(Line::from);
+        let mut device = lalia_device_create(Some(&lines)).unwrap();
+        lalia_device_clock(Some(&mut device), clock);
         Self {
-            device: lalia_device_create(Some(&lines)).unwrap(),
+            device,
             control,
             media,
             _lines: Owned(lines),
@@ -142,8 +174,19 @@ impl Link {
 
     /// Opens the microphone.
     fn listen(&mut self, g: u64, n: u64, way: Way) -> State {
+        self.prepare(g, n, way, None)
+    }
+
+    fn prepare(&mut self, g: u64, n: u64, way: Way, deadline_us: Option<i64>) -> State {
         let request = id(n);
-        self.send(g, Message::Prepare { request, way });
+        self.send(
+            g,
+            Message::Prepare {
+                request,
+                way,
+                deadline_us,
+            },
+        );
         self.send(
             g,
             Message::Gate {
@@ -174,17 +217,88 @@ impl Link {
         talking
     }
 
+    fn record(&mut self, state: &State, block: &[f32; BLOCK], sure: f32) {
+        self.record_at(state, block, sure, self.device.micros.unwrap()());
+    }
+
+    fn record_at(&mut self, state: &State, block: &[f32; BLOCK], sure: f32, first_us: i64) {
+        assert!(lalia_device_capture(
+            Some(&mut self.device),
+            Some(state),
+            Some(block),
+            sure,
+            first_us,
+        ));
+    }
+
     fn tick(&mut self, state: &State, mic: Option<&[f32; BLOCK]>) -> Stereo {
+        if let Some(block) = mic {
+            self.record(state, block, 0.);
+        }
         let mut output = [[1.; 2]; BLOCK];
         assert!(lalia_device_tick(
             Some(&mut self.device),
             Some(state),
             Some(&[[0.; 2]; BLOCK]),
-            mic,
             Some(&mut output)
         ));
         output
     }
+}
+
+#[test]
+fn global_hold_retires_an_opening_or_queued_packet_without_the_node() {
+    thread_local! {
+        static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn micros() -> i64 {
+        NOW.get()
+    }
+    let mut link = Link::new();
+    link.open(1);
+    let prepare = |n, end| Message::Prepare {
+        request: id(n),
+        way: Way::Hold,
+        deadline_us: Some(end),
+    };
+    // Missing clock, then a stamp from the future, then a late prepare.
+    link.device.micros = None;
+    link.send(1, prepare(1, 12));
+    assert_eq!(link.pump().request, 0);
+    lalia_device_clock(Some(&mut link.device), micros);
+    NOW.set(11);
+    link.send(1, prepare(2, 12 + wire::GLOBAL_HOLD_US));
+    link.send(1, prepare(3, 11));
+    assert_eq!(link.pump().request, 0);
+    link.send(1, prepare(4, 12));
+    let opening = link.pump();
+    assert_eq!(opening.request, 4);
+    NOW.set(12);
+    assert_eq!(link.event(&opening, 4).request, 0);
+    link.send(1, prepare(4, 30));
+    assert_eq!(link.pump().request, 0);
+    link.quiet();
+
+    let open = link.prepare(1, 5, Way::Hold, Some(20));
+    link.send(1, prepare(5, 30));
+    assert!(link.pump().capture);
+    assert_eq!(lalia_device_deadline(Some(&link.device)), 20);
+    link.tick(&open, Some(&[0.2; BLOCK]));
+    link.tick(&open, Some(&[0.2; BLOCK]));
+    NOW.set(20);
+    let off = link.pump();
+    assert!(off.live && !off.capture && !off.sending && off.request == 0);
+    assert_eq!(lalia_device_deadline(Some(&link.device)), 0);
+    link.tick(&open, Some(&[0.2; BLOCK]));
+    link.quiet();
+
+    let local = link.talk(1, 6);
+    NOW.set(i64::MAX);
+    link.tick(&local, Some(&[0.2; BLOCK]));
+    link.tick(&local, Some(&[0.2; BLOCK]));
+    assert!(link.pump().sending);
+    let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
+    assert!(matches!(frame.message, Message::Encoded { request, .. } if request == id(6)));
 }
 
 #[test]
@@ -233,6 +347,7 @@ fn close_is_terminal_and_stale_device_completions_cannot_reopen_capture() {
         Message::Prepare {
             request: id(1),
             way: Way::Hold,
+            deadline_us: None,
         },
     );
     let pending = link.pump();
@@ -264,6 +379,7 @@ fn close_is_terminal_and_stale_device_completions_cannot_reopen_capture() {
         Message::Prepare {
             request: id(3),
             way: Way::Hold,
+            deadline_us: None,
         },
     );
     assert_eq!(link.pump().generation, 0);
@@ -275,6 +391,7 @@ fn close_is_terminal_and_stale_device_completions_cannot_reopen_capture() {
         Message::Prepare {
             request: id(2),
             way: Way::Hold,
+            deadline_us: None,
         },
     );
     link.pump();
@@ -282,6 +399,79 @@ fn close_is_terminal_and_stale_device_completions_cannot_reopen_capture() {
         let current = link.event(&old, event);
         assert!(current.live && !current.capture && current.request == 2);
     }
+    link.quiet();
+}
+
+#[test]
+fn the_same_press_sends_before_during_and_after_speaker_recovery() {
+    let mut link = Link::new();
+    link.send(1, Message::Open);
+    let talk = link.prepare(1, 1, Way::Hold, Some(2_000_000));
+    assert!(!talk.live);
+    let tone = &[0.2; BLOCK];
+    let mut reader = Reader::new(Lane::Encoded);
+    let packet = |link: &Link, reader: &mut Reader, seq| {
+        let Message::Encoded {
+            request, packet, ..
+        } = reader.read(&link.media).unwrap().message
+        else {
+            panic!()
+        };
+        assert_eq!((request, packet.sequence()), (id(1), seq));
+    };
+    link.record(&talk, tone, 1.);
+    link.record(&talk, tone, 1.);
+    let live = link.event(&talk, 2);
+    packet(&link, &mut reader, 0);
+    link.response(
+        1,
+        Message::Ready {
+            recovery: None,
+            route: Route::Duplex,
+        },
+    );
+    // Lose playback with one queued packet and half of the next.
+    for _ in 0..3 {
+        link.record(&talk, tone, 1.);
+    }
+    let lost = link.event(&live, 10);
+    assert!(!lost.live && lost.capture);
+    link.response(
+        1,
+        Message::OutputLost {
+            loss: id(1),
+            chosen: false,
+            input: false,
+        },
+    );
+    packet(&link, &mut reader, 1);
+    link.record(&talk, tone, 1.);
+    assert!(link.pump().capture);
+    packet(&link, &mut reader, 2);
+    let token = Recovery {
+        loss: id(1),
+        request: id(7),
+    };
+    link.send(1, Message::Revalidate(token));
+    let opening = link.pump();
+    assert!(!link.event(&live, 2).live);
+    let resumed = link.event(&opening, 2);
+    assert!(resumed.live && resumed.capture && resumed.request == 1);
+    assert_eq!(lalia_device_deadline(Some(&link.device)), 2_000_000);
+    link.response(
+        1,
+        Message::Ready {
+            recovery: Some(token),
+            route: Route::Duplex,
+        },
+    );
+    link.record(&talk, tone, 1.);
+    link.record(&talk, tone, 1.);
+    link.pump();
+    packet(&link, &mut reader, 3);
+    // The original microphone's failure must still close it.
+    assert!(!link.event(&talk, 3).capture);
+    link.mic_response(1, 1, Microphone::Failed);
     link.quiet();
 }
 
@@ -298,6 +488,7 @@ fn successive_interruptions_cancel_half_packets_and_overtaken_reopens() {
         Message::OutputLost {
             loss: id(1),
             chosen: false,
+            input: true,
         },
     );
     let token = Recovery {
@@ -314,6 +505,7 @@ fn successive_interruptions_cancel_half_packets_and_overtaken_reopens() {
         Message::OutputLost {
             loss: id(2),
             chosen: false,
+            input: true,
         },
     );
     link.send(1, Message::Revalidate(token));
@@ -322,6 +514,7 @@ fn successive_interruptions_cancel_half_packets_and_overtaken_reopens() {
         Message::Prepare {
             request: id(8),
             way: Way::Hold,
+            deadline_us: None,
         },
     );
     link.send(
@@ -405,7 +598,14 @@ fn playback_is_softer_only_while_my_sound_comes(tc: TestCase) {
                 way = [Way::Hold, Way::Speak, Way::Open]
                     [tc.draw(gs::integers::<usize>().max_value(2))];
                 let (request, open) = (id(request), true);
-                link.send(call, Message::Prepare { request, way });
+                link.send(
+                    call,
+                    Message::Prepare {
+                        request,
+                        way,
+                        deadline_us: None,
+                    },
+                );
                 link.send(call, Message::Gate { request, open });
                 let pending = link.pump();
                 link.event(&pending, 4);
@@ -448,7 +648,7 @@ fn playback_is_softer_only_while_my_sound_comes(tc: TestCase) {
             _ => {}
         }
         assert!(state.live);
-        // A device can run dry for a moment. That closes the microphone.
+        // The speaker may ask between two microphone blocks.
         let dry = tc.draw(gs::integers::<u8>().max_value(60));
         // I talk up to this block. The pause can be longer than the ear holds.
         let stops = tc.draw(gs::integers::<u8>().max_value(70));
@@ -456,11 +656,7 @@ fn playback_is_softer_only_while_my_sound_comes(tc: TestCase) {
             let talks = n < stops;
             let mic = (state.capture && n != dry).then_some(&[0.05; BLOCK]);
             if let Some(mic) = mic {
-                let (sure, state) = (f32::from(talks), Some(&state));
-                let device = Some(&mut *link.device);
-                assert!(lalia_capture_push(device, state, mic.as_ptr(), BLOCK, sure));
-                let device = Some(&mut *link.device);
-                lalia_capture_read(device, state, Some(&mut [0.; BLOCK]));
+                link.record(&state, mic, f32::from(talks));
                 hears = if talks { 40 } else { hears.max(1) - 1 };
             }
             let mut output = [[1.; 2]; BLOCK];
@@ -468,7 +664,6 @@ fn playback_is_softer_only_while_my_sound_comes(tc: TestCase) {
                 Some(&mut link.device),
                 Some(&state),
                 Some(&[[FILM; 2]; BLOCK]),
-                mic,
                 Some(&mut output)
             ));
             (soft, full) = if mic.is_some() && echoes && (way == Way::Hold || hears > 0) {
@@ -518,11 +713,11 @@ fn local_playback_changes_the_echo_reference_but_not_the_live_encode(tc: TestCas
                     -mic_level
                 }
             });
+            link.record(&talk, &mic, 0.);
             assert!(lalia_device_tick(
                 Some(&mut link.device),
                 Some(&talk),
                 Some(media),
-                Some(&mic),
                 Some(&mut output)
             ));
             assert_eq!(
@@ -578,7 +773,10 @@ fn post_grant_failure(event: u8, reason: Microphone) {
     assert!(link.pump().sending);
     link.mic_response(1, 1, Microphone::Runs);
     let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
-    let Message::Encoded { request: r, packet } = frame.message else {
+    let Message::Encoded {
+        request: r, packet, ..
+    } = frame.message
+    else {
         panic!()
     };
     assert_eq!(
@@ -655,13 +853,7 @@ fn permission_withdrawn_while_listening_ends_only_that_request() {
     // A late denial and samples from the old opening cannot affect a new one.
     let fresh = link.talk(1, 8);
     assert!(link.event(&listening, 9).capture);
-    assert!(!lalia_capture_push(
-        Some(&mut link.device),
-        Some(&listening),
-        [0.1; BLOCK].as_ptr(),
-        BLOCK,
-        1.,
-    ));
+    link.record(&listening, &[0.1; BLOCK], 1.);
     link.tick(&fresh, Some(&[0.; BLOCK]));
     link.pump();
     link.mic_response(1, 8, Microphone::Runs);
@@ -695,8 +887,11 @@ fn a_full_line_discards_oldest_unstarted_speech_without_ending_capture() {
     std::io::Read::read_exact(&mut &link.media, &mut vec![0; filled]).unwrap();
     assert!(link.pump().capture);
     let mut reader = Reader::new(Lane::Encoded);
-    for seq in 12..20 {
-        let Message::Encoded { request, packet } = reader.read(&link.media).unwrap().message else {
+    for seq in 11..20 {
+        let Message::Encoded {
+            request, packet, ..
+        } = reader.read(&link.media).unwrap().message
+        else {
             panic!()
         };
         assert_eq!((request, packet.sequence()), (id(1), seq));
@@ -728,6 +923,7 @@ fn capture_requires_both_current_grants_across_interrupted_ticks(tc: TestCase) {
                     Message::Prepare {
                         request: id(serial),
                         way: Way::Hold,
+                        deadline_us: None,
                     },
                 );
             }
@@ -776,7 +972,7 @@ fn capture_requires_both_current_grants_across_interrupted_ticks(tc: TestCase) {
                 link.tick(&state, Some(&[0.2; BLOCK]));
                 media = talking && half;
                 half = talking && !half;
-                ticks += 1;
+                ticks += u32::from(talking);
             }
         }
         if !talking {
@@ -792,7 +988,9 @@ fn capture_requires_both_current_grants_across_interrupted_ticks(tc: TestCase) {
             link.response(1, message);
         }
         if media {
-            let Message::Encoded { request, packet } = Reader::new(Lane::Encoded)
+            let Message::Encoded {
+                request, packet, ..
+            } = Reader::new(Lane::Encoded)
                 .read(&link.media)
                 .unwrap()
                 .message
@@ -809,7 +1007,7 @@ fn capture_requires_both_current_grants_across_interrupted_ticks(tc: TestCase) {
 }
 
 #[test]
-fn fifo_accepts_only_the_current_open_gate_and_waits_for_a_late_microphone() {
+fn only_the_current_open_gate_accepts_sound_even_from_a_late_microphone() {
     let mut link = Link::new();
     link.open(1);
     link.send(
@@ -817,6 +1015,7 @@ fn fifo_accepts_only_the_current_open_gate_and_waits_for_a_late_microphone() {
         Message::Prepare {
             request: id(1),
             way: Way::Hold,
+            deadline_us: None,
         },
     );
     let pending = link.pump();
@@ -828,15 +1027,11 @@ fn fifo_accepts_only_the_current_open_gate_and_waits_for_a_late_microphone() {
             state: Microphone::Ready,
         },
     );
-    let samples = [0.9; 3 * BLOCK];
+    let samples = [0.9; BLOCK];
     for state in [pending, granted] {
-        assert!(!lalia_capture_push(
-            Some(&mut link.device),
-            Some(&state),
-            samples.as_ptr(),
-            samples.len(),
-            1.,
-        ));
+        link.record(&state, &samples, 1.);
+        assert!(!link.pump().capture);
+        link.quiet();
     }
     link.send(
         1,
@@ -846,18 +1041,9 @@ fn fifo_accepts_only_the_current_open_gate_and_waits_for_a_late_microphone() {
         },
     );
     let first = link.pump();
-    let mut out = [1.; BLOCK];
-    assert_eq!(
-        lalia_capture_read(Some(&mut link.device), Some(&first), Some(&mut out)),
-        0
-    );
-    assert!(lalia_capture_push(
-        Some(&mut link.device),
-        Some(&first),
-        samples.as_ptr(),
-        samples.len(),
-        1.,
-    ));
+    link.record(&first, &samples, 1.);
+    link.pump();
+    link.mic_response(1, 1, Microphone::Runs);
     link.send(
         1,
         Message::Gate {
@@ -866,43 +1052,26 @@ fn fifo_accepts_only_the_current_open_gate_and_waits_for_a_late_microphone() {
         },
     );
     let next = link.talk(1, 2);
-    assert!(!lalia_capture_push(
-        Some(&mut link.device),
-        Some(&first),
-        samples.as_ptr(),
-        samples.len(),
-        1.,
-    ));
+    link.record(&first, &samples, 1.);
     // Ten seconds without a block. A source that wakes up slowly has not
     // failed: only the sound system knows that, and then it says so.
     for _ in 0..1000 {
-        assert_eq!(
-            lalia_capture_read(Some(&mut link.device), Some(&next), Some(&mut out)),
-            0
-        );
-        assert_eq!(out, [0.; BLOCK]);
-        link.tick(&next, None);
+        assert_eq!(link.tick(&next, None), [[0.; 2]; BLOCK]);
         assert!(link.pump().capture);
     }
     link.quiet();
-    assert!(lalia_capture_push(
-        Some(&mut link.device),
-        Some(&next),
-        samples.as_ptr(),
-        samples.len(),
-        1.,
-    ));
-    for _ in 0..2 {
-        assert!(lalia_capture_read(Some(&mut link.device), Some(&next), Some(&mut out)) > 0);
-        link.tick(&next, Some(&out));
-        assert!(link.pump().capture);
-    }
+    link.record(&next, &samples, 1.);
+    assert!(link.pump().capture);
+    link.mic_response(1, 2, Microphone::Runs);
+    link.quiet();
+    link.record(&next, &samples, 1.);
+    assert!(link.pump().capture);
     let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
     assert!(matches!(frame.message, Message::Encoded { request, .. } if request == id(2)));
 }
 
 #[test]
-fn playback_rebuffer_discards_partial_capture_without_changing_rate_or_permission() {
+fn input_rebuffer_discards_partial_capture_without_changing_rate_or_permission() {
     use crate::rate::Rate;
     let mut link = Link::new();
     link.open(1);
@@ -916,21 +1085,8 @@ fn playback_rebuffer_discards_partial_capture_without_changing_rate_or_permissio
         },
     );
     link.pump();
-    let queued = [0.8; 3 * BLOCK];
-    assert!(lalia_capture_push(
-        Some(&mut link.device),
-        Some(&talk),
-        queued.as_ptr(),
-        queued.len(),
-        1.,
-    ));
     link.tick(&talk, Some(&[0.8; BLOCK]));
     assert!(link.event(&talk, 6).capture);
-    let mut samples = [1.; BLOCK];
-    assert_eq!(
-        lalia_capture_read(Some(&mut link.device), Some(&talk), Some(&mut samples)),
-        0
-    );
     for _ in 0..4 {
         link.tick(&talk, None);
         assert!(link.pump().capture);
@@ -940,7 +1096,9 @@ fn playback_rebuffer_discards_partial_capture_without_changing_rate_or_permissio
     link.quiet();
     link.tick(&talk, Some(&[0.; BLOCK]));
     assert!(link.pump().capture);
-    let Message::Encoded { request, packet } = Reader::new(Lane::Encoded)
+    let Message::Encoded {
+        request, packet, ..
+    } = Reader::new(Lane::Encoded)
         .read(&link.media)
         .unwrap()
         .message
@@ -948,7 +1106,9 @@ fn playback_rebuffer_discards_partial_capture_without_changing_rate_or_permissio
         panic!()
     };
     assert_eq!(request, id(1));
-    assert_eq!((packet.sequence(), packet.opus().len()), (2, 40));
+    // One discarded block and two fresh ones. No microphone time elapsed
+    // in the four intervening playback blocks.
+    assert_eq!((packet.sequence(), packet.opus().len()), (0, 40));
     for _ in 0..1000 {
         assert!(link.event(&talk, 6).capture);
         link.tick(&talk, None);
@@ -981,7 +1141,65 @@ fn playback_rebuffer_discards_partial_capture_without_changing_rate_or_permissio
 }
 
 #[test]
-fn input_primes_without_sending_and_a_later_gap_closes_only_the_mic() {
+fn the_first_microphone_block_cannot_hide_a_played_second() {
+    let mut link = Link::new();
+    let state = link.open(1);
+    for _ in 0..99 {
+        link.tick(&state, None);
+    }
+    let talk = link.talk(1, 1);
+    link.tick(&talk, Some(&[0.1; BLOCK]));
+    link.pump();
+    link.mic_response(1, 1, Microphone::Runs);
+    assert_eq!(link.seconds(), 1);
+
+    // A slow reader needs just one reminder, even after a long pause.
+    for _ in 0..4000 {
+        link.tick(&talk, None);
+    }
+    link.pump();
+    assert_eq!(link.seconds(), 1);
+}
+
+#[test]
+fn a_cold_or_stopped_speaker_costs_no_word_and_no_film_time() {
+    let mut link = Link::new();
+    link.open(1);
+    let talk = link.talk(1, 1);
+    let mut decoder = crate::codec::Decoder::new().unwrap();
+    let mut reader = Reader::new(Lane::Encoded);
+    for n in 0..500 {
+        // Only the middle second has any playback at all.
+        if (200..300).contains(&n) {
+            link.tick(&talk, None);
+        }
+        let tone = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / 48.).sin() * 0.3);
+        link.record(&talk, &tone, 1.);
+        assert!(link.pump().capture);
+        if n == 0 {
+            link.mic_response(1, 1, Microphone::Runs);
+        }
+        assert_eq!(link.seconds(), usize::from(n == 299));
+        if n % 2 == 1 {
+            let frame = reader.read(&link.media).unwrap();
+            let Message::Encoded {
+                request, packet, ..
+            } = frame.message
+            else {
+                panic!("no voice packet")
+            };
+            assert_eq!((request, packet.sequence()), (id(1), n / 2));
+            let mut heard = [0.; 2 * BLOCK];
+            let input = crate::codec::Input::Packet(packet.opus());
+            decoder.decode(input, &mut heard).unwrap();
+            assert!(heard.iter().any(|s| s.abs() > 0.05));
+        }
+        link.quiet();
+    }
+}
+
+#[test]
+fn playback_cannot_advance_or_interrupt_an_open_microphone() {
     let mut link = Link::new();
     link.open(1);
     let talk = link.talk(1, 1);
@@ -992,7 +1210,14 @@ fn input_primes_without_sending_and_a_later_gap_closes_only_the_mic() {
     link.quiet();
     link.tick(&talk, Some(&[0.2; BLOCK]));
     link.tick(&talk, None);
-    let listen = link.pump();
+    assert!(link.pump().capture);
+    link.quiet();
+    link.tick(&talk, Some(&[0.2; BLOCK]));
+    assert!(link.pump().sending);
+    let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
+    assert!(matches!(frame.message, Message::Encoded { packet, .. } if packet.sequence() == 0));
+    // Only the input device can report its own failure.
+    let listen = link.event(&talk, 3);
     assert!(listen.live && !listen.capture);
     link.response(
         1,
@@ -1650,6 +1875,7 @@ impl Room {
             Message::Prepare {
                 request,
                 way: Way::Hold,
+                deadline_us: None,
             },
         );
         self.send(1, Message::Gate { request, open });
@@ -1757,11 +1983,13 @@ impl Room {
         let state = self.state;
         let sounds = self.links.each_mut().map(|link| {
             let mut sound = [[1.; 2]; BLOCK];
+            if state.capture {
+                link.record(&state, &[0.05; BLOCK], 0.);
+            }
             assert!(lalia_device_tick(
                 Some(&mut link.device),
                 Some(&state),
                 Some(&std::array::from_fn(|i| film.map(|ear| ear[i]))),
-                state.capture.then_some(&[0.05; BLOCK]),
                 Some(&mut sound)
             ));
             sound
@@ -1895,19 +2123,14 @@ fn nothing_from_before_goes_out_when_the_microphone_opens(tc: TestCase) {
                 0.3 * f32::from(u8::from(loud)) * ((tick as usize * BLOCK + i) as f32 * 0.05).sin()
             });
             let how = f32::from(u8::from(tick >= unsure));
-            assert!(lalia_capture_push(
-                Some(&mut link.device),
-                Some(&state),
-                sound.as_ptr(),
-                BLOCK,
-                how
-            ));
-            let mut block = [0.; BLOCK];
-            let read = lalia_capture_read(Some(&mut link.device), Some(&state), Some(&mut block));
-            link.tick(&state, (read > 0).then_some(&block));
+            link.record(&state, &sound, how);
+            link.tick(&state, None);
             state = link.pump();
             while let Ok(frame) = Reader::new(Lane::Encoded).read(&link.media) {
-                let Message::Encoded { request, packet } = frame.message else {
+                let Message::Encoded {
+                    request, packet, ..
+                } = frame.message
+                else {
                     panic!("not a packet")
                 };
                 assert_eq!(request, id(press.into()));
@@ -1936,6 +2159,84 @@ fn nothing_from_before_goes_out_when_the_microphone_opens(tc: TestCase) {
     }
 }
 
+#[test]
+fn the_latest_detection_sends_the_whole_word_in_one_turn() {
+    thread_local! {
+        static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn clock() -> i64 {
+        NOW.get()
+    }
+    let mut link = Link::new();
+    lalia_device_clock(Some(&mut link.device), clock);
+    link.open(1);
+    let state = link.listen(1, 1, Way::Speak);
+    let tone = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / 48.).sin() * 0.3);
+    for block in 0..18 {
+        // The word begins in the second block and is recognized 16
+        // blocks later. The first packet must go with the ninth.
+        let sound = if block == 0 { &[0.; BLOCK] } else { &tone };
+        let first = 1_000_000 + block * 10_000;
+        // One block to capture and two in the noise suppressor.
+        NOW.set(first + 30_000);
+        link.record_at(&state, sound, f32::from(block == 17), first);
+        let sent = link.pump().sending;
+        assert_eq!(sent, block == 17);
+        if block < 17 {
+            link.quiet();
+        }
+    }
+    let mut reader = Reader::new(Lane::Encoded);
+    let mut decoder = crate::codec::Decoder::new().unwrap();
+    for seq in 0..9 {
+        let Message::Encoded {
+            request,
+            first_us,
+            packet,
+        } = reader.read(&link.media).unwrap().message
+        else {
+            panic!()
+        };
+        assert_eq!((request, packet.sequence()), (id(1), seq));
+        assert_eq!(clock() - first_us, 200_000 - i64::from(seq) * 20_000);
+        let mut heard = [0.; 2 * BLOCK];
+        let input = crate::codec::Input::Packet(packet.opus());
+        decoder.decode(input, &mut heard).unwrap();
+        assert!(heard.iter().any(|s| s.abs() > 0.05));
+    }
+    link.quiet();
+}
+
+#[test]
+fn the_first_sample_expires_before_a_write_even_when_the_second_is_fresh() {
+    let mut link = Link::new();
+    link.open(1);
+    let state = link.talk(1, 1);
+    for first in [700_000, 1_000_001, 700_001] {
+        link.record_at(&state, &[0.2; BLOCK], 1., first);
+        link.record_at(&state, &[0.2; BLOCK], 1., 1_000_000);
+    }
+    assert!(link.pump().capture);
+    let frame = Reader::new(Lane::Encoded).read(&link.media).unwrap();
+    let Message::Encoded {
+        first_us, packet, ..
+    } = frame.message
+    else {
+        panic!()
+    };
+    assert_eq!((first_us, packet.sequence()), (700_001, 2));
+    link.quiet();
+    for seq in 3..=4 {
+        link.record_at(&state, &[0.2; BLOCK], 1., 700_000);
+        link.record_at(&state, &[0.2; BLOCK], 1., 710_000);
+        assert!(link.pump().capture);
+        if seq == 3 {
+            link.mic_response(1, 1, Microphone::Stale);
+        }
+        link.quiet();
+    }
+}
+
 /// In each way to talk: what goes out, what the app is told, and that the
 /// start of a word is not lost.
 #[hegel::test(test_cases = 128)]
@@ -1945,7 +2246,14 @@ fn only_what_i_say_goes_out(tc: TestCase) {
     link.open(1);
     let way = [Way::Speak, Way::Hold, Way::Open][up_to(2) as usize];
     let request = id(1);
-    link.send(1, Message::Prepare { request, way });
+    link.send(
+        1,
+        Message::Prepare {
+            request,
+            way,
+            deadline_us: None,
+        },
+    );
     let pending = link.pump();
     link.event(&pending, 4);
     let state = Microphone::Ready;
@@ -1956,38 +2264,21 @@ fn only_what_i_say_goes_out(tc: TestCase) {
     assert!(state.capture && !state.sending);
     let needed = [0.2, 0.5, 1.][up_to(2) as usize];
     lalia_device_sure(Some(&mut link.device), needed);
-    let (mut told, mut ticks, mut sent) = (false, 0, Vec::new());
-    // When the microphone gave its first block.
-    let mut start = None;
+    let (mut blocks, mut sent) = (0u32, Vec::new());
     // Of every block that the microphone took.
     let mut sure = Vec::new();
     // So many blocks after a word has begun, the detector says it.
-    let late = up_to(2 * PAST as u32 + 2) as usize;
+    let late = up_to(16) as usize;
     for _ in 0..1 + up_to(5) {
         let (mine, count) = (tc.draw(gs::booleans()), 1 + up_to(80));
         for _ in 0..count {
             sure.push(mine);
             let said = sure.len() > late && sure[sure.len() - 1 - late];
             let how = if said { needed } else { needed - 0.1 };
-            let pushed = lalia_capture_push(
-                Some(&mut link.device),
-                Some(&state),
-                [0.1; BLOCK].as_ptr(),
-                BLOCK,
-                how,
-            );
-            assert!(pushed);
-            let mut block = [0.; BLOCK];
-            let read = lalia_capture_read(Some(&mut link.device), Some(&state), Some(&mut block));
-            link.tick(&state, (read > 0).then_some(&block));
-            if read > 0 && start.is_none() {
-                start = Some(ticks);
-            }
-            ticks += 1;
-            let blocks = start.map_or(0, |start| ticks - start);
+            link.record(&state, &[0.1; BLOCK], how);
+            blocks += 1;
             state = link.pump();
-            if read > 0 && !told {
-                told = true;
+            if blocks == 1 {
                 let state = Microphone::Runs;
                 link.response(1, Message::Mic { request, state });
             }
@@ -2000,18 +2291,16 @@ fn only_what_i_say_goes_out(tc: TestCase) {
             }
             if let Some(last) = packets.last() {
                 assert!(state.sending, "sends in secret");
-                assert_eq!(*last, (ticks - 2) / 2);
+                assert_eq!(*last, blocks / 2 - 1);
                 assert!(packets.is_sorted_by(|a, b| a + 1 == *b));
-                // The numbers of the test begin with the microphone.
-                let from = (ticks - 2) / 2 + 1 - blocks / 2;
-                sent.extend(packets.iter().map(|packet| packet - from));
-            } else if read > 0 && blocks.is_multiple_of(2) {
+                sent.extend(packets);
+            } else if blocks.is_multiple_of(2) {
                 assert!(!state.sending, "it only says that it sends");
             }
         }
     }
     assert!(sent.is_sorted_by(|a, b| a < b), "a packet goes out twice");
-    for packet in 0..start.map_or(0, |start| ticks - start) / 2 {
+    for packet in 0..blocks / 2 {
         // Its sound came with these blocks.
         let at = packet as usize * 2;
         let went = sent.contains(&packet);
@@ -2022,7 +2311,7 @@ fn only_what_i_say_goes_out(tc: TestCase) {
         // The test may end before the detector knows, or before the packet
         // after that, and one goes with every second block.
         let known = at + 3 + late <= sure.len();
-        let near = &sure[at.saturating_sub(40 + late)..(at + 2 * PAST + 6 - late).min(sure.len())];
+        let near = &sure[at.saturating_sub(40 + late)..(at + 18 - late).min(sure.len())];
         if known && sure[at..at + 2].contains(&true) {
             assert!(went, "a word is lost");
         }
@@ -2035,14 +2324,8 @@ fn only_what_i_say_goes_out(tc: TestCase) {
     // What I say after a mute goes nowhere, whatever the ear thinks.
     let after = [0.1; BLOCK];
     for _ in 0..60 {
-        lalia_capture_push(
-            Some(&mut link.device),
-            Some(&state),
-            after.as_ptr(),
-            BLOCK,
-            1.,
-        );
-        link.tick(&state, Some(&after));
+        link.record(&state, &after, 1.);
+        link.tick(&state, None);
         state = link.pump();
         let sent = Reader::new(Lane::Encoded).read(&link.media);
         assert!(sent.is_err() && !state.sending, "sends after a mute");

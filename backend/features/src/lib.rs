@@ -17,12 +17,14 @@
 use lalia_contract::FeatureOps;
 use lalia_proto::sync_gate::FeatureLabel;
 
+pub mod app;
 pub mod chat;
 pub mod folders;
 pub mod notes;
 pub mod personal;
 pub mod poll;
 
+pub use app::{AppFeature, AppItem};
 pub use notes::{NoteAct, NoteCommand, NoteItemData, NotePiece, NoteRefuse, NotesFeature, Stretch};
 pub use personal::{PersonalCommand, PersonalFeature, PersonalRefuse};
 
@@ -36,13 +38,14 @@ pub use chat::{
 };
 
 /// Where each known label is registered. Without an implementation its
-/// entries are kept unread; adding one rebuilds every chat.
+/// entries are kept unread; adding one rebuilds chats with its entries.
 pub fn feature(label: FeatureLabel) -> Option<FeatureOps> {
     match label {
         FeatureLabel::Chat => Some(FeatureOps::of::<ChatFeature>()),
         FeatureLabel::Folders => Some(FeatureOps::of::<FoldersFeature>()),
         FeatureLabel::Personal => Some(FeatureOps::of::<PersonalFeature>()),
         FeatureLabel::Notes => Some(FeatureOps::of::<NotesFeature>()),
+        FeatureLabel::App => Some(FeatureOps::of::<AppFeature>()),
         FeatureLabel::Calendar
         | FeatureLabel::Bridge
         | FeatureLabel::Page

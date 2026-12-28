@@ -51,10 +51,10 @@ class Core {
   }
 
   // As `node/src/voice/worker.rs` does it.
-  void press(char way) {
+  void press(char way, uint64_t deadline = 0) {
     hush();
     request_ = ++last_request_;
-    say(2, number(request_) + way);
+    say(2, number(request_) + way + (deadline ? number(deadline) : ""));
   }
   void hush() {
     if (request_) say(3, number(request_) + '\0');
@@ -67,15 +67,16 @@ class Core {
     receive(media_, packets_);
     while (take(notes_)) note();
     while (take(packets_)) {
-      check(tag_ == 33 && body_.size() == 92, "a packet of another kind");
+      check(tag_ == 33 && body_.size() == 100, "a packet of another kind");
       const auto of = number_at(0);
       check(!withdrawn || of != withdrawn, "packet from a refused microphone");
       check(of <= last_request_, "a packet of a press that never was");
       if (of != request_) continue;
       check(runs_, "a packet of a microphone that does not run");
-      const auto at = number_at(8) >> 32;
+      const auto at = number_at(16) >> 32;
       check(!sequence_ || at > *sequence_, "a packet came twice");
       sequence_ = at;
+      first_us = static_cast<int64_t>(number_at(8));
       ++packets;
     }
   }
@@ -89,6 +90,7 @@ class Core {
   // How the last press ended, or -1.
   int ended() const { return ended_; }
   uint64_t packets = 0;
+  int64_t first_us = 0;
   uint64_t withdrawn = 0;
   int refusals = 0;
 
@@ -145,15 +147,18 @@ class Core {
       case 18:
         check(number_at(0) == loss_ + 1, "a loss was counted wrong");
         ++loss_;
-        live_ = runs_ = opened_ = false;
-        // The core asks for the microphone anew, and then for the speaker.
-        if (request_) press(1);
+        live_ = false;
+        check(body_.size() == 10, "missing input decision");
+        if (body_[9]) {
+          runs_ = opened_ = false;
+          if (request_) press(1);
+        }
         say(8, number(loss_) + number(++back_));
         ++seen[body_[8] ? "chosen anew" : "speaker lost"];
         break;
       case 19:
         closed_ = true;
-        ++seen["no speaker, call ended"];
+        ++seen["sound service cut during setup"];
         break;
       case 20:
         break;
@@ -163,7 +168,10 @@ class Core {
   }
 
   void microphone(int state) {
-    if (state == 1) {
+    if (state == 5) {
+      check(runs_, "expired packet before the microphone started");
+      ++seen["expired packet"];
+    } else if (state == 1) {
       check(!opened_, "the microphone was ready twice");
       opened_ = true;
       say(3, number(request_) + '\1');
@@ -235,6 +243,14 @@ class Film {
 struct History {
   explicit History(uint32_t seed, bool denial = false)
       : draw(seed), sound(draw, [this, denial] {
+          if (sound.slow_input) return long_press();
+          if (independent) return clocks();
+          if (refused) return fallback();
+          if (absent) return unplug();
+#ifdef __linux__
+          if (expiry) return idle_expiry();
+          if (replace) return replacement();
+#endif
           if (denial)
             withdrawal();
           else
@@ -253,6 +269,7 @@ struct History {
   }
 
   void run() {
+    sound.read_clock = [] { return history->sound.now(); };
     LaliaLine control[2], media[2];
     lalia_line_pair(control);
     lalia_line_pair(media);
@@ -271,6 +288,180 @@ struct History {
   static bool closed(const MadeSound::Stream& at) {
     return at.state == MadeSound::Stream::State::kClosed;
   }
+
+  bool independent = false;
+  bool absent = false;
+  uint32_t refused = 0;
+
+  // The partial block never empties: 3 + n * 512 is never divisible by
+  // 480. A bad reading must date just its own sound, and no clock error
+  // may accumulate over an hour.
+  void long_press() {
+    core->work();
+    check(!core->closed() && sound.now() < 3610 * kSecond,
+          "the long press did not finish");
+    if (!std::exchange(pressed, true)) core->press(1);
+    check(core->request() == 1 && !seen["expired packet"],
+          "fresh speech expired during the long press");
+    if (core->packets == packets) return;
+    ++packets;
+    const auto age = sound.now() - core->first_us;
+    const auto extra = packets == 534 ? 250 * kMs : 0;
+    check(age >= 20 * kMs + extra && age <= 38 * kMs + extra,
+          "packet " + std::to_string(packets) + " aged " +
+              std::to_string(age) + " us");
+    if (packets == 180000) leave();
+  }
+
+  // Choose a speaker that will not open, with no named default. Nothing
+  // else changes to wake the worker and give it another list of devices.
+  void fallback() {
+    core->work();
+    check(!core->closed() && sound.now() < 5 * kSecond,
+          "a refused choice never returned to the system speaker");
+    const auto menu = panel->read();
+    if (!core->live() || !menu.generation) return;
+    if (!pressed) {
+      check(menu.plays == 1, "wrong initial speaker");
+      pressed = panel->apply(menu.generation, menu.revision, refused, menu.input);
+      check(pressed, "the speaker choice was ignored");
+      return;
+    }
+    if (!menu.fallback) return;
+    check(menu.plays == 1 && sound.plays().index == 1,
+          "a refused choice left the wrong speaker");
+    leave();
+  }
+
+  // Begin with only a microphone. A speaker arrives, goes away in the
+  // middle of a word and comes back under another name.
+  void unplug() {
+    core->work();
+    check(!core->closed(), "a missing speaker ended the call");
+    check(sound.now() < 8 * kSecond, "capture waited for a speaker");
+    if (!std::exchange(pressed, true)) core->press(1);
+    check(core->request() == 1, "the speaker replaced the microphone");
+    const auto blocks = sound.recorded();
+    if (blocks < 2) return;
+    // Check the delay in both settled stretches without a speaker too.
+    counting = (blocks >= 50 && blocks < 99) || (blocks >= 300 && blocks < 349);
+    check(sound.listens() && panel->signs().request == 1 &&
+              panel->signs().generation == 1,
+          "open microphone hidden while waiting for a speaker");
+    check(core->packets <= blocks / 2 && core->packets + 1 >= blocks / 2,
+          "speaker change interrupted capture");
+    if (blocks < 100) {
+      check(!core->live() && !sound.written(), "plays before a speaker");
+    } else if (blocks < 250) {
+      if (sound.world().outputs.empty())
+        sound.add(true, {"first", "", "First", true, false}, false);
+    } else if (blocks < 350) {
+      if (!written) {
+        written = sound.written();
+        check(written >= 90 && core->live(), "the first speaker never ran");
+        sound.remove(true, sound.plays().index);
+      }
+      if (blocks > 260)
+        check(!core->live() && sound.written() == written,
+              "a removed speaker kept playing");
+    } else if (core->packets < 250) {
+      if (sound.world().outputs.empty())
+        sound.add(true, {"last", "", "Last", true, false}, false);
+    } else {
+      check(core->live() && sound.written() >= written + 90,
+            "no playback on the replacement speaker");
+      check(seen["microphone runs"] == 1, "microphone started again");
+      leave();
+    }
+  }
+
+  // Cold at the press, drawing, stalled mid-word, then drawing again.
+  // Count from the microphone's first sample, even before any output.
+  void clocks() {
+    core->work();
+    check(!core->closed() && sound.now() < 7 * kSecond,
+          "the press never finished");
+    if (!core->live()) return;
+    if (!pressed) {
+      pressed = true;
+      core->press(1);
+      return;
+    }
+    if (!core->request()) {
+      check(sound.recorded() >= 400, "the microphone stopped early");
+      if (closed(sound.records())) leave();
+      return;
+    }
+    if (!sound.listens()) return;
+    const auto blocks = sound.recorded();
+    const auto due = blocks / 2;
+    if (blocks >= 10 && blocks < 100) {
+      const auto signs = panel->signs();
+      check(signs.request == 1 && signs.level == 100 && signs.sure == 80,
+            "the microphone meter waited for playback");
+    }
+    check(core->packets <= due && core->packets + 1 >= due,
+          "capture did not keep pace with the microphone: " +
+              std::to_string(core->packets) + " of " + std::to_string(due));
+    if (blocks < 100) {
+      check(!sound.written(), "cold speaker accepted sound");
+    } else if (blocks < 200) {
+      sound.frozen = false;
+    } else if (blocks < 300) {
+      if (!sound.frozen) written = sound.written();
+      check(written >= 95 && sound.written() == written,
+            "speaker never played or did not stop");
+      sound.frozen = true;
+    } else if (core->packets < 200) {
+      sound.frozen = false;
+    } else {
+      check(sound.written() >= written + 95 && core->request() == 1,
+            "playback did not resume on the same press");
+      core->hush();
+    }
+  }
+
+#ifdef __linux__
+  int64_t expiry = 0;
+  bool replace = false;
+
+  void replacement() {
+    check(sound.now() < 6 * kSecond, "input replacement did not end Hold");
+    core->work();
+    if (!core->live()) return;
+    if (!pressed) {
+      pressed = true;
+      core->press(1);
+    } else if (!counting && core->packets >= 2) {
+      counting = true;
+      sound.add(false, {"other", "", "Other", false, false}, false);
+      sound.standard(false, "other");
+    } else if (counting && !core->request()) {
+      check(closed(sound.records()) && core->ended() == 3,
+            "the replacement took over a held microphone");
+      leave();
+    }
+  }
+
+  // The node never sends a close, and both sound streams go idle. Only
+  // the worker's own alarm can wake it to release the hardware.
+  void idle_expiry() {
+    check(sound.now() < expiry + 3 * kMs, "idle microphone never closed");
+    core->work();
+    if (!core->live()) return;
+    if (!pressed) {
+      pressed = true;
+      core->press(3, static_cast<uint64_t>(expiry));
+    } else if (!sound.idle && core->packets >= 2) {
+      check(sound.due == expiry, "worker moved the deadline");
+      sound.idle = true;
+    } else if (sound.idle && closed(sound.records())) {
+      check(sound.now() >= expiry && !sound.due && !panel->signs().sending,
+            "idle expiry left a timer or a sending sign");
+      leave();
+    }
+  }
+#endif
 
   // Withdraw access during a press, while a device refresh is pending.
   // The same speaker keeps playing and a fresh press can send again.
@@ -344,6 +535,9 @@ struct History {
   void step() {
     check(!ended, "the worker slept through the end of the call");
     const auto now = sound.now();
+    if (sound.link() == SoundSystem::Link::kComing ||
+        sound.link() == SoundSystem::Link::kReady)
+      cut = false;
     if (sound.written() != last_write) {
       check(!film.alone(), "voice wrote while the film had the speaker");
       last_write = sound.written();
@@ -352,7 +546,12 @@ struct History {
     if (now >= core_at) {
       core_at = now + draw.up_to(calm() ? 2 : 20) * kMs;
       core->work();
-      if (core->closed()) return no_speaker();
+      if (core->closed()) {
+        check(cut && !core->live(),
+              "the call ended without losing the sound service during setup");
+        check(!calm() || !right_speaker(), "the call ended beside a good speaker");
+        return leave();
+      }
     }
     film.step(now, draw);
     if (now < storm_at) return;
@@ -405,7 +604,10 @@ struct History {
         if (!speaker || core->live()) sound.lose(speaker);
         break;
       case 9:
-        if (draw.one_in(4)) sound.cut();
+        if (draw.one_in(4)) {
+          sound.cut();
+          if (sound.link() == SoundSystem::Link::kGone) cut = true;
+        }
         break;
       case 10:
         sound.stall(draw.up_to(400) * kMs);
@@ -511,12 +713,6 @@ struct History {
            !world.input.empty();
   }
 
-  void no_speaker() {
-    // While much goes wrong a call may end. In peace only without a speaker.
-    check(!calm() || !right_speaker(), "the call ended beside a good speaker");
-    leave();
-  }
-
   void leave() {
     ended = true;
     core->hang_up();
@@ -584,6 +780,7 @@ struct History {
   int64_t calm_from = 0, core_at = 0, storm_at = 0;
   uint64_t last_write = 0, written = 0, packets = 0, turns = 0;
   bool wants = false, pressed = false, counting = false, ended = false;
+  bool cut = false;
 };
 
 void Core::say(char tag, const std::string& body) {
@@ -608,6 +805,8 @@ void wrong(const std::string& what) {
 // In place of the processor: it looks at what it is given.
 struct LaliaApm {
   bool paused = true;
+  bool echo = false;
+  int references = 0;
   int64_t next = 0;
 };
 struct LaliaNoise {};
@@ -622,18 +821,32 @@ VoiceLog voice_log() {
 #endif
 
 extern "C" {
-LaliaApm* lalia_apm_create(bool, bool, bool, float, LaliaNoise*) {
-  return new LaliaApm;
+LaliaApm* lalia_apm_create(bool native_echo, bool, bool, float, LaliaNoise*) {
+  auto* apm = new LaliaApm;
+  apm->echo = !native_echo;
+  return apm;
 }
 void lalia_apm_destroy(LaliaApm* apm) { delete apm; }
-void lalia_apm_switch(LaliaApm*, bool, bool, bool) {}
+void lalia_apm_switch(LaliaApm* apm, bool echo, bool, bool) {
+  apm->echo = echo;
+}
 bool lalia_apm_pause(LaliaApm* apm) {
   apm->paused = true;
   return true;
 }
-bool lalia_apm_render(LaliaApm*, const float*) { return true; }
-bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
-                       float* output) {
+bool lalia_apm_render(LaliaApm* apm, const float*) {
+  ++apm->references;
+  return true;
+}
+bool lalia_apm_capture(LaliaApm* apm, LaliaDelay delay, const float* capture,
+                        float* output) {
+  check(std::exchange(apm->references, 0) ==
+            (apm->echo ? (apm->paused ? 5 : 1) : 0),
+        "wrong number of references for this microphone block");
+  const int delay_ms = delay.total_ms;
+  check(delay.reference_ms >= 0 && delay.reference_ms <= delay_ms &&
+            (apm->echo || !delay.reference_ms),
+        "a reference outside the measured delay");
   const auto& sound = history->sound;
   check(sound.listens() && history->core->request(),
         "sound of a closed microphone");
@@ -655,7 +868,10 @@ bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
   if (history->counting)
     check(std::abs(way - delay_ms * kMs) <= 12 * kMs,
           "the echo control was told " + std::to_string(delay_ms) +
-              " ms, and it takes " + std::to_string(way / kMs));
+              " ms, and it takes " + std::to_string(way / kMs) +
+              " (speaker " + std::to_string(sound.speaker_delay() / kMs) +
+              " ms, microphone " + std::to_string(sound.records().latency / kMs) +
+              " ms)");
   std::copy_n(capture, kBlock, output);
   return true;
 }
@@ -682,6 +898,56 @@ void lalia_noise_slowest(const LaliaNoise*, uint32_t us[4]) {
 }
 
 int main(int argc, char** argv) {
+  {
+    History slow(1, true);
+    history = &slow;
+    slow.sound.slow_input = slow.sound.frozen = true;
+    slow.panel->choose({false, false, false, false});
+    slow.run();
+    history = nullptr;
+    seen.clear();
+    std::puts("one hour on a slow microphone: ok");
+  }
+  {
+    History choice(1, true);
+    history = &choice;
+    choice.refused = choice.sound.add(true, {"tv", "", "TV", true, false}, true);
+    choice.run();
+    history = nullptr;
+    seen.clear();
+  }
+  for (bool echo : {false, true}) {
+    History absent(1, true);
+    history = &absent;
+    absent.sound.remove(true, absent.sound.world().outputs.begin()->first);
+    absent.absent = true;
+    absent.panel->choose({echo, true, true, true});
+    absent.run();
+    seen.clear();
+    History clocks(1, true);
+    history = &clocks;
+    clocks.independent = true;
+    clocks.sound.frozen = true;
+    clocks.panel->listen({80, true});
+    clocks.panel->choose({echo, true, true, true});
+    clocks.run();
+    history = nullptr;
+    seen.clear();
+  }
+#ifdef __linux__
+  {
+    History idle(1, true);
+    history = &idle;
+    idle.expiry = 3 * kSecond;
+    idle.run();
+    History changed(1, true);
+    history = &changed;
+    changed.replace = true;
+    changed.run();
+    history = nullptr;
+    seen.clear();
+  }
+#endif
   {
     History denial(1, true);
     history = &denial;

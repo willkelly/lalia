@@ -102,6 +102,7 @@ class _Core extends StagedVoice implements FilmStore {
         waits: waits,
       ),
       mic: VoiceMicDto.off,
+      outgoing: VoiceOutgoingDto.quiet,
       muted: true,
       sound: VoiceSoundDto.running,
     );
@@ -282,8 +283,15 @@ class _History {
   /// ahead by twice that, and waits for them there.
   int moved = 0;
 
-  /// How long the player took to start on its last Play.
+  /// The last start delay the room could measure. The held picture can
+  /// arrive before the clock starts, and a stall can hide the start entirely.
   int startDelay = 0;
+  int? pendingDelay;
+
+  void _started() {
+    startDelay = pendingDelay ?? startDelay;
+    pendingDelay = null;
+  }
 
   /// Until then it can wait for them after the last move, which went ahead by
   /// the time of the one before.
@@ -531,7 +539,12 @@ class _History {
       waitsTill = runner.now + 2 * moved;
       moved = runner.now - deck.askedAt;
     }
-    if (target.playing) startDelay = runner.now - deck.askedAt;
+    pendingDelay = target.playing ? runner.now - deck.askedAt : null;
+    // Already more than half a second late: this report itself can
+    // cause a correction before the first advance.
+    if (target.playing && line - target.positionMs > target.rateMilli ~/ 2) {
+      _started();
+    }
     deck
       ..there = true
       ..positionMs = target.positionMs;
@@ -547,6 +560,7 @@ class _History {
       deck.ended = true;
       runner.say(deck, PlayerEnded.new);
     } else {
+      if (deck.positionMs > deck.target!.positionMs) _started();
       runner.say(deck, PlayerPosition.new);
     }
   }
@@ -724,6 +738,7 @@ class _History {
           }
         },
         'data is missing': () {
+          pendingDelay = null;
           deck.stalled = true;
           runner.say(deck, PlayerStalled.new);
         },
@@ -1040,6 +1055,7 @@ class _History {
 
   void _opened() {
     startDelay = 0;
+    pendingDelay = null;
     knowsLength = true;
     if (pausedAt case final at?) pausedAt = min(lengthMs, at);
     deck!.opening.complete(
@@ -1113,8 +1129,8 @@ class _History {
       }
       expect(now.target, isNot(before), reason: 'it goes back to the others');
       reached.add('moved again after a drift');
-      // The player answered Play on a 250 ms grid above. Give it the
-      // same start delay here, even though we now move in 10 ms steps.
+      // Repeat the last measurable start, even though we now move in
+      // 10 ms steps instead of on the 250 ms grid above.
       while (!now.moves && !atEnd) {
         if (now.target!.playing) await pass(startDelay);
         _arrive();
@@ -1530,6 +1546,31 @@ void main() {
         } finally {
           runner.film.dispose();
         }
+      }
+    }
+  });
+
+  testWidgets('one correction uses the new start delay in either direction', (
+    tester,
+  ) async {
+    for (final (first, next) in [(150, 0), (0, 150)]) {
+      final runner = _TimedPlayer(tester, delay: next)..first = first;
+      try {
+        await runner.joinRoom();
+        await runner.pass(2000);
+        final film = runner.film;
+        film.told(_running(runner.now, 60000, 1000, count: 3));
+        await runner.pass(2000);
+        runner.check(slow: false);
+        expect(film.positionMs - film.roomMs, closeTo(first - next, 25));
+        expect(runner.seeks, 2);
+        runner.hiccup();
+        await runner.pass(2000);
+        runner.check(slow: false);
+        expect(film.positionMs, closeTo(film.roomMs, 25));
+        expect(runner.seeks, 3);
+      } finally {
+        runner.film.dispose();
       }
     }
   });

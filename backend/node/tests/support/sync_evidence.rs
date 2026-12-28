@@ -54,9 +54,10 @@ pub fn histories(name: &str, draws: u64, mut run: impl FnMut(TestCase, &mut Trac
 /// One history that draws nothing. Its nodes get the bytes of a given seed too.
 #[allow(dead_code, reason = "not every test target has one")]
 pub fn fixed(run: impl FnOnce()) {
-    OPENED.set(given_seed().map(|seed| [seed, 0, 0]));
+    // A fixed setup before a draw must not use up any of its node bytes.
+    let before = OPENED.replace(given_seed().map(|seed| [seed, 0, 0]));
     run();
-    OPENED.set(None);
+    OPENED.set(before);
 }
 
 thread_local! {

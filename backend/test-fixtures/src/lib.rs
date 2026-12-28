@@ -384,6 +384,8 @@ pub enum DiskCorruption {
     DropViewTables,
     /// Take the table of drafts away, so that reading it fails, or put it back.
     HideDrafts(bool),
+    /// Fail a window read while it looks for the local action, or restore it.
+    HideSent(bool),
     /// Set `chats.version` and `chats.next` (optionally for one audience).
     SetChatState {
         audience_id: Option<AudienceId>,
@@ -453,6 +455,12 @@ pub enum DiskCorruption {
         event_id: EventId,
         id: EntryHash,
     },
+    /// Keep both originals, but make one event point at the other's bytes.
+    MisdirectSyncWinner {
+        audience_id: AudienceId,
+        id: EntryHash,
+        other: EntryHash,
+    },
 }
 
 /// Apply one typed `DiskCorruption` directly to a SQLite database file on disk.
@@ -503,6 +511,7 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
         | DiskCorruption::MisdirectAttestation { .. }
         | DiskCorruption::HidePage { .. }
         | DiskCorruption::DeleteSyncWinner { .. }
+        | DiskCorruption::MisdirectSyncWinner { .. }
         | DiskCorruption::CorruptItemText { .. }
         | DiskCorruption::SetMessageCount { .. }
         | DiskCorruption::CorruptMeta { .. }
@@ -514,11 +523,16 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
             conn.commit()?;
             return Ok(0);
         }
-        DiskCorruption::HideDrafts(hidden) => {
-            let (from, to) = if *hidden {
-                ("drafts", "away")
+        DiskCorruption::HideDrafts(hidden) | DiskCorruption::HideSent(hidden) => {
+            let table = if matches!(fault, DiskCorruption::HideDrafts(_)) {
+                "drafts"
             } else {
-                ("away", "drafts")
+                "sent"
+            };
+            let (from, to) = if *hidden {
+                (table, "away")
+            } else {
+                ("away", table)
             };
             conn.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))?;
             conn.commit()?;
@@ -590,6 +604,13 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
              WHERE a=(SELECT short FROM names WHERE id=?1) AND signer=(SELECT short FROM names WHERE id=?2) AND event=?3 AND id=?4)",
             params![audience_id.as_bytes(), device.as_bytes(), event_id.as_bytes(), id.as_bytes()],
         )?,
+        DiskCorruption::MisdirectSyncWinner { audience_id, id, other } => conn.execute(
+            "UPDATE entries SET record=(SELECT record_no FROM sync_records WHERE a=entries.chat AND id=?3)
+             WHERE chat=(SELECT short FROM names WHERE id=?1) AND mark=0
+             AND record=(SELECT record_no FROM sync_records WHERE a=entries.chat AND id=?2)
+             AND EXISTS(SELECT 1 FROM sync_records WHERE a=entries.chat AND id=?3 AND id<>?2)",
+            params![audience_id.as_bytes(), id.as_bytes(), other.as_bytes()],
+        )?,
         DiskCorruption::CorruptItemText {
             audience_id,
             feature,
@@ -633,7 +654,9 @@ fn corrupt(mut db: Connection, fault: DiskCorruption) -> Result<usize> {
             check_count(conn.execute(&format!("DELETE FROM {texts}"),arg)?,text_count,"wipe item text")?;
             conn.execute("DELETE FROM items WHERE ?1 IS NULL OR chat=(SELECT short FROM names WHERE id=?1)",arg)?
         },
-        DiskCorruption::DropViewTables | DiskCorruption::HideDrafts(_) => unreachable!(),
+        DiskCorruption::DropViewTables
+        | DiskCorruption::HideDrafts(_)
+        | DiskCorruption::HideSent(_) => unreachable!(),
         DiskCorruption::SetChatState {
             audience_id,
             version,

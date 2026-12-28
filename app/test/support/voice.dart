@@ -22,12 +22,14 @@ VoiceView viewOf(
   VoiceNoticeDto? notice,
   SharedWindowDto? window,
   bool hasWorker = true,
+  VoiceOutgoingDto outgoing = VoiceOutgoingDto.quiet,
 }) => (
   mine: switch (told.mine) {
     null => null,
     final mine => MyVoiceDto(
       join: BigInt.from(mine.join),
       chatIdHex: '',
+      outgoing: outgoing,
       mic: switch (mine.mic) {
         Mic.off => VoiceMicDto.off,
         Mic.opening => VoiceMicDto.opening,
@@ -118,12 +120,12 @@ List<VoicePersonDto> _people(Told told, List<Person> people) => [
 ];
 
 /// I am in voice in [chat], alone.
-VoiceView inVoice(String chat) => viewOf((
+VoiceView inVoice(String chat, {VoiceOutgoingDto? outgoing}) => viewOf((
   mine: (
     join: 1,
     place: chat,
-    mic: Mic.off,
-    opening: null,
+    mic: outgoing == null ? Mic.off : Mic.on,
+    opening: outgoing == null ? null : 1,
     unheard: null,
     muted: false,
     sound: Sound.running,
@@ -136,7 +138,7 @@ VoiceView inVoice(String chat) => viewOf((
   notice: null,
   way: Way.hold,
   muted: false,
-));
+), outgoing: outgoing ?? VoiceOutgoingDto.quiet);
 
 /// Without a name it is [allApps].
 SoundAppDto soundApp(String name) =>

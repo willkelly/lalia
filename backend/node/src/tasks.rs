@@ -87,12 +87,26 @@ mod observe {
             matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
         }
     }
+
+    impl super::NodeTasks {
+        pub(crate) async fn closing_readers(&self) -> usize {
+            self.stop.cancelled().await;
+            assert!(self.readers.is_closed(), "node ended before shutdown");
+            self.readers.len()
+        }
+
+        pub(crate) async fn remaining_readers(&self) -> usize {
+            self.tracker.wait().await;
+            self.readers.len()
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct NodeTasks {
     handle: Handle,
     tracker: TaskTracker,
+    readers: TaskTracker,
     stop: CancellationToken,
 }
 
@@ -114,6 +128,7 @@ impl NodeTasks {
         let tasks = Arc::new(Self {
             handle: runtime.handle().clone(),
             tracker: TaskTracker::new(),
+            readers: TaskTracker::new(),
             stop: CancellationToken::new(),
         });
         tasks.handle.spawn(start(Arc::clone(&tasks))).await?
@@ -163,14 +178,49 @@ impl NodeTasks {
         self.tracker.spawn_blocking_on(job, &self.handle)
     }
 
+    /// A caller on its own thread can open a second connection. Register
+    /// first, as for `spawn`, and keep this token until the file is closed.
+    pub(crate) fn reader(&self) -> Option<impl Drop + use<>> {
+        let token = self.readers.token();
+        (!self.readers.is_closed() && !self.stop.is_cancelled()).then_some(token)
+    }
+
     /// Drops every task at its next turn. `shutdown` still waits for them.
     pub(crate) fn end(&self) {
         self.stop.cancel();
     }
 
     pub(crate) async fn shutdown(&self) {
+        self.readers.close();
         self.tracker.close();
         self.stop.cancel();
         self.tracker.wait().await;
+        // All workers have returned. Only a thread outside the runtime
+        // can still have the database open on behalf of this node.
+        self.readers.wait().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Poll;
+
+    #[tokio::test]
+    async fn an_external_reader_alone_holds_shutdown() {
+        let tasks = NodeTasks {
+            handle: Handle::current(),
+            tracker: TaskTracker::new(),
+            readers: TaskTracker::new(),
+            stop: CancellationToken::new(),
+        };
+        let reader = tasks.reader().unwrap();
+        let mut closing = std::pin::pin!(tasks.shutdown());
+        let first = std::future::poll_fn(|cx| Poll::Ready(closing.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "shutdown passed the only reader");
+        assert!(tasks.reader().is_none(), "late reader");
+        drop(reader);
+        closing.await;
+        assert!(tasks.reader().is_none());
     }
 }

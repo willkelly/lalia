@@ -214,9 +214,14 @@ class SeenCore
   @override
   int filmClock() => now() * 1000;
 
-  /// It can wait for the file for ever, so nobody waits for its answer here.
+  /// Leaving the room does not end an open waiting for its first bytes.
+  /// Two opens of the same film can overlap.
+  final opening = <PostedFilm>[];
+
   @override
   Future<Film> film(String chat, String item, int part) => real.run(() async {
+    final key = (chat, item, part);
+    opening.add(key);
     try {
       final film = await inner.film(chat, item, part);
       return (
@@ -228,6 +233,7 @@ class SeenCore
         loads: film.loads,
       );
     } finally {
+      opening.remove(key);
       news.tell();
     }
   });

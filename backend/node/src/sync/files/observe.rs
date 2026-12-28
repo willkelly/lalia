@@ -62,6 +62,8 @@ impl Files {
         let Probe = self.probe;
     }
 
+    pub(super) fn has_decided(&self) {}
+
     pub(super) fn count_making_room(&self, _: &[FileRow]) {}
 
     pub(in crate::sync) fn has_noted(&self) {}
@@ -94,6 +96,13 @@ mod drawn {
     }
 
     #[derive(Default)]
+    struct Runs {
+        asked: u64,
+        /// Start numbers of the last two runs that decided what to keep.
+        decided: [u64; 2],
+    }
+
+    #[derive(Default)]
     pub struct Probe {
         /// Up to which wake the driver has done everything.
         rested: watch::Sender<Option<u64>>,
@@ -121,7 +130,7 @@ mod drawn {
         /// A chosen file stays where it is, also in a folder that passes.
         stays: AtomicBool,
         /// Only tests that wait for deletion need to hear of an idle run.
-        runs: watch::Sender<u64>,
+        runs: watch::Sender<Runs>,
         /// How often a file was said to wait until others are gone. That is over
         /// with the next run, so whoever only looks now and then misses it.
         made_room: AtomicUsize,
@@ -238,7 +247,14 @@ mod drawn {
 
         /// The caller holds the view, so nobody sees half of this run.
         pub fn has_asked(&self) {
-            self.probe.runs.send_modify(|n| *n += 1);
+            self.probe.runs.send_modify(|r| r.asked += 1);
+        }
+
+        /// Still under the view lock, after publishing what is leaving.
+        pub fn has_decided(&self) {
+            self.probe.runs.send_modify(|r| {
+                r.decided = [r.decided[1], r.asked];
+            });
         }
 
         pub fn count_making_room(&self, rows: &[FileRow]) {
@@ -300,7 +316,7 @@ mod drawn {
         }
 
         fn runs(&self) -> u64 {
-            *self.probe.runs.borrow()
+            self.probe.runs.borrow().asked
         }
 
         /// For every wanted file how much counts as here, and how much is. Not for
@@ -340,7 +356,7 @@ mod drawn {
             // one after it begins.
             let mut runs = self.probe.runs.subscribe();
             let end = self.runs() + 2;
-            runs.wait_for(|&n| n >= end).await?;
+            runs.wait_for(|r| r.asked >= end).await?;
             let stored = store.blobs().list().hashes().await?;
             let stored = stored.into_iter().filter(|&h| h != Hash::EMPTY);
             let stored = stored.map(|h| BlobHash::from_bytes(*h.as_bytes()));
@@ -409,9 +425,18 @@ mod drawn {
                     let stopped = self.stopped.borrow().database.is_some();
                     let waits = stopped || view.faults.store.is_some();
                     let left = !waits && !(leaving.is_empty() && hollow.is_empty());
+                    // Clearing an unused path after the first decision can
+                    // leave a partial file for the second to give up. Both
+                    // must begin here and decide, unless decisions are stopped.
+                    let runs = runs.borrow();
+                    let done = if waits {
+                        runs.asked >= from + 2
+                    } else {
+                        runs.decided[0] > from
+                    };
                     if moves || !given_up.is_empty() || left {
-                        from = self.runs();
-                    } else if self.store.get().is_none() || self.runs() >= from + 2 {
+                        from = runs.asked;
+                    } else if self.store.get().is_none() || done {
                         return Ok(());
                     }
                 }

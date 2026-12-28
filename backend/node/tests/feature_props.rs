@@ -29,17 +29,19 @@ use hegel::{TestCase, generators as gs};
 use lalia_core::observe::old::{rebuild, there_and_back};
 use lalia_core::{CURRENT_VIEW_VERSION, CoreConfig, CoreStore, TxPlan, snapshot};
 use lalia_node::{
-    AcceptedInput, ChatFeature, ChatStatus, ItemStatus, NotShown, UnreadCount, builtin_features,
+    AcceptedInput, AppFeature, AppItem, ChatFeature, ChatStatus, NotShown, UnreadCount, WindowRow,
+    builtin_features,
 };
 use lalia_proto::chat::{
     AttachmentRef, AuthorId, ChatPayload, MessageRef, ReactionState, derive_personal_replica_id,
 };
-use lalia_proto::ids::{AudienceId, BlobHash, NetworkId};
+use lalia_proto::ids::{AudienceId, BlobHash, EntryHash, NetworkId};
+use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::{decode, encode};
 use test_common::*;
 
-use model::{Facts, Input, ScopedKey};
+use model::{Facts, Input, ScopedKey, app};
 type Item = (AudienceId, FeatureLabel, Vec<u8>);
 type Runs = BTreeMap<AudienceId, saved::Run>;
 type Delivery = (FeatureLabel, AcceptedInput);
@@ -85,6 +87,11 @@ fn receive(store: &mut CoreStore, input: Delivery) {
 #[derive(Default)]
 struct Tape {
     facts: Facts,
+    // Only winners reached by this reader. An opaque entry can acquire a
+    // notice during the walk without changing its item or arrival number.
+    app: BTreeMap<ScopedKey, Result<AppItem, app::Notice>>,
+    // A count can survive replacement of the post that set it.
+    chat_writers: BTreeSet<(AudienceId, lalia_proto::ids::DeviceId)>,
     // The public hour of an entry, if it was saved by an app that knew its
     // feature. Without a readable time it is the saved stamp.
     hours: BTreeMap<ScopedKey, Option<i64>>,
@@ -114,6 +121,15 @@ impl Tape {
             let (item, stamp, _) = model::metadata(feature, key.1, &write.payload);
             (item, stamp)
         };
+        if feature == FeatureLabel::Chat {
+            self.chat_writers.insert((write.chat, write.device));
+        }
+        if !opaque && feature == FeatureLabel::App {
+            let shown = app::operation(&write.payload).map(|op| op.shown(write.author));
+            self.app.insert(key, shown);
+        } else {
+            self.app.remove(&key);
+        }
         let before = self.history.nr();
         let item = (!item.is_empty()).then_some((key.0, feature, item));
         for ((id, old), m) in self.history.memberships() {
@@ -130,7 +146,11 @@ impl Tape {
         if self.history.nr() == before {
             return; // Retransmission cannot move the original receipt time.
         }
-        let hour = (!opaque).then_some(store::DAMAGED_MS);
+        let hour = (!opaque).then_some(if feature == FeatureLabel::App {
+            0 // store::stage uses the first hour for every non-Chat entry.
+        } else {
+            store::DAMAGED_MS
+        });
         self.hours.insert(key, hour);
         self.facts.insert(
             key,
@@ -210,6 +230,36 @@ fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> De
     let posted_time_ms = tc.draw(gs::integers::<i64>().min_value(0).max_value(3));
     let received = tc.draw(gs::integers::<i64>().min_value(0).max_value(4));
     let bytes = match label {
+        FeatureLabel::App => {
+            use app::Shape::*;
+            let mut shapes = vec![
+                Plain,
+                Required,
+                Ignorable,
+                Reserved,
+                UnknownKind,
+                OtherFormat,
+                OtherPublisher,
+            ];
+            if damage {
+                shapes.extend([
+                    Duplicate,
+                    Trailing,
+                    BrokenArray,
+                    BrokenMap,
+                    BadPackage,
+                    NoStamp,
+                ]);
+            }
+            let shape = tc.draw(gs::sampled_from(shapes));
+            let size = [0, 1, 1023, 1024, 1025][usize::try_from(received).unwrap()];
+            let root = tc
+                .draw(gs::booleans())
+                .then(|| (seed_aud(1), id(1, 108), EntryHash::from_bytes([5; 32])));
+            tc.event(format!("App {shape:?}"));
+            tc.event(format!("App body {size}"));
+            app::payload(posted_time_ms, root, size, shape)
+        }
         FeatureLabel::Chat => {
             let target = id(
                 tc.draw(gs::integers::<u8>().min_value(1).max_value(2)),
@@ -331,6 +381,47 @@ fn draw(tc: &TestCase, label: FeatureLabel, key: MessageRef, damage: bool) -> De
     fact(label, key, bytes)
 }
 
+fn check_app(saved: &sql::Saved, tape: &Tape, phase: &str) {
+    let mut expected = BTreeMap::new();
+    for (&(chat, id), result) in &tape.app {
+        let signer = (chat, id.device);
+        if !tape.chat_writers.contains(&signer) {
+            assert!(
+                !saved.last_counts.contains_key(&signer),
+                "{phase}: App set a Chat count"
+            );
+        }
+        let nr = tape.facts[&(chat, id)].arrival;
+        let key = match result {
+            Ok(_) => model::item(id),
+            Err(_) => nr.to_be_bytes().to_vec(),
+        };
+        assert!(expected.insert((chat, key), (nr, result)).is_none());
+    }
+    for row in saved
+        .items
+        .iter()
+        .filter(|r| r.feature == FeatureLabel::App)
+    {
+        let (nr, result) = expected
+            .remove(&(row.chat, row.key.clone()))
+            .unwrap_or_else(|| panic!("{phase}: unexpected App row {:?}", row.key));
+        assert_eq!(row.changed, nr, "{phase}: App revision");
+        assert_eq!(row.count, None, "{phase}: App count");
+        match result {
+            Ok(item) => assert_eq!(&app::row(row), item, "{phase}: App operation"),
+            Err((why, at)) => {
+                assert_eq!(row.own_row(), Some((*why, nr, *at)), "{phase}: App notice")
+            }
+        }
+    }
+    assert!(
+        expected.is_empty(),
+        "{phase}: missing App rows {:?}",
+        expected.keys()
+    );
+}
+
 fn check_chat(
     saved: &sql::Saved,
     tape: &Tape,
@@ -358,6 +449,9 @@ fn check_chat(
         .collect();
     let mut counts = BTreeMap::<AudienceId, u64>::new();
     for row in &saved.items {
+        if row.feature == FeatureLabel::App {
+            continue;
+        }
         if let Some(own) = row.own_row() {
             assert_eq!(row.feature, FeatureLabel::Chat);
             let found = damage.iter().position(|d| *d == (row.chat, own));
@@ -442,8 +536,18 @@ fn prepared_rows(
     items: &[lalia_node::SnapshotItem],
     limit: usize,
 ) -> Vec<sql::Item> {
+    prepared_feature(store, chat, FeatureLabel::Chat, items, limit)
+}
+
+fn prepared_feature(
+    store: &CoreStore,
+    chat: AudienceId,
+    label: FeatureLabel,
+    items: &[lalia_node::SnapshotItem],
+    limit: usize,
+) -> Vec<sql::Item> {
     let written = store.rows_of_run(chat).unwrap();
-    let feature = i64::from(FeatureLabel::Chat.to_tag());
+    let feature = i64::from(label.to_tag());
     let rows = items
         .iter()
         .filter(|r| r.chat == chat.as_bytes() && r.feature == feature);
@@ -488,8 +592,7 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
         let own = model::item(*id) == item.2;
         items.entry(item.clone()).or_default().push(own);
     }
-    // Other handlers currently have no disposable view. Check exact facts,
-    // including opaque payloads, and all re-extracted metadata for every label.
+    // Check exact facts, including opaque payloads, and all re-extracted metadata.
     let mut snapshot = sql::collect(snapshot(store, None).unwrap());
     let raw_items = snapshot.items.clone();
     for row in raw_items.iter().filter(|r| !r.is_damage) {
@@ -574,6 +677,9 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
             row.stamp,
             match (&expected.item, view.and_then(|v| v.get(&(chat, key)))) {
                 (Some(_), _) => Some(f.stamp_ms),
+                (None, _) if feature == FeatureLabel::App => {
+                    tape.hours[&(chat, key)].map(|_| f.stamp_ms)
+                }
                 (None, Some(None)) => {
                     let hour = tape.hours[&(chat, key)];
                     hour.map(|hour| newer(f).unwrap_or(hour))
@@ -601,6 +707,7 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
         "{phase}: missing memberships {members:?}"
     );
     if let Some(view) = view {
+        check_app(&saved, tape, phase);
         let counts = check_chat(&saved, tape, view, runs, phase);
         for &chat in facts.keys().map(|(chat, _)| chat).collect::<BTreeSet<_>>() {
             let bound = view.keys().filter(|(c, _)| *c == chat).count();
@@ -611,20 +718,66 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
                 .chat_summary(store, chat)
                 .unwrap();
             let unread = summary.unread;
-            // Label 4 is retired, and the two features here need no update.
+            // A required payload field gives a notice within its feature.
+            // Only an unregistered, non-retired label warns for the chat.
             let later = facts.iter().any(|((c, _), f)| {
-                let here = [FeatureLabel::Chat, FeatureLabel::Personal].contains(&f.feature);
+                let here = matches!(
+                    f.feature,
+                    FeatureLabel::Chat | FeatureLabel::Personal | FeatureLabel::App
+                );
                 *c == chat && !here && f.feature.to_tag() != 4
             });
             assert_eq!(summary.needs_newer, later, "{phase}: later feature");
             // It may name files that nobody sees here.
-            let hidden = saved.items.iter().any(|item| {
-                item.chat == chat && !matches!(item.status, ItemStatus::Shown | ItemStatus::Deleted)
-            });
+            let hidden = view.iter().any(|((c, _), m)| *c == chat && m.is_none())
+                || tape
+                    .app
+                    .iter()
+                    .any(|((c, _), op)| *c == chat && op.is_err());
             let more = store.holds_unshown(chat).unwrap();
             assert_eq!(more, later || hidden, "{phase}: not all is shown");
             assert_eq!(status, page.status);
             assert!(!page.has_more, "{phase}: extra rows in {chat:?}");
+            if facts
+                .iter()
+                .any(|((c, _), f)| *c == chat && f.feature == FeatureLabel::App)
+            {
+                let label = FeatureLabel::App;
+                let n = tape.app.keys().filter(|(c, _)| *c == chat).count();
+                let operations = window::pages(n, 2, |cursor, limit| {
+                    store.window::<AppFeature>(chat, cursor, limit).unwrap()
+                });
+                assert_eq!(operations.status, status);
+                assert!(!operations.has_more, "{phase}: extra App rows");
+                for row in &operations.rows {
+                    let entry = match row {
+                        WindowRow::Item { entry, .. } | WindowRow::NotShown { entry, .. } => entry,
+                    };
+                    let (device, event_id) = entry.expect("App window row without a primary");
+                    let id = MessageRef { device, event_id };
+                    let f = &facts[&(chat, id)];
+                    assert_eq!(f.feature, label);
+                    match row {
+                        WindowRow::Item {
+                            item_key, author, ..
+                        } => {
+                            assert_eq!(*item_key, model::item(id));
+                            assert_eq!(*author, Some(f.author));
+                        }
+                        WindowRow::NotShown { nr, item_key, .. } => {
+                            assert!(item_key.is_empty());
+                            assert_eq!(u64::try_from(*nr).unwrap(), f.arrival);
+                        }
+                    }
+                }
+                if runs.contains_key(&chat) {
+                    let shown = prepared_feature(store, chat, label, &raw_items, 2);
+                    sql::window_rows(chat, label, &shown, operations.rows, |_| None);
+                } else {
+                    assert_eq!(operations.rows.len(), n);
+                    sql::window_rows(chat, label, &saved.items, operations.rows, |_| None);
+                }
+            }
             if let Some(run) = runs.get(&chat) {
                 let (done, total) = run.progress(steps::numbers(tape, chat));
                 assert_eq!(
@@ -1032,7 +1185,7 @@ fn mixed(tc: &TestCase, damage: bool) -> Vec<Delivery> {
         FeatureLabel::from_tag(4),
         FeatureLabel::Unknown(_)
     ));
-    for label in [0, 1, 4, 5, 57].map(FeatureLabel::from_tag) {
+    for label in [0, 1, 4, 5, 8, 57].map(FeatureLabel::from_tag) {
         events.push(draw(
             tc,
             label,
@@ -1040,6 +1193,38 @@ fn mixed(tc: &TestCase, damage: bool) -> Vec<Delivery> {
             damage,
         ));
     }
+    if tc.draw(gs::booleans()) {
+        events.push(draw(tc, FeatureLabel::App, id(1, 108), damage));
+    }
+    // Another chat has no unknown label to mask a spurious update warning.
+    // Sign the root as the store will, even when the child is delivered first.
+    let label = FeatureLabel::App;
+    let chat = seed_aud(2);
+    let root = id(1, 201);
+    let stamp = tc.draw(gs::integers::<i64>().min_value(0).max_value(3));
+    // The same stamp selects the same extension value on both sides of
+    // the key boundary. Keep the required field in the first chat.
+    events.push(fact(
+        label,
+        id(1, 109),
+        app::payload(stamp, None, 0, app::Shape::Required),
+    ));
+    let mut start = fact(
+        label,
+        root,
+        app::payload(stamp, None, 1024, app::Shape::Plain),
+    );
+    start.1.chat = chat;
+    let hash = entry_envelope_hash(&staging::stage(label, &start.1, 1).envelope);
+    events.push(start);
+    let size = tc.draw(gs::integers::<usize>().min_value(1023).max_value(1025));
+    let bytes = app::payload(stamp, Some((chat, root, hash)), size, app::Shape::Ignorable);
+    let mut child = fact(label, id(2, 202), bytes);
+    child.1.chat = chat;
+    events.push(child);
+    let mut other = draw(tc, label, id(2, 203), damage);
+    other.1.chat = chat;
+    events.push(other);
     for _ in 0..tc.draw(gs::integers::<usize>().max_value(18)) {
         let key = id(
             tc.draw(gs::integers::<u8>().min_value(1).max_value(2)),

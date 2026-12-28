@@ -4,7 +4,6 @@ use super::{Bytes, Frame, Id, Kind, Lane, Message, Microphone, Packet, Serial, i
 use std::{collections::VecDeque, io};
 
 const CONTROLS: usize = 32;
-const PACKETS: usize = 8;
 
 struct Pending {
     bytes: Bytes,
@@ -48,6 +47,16 @@ pub struct Outbox<P> {
 }
 
 impl<P> Outbox<P> {
+    fn capacity(&self) -> usize {
+        // All of the detected word, including its current packet, can
+        // arrive before the first write. Other lanes have no such burst.
+        if self.lane == Lane::ToPeer {
+            super::PAST + 1
+        } else {
+            8
+        }
+    }
+
     pub fn to_runner() -> Self {
         Self {
             lane: Lane::ToRunner,
@@ -83,7 +92,7 @@ impl<P> Outbox<P> {
     pub fn control(&mut self, frame: Frame) -> io::Result<()> {
         match frame.message {
             Message::Bind { .. } | Message::Flush(_) => return Err(invalid()),
-            Message::Close | Message::Closed | Message::OutputLost { .. } => {
+            Message::Close | Message::Closed | Message::OutputLost { input: true, .. } => {
                 self.tracks
                     .retain(|track| track.key.generation != frame.generation);
             }
@@ -103,13 +112,24 @@ impl<P> Outbox<P> {
     }
 
     fn push_control(&mut self, frame: Frame) -> io::Result<()> {
-        if frame.lane() != self.lane || self.controls.len() == CONTROLS {
+        if frame.lane() != self.lane {
             return Err(invalid());
         }
-        self.controls.push_back(Pending {
-            bytes: frame.encode()?,
-            sent: 0,
-        });
+        let bytes = frame.encode()?;
+        // Only another pending second of this same join can stand for it.
+        // The microphone can start on exactly this playback block.
+        if frame.message == Message::Second
+            && self
+                .controls
+                .iter()
+                .any(|p| p.bytes.as_ref() == bytes.as_ref())
+        {
+            return Ok(());
+        }
+        if self.controls.len() == CONTROLS {
+            return Err(invalid());
+        }
+        self.controls.push_back(Pending { bytes, sent: 0 });
         Ok(())
     }
 
@@ -117,7 +137,7 @@ impl<P> Outbox<P> {
         self.last = Some(key);
         self.tracks.push_back(Track {
             key,
-            packets: VecDeque::with_capacity(PACKETS),
+            packets: VecDeque::with_capacity(self.capacity()),
         });
     }
 
@@ -184,6 +204,15 @@ impl<P> Outbox<P> {
         self.tracks.clear();
     }
 
+    /// Input broke off under the same grant. Keep the track, but leave
+    /// only the partial write needed to finish a frame already started.
+    #[cfg(feature = "opus")]
+    pub(crate) fn discontinuity(&mut self) {
+        for track in &mut self.tracks {
+            track.packets.clear();
+        }
+    }
+
     pub fn received(
         &mut self,
         generation: Serial,
@@ -211,6 +240,7 @@ impl<P> Outbox<P> {
         &mut self,
         generation: Serial,
         request: Serial,
+        first_us: i64,
         packet: Packet,
         permit: P,
     ) -> bool {
@@ -220,7 +250,11 @@ impl<P> Outbox<P> {
                     generation,
                     id: request,
                 },
-                Message::Encoded { request, packet },
+                Message::Encoded {
+                    request,
+                    first_us,
+                    packet,
+                },
                 permit,
             )
     }
@@ -232,6 +266,7 @@ impl<P> Outbox<P> {
     }
 
     fn enqueue(&mut self, key: Key, message: Message, permit: P) -> bool {
+        let capacity = self.capacity();
         let Some(track) = self.tracks.iter_mut().find(|t| t.key == key) else {
             return false;
         };
@@ -243,7 +278,7 @@ impl<P> Outbox<P> {
         let Ok(bytes) = frame.encode() else {
             return false;
         };
-        if track.packets.len() + started >= PACKETS {
+        if track.packets.len() + started >= capacity {
             // Keep the newest speech. A started frame lives separately
             // and still occupies one slot until its last byte is written.
             track.packets.pop_front();

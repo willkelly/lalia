@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Run the two invented people together on their own loopback interface."""
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent
+LIVE = ROOT / "profiles"
+SEED = ROOT / "originals"
+MARKER = ".extension-demo"
+
+
+def disposable(folder):
+    if folder.is_symlink() or not (folder / MARKER).is_file():
+        sys.exit(f"Unrecognized demo directory: {folder}")
+
+
+def check(folder):
+    disposable(folder)
+    if not all((folder / person / "identity.cbor").is_file() and not (folder / person).is_symlink()
+               for person in ("profile", "mira")):
+        sys.exit(f"Expected the two disposable profiles in {folder}")
+
+
+def reset():
+    check(SEED)
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        new = Path(directory) / "new"
+        shutil.copytree(SEED, new)
+        old = new.with_name("old")
+        if LIVE.exists() or LIVE.is_symlink():
+            disposable(LIVE)
+            LIVE.rename(old)
+        try:
+            new.rename(LIVE)
+        except OSError:
+            if old.exists():
+                old.rename(LIVE)
+            raise
+
+
+def start():
+    check(LIVE)
+    display = Path(os.environ.get("WAYLAND_DISPLAY") or "wayland-0")
+    if not display.is_absolute() and os.environ.get("XDG_RUNTIME_DIR"):
+        display = Path(os.environ["XDG_RUNTIME_DIR"]) / display
+    if not display.is_absolute() or not display.is_socket():
+        sys.exit("Start the demo from a Wayland desktop.")
+    # Only the display socket comes from this login. In particular, no
+    # session bus, sound server, microphone, credentials or home directory.
+    command = [
+        "bwrap", "--die-with-parent", "--unshare-all", "--new-session",
+        "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+        "--ro-bind", "/sys", "/sys", "--proc", "/proc", "--dev", "/dev",
+        "--dev-bind-try", "/dev/dri", "/dev/dri", "--tmpfs", "/tmp",
+        "--perms", "0700", "--dir", "/run/demo",
+        "--ro-bind", display, "/run/demo/wayland-0",
+        "--ro-bind", ROOT / "app/lalia", "/demo/app/lalia",
+        "--tmpfs", "/demo/app/versions",
+        "--ro-bind", ROOT / "app/versions/0", "/demo/app/versions/0",
+        "--ro-bind", ROOT / "app/versions/0.chosen", "/demo/app/versions/0.chosen",
+        "--bind", LIVE, "/demo/profiles", "--chdir", "/demo",
+    ]
+    for name in ("bin", "lib", "lib64"):
+        path = Path("/") / name
+        command += (["--symlink", os.readlink(path), path] if path.is_symlink()
+                    else ["--ro-bind", path, path])
+    env = {
+        "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "GDK_BACKEND": "wayland",
+        "XDG_RUNTIME_DIR": "/run/demo", "WAYLAND_DISPLAY": "wayland-0",
+        "LALIA_V2_LOCAL_ONLY": "1", "GSETTINGS_BACKEND": "memory",
+    }
+    # Run both in one namespace. All paths in saved file uses are absolute
+    # inside it, so moving the whole folder preserves those uses.
+    return subprocess.run([*command, "/bin/sh", "-ec", """
+        # After the first Flutter frame the trial starter writes a small
+        # success marker beside the read-only version, in the namespace.
+        awk 'NR>2 && $1!="lo:" {exit 1} END {if (NR!=3) exit 1}' /proc/net/dev
+        mkdir -p /tmp/ada /tmp/mira
+        HOME=/tmp/mira LALIA_V2_PROFILE=/demo/profiles/mira \
+          LALIA_V2_PORT=47812 LALIA_V2_PEER_PORTS=47811 app/lalia &
+        mira=$!
+        HOME=/tmp/ada LALIA_V2_PROFILE=/demo/profiles/profile \
+          LALIA_V2_PORT=47811 LALIA_V2_PEER_PORTS=47812 app/lalia &
+        ada=$!
+        result=0
+        wait "$ada" || result=$?
+        wait "$mira" || result=$?
+        exit "$result"
+    """], env=env).returncode
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    # A reset must not replace profiles while either window is open.
+    lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Close both demo windows first.")
+    if sys.argv[1:] == ["--reset"]:
+        reset()
+        print("Restored Ada and Mira.")
+    elif len(sys.argv) == 1:
+        if not LIVE.exists():
+            reset()
+        sys.exit(start())
+    else:
+        sys.exit("Use ./start or ./reset.")

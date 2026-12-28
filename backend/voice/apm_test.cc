@@ -532,7 +532,7 @@ static void same_sound_again() {
         if (breaks && before) check(lalia_apm_pause(apm), "no pause");
         check(lalia_apm_render(apm, reference.data()), "nothing played");
         if (breaks && !before) check(lalia_apm_pause(apm), "no pause");
-        check(lalia_apm_capture(apm, 43, input.data(), output.data()),
+        check(lalia_apm_capture(apm, {43, 0}, input.data(), output.data()),
               "the same sound failed");
         echo += power(input.data(), kBlock);
         rest += power(output.data(), kBlock);

@@ -26,7 +26,7 @@
   lalia_node::link_io::Socket::fn remote(self: &Self) -> DeviceId
   lalia_node::link_io::Socket::fn route(self: &Self) -> Route
   lalia_node::link_io::Socket::fn routes(self: &Self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>>
-  lalia_node::link_io::Socket::fn send_datagram(self: &Self, _raw: Vec<u8>)
+  lalia_node::link_io::Socket::fn send_datagram(self: &Self, _raw: Vec<u8>) -> bool
   lalia_node::link_io::Socket::fn send_datagram_behind(self: &Self, _raw: Vec<u8>, _waiting: usize)
   lalia_node::link_io::Transport::fn check(self: &Self, _relay: RelayUrl) -> IoFuture<'_, ()>
   lalia_node::link_io::Transport::fn closed(self: &Self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
@@ -93,6 +93,8 @@
   pub field lalia_node::sync::app::TimelineToken.chat: u64
   pub field lalia_node::sync::app::Window.directory: Directory
   pub field lalia_node::sync::app::Window.page: lalia_contract::WindowPage
+  pub field lalia_node::sync::app_reader::Operation.id: lalia_proto::app::Root
+  pub field lalia_node::sync::app_reader::Operation.item: crate::AppItem
   pub field lalia_node::sync::files::LeftFiles.files: Vec<Option<lalia_contract::FileRef>>
   pub field lalia_node::sync::files::NoRoom.missing: u64
   pub field lalia_node::sync::files::NoRoom.no_limit: bool
@@ -100,6 +102,8 @@
   pub field lalia_node::sync::files::ReadingFile.may_have_place: bool
   pub field lalia_node::sync::files::ReadingFile.number: u32
   pub field lalia_node::sync::files::ReadingFile.size: u64
+  pub field lalia_node::sync::files::SavedCopy.file: lalia_contract::FileRef
+  pub field lalia_node::sync::files::SavedCopy.path: std::path::PathBuf
   pub field lalia_node::sync::folders::KnownShare.files: std::sync::Arc<Vec<lalia_proto::files::ListedFile>>
   pub field lalia_node::sync::folders::KnownShare.list: ListState
   pub field lalia_node::sync::folders::KnownShare.member: lalia_proto::ids::MemberId
@@ -205,10 +209,15 @@
   pub field lalia_node::voice::Film.step: Step
   pub field lalia_node::voice::Film.waits: Option<Waits>
   pub field lalia_node::voice::Film.within_us: i64
+  pub field lalia_node::voice::Hold.binding: u64
+  pub field lalia_node::voice::Hold.join: u64
+  pub field lalia_node::voice::Hold.press: u64
+  pub field lalia_node::voice::Hold.source: Source
   pub field lalia_node::voice::Mine.film: Option<Film>
   pub field lalia_node::voice::Mine.mic: Mic
   pub field lalia_node::voice::Mine.muted: bool
   pub field lalia_node::voice::Mine.number: u64
+  pub field lalia_node::voice::Mine.outgoing: Outgoing
   pub field lalia_node::voice::Mine.place: Place
   pub field lalia_node::voice::Mine.share: Option<MyShare>
   pub field lalia_node::voice::Mine.sound: Sound
@@ -282,6 +291,9 @@
   variant lalia_node::sync::WorkItem::Rebuild(lalia_proto::ids::AudienceId)
   variant lalia_node::sync::WorkItem::SeekAfter(i64)
   variant lalia_node::sync::WorkItem::Unreadable(i64)
+  variant lalia_node::sync::app_reader::Preview::Incomplete
+  variant lalia_node::sync::app_reader::Preview::Pending
+  variant lalia_node::sync::app_reader::Preview::Read { root: Box<Operation>, children: Vec<Operation>, overflow: bool, oversized: bool }
   variant lalia_node::sync::files::FileState::CannotSave(String)
   variant lalia_node::sync::files::FileState::DiskAway
   variant lalia_node::sync::files::FileState::Draft
@@ -370,7 +382,7 @@
   variant lalia_node::sync::profile::Refusal::Wire(lalia_proto::wire::WireError)
   variant lalia_node::voice::Command::AppVolume(lalia_proto::ids::DeviceId, u8)
   variant lalia_node::voice::Command::FilmDeleted(u64)
-  variant lalia_node::voice::Command::Hush
+  variant lalia_node::voice::Command::Hush(Hold)
   variant lalia_node::voice::Command::Join(Place)
   variant lalia_node::voice::Command::Leave
   variant lalia_node::voice::Command::Mute(u64, bool)
@@ -382,19 +394,28 @@
   variant lalia_node::voice::Command::Sign(u64, Option<Sign>)
   variant lalia_node::voice::Command::StopShare
   variant lalia_node::voice::Command::StopWatching
-  variant lalia_node::voice::Command::Talk(u64)
+  variant lalia_node::voice::Command::Talk(Hold, i64)
   variant lalia_node::voice::Command::Volume(lalia_proto::ids::MemberId, u8)
   variant lalia_node::voice::Command::Watch(Stream)
   variant lalia_node::voice::Command::Way(Way)
+  variant lalia_node::voice::Outgoing::Alone
+  variant lalia_node::voice::Outgoing::NoConnection
+  variant lalia_node::voice::Outgoing::Quiet
+  variant lalia_node::voice::Outgoing::Sending
+  variant lalia_node::voice::Outgoing::Stopped
   variant lalia_node::voice::Sound::ListenOnly
   variant lalia_node::voice::Sound::Running
   variant lalia_node::voice::Sound::Starting
+  variant lalia_node::voice::Source::Button
+  variant lalia_node::voice::Source::Global
+  variant lalia_node::voice::Source::Key
 impl Clone for lalia_node::fido2::ProviderError
 impl Clone for lalia_node::film::Loaded
 impl Clone for lalia_node::link_io::Route
 impl Clone for lalia_node::service_client::News
 impl Clone for lalia_node::service_client::ServiceClient
 impl Clone for lalia_node::service_client::Unanswered
+impl Clone for lalia_node::sync::AccessWatch
 impl Clone for lalia_node::sync::Class
 impl Clone for lalia_node::sync::Ended
 impl Clone for lalia_node::sync::WorkItem
@@ -435,12 +456,15 @@ impl Clone for lalia_node::sync::folders::walk::Wide
 impl Clone for lalia_node::sync::profile::Ask
 impl Clone for lalia_node::voice::Command
 impl Clone for lalia_node::voice::Film
+impl Clone for lalia_node::voice::Hold
 impl Clone for lalia_node::voice::Mine
 impl Clone for lalia_node::voice::MyShare
 impl Clone for lalia_node::voice::MySound
+impl Clone for lalia_node::voice::Outgoing
 impl Clone for lalia_node::voice::Person
 impl Clone for lalia_node::voice::Shared
 impl Clone for lalia_node::voice::Sound
+impl Clone for lalia_node::voice::Source
 impl Clone for lalia_node::voice::View
 impl Copy for lalia_node::link_io::Route
 impl Copy for lalia_node::sync::Class
@@ -463,7 +487,10 @@ impl Copy for lalia_node::sync::folders::view::Place
 impl Copy for lalia_node::sync::folders::walk::LeftOut
 impl Copy for lalia_node::sync::folders::walk::Wide
 impl Copy for lalia_node::voice::Film
+impl Copy for lalia_node::voice::Hold
+impl Copy for lalia_node::voice::Outgoing
 impl Copy for lalia_node::voice::Sound
+impl Copy for lalia_node::voice::Source
 impl Debug for lalia_node::fido2::ProviderError
 impl Debug for lalia_node::film::Loaded
 impl Debug for lalia_node::link_io::Route
@@ -480,6 +507,8 @@ impl Debug for lalia_node::sync::alerts::Facts
 impl Debug for lalia_node::sync::alerts::NewItem
 impl Debug for lalia_node::sync::alerts::Unread
 impl Debug for lalia_node::sync::app::TimelineToken
+impl Debug for lalia_node::sync::app_reader::Operation
+impl Debug for lalia_node::sync::app_reader::Preview
 impl Debug for lalia_node::sync::files::FileState
 impl Debug for lalia_node::sync::files::NoRoom
 impl Debug for lalia_node::sync::files::ReadingFile
@@ -515,12 +544,15 @@ impl Debug for lalia_node::sync::profile::PortUnavailable
 impl Debug for lalia_node::sync::profile::Refusal
 impl Debug for lalia_node::voice::Command
 impl Debug for lalia_node::voice::Film
+impl Debug for lalia_node::voice::Hold
 impl Debug for lalia_node::voice::Mine
 impl Debug for lalia_node::voice::MyShare
 impl Debug for lalia_node::voice::MySound
+impl Debug for lalia_node::voice::Outgoing
 impl Debug for lalia_node::voice::Person
 impl Debug for lalia_node::voice::Shared
 impl Debug for lalia_node::voice::Sound
+impl Debug for lalia_node::voice::Source
 impl Debug for lalia_node::voice::View
 impl Default for lalia_node::link_io::Route
 impl Default for lalia_node::sync::RecoveredDm
@@ -538,6 +570,7 @@ impl Display for lalia_node::sync::Ended
 impl Display for lalia_node::sync::files::NoRoom
 impl Display for lalia_node::sync::folders::walk::NoWalk
 impl Display for lalia_node::sync::profile::PortUnavailable
+impl Drop for lalia_node::sync::app_reader::View
 impl Eq for lalia_node::fido2::ProviderError
 impl Eq for lalia_node::link_io::Route
 impl Eq for lalia_node::service_client::News
@@ -548,6 +581,8 @@ impl Eq for lalia_node::sync::WorkItem
 impl Eq for lalia_node::sync::alerts::Facts
 impl Eq for lalia_node::sync::alerts::NewItem
 impl Eq for lalia_node::sync::app::TimelineToken
+impl Eq for lalia_node::sync::app_reader::Operation
+impl Eq for lalia_node::sync::app_reader::Preview
 impl Eq for lalia_node::sync::files::FileState
 impl Eq for lalia_node::sync::files::NoRoom
 impl Eq for lalia_node::sync::files::ReadingFile
@@ -578,12 +613,15 @@ impl Eq for lalia_node::sync::folders::walk::LeftOut
 impl Eq for lalia_node::sync::folders::walk::Walked
 impl Eq for lalia_node::sync::folders::walk::Wide
 impl Eq for lalia_node::voice::Film
+impl Eq for lalia_node::voice::Hold
 impl Eq for lalia_node::voice::Mine
 impl Eq for lalia_node::voice::MyShare
 impl Eq for lalia_node::voice::MySound
+impl Eq for lalia_node::voice::Outgoing
 impl Eq for lalia_node::voice::Person
 impl Eq for lalia_node::voice::Shared
 impl Eq for lalia_node::voice::Sound
+impl Eq for lalia_node::voice::Source
 impl Eq for lalia_node::voice::View
 impl Error for lalia_node::fido2::ProviderError
 impl Error for lalia_node::sync::Ended
@@ -617,6 +655,8 @@ impl PartialEq for lalia_node::sync::WorkItem
 impl PartialEq for lalia_node::sync::alerts::Facts
 impl PartialEq for lalia_node::sync::alerts::NewItem
 impl PartialEq for lalia_node::sync::app::TimelineToken
+impl PartialEq for lalia_node::sync::app_reader::Operation
+impl PartialEq for lalia_node::sync::app_reader::Preview
 impl PartialEq for lalia_node::sync::files::FileState
 impl PartialEq for lalia_node::sync::files::NoRoom
 impl PartialEq for lalia_node::sync::files::ReadingFile
@@ -647,12 +687,15 @@ impl PartialEq for lalia_node::sync::folders::walk::LeftOut
 impl PartialEq for lalia_node::sync::folders::walk::Walked
 impl PartialEq for lalia_node::sync::folders::walk::Wide
 impl PartialEq for lalia_node::voice::Film
+impl PartialEq for lalia_node::voice::Hold
 impl PartialEq for lalia_node::voice::Mine
 impl PartialEq for lalia_node::voice::MyShare
 impl PartialEq for lalia_node::voice::MySound
+impl PartialEq for lalia_node::voice::Outgoing
 impl PartialEq for lalia_node::voice::Person
 impl PartialEq for lalia_node::voice::Shared
 impl PartialEq for lalia_node::voice::Sound
+impl PartialEq for lalia_node::voice::Source
 impl PartialEq for lalia_node::voice::View
 impl PartialOrd for lalia_node::link_io::Route
 impl PartialOrd for lalia_node::sync::Class
@@ -669,6 +712,8 @@ impl StructuralPartialEq for lalia_node::sync::WorkItem
 impl StructuralPartialEq for lalia_node::sync::alerts::Facts
 impl StructuralPartialEq for lalia_node::sync::alerts::NewItem
 impl StructuralPartialEq for lalia_node::sync::app::TimelineToken
+impl StructuralPartialEq for lalia_node::sync::app_reader::Operation
+impl StructuralPartialEq for lalia_node::sync::app_reader::Preview
 impl StructuralPartialEq for lalia_node::sync::files::FileState
 impl StructuralPartialEq for lalia_node::sync::files::NoRoom
 impl StructuralPartialEq for lalia_node::sync::files::ReadingFile
@@ -699,12 +744,15 @@ impl StructuralPartialEq for lalia_node::sync::folders::walk::LeftOut
 impl StructuralPartialEq for lalia_node::sync::folders::walk::Walked
 impl StructuralPartialEq for lalia_node::sync::folders::walk::Wide
 impl StructuralPartialEq for lalia_node::voice::Film
+impl StructuralPartialEq for lalia_node::voice::Hold
 impl StructuralPartialEq for lalia_node::voice::Mine
 impl StructuralPartialEq for lalia_node::voice::MyShare
 impl StructuralPartialEq for lalia_node::voice::MySound
+impl StructuralPartialEq for lalia_node::voice::Outgoing
 impl StructuralPartialEq for lalia_node::voice::Person
 impl StructuralPartialEq for lalia_node::voice::Shared
 impl StructuralPartialEq for lalia_node::voice::Sound
+impl StructuralPartialEq for lalia_node::voice::Source
 impl StructuralPartialEq for lalia_node::voice::View
 pub const lalia_node::film::MAX_READ: u32
 pub const lalia_node::link_io::ALPN: &[u8]
@@ -720,6 +768,7 @@ pub enum lalia_node::service_client::Unanswered
 pub enum lalia_node::sync::Class
 pub enum lalia_node::sync::Ended
 pub enum lalia_node::sync::WorkItem
+pub enum lalia_node::sync::app_reader::Preview
 pub enum lalia_node::sync::files::FileState
 pub enum lalia_node::sync::folders::ChosenBy
 pub enum lalia_node::sync::folders::FirstLook
@@ -738,7 +787,9 @@ pub enum lalia_node::sync::profile::Ask
 pub enum lalia_node::sync::profile::Reach
 pub enum lalia_node::sync::profile::Refusal
 pub enum lalia_node::voice::Command
+pub enum lalia_node::voice::Outgoing
 pub enum lalia_node::voice::Sound
+pub enum lalia_node::voice::Source
 pub fn lalia_node::blake3_hash(data: &[u8]) -> [u8; 32]
 pub fn lalia_node::decode_cbor<'a, T: minicbor::Decode<'a, ()>>(bytes: &'a [u8]) -> anyhow::Result<T>
 pub fn lalia_node::encode_cbor<T: minicbor::Encode<()>>(val: &T) -> anyhow::Result<Vec<u8>>
@@ -760,6 +811,8 @@ pub lalia_node::film::Loaded::fn all() -> Self
 pub lalia_node::service_client::ServiceClient::async fn post(self: &Self, what: &str, request: &[u8]) -> Result<Reply, Unanswered>
 pub lalia_node::service_client::ServiceClient::fn host(self: &Self) -> &str
 pub lalia_node::service_client::ServiceClient::fn new(address: &str, patience: Duration) -> anyhow::Result<Self>
+pub lalia_node::sync::AccessWatch::async fn invalidated(self: &Self)
+pub lalia_node::sync::AccessWatch::fn current(self: &Self) -> bool
 pub lalia_node::sync::Node::async fn add_draft_file(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, path: PathBuf, original: bool) -> Result<Option<(FileRef, Option<PlaceData>)>>
 pub lalia_node::sync::Node::async fn add_draft_picture(self: &Self, number: u32, chat: AudienceId, feature: FeatureLabel, name: String, bytes: Vec<u8>) -> Result<(FileRef, Option<PlaceData>)>
 pub lalia_node::sync::Node::async fn administer(self: &Self, signer: Option<SigningKey>, request: Admin) -> Result<Vec<u8>, Refusal>
@@ -816,6 +869,7 @@ pub lalia_node::sync::Node::async fn want_file(self: &Self, key: FileKey, to: Op
 pub lalia_node::sync::Node::async fn weigh_channel(self: &Self, change: ChannelChange) -> Result<bool, Refusal>
 pub lalia_node::sync::Node::async fn write_page(self: &Self, chat: AudienceId, draft: Vec<(EventId, Vec<u8>)>) -> Result<Vec<EventId>>
 pub lalia_node::sync::Node::fn active_principal(self: &Self, member: MemberId) -> Result<bool>
+pub lalia_node::sync::Node::fn app_view(self: &Arc<Self>, chat: AudienceId) -> View
 pub lalia_node::sync::Node::fn begin_recovery(self: &Self, member: MemberId, closed: watch::Receiver<bool>) -> Result<RecoveryRun<'_>, DmRecoveryError>
 pub lalia_node::sync::Node::fn cancel_wait(self: &Arc<Self>, key: ShareKey, path: String)
 pub lalia_node::sync::Node::fn channel_progress(self: &Self) -> Result<(Directory, bool, usize, usize)>
@@ -849,6 +903,7 @@ pub lalia_node::sync::Node::fn readers(self: &Self, a: AudienceId) -> Result<Rea
 pub lalia_node::sync::Node::fn reading_files(self: &Self) -> Vec<ReadingFile>
 pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>
 pub lalia_node::sync::Node::fn relay_refusals(self: &Self) -> anyhow::Result<u32>
+pub lalia_node::sync::Node::fn saved_copy(self: &Arc<Self>, key: &FileKey) -> Result<Option<SavedCopy>>
 pub lalia_node::sync::Node::fn search<F: FeatureDef>(self: &Self, search: &mut Search, pace: Pace, go_on: impl FnMut() -> bool) -> Result<Found, Ended>
 pub lalia_node::sync::Node::fn shares_in_order(self: &Self) -> Result<Option<Vec<NamedShare>>>
 pub lalia_node::sync::Node::fn show(self: &Self, chats: Vec<AudienceId>)
@@ -859,6 +914,7 @@ pub lalia_node::sync::Node::fn trust(self: &Self) -> Result<Trust>
 pub lalia_node::sync::Node::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
 pub lalia_node::sync::Node::fn voice(self: &Self) -> &Voice
 pub lalia_node::sync::Node::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_node::sync::Node::fn watch_access(self: &Arc<Self>) -> Result<AccessWatch>
 pub lalia_node::sync::Node::fn watch_ended(self: &Self) -> watch::Receiver<()>
 pub lalia_node::sync::Node::fn watch_files(self: &Self) -> watch::Receiver<u64>
 pub lalia_node::sync::Node::fn watch_progress(self: &Self) -> Result<watch::Receiver<()>, Ended>
@@ -875,6 +931,8 @@ pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: Device
 pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_
 pub lalia_node::sync::app::Directory::fn member_name(self: &Self, member: MemberId) -> Option<&str>
 pub lalia_node::sync::app::Directory::fn roster(self: &Self) -> &RosterState
+pub lalia_node::sync::app_reader::View::fn ask(self: &Self, root: Root) -> oneshot::Receiver<Result<Preview>>
+pub lalia_node::sync::files::SavedCopy::fn current(self: &Self) -> bool
 pub lalia_node::sync::folders::KnownShare::fn news(self: &Self) -> Vec<(&ListedFile, Change)>
 pub lalia_node::sync::folders::view::Listed::fn new_files(self: &Self) -> usize
 pub lalia_node::sync::folders::view::NamedShare::fn listed(self: &Self) -> Listed<'_>
@@ -892,6 +950,7 @@ pub lalia_node::voice::Voice::fn send(self: &Self, command: Command)
 pub lalia_node::voice::Voice::fn take_lines(self: &Self, join: u64) -> Option<[End; 2]>
 pub lalia_node::voice::Voice::fn take_picked_recording(self: &Self, number: u64) -> Option<(End, PickedPcm)>
 pub lalia_node::voice::Voice::fn take_recording(self: &Self, number: u64) -> Option<End>
+pub lalia_node::voice::Voice::fn try_send(self: &Self, command: Command) -> bool
 pub lalia_node::voice::Voice::fn view(self: &Self) -> watch::Receiver<Arc<View>>
 pub mod lalia_node
 pub mod lalia_node::fido2
@@ -901,6 +960,7 @@ pub mod lalia_node::service_client
 pub mod lalia_node::sync
 pub mod lalia_node::sync::alerts
 pub mod lalia_node::sync::app
+pub mod lalia_node::sync::app_reader
 pub mod lalia_node::sync::files
 pub mod lalia_node::sync::folders
 pub mod lalia_node::sync::folders::observe
@@ -915,6 +975,7 @@ pub struct lalia_node::film::Loaded
 pub struct lalia_node::link_io::AudienceStream
 pub struct lalia_node::service_client::Reply
 pub struct lalia_node::service_client::ServiceClient
+pub struct lalia_node::sync::AccessWatch
 pub struct lalia_node::sync::Node
 pub struct lalia_node::sync::ReaderReport
 pub struct lalia_node::sync::RecoveredDm
@@ -930,9 +991,12 @@ pub struct lalia_node::sync::app::ChatList
 pub struct lalia_node::sync::app::Directory
 pub struct lalia_node::sync::app::TimelineToken
 pub struct lalia_node::sync::app::Window
+pub struct lalia_node::sync::app_reader::Operation
+pub struct lalia_node::sync::app_reader::View
 pub struct lalia_node::sync::files::LeftFiles
 pub struct lalia_node::sync::files::NoRoom
 pub struct lalia_node::sync::files::ReadingFile
+pub struct lalia_node::sync::files::SavedCopy
 pub struct lalia_node::sync::folders::KnownShare
 pub struct lalia_node::sync::folders::OwnFolder
 pub struct lalia_node::sync::folders::Pick
@@ -955,6 +1019,7 @@ pub struct lalia_node::sync::profile::PortUnavailable
 pub struct lalia_node::sync::profile::Relays
 pub struct lalia_node::sync::search::Found
 pub struct lalia_node::voice::Film
+pub struct lalia_node::voice::Hold
 pub struct lalia_node::voice::Mine
 pub struct lalia_node::voice::MyShare
 pub struct lalia_node::voice::MySound
@@ -980,6 +1045,8 @@ pub type lalia_node::voice::Stream = (lalia_proto::ids::DeviceId, u64)
 pub use lalia_node::AcceptedInput (= lalia_contract::AcceptedInput)
 pub use lalia_node::AimOutcome (= lalia_contract::AimOutcome)
 pub use lalia_node::AlertLevel (= lalia_proto::personal::AlertLevel)
+pub use lalia_node::AppFeature (= lalia_features::AppFeature)
+pub use lalia_node::AppItem (= lalia_features::AppItem)
 pub use lalia_node::Asked (= lalia_core::Asked)
 pub use lalia_node::AttachmentRef (= lalia_proto::chat::AttachmentRef)
 pub use lalia_node::AudienceId (= lalia_proto::ids::AudienceId)
@@ -1169,15 +1236,18 @@ pub use lalia_node::verify_fido2_reader (= lalia_proto::dm::verify_fido2_reader)
 pub use lalia_node::voice::App (= lalia_proto::live::App)
 pub use lalia_node::voice::End (= lalia_voice::line::End)
 pub use lalia_node::voice::FilmId (= lalia_proto::live::FilmId)
+pub use lalia_node::voice::Hold (= hold::Hold)
 pub use lalia_node::voice::Mic (= lalia_proto::live::Mic)
 pub use lalia_node::voice::Near (= near::Near)
 pub use lalia_node::voice::Notice (= lalia_proto::live::Notice)
+pub use lalia_node::voice::Outgoing (= progress::Outgoing)
 pub use lalia_node::voice::Pictures (= lalia_proto::live::Pictures)
 pub use lalia_node::voice::Place (= lalia_proto::live::Place)
 pub use lalia_node::voice::Press (= lalia_proto::live::Press)
 pub use lalia_node::voice::Sign (= lalia_proto::live::Sign)
 pub use lalia_node::voice::SoundLine (= lalia_voice::line::Line)
 pub use lalia_node::voice::SoundOffer (= lalia_proto::live::SoundOffer)
+pub use lalia_node::voice::Source (= hold::Source)
 pub use lalia_node::voice::Step (= lalia_proto::live::Step)
 pub use lalia_node::voice::Stream (= screen::Stream)
 pub use lalia_node::voice::Tile (= lalia_proto::live::Tile)

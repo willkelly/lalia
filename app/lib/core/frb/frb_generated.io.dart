@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api.dart';
+import 'api/extension_window.dart';
 import 'api/files.dart';
 import 'api/folders.dart';
 import 'api/search.dart';
@@ -69,6 +70,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DraftFileDto dco_decode_box_autoadd_draft_file_dto(dynamic raw);
+
+  @protected
+  ExtensionChoicesDto dco_decode_box_autoadd_extension_choices_dto(dynamic raw);
+
+  @protected
+  ExtensionCopyDto dco_decode_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionRunDto dco_decode_box_autoadd_extension_run_dto(dynamic raw);
+
+  @protected
+  ExtensionSettingsDto dco_decode_box_autoadd_extension_settings_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionStopDto dco_decode_box_autoadd_extension_stop_dto(dynamic raw);
 
   @protected
   FileChangeDto dco_decode_box_autoadd_file_change_dto(dynamic raw);
@@ -249,6 +267,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DraftFileDto dco_decode_draft_file_dto(dynamic raw);
+
+  @protected
+  ExtensionChoicesDto dco_decode_extension_choices_dto(dynamic raw);
+
+  @protected
+  ExtensionCopyDto dco_decode_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionFailureDto dco_decode_extension_failure_dto(dynamic raw);
+
+  @protected
+  ExtensionPhaseDto dco_decode_extension_phase_dto(dynamic raw);
+
+  @protected
+  ExtensionRemovalDto dco_decode_extension_removal_dto(dynamic raw);
+
+  @protected
+  ExtensionReviewDto dco_decode_extension_review_dto(dynamic raw);
+
+  @protected
+  ExtensionRunDto dco_decode_extension_run_dto(dynamic raw);
+
+  @protected
+  ExtensionSettingsDto dco_decode_extension_settings_dto(dynamic raw);
+
+  @protected
+  ExtensionStopDto dco_decode_extension_stop_dto(dynamic raw);
 
   @protected
   FeatureDto dco_decode_feature_dto(dynamic raw);
@@ -563,6 +608,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto? dco_decode_opt_box_autoadd_draft_file_dto(dynamic raw);
 
   @protected
+  ExtensionCopyDto? dco_decode_opt_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionRunDto? dco_decode_opt_box_autoadd_extension_run_dto(dynamic raw);
+
+  @protected
+  ExtensionSettingsDto? dco_decode_opt_box_autoadd_extension_settings_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionStopDto? dco_decode_opt_box_autoadd_extension_stop_dto(dynamic raw);
+
+  @protected
   FileChangeDto? dco_decode_opt_box_autoadd_file_change_dto(dynamic raw);
 
   @protected
@@ -827,6 +886,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VoiceNoticeKindDto dco_decode_voice_notice_kind_dto(dynamic raw);
 
   @protected
+  VoiceOutgoingDto dco_decode_voice_outgoing_dto(dynamic raw);
+
+  @protected
   VoicePersonDto dco_decode_voice_person_dto(dynamic raw);
 
   @protected
@@ -908,6 +970,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DraftFileDto sse_decode_box_autoadd_draft_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionChoicesDto sse_decode_box_autoadd_extension_choices_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCopyDto sse_decode_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRunDto sse_decode_box_autoadd_extension_run_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionSettingsDto sse_decode_box_autoadd_extension_settings_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionStopDto sse_decode_box_autoadd_extension_stop_dto(
     SseDeserializer deserializer,
   );
 
@@ -1140,6 +1227,45 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DraftFileDto sse_decode_draft_file_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionChoicesDto sse_decode_extension_choices_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCopyDto sse_decode_extension_copy_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionFailureDto sse_decode_extension_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionPhaseDto sse_decode_extension_phase_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRemovalDto sse_decode_extension_removal_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionReviewDto sse_decode_extension_review_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRunDto sse_decode_extension_run_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionSettingsDto sse_decode_extension_settings_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionStopDto sse_decode_extension_stop_dto(SseDeserializer deserializer);
 
   @protected
   FeatureDto sse_decode_feature_dto(SseDeserializer deserializer);
@@ -1520,6 +1646,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionCopyDto? sse_decode_opt_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRunDto? sse_decode_opt_box_autoadd_extension_run_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionSettingsDto? sse_decode_opt_box_autoadd_extension_settings_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionStopDto? sse_decode_opt_box_autoadd_extension_stop_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FileChangeDto? sse_decode_opt_box_autoadd_file_change_dto(
     SseDeserializer deserializer,
   );
@@ -1860,6 +2006,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  VoiceOutgoingDto sse_decode_voice_outgoing_dto(SseDeserializer deserializer);
+
+  @protected
   VoicePersonDto sse_decode_voice_person_dto(SseDeserializer deserializer);
 
   @protected
@@ -1947,6 +2096,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_draft_file_dto(
     DraftFileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_choices_dto(
+    ExtensionChoicesDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_copy_dto(
+    ExtensionCopyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_run_dto(
+    ExtensionRunDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_settings_dto(
+    ExtensionSettingsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_stop_dto(
+    ExtensionStopDto self,
     SseSerializer serializer,
   );
 
@@ -2267,6 +2446,60 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_draft_file_dto(DraftFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_extension_choices_dto(
+    ExtensionChoicesDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_copy_dto(
+    ExtensionCopyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_failure_dto(
+    ExtensionFailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_phase_dto(
+    ExtensionPhaseDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_removal_dto(
+    ExtensionRemovalDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_review_dto(
+    ExtensionReviewDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_run_dto(
+    ExtensionRunDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_settings_dto(
+    ExtensionSettingsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_stop_dto(
+    ExtensionStopDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_feature_dto(FeatureDto self, SseSerializer serializer);
@@ -2737,6 +2970,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_copy_dto(
+    ExtensionCopyDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_run_dto(
+    ExtensionRunDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_settings_dto(
+    ExtensionSettingsDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_stop_dto(
+    ExtensionStopDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_file_change_dto(
     FileChangeDto? self,
     SseSerializer serializer,
@@ -3171,6 +3428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_voice_notice_kind_dto(
     VoiceNoticeKindDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_voice_outgoing_dto(
+    VoiceOutgoingDto self,
     SseSerializer serializer,
   );
 

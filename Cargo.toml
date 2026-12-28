@@ -13,8 +13,8 @@ members = [
     "backend/screen",
     "backend/test-fixtures",
 ]
-# Not ours, so neither our lints nor our formatting apply.
-exclude = ["backend/vendor"]
+# Vendored code and the independent, opt-in highlight experiment.
+exclude = ["backend/vendor", "experiments/highlights"]
 default-members = [
     "backend/proto",
     "backend/contract",

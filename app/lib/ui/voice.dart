@@ -7,12 +7,12 @@ import '../core/voice.dart';
 import 'desktop_media.dart';
 import 'film_view.dart';
 import 'ident.dart';
-import 'keys.dart' show talkKey;
 import 'media_controls.dart' show Hint, SteadyText;
 import 'model.dart';
 import 'pane.dart' show Glyph, iconScale;
 import 'share.dart' show VolumeSlider;
 import 'store.dart';
+import 'talk_status.dart';
 import 'theme.dart';
 import 'voice_audio.dart';
 import 'voice_menu.dart';
@@ -74,32 +74,6 @@ VoiceRow _others(UiState s, VoicePersonDto person) => VoiceRow(
   s.signsOf(person),
 );
 
-/// Only what the core and the sound worker say: a button never says that it
-/// worked.
-String _mic(UiState s) => switch (s.mic) {
-  MicShown.off =>
-    _closed(s) ??
-        (s.holdsToTalk ? 'Hold ${talkKey.keyLabel} to talk' : 'You are muted'),
-  MicShown.starting => 'Mic starting, not sending',
-  MicShown.listening => 'Listening, not sending',
-  MicShown.sending => 'Sending',
-};
-
-IconData _micSign(MicShown mic) => switch (mic) {
-  MicShown.off => Icons.mic_off_outlined,
-  MicShown.starting => Icons.pending_outlined,
-  MicShown.listening => Icons.hearing,
-  MicShown.sending => Icons.mic,
-};
-
-/// Nobody muted this microphone, so "You are muted" would be wrong.
-String? _closed(UiState s) => switch (s.unheard) {
-  VoiceUnheardDto.noMicrophone => 'No microphone',
-  VoiceUnheardDto.refused => 'Microphone not allowed',
-  VoiceUnheardDto.failed => 'Microphone not working',
-  null => null,
-};
-
 String _unheard(VoiceUnheardDto why, String? missing) => switch (why) {
   VoiceUnheardDto.noMicrophone when missing != null =>
     'The microphone $missing is not connected. You hear the others, but they '
@@ -148,7 +122,7 @@ class VoiceTile extends StatelessWidget {
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             if (voice.mine != null && here)
-              VoiceRow(['You', ?_closed(s)].join(' · '), s.mySigns),
+              VoiceRow(['You', ?micProblem(s)].join(' · '), s.mySigns),
             for (final person in people ?? const <VoicePersonDto>[])
               _others(s, person),
             if (film != null) ...[
@@ -184,7 +158,6 @@ class VoiceTile extends StatelessWidget {
 /// focus lets go too.
 class _PushToTalk extends StatelessWidget {
   static const _release = 'Release to mute';
-  static final _hold = 'Hold to talk (${talkKey.keyLabel})';
 
   const _PushToTalk(this.store);
   final Store store;
@@ -193,6 +166,7 @@ class _PushToTalk extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = store.state;
+    final hold = 'Hold to talk (${s.talkLabel})';
     // Still down after the microphone has failed is not talking.
     final talking = s.talking != null && s.voice?.mine?.mic != VoiceMicDto.off;
     void start(Object by) => store.dispatch(HoldTalk(by));
@@ -252,8 +226,8 @@ class _PushToTalk extends StatelessWidget {
                       ),
                     ),
                     child: SteadyText(
-                      talking ? _release : _hold,
-                      all: [_release, _hold],
+                      talking ? _release : hold,
+                      all: [_release, hold],
                       style: TextStyle(
                         color: talking ? Lalia.background : Lalia.text,
                         fontSize: 13,
@@ -291,7 +265,7 @@ class MicButtons extends StatelessWidget {
           ExcludeSemantics(
             key: const ValueKey('voice-sign'),
             child: Glyph(
-              _micSign(mic),
+              micSign(mic),
               size: 20,
               color: on ? Lalia.accent : Lalia.textDim,
             ),
@@ -302,15 +276,15 @@ class MicButtons extends StatelessWidget {
           _button(
             store,
             'Unmute',
-            _micSign(mic),
+            micSign(mic),
             MuteMic(mine.join, on: false),
-            hint: _closed(s),
+            hint: micProblem(s),
           )
         else
           _button(
             store,
             'Mute',
-            _micSign(mic),
+            micSign(mic),
             MuteMic(mine.join, on: true),
             color: on ? Lalia.accent : Lalia.text,
           ),
@@ -417,6 +391,12 @@ class VoiceBar extends StatelessWidget {
         ),
       ),
     );
+    Widget status(Widget text) => s.globalTalk
+        ? Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [text, turnOffForCall(store)],
+          )
+        : text;
     Widget notice(String text) => SingleChildScrollView(
       child: Row(
         // The button stands at the first of many lines.
@@ -492,32 +472,38 @@ class VoiceBar extends StatelessWidget {
                   constraints: BoxConstraints(
                     // A single line is as high as they are.
                     minHeight: narrow ? 0 : kMinInteractiveDimension,
-                    maxWidth: narrow ? double.infinity : width / 2,
+                    maxWidth: narrow || s.globalTalk
+                        ? double.infinity
+                        : width / 2,
                   ),
                   child: Align(
                     alignment: Alignment.centerLeft,
                     widthFactor: 1,
                     heightFactor: 1,
-                    child: words(
-                      'voice-status',
-                      [
-                        if (voice!.film case final film?)
-                          // The row above names it.
-                          if (s.filmHidden) ...[] else s.filmName(film)
-                        else
-                          s.labelName(voice.place!),
-                        _mic(s),
-                        ?switch (mine.sound) {
-                          VoiceSoundDto.starting =>
-                            noSpeaker ? null : 'Starting sound…',
-                          VoiceSoundDto.running => null,
-                          VoiceSoundDto.listenOnly =>
-                            s.unheard == null ? 'Listen only' : null,
-                        },
-                        if (people.isEmpty) 'Waiting for others',
-                        ?problem,
-                      ].join(' · '),
-                      color: on ? Lalia.accent : null,
+                    child: status(
+                      words(
+                        'voice-status',
+                        [
+                          if (voice!.film case final film?)
+                            // The row above names it.
+                            if (s.filmHidden) ...[] else s.filmName(film)
+                          else
+                            s.labelName(voice.place!),
+                          micWords(s),
+                          if (s.globalTalk) shortcutWords(s),
+                          ?switch (mine.sound) {
+                            VoiceSoundDto.starting =>
+                              noSpeaker ? null : 'Starting sound…',
+                            VoiceSoundDto.running => null,
+                            VoiceSoundDto.listenOnly =>
+                              s.unheard == null ? 'Listen only' : null,
+                          },
+                          if (people.isEmpty && s.outgoingProblem == null)
+                            'Waiting for others',
+                          ?problem,
+                        ].join(' · '),
+                        color: on ? Lalia.accent : null,
+                      ),
                     ),
                   ),
                 ),
@@ -572,7 +558,18 @@ class VoiceBar extends StatelessWidget {
               ),
               child: notice(text),
             ),
-          Flexible(child: lasting(audio, problem)),
+          // Both neighbours can change together. Keep the open menus.
+          Flexible(
+            key: const ValueKey('lasting'),
+            child: lasting(audio, problem),
+          ),
+          if (mine != null && s.holdsToTalk)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: room.maxHeight / 2),
+              child: SingleChildScrollView(
+                child: TalkStatus(store, onlyShortcut: true),
+              ),
+            ),
         ],
       ),
     );

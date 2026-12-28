@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "app_menu_channel.h"
 #include "full_screen.h"
 #include "notify.h"
 #include "path_chooser.h"
@@ -7,6 +8,7 @@
 #include "picture_channel.h"
 #include "player_channel.h"
 #include "screen_awake.h"
+#include "talk_portal_channel.h"
 #include "voice_channel.h"
 #include "voice_devices.h"
 #endif
@@ -64,6 +66,7 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto* window = gtk_widget_get_toplevel(GTK_WIDGET(data));
   if (g_str_equal(method, "drain") && GTK_IS_WINDOW(window)) {
 #ifdef LALIA_MEDIA
+    close_talk_portal(FL_VIEW(data));
     cancel_voice(FL_VIEW(data));
     close_players(FL_VIEW(data));
 #endif
@@ -617,12 +620,16 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+#ifdef LALIA_APP_MENU
+  register_app_menu(view);
+#endif
   register_path_chooser(view, window);
   register_notifications(view, application);
 #ifdef LALIA_MEDIA
   auto panel = std::make_shared<VoicePanel>();
   auto bus = register_player(view, [panel] { panel->wake(); });
   register_voice(view, std::move(bus), std::move(panel));
+  register_talk_portal(view);
   register_pictures(view);
   register_app_sound(view);
 #endif
@@ -636,6 +643,7 @@ static void my_application_activate(GApplication* application) {
                           G_CALLBACK(+[](GApplication*, FlView* view) {
 #ifdef LALIA_MEDIA
                             // The view outlives this, so nothing else waits.
+                            close_talk_portal(view);
                             finish_voice(view);
                             finish_app_sound(view);
                             close_players(view);

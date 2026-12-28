@@ -29,15 +29,15 @@
   variant lalia_voice::wire::Message::Bind { stream: std::num::NonZeroU64, account: [u8; 32], kind: Kind }
   variant lalia_voice::wire::Message::Close
   variant lalia_voice::wire::Message::Closed
-  variant lalia_voice::wire::Message::Encoded { request: std::num::NonZeroU64, packet: Packet }
+  variant lalia_voice::wire::Message::Encoded { request: std::num::NonZeroU64, first_us: i64, packet: Packet }
   variant lalia_voice::wire::Message::Flush(std::num::NonZeroU64)
   variant lalia_voice::wire::Message::Gate { request: std::num::NonZeroU64, open: bool }
   variant lalia_voice::wire::Message::Mic { request: std::num::NonZeroU64, state: Microphone }
   variant lalia_voice::wire::Message::Open
-  variant lalia_voice::wire::Message::OutputLost { loss: std::num::NonZeroU64, chosen: bool }
+  variant lalia_voice::wire::Message::OutputLost { loss: std::num::NonZeroU64, chosen: bool, input: bool }
   variant lalia_voice::wire::Message::Place { stream: std::num::NonZeroU64, degrees: i8 }
   variant lalia_voice::wire::Message::Plays(bool)
-  variant lalia_voice::wire::Message::Prepare { request: std::num::NonZeroU64, way: Way }
+  variant lalia_voice::wire::Message::Prepare { request: std::num::NonZeroU64, way: Way, deadline_us: Option<i64> }
   variant lalia_voice::wire::Message::Rate { request: std::num::NonZeroU64, rate: crate::rate::Rate, loss: u8 }
   variant lalia_voice::wire::Message::Ready { recovery: Option<Recovery>, route: Route }
   variant lalia_voice::wire::Message::Received { stream: std::num::NonZeroU64, arrival_us: u64, packet: Packet }
@@ -50,6 +50,7 @@
   variant lalia_voice::wire::Microphone::Ready
   variant lalia_voice::wire::Microphone::Refused
   variant lalia_voice::wire::Microphone::Runs
+  variant lalia_voice::wire::Microphone::Stale
   variant lalia_voice::wire::Route::Duplex
   variant lalia_voice::wire::Route::ListenOnly
   variant lalia_voice::wire::Way::Hold
@@ -147,6 +148,7 @@ pub const lalia_voice::RATE: usize
 pub const lalia_voice::SHARED: usize
 pub const lalia_voice::mix::Limiter::LATENCY: usize
 pub const lalia_voice::noise::SURE: f32
+pub const lalia_voice::wire::GLOBAL_HOLD_US: i64
 pub const lalia_voice::wire::MAX_PLACE: i8
 pub const lalia_voice::wire::MAX_STREAMS: usize
 pub const lalia_voice::wire::MAX_VOLUME: u8
@@ -160,6 +162,7 @@ pub enum lalia_voice::wire::Microphone
 pub enum lalia_voice::wire::Route
 pub enum lalia_voice::wire::Way
 pub fn lalia_voice::line::pair() -> [End; 2]
+pub fn lalia_voice::wire::fresh(first_us: i64, now_us: i64) -> bool
 pub lalia_voice::line::End::fn again(self: &Self)
 pub lalia_voice::line::End::fn end(self: &Self)
 pub lalia_voice::line::End::fn ready(self: &Self, write: bool) -> bool
@@ -192,7 +195,7 @@ pub lalia_voice::wire::Frame::fn lane(self: &Self) -> Lane
 pub lalia_voice::wire::Outbox::fn bind(self: &mut Self, generation: std::num::NonZeroU64, account: [u8; 32], kind: Kind) -> io::Result<std::num::NonZeroU64>
 pub lalia_voice::wire::Outbox::fn capture(self: &mut Self, generation: std::num::NonZeroU64, request: std::num::NonZeroU64) -> io::Result<()>
 pub lalia_voice::wire::Outbox::fn control(self: &mut Self, frame: Frame) -> io::Result<()>
-pub lalia_voice::wire::Outbox::fn encoded(self: &mut Self, generation: std::num::NonZeroU64, request: std::num::NonZeroU64, packet: Packet, permit: P) -> bool
+pub lalia_voice::wire::Outbox::fn encoded(self: &mut Self, generation: std::num::NonZeroU64, request: std::num::NonZeroU64, first_us: i64, packet: Packet, permit: P) -> bool
 pub lalia_voice::wire::Outbox::fn flush(self: &mut Self, generation: std::num::NonZeroU64, stream: std::num::NonZeroU64) -> io::Result<()>
 pub lalia_voice::wire::Outbox::fn from_app(generation: std::num::NonZeroU64) -> Self
 pub lalia_voice::wire::Outbox::fn pending(self: &Self) -> Option<Lane>

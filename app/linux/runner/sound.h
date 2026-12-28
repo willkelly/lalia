@@ -106,6 +106,13 @@ class SoundSystem {
 
   // Until something may be different, or not at all. False if it cannot.
   virtual bool wait(bool sleeps) = 0;
+  // Same origin as the node's LinkClock::micros.
+  using Clock = int64_t (*)();
+  virtual Clock clock() const = 0;
+#ifdef __linux__
+  // Wake even an idle wait at this CLOCK_MONOTONIC time. Zero disarms.
+  virtual bool deadline(int64_t us) = 0;
+#endif
   // The only call for any thread: a wait ends now, or else the next one does
   // at once.
   virtual void wake() = 0;

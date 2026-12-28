@@ -172,7 +172,7 @@ impl crate::search::SearchReader {
     /// What a search reads, counted as for a store.
     pub fn measured<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> Result<(T, LiveWork)> {
         let meter = crate::work::Meter::default();
-        meter.install(&mut self.db)?;
+        meter.install(&mut self.reader.db)?;
         meter.start_live()?;
         let answer = run(self);
         Ok((answer, meter.finish_live()?))

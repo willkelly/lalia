@@ -13,7 +13,7 @@ use crate::{BadKeys, Keys};
 
 const MANIFEST: &str = include_str!("../vectors/release.txt");
 pub(crate) const PLAIN: &str = "ssh-ed25519";
-const TOUCHED: &str = "sk-ssh-ed25519@openssh.com";
+pub(crate) const TOUCHED: &str = "sk-ssh-ed25519@openssh.com";
 
 /// A key of `ssh-keygen` or a security key, played by software, and all that it writes.
 #[derive(Clone)]
@@ -61,8 +61,17 @@ impl Signing {
         blob
     }
 
+    pub(crate) fn publisher(&self) -> String {
+        format!("{} {}", self.kind, BASE64.encode(&self.blob()))
+    }
+
+    pub(crate) fn namespace(mut self, name: &'static str) -> Self {
+        self.namespace = name;
+        self
+    }
+
     fn line(&self) -> String {
-        format!("{} {} test\n", self.kind, BASE64.encode(&self.blob()))
+        format!("{} test\n", self.publisher())
     }
 
     fn bytes(&self, manifest: &str) -> Vec<u8> {

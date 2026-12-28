@@ -47,8 +47,9 @@ pub(crate) struct Last(RefCell<Option<(EntryHash, Read)>>);
 /// message of a kind that nobody knows, `[u32::MAX, {}]`.
 const NEWER: [u8; 7] = [0x82, 0x1a, 0xff, 0xff, 0xff, 0xff, 0xa0];
 
-/// Pages are for the messages of the chat. An entry of anything else in one is
-/// a message from a later version, and does nothing here.
+/// Every page entry is stored under Chat. Even a registered non-chat tag
+/// inside a page gives the same placeholder, so adding that tag cannot
+/// change the page. Supporting it here would require raising `RULES`.
 fn payload(message: &Message) -> Vec<u8> {
     if message.feature == FeatureLabel::Chat {
         message.payload.clone()

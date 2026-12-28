@@ -7,6 +7,8 @@
 // to the module that needs it.
 #[path = "support/sync_peer_app.rs"]
 mod app;
+#[path = "support/sync_peer_app_reader.rs"]
+mod app_reader;
 #[path = "support/sync_peer_auto.rs"]
 mod auto;
 #[path = "support/sync_peer_bridge.rs"]
@@ -193,6 +195,8 @@ struct Peer {
     limits: Limits,
     route: Arc<link::Route>,
     closings: endpoint::Waits,
+    // Each device accepts a Link from at most one other device (3 -> 1 -> 2).
+    before_incoming: Option<(u8, Contact)>,
     // Its connection closes first: only the writer clears the WAL at the end.
     app: app::App,
     voice: voice::App,
@@ -263,6 +267,7 @@ impl Peer {
             limits,
             route,
             closings: Default::default(),
+            before_incoming: None,
             node,
         }
     }
@@ -416,6 +421,13 @@ impl Peer {
     /// The worker may have acted on the model that ends here.
     fn turn(&mut self, next: Model) -> Model {
         let before = std::mem::replace(&mut self.model, next);
+        // A departure on another device can also close this device's players.
+        // They remember the loss even if a later roster restores access.
+        for r in ROOMS {
+            if before.reads(r, self.seed) && !self.model.reads(r, self.seed) {
+                *self.chats_lost.entry(r.a()).or_default() += 1;
+            }
+        }
         if self.auto {
             self.earlier.push(before.clone());
         }
@@ -440,9 +452,6 @@ impl Peer {
                 let new = (self.model.reads(r, d), self.model.writes(r, d));
                 if old != new {
                     self.rights_changes += 1;
-                    if d == self.seed && old.0 && !new.0 {
-                        *self.chats_lost.entry(r.a()).or_default() += 1;
-                    }
                     eprintln!(
                         "peer-rights peer={} head={} room={r:?} device={d} before={old:?} after={new:?}",
                         self.seed, head.version
@@ -922,11 +931,12 @@ impl History {
         let seed = self.peers[leaf].seed;
         self.features.ways.get_mut().linked.insert(seed);
         let (a, b) = (&self.peers[0], &self.peers[leaf]);
-        let (from, to, traffic) = if leaf == 1 {
-            (a, b, &self.traffic)
+        let (from, receiver, traffic) = if leaf == 1 {
+            (a, leaf, &self.traffic)
         } else {
-            (b, a, &self.secondary_traffic)
+            (b, 0, &self.secondary_traffic)
         };
+        let to = &self.peers[receiver];
         assert_eq!(a.handle(id(b.seed)), None);
         assert_eq!(b.handle(id(a.seed)), None);
         let release = CancellationToken::new();
@@ -934,9 +944,12 @@ impl History {
             release.cancel();
         }
         let version = head.version;
-        let cut = loop {
+        let (cut, prior) = loop {
             let marks = [a, b].map(Peer::mark);
             let before = a.failures() + b.failures();
+            let prior = to
+                .node
+                .inspect_sync(|k, _, _, _| k.state(id(from.seed), to.route.time()));
             let cut = from
                 .route
                 .connect(&from.node, &to.node, traffic.clone(), release.clone());
@@ -954,7 +967,7 @@ impl History {
                     }
                 }
             }
-            break cut;
+            break (cut, prior);
         };
         for (p, other) in [(a, b), (b, a)] {
             // With early opens a complete handshake and the drawn prefix
@@ -968,6 +981,7 @@ impl History {
             }
             assert_eq!(handle.unwrap().peer, id(other.seed));
         }
+        self.peers[receiver].before_incoming = Some((from.seed, prior));
         // Even an early cut is on a Records frame, after head agreement.
         for i in [0, leaf] {
             self.peers[i].see_head(&head);
@@ -1043,13 +1057,7 @@ impl History {
         if i == 1 {
             self.disconnect_secondary(t).await;
         }
-        let p = &mut self.peers[i];
-        // A choice in the last moment. Only the end of the node can save it,
-        // if the disk lets it.
-        let (before, failures) = (p.voice.volumes.clone(), p.failures());
-        p.voice.hears_clicks(&p.node);
-        p.node.shutdown().await.unwrap();
-        p.voice.unsaved = (p.failures() > failures).then_some(before);
+        self.peers[i].shutdown_with_click().await;
         let p = &self.peers[i];
         if i != 2
             && let Some(cut) = self.connected.take()
@@ -2576,10 +2584,22 @@ fn commands_loss_and_restart() {
     }
     // The first history always goes that far. By chance only few do: it needs
     // a file, and a version that reads all that is here.
-    for own in evidence::side_by_side("peer-strays", 19..20, 24, first::start, |tc, t, totals| {
-        files::strays_on_purpose(&tc, t, totals);
-    }) {
+    let strays = evidence::side_by_side(
+        "peer-strays",
+        19..20,
+        24,
+        first::start,
+        |tc, t, (fixed, totals)| {
+            if evidence::history() == 0 {
+                evidence::fixed(|| live::on_purpose(fixed));
+            }
+            files::strays_on_purpose(&tc, t, totals);
+        },
+    );
+    for (fixed, own) in strays {
         own.check(vec![files::STRAY_GONE.to_owned()]);
+        fixed.check(live::directed().into());
+        seen.add(&fixed);
     }
     let mut ran = 0;
     // A rare cell can be missing by chance. Then a few more batches run.

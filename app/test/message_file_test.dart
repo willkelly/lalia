@@ -261,10 +261,19 @@ void main() {
     show([_use(FileUseState.saving)], rows: [row]);
     await tester.pumpAndSettle();
     expect(find.byTooltip('Choose another folder'), findsNothing);
+    final size = tester.view.physicalSize;
+    tester.view.physicalSize = const Size(320, 480);
     show([_use(FileUseState.notThere, reason: '/mnt/films')], rows: [row]);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Choose another folder'), findsOneWidget);
+    for (final label in ['Try again', 'Choose another folder', 'Cancel']) {
+      final button = find.byTooltip(label);
+      expect(button, findsOneWidget, reason: label);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      expect(button.hitTestable(), findsOneWidget, reason: label);
+    }
     expect(find.byTooltip('/mnt/films'), findsOneWidget);
+    tester.view.physicalSize = size;
     show([_use(FileUseState.cannotSave, reason: 'No.')], rows: [row]);
     await tester.pumpAndSettle();
     core.sent.clear();

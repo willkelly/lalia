@@ -37,16 +37,20 @@ mod model;
 mod older;
 #[path = "personal_model.rs"]
 pub mod personal;
+#[path = "sync_peer_previews.rs"]
+mod previews;
 #[path = "saved_sql.rs"]
 #[allow(dead_code)]
 mod sql;
 #[path = "saved_submit.rs"]
 mod submit;
 
+pub use adapters::app::Shape;
 pub use adapters::chat::{FILES, attachment, content, own_file};
 use adapters::*;
 pub use adapters::{Fact, Id, Key, Payload, Pick};
-pub use later::HALF_EDIT;
+pub use later::{AppWrite, HALF_EDIT};
+pub use model::reading as app_stamp;
 use submit::profile::fixture_author;
 
 /// One signed entry, as its writer meant it.
@@ -334,6 +338,8 @@ impl Before {
 struct Device {
     own: DeviceId,
     saved: sql::Saved,
+    // For these rows the model supplied the payload missing from the snapshot.
+    damaged: BTreeSet<i64>,
     tape: Inputs,
     // The entries that the rules of this version cannot read, and the items
     // that they cannot fold.
@@ -501,6 +507,7 @@ impl Device {
         Self {
             own: node.device_id(),
             saved,
+            damaged,
             tape,
             unread: struck,
             failed: failed.unwrap_or_default(),
@@ -648,18 +655,33 @@ impl Copied {
 
 trait Feature {
     fn name(&self) -> &'static str;
-    fn commands(&self) -> &'static [&'static str];
-    fn rules(&self) -> &'static [CommandRule];
     fn lives(&self, personal: bool) -> bool;
-    fn names_version(&self) -> bool;
-    fn has_item_for(&self, authors: [AuthorId; 2]) -> bool;
     fn primary(&self, entries: &[(i64, &Fact<Payload>)]) -> Option<MessageRef>;
     fn refers(&self, fact: &Fact<Payload>) -> Option<Id>;
     fn ops(&self) -> FeatureOps;
-    /// If this cell is not one that the feature can never reach.
-    fn reaches(&self, cell: &str) -> bool;
     /// The files that each shown item names.
     fn names(&self, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>>;
+    /// Why an entry has a row of its own instead of an item, and its place.
+    fn own_row(&self, payload: &[u8]) -> Option<(NotShown, i64)>;
+    fn later(&self, payload: &[u8]) -> bool;
+    fn window(&self, node: &Node, a: AudienceId) -> WindowPage;
+    fn check(
+        &self,
+        node: &Node,
+        device: &Device,
+        local: AuthorId,
+        settled: &[AudienceId],
+        seen: &Seen,
+    ) -> Unread;
+}
+
+trait Commands: Feature {
+    fn commands(&self) -> &'static [&'static str];
+    fn rules(&self) -> &'static [CommandRule];
+    fn names_version(&self) -> bool;
+    fn has_item_for(&self, authors: [AuthorId; 2]) -> bool;
+    /// If this cell is not one that the feature can never reach.
+    fn reaches(&self, cell: &str) -> bool;
     fn write<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Saved>;
     /// Ask for a drawn change of a Slot that the device must still refuse.
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()>;
@@ -696,23 +718,11 @@ trait Feature {
     ) -> Later<'a, Option<Saved>>;
     /// Did the core make this event id?
     fn made(&self, id: Id) -> bool;
-    /// Why an entry has a row of its own instead of an item, and its place.
-    fn own_row(&self, payload: &[u8]) -> Option<(NotShown, i64)>;
-    fn later(&self, payload: &[u8]) -> bool;
     /// Ask for every change that must be refused on an item whose Create is
     /// not here. Then make one that is allowed, if there is one.
     fn orphan<'a>(&'a self, item: &'a Key, place: Place<'a>) -> Later<'a, Option<Written>>;
-    fn window(&self, node: &Node, a: AudienceId) -> WindowPage;
     /// The rules of this device panic on the command of this entry.
     fn refuses<'a>(&'a self, fact: &Fact<Payload>, place: Place<'a>) -> Later<'a, ()>;
-    fn check(
-        &self,
-        node: &Node,
-        device: &Device,
-        local: AuthorId,
-        settled: &[AudienceId],
-        seen: &Seen,
-    ) -> Unread;
 }
 
 /// What a device has to write.
@@ -733,6 +743,8 @@ pub enum Ask<'a> {
     Change(&'a Key, i64, Option<Pick>),
     /// An entry of a later version of the app, or its known text for a message.
     Later(Pick, Option<MessageRef>),
+    /// A reader vector sent by the test writer of a later version.
+    App(AppWrite),
 }
 
 // How often the row of an item was looked at while its Create was not here.
@@ -745,7 +757,7 @@ const NO_CREATOR: &str = "refused a change by the creator";
 const NO_ROW: &str = "refused a change by anyone, without a row";
 const NOTHING: &str = "refused, without an entry or a row";
 // The device that asks has used the event of that message for its own.
-const SAME_EVENT: &str = "NotCreator, same event";
+pub(super) const SAME_EVENT: &str = "NotCreator, same event";
 // The writer's own last change has the time of now, so the next goes above.
 const AFTER_OWN: &str = "changed twice at one time";
 const ORPHAN: &str = " without Create";
@@ -766,18 +778,21 @@ pub type Unread = BTreeMap<Key, personal::Counted>;
 type Choice<R> = (Pick, R, i64, Fact<Payload>);
 type Candidates = BTreeMap<i64, [Vec<(Pick, Fact<Payload>)>; 2]>;
 
-struct Of<F: EncodeRequest> {
+struct Adapter<F, M> {
     name: &'static str,
-    // The commands of the entries whose event id the core made, by that id,
-    // with the names of their actions.
-    made: RefCell<BTreeMap<Id, (EventId, F::Request)>>,
+    feature: std::marker::PhantomData<F>,
+    made: M,
 }
 
-impl<F: EncodeRequest> Of<F> {
+// Only writers keep commands by the event id the core made, with action names.
+type Of<F> = Adapter<F, RefCell<BTreeMap<Id, (EventId, <F as EncodeRequest>::Request)>>>;
+
+impl<F, M: Default> Adapter<F, M> {
     fn new(name: &'static str) -> Self {
         Self {
             name,
-            made: RefCell::default(),
+            feature: std::marker::PhantomData,
+            made: M::default(),
         }
     }
 }
@@ -1230,18 +1245,12 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
     }
 }
 
-impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
-    fn name(&self) -> &'static str {
-        self.name
-    }
+impl<F: Exchange<Command: Send, Refuse: Send>> Commands for Of<F> {
     fn commands(&self) -> &'static [&'static str] {
         F::COMMANDS
     }
     fn rules(&self) -> &'static [CommandRule] {
         F::RULES
-    }
-    fn lives(&self, personal: bool) -> bool {
-        F::lives(personal)
     }
     fn names_version(&self) -> bool {
         F::NAMES_VERSION
@@ -1249,18 +1258,6 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
 
     fn has_item_for(&self, authors: [AuthorId; 2]) -> bool {
         F::has_item_for(authors)
-    }
-    fn primary(&self, entries: &[(i64, &Fact<Payload>)]) -> Option<MessageRef> {
-        primary::<F>(entries.iter().copied())
-    }
-    fn refers(&self, fact: &Fact<Payload>) -> Option<Id> {
-        F::refers(fact)
-    }
-    fn ops(&self) -> FeatureOps {
-        FeatureOps::of::<F>()
-    }
-    fn names(&self, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>> {
-        F::names(&device.tape)
     }
     fn reaches(&self, cell: &str) -> bool {
         F::NEVER.iter().all(|(never, _)| *never != cell)
@@ -1360,12 +1357,6 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             let mut before = Device::read(place.node, place.version, place.kit, None);
             self.send(req, &mut before, place).await.ok()
         })
-    }
-    fn own_row(&self, payload: &[u8]) -> Option<(NotShown, i64)> {
-        F::own_row(payload)
-    }
-    fn later(&self, payload: &[u8]) -> bool {
-        F::later(payload)
     }
     fn made(&self, id: Id) -> bool {
         self.made.borrow().contains_key(&id)
@@ -1532,9 +1523,6 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             Some(written)
         })
     }
-    fn window(&self, node: &Node, a: AudienceId) -> WindowPage {
-        node.window::<F>(a, None, 50).unwrap()
-    }
     fn refuses<'a>(&'a self, fact: &Fact<Payload>, place: Place<'a>) -> Later<'a, ()> {
         let name = place.by.id.unwrap().event_id;
         let request = Command::<F>(F::again(fact, false), name, false).request();
@@ -1547,7 +1535,36 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             );
         })
     }
+}
 
+impl<F: Reader, M> Feature for Adapter<F, M> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn lives(&self, personal: bool) -> bool {
+        F::lives(personal)
+    }
+    fn primary(&self, entries: &[(i64, &Fact<Payload>)]) -> Option<MessageRef> {
+        primary::<F>(entries.iter().copied())
+    }
+    fn refers(&self, fact: &Fact<Payload>) -> Option<Id> {
+        F::refers(fact)
+    }
+    fn ops(&self) -> FeatureOps {
+        FeatureOps::of::<F>()
+    }
+    fn names(&self, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>> {
+        F::names(&device.tape)
+    }
+    fn own_row(&self, payload: &[u8]) -> Option<(NotShown, i64)> {
+        F::own_row(payload)
+    }
+    fn later(&self, payload: &[u8]) -> bool {
+        F::later(payload)
+    }
+    fn window(&self, node: &Node, a: AudienceId) -> WindowPage {
+        node.window::<F>(a, None, 50).unwrap()
+    }
     fn check(
         &self,
         node: &Node,
@@ -1652,6 +1669,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             primary::<F>(group.iter().copied()).unwrap()
         };
         let mut all = BTreeMap::new();
+        let mut received = false;
         for &a in settled {
             let bound = saved.items.len().max(1);
             let page = submit::pages(bound, 50, |cursor, limit| {
@@ -1682,6 +1700,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
                     Some((id.device, id.event_id)),
                 );
                 assert_eq!((*author, *entry), wanted, "{} {item_key:?}", self.name);
+                received |= id.device != device.own;
             }
             all.insert(a, page.rows.clone());
             sql::window_rows(a, F::LABEL, &saved.items, page.rows, |item| {
@@ -1695,6 +1714,9 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Feature for Of<F> {
             });
         }
         crate::search::check::<F>(node, &all, &device.paged, seen);
+        if received {
+            seen.count(format!("{} checked", self.name));
+        }
         unread
     }
 }
@@ -1737,34 +1759,63 @@ fn from_any_place(all: &WindowPage, fetch: impl Fn(&WindowCursor, usize) -> Wind
     }
 }
 
-fn registered() -> Vec<Box<dyn Feature>> {
-    fn add<F: Exchange<Command: Send, Refuse: Send>>(
-        name: &'static str,
-        all: &mut Vec<Box<dyn Feature>>,
-    ) {
-        all.push(Box::new(Of::<F>::new(name)));
+#[derive(Default)]
+struct Registry {
+    readers: Vec<Rc<dyn Feature>>,
+    writers: Vec<Rc<dyn Commands>>,
+}
+
+impl Registry {
+    fn read_only(&self) -> impl Iterator<Item = &'static str> {
+        self.readers
+            .iter()
+            .map(|f| f.name())
+            .filter(|&name| !self.writers.iter().any(|f| f.name() == name))
     }
-    let mut all = Vec::<Box<dyn Feature>>::new();
+}
+
+fn registered() -> Registry {
+    fn writer<F: Exchange<Command: Send, Refuse: Send>>(name: &'static str, all: &mut Registry) {
+        let feature = Rc::new(Of::<F>::new(name));
+        all.readers.push(feature.clone());
+        all.writers.push(feature);
+    }
+    let mut all = Registry::default();
     macro_rules! each {
-        ($($label:ident => $feature:ty,)+) => { $(
-            all.push(Box::new(Of::<$feature>::new(stringify!($label))));
-        )+ };
+        (writer $label:ident, $feature:ty) => {
+            writer::<$feature>(stringify!($label), &mut all);
+        };
+        (reader $label:ident, $feature:ty) => {
+            // Adding a command must bring the writer checks with it.
+            const _: fn(<$feature as FeatureDef>::Command) -> ! = |command| match command {};
+            let reader = Adapter::<$feature, ()>::new(stringify!($label));
+            all.readers.push(Rc::new(reader));
+        };
+        ($($role:ident $label:ident => $feature:ty,)+) => {{
+            let builtins = lalia_node::builtin_features();
+            let labels: Vec<_> = builtins.iter().map(|f| f.label).collect();
+            assert_eq!(labels, [$(FeatureLabel::$label),+]);
+            $(
+                assert_eq!(<$feature>::LABEL, FeatureLabel::$label);
+                each!($role $label, $feature);
+            )+
+        }};
     }
     builtin!(each);
-    probes!(add, &mut all);
+    probes!(writer, &mut all);
     all
 }
 
 /// The first page of the feature of this item, in its chat.
 pub fn first_page(node: &Node, item: &Key) -> WindowPage {
-    let all = registered();
+    let all = registered().readers;
     let feature = all.iter().find(|f| f.ops().label == item.1).unwrap();
     feature.window(node, item.0)
 }
 
 /// What the store of every device in these histories can show.
 pub fn ops() -> Vec<FeatureOps> {
-    registered().iter().map(|f| f.ops()).collect()
+    registered().readers.iter().map(|f| f.ops()).collect()
 }
 
 impl Kit {
@@ -1916,7 +1967,19 @@ fn reference_cells(name: &str, rule: &CommandRule, cells: &mut Vec<String>) {
 
 /// Reject impossible requirements before running any histories.
 pub fn check_commands() {
-    for f in registered() {
+    let all = registered();
+    let vectors = later::all();
+    for name in all.read_only() {
+        let mut found = BTreeSet::new();
+        for &(_, vector) in vectors.iter().filter(|(feature, _)| *feature == name) {
+            assert!(
+                !vector.is_empty() && found.insert(vector),
+                "{name}: bad delivery vector {vector}"
+            );
+        }
+        assert!(!found.is_empty(), "{name}: no delivery vectors");
+    }
+    for f in all.writers {
         let name = f.name();
         let commands = f.commands();
         assert!(!commands.is_empty(), "{name}: no command producer");
@@ -2029,7 +2092,12 @@ pub fn required() -> Vec<String> {
     .collect();
     let later = later::all().into_iter();
     cells.extend(later.map(|(name, command)| format!("{name} {command} received")));
-    for f in registered() {
+    cells.extend(previews::REQUIRED.map(str::to_owned));
+    let all = registered();
+    for name in all.read_only() {
+        cells.extend(["older", "checked"].map(|cell| format!("{name} {cell}")));
+    }
+    for f in all.writers {
         let name = f.name();
         cells.extend(["older", "tie"].map(|cell| format!("{name} {cell}")));
         // Personal has no Creates.
@@ -2062,12 +2130,16 @@ pub fn required() -> Vec<String> {
 
 /// The part of a history that belongs to the features.
 pub struct Kit {
-    features: Vec<Box<dyn Feature>>,
+    readers: Vec<Rc<dyn Feature>>,
+    // The subset that can issue commands, in generator order.
+    features: Vec<Rc<dyn Commands>>,
     // Drawn before the history starts. With none, each write is a new post.
     picks: Vec<Pick>,
     // Which of these writes let the core make the event id.
     made: Vec<bool>,
     facts: Facts,
+    // Unlike a window, a preview names exact signed originals.
+    app_ids: BTreeMap<Id, EntryHash>,
     stamps: BTreeMap<Id, i64>,
     // Selects the device and the feature that it lacks.
     older: Pick,
@@ -2106,11 +2178,14 @@ pub struct Kit {
 
 impl Default for Kit {
     fn default() -> Self {
+        let Registry { readers, writers } = registered();
         Self {
-            features: registered(),
+            readers,
+            features: writers,
             picks: vec![Pick(0)],
             made: vec![false],
             facts: Facts::new(),
+            app_ids: BTreeMap::new(),
             stamps: BTreeMap::new(),
             older: Pick(0),
             outdated: None,
@@ -2156,7 +2231,7 @@ impl Kit {
 
     // The place of an entry that has a row of its own.
     fn own_place(&self, label: FeatureLabel, payload: &[u8]) -> Option<i64> {
-        let feature = self.features.iter().find(|f| f.ops().label == label);
+        let feature = self.readers.iter().find(|f| f.ops().label == label);
         feature.unwrap().own_row(payload).map(|(_, at)| at)
     }
 
@@ -2165,6 +2240,11 @@ impl Kit {
         let label = fact.item.as_ref().map(|item| item.1);
         let mut features = self.features.iter();
         features.any(|f| Some(f.ops().label) == label && f.names_version())
+    }
+
+    /// A restored device can only repeat a command of a registered writer.
+    pub fn has_writer(&self, written: &Written) -> bool {
+        self.features.iter().any(|f| f.name() == written.feature)
     }
 
     /// Did the core make this event id?
@@ -2300,7 +2380,7 @@ impl Kit {
         }
     }
 
-    /// The features that both devices know, in a room of one of these kinds.
+    /// The writers both devices know that can change a common item.
     pub fn common(&self, [p, q]: [&Peer; 2], home: bool) -> Vec<FeatureLabel> {
         let authors = [p, q].map(|p| fixture_author(p.node.device_id()));
         let [p, q] = [p, q].map(|p| Version::of(p).known);
@@ -2366,6 +2446,10 @@ impl Kit {
         let home = !rooms.contains(&a);
         if let Ask::Later(pick, over) = ask {
             return Some(self.later(pick, over, p, (a, id), home).await);
+        }
+        if let Ask::App(operation) = ask {
+            assert!(!home && !made);
+            return Some(self.app_entry(p, (a, id), operation).await);
         }
         let version = Version::of(p);
         let able: Vec<_> = (self.features.iter())
@@ -2446,7 +2530,7 @@ impl Kit {
                 let pick = preferred.unwrap_or(pick);
                 feature.change(pick, item, stamp, place).await
             }
-            Ask::Later(..) => unreachable!("written above"),
+            Ask::Later(..) | Ask::App(_) => unreachable!("written above"),
         };
         if let Some(cell) = refused {
             self.seen.count(cell);
@@ -2594,7 +2678,10 @@ impl Kit {
     }
 
     /// Two signed entries have the event of `w`, which wins.
-    pub fn contest(&mut self, w: &Written, loser: (EntryHash, Written)) {
+    pub fn contest(&mut self, hash: EntryHash, w: &Written, loser: (EntryHash, Written)) {
+        if let Some(winner) = self.app_ids.get_mut(&w.fact.id) {
+            *winner = hash;
+        }
         self.stamps.insert(w.fact.id, w.stamp);
         self.facts.insert(w.fact.id, w.fact.clone());
         assert!(self.losers.insert(loser.0, loser.1).is_none());
@@ -2606,6 +2693,9 @@ impl Kit {
     pub fn uncontest(&mut self, gone: EntryHash, kept: EntryHash) -> Option<Written> {
         self.losers.remove(&gone);
         let w = self.losers.remove(&kept)?;
+        if let Some(winner) = self.app_ids.get_mut(&w.fact.id) {
+            *winner = kept;
+        }
         self.stamps.insert(w.fact.id, w.stamp);
         self.facts.insert(w.fact.id, w.fact.clone());
         Some(w)
@@ -2614,6 +2704,7 @@ impl Kit {
     /// Nobody has this entry any more.
     pub fn forget(&mut self, id: Id) {
         assert!(self.facts.remove(&id).is_some());
+        self.app_ids.remove(&id);
         self.stamps.remove(&id);
     }
 
@@ -2669,14 +2760,13 @@ impl Kit {
 
     /// The first page of every feature that this device knows.
     pub fn pages(&self, p: &Peer, a: AudienceId) -> BTreeMap<FeatureLabel, WindowPage> {
-        (self.features.iter().map(|f| (f, f.ops().label)))
+        (self.readers.iter().map(|f| (f, f.ops().label)))
             .filter(|(_, label)| p.core.features.iter().any(|f| f.label == *label))
             .map(|(f, label)| (label, f.window(&p.node, a)))
             .collect()
     }
 
-    /// The places of each feature in `a` that this device holds, read or not,
-    /// and one of its new items there.
+    /// The places held in `a` for each writer, and a new item it can copy.
     pub fn places(
         &self,
         p: &Peer,
@@ -2697,8 +2787,10 @@ impl Kit {
         let mut all = BTreeMap::<_, (Vec<_>, Option<_>)>::new();
         for ((key, _), entries) in items {
             // The entry that the row names also places it.
-            let feature = self.features.iter().find(|f| f.ops().label == key.1);
-            let Some(name) = feature.unwrap().primary(&entries) else {
+            let Some(feature) = self.features.iter().find(|f| f.ops().label == key.1) else {
+                continue;
+            };
+            let Some(name) = feature.primary(&entries) else {
                 continue;
             };
             let (place, _) = entries.iter().find(|(_, e)| e.id.1 == name).unwrap();
@@ -2726,7 +2818,7 @@ impl Kit {
     /// versions of contested events that count here now.
     pub fn stands_for(&self, p: &Peer, id: Id, counting: &BTreeSet<EntryHash>) -> Option<Key> {
         let item = self.facts[&id].item.as_ref()?;
-        let feature = self.features.iter().find(|f| f.ops().label == item.1);
+        let feature = self.readers.iter().find(|f| f.ops().label == item.1);
         // Nobody can read it.
         if item.2.is_empty() {
             return None;
@@ -2928,7 +3020,7 @@ impl Kit {
         let local = fixture_author(p.node.device_id());
         let mut unread = Unread::new();
         for f in self
-            .features
+            .readers
             .iter()
             .filter(|f| version.known.contains(&f.ops().label))
         {
@@ -2949,6 +3041,7 @@ impl Kit {
                 "{:?} does not have what was written in {a:?}",
                 p.node.device_id()
             );
+            self.check_previews(&p.node, a, locked);
         }
         // A device that lost access to its settings stops applying them.
         let trust = p.node.trust().unwrap();
@@ -3082,7 +3175,7 @@ impl Kit {
     /// The files that this device shows, by item.
     fn named(&self, p: &Peer, device: &Device) -> BTreeMap<Key, Vec<AttachmentRef>> {
         let known = Version::of(p).known;
-        (self.features.iter())
+        (self.readers.iter())
             .filter(|f| known.contains(&f.ops().label))
             .flat_map(|f| f.names(device))
             .filter(|(key, _)| device.ready(key.0))
@@ -3139,6 +3232,23 @@ impl Kit {
                 continue;
             }
             let cell = |what| format!("{} {} {what}", w.feature, w.command);
+            let Some(feature) = self.features.iter().find(|f| f.name() == w.feature) else {
+                // A reader vector has no command. Check the actual delivery
+                // before crediting it, independently of the window check.
+                let reader = self.readers.iter().find(|f| f.name() == w.feature).unwrap();
+                let entries = &device.saved.entries;
+                let entry = entries
+                    .iter()
+                    .find(|e| (e.chat, e.id) == w.fact.id)
+                    .unwrap();
+                if device.damaged.contains(&entry.nr.cast_signed()) {
+                    continue;
+                }
+                assert_eq!(entry.feature, reader.ops().label, "{}", cell("received"));
+                assert_eq!(entry.payload, w.fact.value, "{}", cell("received"));
+                self.seen.count(cell("received"));
+                continue;
+            };
             self.seen.count(cell("received"));
             if matches!(
                 decode(&w.fact.value),
@@ -3156,8 +3266,6 @@ impl Kit {
             let Some(item) = w.fact.item.as_ref() else {
                 continue;
             };
-            let feature = self.features.iter().find(|f| f.name() == w.feature);
-            let feature = feature.unwrap();
             // A Create always comes first. A replaced or unread change cannot count.
             let change = |f: &Fact<Payload>| winners.get(&f.id) == Some(&f) && !makes_item(f);
             let tied = !item.2.is_empty()

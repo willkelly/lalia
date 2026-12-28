@@ -691,14 +691,28 @@ fn a_profile_that_cannot_come_back_stays_as_it_is() {
     }
 }
 
-/// The search is the only reader, and it reads on a connection of its own. No
-/// file is moved while that is open, also if another search began after it.
+fn damage_keys(database: &Path) -> [Vec<u8>; 2] {
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch(
+        "PRAGMA writable_schema=ON;
+         UPDATE sqlite_schema SET rootpage=1000000 WHERE name='sender_keys_store';
+         PRAGMA schema_version=1000000;",
+    )
+    .unwrap();
+    drop(db);
+    let main = std::fs::read(database).unwrap();
+    let wal = std::fs::read(database.with_extension("sqlite3-wal")).unwrap();
+    assert!(!wal.is_empty());
+    [main, wal]
+}
+
+/// The search reads on a connection of its own. No file is moved while
+/// that is open, also if another search began after it.
 #[test]
 fn damage_that_a_search_finds_leads_to_the_question() {
     let dir = tempfile::tempdir().unwrap();
     profile::write(dir.path());
     let ada = dir.path().join("ada");
-    let ada_dir = ada.to_str().unwrap().to_owned();
     let person = Person::open(&ada);
     let (id, database) = (person.id, ada.join("lalia.sqlite3"));
     let ask = |number| {
@@ -714,15 +728,7 @@ fn damage_that_a_search_finds_leads_to_the_question() {
     };
     let run = tokio::runtime::Runtime::new().unwrap();
     assert!(!run.block_on(ask(1)).unwrap().hits.is_empty());
-    let db = rusqlite::Connection::open(&database).unwrap();
-    db.execute_batch(
-        "PRAGMA writable_schema=ON;
-         UPDATE sqlite_schema SET rootpage=1000000 WHERE name='sender_keys_store';
-         PRAGMA schema_version=1000000;",
-    )
-    .unwrap();
-    drop(db);
-    let before = std::fs::read(&database).unwrap();
+    let before = damage_keys(&database);
     assert!(run.block_on(ask(2)).is_none());
     // The app hears it with its next frame, and closes the session. Until then
     // the person can type on, so another search begins.
@@ -738,25 +744,125 @@ fn damage_that_a_search_finds_leads_to_the_question() {
         std::task::Poll::Ready(later.as_mut().poll(cx).is_ready())
     }));
     close_session(id).unwrap();
-    #[cfg(target_os = "linux")]
-    {
-        let open = std::fs::read_dir("/proc/self/fd").unwrap();
-        let open = open.filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok());
-        let database_files: Vec<_> = open
-            .filter(|file| file.starts_with(&ada) && file.to_string_lossy().contains("sqlite3"))
-            .collect();
-        assert!(database_files.is_empty(), "{database_files:?}");
+    check_set_aside(&ada, before);
+    assert!(run.block_on(later).is_none());
+}
+
+#[test]
+fn an_app_snapshot_must_end_before_the_profile_reopens() {
+    close_with_reader(false);
+}
+
+#[test]
+fn an_app_snapshot_must_end_before_the_profile_is_set_aside() {
+    close_with_reader(true);
+}
+
+fn close_with_reader(damaged: bool) {
+    use lalia_node::sync::Ended;
+    use lalia_node::sync::app_reader::observe::Step;
+    use lalia_proto::app::Root;
+    use lalia_proto::ids::{AudienceId, EntryHash, EventId};
+    use std::sync::mpsc;
+
+    let dir = tempfile::tempdir().unwrap();
+    profile::write(dir.path());
+    let ada = dir.path().join("ada");
+    let mut person = Person::open(&ada);
+    let chat = person.watch().channels.default_chat_id_hex;
+    let node = session_node(person.id).unwrap();
+    let root = Root {
+        audience: AudienceId::from_bytes(hex::decode(chat).unwrap().try_into().unwrap()),
+        device: node.device_id(),
+        event: EventId::from_bytes([0; 16]),
+        hash: EntryHash::from_bytes([0; 32]),
+    };
+    let (ready, held) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let reader = node.clone();
+    // An external thread has no task of its own in the node's runtime.
+    let reading = std::thread::spawn(move || {
+        reader.app_preview_observed(root.audience, root, |step| {
+            if step == Step::Root {
+                ready.send(()).unwrap();
+                return resume.recv().is_ok();
+            }
+            true
+        })
+    });
+    held.recv().unwrap();
+    let before = damaged.then(|| damage_keys(&ada.join("lalia.sqlite3")));
+    if damaged {
+        assert!(node.app_preview(root.audience, root).is_err());
+        assert_eq!(node.ended(), Some(Ended::Unreadable));
+    } else {
+        assert!(node.app_preview(root.audience, root).is_ok());
+        assert_eq!(node.ended(), None);
     }
+    stop_session(person.id).unwrap();
+    // Only the session close can start shutdown. A separate call to
+    // node.shutdown() here would mask a close that forgot to wait.
+    let (finished, mut closed) = tokio::sync::oneshot::channel();
+    let id = person.id;
+    let closing = std::thread::spawn(move || {
+        let result = close_session(id);
+        finished.send(()).ok();
+        result
+    });
+    let readers = wait(async {
+        tokio::select! {
+            biased;
+            _ = &mut closed => 0,
+            count = node.remaining_readers() => count,
+        }
+    });
+    assert_eq!(readers, 1, "external reader missing");
+    let attempt = go_on_without_database(ada.to_str().unwrap().into());
+    assert!(matches!(attempt, Err(ApiError::ProfileInUse)));
+    release.send(()).unwrap();
+    closing.join().unwrap().unwrap();
+    assert!(reading.join().unwrap().is_err());
+    if let Some(before) = before {
+        // Unreadable stores must close even with a retained node.
+        check_set_aside(&ada, before);
+    } else {
+        // A healthy node retains its query-only connection until the
+        // last handle goes away (CoreStore::release_writer).
+        drop(node);
+        #[cfg(target_os = "linux")]
+        check_closed(&ada);
+        close_session(Person::open(&ada).id).unwrap();
+    }
+}
+
+fn check_set_aside(ada: &Path, before: [Vec<u8>; 2]) {
+    let ada_dir = ada.to_str().unwrap().to_owned();
+    let database = ada.join("lalia.sqlite3");
+    #[cfg(target_os = "linux")]
+    check_closed(ada);
     let start = start_session(ada_dir.clone(), true).unwrap();
     assert_eq!(start.state, StartStateDto::DatabaseUnreadable);
     let after = go_on_without_database(ada_dir).unwrap();
     assert_eq!(after.state, StartStateDto::DatabaseLost);
     assert!(!database.exists());
-    let kept = std::fs::read_dir(&ada).unwrap().map(Result::unwrap);
+    assert!(!ada.join("lalia.sqlite3-wal").exists());
+    let kept = std::fs::read_dir(ada).unwrap().map(Result::unwrap);
     let mut kept = kept.map(|entry| entry.path().join("lalia.sqlite3"));
     let moved = kept.find(|file| file.exists()).expect("a kept copy");
-    assert_eq!(std::fs::read(moved).unwrap(), before);
-    assert!(run.block_on(later).is_none());
+    for (suffix, bytes) in ["sqlite3", "sqlite3-wal"].into_iter().zip(before) {
+        let saved = std::fs::read(moved.with_extension(suffix)).unwrap();
+        assert!(saved == bytes, "changed {suffix} while setting it aside");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_closed(ada: &Path) {
+    let open = std::fs::read_dir("/proc/self/fd").unwrap();
+    let open = open.filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok());
+    let database_files: Vec<_> = open
+        .filter(|file| file.starts_with(ada) && file.to_string_lossy().contains("sqlite3"))
+        .collect();
+    assert!(database_files.is_empty(), "{database_files:?}");
 }
 
 /// "Continue" could not do its work. Nothing is gone, and the next start asks

@@ -601,3 +601,49 @@ impl voice::App {
             .unwrap();
     }
 }
+
+#[test]
+fn a_viewer_hears_each_new_app_sound_with_or_without_silence_between() {
+    use voice::Act::{Join, Screen};
+
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut seen = Seen::default();
+            let mut streams = BTreeSet::new();
+            h.connect().await;
+            h.drain(0).await;
+            for (i, act) in [
+                (0, Join((Channel, None))),
+                (1, Join((Channel, None))),
+                (0, Screen(Act::Share)),
+                (0, Screen(Act::Pick)),
+                (1, Screen(Act::Watch(0))),
+                (0, Screen(Act::Sound(Some(0)))),
+                (0, Screen(Act::Plays(true))),
+                (0, Screen(Act::Sound(None))),
+                (0, Screen(Act::Sound(Some(0)))),
+                (0, Screen(Act::Plays(true))),
+                // A new choice also replaces the stream without a silent interval.
+                (0, Screen(Act::Sound(Some(1)))),
+                (0, Screen(Act::Plays(true))),
+                (0, Screen(Act::Stop)),
+            ] {
+                h.act_voice(i, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+                if let Screen(Act::Plays(true)) = act {
+                    // Each Plays sends a fresh word. The worker keeps the last one even on Stop.
+                    let viewer = h.peers[1].voice.worker.as_ref().unwrap();
+                    let heard = viewer.heard.borrow();
+                    assert_eq!(heard.word, Some(h.said));
+                    assert!(streams.insert(heard.app_stream.unwrap()), "reused stream");
+                }
+            }
+            h.disconnect(&mut Trace::default()).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}

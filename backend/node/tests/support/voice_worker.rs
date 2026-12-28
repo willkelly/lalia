@@ -24,6 +24,8 @@ pub struct Heard {
     pub ended: bool,
     /// Whose shared app I can hear now, and how loud.
     pub app: Option<([u8; 32], u8)>,
+    /// The playback stream the viewer bound for this sound.
+    pub app_stream: Option<Serial>,
     /// What it said last.
     pub word: Option<u32>,
     /// So many acts are over, and the node knows of a lost speaker.
@@ -33,11 +35,12 @@ pub struct Heard {
 #[derive(Debug)]
 pub enum Act {
     /// Also while the microphone is closed, as a late packet would.
-    Speak(u32, Vec<u8>),
+    Speak(u32, Vec<u8>, i64),
     /// The microphone runs, or it broke off.
     Mic(Microphone),
     LoseSpeaker {
         chosen: bool,
+        input: bool,
     },
     /// It played for one more second.
     Second,
@@ -65,6 +68,7 @@ struct Device {
     route: Route,
     call: Option<Serial>,
     output: DeviceOutput,
+    speaker_only: bool,
     request: Option<Serial>,
     open: bool,
     /// The request came while there was no speaker.
@@ -94,6 +98,7 @@ impl Worker {
             route,
             call: None,
             output: DeviceOutput::default(),
+            speaker_only: false,
             request: None,
             open: false,
             waits: false,
@@ -134,11 +139,14 @@ impl Worker {
                 }
                 tx.send_if_modified(|heard| {
                     let before = (heard.mic, heard.acted, heard.app, heard.word);
+                    let stream = device.app.as_ref().map(|app| app.stream);
+                    let changed = heard.app_stream != stream;
+                    heard.app_stream = stream;
                     let mic = device.request.filter(|_| device.open);
                     (heard.mic, heard.acted) = (mic.map(Serial::get), acted);
                     heard.app = device.app.as_ref().map(|app| app.of);
                     heard.word = device.word;
-                    before != (heard.mic, heard.acted, heard.app, heard.word)
+                    changed || before != (heard.mic, heard.acted, heard.app, heard.word)
                 });
             }
             tx.send_modify(|heard| {
@@ -198,15 +206,19 @@ impl Device {
         assert_eq!(self.call, Some(frame.generation));
         match frame.message {
             Message::Revalidate(token) => {
-                if self.output.revalidate(token) && self.output.ready(Some(token)) {
-                    let (recovery, route) = (Some(token), self.route);
-                    self.say(Message::Ready { recovery, route }).await;
-                    if std::mem::take(&mut self.waits) {
-                        self.answer().await;
-                    }
+                // The history waits for each loss before causing another.
+                assert!(self.output.revalidate(token));
+                assert!(self.output.ready(Some(token)));
+                self.speaker_only = false;
+                let (recovery, route) = (Some(token), self.route);
+                self.say(Message::Ready { recovery, route }).await;
+                if std::mem::take(&mut self.waits) {
+                    self.answer().await;
                 }
             }
             Message::Prepare { request, .. } => {
+                // Only Prepare can give the worker another request or deadline.
+                assert!(!self.speaker_only);
                 assert!(!self.open);
                 assert!(self.request.is_none_or(|before| before < request));
                 self.request = Some(request);
@@ -216,6 +228,7 @@ impl Device {
                 }
             }
             Message::Gate { request, open } => {
+                assert!(!self.speaker_only);
                 if self.request == Some(request) {
                     self.open = open;
                     self.waits &= open;
@@ -279,10 +292,15 @@ impl Device {
 
     async fn act(&mut self, act: Act) {
         match act {
-            Act::Speak(sequence, opus) => {
+            Act::Speak(sequence, opus, first_us) => {
                 if let Some(request) = self.request {
                     let packet = Packet::new(sequence, &opus).unwrap();
-                    self.say(Message::Encoded { request, packet }).await;
+                    self.say(Message::Encoded {
+                        request,
+                        first_us,
+                        packet,
+                    })
+                    .await;
                 }
             }
             Act::Mic(state) => {
@@ -292,12 +310,20 @@ impl Device {
                 }
             }
             Act::Second => self.say(Message::Second).await,
-            Act::LoseSpeaker { chosen } => {
+            Act::LoseSpeaker { chosen, input } => {
                 self.streams.clear();
                 self.app = None;
-                self.open = false;
+                self.speaker_only = !input;
+                if input {
+                    self.open = false;
+                }
                 let loss = self.output.lost().unwrap();
-                self.say(Message::OutputLost { loss, chosen }).await;
+                self.say(Message::OutputLost {
+                    loss,
+                    chosen,
+                    input,
+                })
+                .await;
             }
         }
     }
@@ -318,7 +344,7 @@ impl Device {
                 |at: usize| u32::from_be_bytes(packet.opus()[at..at + 4].try_into().unwrap());
             assert_eq!(packet.opus().len(), lalia_voice::SHARED);
             let choice = *app.choice.get_or_insert(word(0));
-            assert_eq!(choice, word(0), "of another choice");
+            assert_eq!(choice, word(0), "reused stream {stream} for another choice");
             self.word = Some(word(4));
             return None;
         }

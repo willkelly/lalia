@@ -1,5 +1,6 @@
 #include "voice_worker.h"
 
+#include <glib.h>
 #include <glib/gstdio.h>
 #include <opus.h>
 #include <poll.h>
@@ -27,12 +28,14 @@
 #include "voice_devices.h"
 
 // The linker puts these between the worker and what it calls (--wrap). The
-// echo control must be told each block that was played, the same sound in the
-// same order, and get the microphone's sound without a gap or a turn, except
+// echo reference must get each accepted block while enabled, the same sound
+// in the same order. The microphone must have no gap or turn, except
 // where the worker told it of a break. A listener hardly hears a lost block.
 namespace {
 struct Ledger {
-  bool alive = false;
+  bool echo = false;
+  const bool clock_writes = std::getenv("LALIA_TEST_COLD_SINK");
+  gint64 last_write = 0;
   std::optional<std::vector<float>> played;
   size_t told = 0, untold = 0, heard = 0, gaps = 0;
   // What the microphone gave since the last break, and where in it the next
@@ -48,12 +51,11 @@ struct Ledger {
   }
 } ledger;
 
-// Sound that the server had sent when the worker flushed a microphone that was
-// open: it comes after the flush, and is from before it.
+// Sound already on its way when the worker asks for a flush. It arrives
+// before the server's answer and must never reach the processor.
 constexpr float kOld = 0.123f;
 constexpr size_t kOldBlocks = 3;
 struct OnTheWay {
-  const pa_stream* ran = nullptr;
   size_t blocks = 0;
   const std::vector<float> block =
       std::vector<float>(LALIA_VOICE_SAMPLES, kOld);
@@ -65,7 +67,7 @@ bool applied = false;
 // What a test cannot make a sound system do on demand. It comes from below the
 // port, as from libpulse itself.
 struct Planted {
-  enum Break { kDry, kBusy, kHole, kClocks, kBreaks };
+  enum Break { kDry, kBusy, kUntimed, kHole, kBreaks };
   struct Call {
     pa_stream* stream = nullptr;
     pa_stream_notify_cb_t call = nullptr;
@@ -79,9 +81,8 @@ struct Planted {
   // Each break twelve times in the second press.
   const bool breaks = std::getenv("LALIA_TEST_BREAKS");
   int forced = 0, calm = 0, untimed = 0;
-  // In the first press the speaker takes nothing until 100 ms are lost, and a
-  // break falls into that time too. The newest 30 ms wait for it.
-  bool late = breaks, broke_late = false, first = false;
+  // In the first press the speaker takes nothing for 15 microphone blocks.
+  bool late = breaks, hole = false, first = false;
   size_t taken = 0;
   // A microphone that gives 110 ms at once.
   const bool bursts = std::getenv("LALIA_TEST_BURSTS");
@@ -91,9 +92,8 @@ struct Planted {
   bool stands_still() {
     if (stall == 0) return true;
     if (!late || !first) return false;
-    constexpr size_t block = LALIA_VOICE_SAMPLES;
-    if (taken >= 5 * block && !std::exchange(broke_late, true)) overflow();
-    late = taken < 15 * block;
+    late = taken < 15;
+    if (!late) std::fputs("15 blocks before playback\n", stderr);
     return late;
   }
 } planted;
@@ -101,10 +101,10 @@ struct Planted {
 
 extern "C" {
 LaliaApm* __real_lalia_apm_create(bool, bool, bool, float, LaliaNoise*);
-void __real_lalia_apm_destroy(LaliaApm*);
 bool __real_lalia_apm_pause(LaliaApm*);
-bool __real_lalia_apm_render(LaliaApm*, const float*);
-bool __real_lalia_apm_capture(LaliaApm*, int, const float*, float*);
+void __real_lalia_device_echoes(LaliaDevice*, bool);
+void __real_lalia_device_played(LaliaDevice*, const float*);
+bool __real_lalia_apm_capture(LaliaApm*, LaliaDelay, const float*, float*);
 int __real_pa_stream_peek(pa_stream*, const void**, size_t*);
 int __real_pa_stream_drop(pa_stream*);
 size_t __real_pa_stream_readable_size(const pa_stream*);
@@ -122,8 +122,8 @@ void __real_pa_stream_set_overflow_callback(pa_stream*, pa_stream_notify_cb_t,
 pa_operation* __real_pa_stream_cork(pa_stream*, int, pa_stream_success_cb_t,
                                     void*);
 const pa_timing_info* __real_pa_stream_get_timing_info(pa_stream*);
-int32_t __real_lalia_capture_read(LaliaDevice*, const LaliaDeviceState*,
-                                  float[480]);
+bool __real_lalia_device_capture(LaliaDevice*, const LaliaDeviceState*,
+                                 const float*, float, int64_t);
 
 void __wrap_pa_stream_set_underflow_callback(pa_stream* stream,
                                              pa_stream_notify_cb_t call,
@@ -169,10 +169,14 @@ const pa_timing_info* __wrap_pa_stream_get_timing_info(pa_stream* stream) {
   return __real_pa_stream_get_timing_info(stream);
 }
 
-// The speaker asks for my voice: once in each of its blocks.
-int32_t __wrap_lalia_capture_read(LaliaDevice* device,
-                                  const LaliaDeviceState* gate,
-                                  float output[480]) {
+// One block from the microphone, even while the speaker takes nothing.
+bool __wrap_lalia_device_capture(LaliaDevice* device,
+                                 const LaliaDeviceState* gate,
+                                 const float* input, float sure, int64_t first) {
+  if (!__real_lalia_device_capture(device, gate, input, sure, first))
+    return false;
+  ++planted.taken;
+  if (planted.stall > 0) --planted.stall;
   if (planted.breaks && gate->request == 2 && planted.forced < 48 &&
       ++planted.calm == 25) {
     planted.calm = 0;
@@ -183,35 +187,26 @@ int32_t __wrap_lalia_capture_read(LaliaDevice* device,
       case Planted::kBusy:
         planted.overflow();
         break;
-      case Planted::kHole:
+      case Planted::kUntimed:
         planted.untimed = 11;
         break;
-      case Planted::kClocks: {
-        // More than the queue ever holds, so it is not read. Piece by piece
-        // it would never be full: before the speaker asks, old sound goes.
-        const float extra[LALIA_VOICE_SAMPLES]{};
-        lalia_capture_push(device, gate, extra, size_t{1} << 30, 0);
+      case Planted::kHole:
+        planted.hole = true;
         break;
-      }
     }
   }
-  const auto depth = __real_lalia_capture_read(device, gate, output);
-  if (depth > 0 && planted.stall > 0) --planted.stall;
-  return depth;
+  return true;
 }
 
 LaliaApm* __wrap_lalia_apm_create(bool echo, bool noise, bool gain,
                                   float gain_db, LaliaNoise* strong) {
   ledger.anew();
-  auto* apm = __real_lalia_apm_create(echo, noise, gain, gain_db, strong);
-  ledger.alive = apm != nullptr;
-  return apm;
+  return __real_lalia_apm_create(echo, noise, gain, gain_db, strong);
 }
 
-void __wrap_lalia_apm_destroy(LaliaApm* apm) {
-  ledger.alive = false;
-  ledger.played.reset();
-  __real_lalia_apm_destroy(apm);
+void __wrap_lalia_device_echoes(LaliaDevice* device, bool echo) {
+  ledger.echo = echo;
+  __real_lalia_device_echoes(device, echo);
 }
 
 bool __wrap_lalia_apm_pause(LaliaApm* apm) {
@@ -248,29 +243,41 @@ int __wrap_pa_stream_write(pa_stream* stream, const void* data, size_t bytes,
                            pa_seek_mode_t seek) {
   if (ledger.played) ++ledger.untold;
   ledger.played.reset();
-  if (ledger.alive) {
+  if (ledger.echo) {
     const auto* both = static_cast<const float*>(data);
     auto& mono = ledger.played.emplace(bytes / sizeof(float) / 2);
     for (size_t i = 0; i < mono.size(); ++i)
       mono[i] = (both[2 * i] + both[2 * i + 1]) * 0.5f;
   }
-  return __real_pa_stream_write(stream, data, bytes, release, offset, seek);
+  const int status =
+      __real_pa_stream_write(stream, data, bytes, release, offset, seek);
+  if (status == 0 && ledger.clock_writes) {
+    const auto now = g_get_monotonic_time();
+    const auto last = std::exchange(ledger.last_write, now);
+    if (last && now - last > 100000)
+      std::fprintf(stderr,
+                   "Pulse writes: %" G_GINT64_FORMAT " %" G_GINT64_FORMAT "\n",
+                   last, now);
+  }
+  if (status < 0) ledger.played.reset();
+  return status;
 }
 
-bool __wrap_lalia_apm_render(LaliaApm* apm, const float* render) {
+void __wrap_lalia_device_played(LaliaDevice* device, const float* render) {
+  if (!render) return __real_lalia_device_played(device, nullptr);
   ++ledger.told;
   if (!ledger.played ||
       !std::equal(ledger.played->begin(), ledger.played->end(), render,
                   render + LALIA_VOICE_SAMPLES))
     ++ledger.untold;
   ledger.played.reset();
-  return __real_lalia_apm_render(apm, render);
+  __real_lalia_device_played(device, render);
 }
 
 pa_operation* __wrap_pa_stream_flush(pa_stream* stream,
                                      pa_stream_success_cb_t done, void* data) {
   static const bool asked = std::getenv("LALIA_TEST_OLD_SOUND");
-  if (asked && std::exchange(on_the_way.ran, nullptr) == stream) {
+  if (asked) {
     on_the_way.blocks = kOldBlocks;
     std::fputs("Old sound comes\n", stderr);
   }
@@ -300,10 +307,12 @@ int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* bytes) {
     *bytes = on_the_way.block.size() * sizeof(float);
   } else {
     result = __real_pa_stream_peek(stream, data, bytes);
-    on_the_way.ran = stream;
   }
   if (result >= 0 && *data) {
-    planted.taken += *bytes / sizeof(float);
+    if (std::exchange(planted.hole, false)) {
+      *data = nullptr;
+      return result;
+    }
     const auto* sound = static_cast<const float*>(*data);
     ledger.microphone.insert(ledger.microphone.end(), sound,
                              sound + *bytes / sizeof(float));
@@ -311,7 +320,7 @@ int __wrap_pa_stream_peek(pa_stream* stream, const void** data, size_t* bytes) {
   return result;
 }
 
-bool __wrap_lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
+bool __wrap_lalia_apm_capture(LaliaApm* apm, LaliaDelay delay, const float* capture,
                               float* output) {
   constexpr size_t block = LALIA_VOICE_SAMPLES;
   planted.worked_most = std::max(planted.worked_most, ++planted.worked);
@@ -335,15 +344,16 @@ bool __wrap_lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
         after.push_back(at + block);
   }
   ledger.next = std::move(after);
-  return __real_lalia_apm_capture(apm, delay_ms, capture, output);
+  return __real_lalia_apm_capture(apm, delay, capture, output);
 }
 }
 
 static void tell_ledger() {
   std::fprintf(stderr,
-               "Echo control was told %zu played blocks, %zu wrong or missing; "
+               "Echo reference was told %zu played blocks, %zu wrong or missing; "
                "%zu of the microphone, %zu gaps\n",
-               ledger.told, ledger.untold, ledger.heard, ledger.gaps);
+               ledger.told, ledger.untold + ledger.played.has_value(),
+               ledger.heard, ledger.gaps);
   if (planted.bursts)
     std::fprintf(stderr, "Pulse turns: %d\n", planted.worked_most);
 }

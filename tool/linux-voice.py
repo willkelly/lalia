@@ -92,7 +92,7 @@ missed = []
 
 
 def capture(control, media, request, count, *, loop=False, remote=None, asleep=None, at={}, then=2,
-            gaps=False, ran=False):
+            gaps=False, ran=False, times=None):
     send(control, 3, struct.pack(">QB", request, 1))
     previous = None
     encoded = []
@@ -106,24 +106,26 @@ def capture(control, media, request, count, *, loop=False, remote=None, asleep=N
             raise RuntimeError(
                 f"gate {request} interrupted after {len(encoded)} packets: {control.recv(100).hex()}")
         data = read(media, 33)
-        serial, sequence = struct.unpack_from(">QI", data)
+        serial, first, sequence = struct.unpack_from(">QqI", data)
         if serial < request:
             # A partial packet can finish after mute on the other lane.
             continue
-        if (len(data) != 92 or serial != request or
+        if (len(data) != 100 or serial != request or first > time.monotonic_ns() // 1000 or
                 previous is not None and sequence <= previous):
             raise RuntimeError(f"bad encode: {len(data)}, {serial}, "
                                f"{sequence} after {previous}, {len(encoded)} before it")
         if not ran:
             raise RuntimeError("a packet from a microphone that does not run")
+        if times is not None:
+            times.append((serial, sequence, first, time.monotonic_ns() // 1000))
         if previous is not None and sequence != previous + 1 and not (at or gaps):
             holes.append((serial, previous, sequence))
         previous = sequence
-        encoded.append(data[12:])
+        encoded.append(data[20:])
         if len(encoded) in at:
             at[len(encoded)]()
         if loop or remote is not None:
-            payload = data[12:] if loop else remote[len(encoded) - 1]
+            payload = data[20:] if loop else remote[len(encoded) - 1]
             stream = then if len(encoded) > count // 2 else 1
             send(media, 32, struct.pack(">QQI", stream, sequence * 20000, sequence) + payload)
             if len(encoded) == count // 2:
@@ -252,6 +254,7 @@ def breaks(child, control, media, request):
     seed = int(os.environ.get("LALIA_VOICE_SEED", "145"))
     draw = random.Random(seed)
     last = None
+    stale = 0
     runs(control, request)
     for stream in range(100, 250):
         if draw.random() < 0.5:
@@ -260,7 +263,8 @@ def breaks(child, control, media, request):
             child.send_signal(signal.SIGSTOP)
             time.sleep(draw.choice((0.02, 0.05, 0.13, 0.2, 0.4)))
             child.send_signal(signal.SIGCONT)
-        # Ten in order, so it runs again before the next one.
+        # Require ten fresh packets in order, all captured after this break.
+        resumed = time.monotonic_ns() // 1000
         row = came = 0
         while row < 10:
             ready = coming(control, media, 20)
@@ -269,28 +273,40 @@ def breaks(child, control, media, request):
                 raise RuntimeError(f"seed {seed}: the microphone is open, but in round {stream} "
                                    f"{came} packets came, and never ten in order")
             if control in ready:
-                raise RuntimeError(f"seed {seed}: a break ended the press: {control.recv(100).hex()}")
-            serial, sequence = struct.unpack_from(">QI", read(media, 33))
-            if serial != request or last is not None and sequence <= last:
-                raise RuntimeError(f"seed {seed}: wrong packet: {serial}, {sequence} after {last}")
-            row = row + 1 if last is not None and sequence == last + 1 else 1
+                # A standstill can expire sound without ending the press.
+                notice = read(control, 17)
+                if notice != struct.pack(">QB", request, 5):
+                    raise RuntimeError(f"seed {seed}: a break ended the press: {notice.hex()}")
+                stale += 1
+                row = 0
+                continue
+            serial, first, sequence = struct.unpack_from(">QqI", read(media, 33))
+            now = time.monotonic_ns() // 1000
+            if (serial != request or not 0 <= first <= now or
+                    last is not None and sequence <= last):
+                raise RuntimeError(f"seed {seed}: wrong packet: {serial}, {first} at {now}, "
+                                   f"{sequence} after {last}")
+            if first < resumed or now - first >= 300000:
+                row = 0
+            else:
+                row = row + 1 if last is not None and sequence == last + 1 else 1
             last = sequence
         send(control, 5, struct.pack(">Q", stream))
+    print(f"Ten fresh packets after each of 150 breaks; {stale} stale notices.", flush=True)
 
 
 def broken_off(log):
     # The breaks are planted in the last press. On a busy computer an earlier
     # one can have breaks of its own.
     counts = None
-    for counts in re.finditer(r"broke off (\d+) times \(speaker ran dry (\d+), computer busy (\d+), "
-                              r"hole \d+,(?: no times \d+,)? clocks apart (\d+)\)", log):
+    for counts in re.finditer(r"broke off (\d+) times \(computer busy (\d+), hole (\d+)\)", log):
         pass
     print(counts and counts[0], flush=True)
-    # The worker plants each reason twelve times. A standstill of the worker
-    # can take two of them for one.
+    # Twelve overflows and twelve holes. A standstill may coincide with one.
+    # Neither the twelve dry speakers nor the missing times break capture.
     if (counts is None or min(map(int, counts.groups())) < 6
-            or int(counts[1]) < 30):
-        raise RuntimeError("the sound did not break off for every reason")
+            or int(counts[1]) < 20 or int(counts[1]) != int(counts[2]) + int(counts[3])):
+        raise RuntimeError("the microphone did not break off for both reasons")
     # The sum of the call, which people read when somebody's sound is poor.
     presses = [int(n) for n in re.findall(r"voice press broke off (\d+) times", log)]
     calls = re.findall(r"voice call: microphone open for (\d+) s, broke off (\d+) times, "
@@ -300,10 +316,11 @@ def broken_off(log):
         raise RuntimeError(f"the calls do not add up: {calls}, presses {presses}")
     if not any(0 < int(most) <= int(lost) and int(seconds) for seconds, _, lost, most, _ in calls):
         raise RuntimeError(f"no call says how long and how much: {calls}")
-    # The speaker starts 100 ms late in the first press. That is no break.
-    late = re.search(r"voice press: .*\((\d+) thrown away\)", log)
-    if not late or int(late[1]) < 10 or max(int(call[4]) for call in calls) < 100:
-        raise RuntimeError(f"nobody says what a late speaker cost: {late and late[0]}, {calls}")
+    # The first packet leaves while the speaker is still stopped.
+    press = re.search(r"voice press: .*", log)
+    late = log.find("15 blocks before playback")
+    if not press or press.start() >= late or "thrown away" in press[0] or "no packet" in press[0]:
+        raise RuntimeError(f"capture waited for playback: {press and press[0]}, {late}")
     # Between them it twelve times hides the delay for eleven blocks. That is no
     # break: the last good one stays.
     told = re.findall(r"missing in (\d+) of (\d+) blocks", log)
@@ -477,7 +494,7 @@ def echo_switch(worker, env, audio):
                 send(control, 1)
                 read(control, 16)
                 if "LALIA_TEST_SWITCH" in options:
-                    loss, chosen = struct.unpack(">QB", read(control, 18))
+                    loss, chosen, _ = struct.unpack(">QBB", read(control, 18))
                     if not chosen:
                         raise RuntimeError("the worker hides who chose the speaker")
                     token = struct.pack(">QQ", loss, 4)
@@ -644,49 +661,57 @@ def another_name(worker, env, clip):
                 prepare(control, 1)
                 with player.child(play("mic", voice), env=env):
                     capture(control, media, 1, 200)
-                # It has closed that microphone, so nothing is moved to the new one.
-                next(line for line in child.stderr if b"voice press" in line)
+                next(line for line in child.stderr if line == b"Microphone closed\n")
+                # Let the change race the next Prepare. The worker may hear
+                # about it before, while or after opening the stream.
                 pactl("set-default-source", "another")
-                send(control, 2, struct.pack(">QB", 2, HOLD))
-                while only_a_second(control):
-                    pass
-                head = control.recv(11, socket.MSG_WAITALL | socket.MSG_PEEK)
-                late = head[2] == 18
-                if not late:
-                    if read(control, 17) != struct.pack(">QB", 2, 1):
-                        raise RuntimeError("the other microphone is not there")
+                request = 2
+                send(control, 2, struct.pack(">QB", request, HOLD))
+                answer = read(control, 17)
+                if answer == struct.pack(">QB", request, 1):
                     known = next(line for line in child.stderr if b"Default known: " in line)
                     name = next(line for line in child.stderr if b"Microphone: " in line)
-                    late = name.split()[-1] == b"first"
-                    if not late and known.split()[-1] == b"first":
+                    if name.split()[-1] == b"first":
+                        answer = read(control, 17)
+                    elif known.split()[-1] == b"first":
                         # The worker hears of the change only now, and must stay.
                         then = next(line for line in child.stderr
-                                    if b" stays: another" in line or b"Opens again" in line)
-                        if b"again" in then:
+                                    if b" stays: another" in line or b"Opens again" in line
+                                    or b"Microphone closed" in line)
+                        if b" stays: another" not in then:
                             raise RuntimeError("the worker left the new microphone")
-                if late:
-                    # The server told of the change only after it had opened the
-                    # first one again. That one the worker leaves, and no other.
-                    loss, chosen = struct.unpack(">QB", read(control, 18))
-                    left = next(line for line in child.stderr
-                                if b"Microphone left: " in line or b"Opens again" in line)
-                    if chosen or left.split()[-1] != b"first":
-                        raise RuntimeError(f"the worker did not leave the old microphone: {left}")
-                    token = struct.pack(">QQ", loss, 1)
-                    send(control, 8, token)
-                    if read(control, 16) != token + b"\x01":
-                        raise RuntimeError("no speaker after the other microphone")
-                    prepare(control, 3)
+                if answer == struct.pack(">QB", request, 3):
+                    # Missing ends this press. Playback needs no recovery.
+                    request += 1
+                    prepare(control, request)
                     name = next(line for line in child.stderr if b"Microphone: " in line)
+                elif answer != struct.pack(">QB", request, 1):
+                    raise RuntimeError(f"unexpected microphone reply: {answer.hex()}")
                 if name.split()[-1] != b"another":
                     raise RuntimeError(f"not the system's new microphone: {name}")
+                # This change definitely follows Ready. A grant already on
+                # its way must not start recording through either microphone.
+                pactl("set-default-source", "first")
+                if read(control, 17) != struct.pack(">QB", request, 3):
+                    raise RuntimeError("replaced microphone did not end the press")
+                send(control, 3, struct.pack(">QB", request, 1))
+                rest = Path(env["TMPDIR"]) / "rest.raw"
+                rest.write_bytes(bytes(48000))
+                subprocess.run(play("mic", rest), env=env, check=True)
                 send(control, 9)
                 read(control, 19)
+                while select.select([media], [], [], 0)[0]:
+                    if struct.unpack_from(">Q", read(media, 33))[0] != 1:
+                        raise RuntimeError("a packet after the microphone changed")
             finally:
                 control.close()
                 media.close()
                 if child.wait() != 0:
                     raise RuntimeError("the worker of two microphones failed")
+            tail = child.stderr.read().splitlines()
+            if tail.count(b"Microphone closed") != 1 or any(b"Microphone: " in line for line in tail):
+                raise RuntimeError(f"expected one close and no further opening: {tail}")
+            print(f"Replaced ready microphone {request}: Missing, ignored late grant.", flush=True)
     finally:
         pactl("set-default-source", before)
         for module in modules:
@@ -701,7 +726,7 @@ def interrupt(env, control):
     if not sleeps(env):
         return
     suspend(env, "check", 1)
-    loss, chosen = struct.unpack(">QB", read(control, 18))
+    loss, chosen, _ = struct.unpack(">QBB", read(control, 18))
     if not loss or chosen:
         raise RuntimeError("missing running output loss")
     suspend(env, "check", 0)
@@ -714,12 +739,43 @@ def interrupt(env, control):
 rounds = itertools.count(1)
 
 
+def cold_sink(env, told, times):
+    # A whole run of packets, sampled and received between two successful
+    # writes. A late speaker can no longer be recognised by a late microphone.
+    for request, seq, first, received in times:
+        if not 0 <= received - first < 300_000:
+            raise RuntimeError(f"press {request}, packet {seq} aged {received - first} us")
+    pauses = [(int(a), int(b)) for a, b in re.findall(r"Pulse writes: (\d+) (\d+)", told)
+              if int(b) - int(a) > 1_300_000]
+    if not pauses and not sleeps(env):
+        print("Late speaker: NOT REACHED, no long gap between PipeWire writes.", flush=True)
+        return
+    for start, end in pauses:
+        run = longest = 0
+        previous = None
+        for request, seq, first, received in times:
+            if start <= first and received <= end:
+                run = run + 1 if previous == (request, seq - 1) else 1
+                longest = max(longest, run)
+            else:
+                run = 0
+            previous = request, seq
+        if longest >= 10:
+            print(f"Speaker stood still for {end - start} us: {longest} consecutive fresh packets.", flush=True)
+            return
+    raise RuntimeError(f"no ten fresh packets during a long speaker standstill: {pauses}, {times}")
+
+
 def exercise(worker, env, remote=None, *, served=True, long_buffer=False, underrun=False,
-             late=False, ends=False, bursts=False):
+             late=None, ends=False, bursts=False):
     control, commands = socket.socketpair()
     media, packets = socket.socketpair()
     holes.clear()
     missed.clear()
+    times = None
+    if late == "sink":
+        env = dict(env, LALIA_TEST_COLD_SINK="1")
+        times = []
     # It outlives a round that is cut off from outside.
     logs = Path(os.environ.get("LALIA_VOICE_LOGS", env["TMPDIR"]))
     with open(logs / f"worker-{next(rounds)}.log", "w+b") as log, control, commands, media, packets, subprocess.Popen(
@@ -751,16 +807,15 @@ def exercise(worker, env, remote=None, *, served=True, long_buffer=False, underr
                     if control in ready:
                         raise RuntimeError(f"rebuffer lost its gate: {control.recv(100).hex()}")
                     data = read(media, 33)
-                    request, seq = struct.unpack_from(">QI", data)
-                    if request != 1 or len(data) != 92:
+                    request, _, seq = struct.unpack_from(">QqI", data)
+                    if request != 1 or len(data) != 100:
                         raise RuntimeError("capture request changed across underrun")
                     sequences.append(seq)
                 send(control, 9)
                 read(control, 19)
-                if sequences[10] <= sequences[9] + 1 or sequences[11:] != list(
-                        range(sequences[10] + 1, sequences[10] + 20)):
-                    raise RuntimeError(f"missing fresh priming gap or recovery: {sequences}")
-                print("Playback underrun: same gate, fresh timing and 20 new packets.", flush=True)
+                if sequences != list(range(sequences[0], sequences[0] + 30)):
+                    raise RuntimeError(f"playback underrun interrupted capture: {sequences}")
+                print("Playback underrun: same gate and 30 consecutive packets.", flush=True)
                 return
             if long_buffer:
                 # A corked input ready reply proves the output has run.
@@ -789,24 +844,24 @@ def exercise(worker, env, remote=None, *, served=True, long_buffer=False, underr
                 tail(worker, env, control, media, remote)
                 return
             if late:
-                # A null sink that nobody uses sleeps for up to two seconds
-                # before its next block, and so does its monitor. A press in
-                # that time is late, and that is no failure.
+                # The monitor sleeps with its sink. A separate, running
+                # microphone must keep sending while only the speaker sleeps.
                 rest = Path(env["TMPDIR"]) / "rest.raw"
                 rest.write_bytes(bytes(48000))
-                late = 0
+                slow = 0
                 for request in range(1, 6):
                     prepare(control, request)
                     start = time.monotonic()
-                    capture(control, media, request, 12)
-                    late += time.monotonic() - start > 1.3
+                    capture(control, media, request, 12, times=times)
+                    slow += time.monotonic() - start > 1.3
                     subprocess.run(play("check", rest), env=env, check=True)
                 send(control, 9)
                 read(control, 19)
-                if late:
-                    print(f"Late sound: five presses, {late} of them late.", flush=True)
-                else:
-                    print("Late sound: NOT REACHED, the device never slept.", flush=True)
+                if late == "source":
+                    if slow:
+                        print(f"Late sound: five presses, {slow} of them late.", flush=True)
+                    else:
+                        print("Late sound: NOT REACHED, the device never slept.", flush=True)
                 return
             if remote is not None:
                 echo(worker, env, control, media, remote, child)
@@ -880,8 +935,10 @@ def exercise(worker, env, remote=None, *, served=True, long_buffer=False, underr
                     raise RuntimeError(f"{wrong} of {played} played blocks were told wrong or not at all")
                 if gaps:
                     raise RuntimeError(f"{gaps} gaps in {heard} blocks of the microphone")
+                if times is not None:
+                    cold_sink(env, told, times)
                 if remote is not None and not ends:
-                    print(f"Echo control was told all {played} played blocks, and got "
+                    print(f"Echo reference got all {played} played blocks, and the processor got "
                           f"{heard} of the microphone without a gap.", flush=True)
                     if min(played, heard) < 200:
                         raise RuntimeError("too few blocks to say so")
@@ -934,6 +991,8 @@ class Window:
         self.control, self.media = self.lanes[2 * self.generation:][:2]
         self.generation += 1
         self.request = 0
+        self.way = SPEAK
+        self.release_on_loss = False
         self.menu = None
         self.plays = self.listens = self.talks = False
         self.missing = None
@@ -951,9 +1010,8 @@ class Window:
         self.losses.clear()
         os.write(self.person, what.encode() + b"\n")
 
-    def talk(self):
-        # As the way "When I speak" does: the microphone stays open, and is
-        # opened again after each loss, until it fails.
+    def talk(self, way=SPEAK):
+        self.way = way
         self.talks = True
         self.prepare()
         self.until(lambda: self.listens or self.missing)
@@ -961,19 +1019,25 @@ class Window:
     def prepare(self):
         self.request += 1
         self.listens, self.missing = False, None
-        send(self.control, 2, struct.pack(">QB", self.request, HOLD), self.generation)
+        send(self.control, 2, struct.pack(">QB", self.request, self.way), self.generation)
 
     def press(self, count):
         # The key goes down, and stays down.
         send(self.control, 3, struct.pack(">QB", self.request, 1), self.generation)
+        self.hear(count)
+
+    def hear(self, count, since=0):
+        request = self.request
         end = time.monotonic() + 30
         while count:
+            if self.request != request or not self.listens:
+                raise RuntimeError(f"press {request} interrupted")
             if time.monotonic() > end:
                 raise RuntimeError(f"no sound of press {self.request}: menu {self.menu}")
             ready, _, _ = select.select([self.control, self.media, self.child.stderr], [], [], 1)
             if self.media in ready:
-                serial, = struct.unpack_from(">Q", read(self.media, 33, self.generation))
-                count -= serial == self.request
+                serial, first = struct.unpack_from(">Qq", read(self.media, 33, self.generation))
+                count -= serial == request and first >= since
             else:
                 self.turn()
 
@@ -1010,25 +1074,31 @@ class Window:
         if generation != self.generation:
             raise RuntimeError(f"an answer to join {generation} in {self.generation}")
         if tag == 18:
-            loss, chosen = struct.unpack(">QB", body)
+            loss, chosen, replace = struct.unpack(">QBB", body)
             self.losses.append(bool(chosen))
             if len(self.losses) > 6:
                 raise RuntimeError(f"it does not come to rest: {self.losses}, menu {self.menu}")
             self.recovery += 1
-            self.plays = self.listens = False
-            # A choice counts as a click on a microphone that failed.
-            self.talks |= bool(chosen and self.missing)
-            # The core asks for the next microphone before it allows a speaker.
-            if self.request:
-                send(self.control, 3, struct.pack(">QB", self.request, 0), generation)
-            if self.talks:
-                self.prepare()
+            self.plays = False
+            if self.release_on_loss:
+                self.release_on_loss = False
+                self.quiet()
+            if replace:
+                self.listens = False
+                # A choice counts as a click on a microphone that failed.
+                self.talks |= bool(chosen and self.missing)
+                if self.request:
+                    send(self.control, 3, struct.pack(">QB", self.request, 0), generation)
+                if self.way == HOLD:
+                    self.talks = False
+                elif self.talks:
+                    self.prepare()
             send(self.control, 8, struct.pack(">QQ", loss, self.recovery), generation)
         elif tag == 16:
             self.plays = True
         elif tag == 17:
             request, state = struct.unpack(">QB", body)
-            if request == self.request and state != 2:
+            if request == self.request and state not in (2, 5):
                 self.listens = state == 1
                 self.missing = None if state == 1 else state
                 self.talks = self.listens
@@ -1221,7 +1291,10 @@ def two_choices(worker, env):
         none.touch()
         options = dict(env, LALIA_TEST_NO_SPEAKER=str(none))
         window = Window(worker, options)
-        window.until(lambda: window.menu == "closed")
+        window.until(lambda: window.goes_on() and window.refusals and window.menu == "- -")
+        window.talk(HOLD)
+        window.press(30)
+        window.quiet()
         expect("no speaker opens", (window.refusals, window.losses), (1, []))
         window.end()
         # A call that had one waits for the next, and does not end.
@@ -1385,23 +1458,27 @@ def nothing_before_the_press(worker, env):
     window = Window(worker, dict(env, LALIA_TEST_OLD_SOUND="1"))
     try:
         window.shows("card -")
-        window.talk()
+        window.talk(HOLD)
         window.press(5)
         pactl("set-default-sink", "check")
         window.shows("check -")
-        if window.microphones != ["laptop"] * window.request or window.request < 2:
-            raise RuntimeError(f"not the same microphone: {window.microphones}")
-        window.press(25)
-        window.until(lambda: window.old)
+        window.hear(25, time.monotonic_ns() // 1000)
+        if window.microphones != ["laptop"] or window.request != 1 or window.closed:
+            raise RuntimeError(f"speaker change reopened the microphone: {window.microphones}")
         # The key comes up while the speaker is away.
-        window.talks = False
-        window.closed = 0
+        window.release_on_loss = True
         pactl("set-default-sink", "card")
         window.shows("card -")
-        if window.closed != 1:
+        if window.release_on_loss or window.closed != 1:
             raise RuntimeError("the microphone is open after the key came up")
-        print("A press after the speaker was made anew: no sound from before it, "
-              "and none is recorded after the key.", flush=True)
+        window.talk(HOLD)
+        window.press(25)
+        window.quiet()
+        window.until(lambda: window.closed == 2)
+        if window.old != 2 or window.request != 2 or window.microphones != ["laptop"] * 2:
+            raise RuntimeError(f"expected two fresh openings: {window.old}, {window.microphones}")
+        print("One press across a speaker change, release during recovery, "
+              "no earlier sound in either press.", flush=True)
     finally:
         window.end()
         for kind, name in zip(("sink", "source"), before):
@@ -1439,7 +1516,7 @@ def switch_failure(worker, env, when):
                 return
             if read(control, 16) != bytes(16) + b"\x01":
                 raise RuntimeError("missing initial system output")
-            loss, chosen = struct.unpack(">QB", read(control, 18))
+            loss, chosen, _ = struct.unpack(">QBB", read(control, 18))
             if not chosen:
                 raise RuntimeError("the worker hides who chose the speaker")
             if when in ("before", "default", "once"):
@@ -1532,9 +1609,11 @@ def server_gone(worker, env):
                         runs(control, 1)
                         read(media, 33)
                         daemon.communicate("exit\n")
-                        loss, chosen = struct.unpack(">QB", read(control, 18))
-                        if not loss or chosen:
-                            raise RuntimeError("the end of the server is no loss")
+                        if read(control, 17) != struct.pack(">QB", 1, 0):
+                            raise RuntimeError("the server ended without ending the press")
+                        loss, chosen, replace = struct.unpack(">QBB", read(control, 18))
+                        if (loss, chosen, replace) != (1, 0, 1):
+                            raise RuntimeError("the server did not lose both devices")
                         waiting(media)
                         send(control, 8, struct.pack(">QQ", loss, 4))
                         read(control, 19)
@@ -1560,7 +1639,7 @@ def everything(worker, pulse):
     exercise(worker, dict(pulse, PULSE_LATENCY_MSEC="240"), long_buffer=True)
     subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=late"],
                    env=pulse, check=True, stdout=subprocess.DEVNULL)
-    exercise(worker, dict(pulse, PULSE_SOURCE="late.monitor"), late=True)
+    exercise(worker, dict(pulse, PULSE_SOURCE="late.monitor"), late="source")
     # The same with a steady microphone, and a speaker that wakes up
     # late: it was made only after the microphone ran.
     ready = Path(pulse["TMPDIR"]) / "ready.raw"
@@ -1569,7 +1648,7 @@ def everything(worker, pulse):
         subprocess.run(play("mic", ready), env=pulse, check=True)
         subprocess.run(["pactl", "load-module", "module-null-sink", "sink_name=slow"],
                        env=pulse, check=True, stdout=subprocess.DEVNULL)
-        exercise(worker, dict(pulse, PULSE_SINK="slow"), late=True)
+        exercise(worker, dict(pulse, PULSE_SINK="slow"), late="sink")
     exercise(worker, pulse, bursts=True)
     audio = exercise(worker, pulse)
     echo_switch(worker, pulse, audio)

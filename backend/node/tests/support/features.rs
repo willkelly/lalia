@@ -11,6 +11,8 @@ use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "feature_app.rs"]
+pub mod app;
 #[path = "feature_chat.rs"]
 pub mod chat;
 #[path = "feature_notes.rs"]
@@ -646,9 +648,14 @@ macro_rules! probes {
 
 // Check the type list against the composition root on every run.
 macro_rules! builtin {
-    ($each:ident) => {{
-        assert_eq!(lalia_node::builtin_features().iter().map(|f|f.label).collect::<Vec<_>>(),[FeatureLabel::Chat,FeatureLabel::Folders,FeatureLabel::Notes,FeatureLabel::Personal]);
-        $each!(Chat => ChatFeature, Folders => lalia_node::FoldersFeature, Notes => lalia_node::NotesFeature, Personal => lalia_node::PersonalFeature,);
-    }};
+    ($each:ident) => {
+        $each! {
+            writer Chat => ChatFeature,
+            writer Folders => lalia_node::FoldersFeature,
+            writer Notes => lalia_node::NotesFeature,
+            writer Personal => lalia_node::PersonalFeature,
+            reader App => lalia_node::AppFeature,
+        }
+    };
 }
 pub(crate) use {builtin, probes};

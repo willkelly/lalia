@@ -1,12 +1,12 @@
 //! The worker's side of its two lines. One owner serializes
-//! dispatch, asynchronous device completions and the render clock. Device
+//! dispatch, asynchronous completions, capture and playback. Device
 //! callbacks carry a copy of State from when the operation started.
 use super::*;
-use crate::capture;
 use crate::line::{Lent, Line};
+use crate::reference::{OPEN, Reference};
 use crate::wire::{
-    self, DeviceOutput, Frame, Kind, Lane, Message, Microphone, Outbox, Reader, Recovery, Route,
-    Way,
+    self, DeviceOutput, Frame, Kind, Lane, Message, Microphone, Outbox, PAST, Reader, Recovery,
+    Route, Way,
 };
 use std::{
     collections::VecDeque,
@@ -26,7 +26,7 @@ struct State {
     request: u64,
     live: bool,
     capture: bool,
-    /// Packets with my voice go out now.
+    /// The worker is encoding my voice. Only the node sees the transport.
     sending: bool,
 }
 
@@ -50,15 +50,16 @@ const SPEAKS: u64 = 14_400;
 const SECOND: u64 = 48_000;
 
 struct Device {
+    micros: Option<extern "C" fn() -> i64>,
     control: Lent,
     media: Lent,
     commands: Reader,
     packets: Reader,
-    responses: Outbox<(Serial, Serial)>,
+    responses: Outbox<(Serial, Serial, i64)>,
     newest: u64,
     last_stream: u64,
     call: Option<Active>,
-    echoes: bool,
+    reference: Option<Reference>,
     positional: bool,
     /// How sure the detector must be, from 0 to 1.
     sure: f32,
@@ -72,22 +73,25 @@ struct Active {
     loss: u64,
     route: Route,
     granted: bool,
-    input: Option<Box<capture::Capture>>,
     way: Way,
+    deadline_us: Option<i64>,
     /// Its first sound has come.
     runs: bool,
+    /// Already reported a run of expired packets.
+    stale: bool,
+    /// First sample of the next microphone block, across all presses.
+    captured: u64,
+    /// At most one processed block for ducking. Never a source for encoding.
+    local: Option<[f32; BLOCK]>,
     ear: Ear,
     sending: bool,
     /// The newest packets that were not sent, because I was silent.
-    past: VecDeque<wire::Packet>,
+    past: VecDeque<(i64, wire::Packet)>,
+    /// First sample of the half-packet in the encoder.
+    first_us: Option<i64>,
     /// Where the speaker was when a packet came, and since when, in us.
     stands: (u64, u64),
 }
-
-/// The ear knows of a word only when it has begun. Then so many packets from
-/// before go out as well, at once. The listener skips the silent ones among
-/// them, and catches up with the rest in my first pause.
-const PAST: usize = 7;
 
 /// Whether I speak.
 #[derive(Default)]
@@ -118,12 +122,27 @@ fn invalid() -> io::Error {
 impl Active {
     /// The microphone is closed, or its sound broke off.
     fn retire(&mut self) {
-        self.input = None;
+        self.deadline_us = None;
         self.granted = false;
         self.runs = false;
+        self.stale = false;
+        self.local = None;
         self.ear = Ear::default();
         self.sending = false;
         self.past.clear();
+        self.first_us = None;
+    }
+
+    fn close_gate(&mut self) {
+        self.retire();
+        // Burn even a still-opening request. A late grant cannot reopen it.
+        let request = self.engine.request;
+        lalia_voice_gate(
+            Some(&mut self.engine),
+            self.generation.get(),
+            request,
+            false,
+        );
     }
 
     fn request(&self) -> Option<Serial> {
@@ -134,7 +153,7 @@ impl Active {
     }
 
     fn permit(&self) -> Option<(Serial, Serial)> {
-        if self.output.live() && matches!(self.engine.mic, Mic::Open(_)) {
+        if matches!(self.engine.mic, Mic::Open(_)) {
             Some((self.generation, self.request()?))
         } else {
             None
@@ -169,7 +188,23 @@ impl Active {
     }
 }
 
+fn expired(micros: Option<extern "C" fn() -> i64>, deadline_us: Option<i64>) -> bool {
+    deadline_us.is_some_and(|end| {
+        let now = micros.map_or(-1, |read| read());
+        now < 0 || !(1..=wire::GLOBAL_HOLD_US).contains(&end.saturating_sub(now))
+    })
+}
+
 impl Device {
+    fn expire(&mut self) {
+        if let Some(call) = &mut self.call
+            && expired(self.micros, call.deadline_us)
+        {
+            self.responses.purge();
+            call.close_gate();
+        }
+    }
+
     fn state(&self) -> State {
         let mut state = State::default();
         if let Some(call) = &self.call {
@@ -213,12 +248,16 @@ impl Device {
                 loss: 0,
                 route: Route::ListenOnly,
                 granted: false,
-                input: None,
                 way: Way::Hold,
+                deadline_us: None,
                 runs: false,
+                stale: false,
+                captured: 0,
+                local: None,
                 ear: Ear::default(),
                 sending: false,
                 past: VecDeque::with_capacity(PAST),
+                first_us: None,
                 stands: (0, 0),
             });
             return Ok(());
@@ -260,9 +299,12 @@ impl Device {
                     return Err(invalid());
                 }
             }
-            // Also while there is no speaker: it opens when the speaker runs, and
-            // the worker sees whether an open microphone is still wanted.
-            Message::Prepare { request, way } => {
+            // A microphone can start before the speaker.
+            Message::Prepare {
+                request,
+                way,
+                deadline_us,
+            } => {
                 if request.get() <= call.engine.request {
                     return Ok(());
                 }
@@ -271,22 +313,35 @@ impl Device {
                 }
                 call.retire();
                 call.way = way;
-                if call.output.live() && call.route == Route::ListenOnly {
+                call.deadline_us = deadline_us;
+                if expired(self.micros, deadline_us) {
+                    call.close_gate();
+                } else if call.output.live() && call.route == Route::ListenOnly {
                     self.mic(Microphone::Missing)?;
                 }
             }
             Message::Gate { request, open } if call.request() == Some(request) => {
-                if !open {
+                if !open || expired(self.micros, call.deadline_us) {
                     self.responses.purge();
-                    call.retire();
-                    lalia_voice_gate(Some(&mut call.engine), g, request.get(), false);
+                    call.close_gate();
                 } else if call.granted && matches!(call.engine.mic, Mic::Prepared) {
                     if lalia_voice_gate(Some(&mut call.engine), g, request.get(), true) {
                         self.responses.capture(generation, request)?;
-                        call.input = Some(capture::create());
                     } else {
                         self.failed(request, Microphone::Failed)?;
                     }
+                }
+            }
+            Message::Rate {
+                request,
+                rate,
+                loss,
+            } if call.permit() == Some((generation, request)) => {
+                let Mic::Open(encoder) = &mut call.engine.mic else {
+                    return Err(invalid());
+                };
+                if encoder.configure(rate, loss.into()).is_err() {
+                    self.failed(request, Microphone::Failed)?;
                 }
             }
             _ if !call.output.live() => {}
@@ -314,18 +369,6 @@ impl Device {
                 arrival_us,
                 packet,
             } => call.receive(stream, arrival_us, packet),
-            Message::Rate {
-                request,
-                rate,
-                loss,
-            } if call.permit() == Some((generation, request)) => {
-                let Mic::Open(encoder) = &mut call.engine.mic else {
-                    return Err(invalid());
-                };
-                if encoder.configure(rate, loss.into()).is_err() {
-                    self.failed(request, Microphone::Failed)?;
-                }
-            }
             Message::Gate { .. } | Message::Rate { .. } => {}
             _ => return Err(invalid()),
         }
@@ -341,9 +384,12 @@ impl Device {
             let request = call.request().ok_or_else(invalid)?;
             return self.failed(request, Microphone::Failed);
         }
-        call.input = Some(capture::create());
         call.ear = Ear::default();
+        call.local = None;
+        call.sending = false;
+        self.responses.discontinuity();
         call.past.clear();
+        call.first_us = None;
         Ok(())
     }
 
@@ -360,25 +406,25 @@ impl Device {
         Ok(())
     }
 
-    fn lost(&mut self, chosen: bool) -> io::Result<()> {
+    fn lost(&mut self, chosen: bool, input: bool) -> io::Result<()> {
         let call = self.call.as_mut().ok_or_else(invalid)?;
         let loss = call.output.lost().ok_or_else(invalid)?;
         call.loss = loss.get();
-        call.retire();
         call.recovery = None;
-        lalia_voice_route(Some(&mut call.engine), call.generation.get());
-        self.reply(Message::OutputLost { loss, chosen })
+        call.engine.reset_playback();
+        if input {
+            call.close_gate();
+        }
+        self.reply(Message::OutputLost {
+            loss,
+            chosen,
+            input,
+        })
     }
 
     fn failed(&mut self, request: Serial, state: Microphone) -> io::Result<()> {
         let call = self.call.as_mut().ok_or_else(invalid)?;
-        call.retire();
-        lalia_voice_gate(
-            Some(&mut call.engine),
-            call.generation.get(),
-            request.get(),
-            false,
-        );
+        call.close_gate();
         self.reply(Message::Mic { request, state })
     }
 
@@ -397,83 +443,87 @@ impl Device {
         Ok(())
     }
 
-    fn tick(
-        &mut self,
-        media: &Stereo,
-        capture: Option<&[f32; BLOCK]>,
-        output: &mut Stereo,
-    ) -> io::Result<()> {
+    fn record(&mut self, samples: &[f32; BLOCK], first_us: i64) -> io::Result<()> {
         let call = self.call.as_mut().ok_or_else(invalid)?;
-        let permit = call.permit();
-        let at = call.engine.next.unwrap_or(call.engine.earliest);
+        let key = call.permit().ok_or_else(invalid)?;
+        let at = call.captured;
+        call.captured = at.checked_add(BLOCK as u64).ok_or_else(invalid)?;
         let mut packet = Packet {
             sequence: 0,
             size: 0,
             data: [0; 80],
         };
-        call.engine.echoes = self.echoes;
-        call.engine.mixer.positional = self.positional;
+        if !call
+            .engine
+            .capture(at, key.1.get(), Some(samples), &mut packet)
+        {
+            // The next pump reports the failure and frees the retired codec.
+            return Ok(());
+        }
         let speaks = call.ear.speaks();
-        call.engine.speaks = call.way == Way::Hold || speaks;
-        let first = capture.is_some() && permit.is_some() && !call.runs;
-        call.runs |= first;
-        match lalia_voice_tick(
-            Some(&mut call.engine),
-            call.generation.get(),
-            at,
-            Some(media),
-            permit
-                .filter(|_| capture.is_some())
-                .map_or(0, |(_, r)| r.get()),
-            capture.filter(|_| permit.is_some()),
-            Some(output),
-            Some(&mut packet),
-        ) {
-            // The engine latched the failure and silenced the affected
-            // path. Only a control operation may free the retired codecs.
-            Tick::Failed | Tick::CaptureClosed => Ok(()),
-            Tick::Rendered => {
-                // While the node does not read, one waits, and not all.
-                if (at + BLOCK as u64).is_multiple_of(SECOND)
-                    && self.responses.pending() != Some(Lane::ToPeer)
-                {
-                    self.reply(Message::Second)?;
-                }
-                if let Some((_, request)) = permit.filter(|_| first) {
-                    let state = Microphone::Runs;
-                    self.reply(Message::Mic { request, state })?;
-                }
-                if packet.size != 0 {
-                    let key = permit.ok_or_else(invalid)?;
-                    let call = self.call.as_mut().ok_or_else(invalid)?;
-                    // The encoder hears the pauses as well, and the numbers
-                    // go on, so nothing jumps when I speak again.
-                    let len = usize::try_from(packet.size).map_err(|_| invalid())?;
-                    let encoded = wire::Packet::new(packet.sequence, &packet.data[..len])
-                        .ok_or_else(invalid)?;
-                    call.sending = call.way != Way::Speak || speaks;
-                    if !call.sending {
-                        if call.past.len() == PAST {
-                            call.past.pop_front();
-                        }
-                        call.past.push_back(encoded);
-                        return Ok(());
-                    }
-                    for packet in call.past.drain(..).chain([encoded]) {
-                        if !self.responses.encoded(key.0, key.1, packet, key) {
-                            return Err(invalid());
-                        }
-                    }
-                }
-                Ok(())
+        call.local = (call.way == Way::Hold || speaks).then_some(*samples);
+        if !call.runs {
+            call.runs = true;
+            self.responses.control(Frame {
+                generation: key.0,
+                message: Message::Mic {
+                    request: key.1,
+                    state: Microphone::Runs,
+                },
+            })?;
+        }
+        if packet.size == 0 {
+            call.first_us = Some(first_us);
+            return Ok(());
+        }
+        let first_us = call.first_us.take().ok_or_else(invalid)?;
+        // The encoder hears pauses too. Keep only the start of a possible word.
+        let len = usize::try_from(packet.size).map_err(|_| invalid())?;
+        let encoded =
+            wire::Packet::new(packet.sequence, &packet.data[..len]).ok_or_else(invalid)?;
+        call.sending = call.way != Way::Speak || speaks;
+        if !call.sending {
+            if call.past.len() == PAST {
+                call.past.pop_front();
+            }
+            call.past.push_back((first_us, encoded));
+            return Ok(());
+        }
+        for (first, packet) in call.past.drain(..).chain([(first_us, encoded)]) {
+            let permit = (key.0, key.1, first);
+            if !self.responses.encoded(key.0, key.1, first, packet, permit) {
+                return Err(invalid());
             }
         }
+        Ok(())
+    }
+
+    fn render(&mut self, media: &Stereo, output: &mut Stereo) -> io::Result<()> {
+        let call = self.call.as_mut().ok_or_else(invalid)?;
+        let engine = &mut call.engine;
+        let at = engine.next.unwrap_or(engine.earliest);
+        engine.mixer.positional = self.positional;
+        let Some(media) = engine.playout(at, media) else {
+            return Ok(());
+        };
+        engine.mixer.render(
+            &media,
+            call.local.take().as_ref(),
+            self.reference.is_some(),
+            output,
+        );
+        // Film time and the receiver advance on playback alone.
+        if (at + BLOCK as u64).is_multiple_of(SECOND) {
+            self.reply(Message::Second)?;
+        }
+        Ok(())
     }
 
     fn settle(&mut self) -> io::Result<()> {
+        self.expire();
         if let Some(call) = &self.call {
             if call.engine.failed {
-                return self.lost(false);
+                return self.lost(false, false);
             }
             if matches!(call.engine.mic, Mic::Closed { .. }) {
                 let request = Serial::new(call.engine.request).ok_or_else(invalid)?;
@@ -505,10 +555,21 @@ impl Device {
                 break;
             }
         }
-        let current = self.call.as_ref().and_then(Active::permit);
+        self.expire();
+        let call = self.call.as_ref();
+        let current = call.and_then(Active::permit);
+        let deadline = call.and_then(|c| c.deadline_us);
         while self.responses.pending().is_some() {
-            match self.responses.write(
-                |key| Some(*key) == current,
+            let mut stale = None;
+            let written = self.responses.write(
+                |&(generation, request, first)| {
+                    if Some((generation, request)) != current || expired(self.micros, deadline) {
+                        return false;
+                    }
+                    let fresh = self.micros.is_some_and(|now| wire::fresh(first, now()));
+                    stale = Some((request, !fresh));
+                    fresh
+                },
                 |lane, bytes| {
                     if lane == Lane::ToPeer {
                         (&self.control).write(bytes)
@@ -516,11 +577,22 @@ impl Device {
                         (&self.media).write(bytes)
                     }
                 },
-            ) {
+            );
+            if let Some((request, stopped)) = stale {
+                let call = self.call.as_mut().ok_or_else(invalid)?;
+                if !std::mem::replace(&mut call.stale, stopped) && stopped {
+                    self.reply(Message::Mic {
+                        request,
+                        state: Microphone::Stale,
+                    })?;
+                }
+            }
+            match written {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 result => result?,
             }
         }
+        self.expire();
         Ok(())
     }
 }
@@ -533,51 +605,12 @@ fn next(read: io::Result<Frame>) -> io::Result<Option<Frame>> {
     }
 }
 
-fn fifo<'a>(
-    device: Option<&'a mut Device>,
-    token: Option<&State>,
-) -> Option<&'a mut capture::Capture> {
-    let token = token?;
-    let call = device?.call.as_mut()?;
-    let (generation, request) = call.permit()?;
-    if !token.capture || token.generation != generation.get() || token.request != request.get() {
-        return None;
-    }
-    call.input.as_deref_mut()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn lalia_capture_push(
-    mut device: Option<&mut Device>,
-    token: Option<&State>,
-    samples: *const f32,
-    len: usize,
-    sure: f32,
-) -> bool {
-    let needed = device.as_ref().map_or(1., |d| d.sure);
-    // SAFETY: the worker lends initialized post-APM mono samples
-    // until the synchronous copy returns.
-    let pushed = unsafe { capture::push(fifo(device.as_deref_mut(), token), samples, len) };
-    if let Some(call) = device.and_then(|d| d.call.as_mut()).filter(|_| pushed) {
-        call.ear.hear(sure >= needed, len);
-    }
-    pushed
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn lalia_capture_read(
-    device: Option<&mut Device>,
-    token: Option<&State>,
-    block: Option<&mut [f32; BLOCK]>,
-) -> i32 {
-    capture::read(fifo(device, token), block)
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn lalia_device_create(lines: Option<&[Line; 2]>) -> Option<Box<Device>> {
     // SAFETY: device.h says that both stay until the device is destroyed.
     let [control, media] = lines?.map(|line| unsafe { Lent::new(line) });
     Some(Box::new(Device {
+        micros: None,
         control,
         media,
         commands: Reader::new(Lane::ToRunner),
@@ -586,7 +619,7 @@ extern "C" fn lalia_device_create(lines: Option<&[Line; 2]>) -> Option<Box<Devic
         newest: 0,
         last_stream: 0,
         call: None,
-        echoes: false,
+        reference: None,
         positional: false,
         sure: 0.2,
     }))
@@ -594,6 +627,27 @@ extern "C" fn lalia_device_create(lines: Option<&[Line; 2]>) -> Option<Box<Devic
 
 #[unsafe(no_mangle)]
 extern "C" fn lalia_device_destroy(_device: Option<Box<Device>>) {}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_clock(device: Option<&mut Device>, micros: extern "C" fn() -> i64) {
+    if let Some(device) = device {
+        device.micros = Some(micros);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_deadline(device: Option<&Device>) -> i64 {
+    device
+        .and_then(|d| d.call.as_ref()?.deadline_us)
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_holding(device: Option<&Device>) -> bool {
+    device
+        .and_then(|d| d.call.as_ref())
+        .is_some_and(|call| call.way == Way::Hold && call.request().is_some())
+}
 
 #[unsafe(no_mangle)]
 extern "C" fn lalia_device_pump(device: Option<&mut Device>, state: Option<&mut State>) -> bool {
@@ -610,8 +664,37 @@ extern "C" fn lalia_device_pump(device: Option<&mut Device>, state: Option<&mut 
 
 #[unsafe(no_mangle)]
 extern "C" fn lalia_device_echoes(device: Option<&mut Device>, echoes: bool) {
-    if let Some(device) = device {
-        device.echoes = echoes;
+    if let Some(device) = device
+        && echoes != device.reference.is_some()
+    {
+        device.reference = echoes.then(Reference::new);
+    }
+}
+
+/// Only after a successful write. Null retires the previous route.
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_played(device: Option<&mut Device>, block: Option<&[f32; BLOCK]>) {
+    if let Some(reference) = device.and_then(|d| d.reference.as_mut()) {
+        match block {
+            Some(samples) => reference.played(samples),
+            None => reference.clear(),
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_reference(
+    device: Option<&mut Device>,
+    delay_us: i64,
+    opening: bool,
+    out: Option<&mut [[f32; BLOCK]; OPEN]>,
+) -> i32 {
+    let reference = device.and_then(|d| d.reference.as_mut());
+    match (reference, out) {
+        (Some(reference), Some(out)) if (0..=500_000).contains(&delay_us) => {
+            reference.read(delay_us, opening, out)
+        }
+        _ => -1,
     }
 }
 
@@ -663,14 +746,10 @@ extern "C" fn lalia_device_event(
         return false;
     }
     let current = device.state();
-    if !current.same_output(token) {
+    if current.generation == 0 || current.generation != token.generation {
         return true;
     }
     match event {
-        0 => device.lost(false),
-        7 => device.lost(true),
-        1 => device.ready(Route::ListenOnly),
-        2 => device.ready(Route::Duplex),
         3 | 4 | 8 | 9 if token.request == current.request => device.mic(match event {
             4 => Microphone::Ready,
             8 => Microphone::Missing,
@@ -678,6 +757,17 @@ extern "C" fn lalia_device_event(
             _ => Microphone::Failed,
         }),
         3 | 4 | 8 | 9 => Ok(()),
+        6 if token.capture && current.capture && token.request == current.request => {
+            device.rebuffer()
+        }
+        6 => Ok(()),
+        _ if !current.same_output(token) => Ok(()),
+        0 => device.lost(false, true),
+        7 => device.lost(true, true),
+        10 => device.lost(false, false),
+        11 => device.lost(true, false),
+        1 => device.ready(Route::ListenOnly),
+        2 => device.ready(Route::Duplex),
         // Device establishment failed. No automatic retries; keep the
         // authenticated link available for another explicit join.
         5 if !current.live => device.input(Frame {
@@ -685,13 +775,35 @@ extern "C" fn lalia_device_event(
             message: Message::Close,
         }),
         5 => Ok(()),
-        6 if token.capture && current.capture && token.request == current.request => {
-            device.rebuffer()
-        }
-        6 => Ok(()),
         _ => return false,
     }
     .is_ok()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lalia_device_capture(
+    device: Option<&mut Device>,
+    token: Option<&State>,
+    samples: Option<&[f32; BLOCK]>,
+    sure: f32,
+    first_us: i64,
+) -> bool {
+    let (Some(device), Some(token), Some(samples)) = (device, token, samples) else {
+        return false;
+    };
+    let Some(call) = &mut device.call else {
+        return true;
+    };
+    if !token.capture
+        || token.generation != call.generation.get()
+        || token.request != call.engine.request
+        || call.permit().is_none()
+        || expired(device.micros, call.deadline_us)
+    {
+        return true;
+    }
+    call.ear.hear(sure >= device.sure, BLOCK);
+    device.record(samples, first_us).is_ok()
 }
 
 #[unsafe(no_mangle)]
@@ -699,7 +811,6 @@ extern "C" fn lalia_device_tick(
     device: Option<&mut Device>,
     token: Option<&State>,
     media: Option<&Stereo>,
-    capture: Option<&[f32; BLOCK]>,
     output: Option<&mut Stereo>,
 ) -> bool {
     let Some(output) = output else { return false };
@@ -707,6 +818,14 @@ extern "C" fn lalia_device_tick(
     let (Some(device), Some(token), Some(media)) = (device, token, media) else {
         return false;
     };
+    if device
+        .call
+        .as_ref()
+        .is_some_and(|call| expired(device.micros, call.deadline_us))
+    {
+        // The following pump retires the codec off the audio tick.
+        return true;
+    }
     let current = device.state();
     if !current.live
         || !token.live
@@ -716,5 +835,5 @@ extern "C" fn lalia_device_tick(
     {
         return true;
     }
-    device.tick(media, capture, output).is_ok()
+    device.render(media, output).is_ok()
 }

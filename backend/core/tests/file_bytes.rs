@@ -39,6 +39,31 @@ fn each_chat_counts_its_own_pieces() {
     assert_eq!(reached(&store), [100, 200, 0]);
 }
 
+#[test]
+fn a_full_page_refuses_the_progress_note_and_the_arrival_alike() {
+    let mut store = open();
+    let chat = AudienceId::from_bytes([1; 32]);
+    store.set_fault(StoreFault::DiskFull);
+    // Fill the free part of the page until the next row needs a new one.
+    for i in 0..4096_u32 {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&i.to_be_bytes());
+        let hash = BlobHash::from_bytes(bytes);
+        if let Err(note) = store.set_file_reached(chat, hash, 20) {
+            assert!(lalia_core::is_disk_full(note.as_ref()), "{note:#}");
+            let arrival = store.file_arrived(chat, hash, 20).unwrap_err();
+            assert!(lalia_core::is_disk_full(arrival.as_ref()), "{arrival:#}");
+            assert_eq!(format!("{note:#}"), format!("{arrival:#}"));
+            assert_eq!(store.file_reached(chat, hash).unwrap(), 0);
+            store.set_fault(StoreFault::None);
+            store.set_file_reached(chat, hash, 20).unwrap();
+            store.file_arrived(chat, hash, 20).unwrap();
+            return;
+        }
+    }
+    panic!("the database did not need another page");
+}
+
 /// The app removes a waiting file by its number alone.
 #[test]
 fn a_number_of_a_waiting_file_is_never_given_out_twice() {

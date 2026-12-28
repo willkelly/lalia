@@ -21,18 +21,19 @@ use super::{Sound, Unheard, Way};
     reason = "one at a time, and it is read at once"
 )]
 pub(super) enum Said {
-    /// It is ready to play.
-    Ready,
-    /// The speaker went away. `settle` asks for another one, after it has said
-    /// whether the microphone is still wanted.
-    Lost {
+    /// Playback is ready or needs revalidation.
+    Playback,
+    /// The microphone needs replacing too.
+    DeviceChanged {
         chosen: bool,
     },
     /// The first sound of the microphone of this request, or why there is
     /// none.
     Mic(u64, Result<(), Unheard>),
+    Stale(u64),
     Voice {
         request: u64,
+        first_us: i64,
         packet: Packet,
     },
     /// It has played one more second.
@@ -62,6 +63,7 @@ pub(super) struct HeardApp {
 pub(super) struct Wanted {
     pub mic: Option<u64>,
     pub way: Way,
+    pub deadline_us: Option<i64>,
     pub people: BTreeMap<DeviceId, Heard>,
     pub app: Option<HeardApp>,
 }
@@ -170,17 +172,21 @@ impl Worker {
 
     /// The next thing that it said, None if it would wait. After an error
     /// the worker is gone.
-    pub fn pump(&mut self) -> io::Result<Option<Said>> {
+    pub fn pump(&mut self, allowed: impl Fn() -> bool) -> io::Result<Option<Said>> {
         self.write()?;
         while let Some(frame) = now(self.answers.read(self.control.end()))? {
             match frame.message {
                 Message::Ready { recovery, route } => {
                     if self.output.ready(recovery) {
                         self.route = route;
-                        return Ok(Some(Said::Ready));
+                        return Ok(Some(Said::Playback));
                     }
                 }
-                Message::OutputLost { loss, chosen } => {
+                Message::OutputLost {
+                    loss,
+                    chosen,
+                    input,
+                } => {
                     if let Some(token) = self.output.lost(loss, self.recovery) {
                         let next = self.recovery.checked_add(1);
                         self.recovery = next.ok_or(io::ErrorKind::InvalidData)?;
@@ -188,7 +194,11 @@ impl Worker {
                         self.streams.clear();
                         self.app = None;
                         self.back = Some(token);
-                        return Ok(Some(Said::Lost { chosen }));
+                        return Ok(Some(if input {
+                            Said::DeviceChanged { chosen }
+                        } else {
+                            Said::Playback
+                        }));
                     }
                 }
                 Message::Mic { request, state } => {
@@ -197,11 +207,15 @@ impl Worker {
                     }
                     let answer = match state {
                         Microphone::Ready => {
+                            if !allowed() {
+                                return Ok(None);
+                            }
                             let open = true;
                             self.say(Message::Gate { request, open })?;
                             continue;
                         }
                         Microphone::Runs => Ok(()),
+                        Microphone::Stale => return Ok(Some(Said::Stale(request.get()))),
                         Microphone::Missing => Err(Unheard::NoMicrophone),
                         Microphone::Refused => Err(Unheard::Refused),
                         Microphone::Failed => Err(Unheard::Failed),
@@ -231,11 +245,20 @@ impl Worker {
             }
         }
         if let Some(frame) = now(self.voice.read(self.packets.end()))? {
-            let Message::Encoded { request, packet } = frame.message else {
+            let Message::Encoded {
+                request,
+                first_us,
+                packet,
+            } = frame.message
+            else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
             let request = request.get();
-            return Ok(Some(Said::Voice { request, packet }));
+            return Ok(Some(Said::Voice {
+                request,
+                first_us,
+                packet,
+            }));
         }
         Ok(None)
     }
@@ -246,6 +269,10 @@ impl Worker {
             if let Some(request) = self.mic {
                 let open = false;
                 self.say(Message::Gate { request, open })?;
+                if self.out.pending() == Some(Lane::ToRunner) {
+                    // A stop that could not be delivered ends both lines.
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
             }
             self.mic = mic;
             if let Some(request) = mic {
@@ -255,10 +282,14 @@ impl Worker {
                     Way::Hold => wire::Way::Hold,
                     Way::Open => wire::Way::Open,
                 };
-                self.say(Message::Prepare { request, way })?;
+                self.say(Message::Prepare {
+                    request,
+                    way,
+                    deadline_us: wanted.deadline_us,
+                })?;
             }
         }
-        // It keeps an open microphone only if the next one is asked for by now.
+        // Playback alone needs this barrier.
         if let Some(token) = self.back.take() {
             self.say(Message::Revalidate(token))?;
         }

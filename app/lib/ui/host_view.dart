@@ -47,6 +47,7 @@ class HostConfirm extends StatelessWidget {
             ),
           ),
         ),
+        if (fullscreen) FullscreenMic(store),
         Align(
           alignment: Alignment.bottomRight,
           child: ConstrainedBox(

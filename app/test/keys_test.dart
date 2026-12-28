@@ -407,6 +407,69 @@ void main() {
   UiState jumping([String typed = '']) => idle()..jump = typed;
   UiState inDialog(Dialog dialog) => idle()..dialog = dialog;
 
+  test('Hold follows the chosen physical key, even under another name', () {
+    const keys = KeyContext(TargetPlatform.linux);
+    for (var n = 0; n <= 25; n++) {
+      expect(availableTalkKey(n), n >= 2 && n <= 24 && n != 10);
+    }
+    for (final (number, physical) in [
+      (2, PhysicalKeyboardKey.f2),
+      (9, PhysicalKeyboardKey.f9),
+      (12, PhysicalKeyboardKey.f12),
+      (13, PhysicalKeyboardKey.f13),
+      (19, PhysicalKeyboardKey.f19),
+      (24, PhysicalKeyboardKey.f24),
+    ]) {
+      final state = idle()
+        ..channelPrefs = ChannelPreferences(talk: (key: number, trigger: null));
+      expect(state.talkLabel, 'F$number');
+      final alias = Press('alias', physical, LogicalKeyboardKey.f1);
+      UiEvent? action(KeyEvent event, {bool talk = true}) =>
+          eventForKey(state, event, keys, talk: talk).action;
+      expect(
+        action(alias.down),
+        isA<HoldTalk>().having((e) => e.by, 'key', physical),
+      );
+      expect(action(alias.down, talk: false), isNull);
+      expect(
+        action(
+          KeyDownEvent(
+            physicalKey: physical,
+            logicalKey: alias.logical,
+            timeStamp: Duration.zero,
+            synthesized: true,
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        action(
+          KeyRepeatEvent(
+            physicalKey: physical,
+            logicalKey: alias.logical,
+            timeStamp: Duration.zero,
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        action(
+          KeyUpEvent(
+            physicalKey: physical,
+            logicalKey: LogicalKeyboardKey.f9,
+            timeStamp: Duration.zero,
+            synthesized: true,
+          ),
+        ),
+        isA<LetGo>().having((e) => e.by, 'key', physical),
+      );
+      if (number != 9) {
+        const old = Press('old', PhysicalKeyboardKey.f9, LogicalKeyboardKey.f9);
+        expect(action(old.down), isNull);
+      }
+    }
+  });
+
   for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
     final mac = platform == TargetPlatform.macOS;
     test('$platform leaves typing alone, even between jump digits', () {
@@ -477,7 +540,11 @@ void main() {
                 PhysicalKeyboardKey.keyQ,
                 LogicalKeyboardKey.digit2,
               ),
-              const Press('talk', PhysicalKeyboardKey.f9, talkKey),
+              const Press(
+                'talk',
+                PhysicalKeyboardKey.f9,
+                LogicalKeyboardKey.f9,
+              ),
             ]) {
               final decision = eventForKey(state, press.down, keys, talk: true);
               expect(decision.action, isNull, reason: press.name);
@@ -500,7 +567,7 @@ void main() {
       }
       expect(escape.on(idle(), platform), 'escape');
       expect(digit(2).on(jumping('1'), platform), 'digit 2 beside=false');
-      const talk = Press('talk', PhysicalKeyboardKey.f9, talkKey);
+      const talk = Press('talk', PhysicalKeyboardKey.f9, LogicalKeyboardKey.f9);
       final plain = KeyContext(platform);
       final preview = KeyContext(platform, composing: true);
       final down = eventForKey(idle(), talk.down, plain, talk: true);
@@ -508,7 +575,7 @@ void main() {
       for (final synthesized in [true, false]) {
         final release = KeyUpEvent(
           physicalKey: talk.physical,
-          logicalKey: talkKey,
+          logicalKey: talk.logical,
           timeStamp: Duration.zero,
           synthesized: synthesized,
         );
@@ -521,7 +588,10 @@ void main() {
           recovering: true,
           onTop: false,
         );
-        expect(result.action, isA<LetGo>().having((e) => e.by, 'key', talkKey));
+        expect(
+          result.action,
+          isA<LetGo>().having((e) => e.by, 'key', talk.physical),
+        );
         expect(result.result, KeyEventResult.handled);
       }
       for (final press in [escape, talk]) {

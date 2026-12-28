@@ -126,8 +126,11 @@ pub trait Socket: Send + Sync {
     fn accept_one_way(&self) -> IoFuture<'_, Box<dyn AsyncRead + Unpin + Send>> {
         Box::pin(std::future::pending())
     }
-    /// It may get lost, and an older one that still waits gives way to it.
-    fn send_datagram(&self, _raw: Vec<u8>) {}
+    /// Whether the transport accepted it. It may still get lost, and an
+    /// older one that still waits gives way to it.
+    fn send_datagram(&self, _raw: Vec<u8>) -> bool {
+        false
+    }
     /// Only if at most so many bytes wait here. So what is less urgent takes
     /// no place from the rest.
     fn send_datagram_behind(&self, _raw: Vec<u8>, _waiting: usize) {}
@@ -290,9 +293,9 @@ impl Socket for Connection {
         })
     }
 
-    fn send_datagram(&self, raw: Vec<u8>) {
+    fn send_datagram(&self, raw: Vec<u8>) -> bool {
         // It only fails when the connection ends or cannot carry it.
-        Connection::send_datagram(self, raw.into()).ok();
+        Connection::send_datagram(self, raw.into()).is_ok()
     }
 
     fn send_datagram_behind(&self, raw: Vec<u8>, waiting: usize) {

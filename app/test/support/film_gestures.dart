@@ -5,6 +5,8 @@ import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart' show booleans;
+import 'package:lalia/core/frb/api.dart' show FeatureDto, FileKeyDto;
+import 'package:lalia/core/frb/api/files.dart' show doWantFile;
 import 'package:lalia/core/protocol.dart' show FileUseState, PlaceData, Row;
 import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/film.dart';
@@ -16,6 +18,7 @@ import 'package:lalia/ui/pane.dart' show ComposerBar;
 import 'app.dart';
 import 'chat_gestures.dart' show writable;
 import 'film_player.dart' show PictureKeeps, filmMs, hideFilm;
+import 'profiles.dart' show storeSql;
 import 'screen_devices.dart';
 import 'screen_world.dart';
 import 'voice_calls.dart';
@@ -98,6 +101,9 @@ class FilmGestures extends ScreenFeature {
   @override
   String? awaits(Device d) {
     final me = voice.caller(d), told = d.core.newestVoice;
+    if (d.world.linked && d.core.opening.isNotEmpty) {
+      return 'the answer to open ${d.core.opening}';
+    }
     // The name comes from the message, after the room.
     for (final film in {...?told?.films.keys, ?told?.film}) {
       if (voice.calls(d.world).knows(me, filmPlace(film.$1, film.$2)) &&
@@ -108,6 +114,27 @@ class FilmGestures extends ScreenFeature {
     // While the answers are held back only the core can see a file that
     // just came. After release, quiet waits for the screen to see it too.
     for (final place in _films(d.world).keys) {
+      final key = (d, place);
+      final wanted = _wanted(d, place);
+      final opening = d.core.opening.contains(_id(place));
+      if (!wanted && !opening && _watching.contains(key)) {
+        // The end of the watch and the last bytes can race. Look at the
+        // durable bytes independently of what the window says, also when
+        // the person has gone to another chat.
+        final (chat, item, part) = _id(place);
+        final row = storeSql(
+          d.dir,
+          'SELECT 1 + EXISTS(SELECT 1 FROM file_bytes b WHERE '
+          'b.hash=f.hash AND b.chat=f.chat AND b.whole AND b.reached=f.size) '
+          "FROM files f WHERE chat=X'${d.world.idOf(chat)}' AND feature=0 "
+          "AND item=X'$item' AND part=$part",
+        );
+        if (row == 1) return 'no unfinished watch-only file for $place';
+        // We miss a file that became whole only as we left and was lost
+        // before this first look.
+        if (row == 2) _came.add(key);
+        _watching.remove(key);
+      }
       // Of a chat that is not open the core tells no files.
       if (_id(place).$1 != d.store.state.activeChat ||
           !voice.calls(d.world).knows(me, place)) {
@@ -121,10 +148,10 @@ class FilmGestures extends ScreenFeature {
           .firstOrNull
           ?.state;
       final has = _has(d, place);
-      if (!has && !_asked.contains((d, place))) {
-        // These films have no picture preview and nobody presses Download.
-        // Without a link nothing can arrive while the app starts again.
-        if (!d.world.linked && (snapshot.fileUses == null || state != null)) {
+      if (!has && !wanted) {
+        // Until the last open answers, its request may still be there.
+        if (opening && state == FileUseState.nobodyOnline) continue;
+        if (snapshot.fileUses == null || state != null) {
           return 'no file use for the film $place, got $state';
         }
         continue;
@@ -177,8 +204,33 @@ class FilmGestures extends ScreenFeature {
   bool _has(Device d, String place) =>
       _poster[place] == d || _came.contains((d, place));
 
-  /// Files asked for by watching in this run of the app.
-  final _asked = <(Device, String)>{};
+  /// The model of voice settles departures, including a later join on
+  /// another device. Only Get keeps a wish after leaving the room.
+  bool _wanted(Device d, String place) =>
+      voice.caller(d).place == place || _get.contains((d, place));
+
+  final _watching = <(Device, String)>{}, _get = <(Device, String)>{};
+
+  /// Ask for the file itself, without saving outside the test profile.
+  Future<void> getFilm(Device d) async {
+    final place = _here(d.world, d).single;
+    final (chat, item, part) = _id(place);
+    d.world.note('${d.name}: Get the film');
+    final found = await d.world.tester.runAsync(
+      () => doWantFile(
+        sessionId: d.core.inner.opened.sessionId,
+        key: FileKeyDto(
+          chatIdHex: d.world.idOf(chat),
+          feature: FeatureDto.chat,
+          item: item,
+          part_: part,
+        ),
+      ),
+    );
+    expect(found, isTrue);
+    _get.add((d, place));
+    await d.world.quiet();
+  }
 
   /// One person can have two devices.
   final _poster = <String, Device>{};
@@ -186,20 +238,25 @@ class FilmGestures extends ScreenFeature {
   @override
   void restarted(Device d) {
     d.player.die();
-    // The player is gone. What came in full stays in _came.
-    _asked.removeWhere((key) => key.$1 == d);
   }
 
   /// A press is for a moment that comes, and a player needs time to be there.
   @override
   Future<void> rest(World w) async {
     for (final d in [w.window, w.other]) {
+      if (w.linked) {
+        for (final place in _films(w).keys) {
+          if (_wanted(d, place)) {
+            _came.add((d, place));
+            _watching.remove((d, place));
+          }
+        }
+      }
       if (_watches(w, d)) continue;
       d.held
         ..panes.remove(filmPane)
         ..filmAway = false;
     }
-    if (w.linked) _came.addAll(_asked);
     if (![w.window, w.other].any((d) => _watches(w, d))) return;
     await w.tester.pump(const Duration(seconds: 1));
     await w.quiet();
@@ -379,8 +436,16 @@ class FilmGestures extends ScreenFeature {
   static const _size = '20 B';
 
   static const _nobody = 'Nobody else is online. It continues by itself.';
-  bool _waits(Device d, String place) =>
-      _asked.contains((d, place)) && !_has(d, place);
+  bool _waits(Device d, String place) {
+    if (_has(d, place)) return false;
+    if (_wanted(d, place)) return true;
+    // Both outcomes are possible while opening. The words must agree
+    // with the presence of the request in the frame.
+    return d.core.opening.contains(_id(place)) &&
+        d.store.state.core.fileUses!.any(
+          (use) => (use.chat, use.item, use.part) == _id(place),
+        );
+  }
 
   /// What a click costs, until the file is here.
   String? _loads(Device d, String place) =>
@@ -513,7 +578,7 @@ class FilmGestures extends ScreenFeature {
 
   Future<void> _enter(World w, Device d, String place) async {
     voice.calls(w).join(voice.caller(d), place, w.now);
-    if (_poster[place] != d) _asked.add((d, place));
+    if (!_has(d, place)) _watching.add((d, place));
     await w.quiet();
     await _appears(w, d);
   }

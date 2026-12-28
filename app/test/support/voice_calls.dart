@@ -222,7 +222,7 @@ class Calls {
     settle();
   }
 
-  /// The worker of an open microphone says whether packets go out.
+  /// The worker of an open microphone says whether it encodes.
   void speak(Caller c, {required bool on}) =>
       c.screen.hearSent(c._openings, on: on);
 

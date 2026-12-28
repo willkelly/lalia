@@ -30,6 +30,7 @@ class EchoDelay {
       ++missing_;
   }
 
+  int64_t us() const { return us_; }
   int ms() const { return static_cast<int>((us_ + 500) / 1000); }
   // Of how many blocks, and for how many of them there was no number.
   uint64_t blocks() const { return blocks_; }

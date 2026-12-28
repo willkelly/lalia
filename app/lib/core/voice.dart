@@ -19,6 +19,7 @@ export 'frb/api/voice.dart'
         VoiceMicDto,
         VoiceNoticeDto,
         VoiceNoticeKindDto,
+        VoiceOutgoingDto,
         VoicePersonDto,
         VoiceSoundDto,
         VoiceUnheardDto,
@@ -139,11 +140,23 @@ final class LeaveVoice extends VoiceDeed {
   const LeaveVoice();
 }
 
-/// A press begins in [join], and in no later one. Only in the way "hold", as
-/// [Hush].
-final class Talk extends VoiceDeed {
-  const Talk(this.join);
+enum HoldSource { button, key, global }
+
+/// Both edges carry the same identity, even if release overtakes the press.
+class HoldPress {
+  const HoldPress(this.join, this.binding, this.source, this.number);
   final BigInt join;
+  final int binding, number;
+  final HoldSource source;
+}
+
+final class Talk extends VoiceDeed {
+  const Talk(this.press, {this.downUs = 0});
+  final HoldPress press;
+  BigInt get join => press.join;
+
+  /// Only for a global shortcut: monotonic time at entry to the runner.
+  final int downUs;
 }
 
 /// Close my microphone, or open it again, in the other two ways.
@@ -161,7 +174,8 @@ final class ChooseWay extends VoiceDeed {
 
 /// The press ends.
 final class Hush extends VoiceDeed {
-  const Hush();
+  const Hush(this.press);
+  final HoldPress press;
 }
 
 /// How loud I hear all devices of a person, 0 to 200, 100 as sent.

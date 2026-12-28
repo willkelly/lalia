@@ -7,8 +7,8 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `sound_app`, `stream`, `take_app_sound`, `take_voice`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `film_file`, `film_id`, `frame`, `hold`, `leave_deleted_films`, `leave_when_deleted`, `node`, `notice`, `person`, `send`, `sound_app`, `stream`, `take_app_sound`, `take_voice`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Wait until voice differs from the frame `last_number`, 0 for none, and
 /// answer with the newest one. Empty once the session has closed or, after a
@@ -78,14 +78,41 @@ PlatformInt64 filmClockUs({required BigInt sessionId}) =>
 void doLeaveVoice({required BigInt sessionId}) =>
     RustLib.instance.api.crateApiVoiceDoLeaveVoice(sessionId: sessionId);
 
-/// A press begins: open my microphone in the join that was on the screen, and
-/// in no later one. Only in the way [`VoiceWayDto::Hold`], as [`do_hush`].
-void doTalk({required BigInt sessionId, required BigInt join}) =>
-    RustLib.instance.api.crateApiVoiceDoTalk(sessionId: sessionId, join: join);
+/// Number presses across sources before dispatch, increasing within each
+/// binding generation. Source 0: button, 1: local key, 2: desktop shortcut.
+/// For 2, stamp `down_us` at desktop event entry on [`film_clock_us`]'s
+/// clock (Linux CLOCK_MONOTONIC). The other sources ignore it.
+void doTalk({
+  required BigInt sessionId,
+  required BigInt join,
+  required BigInt binding,
+  required int source,
+  required BigInt press,
+  required PlatformInt64 downUs,
+}) => RustLib.instance.api.crateApiVoiceDoTalk(
+  sessionId: sessionId,
+  join: join,
+  binding: binding,
+  source: source,
+  press: press,
+  downUs: downUs,
+);
 
-/// Close my microphone: the talk key went up, or the focus went elsewhere.
-void doHush({required BigInt sessionId}) =>
-    RustLib.instance.api.crateApiVoiceDoHush(sessionId: sessionId);
+/// Release or cancel exactly the press named in [`do_talk`], even if its
+/// opening has not arrived yet or its time has already run out.
+void doHush({
+  required BigInt sessionId,
+  required BigInt join,
+  required BigInt binding,
+  required int source,
+  required BigInt press,
+}) => RustLib.instance.api.crateApiVoiceDoHush(
+  sessionId: sessionId,
+  join: join,
+  binding: binding,
+  source: source,
+  press: press,
+);
 
 /// Close my microphone in this join, or open it again, in the other two ways.
 void doMuteMic({
@@ -414,6 +441,7 @@ class MyVoiceDto {
   /// The room of a film, not the voice of the chat.
   final MyFilmDto? film;
   final VoiceMicDto mic;
+  final VoiceOutgoingDto outgoing;
 
   /// Which opening of the microphone this is. What the sound worker says
   /// of an earlier one is out of date.
@@ -430,6 +458,7 @@ class MyVoiceDto {
     required this.chatIdHex,
     this.film,
     required this.mic,
+    required this.outgoing,
     this.opening,
     this.unheard,
     required this.muted,
@@ -443,6 +472,7 @@ class MyVoiceDto {
       chatIdHex.hashCode ^
       film.hashCode ^
       mic.hashCode ^
+      outgoing.hashCode ^
       opening.hashCode ^
       unheard.hashCode ^
       muted.hashCode ^
@@ -458,6 +488,7 @@ class MyVoiceDto {
           chatIdHex == other.chatIdHex &&
           film == other.film &&
           mic == other.mic &&
+          outgoing == other.outgoing &&
           opening == other.opening &&
           unheard == other.unheard &&
           muted == other.muted &&
@@ -624,7 +655,7 @@ enum VoiceMicDto {
   /// Wanted, but nothing leaves this computer yet.
   opening,
 
-  /// Open. The sound worker says whether it sends just now.
+  /// Open, even when nobody is listening.
   on_,
 }
 
@@ -695,6 +726,9 @@ enum VoiceNoticeKindDto {
   /// The folder with it is no longer shared.
   filmUnshared,
 }
+
+/// Whether a current listener's transport has taken sound from this mic.
+enum VoiceOutgoingDto { quiet, sending, alone, noConnection, stopped }
 
 class VoicePersonDto {
   final String deviceHex;

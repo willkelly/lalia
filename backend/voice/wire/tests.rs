@@ -86,13 +86,13 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
     let g = id(3);
     let request = id(2);
     out.capture(g, request).unwrap();
-    assert!(out.encoded(g, request, packet(3), true));
+    assert!(out.encoded(g, request, 0, packet(3), true));
     let result = out.write(|_| true, |_, _| Err(io::ErrorKind::WouldBlock.into()));
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     out.write(|_| false, |_, _| panic!("revoked packet sent"))
         .unwrap();
     assert!(out.pending().is_none());
-    assert!(out.encoded(g, request, packet(4), true));
+    assert!(out.encoded(g, request, 0, packet(4), true));
     out.control(Frame {
         generation: g,
         message: Message::Mic {
@@ -111,15 +111,16 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
     assert!(out.pending().is_none());
     assert!(out.capture(g, request).is_err());
     out.capture(g, id(3)).unwrap();
-    assert!(!out.encoded(g, request, packet(5), true));
-    assert!(!out.encoded(id(2), id(3), packet(5), true));
-    assert!(out.encoded(g, id(3), packet(6), true));
+    assert!(!out.encoded(g, request, 0, packet(5), true));
+    assert!(!out.encoded(id(2), id(3), 0, packet(5), true));
+    assert!(out.encoded(g, id(3), 0, packet(6), true));
     for _ in 0..32 {
         out.control(Frame {
             generation: g,
             message: Message::OutputLost {
                 loss: id(1),
                 chosen: false,
+                input: true,
             },
         })
         .unwrap();
@@ -139,6 +140,44 @@ fn blocked_media_never_delays_mute_or_bypasses_a_new_permission_check() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn only_the_started_packet_can_finish_after_expiry() {
+    let mut out = Outbox::to_peer();
+    let mut media = Vec::new();
+    let (g, request) = (id(1), id(2));
+    out.capture(g, request).unwrap();
+    for (seq, first) in [(0, 10), (1, 20), (2, 30)] {
+        assert!(out.encoded(g, request, first, packet(seq), first));
+    }
+    out.write(
+        |&first| fresh(first, 300_009),
+        |_, bytes| media.write(&bytes[..3]),
+    )
+    .unwrap();
+    while out.pending().is_some() {
+        out.write(
+            |&first| fresh(first, 300_020),
+            |_, bytes| media.write(bytes),
+        )
+        .unwrap();
+    }
+    let mut reader = Reader::new(Lane::Encoded);
+    let mut input = media.as_slice();
+    for (seq, first_us) in [(0, 10), (2, 30)] {
+        let frame = read(&mut reader, &mut input, 7).unwrap();
+        assert!(
+            frame.message
+                == Message::Encoded {
+                    request,
+                    first_us,
+                    packet: packet(seq)
+                }
+        );
+        assert_eq!(fresh(first_us, 300_020), seq == 2);
+    }
+    assert!(input.is_empty());
 }
 
 #[test]
@@ -215,18 +254,31 @@ fn messages() -> Vec<Message> {
             request,
             open: value,
         });
-        messages.push(Message::OutputLost {
-            loss: token.loss,
-            chosen: value,
-        });
+        for input in [false, true] {
+            messages.push(Message::OutputLost {
+                loss: token.loss,
+                chosen: value,
+                input,
+            });
+        }
         messages.push(Message::Plays(value));
     }
     for way in [Way::Speak, Way::Hold, Way::Open] {
-        messages.push(Message::Prepare { request, way });
+        messages.push(Message::Prepare {
+            request,
+            way,
+            deadline_us: None,
+        });
     }
+    messages.push(Message::Prepare {
+        request,
+        way: Way::Hold,
+        deadline_us: Some(1_234_567_890_123),
+    });
     for state in [
         Microphone::Ready,
         Microphone::Runs,
+        Microphone::Stale,
         Microphone::Missing,
         Microphone::Refused,
         Microphone::Failed,
@@ -253,7 +305,11 @@ fn messages() -> Vec<Message> {
     }
     for size in [40, 60, 80] {
         let packet = Packet::new(u32::MAX - 1, &[0xa5; 80][..size]).unwrap();
-        messages.push(Message::Encoded { request, packet });
+        messages.push(Message::Encoded {
+            request,
+            first_us: 1_234_567_890_123,
+            packet,
+        });
         messages.push(Message::Received {
             stream,
             arrival_us: u64::MAX,
@@ -308,6 +364,27 @@ fn every_fragment_size_preserves_boundaries_and_rejects_wrong_lane_or_truncation
 }
 
 #[test]
+fn a_short_global_prepare_never_becomes_an_unlimited_hold() {
+    let mut frame = Frame {
+        generation: id(1),
+        message: Message::Prepare {
+            request: id(1),
+            way: Way::Hold,
+            deadline_us: Some(123),
+        },
+    };
+    let mut bytes = frame.encode().unwrap().as_ref().to_vec();
+    bytes[1] -= 8;
+    assert!(Reader::new(Lane::ToRunner).read(bytes.as_slice()).is_err());
+    frame.message = Message::Prepare {
+        request: id(1),
+        way: Way::Open,
+        deadline_us: Some(123),
+    };
+    assert!(frame.encode().is_err());
+}
+
+#[test]
 fn fixed_vectors_and_corrupt_lengths_fields_and_discriminants() {
     let frame = Frame {
         generation: id(0x0102030405060708),
@@ -344,7 +421,15 @@ fn fixed_vectors_and_corrupt_lengths_fields_and_discriminants() {
         let mut bytes = frame.encode().unwrap().as_ref().to_vec();
         let lane = frame.lane();
         match bytes[2] {
-            2 | 3 | 4 | 16 | 17 | 18 => *bytes.last_mut().unwrap() = 9,
+            2 => bytes[19] = 9,
+            3 | 4 | 16 | 17 => *bytes.last_mut().unwrap() = 9,
+            18 => {
+                let chosen = bytes[19];
+                bytes[19] = 9;
+                fail(lane, &bytes);
+                bytes[19] = chosen;
+                bytes[20] = 9;
+            }
             6 => {
                 bytes[19] = 20;
                 fail(lane, &bytes);
@@ -352,7 +437,7 @@ fn fixed_vectors_and_corrupt_lengths_fields_and_discriminants() {
                 bytes[20] = 101;
             }
             32 | 33 => {
-                let offset = if lane == Lane::Received { 27 } else { 19 };
+                let offset = 27;
                 bytes[offset..offset + 4].fill(255);
                 fail(lane, &bytes);
                 bytes[offset] = 0;

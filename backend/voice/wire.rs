@@ -19,6 +19,17 @@ type Serial = NonZeroU64;
 pub const MAX_VOLUME: u8 = 200;
 /// Degrees to each side.
 pub const MAX_PLACE: i8 = 90;
+/// Only a desktop shortcut can open the microphone over another app.
+pub const GLOBAL_HOLD_US: i64 = 120_000_000;
+/// In voice detection mode, keep 160 ms before the packet that opens
+/// the gate. A late detector can otherwise lose the start of a word.
+pub(crate) const PAST: usize = 8;
+/// Age of the first sample on the local monotonic clock. A word can
+/// already be 8 × 20 ms + 20 ms current + 20 ms noise suppression = 200 ms
+/// old when detected. Allow another 100 ms for capture and scheduling.
+pub fn fresh(first_us: i64, now_us: i64) -> bool {
+    first_us >= 0 && (0..300_000).contains(&now_us.saturating_sub(first_us))
+}
 const PREFIX: usize = 2;
 const HEADER: usize = PREFIX + 1 + 8;
 const MAX: usize = 1280;
@@ -70,6 +81,8 @@ pub enum Microphone {
     Ready,
     /// Its first sound has come, silence included.
     Runs,
+    /// Sound expired before it could leave the worker. The mic stays open.
+    Stale,
     Missing,
     Refused,
     Failed,
@@ -132,6 +145,9 @@ pub enum Message {
     Prepare {
         request: Serial,
         way: Way,
+        /// Absolute microseconds on the machine's monotonic clock. Only
+        /// global Hold has a deadline; the other forms keep their old bytes.
+        deadline_us: Option<i64>,
     },
     Gate {
         request: Serial,
@@ -175,6 +191,8 @@ pub enum Message {
         loss: Serial,
         /// The person chose another device.
         chosen: bool,
+        /// The microphone must be replaced too.
+        input: bool,
     },
     Closed,
     /// One more second of sound has been played, also if nobody speaks. After
@@ -187,6 +205,7 @@ pub enum Message {
     },
     Encoded {
         request: Serial,
+        first_us: i64,
         packet: Packet,
     },
     /// The sound of a shared app.
@@ -244,13 +263,23 @@ impl Frame {
         let mut out = &mut data[HEADER..];
         let tag = match self.message {
             Open => 1,
-            Prepare { request, way } => {
+            Prepare {
+                request,
+                way,
+                deadline_us,
+            } => {
                 out.write_all(&request.get().to_be_bytes())?;
-                out.write_all(&[match way {
-                    Way::Speak => 0,
-                    Way::Hold => 1,
-                    Way::Open => 2,
-                }])?;
+                match (way, deadline_us) {
+                    (Way::Speak, None) => out.write_all(&[0])?,
+                    (Way::Hold, None) => out.write_all(&[1])?,
+                    (Way::Open, None) => out.write_all(&[2])?,
+                    (Way::Hold, Some(end)) if end > 0 => {
+                        // A truncated global must never decode as local.
+                        out.write_all(&[3])?;
+                        out.write_all(&end.to_be_bytes())?;
+                    }
+                    _ => return Err(invalid()),
+                }
                 2
             }
             Gate { request, open } => {
@@ -326,12 +355,17 @@ impl Frame {
                     Microphone::Runs => 2,
                     Microphone::Missing => 3,
                     Microphone::Refused => 4,
+                    Microphone::Stale => 5,
                 }])?;
                 17
             }
-            OutputLost { loss, chosen } => {
+            OutputLost {
+                loss,
+                chosen,
+                input,
+            } => {
                 out.write_all(&loss.get().to_be_bytes())?;
-                out.write_all(&[u8::from(chosen)])?;
+                out.write_all(&[u8::from(chosen), u8::from(input)])?;
                 18
             }
             Closed => 19,
@@ -347,8 +381,13 @@ impl Frame {
                 out.write_all(packet.opus())?;
                 32
             }
-            Encoded { request, packet } => {
+            Encoded {
+                request,
+                first_us,
+                packet,
+            } => {
                 out.write_all(&request.get().to_be_bytes())?;
+                out.write_all(&first_us.to_be_bytes())?;
                 out.write_all(&packet.sequence.to_be_bytes())?;
                 out.write_all(packet.opus())?;
                 33
@@ -404,15 +443,27 @@ impl Body<'_> {
         let generation = self.serial()?;
         let message = match tag {
             1 => Message::Open,
-            2 => Message::Prepare {
-                request: self.serial()?,
-                way: match self.take()? {
-                    [0] => Way::Speak,
-                    [1] => Way::Hold,
-                    [2] => Way::Open,
+            2 => {
+                let request = self.serial()?;
+                let (way, deadline_us) = match self.take()? {
+                    [0] => (Way::Speak, None),
+                    [1] => (Way::Hold, None),
+                    [2] => (Way::Open, None),
+                    [3] => {
+                        let end = i64::from_be_bytes(self.take()?);
+                        if end <= 0 {
+                            return Err(invalid());
+                        }
+                        (Way::Hold, Some(end))
+                    }
                     _ => return Err(invalid()),
-                },
-            },
+                };
+                Message::Prepare {
+                    request,
+                    way,
+                    deadline_us,
+                }
+            }
             3 => Message::Gate {
                 request: self.serial()?,
                 open: self.boolean()?,
@@ -494,12 +545,14 @@ impl Body<'_> {
                     [2] => Microphone::Runs,
                     [3] => Microphone::Missing,
                     [4] => Microphone::Refused,
+                    [5] => Microphone::Stale,
                     _ => return Err(invalid()),
                 },
             },
             18 => Message::OutputLost {
                 loss: self.serial()?,
                 chosen: self.boolean()?,
+                input: self.boolean()?,
             },
             19 => Message::Closed,
             20 => Message::Second,
@@ -510,6 +563,7 @@ impl Body<'_> {
             },
             33 => Message::Encoded {
                 request: self.serial()?,
+                first_us: i64::from_be_bytes(self.take()?),
                 packet: self.packet()?,
             },
             34 => Message::Shared(self.packet()?),

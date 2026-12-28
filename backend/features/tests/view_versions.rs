@@ -37,6 +37,7 @@ const DAMAGED: &[u8] = &[0xff];
 fn fixture(label: FeatureLabel) -> Vec<(u8, Vec<u8>)> {
     match label {
         FeatureLabel::Chat => chat(),
+        FeatureLabel::App => app(),
         FeatureLabel::Folders => folders(),
         FeatureLabel::Personal => personal(),
         FeatureLabel::Notes => notes(),
@@ -45,6 +46,39 @@ fn fixture(label: FeatureLabel) -> Vec<(u8, Vec<u8>)> {
         | FeatureLabel::Page
         | FeatureLabel::Unknown(_) => panic!("add fixed inputs for {label:?}"),
     }
+}
+
+fn app() -> Vec<(u8, Vec<u8>)> {
+    // The same opaque package on a root and an operation by another member.
+    let head = concat!(
+        "001903e8025824",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "6c6973740301040205"
+    );
+    let reference = concat!(
+        "0684",
+        "58200000000000000000000000000000000000000000000000000000000000000000",
+        "58200101010101010101010101010101010101010101010101010101010101010101",
+        "5000000000000000000000000000000000",
+        "58204444444444444444444444444444444444444444444444444444444444444444"
+    );
+    let root = hex::decode(format!("a5{head}40")).unwrap();
+    let child = hex::decode(format!("a6{head}42ff00{reference}")).unwrap();
+    let body = |n| {
+        let mut raw = hex::decode(format!("a5{head}59{n:04x}")).unwrap();
+        raw.extend(vec![7; n]);
+        raw
+    };
+    vec![
+        (1, root),
+        (2, child.clone()),
+        (2, with_field(&child, 31)),
+        (2, with_field(&child, 32)),
+        (1, body(1024)),
+        (1, body(1025)),
+        (1, vec![0xa1, 0, 1]),
+        (1, DAMAGED.to_vec()),
+    ]
 }
 
 fn device(author: u8) -> DeviceId {

@@ -229,9 +229,8 @@ impl Asked {
 
     /// Delete the store of a closed device, if that was drawn.
     pub fn lose(&mut self, db: &std::path::Path) -> bool {
-        let mut dir = db.as_os_str().to_owned();
-        dir.push("-files");
-        let lost = std::mem::take(&mut self.lose) && std::path::Path::new(&dir).exists();
+        let dir = store(db);
+        let lost = std::mem::take(&mut self.lose) && dir.exists();
         if lost {
             std::fs::remove_dir_all(dir).unwrap();
             self.lost();
@@ -280,6 +279,26 @@ impl Asked {
     }
 }
 
+fn store(db: &std::path::Path) -> PathBuf {
+    let mut dir = db.as_os_str().to_owned();
+    dir.push("-files");
+    dir.into()
+}
+
+/// A restored row can name an original whose last use went away. Restoring
+/// the database does not restore the check values. A single piece can be
+/// checked against the published hash alone.
+fn missing_checks(peer: &Peer, row: &FileRow) -> bool {
+    if row.stored || row.lies != Some(PathState::Changed) || row.file.size <= 16 << 10 {
+        return false;
+    }
+    let db = peer.core.path.as_deref().unwrap();
+    let checks = store(db)
+        .join("checks")
+        .join(hex::encode(row.file.hash.as_bytes()));
+    !checks.try_exists().unwrap()
+}
+
 /// What a device has when an older table comes back.
 pub(super) struct Held {
     /// All that its store has. A file that was taken out of the message field
@@ -304,9 +323,12 @@ pub struct OnDisk {
 /// product's own word for it is checked against this.
 #[derive(Default)]
 pub struct Ways {
-    /// Originals replaced with the same size and time since the last Play.
-    /// The full path includes the device's own folder.
-    swaps: BTreeMap<PathBuf, BlobHash>,
+    /// Original bytes chosen anywhere in this history, including choices
+    /// that never reached a commit. A mirror can later rename a copy.
+    originals: BTreeMap<BlobHash, Vec<u8>>,
+    /// Replacements with the same size and time, and the last opening of
+    /// the device that tried one. The path includes the device and hash.
+    swaps: BTreeMap<PathBuf, Option<usize>>,
     known: BTreeSet<(u8, AudienceId, BlobHash)>,
     /// What the person at a device has clicked on or chosen since it started.
     /// Nothing else brings bytes to its disk.
@@ -354,6 +376,23 @@ pub struct Ways {
 }
 
 impl Ways {
+    fn remember(&mut self, file: &AttachmentRef) {
+        let bytes = self.originals.entry(file.blob_hash).or_insert_with(|| {
+            let bytes = content(&file.name);
+            assert_eq!(
+                blake3::hash(&bytes).as_bytes(),
+                file.blob_hash.as_bytes(),
+                "{file:?}"
+            );
+            bytes
+        });
+        assert_eq!(u64::try_from(bytes.len()).unwrap(), file.size, "{file:?}");
+    }
+
+    pub(super) fn content_of(&self, hash: BlobHash) -> &[u8] {
+        &self.originals[&hash]
+    }
+
     pub fn had(&mut self, device: DeviceId, hash: BlobHash) {
         self.had.insert((device, hash));
     }
@@ -364,19 +403,17 @@ impl Ways {
         self.chosen.insert((device, hash));
     }
 
-    pub(super) fn first_play_after_swap(&mut self, p: &Peer, file: &AttachmentRef) -> bool {
+    pub(super) fn first_read_after_swap(&mut self, p: &Peer, hash: BlobHash, name: &str) -> bool {
         if self.swaps.is_empty() {
             return false;
         }
         let Some(folder) = own_folder(p) else {
             return false;
         };
-        let path = folder.join(&file.name);
-        if self.swaps.get(&path) != Some(&file.blob_hash) {
-            return false;
-        }
-        self.swaps.remove(&path);
-        true
+        let path = original(&folder, hash, name);
+        self.swaps
+            .get_mut(&path)
+            .is_some_and(|last| last.replace(p.opened) != Some(p.opened))
     }
 
     /// The device starts again, with or without its files.
@@ -557,8 +594,7 @@ pub async fn choose(
     {
         let mut paths = Vec::new();
         for file in files {
-            let path = folder.join(&file.name);
-            put_back(&path, &file.name);
+            let path = put_back(folder, file, &mut ways.borrow_mut());
             ways.borrow_mut()
                 .chose(node.device_id(), file.blob_hash, &path);
             paths.push(path);
@@ -575,8 +611,8 @@ pub async fn choose(
         return (numbers, Some(left));
     }
     for file in files {
-        let path = lasting.as_deref().unwrap_or(dir.path()).join(&file.name);
-        put_back(&path, &file.name);
+        let folder = lasting.as_deref().unwrap_or(dir.path());
+        let path = put_back(folder, file, &mut ways.borrow_mut());
         ways.borrow_mut()
             .chose(node.device_id(), file.blob_hash, &path);
         let room = node.free_room();
@@ -644,8 +680,34 @@ fn keeps_in_place(keeps: Pick, seed: u8) -> bool {
 fn own_folder(peer: &Peer) -> Option<PathBuf> {
     let table = peer.core.path.as_deref()?;
     let folder = table.with_file_name(format!("own files {}", peer.seed));
-    std::fs::create_dir_all(folder.join(ASIDE)).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
     Some(folder)
+}
+
+// A mirror can rename a copy to the name of another file. Each has to keep
+// both its bytes and its name, even when both are chosen at once.
+fn original(folder: &std::path::Path, hash: BlobHash, name: &str) -> PathBuf {
+    folder.join(hex::encode(hash.as_bytes())).join(name)
+}
+
+/// As before, choose in name order. Include originals that are put aside.
+fn originals(folder: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = BTreeSet::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let dir = entry.unwrap().path();
+        for base in [dir.clone(), dir.join(ASIDE)] {
+            for entry in std::fs::read_dir(base).unwrap() {
+                let name = entry.unwrap().file_name();
+                if name != ASIDE {
+                    files.insert((name, dir.clone()));
+                }
+            }
+        }
+    }
+    files
+        .into_iter()
+        .map(|(name, dir)| dir.join(name))
+        .collect()
 }
 
 fn aside(path: &std::path::Path) -> PathBuf {
@@ -654,12 +716,16 @@ fn aside(path: &std::path::Path) -> PathBuf {
 }
 
 /// The file as it was, with its time, or a new one.
-fn put_back(path: &std::path::Path, name: &str) {
-    if aside(path).exists() {
-        std::fs::rename(aside(path), path).unwrap();
+fn put_back(folder: &std::path::Path, file: &AttachmentRef, ways: &mut Ways) -> PathBuf {
+    ways.remember(file);
+    let path = original(folder, file.blob_hash, &file.name);
+    if aside(&path).exists() {
+        std::fs::rename(aside(&path), &path).unwrap();
     } else if !path.exists() {
-        std::fs::write(path, content(name)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap().join(ASIDE)).unwrap();
+        std::fs::write(&path, ways.content_of(file.blob_hash)).unwrap();
     }
+    path
 }
 
 /// Which of these contents an older table knew in full. It is read before the
@@ -739,7 +805,7 @@ pub fn check(
         );
         let hash = file.blob_hash;
         let disk = on_disk(hash);
-        let playing = kit.films.is_open(peer.seed, &row.key, hash);
+        let playing = kit.films.is_open(peer.seed, row);
         let why = asked.why(&item, &row.key, disk.at_start, playing);
         let why = why.unwrap_or_else(|| panic!("nobody asked for {row:?}"));
         if why == Why::OnDisk {
@@ -763,15 +829,21 @@ pub fn check(
             let key = key(item, part);
             let row = row(&key);
             let comes_back = asked.comes_back(item, file.blob_hash);
+            let let_go = asked.let_go.contains(&file.blob_hash);
+            let unproven =
+                let_go && row.is_some_and(|r| r.bytes == Bytes::Gone && missing_checks(peer, r));
             // A message that is sent again brings only its own files.
             let by_edit = (item.clone(), file.blob_hash);
             if asked.sent.contains(item) && !asked.brought_later.contains(&by_edit) {
                 let bytes = row.map(|row| row.bytes);
-                let let_go = bytes == Some(Bytes::Wanted) && asked.let_go.contains(&file.blob_hash);
+                let wanted = bytes == Some(Bytes::Wanted) && let_go;
                 let moved = asked.moved.contains(&file.blob_hash)
                     && matches!(bytes, Some(Bytes::Gone | Bytes::Wanted));
                 assert!(
-                    let_go || moved || matches!(bytes, Some(Bytes::Here | Bytes::Barred)),
+                    wanted
+                        || moved
+                        || unproven
+                        || matches!(bytes, Some(Bytes::Here | Bytes::Barred)),
                     "sent: {key:?} is {bytes:?}"
                 );
             }
@@ -799,7 +871,10 @@ pub fn check(
                 let moved = asked.moved.contains(&file.blob_hash);
                 let copied = bytes == Some(Bytes::Gone) && (lost || moved);
                 assert!(
-                    stopped || copied || matches!(bytes, Some(Bytes::Here | Bytes::Wanted)),
+                    stopped
+                        || copied
+                        || unproven
+                        || matches!(bytes, Some(Bytes::Here | Bytes::Wanted)),
                     "came back: {key:?} is {bytes:?}, lost {lost}"
                 );
                 seen[1] += usize::from(bytes == Some(Bytes::Here));
@@ -860,7 +935,7 @@ fn the_last_copy_waits_for_its_message_across_a_restart() {
             assert_eq!(n.files_in_store().await.unwrap(), only);
 
             let path = dir.path().join(&file.name);
-            std::fs::write(&path, content_of(file.hash)).unwrap();
+            std::fs::write(&path, h.features.ways.borrow().content_of(file.hash)).unwrap();
             n.set_files_stay(false);
             let number = n.next_draft_file().await.unwrap();
             let added = n.add_draft_file(number, key.chat, key.feature, path.clone(), false);
@@ -986,15 +1061,6 @@ async fn take(conn: &iroh::endpoint::Connection, name: &str) -> Option<Vec<u8>> 
     Some(bytes.to_vec())
 }
 
-/// What a file with this hash holds. Its name does not say that: an edit from
-/// outside can give the same content another name.
-pub fn content_of(file: BlobHash) -> Vec<u8> {
-    let own = ROOMS.map(|r| own_file(r.a()));
-    let mut names = FILES.into_iter().chain(own.iter().map(String::as_str));
-    let name = names.find(|&name| hash(name).as_bytes() == file.as_bytes());
-    content(name.unwrap_or_else(|| panic!("no step sends {file:?}")))
-}
-
 /// Ask for a file in the list, naming only the list.
 async fn take_child(conn: &iroh::endpoint::Connection, child: u64) -> Option<Vec<u8>> {
     let request = GetRequest::builder()
@@ -1060,18 +1126,9 @@ impl History {
         let Some(p) = self.peers.get(i) else { return };
         let Some(folder) = own_folder(p) else { return };
         let act = pick.next(3);
-        let mut names: Vec<_> = std::fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name != ASIDE)
-            .collect();
-        for entry in std::fs::read_dir(folder.join(ASIDE)).unwrap() {
-            names.push(entry.unwrap().file_name().into_string().unwrap());
-        }
-        names.sort();
-        names.dedup();
-        let Some(name) = pick.of(&names) else { return };
-        let path = folder.join(&name);
+        let Some(path) = pick.of(&originals(&folder)) else {
+            return;
+        };
         if aside(&path).exists() {
             self.features.ways.get_mut().swaps.remove(&path);
             return std::fs::rename(aside(&path), &path).unwrap();
@@ -1081,7 +1138,8 @@ impl History {
         let asked = self.features.files.entry(p.seed).or_default();
         asked.moved.insert(hash);
         std::fs::rename(&path, aside(&path)).unwrap();
-        self.features.films.moved(p.seed, hash);
+        let size = original.len().try_into().unwrap();
+        self.features.films.moved(p.seed, (hash, size));
         self.features.seen.count(MOVED);
         match act {
             0 => {}
@@ -1089,7 +1147,7 @@ impl History {
             // The same size and time. Only the proof finds it out.
             _ => {
                 let old = std::fs::metadata(aside(&path)).unwrap();
-                let replacement = vec![0xee; content(&name).len()];
+                let replacement = vec![0xee; original.len()];
                 std::fs::write(&path, &replacement).unwrap();
                 let file = std::fs::File::options().write(true).open(&path).unwrap();
                 let time = old.modified().unwrap();
@@ -1098,7 +1156,7 @@ impl History {
                     && original != replacement
                     && file.metadata().unwrap().modified().unwrap() == time
                 {
-                    self.features.ways.get_mut().swaps.insert(path, hash);
+                    self.features.ways.get_mut().swaps.insert(path, None);
                 }
             }
         }
@@ -1111,9 +1169,10 @@ impl History {
             let Some(folder) = own_folder(p) else {
                 continue;
             };
-            for entry in std::fs::read_dir(folder.join(ASIDE)).unwrap() {
-                let entry = entry.unwrap();
-                std::fs::rename(entry.path(), folder.join(entry.file_name())).unwrap();
+            for path in originals(&folder) {
+                if aside(&path).exists() {
+                    std::fs::rename(aside(&path), path).unwrap();
+                }
             }
             // What was only chosen lies there too, until the next clearing.
             p.act("commit", || p.node.clear_check_values()).await;
@@ -1160,6 +1219,12 @@ impl History {
     /// may take it once more. That is a fault, OPEN in `doc/design/roadmap.md`.
     async fn refused_file(&mut self, i: usize, mut pick: Pick) {
         self.files_rest().await;
+        // A second failed read would leave the giver waiting for its timer
+        // before the receiving disk could refuse the file.
+        let givers = if i == 0 { 1..self.peers.len() } else { 0..1 };
+        for j in givers {
+            self.peers[j].node.clear_file_read_fault();
+        }
         self.peers[i].node.missed_file_refusal();
         self.peers[i].node.file_proofs();
         let key = match pick.next(3) {
@@ -1927,7 +1992,7 @@ impl History {
                 let asked = self.features.files.get(&p.seed);
                 if row.bytes == Bytes::Wanted
                     && asked.is_some_and(|asked| asked.only_played(&row.key, &disk))
-                    && !self.features.films.is_open(p.seed, &row.key, file.1)
+                    && !self.features.films.is_open(p.seed, row)
                 {
                     // Its wish ends in a moment.
                     return false;
@@ -2040,27 +2105,40 @@ impl History {
             let strays: BTreeSet<_> = strays.copied().collect();
             let reads = (SCOPES.into_iter()).filter(|&r| p.model.reads(r, p.seed));
             let hides = self.features.hides(p, &reads.map(Room::a).collect());
-            if hides.is_some() || ROOMS.into_iter().any(|r| self.unreadable(p.seed, r)) {
+            // In this star the two members always meet. If the roster
+            // names a sibling, only a sibling can supply our member's
+            // list and compare Personal. Any one on a Link suffices.
+            let head = &p.model.head;
+            let owner = |d| head.kind(d).member();
+            let absent = owner(p.seed).is_some_and(|member| {
+                let sibling = |d| d != p.seed && head.active(d) && owner(d) == Some(member);
+                DEVICES.into_iter().any(sibling)
+                    && !neighbours.iter().any(|&j| sibling(self.peers[j].seed))
+            });
+            let unreadable = ROOMS.into_iter().any(|r| self.unreadable(p.seed, r));
+            let waits = absent || hides.is_some() || unreadable;
+            if waits {
                 if let Some(why) = hides.filter(|_| !strays.is_disjoint(&stored)) {
                     eprintln!("peer-files {why}: {strays:?}");
                     self.features.seen.count(why);
                 }
-                useful.extend(strays);
-            } else if !strays.is_empty() {
-                eprintln!("peer-files {STRAY_GONE}");
-                self.features.seen.count(STRAY_GONE);
+                useful.extend(&strays);
             }
             assert!(
                 stored.is_subset(&useful),
                 "nobody needs {stored:?}: {rows:?}"
             );
+            if !waits && !strays.is_empty() {
+                eprintln!("peer-files {STRAY_GONE}");
+                self.features.seen.count(STRAY_GONE);
+            }
         }
         elsewhere += rows.iter().filter(|r| r.bytes == Bytes::Local).count();
         let mut saved = BTreeSet::new();
         for (row, state) in p.node.files(&ROOMS.map(Room::a)) {
             if let FileState::Saved(path) = state {
                 let bytes = std::fs::read(&path).unwrap();
-                assert_eq!(bytes, content_of(row.file.hash));
+                assert_eq!(bytes, self.features.ways.borrow().content_of(row.file.hash));
                 assert!(saved.insert(path), "two files in one place");
             }
         }
@@ -2080,6 +2158,100 @@ impl History {
         self.features.seen.many(REFUSED, refused);
         self.features.seen.many(ELSEWHERE, elsewhere);
     }
+}
+
+/// HEGEL_SEED=864828400829 LALIA_BATCH=12. A fetch stops at the first
+/// refused commit. Only a durable file whose way was noted can finish
+/// without asking its giver again.
+#[test]
+fn a_refused_fetch_waits_after_one_try() {
+    evidence::fixed(|| {
+        worker::run(async {
+            for note in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+                h.connect().await;
+                h.post_file(1, Channel, &mut Seen::default()).await;
+                h.drain(0).await;
+                let rows = h.peers[1].node.file_table().unwrap();
+                let [source] = &rows[..] else {
+                    panic!("{rows:?}");
+                };
+                assert!(source.stored && source.file.size > 0);
+                let node = h.peers[0].node.clone();
+                let mut requests = node.file_requests();
+                let before = node.files_refused();
+                node.set_store_fault(if note {
+                    StoreFault::FailNextFileNotes(NO_ROOM.into())
+                } else {
+                    StoreFault::FailNextFile(NO_ROOM.into())
+                });
+                h.want_file(0, source.key.clone(), None).await;
+                h.files_rest().await;
+                assert_eq!(node.files_refused() - before, 1, "progress note: {note}");
+                let route = &h.peers[0].route;
+                let due = route.now() + 1000;
+                assert_eq!(node.files_due(), Some(due));
+                assert_eq!(node.store_due(), Some(due));
+                let rows = node.files(&[Channel.a()]);
+                assert_eq!(rows[0].1, FileState::StoreFault(NO_ROOM.into()));
+                assert_eq!(rows[0].0.bytes, Bytes::Wanted);
+                assert!(requests.borrow_and_update().is_some());
+                route.advance(due);
+                past(&node, due).await;
+                h.files_rest().await;
+                assert_eq!(node.files_due(), None);
+                assert_eq!(node.file_table().unwrap()[0].bytes, Bytes::Here);
+                assert_eq!(requests.has_changed().unwrap(), note);
+                h.disconnect(&mut Trace::default()).await;
+                for p in &h.peers {
+                    live::close(p).await;
+                }
+            }
+        });
+    });
+}
+
+/// Only the sender ever saw the post. Its sibling stays offline.
+#[test]
+fn a_stray_waits_for_a_sibling_of_its_own_member() {
+    evidence::fixed(|| {
+        worker::run(async {
+            for (i, sibling) in [(0, 4), (1, 5)] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+                let (mut t, mut totals) = (Trace::default(), Seen::default());
+                h.roster(i, sibling).await;
+                h.restore(restore::Step::Copy(i), &mut t, &mut totals).await;
+                h.post_file(i, Channel, &mut totals).await;
+                let only = h.peers[i].node.files_in_store().await.unwrap();
+                assert_eq!(only.len(), 1);
+                h.restore(restore::Step::PutBack(i), &mut t, &mut totals)
+                    .await;
+                assert!(h.peers[i].node.file_table().unwrap().is_empty());
+                h.connect().await;
+                h.drain(0).await;
+                h.settle_device(i).await;
+                assert_eq!(h.peers[i].node.files_in_store().await.unwrap(), only);
+                assert_eq!(h.features.seen.of(STRAY_GONE), 0);
+
+                if i == 0 {
+                    h.add_peer(0, 3_600_000).await; // A sibling, though 4 stays away.
+                } else {
+                    h.roster(i, 4).await;
+                    h.roster(i, 5).await; // Only the other member has a sibling.
+                }
+                h.drain(0).await;
+                h.settle_device(i).await;
+                assert!(h.peers[i].node.files_in_store().await.unwrap().is_empty());
+                assert_eq!(h.features.seen.of(STRAY_GONE), 1);
+                h.disconnect(&mut t).await;
+                for p in &h.peers {
+                    live::close(p).await;
+                }
+            }
+        });
+    });
 }
 
 /// HEGEL_SEED=604452180049 LALIA_BATCH=2. Between two ordinary checks
@@ -2147,7 +2319,7 @@ fn cancel_before_and_after_losing_a_sent_file() {
                     panic!("{rows:?}");
                 };
                 let key = &row.key;
-                assert!(h.features.films.is_open(2, key, row.file.hash));
+                assert!(h.features.films.is_open(2, row));
                 if cancel_first {
                     h.cancel_file(1, key.clone()).await;
                 }
@@ -2200,7 +2372,8 @@ async fn changed_originals(h: &mut History, holders: usize) {
         assert!(!row.stored);
         keys.push(row.key.clone());
         h.own_file(i, Pick(2));
-        let path = own_folder(&h.peers[i]).unwrap().join(&row.file.name);
+        let folder = own_folder(&h.peers[i]).unwrap();
+        let path = original(&folder, row.file.hash, &row.file.name);
         let old = std::fs::metadata(aside(&path)).unwrap();
         let new = std::fs::metadata(&path).unwrap();
         assert_eq!(old.len(), new.len());
@@ -2243,7 +2416,8 @@ fn a_failed_proof_holds_until_the_original_is_back() {
                 assert_eq!(state(), Some(PathState::Changed));
                 node.look_at_files().await.unwrap();
                 assert_eq!(state(), Some(PathState::Changed), "offered bad bytes again");
-                let path = own_folder(&h.peers[0]).unwrap().join(own_file(Channel.a()));
+                let folder = own_folder(&h.peers[0]).unwrap();
+                let [path]: [PathBuf; 1] = originals(&folder).try_into().unwrap();
                 let original = aside(&path);
                 match how {
                     "rename" => std::fs::rename(original, path).unwrap(),

@@ -72,8 +72,10 @@ class _VoiceAudioState extends State<VoiceAudio> {
         case ('devices', final value):
           _told++;
           _update(value);
-        case ('sending', [final int opening, final bool on]):
-          widget.onEvent(VoiceSends(opening, on: on));
+        case ('sending', [final int opening, bool()]):
+          // An active request means capture. Encoding alone says nothing
+          // about whether the transport accepted a packet.
+          widget.onEvent(VoiceCapture(opening));
         case ('speaking', [final int generation, final List<Object?> ids])
             when generation >= _generation:
           _generation = generation;

@@ -95,6 +95,10 @@ bool MadeSound::wait(bool sleeps) {
 
 void MadeSound::step(int64_t us) {
   now_ += us;
+#ifdef __linux__
+  if (due && now_ >= due) woken_ = true;
+  if (idle) return others_();
+#endif
   if (link_ == Link::kComing && now_ >= links_) {
     link_ = Link::kReady;
     woken_ = true;
@@ -147,6 +151,7 @@ void MadeSound::opens(Stream& at, const VoiceDevices& all,
 }
 
 void MadeSound::play(int64_t us) {
+  if (frozen) return;
   auto& it = speaker_;
   if (!it.ready() || it.at.lost || now_ < it.at.wakes || !it.plays) return;
   const auto before = kHeld - it.held;
@@ -164,7 +169,20 @@ void MadeSound::play(int64_t us) {
 void MadeSound::record() {
   auto& it = microphone_;
   if (!it.listens || it.at.lost || now_ < it.at.wakes) {
-    it.recorded = sample();
+    it.recorded = input_sample();
+    return;
+  }
+  if (slow_input) {
+    it.at.latency = 5 * kMs;
+    const size_t count = recorded_ ? 512 : 3;
+    if (input_sample() - it.recorded >= static_cast<int64_t>(count)) {
+      // One bad reading, on a fragment containing a packet's first sample.
+      if (recorded_ == 1000) it.at.latency += 250 * kMs;
+      it.parts.push_back({it.recorded, count, false});
+      it.recorded += static_cast<int64_t>(count);
+      ++recorded_;
+      woken_ = true;
+    }
     return;
   }
   // It gives whole pieces, at times several at once.
@@ -172,6 +190,7 @@ void MadeSound::record() {
     for (auto n = std::exchange(it.burst, 1); n > 0; --n) {
       it.parts.push_back({it.recorded, 480, std::exchange(it.hole, false)});
       it.recorded += 480;
+      ++recorded_;
     }
     woken_ = true;
   }
@@ -214,6 +233,7 @@ std::optional<int64_t> MadeSound::MadeSpeaker::delay_us() const {
 std::optional<size_t> MadeSound::MadeSpeaker::room() {
   used("room");
   if (at.lost) return {};
+  if (all_.frozen) return 0;
   return static_cast<size_t>(kHeld - held);
 }
 
@@ -242,7 +262,7 @@ bool MadeSound::MadeMicrophone::listen() {
   used("listen");
   if (std::exchange(listens, true)) return flush();
   // Nothing was recorded yet, so nothing can be on its way.
-  recorded = oldest = all_.sample();
+  recorded = oldest = all_.input_sample();
   return !at.lost;
 }
 
@@ -250,7 +270,7 @@ bool MadeSound::MadeMicrophone::flush() {
   used("flush");
   if (lent) wrong("flushed while a piece was lent");
   parts.clear();
-  recorded = oldest = all_.sample();
+  recorded = oldest = all_.input_sample();
   return !at.lost;
 }
 

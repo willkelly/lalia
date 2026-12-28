@@ -17,16 +17,25 @@ import 'package:lalia/core/voice_runner.dart' show AudioDevices;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart'
     show
+        ChoosingTalk,
         DevicesListed,
         DismissVoiceNotice,
         DoVoice,
         FilmRooms,
+        HoldTalk,
+        LetGo,
         OpenSettings,
         SelectChat,
+        SendVoice,
         SetNoiseChoice,
+        TalkShortcut,
+        UiEvent,
+        UiState,
         VoiceControls,
         VoiceEnded,
         VoiceTold,
+        WindowFocusChanged,
+        step,
         voiceSigns;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/voice.dart' show VoiceRow;
@@ -224,8 +233,8 @@ class _World {
   var muted = false, _mutedNow = false;
   var _pressed = false, _openings = 0;
 
-  /// Sound leaves this computer.
-  var _leaves = false;
+  /// The worker is encoding. Its transport has accepted nothing yet.
+  var _encoding = false;
 
   /// What the worker of this join said last of that. It says it once, and
   /// again to whoever begins to listen.
@@ -403,10 +412,10 @@ class _World {
     } else if (now.mic == Mic.off) {
       _openings++;
       // Nothing of it has left yet, whatever the one before did.
-      _leaves = false;
+      _encoding = false;
       _now(mic: Mic.opening, unheard: (null,));
     }
-    if (mine == null || mine!.mic == Mic.off) _leaves = false;
+    if (mine == null || mine!.mic == Mic.off) _encoding = false;
   }
 
   void _shut({required bool byMe}) {
@@ -672,7 +681,7 @@ class _World {
       // To whoever still listens for the join before.
       if (screen.told?.mine != null) screen.hearSent(_openings, on: true);
       _saidSent = (_openings, true);
-      _leaves = true;
+      _encoding = true;
     }
     tell();
     await tester.pumpAndSettle();
@@ -960,11 +969,12 @@ class _World {
       if (shown != null) ...{
         'leave': () async {
           await _press(_button('Leave'));
+          screen.letGo();
           screen.ask('leave');
         },
         if (screen.told!.way != Way.hold)
           'switch the microphone': () async {
-            final off = shown.mic == Mic.off && !screen.sends;
+            final off = shown.mic == Mic.off && !screen.captures;
             await _press(_button(off ? 'Unmute' : 'Mute'));
             screen.switchMic();
           },
@@ -1160,7 +1170,7 @@ class _World {
             await _tell(tester, 'sending', [opening, on]);
             if (screen.told?.mine != null) screen.hearSent(opening, on: on);
             if (!late) {
-              _leaves = on;
+              _encoding = on;
               _saidSent = (opening, on);
             }
             await tester.pumpAndSettle();
@@ -1185,7 +1195,7 @@ class _World {
         'voice ends': () async {
           // The call of the core is over, and a press with it.
           mine = null;
-          _leaves = false;
+          _encoding = false;
           if (tc.draw(booleans())) {
             broken = true;
             core.told.addError('broken');
@@ -1391,11 +1401,11 @@ class _World {
 
   void compare() {
     expect(tester.takeException(), isNull);
-    if (_leaves && screen.told?.mine != null) {
+    if (_encoding && screen.told?.mine != null) {
       expect(
         textsIn(byId('voice-status')),
-        contains(contains('Sending')),
-        reason: 'sound leaves, so the screen says so',
+        contains(contains('Listening, not sending')),
+        reason: 'capture is visible even before any listener takes sound',
       );
     }
     for (final chat in _chats.keys) {
@@ -1442,7 +1452,7 @@ class _World {
     );
     // Told apart without the words and without the colour too.
     if (screen.told?.mine case final mine?) {
-      final off = mine.mic == Mic.off && !screen.sends;
+      final off = mine.mic == Mic.off && !screen.captures;
       final sign = screen.told!.way == Way.hold
           ? find.byKey(const ValueKey('voice-sign'))
           : _button(off ? 'Unmute' : 'Mute');
@@ -1453,10 +1463,10 @@ class _World {
             )
             .icon,
         switch (mine.mic) {
-          _ when screen.sends => Icons.mic,
+          _ when screen.captures => Icons.mic_none,
           Mic.off => Icons.mic_off_outlined,
           Mic.opening => Icons.pending_outlined,
-          Mic.on => Icons.hearing,
+          Mic.on => Icons.mic_none,
         },
         reason: 'the sign of the microphone',
       );
@@ -1533,6 +1543,67 @@ String _words(VoiceDeed deed) => switch (deed) {
 int get _cases => int.parse(Platform.environment['VOICE_CASES'] ?? '40');
 
 void main() {
+  test('only the current press can release a joined microphone', () {
+    var state = UiState(clientId: 'voice');
+    List<VoiceDeed> send(UiEvent event) {
+      final next = step(state, event);
+      state = next.state;
+      return [
+        for (final SendVoice(:deed) in next.effects.whereType<SendVoice>())
+          deed,
+      ];
+    }
+
+    const local = HoldTalk.key('key');
+    const button = HoldTalk(17);
+    const global = HoldTalk.global(7, 123);
+    const up = LetGo((shortcut: 7));
+    expect(send(global), isEmpty);
+    send(_audio(1, Mic.off));
+    final key = send(local).single as Talk;
+    expect(key.press.source, HoldSource.key);
+    expect(send(button), isEmpty);
+    expect(send(const LetGo(17)), isEmpty);
+    final lost = send(const WindowFocusChanged(false)).single as Hush;
+    expect(lost.press, same(key.press));
+    expect(send(local), isEmpty);
+    expect(send(TalkShortcut(BigInt.one, 7)), isEmpty);
+    final down = send(global).single as Talk;
+    expect(down.downUs, 123);
+    expect(down.press.source, HoldSource.global);
+    expect(down.press.binding, greaterThan(key.press.binding));
+    expect(send(const WindowFocusChanged(true)), isEmpty);
+    expect(send(const WindowFocusChanged(false)), isEmpty);
+    expect(send(const LetGo('key')), isEmpty);
+    expect(send(global), isEmpty);
+    expect((send(up).single as Hush).press, same(down.press));
+    send(const WindowFocusChanged(true));
+    expect(send(local), isEmpty);
+    final held = send(button).single as Talk;
+    expect(held.press.source, HoldSource.button);
+    expect(held.press.number, greaterThan(down.press.number));
+    expect(send(up), isEmpty);
+    expect((send(_audio(2, Mic.off)).single as Hush).press, same(held.press));
+    expect(state.globalTalk, isFalse);
+    send(TalkShortcut(BigInt.one, 7));
+    expect(send(global), isEmpty);
+    send(TalkShortcut(BigInt.two, 8));
+    expect(send(global), isEmpty);
+    final next = send(const HoldTalk.global(8, 456)).single as Talk;
+    expect(send(up), isEmpty);
+    final stop = send(const ChoosingTalk(true)).single as Hush;
+    expect(stop.press, same(next.press));
+    expect(stop.press.join, BigInt.two);
+    expect(send(button), isEmpty);
+    expect(send(local), isEmpty);
+    send(TalkShortcut(BigInt.two, 9));
+    expect(send(const HoldTalk.global(9, 789)), isEmpty);
+    expect(send(const ChoosingTalk(false)), isEmpty);
+    expect(send(const HoldTalk.global(9, 789)), isEmpty);
+    expect(send(local).single, isA<Talk>());
+    expect(send(const DoVoice(LeaveVoice())), [isA<Hush>(), isA<LeaveVoice>()]);
+  });
+
   testWidgets('icons say who talks, is muted, streams and is relayed', (
     tester,
   ) async {
@@ -2455,6 +2526,28 @@ void main() {
       expect(panelOn(t), contains('None chosen'));
       // Unlike the noise choice, the switch shows which answer won.
       expect(panelOn(t), contains('${Effect.echo.words} off'));
+      // A notice above and the Hold status below can arrive together.
+      // Keep the open menu through both changes in the same frame.
+      store.dispatch(const DismissVoiceNotice());
+      store.dispatch(_audio(3, Mic.on, way: Way.speak));
+      await t.pumpAndSettle();
+      expect(find.text('Dismiss'), findsNothing);
+      expect(panelOn(t), contains('When I speak chosen'));
+      store.dispatch(
+        _audio(
+          3,
+          Mic.off,
+          notice: VoiceNoticeDto(
+            number: BigInt.one,
+            kind: VoiceNoticeKindDto.mutedBy,
+            name: 'Mira',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Dismiss'), findsOneWidget);
+      expect(panelOn(t), contains('Change talk key'));
+      store.dispatch(const DismissVoiceNotice());
       // Another device mutes only where the microphone waits for a press.
       await t.tap(find.byTooltip('Voice settings'));
       store.dispatch(_audio(3, Mic.on, way: Way.speak));

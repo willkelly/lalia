@@ -5,13 +5,19 @@
 //! several devices only a test feature can be missing. This part takes the
 //! signed records of that history, and stores them below the `Node`, where
 //! any registered feature can be missing.
-use super::super::{Join, Personal, ROOMS, Room, id, network, seed_dev};
+use super::super::{
+    DiskCorruption, Join, Personal, ROOMS, Room, TestRosterBuilder, apply_disk_corruption, id,
+    network, seed_aud, seed_dev, seed_event, store,
+};
 use super::*;
 use lalia_core::sync::{
-    Action, Config, Inclusion, Incoming, JobKind, Kind, Limits, Plaintext, Status,
+    Action, Config, Damaged, Inclusion, Incoming, JobKind, Kind, Limits, Opened, Plaintext, Status,
 };
 use lalia_core::{CoreStore, TxPlan};
+use lalia_node::sync::app_reader::Preview;
 use lalia_proto::ids::EntryHash;
+use lalia_proto::roster::{AudienceKind, Role};
+use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::sender_keys::PersistedKeyBook;
 use lalia_proto::sync::Session;
 use lalia_proto::trust::{Event, SyncScope};
@@ -118,6 +124,198 @@ fn drain(store: &mut CoreStore) {
     }
 }
 
+fn message(n: u64) -> MessageRef {
+    MessageRef {
+        device: id(2),
+        event_id: seed_event(n),
+    }
+}
+
+fn deliver(db: &mut CoreStore, label: FeatureLabel, fact: &Fact<Payload>, seq: u64) -> EntryHash {
+    let (chat, m) = fact.id;
+    let entry = store::stage(chat, m.device, m.event_id, label, &fact.value, seq).unwrap();
+    let hash = entry_envelope_hash(&entry.envelope);
+    let input = lalia_node::AcceptedInput {
+        chat,
+        device: m.device,
+        event_id: m.event_id,
+        author: fixture_author(m.device),
+        signed_time_ms: None,
+        payload: fact.value.clone(),
+    };
+    store::receive(db, input, entry);
+    hash
+}
+
+/// Device 2 was outside the channel when its post arrived. Relisting it
+/// admits the saved envelope through a recheck, without another delivery.
+fn admit_later(db: &mut CoreStore, chats: &[AudienceId]) {
+    let chat = chats[0];
+    store::grant(db, 1, &[chat]);
+    let roster = TestRosterBuilder::new(store::config().network, 250)
+        .version(2)
+        .member(1, Role::Founder, true)
+        .member(2, Role::Member, true)
+        .device(1, 1, true)
+        .device(2, 2, true)
+        .audience(chat, AudienceKind::Channel, &[1])
+        .sign();
+    let change = trust(db, Event::Roster(roster));
+    sync(db, change);
+    let held = post((chat, message(1)), "held".into());
+    let hash = deliver(db, FeatureLabel::Chat, &held, 1);
+    let record = |db: &CoreStore| db.sync().unwrap().record(chat, hash).unwrap().unwrap();
+    assert_eq!(record(db).status, Status::HeldSeal);
+    let before = sql::collect(lalia_core::snapshot(db, None).unwrap());
+    assert!(before.entries.is_empty());
+    store::grant(db, 3, chats);
+    let reader = db.sync().unwrap();
+    let job = reader
+        .jobs(0)
+        .unwrap()
+        .into_iter()
+        .find(|j| j.position.kind == JobKind::Recheck)
+        .unwrap();
+    let work = reader.work(&job.position).unwrap();
+    let [(id, envelope)] = work.open.as_slice() else {
+        panic!("expected the held post");
+    };
+    assert_eq!(*id, hash);
+    sync(
+        db,
+        Action::Page {
+            position: job.position,
+            opened: vec![Opened {
+                id: hash,
+                raw_hash: *blake3::hash(envelope.as_bytes()).as_bytes(),
+                plaintext: Plaintext::Opened(held.value),
+            }],
+            seal: None,
+        },
+    );
+    assert_eq!(record(db).status, Status::Admitted);
+}
+
+#[test]
+fn adding_chat_after_receive_matches_a_full_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let chats = [1, 2, 3, 4, 5].map(seed_aud);
+    let [_, plain, replaced, repaired, withdrawn] = chats;
+    let label = FeatureLabel::Chat;
+    let replay =
+        |name: &str, force: bool| {
+            let path = dir.path().join(name);
+            let current = CoreConfig::persistent(&path, ops());
+            let mut older = current.clone();
+            older.features.retain(|f| f.label != label);
+            // Only the independent replay has another reason to rebuild.
+            if force {
+                older.view_version += 1;
+            }
+            let mut db = store::open(older.clone());
+            admit_later(&mut db, &chats);
+            let send = |db: &mut CoreStore, chat, text: &str, seq| {
+                deliver(db, label, &post((chat, message(1)), text.into()), seq)
+            };
+            send(&mut db, plain, "plain", 1);
+            send(&mut db, replaced, "first", 1);
+            send(&mut db, replaced, "second", 2);
+            send(&mut db, withdrawn, "gone", 1);
+            let take_back = delete((withdrawn, message(2)), message(1));
+            deliver(&mut db, label, &take_back, 2);
+            let hash = send(&mut db, repaired, "repaired", 1);
+            drop(db);
+            let fault = DiskCorruption::CorruptSyncRecord {
+                audience_id: repaired,
+                id: hash,
+                bytes: vec![0xff],
+            };
+            assert_eq!(apply_disk_corruption(&path, fault).unwrap(), 1);
+            let mut db = store::open(older);
+            let error = db.sync().unwrap().verified(repaired, hash).unwrap_err();
+            sync(
+                &mut db,
+                Action::Damage(*error.downcast_ref::<Damaged>().unwrap()),
+            );
+            let damaged = db.sync().unwrap().record(repaired, hash).unwrap().unwrap();
+            assert!(damaged.damage.is_some() && damaged.sequence.is_none());
+            assert_eq!(send(&mut db, repaired, "repaired", 1), hash);
+            let reader = db.sync().unwrap();
+            assert!(reader.verified(repaired, hash).unwrap().is_some());
+            drain(&mut db);
+            let before = sql::read(sql::collect(lalia_core::snapshot(&db, None).unwrap()));
+            assert!(before.items.is_empty());
+            assert_eq!(before.entries.len(), 6);
+            assert!(before.entries.iter().all(|e| {
+                e.feature == label && e.item.is_empty() && e.stamp.is_none() && !e.mark
+            }));
+            assert!(db.pending_rebuild_chats().unwrap().is_empty());
+            drop(db);
+            let mut db = store::open(current);
+            assert_eq!(db.pending_rebuild_chats().unwrap(), chats);
+            lalia_core::observe::old::rebuild(&mut db).unwrap();
+            sql::collect(lalia_core::snapshot(&db, None).unwrap())
+        };
+    let added = replay("added.sqlite", false);
+    assert_eq!(added, replay("full.sqlite", true));
+    let saved = sql::read(added);
+    assert_eq!(saved.items.len(), chats.len());
+    for (chat, text) in chats
+        .into_iter()
+        .zip(["held", "plain", "second", "repaired"])
+    {
+        let item = saved.items.iter().find(|i| i.chat == chat).unwrap();
+        assert_eq!(item.text.as_deref(), Some(text));
+    }
+    let gone = saved.items.iter().find(|i| i.chat == withdrawn).unwrap();
+    assert_eq!(gone.status, ItemStatus::Deleted);
+}
+
+/// An unknown feature has an empty item key, which is stored by number.
+/// An ordinary post (NULL item) can survive from an earlier registry if
+/// removal was interrupted before the walk reached it.
+#[test]
+fn adding_chat_restarts_an_unfinished_removal_for_an_ordinary_post_or_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let current = CoreConfig::persistent(dir.path().join("again.sqlite"), ops());
+    let mut older = current.clone();
+    older.features.retain(|f| f.label != FeatureLabel::Chat);
+    let chats = [1, 2].map(seed_aud);
+    let mut db = store::open(current.clone());
+    store::grant(&mut db, 1, &chats);
+    for chat in chats {
+        let first = post((chat, message(1)), "first".into());
+        deliver(&mut db, FeatureLabel::Chat, &first, 1);
+    }
+    let posts = sql::collect(lalia_core::snapshot(&db, None).unwrap());
+    assert_eq!(posts.items.len(), 2);
+    assert!(
+        posts.items.iter().all(|i| i.row < 0),
+        "expected ordinary posts"
+    );
+    drop(db);
+    let mut db = store::open(older);
+    assert_eq!(db.pending_rebuild_chats().unwrap(), chats);
+    // Advance both chats beyond the removal's cap. In the second, the
+    // new version takes the event away, leaving only a Chat departure mark.
+    for (chat, event) in chats.into_iter().zip([2, 1]) {
+        let other = post((chat, message(event)), "other".into());
+        deliver(&mut db, FeatureLabel::from_tag(u32::MAX), &other, 2);
+    }
+    let cap = |db: &CoreStore, chat| db.chat_run_state(chat).unwrap().unwrap().cap;
+    let before = chats.map(|chat| cap(&db, chat));
+    drop(db);
+    let mut db = store::open(current);
+    for (chat, old) in chats.into_iter().zip(before) {
+        assert!(cap(&db, chat) > old, "did not restart {chat:?}");
+    }
+    lalia_core::observe::old::rebuild(&mut db).unwrap();
+    let saved = sql::read(sql::collect(lalia_core::snapshot(&db, None).unwrap()));
+    assert_eq!(saved.items.len(), 1);
+    assert_eq!(saved.items[0].chat, chats[0]);
+    assert!(saved.entries.iter().any(|e| e.chat == chats[1] && e.mark));
+}
+
 impl Kit {
     /// The messages in this record.
     fn brings(&self, (a, record): Id) -> impl Iterator<Item = Id> {
@@ -177,6 +375,15 @@ impl Kit {
         saved
     }
 
+    fn learn_feature(&self, core: &mut CoreConfig, label: FeatureLabel) {
+        core.features = ops();
+        // Learning App alone must schedule the rebuild.
+        if label != FeatureLabel::App {
+            core.view_version += 1;
+        }
+        core.chunk_size = self.chunk();
+    }
+
     /// A device can learn the feature while it has only some of the records.
     /// It then reads changes again whose Create is not here.
     async fn part(
@@ -187,9 +394,25 @@ impl Kit {
         records: &[Record],
         label: FeatureLabel,
     ) {
-        let len = self.older.next(records.len() + 1);
+        let mut len = self.older.next(records.len() + 1);
+        // Keep the drawn prefix, extending it through a child if possible.
+        // Delay its exact root even when the root arrived first.
+        let mut delayed = None;
+        if label == FeatureLabel::App {
+            if let Some((i, root)) = records
+                .iter()
+                .enumerate()
+                .find_map(|(i, r)| self.app_parent(r.0).map(|root| (i, root)))
+            {
+                len = len.max(i + 1);
+                delayed = Some((records[i].0, root));
+            } else if let Some(i) = records.iter().position(|r| self.app_ids.contains_key(&r.0)) {
+                len = len.max(i + 1);
+            }
+        }
         // The device could have the loser of two entries with one event.
         let records = records[..len].iter().filter(|r| !self.sent_twice(r.0));
+        let records = records.filter(|r| delayed.is_none_or(|(_, root)| r.1 != root.hash));
         let records: Vec<_> = records.cloned().collect();
         let mut core = CoreConfig::persistent(dir.join("part.sqlite"), ops());
         core.features.retain(|f| f.label != label);
@@ -204,11 +427,13 @@ impl Kit {
             None,
         ));
         drop(store);
-        core.features = ops();
-        core.view_version += 1;
-        core.chunk_size = self.chunk();
+        self.learn_feature(&mut core, label);
         let chunk = core.chunk_size;
         let mut part = Self {
+            app_ids: records
+                .iter()
+                .filter_map(|r| self.app_ids.get(&r.0).map(|&hash| (r.0, hash)))
+                .collect(),
             facts: (records.iter())
                 .flat_map(|r| self.brings(r.0))
                 .map(|id| (id, self.facts[&id].clone()))
@@ -222,6 +447,14 @@ impl Kit {
         while p.node.step_due(None).await.unwrap() {}
         let rooms = ROOMS.map(Room::a);
         part.check(&p, Personal.a(), &rooms, &BTreeSet::new());
+        if let Some((child, root)) = delayed {
+            assert!(part.app_ids.contains_key(&child));
+            assert!(part.app_ids.len() < self.app_ids.len());
+            assert!(p.node.record(root.audience, root.hash).unwrap().is_none());
+            let answer = p.node.app_preview(root.audience, root).unwrap();
+            assert_eq!(answer, Preview::Pending);
+            self.seen.count("App partial upgrade");
+        }
         let mut asked = 0;
         for f in (self.features.iter()).filter(|f| f.ops().shows_without_create) {
             let mut items = BTreeMap::<&Key, Vec<_>>::new();
@@ -258,8 +491,25 @@ impl Kit {
     /// every record of the history in a drawn order. A second device
     /// receives them from there. Then both must show the same as the model.
     pub async fn older(&mut self, dir: &std::path::Path, source: &Peer, head: SignedEnvelope) {
-        let feature = &self.features[self.older.next(self.features.len())];
-        let (name, label) = (feature.name(), feature.ops().label);
+        let label = self.readers[self.older.next(self.readers.len())]
+            .ops()
+            .label;
+        self.without(dir, source, head, label).await;
+    }
+
+    pub async fn without(
+        &mut self,
+        dir: &std::path::Path,
+        source: &Peer,
+        head: SignedEnvelope,
+        label: FeatureLabel,
+    ) {
+        let feature = self
+            .readers
+            .iter()
+            .find(|f| f.ops().label == label)
+            .unwrap();
+        let name = feature.name();
         first::step("older", 0, Some(0), format_args!("without {name}"));
         eprintln!("peer-older without {name}");
         let node = &source.node;
@@ -287,10 +537,19 @@ impl Kit {
             self.receive(&mut older, record);
         }
         drain(&mut older);
+        if label == FeatureLabel::App && !self.app_ids.is_empty() {
+            self.check_older(&older, label, &records);
+            drop(older);
+            older = open(&core);
+        }
         let saved = self.check_older(&older, label, &records);
         let before = Before::of(&saved, |e| e.feature != label);
-        let unknown = saved.entries.iter().filter(|e| e.feature == label);
-        self.seen.many(format!("{name} older"), unknown.count());
+        let unknown = saved.entries.iter().filter(|e| e.feature == label).count();
+        self.seen.many(format!("{name} older"), unknown);
+        if label == FeatureLabel::App {
+            assert_eq!(unknown, self.app_ids.len());
+            self.seen.many("App reopened opaque", unknown);
+        }
 
         self.part(dir, source, (&head, &keys), &records, label)
             .await;
@@ -301,12 +560,11 @@ impl Kit {
             self.receive(&mut store, &record);
         }
         drop((older, store));
-        core.features = ops();
-        core.view_version += 1;
-        core.chunk_size = self.chunk();
+        self.learn_feature(&mut core, label);
         let rooms = ROOMS.map(Room::a);
         let mut fresh = Self {
             facts: self.facts.clone(),
+            app_ids: self.app_ids.clone(),
             pages: self.pages.clone(),
             losers: self.losers.clone(),
             contests: self.contests.clone(),
@@ -314,10 +572,18 @@ impl Kit {
             ..Self::default()
         };
         fresh.begin_anew();
-        for core in [core, current.clone()] {
+        for (core, cell) in [
+            (core, "App upgraded preview"),
+            (current.clone(), "App forwarded preview"),
+        ] {
             let p = Peer::open(1, core, source.now).await;
             while p.node.step_due(None).await.unwrap() {}
+            let before = fresh.seen.of("App child checked");
             fresh.check(&p, Personal.a(), &rooms, &BTreeSet::new());
+            if label == FeatureLabel::App {
+                self.seen
+                    .many(cell, fresh.seen.of("App child checked") - before);
+            }
             p.node.shutdown().await.unwrap();
             // The second device had every feature from the start.
             fresh.before.clear();

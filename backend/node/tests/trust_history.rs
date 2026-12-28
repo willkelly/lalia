@@ -1269,6 +1269,40 @@ impl History {
     }
 }
 
+#[test]
+fn leaving_stays_final_when_the_signing_device_becomes_inactive() {
+    let first = Directory {
+        moving: Kind::Member(1),
+        revoked: false,
+        bridged: false,
+        logins: false,
+    };
+    let nonce = [7; 32];
+    let group = Room::Group.id(nonce);
+    let mut h = History::start(1, nonce, first);
+    // The other person keeps the group available independently of the signer.
+    h.witness(Room::Group, 2, Some(Source::Peer(device(2))), 0);
+    assert!(h.state.rights(device(1), group).reads);
+    h.left(Room::Group, MOVING, 1, 0);
+    assert!(!h.state.rights(device(1), group).reads);
+    h.replace(
+        Directory {
+            revoked: true,
+            ..first
+        },
+        2,
+    );
+    let restored = h.restore(1, 0);
+    for state in [&h.state, &restored] {
+        assert!(state.roster().is_known_device(device(MOVING)));
+        assert!(!state.roster().is_device_active(device(MOVING)));
+        assert!(state.roster().is_device_active(device(1)));
+        assert!(state.rights(device(2), group).reads);
+        let sibling = state.rights(device(1), group);
+        assert!(!sibling.reads && !sibling.writes);
+    }
+}
+
 #[hegel::test(test_cases = 100, show_statistics = true)]
 fn trust_matches_saved_controls(tc: TestCase) {
     use Room::{Channel, Direct, Group};

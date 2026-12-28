@@ -1,6 +1,7 @@
 //! Audience sync. One writer owns the store, authority and all handoffs.
 pub mod alerts;
 pub mod app;
+pub mod app_reader;
 mod commands;
 mod commit;
 mod facts;
@@ -89,6 +90,50 @@ pub struct Setup {
 
 type Input = Box<dyn FnOnce(&mut State) + Send>;
 
+/// A change of authority invalidates this observation even if access
+/// returns. Like voice, use the writer's existing publication of Trust.
+#[derive(Clone)]
+pub struct AccessWatch {
+    node: std::sync::Weak<Node>,
+    trust: watch::Receiver<Arc<Trust>>,
+    ended: watch::Receiver<()>,
+    files: watch::Receiver<u64>,
+}
+
+impl AccessWatch {
+    /// Check synchronously with the writer. A stop need not have woken
+    /// the waiter yet, and the stopped node can outlive its writer.
+    /// Takes the state lock; never call from a writer input.
+    pub fn current(&self) -> bool {
+        self.check(|| true)
+    }
+
+    fn check(&self, condition: impl FnOnce() -> bool) -> bool {
+        let Some(node) = self.node.upgrade() else {
+            return false;
+        };
+        node.state.lock().is_ok_and(|state| {
+            !state.stopped && matches!(self.trust.has_changed(), Ok(false)) && condition()
+        })
+    }
+
+    /// Waiting must not renew the observation.
+    pub async fn invalidated(&self) {
+        let mut trust = self.trust.clone();
+        let mut ended = self.ended.clone();
+        // stop_inputs wakes file readers even when shutdown hasn't begun.
+        // Other file activity just prompts another look at the writer.
+        let mut files = self.files.clone();
+        while self.current() {
+            tokio::select! {
+                _ = trust.changed() => return,
+                _ = ended.changed() => return,
+                news = files.changed() => if news.is_err() { return },
+            }
+        }
+    }
+}
+
 pub struct Node {
     pub(crate) state: Shared,
     local: DeviceId,
@@ -133,6 +178,8 @@ pub(crate) struct State {
     /// A copy for those who must not wait for this state.
     trust: watch::Sender<Arc<Trust>>,
     stopped: bool,
+    /// Readers can notice a stop between pages without taking the writer.
+    readers: tokio_util::sync::CancellationToken,
     catch_up: alerts::CatchUp,
     /// This device's key signed an entry that this store did not write.
     elsewhere: bool,
@@ -219,6 +266,7 @@ impl Node {
                 link_wake: driver.wake.clone(),
                 files: files.clone(),
                 stopped: false,
+                readers: tokio_util::sync::CancellationToken::new(),
                 catch_up,
                 elsewhere: false,
             };
@@ -369,6 +417,9 @@ impl Node {
             // comes too late.
             self.input(|s| {
                 s.stopped = true;
+                s.readers.cancel();
+                // The caller may drop the future after enqueueing.
+                s.files.view_changed();
                 s.devices.stop();
                 s.pairs.stop();
                 Ok(())
@@ -459,6 +510,21 @@ impl Node {
         Ok(self.state.lock()?.store.sync()?.trust().clone())
     }
 
+    pub fn watch_access(self: &Arc<Self>) -> Result<AccessWatch> {
+        let state = self.state.lock()?;
+        self.access_watch(&state)
+    }
+
+    fn access_watch(self: &Arc<Self>, state: &State) -> Result<AccessWatch> {
+        ensure!(!state.stopped, "writer stopped");
+        Ok(AccessWatch {
+            trust: state.trust.subscribe(),
+            ended: self.watch_ended(),
+            files: self.watch_files(),
+            node: Arc::downgrade(self),
+        })
+    }
+
     pub fn readers(&self, a: AudienceId) -> Result<Readers> {
         self.state.lock()?.restage(|s| s.store.sync()?.readers(a))
     }
@@ -523,14 +589,7 @@ impl Node {
             .state
             .lock()
             .map_err(|ended| WindowReadError::Store(ended.to_string()))?;
-        // Until this read has succeeded.
-        let failed = std::mem::replace(&mut s.work.read_failed, true);
-        let read = s.window_page::<F>(chat, item, part, limit);
-        if matches!(read, Err(WindowReadError::Store(_))) {
-            s.retry.fault();
-        }
-        let (page, whole) = read?;
-        s.work.read_failed = failed || !whole;
+        let (page, _) = s.window_page::<F>(chat, item, part, limit)?;
         Ok(app::Window {
             page,
             directory: s.directory(),
@@ -541,6 +600,23 @@ impl Node {
 impl State {
     /// The flag is false if the page leaves out a damaged item.
     fn window_page<F: FeatureDef>(
+        &mut self,
+        chat: AudienceId,
+        item: Option<&[u8]>,
+        part: WindowPart<'_>,
+        limit: usize,
+    ) -> Result<(WindowPage, bool), WindowReadError> {
+        let failed = std::mem::replace(&mut self.work.read_failed, true);
+        let read = self.verified_page::<F>(chat, item, part, limit);
+        if matches!(read, Err(WindowReadError::Store(_))) {
+            self.retry.fault();
+        }
+        let (page, whole) = read?;
+        self.work.read_failed = failed || !whole;
+        Ok((page, whole))
+    }
+
+    fn verified_page<F: FeatureDef>(
         &mut self,
         chat: AudienceId,
         item: Option<&[u8]>,

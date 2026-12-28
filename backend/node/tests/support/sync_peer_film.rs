@@ -4,11 +4,12 @@
 mod film_stream;
 
 use super::features::Pick;
-use super::files::{NO_ROOM, content_of, key};
+use super::files::{NO_ROOM, key};
 use super::worker::{waits, waits_or};
 use super::*;
 use lalia_core::{Bytes, FileKey, FileRow, PathState};
 use lalia_node::film::{FilmSource, Loaded};
+use lalia_proto::chat::AttachmentRef;
 use lalia_proto::ids::BlobHash;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -24,12 +25,14 @@ struct Player {
 type Answer = Result<Option<Player>, String>;
 /// It holds the node, so it must end with the film.
 type Task<T> = AbortOnDropHandle<T>;
+type Content = (BlobHash, u64);
 
 /// One click on Play.
 struct Film {
     seed: u8,
     key: FileKey,
-    file: BlobHash,
+    /// What this click asked for, even if an edit reuses the part.
+    content: Content,
     /// Until the core has answered.
     waits: Option<Task<Answer>>,
     player: Option<Player>,
@@ -42,8 +45,8 @@ struct Film {
     /// How often the disk of this device had refused a commit at the click.
     refused: usize,
     cancelled: bool,
-    /// The first read of this click can discover an undetected replacement.
-    swapped: bool,
+    /// Keep the name until the first read. A pending Play has proved nothing.
+    first_read: Option<String>,
 }
 
 impl Film {
@@ -82,10 +85,10 @@ pub struct Films {
 }
 
 impl Films {
-    pub(super) fn moved(&mut self, seed: u8, hash: BlobHash) {
+    pub(super) fn moved(&mut self, seed: u8, content: Content) {
         for film in &mut self.open {
             if film.seed == seed
-                && film.file == hash
+                && film.content == content
                 && let Some(player) = &mut film.player
             {
                 player.moved = true;
@@ -110,12 +113,12 @@ impl Films {
 
     /// Of the open films of a device, those that it still plays. One whose
     /// chat was lost for a while may have ended then.
-    pub async fn playing(&self, p: &Peer) -> Vec<FileKey> {
+    pub async fn playing(&self, p: &Peer) -> Vec<(FileKey, Content)> {
         let mut playing = Vec::new();
         for film in self.open.iter().filter(|film| film.seed == p.seed) {
             let opened = film.gone.is_some() && !film.touched(p);
             if opened && p.node.may_play(&film.key).await.unwrap() {
-                playing.push(film.key.clone());
+                playing.push((film.key.clone(), film.content));
             }
         }
         playing
@@ -125,7 +128,7 @@ impl Films {
     /// hear it and to let go of the node. The person is told so of a film that
     /// played until then, unless its rights went first. One that does not hear
     /// it is found by the watch.
-    pub async fn end(&mut self, p: &Peer, playing: &[FileKey], seen: &Seen) {
+    pub async fn end(&mut self, p: &Peer, playing: &[(FileKey, Content)], seen: &Seen) {
         for film in self.open.extract_if(.., |film| film.seed == p.seed) {
             if let Some(task) = film.waits {
                 let answer = waits("a click on Play at a closed device", task).await;
@@ -133,11 +136,12 @@ impl Films {
             }
             if let Some(task) = film.gone {
                 let end = waits("a film of a closed device", task).await.unwrap();
-                if playing.contains(&film.key) {
+                if playing.contains(&(film.key.clone(), film.content)) {
                     match end {
                         Err(_) => seen.count(CLOSED),
                         Ok(()) => assert!(
-                            row(&p.node, &film.key).is_none_or(|r| r.bytes == Bytes::Barred),
+                            film_row(&p.node, &film.key, film.content)
+                                .is_none_or(|r| r.bytes == Bytes::Barred),
                             "a closed device says that its film is gone"
                         ),
                     }
@@ -146,9 +150,19 @@ impl Films {
         }
     }
 
-    pub fn is_open(&self, seed: u8, key: &FileKey, hash: BlobHash) -> bool {
+    pub(super) fn players_in(&self, p: &Peer, chat: AudienceId) -> usize {
+        self.open
+            .iter()
+            .filter(|f| f.seed == p.seed && f.key.chat == chat && f.gone.is_some() && !f.touched(p))
+            .count()
+    }
+
+    pub fn is_open(&self, seed: u8, row: &FileRow) -> bool {
         self.open.iter().any(|film| {
-            film.seed == seed && film.key == *key && film.file == hash && !film.cancelled
+            film.seed == seed
+                && film.key == row.key
+                && film.content == (row.file.hash, row.file.size)
+                && !film.cancelled
         })
     }
 
@@ -231,11 +245,16 @@ fn by_disk(p: &Peer, refused: usize, answer: &Answer) -> bool {
 
 /// The answer to a click, or None while somebody else has to give the file.
 /// After a failed read the device looks again by its own timer.
-async fn ended(p: &Peer, key: &FileKey, film: &mut Task<Answer>) -> Option<Answer> {
+async fn ended(
+    p: &Peer,
+    key: &FileKey,
+    content: Content,
+    film: &mut Task<Answer>,
+) -> Option<Answer> {
     let mut changed = p.node.watch_files();
     loop {
         changed.borrow_and_update();
-        let row = row(&p.node, key);
+        let row = film_row(&p.node, key, content);
         let wanted = row.as_ref().is_some_and(|r| r.bytes == Bytes::Wanted);
         if wanted && !film.is_finished() {
             return None;
@@ -256,13 +275,40 @@ async fn ended(p: &Peer, key: &FileKey, film: &mut Task<Answer>) -> Option<Answe
     }
 }
 
-/// Whether an item of this device names the file.
-fn is_named(kit: &super::features::Kit, p: &Peer, file: &FileKey) -> bool {
-    let named = kit.shown_files(p);
-    let mut keys = named
-        .iter()
-        .flat_map(|(item, files)| (0..files.len()).map(move |part| key(item, part)));
-    keys.any(|key| key == *file)
+/// A rename keeps the film. A replacement at the same part does not.
+fn is_named(
+    named: &BTreeMap<features::Key, Vec<AttachmentRef>>,
+    key: &FileKey,
+    content: Content,
+) -> bool {
+    let item = features::Key(key.chat, key.feature, key.item.clone());
+    named
+        .get(&item)
+        .and_then(|files| files.get(key.part as usize))
+        .is_some_and(|file| (file.blob_hash, file.size) == content)
+}
+
+/// HEGEL_SEED=111614017049 LALIA_BATCH=1. A bridge edit replaced part zero
+/// while the first Play was waiting for bytes.
+#[test]
+fn play_follows_the_content_at_the_clicked_part() {
+    use lalia_proto::sync_gate::FeatureLabel;
+
+    let item = features::Key(Bridged.a(), FeatureLabel::Chat, vec![1]);
+    let part = key(&item, 0);
+    let mut first_file = features::attachment("note.txt");
+    let first = (first_file.blob_hash, first_file.size);
+    first_file.name = "renamed.txt".into();
+    let named = BTreeMap::from([(item.clone(), vec![first_file.clone()])]);
+    assert!(is_named(&named, &part, first));
+    assert!(!is_named(&named, &part, (first.0, first.1 + 1)));
+
+    let replacement = features::attachment("film.txt");
+    let next = (replacement.blob_hash, replacement.size);
+    assert_eq!(first.1, next.1);
+    let named = BTreeMap::from([(item, vec![replacement, first_file])]);
+    assert!(!is_named(&named, &part, first));
+    assert!(is_named(&named, &part, next));
 }
 
 /// For a failure: what this device says of a file.
@@ -279,6 +325,10 @@ fn state(p: &Peer, key: &FileKey) -> String {
 fn row(node: &Node, key: &FileKey) -> Option<FileRow> {
     let mut rows = node.file_table().unwrap().into_iter();
     rows.find(|row| row.key == *key)
+}
+
+fn film_row(node: &Node, key: &FileKey, content: Content) -> Option<FileRow> {
+    row(node, key).filter(|r| (r.file.hash, r.file.size) == content)
 }
 
 /// HEGEL_SEED=858632004785 LALIA_BATCH=5. A Play of somebody else's
@@ -513,6 +563,23 @@ fn play_again_after_the_first_wrong_piece() {
             let answer = waits("Cancel after a wrong piece", pending).await.unwrap();
             assert!(answer.unwrap().is_none(), "the second Play got a socket");
 
+            // HEGEL_SEED=823065380226 LALIA_BATCH=3 history 5. Closing
+            // forgets failed proofs, not the replacement on disk. After
+            // another look even the new player must reject its first piece.
+            drop(node);
+            h.restart(0, &mut Trace::default()).await;
+            let node = h.peers[0].node.clone();
+            let file = || row(&node, &key).unwrap();
+            h.want_file(0, key.clone(), None).await;
+            node.look_at_files().await.unwrap();
+            h.files_rest().await;
+            assert_eq!(file().lies, Some(PathState::There));
+            assert!(!file().stored);
+            h.play_film(0, pick).await;
+            assert!(h.features.films.open.is_empty());
+            assert_eq!(file().bytes, Bytes::Wanted);
+            assert_eq!(file().lies, Some(PathState::Changed));
+
             h.own_file(0, Pick(0));
             node.look_at_files().await.unwrap();
             assert_eq!(file().lies, Some(PathState::There));
@@ -569,11 +636,15 @@ impl History {
         let node = p.node.clone();
         let mut changed = node.watch_files();
         let mut refused = p.failures();
-        let swapped = self.features.ways.get_mut().first_play_after_swap(p, &file);
+        let content = (file.blob_hash, file.size);
         let mut film = click(p, &key);
         // The click has done its work once the table has the row.
-        while row(&node, &key).is_none() {
+        loop {
+            // Keep a wake that arrives between the read and the wait.
             changed.borrow_and_update();
+            if film_row(&node, &key, content).is_some() {
+                break;
+            }
             if film.is_finished() {
                 let answer = film.await.unwrap();
                 if by_disk(p, refused, &answer) {
@@ -590,7 +661,7 @@ impl History {
                 answer = &mut film => film = spawn(async move { answer.unwrap() }),
             }
         }
-        if row(&node, &key).is_some() {
+        if film_row(&node, &key, content).is_some() {
             let hash = file.blob_hash;
             self.features.ways.get_mut().had(node.device_id(), hash);
             self.features.files.entry(p.seed).or_default().play(&key);
@@ -598,14 +669,14 @@ impl History {
         self.features.films.open.push(Film {
             seed: p.seed,
             key: key.clone(),
-            file: file.blob_hash,
+            content,
             waits: Some(film),
             player: None,
             gone: None,
             lost: lost(p, &key),
             refused,
             cancelled: false,
-            swapped,
+            first_read: Some(file.name),
         });
         if cancel {
             self.cancel_file(i, key).await;
@@ -624,16 +695,16 @@ impl History {
                 continue;
             }
             let touched = film.touched(p);
+            let original = || film_row(&p.node, &film.key, film.content);
+            let named = || is_named(&self.features.shown_files(p), &film.key, film.content);
             if let Some(waits) = &mut film.waits {
-                let Some(answer) = ended(p, &film.key, waits).await else {
-                    film.swapped = false;
+                let Some(answer) = ended(p, &film.key, film.content, waits).await else {
                     seen.count(WAITS);
                     self.features.films.open.push(film);
                     continue;
                 };
                 film.waits = None;
                 if by_disk(p, film.refused, &answer) {
-                    film.swapped = false;
                     film.refused = p.failures();
                     film.waits = Some(click(p, &film.key));
                     seen.count(REFUSED);
@@ -649,10 +720,9 @@ impl History {
                         film.gone = Some(spawn(gone));
                     }
                     Ok(None) => {
-                        let row = row(&p.node, &film.key);
-                        let lost = match row {
+                        let lost = match original() {
                             Some(row) => row.bytes == Bytes::Barred,
-                            None => !is_named(&self.features, p, &film.key),
+                            None => !named(),
                         };
                         assert!(lost || touched, "gave up: {}", state(p, &film.key));
                         seen.many(CANCELLED, usize::from(film.cancelled));
@@ -671,21 +741,27 @@ impl History {
             let plays = |row: &Option<FileRow>| {
                 loads(row) || row.as_ref().is_some_and(|r| r.bytes.may_be_read())
             };
-            let before = row(&p.node, &film.key);
+            let before = original();
             let mut rooms = ROOMS.into_iter();
             let reads = rooms.any(|r| r.a() == film.key.chat && p.model.reads(r, p.seed));
             assert!(reads || !plays(&before), "plays a lost chat: {before:?}");
-            let all = content_of(film.file);
-            let swapped = std::mem::take(&mut film.swapped);
+            let len = usize::try_from(film.content.1).unwrap();
+            let swapped = film.first_read.take().is_some_and(|name| {
+                self.features
+                    .ways
+                    .borrow_mut()
+                    .first_read_after_swap(p, film.content.0, &name)
+            });
             let player = film.player.as_mut().unwrap();
-            let bytes = read(player, all.len()).await;
-            let row = row(&p.node, &film.key);
+            let bytes = read(player, len).await;
+            let row = original();
             if let Some((bytes, whole)) = &bytes {
                 // An empty film has no piece that could be refused.
-                let refused = !all.is_empty() && !plays(&before) && !plays(&row);
+                let refused = len != 0 && !plays(&before) && !plays(&row);
                 assert!(!refused, "still plays: {before:?} {row:?}");
                 if *whole {
-                    assert_eq!(*bytes, all, "{row:?}");
+                    let ways = self.features.ways.borrow();
+                    assert_eq!(bytes, ways.content_of(film.content.0), "{row:?}");
                 } else {
                     assert!(loads(&before), "waits for what is here: {before:?}");
                     seen.count(LOADS);
@@ -709,15 +785,12 @@ impl History {
                 // A new Play or Save can want the bytes again without
                 // making the old player's original readable.
                 let displaced = |r: &FileRow| {
-                    r.file.hash == film.file
-                        && r.bytes == Bytes::Wanted
-                        && r.lies == Some(PathState::Changed)
-                        && !r.stored
+                    r.bytes == Bytes::Wanted && r.lies == Some(PathState::Changed) && !r.stored
                 };
                 let found = swapped
-                    && before.as_ref().is_some_and(|r| {
-                        r.file.hash == film.file && r.lies == Some(PathState::There) && !r.stored
-                    })
+                    && before
+                        .as_ref()
+                        .is_some_and(|r| r.lies == Some(PathState::There) && !r.stored)
                     && row.as_ref().is_some_and(displaced);
                 if found || (player.moved && before.iter().chain(&row).any(displaced)) {
                     seen.count(LOST);
@@ -746,8 +819,7 @@ impl History {
                 Some(_) => seen.count(BARRED),
                 None => {
                     // Room is never made with the file of an open film.
-                    let named = is_named(&self.features, p, &film.key);
-                    assert!(!named, "lost its row: {}", state(p, &film.key));
+                    assert!(!named(), "lost its row: {}", state(p, &film.key));
                     seen.count(DELETED);
                 }
             }

@@ -1,0 +1,249 @@
+// Opt-in Linux exercise. The profile maker and the disposable copy of
+// flutter_tester belong to this run alone. See experiments/highlights.
+import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Focus;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/frb/api.dart' show handshakePing;
+import 'package:lalia/core/frb/api/extension_window.dart';
+import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/protocol.dart';
+import 'package:lalia/ui/ident.dart';
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
+
+import 'support/app.dart';
+import 'support/fonts.dart';
+import 'support/until.dart';
+
+void main() {
+  LiveTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
+      LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+  final root = Platform.environment['LALIA_WINDOW_FIXTURE']!;
+  final installed = switch (Platform.environment['LALIA_WINDOW_BUILD']) {
+    'ordinary' => false,
+    'installed' => true,
+    _ => throw StateError('Choose the ordinary or installed library.'),
+  };
+
+  testWidgets('review the saved example in the window', (tester) async {
+    final exe = File('/proc/self/exe').resolveSymbolicLinksSync();
+    final directory = Directory(root).resolveSymbolicLinksSync();
+    expect(directory, startsWith('${Directory.systemTemp.path}/window-'));
+    expect(exe, startsWith('$directory/sdk/'));
+    expect(exe, endsWith('/flutter_tester'));
+    final worker = File('${File(exe).parent.path}/lalia-highlight-worker');
+    expect(await worker.exists(), isFalse);
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await loadFontsForPictures();
+    final profile = '$directory/profile';
+    final library = Directory('$profile/extensions');
+    final slot = File('${library.path}/filter-friends.lalia');
+    expect(await library.exists(), isFalse);
+    final core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
+    addTearDown(core.close);
+    final id = core.opened.sessionId;
+    expect(handshakePing(message: 'window'), 'lalia-v2: window');
+    expect(await extensionsAvailable(sessionId: id), installed);
+    final store = await pumpApp(tester, core: core, disposeAtEnd: false);
+    var closed = false;
+    addTearDown(() async {
+      if (!closed) await store.close();
+    });
+    await until(store, (s) => s.core.fileUses?.length == 3);
+    FileUse saved(String name) => store.state.core.fileUses!.singleWhere(
+      (use) => use.file.name == '$name.lalia',
+    );
+    Finder card(String name, String label) {
+      final use = saved(name);
+      expect(use.state, FileUseState.saved);
+      return find.descendant(
+        of: byId(ident('message-file', use.chat, use.item, '${use.part}')),
+        matching: find.byTooltip(label),
+      );
+    }
+
+    if (installed) {
+      await until(store, (_) => store.canReviewExtension(saved('example')));
+    }
+    await tester.pumpAndSettle();
+    expect(card('example', 'Show in folder'), findsOneWidget);
+    expect(await library.exists(), isFalse);
+    if (!installed) {
+      expect(find.byTooltip('Review extension'), findsNothing);
+      store.dispatch(const OpenSettings());
+      await tester.pumpAndSettle();
+      expect(find.text('Extensions'), findsNothing);
+      store.dispatch(const OpenExtensionSettings());
+      expect(store.state.dialog, isA<SettingsDialog>());
+      await expectLater(
+        openExtension(sessionId: id),
+        throwsA(ExtensionFailureDto.unavailable),
+      );
+      await expectLater(
+        reviewExtensionSettings(sessionId: id, panel: BigInt.one),
+        throwsA(ExtensionFailureDto.unavailable),
+      );
+      expect(await library.exists(), isFalse);
+      return;
+    }
+
+    ExtensionPage? page() => switch (store.state.dialog) {
+      ExtensionDialog d => d.page,
+      _ => null,
+    };
+    Future<void> settled() async {
+      await until(
+        store,
+        (_) =>
+            page() is! LookingForExtension &&
+            page() is! CheckingExtension &&
+            page() is! ChangingExtension,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> press(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await settled();
+    }
+
+    Future<void> choose(String label) => press(find.text(label));
+    Future<void> review(String name) => press(card(name, 'Review extension'));
+    await review('invalid');
+    expect(page(), isA<ExtensionProblem>());
+    expect(
+      find.text('This file is not an extension Lalia can read.'),
+      findsOneWidget,
+    );
+    expect(find.text('Install'), findsNothing);
+    await choose('Close');
+    await review('other');
+    expect(page(), isA<IncomingExtension>());
+    expect(find.text('Install'), findsNothing);
+    await choose('Close');
+    await review('example');
+    expect(find.textContaining('Tester'), findsWidgets);
+    await choose('Details');
+    const digest =
+        'd837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c';
+    expect(find.text(digest), findsOneWidget);
+    await choose('Details');
+    await choose('Install');
+    expect(
+      find.text('Lalia couldn’t find or read the extension worker.'),
+      findsOneWidget,
+    );
+    expect(await slot.exists(), isFalse);
+    final spare = File('$directory/spare');
+    await spare.rename(worker.path);
+    await choose('Look again');
+    expect(find.text('Install'), findsOneWidget);
+    const read = 'Read messages shown to you in this channel';
+    await choose(read);
+    expect((page() as IncomingExtension).choices?.read, isFalse);
+    expect(await slot.exists(), isFalse);
+    await choose(read);
+    await choose('Install');
+    expect(page(), isA<InstalledExtension>());
+    final original = await File('$directory/example.lalia').readAsBytes();
+    expect(await slot.readAsBytes(), original);
+    await until(
+      store,
+      (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
+    );
+    await tester.pumpAndSettle();
+    expect(store.extensionRun!.choices.read, isTrue);
+    expect(store.extensionRun!.choices.mark, isTrue);
+    await choose('Turn on');
+    await until(
+      store,
+      (_) =>
+          store.extensionRun?.phase == ExtensionPhaseDto.on_ ||
+          store.extensionRun?.phase == ExtensionPhaseDto.failed,
+    );
+    expect(
+      store.extensionRun?.phase,
+      ExtensionPhaseDto.on_,
+      reason: 'worker: ${store.extensionRun?.reason}',
+    );
+    await choose('Close');
+    final film = store.state.core.rows.singleWhere(
+      (r) => r.text == 'Which film tonight?',
+    );
+    await until(store, (_) => store.markedBy(film) != null);
+    await tester.pumpAndSettle();
+    const label = 'Marked by friends';
+    final mark = find.byTooltip(label);
+    expect(mark, findsOneWidget);
+    expect(find.bySemanticsLabel(label), findsOneWidget);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(mark));
+    await mouse.moveTo(tester.getCenter(mark));
+    await tester.pumpAndSettle();
+    expect(find.text(label, findRichText: true), findsOneWidget);
+    await mouse.removePointer();
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(mark), createDependency: false).requestFocus();
+    await tester.pumpAndSettle();
+    expect(find.text(label, findRichText: true), findsOneWidget);
+    store.dispatch(const OpenSettings());
+    await tester.pumpAndSettle();
+    await choose('Extensions');
+    expect(page(), isA<InstalledExtension>());
+    expect(store.markedBy(film), 'friends');
+    await choose('Turn off');
+    expect(store.markedBy(film), isNull);
+    await until(
+      store,
+      (_) => store.extensionRun?.phase == ExtensionPhaseDto.off,
+    );
+    await tester.pumpAndSettle();
+    await choose('Mark messages on this device');
+    await until(store, (_) => store.extensionRun?.choices.mark == false);
+    expect(store.extensionRun!.choices.read, isTrue);
+    await choose('Close');
+    expect(mark, findsNothing);
+    await review('example');
+    expect((page() as IncomingExtension).choices?.mark, isFalse);
+    await choose('Replace');
+    expect(page(), isA<InstalledExtension>());
+    await until(store, (_) => store.extensionRun?.choices.mark == false);
+    expect(await slot.readAsBytes(), original);
+    await choose('Close');
+    await worker.rename(spare.path);
+    await review('example');
+    await choose('Show installed copy');
+    expect(page(), isA<InstalledExtension>());
+    await choose('Review removal');
+    expect(await slot.exists(), isTrue);
+    await choose('Remove');
+    expect(store.state.dialog, isNull);
+    expect(await slot.exists(), isFalse);
+    await review('example');
+    expect(find.text('Install'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(store.state.dialog, isNull);
+
+    // A dismissal while opening must close its late panel. An immediate
+    // second review gets its own button even for the same saved card.
+    store.reviewExtension(saved('example'));
+    expect(page(), isA<LookingForExtension>());
+    store.dispatch(const Escape());
+    store.reviewExtension(saved('example'));
+    await settled();
+    expect(find.text('Install'), findsOneWidget);
+    await store.close();
+    closed = true;
+    await core.close();
+    expect(await extensionsAvailable(sessionId: id), isFalse);
+    await expectLater(
+      openExtension(sessionId: id),
+      throwsA(ExtensionFailureDto.unavailable),
+    );
+  });
+}

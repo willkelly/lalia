@@ -44,6 +44,8 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(found("myboxes", words=["mybox"]), [])
 
     def test_links_to_files_left_out(self):
+        for service in ("bridge", "house"):
+            self.assertIsNotNone(snapshot.left_out(f"deploy/{service}/compose.yaml"))
         text = "See [the\nplan](history.md#a), [this](files.md) and [that](https://example.org/history.md)."
         self.assertEqual(snapshot.unlink("doc/a.md", text),
                          "See the\nplan, [this](files.md) and [that](https://example.org/history.md).")

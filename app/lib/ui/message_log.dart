@@ -967,12 +967,26 @@ class _LogState extends State<Log> with _TranscriptSelection {
         ? Lalia.gap
         : Lalia.pad;
     final end = logPadding / 2 * lineScale(context);
+    // Bring the existing left inset inside the hit-test area. A star
+    // shares the first line without changing the message's constraints.
+    final margin = widget.store.extensionsAvailable ? side : 0.0;
+    Widget inset(Widget child) => margin == 0
+        ? child
+        : Padding(
+            padding: EdgeInsets.only(left: margin),
+            child: child,
+          );
+    Widget? note(bool older) {
+      final child = _loadNote(older: older);
+      return child == null ? null : inset(child);
+    }
+
     Widget half(int half) {
       final before = half == 0;
       return SliverPadding(
         key: ValueKey(before),
         padding: EdgeInsets.fromLTRB(
-          side,
+          side - margin,
           before ? end : 0,
           side,
           before || widget.openingAtBottom ? 0 : end,
@@ -1028,6 +1042,14 @@ class _LogState extends State<Log> with _TranscriptSelection {
                   ),
                 );
               }
+              final content = inset(
+                ColoredBox(
+                  color: position == match
+                      ? Lalia.accentTint
+                      : Colors.transparent,
+                  child: message,
+                ),
+              );
               // The sliver counts exactly one child per log position.
               // Keep the message's own bounds for visibility and selection.
               return Column(
@@ -1035,31 +1057,48 @@ class _LogState extends State<Log> with _TranscriptSelection {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (row.directGap case final gap?)
-                    Semantics(
-                      container: true,
-                      identifier: ident('direct-gap', row.chat, position.id),
-                      child: Text(
-                        switch (gap.missing) {
-                          1 =>
-                            '1 earlier message from this device not received',
-                          final n? =>
-                            '$n earlier messages from this device not received',
-                          null when gap.conflict => 'Message order unavailable',
-                          null => 'Earlier message history unavailable',
-                        },
-                        strutStyle: logStrut,
-                        style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                    inset(
+                      Semantics(
+                        container: true,
+                        identifier: ident('direct-gap', row.chat, position.id),
+                        child: Text(
+                          switch (gap.missing) {
+                            1 =>
+                              '1 earlier message from this device not received',
+                            final n? =>
+                              '$n earlier messages from this device not received',
+                            null when gap.conflict =>
+                              'Message order unavailable',
+                            null => 'Earlier message history unavailable',
+                          },
+                          strutStyle: logStrut,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Lalia.soft,
+                          ),
+                        ),
                       ),
                     ),
-                  if (i == 0) ?_loadNote(older: true),
-                  if (day != null) _dateDivider(day),
-                  ColoredBox(
-                    color: position == match
-                        ? Lalia.accentTint
-                        : Colors.transparent,
-                    child: message,
-                  ),
-                  if (i == rows.length - 1) ?_loadNote(older: false),
+                  if (i == 0) ?note(true),
+                  if (day != null) inset(_dateDivider(day)),
+                  if (margin == 0)
+                    content
+                  else
+                    Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        content,
+                        if (widget.store.markedBy(row) case final name?)
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            width: margin,
+                            height: lineHeight * lineScale(context),
+                            child: _ExtensionMark(name),
+                          ),
+                      ],
+                    ),
+                  if (i == rows.length - 1) ?note(false),
                 ],
               );
             },

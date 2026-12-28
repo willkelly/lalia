@@ -9,6 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'core.dart';
 import 'devices.dart';
 import 'drain.dart' show terminating;
+import 'extensions.dart';
 import 'frb/api.dart';
 import 'frb/api/files.dart';
 import 'frb/api/search.dart';
@@ -288,6 +289,7 @@ Map<int, ChosenFile> _choices(
 SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
     SessionFrameDto(
       number: now.number,
+      extensionRun: now.extensionRun,
       showNumber: now.showNumber,
       stateRev: now.stateRev,
       channels: now.channels,
@@ -1137,6 +1139,7 @@ class _FrameWaiter {
 class FrbCore
     implements
         DraftStore,
+        ExtensionHost,
         PictureStore,
         FilmStore,
         FileRoom,
@@ -1433,10 +1436,23 @@ class FrbCore
         doSignFilm(sessionId: id, join: join, sign: sign, loaded: loaded);
       case LeaveVoice():
         doLeaveVoice(sessionId: id);
-      case Talk(:final join):
-        doTalk(sessionId: id, join: join);
-      case Hush():
-        doHush(sessionId: id);
+      case Talk(:final press, :final downUs):
+        doTalk(
+          sessionId: id,
+          join: press.join,
+          binding: BigInt.from(press.binding),
+          source: press.source.index,
+          press: BigInt.from(press.number),
+          downUs: downUs,
+        );
+      case Hush(:final press):
+        doHush(
+          sessionId: id,
+          join: press.join,
+          binding: BigInt.from(press.binding),
+          source: press.source.index,
+          press: BigInt.from(press.number),
+        );
       case MuteMic(:final join, :final on):
         doMuteMic(sessionId: id, join: join, muted: on);
       case ChooseWay(:final way):
@@ -1525,6 +1541,32 @@ class FrbCore
   /// Where files go that the person asks for. Null is their Downloads.
   final String? downloads;
   final SessionOpenDto opened;
+  @override
+  late final extensionWindow = ExtensionWindow(opened.sessionId);
+  List<FileDto> _extensionFiles = const [];
+
+  @override
+  ExtensionCard? extensionCard(FileUse use) {
+    if (_state.phase != FrbAdapterPhase.live ||
+        use.state != FileUseState.saved ||
+        !use.file.name.endsWith('.lalia')) {
+      return null;
+    }
+    // _filesOf preserves order. Never rebind a stale click by file name.
+    final index = _state.lastSnapshot.fileUses?.indexOf(use) ?? -1;
+    if (index < 0 || index >= _extensionFiles.length) return null;
+    final file = _extensionFiles[index];
+    if (file.key.feature != FeatureDto.chat) return null;
+    final rows = _state.chatWindow(use.chat)?.loaded.rows;
+    final post = rows?.where((row) => row.id == use.item).firstOrNull;
+    if (post == null ||
+        post.status != RowStatusDto.shown ||
+        post.body.chat?.files.elementAtOrNull(use.part) != file.file) {
+      return null;
+    }
+    return (index: index, file: file, post: post);
+  }
+
   final int _defaultLimit;
   String _personalChatHex = '';
 
@@ -1715,6 +1757,10 @@ class FrbCore
     }
     final (next, snap) = stepFrbAdapter(_state, event);
     _state = next;
+    if (event is SessionFrameReceived && snap != null) {
+      _extensionFiles = event.frame.files!;
+      extensionWindow.accept(event.frame, next.toUiChatId);
+    }
     _wakeWaiters();
     if (snap != null && !_out.isClosed) {
       _out.add(snap);
@@ -2903,6 +2949,7 @@ class FrbCore
   /// Everything the person did is saved when this returns, and nothing
   /// more is taken: the process may end at any moment. Needs no network.
   Future<void> save() async {
+    extensionWindow.dismiss();
     final lost = await _last('notes', notes.settled());
     await _answered();
     final words = lost.map((note) => note.words).where((w) => w != '');
@@ -2937,6 +2984,7 @@ class FrbCore
   }
 
   Future<void> _close() async {
+    extensionWindow.dismiss();
     _letGo();
     _stopAsking();
     _apply(const AdapterClosed());

@@ -1,0 +1,550 @@
+import 'dart:ui' show SemanticsAction, Tristate;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart' show integers;
+import 'package:lalia/core/protocol.dart' show Snapshot;
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
+
+import 'support/app.dart';
+import 'support/fonts.dart';
+import 'support/hegel.dart';
+
+const _copy = (
+  name: 'friends',
+  publisher:
+      'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  digest: '312d413ae44bb787510c00271101020320768184bb1d5c118a02f6d21cf02985',
+  bytes: 1944,
+);
+const _incoming = IncomingExtension(
+  _copy,
+  poster: (name: 'Mira', device: '00a3cc9267001ee9023512fea31346ad'),
+  allowed: true,
+);
+final ExtensionCopy _older = (
+  name: _copy.name,
+  publisher: _copy.publisher,
+  digest: 'a' * 64,
+  bytes: _copy.bytes,
+);
+
+ExtensionDialog _dialog(Store store) {
+  if (store.state.dialog case ExtensionDialog d) return d;
+  fail('Expected an extension dialog');
+}
+
+Future<void> _press(WidgetTester tester, String label) async {
+  final button = find.text(label);
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'review, check and remove with the keyboard and a screen reader',
+    (tester) async {
+      await tester.runAsync(loadPackedFonts);
+      await tester.runAsync(loadFontsForPictures);
+      final store = await pumpApp(tester, size: const Size(900, 800));
+      Object request() => _dialog(store).request;
+      void answer(ExtensionAction action) =>
+          store.dispatch(ExtensionDecision(request(), action));
+      void inspect(ExtensionFinding result) =>
+          store.dispatch(ExtensionInspected(request(), result));
+      void expectLookup(String? name) {
+        if (_dialog(store).page case LookingForExtension(
+          :final statusName,
+          :final remove,
+        )) {
+          expect(statusName, name);
+          expect(remove, isNull);
+        } else {
+          fail('Expected a fresh lookup');
+        }
+      }
+
+      Future<void> see(
+        String state,
+        String label, {
+        String? pictureName,
+      }) async {
+        await tester.pumpAndSettle();
+        expect(_dialog(store).page.status, state);
+        expect(find.textContaining(label), findsWidgets);
+        await tester.runAsync(
+          () => picture(tester, 'extension-${pictureName ?? state}'),
+        );
+      }
+
+      Future<void> key(LogicalKeyboardKey k) async {
+        await tester.sendKeyEvent(k);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpAndSettle();
+      expect(store.state.dialog, isNull);
+      await tester.runAsync(() => picture(tester, 'extension-closed'));
+      store.dispatch(const OpenExtension());
+      await see('looking', 'Reading the extension');
+      inspect(_incoming);
+      await see('reviewed', 'shared the extension');
+      expect(find.text('Show installed copy'), findsNothing);
+      answer(ExtensionAction.showInstalled);
+      expect(_dialog(store).page, same(_incoming));
+      final status = tester.getSemantics(byId('extension-status'));
+      expect(
+        status.getSemanticsData().flagsCollection.isLiveRegion,
+        isTrue,
+        reason: 'live status',
+      );
+      const others = 'Your other extensions keep running.';
+      const ends = 'loses its permissions, even if the change fails';
+      expect(status.label, contains('Installing does not turn it on.'));
+      expect(status.label, contains('messages shown to you in this channel'));
+      expect(status.label, contains('change your notifications'));
+      expect(status.label, contains(others));
+      expect(status.label, isNot(contains(ends)));
+      expect(find.textContaining('includes older messages'), findsNothing);
+      expect(find.text(_copy.digest), findsNothing, reason: 'hidden digest');
+      expect(find.widgetWithText(OutlinedButton, 'Cancel'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Install'), findsOneWidget);
+      expect(
+        Focus.of(tester.element(find.text('Cancel'))).hasPrimaryFocus,
+        true,
+      );
+      final ready = request();
+      await key(LogicalKeyboardKey.tab);
+      final install = find.text('Install');
+      expect(Focus.of(tester.element(install)).hasPrimaryFocus, true);
+      for (final enter in [
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.numpadEnter,
+      ]) {
+        await key(enter);
+        expect(request(), same(ready), reason: 'Enter changed the review');
+      }
+      await key(LogicalKeyboardKey.tab);
+      await key(LogicalKeyboardKey.space);
+      await see('reviewed', 'Publisher key', pictureName: 'details');
+      expect(find.textContaining('includes older messages'), findsOneWidget);
+      final details = tester.getSemantics(find.text('Details'));
+      expect(details.getSemanticsData().hasAction(SemanticsAction.tap), true);
+      expect(
+        details.getSemanticsData().flagsCollection.isExpanded,
+        Tristate.isTrue,
+      );
+      expect(find.text(_copy.publisher), findsOneWidget);
+      expect(find.text(_copy.digest), findsOneWidget);
+      expect(request(), same(ready), reason: 'details identity');
+      await key(LogicalKeyboardKey.space);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await key(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await key(LogicalKeyboardKey.space);
+      await see('checking', 'before installation');
+      final pending = request();
+      await key(LogicalKeyboardKey.escape);
+      expect(store.state.dialog, isNull);
+      store.dispatch(const OpenExtension());
+      store.dispatch(ExtensionDecision(pending, ExtensionAction.done));
+      expect(_dialog(store).page, isA<LookingForExtension>());
+      inspect(const InstalledExtension(_copy));
+      await see(
+        'installed off',
+        'installed on this device',
+        pictureName: 'off',
+      );
+      await _press(tester, 'Review removal');
+      inspect(const RemoveExtension(_copy));
+      await see('reviewed', 'Remove', pictureName: 'removal');
+      expect(find.widgetWithText(FilledButton, 'Remove'), findsOneWidget);
+      expect(find.textContaining(others), findsOneWidget);
+      expect(find.textContaining(ends), findsOneWidget);
+      await key(LogicalKeyboardKey.tab);
+      expect(
+        Focus.of(tester.element(find.text('Remove'))).hasPrimaryFocus,
+        true,
+      );
+      await key(LogicalKeyboardKey.numpadEnter);
+      expect(_dialog(store).page, isA<RemoveExtension>());
+      final remove = tester.getSemantics(find.text('Remove'));
+      expect(remove.getSemanticsData().hasAction(SemanticsAction.tap), true);
+      remove.owner!.performAction(remove.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(_dialog(store).page, isA<CheckingExtension>());
+      answer(ExtensionAction.done);
+      expect(store.state.dialog, isNull);
+      store.dispatch(const OpenExtension());
+      inspect(const DamagedExtension('friends', ExtensionDamage.tooLarge));
+      await see('damaged', 'Remove the damaged copy');
+      expect(find.widgetWithText(FilledButton, 'Remove'), findsOneWidget);
+      expect(find.textContaining('too large to check'), findsOneWidget);
+      expect(find.textContaining(others), findsOneWidget);
+      expect(find.textContaining(ends), findsOneWidget);
+      await _press(tester, 'Remove');
+      expect(_dialog(store).page, isA<CheckingExtension>());
+      final removing = request();
+      await key(LogicalKeyboardKey.escape);
+      store.dispatch(const OpenExtension());
+      inspect(const AbsentExtension('friends'));
+      store.dispatch(ExtensionDecision(removing, ExtensionAction.failed));
+      await see('not installed', 'isn’t installed', pictureName: 'absent');
+      expect(find.text('Remove'), findsNothing);
+      answer(ExtensionAction.changed);
+      await see('changed meanwhile', 'access changed', pictureName: 'changed');
+      await _press(tester, 'Look again');
+      answer(ExtensionAction.failed);
+      await see('failed', 'could not tell');
+      await _press(tester, 'Look again');
+      expectLookup(null);
+      answer(ExtensionAction.chooseAgain);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('choose a saved file again'), findsOneWidget);
+      expect(find.text('Look again'), findsNothing);
+      answer(ExtensionAction.again);
+      expect(_dialog(store).page, isA<ExtensionProblem>());
+      answer(ExtensionAction.close);
+      store.dispatch(const OpenExtension());
+      answer(ExtensionAction.invalid);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('This file is not an extension Lalia can read.'),
+        findsOneWidget,
+      );
+      await _press(tester, 'Look again');
+      expectLookup(null);
+      for (final (action, message) in [
+        (
+          ExtensionAction.workerMissing,
+          'Lalia couldn’t find or read the extension worker.',
+        ),
+        (
+          ExtensionAction.unavailable,
+          'Lalia couldn’t check the extension. Review it again.',
+        ),
+        (
+          ExtensionAction.refused,
+          'The file or your access changed. Review it again before continuing.',
+        ),
+      ]) {
+        inspect(_incoming);
+        answer(ExtensionAction.confirm);
+        answer(action);
+        await tester.pumpAndSettle();
+        expect(find.text(message), findsOneWidget);
+        await _press(tester, 'Look again');
+        expectLookup(null);
+      }
+      inspect(_incoming);
+      await tester.pumpAndSettle();
+      await _press(tester, 'Install');
+      final uncertain = request();
+      answer(ExtensionAction.changed);
+      store.dispatch(ExtensionDecision(uncertain, ExtensionAction.done));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('could not tell whether this worked'),
+        findsOneWidget,
+        reason: 'uncertain outcome',
+      );
+      await _press(tester, 'Look again');
+      expectLookup(_copy.name);
+      answer(ExtensionAction.failed);
+      answer(ExtensionAction.again);
+      expectLookup(_copy.name);
+      answer(ExtensionAction.unavailable);
+      answer(ExtensionAction.again);
+      expectLookup(_copy.name);
+      inspect(const AbsentExtension('friends'));
+      answer(ExtensionAction.close);
+      store.dispatch(const OpenExtension());
+      final update = IncomingExtension(_copy, installed: _older, allowed: true);
+      inspect(update);
+      await tester.pumpAndSettle();
+      final replacement = request();
+      await _press(tester, 'Show installed copy');
+      store.dispatch(ExtensionDecision(replacement, ExtensionAction.confirm));
+      expectLookup(_older.name);
+      inspect(InstalledExtension(_older));
+      await tester.pumpAndSettle();
+      await _press(tester, 'Review removal');
+      inspect(RemoveExtension(_older));
+      answer(ExtensionAction.confirm);
+      answer(ExtensionAction.failed);
+      answer(ExtensionAction.again);
+      expectLookup(_older.name);
+      answer(ExtensionAction.close);
+      store.dispatch(const OpenExtension());
+      inspect(update);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('publisher keys match'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Replace'), findsOneWidget);
+      expect(find.textContaining(others), findsOneWidget);
+      expect(find.textContaining(ends), findsOneWidget);
+      await _press(tester, 'Details');
+      await see('reviewed', 'Installed copy', pictureName: 'compare');
+      await _press(tester, 'Replace');
+      final replacing = request();
+      store.dispatch(ExtensionDecision(pending, ExtensionAction.done));
+      expect(request(), same(replacing), reason: 'late completion');
+      answer(ExtensionAction.done);
+      expect(_dialog(store).page, isA<InstalledExtension>());
+      await tester.pumpAndSettle();
+      await _press(tester, 'Details');
+      expect(
+        find.text(_copy.digest),
+        findsOneWidget,
+        reason: 'replacement digest',
+      );
+      expect(find.text(_older.digest), findsNothing);
+      await key(LogicalKeyboardKey.escape);
+      store.dispatch(const OpenExtension());
+      inspect(_incoming);
+      tester.view.physicalSize = const Size(360, 720);
+      await see('reviewed', 'Install', pictureName: 'narrow');
+      expect(install.hitTestable(), findsOneWidget);
+      await _press(tester, 'Install');
+      answer(ExtensionAction.done);
+      await tester.pumpAndSettle();
+      expect(_dialog(store).page, isA<InstalledExtension>());
+      await _press(tester, 'Review removal');
+      inspect(RemoveExtension(_older));
+      expect(_dialog(store).page.status, 'changed meanwhile');
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(3, 3));
+      await tester.pumpAndSettle();
+      expect(store.state.dialog, isNull);
+    },
+  );
+
+  testWidgets(
+    'large type keeps decisions reachable and stale closes harmless',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final store = await pumpApp(tester, size: const Size(360, 720));
+      void open() {
+        store.dispatch(const OpenExtension());
+        store.dispatch(
+          ExtensionInspected(
+            _dialog(store).request,
+            IncomingExtension(_copy, installed: _older, allowed: true),
+          ),
+        );
+      }
+
+      open();
+      await tester.pumpAndSettle();
+      final cancel = tester.widget<OutlinedButton>(
+        find.widgetWithText(OutlinedButton, 'Cancel'),
+      );
+      final replace = tester.widget<OutlinedButton>(
+        find.widgetWithText(OutlinedButton, 'Replace'),
+      );
+      final header = tester.widget<IconButton>(
+        find
+            .byWidgetPredicate((w) => w is IconButton && w.tooltip == 'Close')
+            .last,
+      );
+      final barrier = tester.widget<ModalBarrier>(
+        find.byType(ModalBarrier).last,
+      );
+      store.dispatch(const Escape());
+      open();
+      final current = _dialog(store);
+      for (final close in [
+        cancel.onPressed!,
+        header.onPressed!,
+        barrier.onDismiss!,
+      ]) {
+        close();
+        expect(store.state.dialog, same(current), reason: 'expired dismissal');
+      }
+      replace.onPressed!();
+      expect(store.state.dialog, same(current), reason: 'expired replacement');
+      await tester.pumpAndSettle();
+      for (final label in ['Replace', 'Show installed copy', 'Details']) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final text = find.text(label);
+        expect(Focus.of(tester.element(text)).hasPrimaryFocus, true);
+        expect(beginningOf(text), findsOneWidget);
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      for (final digest in [_copy.digest, _older.digest]) {
+        final value = find.text(digest);
+        await tester.ensureVisible(value);
+        await tester.pumpAndSettle();
+        expect(value.hitTestable(), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets('only the displayed copy and a fresh decision can advance', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(360, 720));
+    await checkProperty((tc) async {
+      if (store.state.dialog != null) store.dispatch(const Escape());
+      bool draw() => tc.draw(integers(min: 0, max: 1)) == 1;
+      final poster = draw();
+      final update = draw();
+      final sameName = draw(), sameKey = draw(), allowed = draw();
+      final installed = (
+        name: sameName ? _copy.name : 'other',
+        publisher: sameKey ? _copy.publisher : 'another key',
+        digest: 'b' * 64,
+        bytes: 1600,
+      );
+      final incoming = IncomingExtension(
+        _copy,
+        poster: poster ? (name: 'אב”\n\u2069\u202eM', device: 'D') : null,
+        installed: update ? installed : null,
+        allowed: allowed,
+      );
+      Object current() => _dialog(store).request;
+      void act(ExtensionAction action) =>
+          store.dispatch(ExtensionDecision(current(), action));
+      store.dispatch(const OpenExtension());
+      final stale = current();
+      store.dispatch(const Escape());
+      store.dispatch(const OpenExtension());
+      store.dispatch(
+        ExtensionInspected(
+          stale,
+          const DamagedExtension('old', ExtensionDamage.invalid),
+        ),
+      );
+      expect(_dialog(store).page, isA<LookingForExtension>());
+      store.dispatch(ExtensionInspected(current(), incoming));
+      final old = current();
+      act(ExtensionAction.changed);
+      await tester.pumpAndSettle();
+      await _press(tester, 'Look again');
+      store.dispatch(ExtensionInspected(current(), incoming));
+      store.dispatch(ExtensionDecision(old, ExtensionAction.confirm));
+      await tester.pumpAndSettle();
+      expect(_dialog(store).page, same(incoming));
+      final provenance = poster ? '“\u2068אב"���M\u2069” shared' : 'local file';
+      expect(find.textContaining(provenance), findsOneWidget);
+      final can = allowed && (!update || sameName && sameKey);
+      final label = update ? 'Replace' : 'Install';
+      expect(find.text(label), can ? findsOneWidget : findsNothing);
+      expect(
+        find.text('Show installed copy'),
+        update ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('Your other extensions keep running.'),
+        can ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('loses its permissions'),
+        can && update ? findsOneWidget : findsNothing,
+      );
+      final review = current();
+      await _press(tester, 'Details');
+      expect(current(), same(review));
+      expect(find.text(_copy.digest), findsOneWidget);
+      expect(
+        find.text(installed.digest),
+        update ? findsOneWidget : findsNothing,
+      );
+      if (can) {
+        await _press(tester, label);
+        expect(_dialog(store).page, isA<CheckingExtension>());
+        final checking = current();
+        act(ExtensionAction.confirm);
+        expect(current(), same(checking));
+        if (draw()) {
+          act(ExtensionAction.failed);
+          expect(_dialog(store).page.status, 'failed');
+        } else {
+          store.dispatch(const Escape());
+          store.dispatch(const OpenExtension());
+          store.dispatch(ExtensionDecision(checking, ExtensionAction.done));
+          expect(_dialog(store).page.status, 'looking');
+          final committed = draw();
+          store.dispatch(
+            ExtensionInspected(
+              current(),
+              committed ? const InstalledExtension(_copy) : incoming,
+            ),
+          );
+          expect(
+            _dialog(store).page.status,
+            committed ? 'installed off' : 'reviewed',
+          );
+        }
+      } else {
+        act(ExtensionAction.confirm);
+        expect(current(), same(review));
+      }
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+      expect(store.state.dialog, isNull);
+    }, testCases: 24);
+  });
+
+  test('a blocked change cannot be forced by sending the action', () {
+    for (final copy in [
+      const IncomingExtension(_copy, allowed: false),
+      for (final byName in [true, false])
+        IncomingExtension(
+          _copy,
+          allowed: true,
+          installed: (
+            name: byName ? 'different' : _copy.name,
+            publisher: byName ? _copy.publisher : 'different',
+            digest: _older.digest,
+            bytes: _older.bytes,
+          ),
+        ),
+    ]) {
+      var s = UiState(clientId: 'a');
+      void send(UiEvent event) => s = step(s, event).state;
+      send(const OpenExtension());
+      if (s.dialog case ExtensionDialog(:final request)) {
+        send(ExtensionInspected(request, copy));
+      }
+      final before = s.dialog;
+      if (before is! ExtensionDialog) fail('Expected a review');
+      expect(before.page, same(copy));
+      send(ExtensionDecision(before.request, ExtensionAction.confirm));
+      expect(s.dialog, same(before), reason: 'refused confirmation');
+    }
+  });
+
+  test('a stopped or different session cannot keep a review', () {
+    final opening = step(UiState(clientId: 'a'), const OpenExtension()).state;
+    if (opening.dialog case ExtensionDialog(:final request)) {
+      final review = step(
+        opening,
+        ExtensionInspected(request, _incoming),
+      ).state;
+      final changed = CoreSnapshot(
+        const Snapshot(
+          rev: 1,
+          online: true,
+          localEndpoint: 'another',
+          chats: [],
+          rows: [],
+        ),
+      );
+      for (final event in [changed, const CoreStopped('closed')]) {
+        final closed = step(review, event).state;
+        expect(closed.dialog, isNull, reason: 'drop previous session');
+        if (event is CoreStopped) {
+          expect(step(closed, const OpenExtension()).state.dialog, isNull);
+        }
+      }
+    } else {
+      fail('Expected a new inspection');
+    }
+  });
+}

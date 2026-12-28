@@ -2,6 +2,8 @@
 target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_MEDIA)
 target_sources(${BINARY_NAME} PRIVATE
   "voice_channel.cc"
+  "talk_portal.cc"
+  "talk_portal_channel.cc"
   "app_sound_channel.cc"
   "../../player/player.cc"
   "player_channel.cc"
@@ -81,13 +83,13 @@ add_executable(worker_check EXCLUDE_FROM_ALL voice_worker_test.cc voice_worker.c
 target_compile_definitions(worker_check PRIVATE LALIA_VOICE_CHECK LALIA_VOICE_GLIB)
 apply_standard_settings(worker_check)
 target_link_libraries(worker_check PRIVATE voice_apm voice_engine PkgConfig::PULSE media_bus)
-target_link_options(worker_check PRIVATE LINKER:--wrap=lalia_apm_create,--wrap=lalia_apm_destroy
-  LINKER:--wrap=lalia_apm_pause,--wrap=lalia_apm_render,--wrap=lalia_apm_capture
+target_link_options(worker_check PRIVATE LINKER:--wrap=lalia_apm_create,--wrap=lalia_apm_pause,--wrap=lalia_apm_capture
+  LINKER:--wrap=lalia_device_echoes,--wrap=lalia_device_played
   LINKER:--wrap=pa_stream_write,--wrap=pa_stream_peek,--wrap=pa_stream_connect_playback
   LINKER:--wrap=pa_stream_flush,--wrap=pa_stream_drop,--wrap=pa_stream_readable_size
   LINKER:--wrap=pa_stream_writable_size,--wrap=pa_stream_cork,--wrap=pa_stream_get_timing_info
   LINKER:--wrap=pa_stream_set_underflow_callback,--wrap=pa_stream_set_overflow_callback
-  LINKER:--wrap=lalia_capture_read)
+  LINKER:--wrap=lalia_device_capture)
 
 # The same worker against a sound system that does not exist.
 add_executable(rules_check EXCLUDE_FROM_ALL voice_rules_test.cc made_sound.cc
@@ -163,7 +165,7 @@ if(DEFINED ENV{GUIX_ENVIRONMENT})
   # CMake drops the build RPATH at install time. The Guix linker does
   # not infer a runtime directory from imported targets' absolute paths.
   set_property(TARGET ${BINARY_NAME} APPEND PROPERTY INSTALL_RPATH
-               ${GST_LIBRARY_DIRS} ${APM_LIBRARY_DIRS}
+               ${GST_LIBRARY_DIRS} ${APM_LIBRARY_DIRS} ${RNNOISE_LIBRARY_DIRS}
                ${OPUS_LIBRARY_DIRS} ${PULSE_LIBRARY_DIRS}
                ${WAYLAND_LIBRARY_DIRS} ${BAND_LIBRARY_DIRS})
   if(NOT plugin_files)

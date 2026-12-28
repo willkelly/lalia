@@ -18,6 +18,7 @@ import 'package:lalia/core/protocol.dart'
     show FileUse, FileUseState, NamedFile, Row, Snapshot, generalChannel;
 import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/film_view.dart';
+import 'package:lalia/ui/media_controls.dart' show HintsAbove;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/watch.dart' show rateLabel, time;
 
@@ -291,7 +292,11 @@ class _History {
   /// So much of the whole screen lies over the bar. With large letters that can
   /// be less than half, and then a hand in the middle rests on the bar.
   double get _overBar {
-    final free = tester.getRect(find.byType(SingleChildScrollView)).top - 8;
+    final bar = find.ancestor(
+      of: byId('film-position'),
+      matching: find.byType(HintsAbove),
+    );
+    final free = tester.getRect(bar).top;
     expect(free, greaterThan(40), reason: 'room for a hand');
     return free;
   }

@@ -2,3 +2,6 @@
 * -text
 # Shell scripts must always use LF.
 *.sh text eol=lf
+backend/release/vectors/extension.txt text eol=lf
+backend/release/vectors/friends.txt text eol=lf
+experiments/highlights/friends.wat text eol=lf

@@ -1,0 +1,35 @@
+[package]
+name = "lalia-highlight-worker"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+# Keep the compiler and its lockfile out of the app workspace.
+[workspace]
+members = ["desktop"]
+
+[dependencies]
+wasmtime = { version = "52.0.1", default-features = false, features = [
+    "component-model", "cranelift", "pulley", "runtime", "std", "wat",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+win-custody = "=0.1.7"
+
+[dev-dependencies]
+hegeltest = "0.54.5"
+lalia-highlight-desktop = { path = "desktop", features = ["developer", "installed"] }
+
+[profile.dev]
+debug = 0
+
+# Keep the interpreter fast enough to exercise real deadlines in tests.
+[profile.dev.package.pulley-interpreter]
+opt-level = 3

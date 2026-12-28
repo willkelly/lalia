@@ -1,0 +1,264 @@
+//! A window holds the session's dialog until explicit dismissal or shutdown.
+use super::super::extension_window::{
+    ExtensionChoicesDto, ExtensionCopyDto, ExtensionFailureDto as Failure, ExtensionPhaseDto,
+    ExtensionRemovalDto, ExtensionReviewDto, ExtensionRunDto, ExtensionSettingsDto,
+    ExtensionStopDto,
+};
+use super::{ChangeError, Details, FileDto, Panel, Proposal, Review, Slot, get_session, live};
+use super::{Phase, Reason, Rights, RunStatus};
+use lalia_highlight_desktop::Preparation;
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) fn next() -> Result<u64, Failure> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| Failure::Unavailable)
+}
+
+impl From<Details> for ExtensionCopyDto {
+    fn from(copy: Details) -> Self {
+        Self {
+            name: copy.name,
+            publisher: copy.publisher,
+            digest: hex::encode(copy.pin),
+            bytes: u32::try_from(copy.component_bytes).unwrap(),
+        }
+    }
+}
+
+pub(in crate::api) fn available(session: u64) -> bool {
+    get_session(session).is_ok_and(|rt| rt.extensions.is_some() && live(&rt).is_ok())
+}
+
+pub(in crate::api) fn open(session: u64) -> Result<u64, Failure> {
+    let number = next()?;
+    Panel::acquire(session, Some(number)).map_err(|_| Failure::Unavailable)?;
+    Ok(number)
+}
+
+fn handle(session: u64, number: u64) -> Panel {
+    Panel {
+        session,
+        window: Some(number),
+    }
+}
+
+pub(in crate::api) fn close(session: u64, number: u64) {
+    if let Ok(rt) = get_session(session)
+        && let Some(controls) = &rt.extensions
+    {
+        controls
+            .dialog
+            .lock()
+            .unwrap()
+            .take_if(|d| d.window == Some(number));
+    }
+}
+
+fn number(panel: &Panel, proposal: &Proposal) -> Result<u64, Failure> {
+    let id = next()?;
+    panel
+        .with(|d, rt| {
+            if rt.extensions.as_ref().unwrap().recovering() {
+                return Err(io::Error::other("recovery in progress"));
+            }
+            d.number(proposal, id)
+        })
+        .map_err(|_| Failure::Changed)?;
+    Ok(id)
+}
+
+pub(in crate::api) fn inspect(
+    session: u64,
+    id: u64,
+    index: u32,
+    file: &FileDto,
+    changed: i64,
+) -> Result<ExtensionReviewDto, Failure> {
+    let panel = handle(session, id);
+    let index = usize::try_from(index).map_err(|_| Failure::Changed)?;
+    // Classify only the incoming file. A failure to read an installed
+    // slot or revalidate the post says nothing about the attachment.
+    let mut failure = Failure::Changed;
+    let proposal = panel
+        .read_saved(index, file, changed, |path| {
+            Review::read(path).inspect_err(|_| failure = Failure::Invalid)
+        })
+        .map_err(|_| failure)?;
+    let decision = proposal
+        .offered()
+        .then(|| number(&panel, &proposal))
+        .transpose()?;
+    let poster = proposal.posted_by.ok_or(Failure::Changed)?;
+    Ok(ExtensionReviewDto {
+        incoming: proposal.incoming.ok_or(Failure::Changed)?.into(),
+        installed: proposal.current.map(Into::into),
+        author: poster.author,
+        device: poster.author_device_hex,
+        decision,
+    })
+}
+
+pub(in crate::api) fn status(
+    session: u64,
+    id: u64,
+    name: &str,
+) -> Result<Option<ExtensionCopyDto>, Failure> {
+    let listing = handle(session, id)
+        .with(|dialog, _| {
+            dialog.begin();
+            dialog.status()
+        })
+        .map_err(|_| Failure::Unavailable)?;
+    for slot in listing.slots {
+        match slot {
+            Slot::Installed(copy) if copy.name == name => return Ok(Some(copy.into())),
+            Slot::Unavailable(slot) | Slot::Damaged { name: slot, .. } if slot == name => {
+                return Err(Failure::Unavailable);
+            }
+            Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => {}
+        }
+    }
+    if listing.more || listing.unexpected || !lalia_release::package::valid_name(name) {
+        return Err(Failure::Unavailable);
+    }
+    Ok(None)
+}
+
+pub(in crate::api) fn removal(
+    session: u64,
+    id: u64,
+    name: &str,
+    pin: &str,
+) -> Result<ExtensionRemovalDto, Failure> {
+    let panel = handle(session, id);
+    let proposal = panel.removal(name).map_err(|_| Failure::Changed)?;
+    let current = proposal.current.as_ref().ok_or(Failure::Changed)?;
+    if hex::encode(current.pin) != pin {
+        return Err(Failure::Changed);
+    }
+    Ok(ExtensionRemovalDto {
+        installed: current.clone().into(),
+        decision: number(&panel, &proposal)?,
+    })
+}
+
+pub(in crate::api) fn confirm(
+    session: u64,
+    id: u64,
+    decision: u64,
+) -> Result<Option<ExtensionCopyDto>, Failure> {
+    handle(session, id)
+        .check_and_apply(|d| d.selected(decision))
+        .map(|copy| copy.map(Into::into))
+        .map_err(failure)
+}
+
+fn failure(error: ChangeError) -> Failure {
+    match error {
+        ChangeError::Worker(Preparation::Missing) => Failure::WorkerMissing,
+        ChangeError::Worker(Preparation::Refused(_)) | ChangeError::Check(_) => {
+            Failure::Unavailable
+        }
+        ChangeError::Refused(_) => Failure::Changed,
+        ChangeError::Uncertain(_) => Failure::Uncertain,
+    }
+}
+
+impl From<RunStatus<String>> for ExtensionRunDto {
+    fn from(run: RunStatus<String>) -> Self {
+        let phase = match run.phase {
+            Phase::Starting => ExtensionPhaseDto::Starting,
+            Phase::On => ExtensionPhaseDto::On,
+            Phase::Stopping => ExtensionPhaseDto::Stopping,
+            Phase::Off => ExtensionPhaseDto::Off,
+            Phase::Failed(_) => ExtensionPhaseDto::Failed,
+        };
+        let reason = match run.phase {
+            Phase::Failed(why) => Some(match why {
+                Reason::Cleanup => ExtensionStopDto::Cleanup,
+                Reason::MissingWorker => ExtensionStopDto::MissingWorker,
+                Reason::InvalidWorker => ExtensionStopDto::InvalidWorker,
+                Reason::DamagedCopy => ExtensionStopDto::DamagedCopy,
+                Reason::Unavailable => ExtensionStopDto::Unavailable,
+                Reason::Crashed => ExtensionStopDto::Crashed,
+                Reason::TooSlow => ExtensionStopDto::TooSlow,
+            }),
+            Phase::Starting | Phase::On | Phase::Stopping | Phase::Off => None,
+        };
+        Self {
+            instance: run.instance,
+            copy: run.copy.into(),
+            phase,
+            reason,
+            choices: ExtensionChoicesDto {
+                channel: run.channel,
+                read: run.rights.read,
+                mark: run.rights.mark,
+            },
+            marked: run.marks,
+        }
+    }
+}
+
+impl ExtensionChoicesDto {
+    fn rights(&self) -> Rights {
+        Rights {
+            read: self.read,
+            mark: self.mark,
+        }
+    }
+}
+
+pub(in crate::api) fn install(
+    session: u64,
+    id: u64,
+    decision: u64,
+    choices: ExtensionChoicesDto,
+) -> Result<ExtensionCopyDto, Failure> {
+    handle(session, id)
+        .install_with(|d| d.selected(decision), &choices.channel, choices.rights())
+        .map(|(copy, _)| copy.into())
+        .map_err(failure)
+}
+
+pub(in crate::api) fn settings(session: u64, id: u64) -> Result<u64, Failure> {
+    handle(session, id).settings().map_err(|_| Failure::Changed)
+}
+
+pub(in crate::api) fn review_settings(
+    session: u64,
+    id: u64,
+) -> Result<Option<ExtensionSettingsDto>, Failure> {
+    let result = handle(session, id)
+        .review_settings()
+        .map_err(|_| Failure::Unavailable)?;
+    Ok(result.map(|(copy, decision)| ExtensionSettingsDto {
+        installed: copy.into(),
+        decision,
+    }))
+}
+
+pub(in crate::api) fn change(
+    session: u64,
+    id: u64,
+    decision: u64,
+    choices: ExtensionChoicesDto,
+) -> Result<(), Failure> {
+    handle(session, id)
+        .edit_rights(decision, &choices.channel, choices.rights())
+        .map(drop)
+        .map_err(failure)
+}
+
+pub(in crate::api) fn switch(
+    session: u64,
+    id: u64,
+    decision: u64,
+    on: bool,
+) -> Result<(), Failure> {
+    handle(session, id)
+        .switch_with(decision, on)
+        .map_err(failure)
+}

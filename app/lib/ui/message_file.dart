@@ -120,6 +120,12 @@ List<FileStep> fileSteps(
     ],
     FileUseState.saved => [
       step('Show in folder', Icons.folder_open_outlined, ShowSavedFile(use!)),
+      if (store.canReviewExtension(use))
+        (
+          label: 'Review extension',
+          icon: Icons.extension_outlined,
+          press: () => store.reviewExtension(use),
+        ),
     ],
     FileUseState.noAccess => [download(null)],
     FileUseState.here ||
@@ -462,10 +468,7 @@ class MessageFile extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Row(children: words),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: buttons,
-                          ),
+                          Wrap(alignment: WrapAlignment.end, children: buttons),
                         ],
                       );
               },

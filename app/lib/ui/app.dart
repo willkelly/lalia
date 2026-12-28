@@ -1044,7 +1044,9 @@ class ShellState extends State<Shell> {
       state,
       event,
       KeyContext.current(),
-      talk: state.talking == talkKey || state.voice?.mine != null,
+      talk:
+          state.talking is PhysicalKeyboardKey ||
+          state.voice?.mine != null && state.holdsToTalk,
       closing: _closing,
       recovering: notice != null && notice.status != RecoveryStatus.restored,
       onTop: _onTop,

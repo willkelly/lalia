@@ -50,7 +50,8 @@ feature_labels! {
     Personal = 6,
     // Many messages in one entry (`page.rs`).
     Page = 7,
-    // Feature 8 is reserved for App (v0.1).
+    App = 8,
+    // Feature 9 is reserved for mention groups.
 }
 
 /// Labels that no version uses any more. They are never used again.

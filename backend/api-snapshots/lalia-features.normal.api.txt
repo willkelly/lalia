@@ -1,3 +1,11 @@
+  pub field lalia_features::AppItem.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::AppItem.body: Option<minicbor::bytes::ByteVec>
+  pub field lalia_features::AppItem.format: u32
+  pub field lalia_features::AppItem.kind: u32
+  pub field lalia_features::AppItem.package: minicbor::bytes::ByteVec
+  pub field lalia_features::AppItem.root: Option<lalia_proto::app::Root>
+  pub field lalia_features::AppItem.size: u64
+  pub field lalia_features::AppItem.stamp_ms: i64
   pub field lalia_features::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemData.edited: bool
   pub field lalia_features::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
@@ -48,6 +56,14 @@
   pub field lalia_features::Stretch.entry: lalia_proto::chat::MessageRef
   pub field lalia_features::Stretch.first: u32
   pub field lalia_features::Stretch.len: u32
+  pub field lalia_features::app::AppItem.author: lalia_proto::chat::AuthorId
+  pub field lalia_features::app::AppItem.body: Option<minicbor::bytes::ByteVec>
+  pub field lalia_features::app::AppItem.format: u32
+  pub field lalia_features::app::AppItem.kind: u32
+  pub field lalia_features::app::AppItem.package: minicbor::bytes::ByteVec
+  pub field lalia_features::app::AppItem.root: Option<lalia_proto::app::Root>
+  pub field lalia_features::app::AppItem.size: u64
+  pub field lalia_features::app::AppItem.stamp_ms: i64
   pub field lalia_features::chat::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemData.edited: bool
   pub field lalia_features::chat::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
@@ -183,6 +199,7 @@
   variant lalia_features::personal::PersonalRefuse::Encoding
   variant lalia_features::poll::PollPart::Close
   variant lalia_features::poll::PollPart::Vote(lalia_proto::chat::AuthorId)
+impl Clone for lalia_features::AppItem
 impl Clone for lalia_features::ChatCommand
 impl Clone for lalia_features::ChatItemData
 impl Clone for lalia_features::ChatItemState
@@ -199,6 +216,7 @@ impl Clone for lalia_features::PersonalRefuse
 impl Clone for lalia_features::PollPart
 impl Clone for lalia_features::PollView
 impl Clone for lalia_features::Stretch
+impl Clone for lalia_features::app::AppItem
 impl Clone for lalia_features::chat::ChatCommand
 impl Clone for lalia_features::chat::ChatItemData
 impl Clone for lalia_features::chat::ChatItemState
@@ -227,6 +245,7 @@ impl Copy for lalia_features::notes::Stretch
 impl Copy for lalia_features::notes::tree::Entry
 impl Copy for lalia_features::notes::tree::Stretch
 impl Copy for lalia_features::poll::PollPart
+impl Debug for lalia_features::AppItem
 impl Debug for lalia_features::ChatCommand
 impl Debug for lalia_features::ChatItemData
 impl Debug for lalia_features::ChatItemState
@@ -243,6 +262,7 @@ impl Debug for lalia_features::PersonalRefuse
 impl Debug for lalia_features::PollPart
 impl Debug for lalia_features::PollView
 impl Debug for lalia_features::Stretch
+impl Debug for lalia_features::app::AppItem
 impl Debug for lalia_features::chat::ChatCommand
 impl Debug for lalia_features::chat::ChatItemData
 impl Debug for lalia_features::chat::ChatItemState
@@ -261,12 +281,14 @@ impl Debug for lalia_features::personal::PersonalCommand
 impl Debug for lalia_features::personal::PersonalRefuse
 impl Debug for lalia_features::poll::PollPart
 impl Debug for lalia_features::poll::PollView
+impl Decode<'bytes, Ctx> for lalia_features::AppItem
 impl Decode<'bytes, Ctx> for lalia_features::ChatItemData
 impl Decode<'bytes, Ctx> for lalia_features::NoteAct
 impl Decode<'bytes, Ctx> for lalia_features::NoteItemData
 impl Decode<'bytes, Ctx> for lalia_features::NotePiece
 impl Decode<'bytes, Ctx> for lalia_features::PollView
 impl Decode<'bytes, Ctx> for lalia_features::Stretch
+impl Decode<'bytes, Ctx> for lalia_features::app::AppItem
 impl Decode<'bytes, Ctx> for lalia_features::chat::ChatItemData
 impl Decode<'bytes, Ctx> for lalia_features::notes::NoteAct
 impl Decode<'bytes, Ctx> for lalia_features::notes::NoteItemData
@@ -284,12 +306,14 @@ impl Display for lalia_features::chat::ChatRefuse
 impl Display for lalia_features::folders::FoldersRefuse
 impl Display for lalia_features::notes::NoteRefuse
 impl Display for lalia_features::personal::PersonalRefuse
+impl Encode<Ctx> for lalia_features::AppItem
 impl Encode<Ctx> for lalia_features::ChatItemData
 impl Encode<Ctx> for lalia_features::NoteAct
 impl Encode<Ctx> for lalia_features::NoteItemData
 impl Encode<Ctx> for lalia_features::NotePiece
 impl Encode<Ctx> for lalia_features::PollView
 impl Encode<Ctx> for lalia_features::Stretch
+impl Encode<Ctx> for lalia_features::app::AppItem
 impl Encode<Ctx> for lalia_features::chat::ChatItemData
 impl Encode<Ctx> for lalia_features::notes::NoteAct
 impl Encode<Ctx> for lalia_features::notes::NoteItemData
@@ -297,6 +321,7 @@ impl Encode<Ctx> for lalia_features::notes::NotePiece
 impl Encode<Ctx> for lalia_features::notes::Stretch
 impl Encode<Ctx> for lalia_features::notes::tree::Stretch
 impl Encode<Ctx> for lalia_features::poll::PollView
+impl Eq for lalia_features::AppItem
 impl Eq for lalia_features::ChatCommand
 impl Eq for lalia_features::ChatItemData
 impl Eq for lalia_features::ChatItemState
@@ -313,6 +338,7 @@ impl Eq for lalia_features::PersonalRefuse
 impl Eq for lalia_features::PollPart
 impl Eq for lalia_features::PollView
 impl Eq for lalia_features::Stretch
+impl Eq for lalia_features::app::AppItem
 impl Eq for lalia_features::chat::ChatCommand
 impl Eq for lalia_features::chat::ChatItemData
 impl Eq for lalia_features::chat::ChatItemState
@@ -331,16 +357,19 @@ impl Eq for lalia_features::personal::PersonalCommand
 impl Eq for lalia_features::personal::PersonalRefuse
 impl Eq for lalia_features::poll::PollPart
 impl Eq for lalia_features::poll::PollView
+impl FeatureDef for lalia_features::AppFeature
 impl FeatureDef for lalia_features::ChatFeature
 impl FeatureDef for lalia_features::FoldersFeature
 impl FeatureDef for lalia_features::NotesFeature
 impl FeatureDef for lalia_features::PersonalFeature
+impl FeatureDef for lalia_features::app::AppFeature
 impl FeatureDef for lalia_features::chat::ChatFeature
 impl FeatureDef for lalia_features::folders::FoldersFeature
 impl FeatureDef for lalia_features::notes::NotesFeature
 impl FeatureDef for lalia_features::personal::PersonalFeature
 impl Ord for lalia_features::PollPart
 impl Ord for lalia_features::poll::PollPart
+impl PartialEq for lalia_features::AppItem
 impl PartialEq for lalia_features::ChatCommand
 impl PartialEq for lalia_features::ChatItemData
 impl PartialEq for lalia_features::ChatItemState
@@ -357,6 +386,7 @@ impl PartialEq for lalia_features::PersonalRefuse
 impl PartialEq for lalia_features::PollPart
 impl PartialEq for lalia_features::PollView
 impl PartialEq for lalia_features::Stretch
+impl PartialEq for lalia_features::app::AppItem
 impl PartialEq for lalia_features::chat::ChatCommand
 impl PartialEq for lalia_features::chat::ChatItemData
 impl PartialEq for lalia_features::chat::ChatItemState
@@ -377,6 +407,7 @@ impl PartialEq for lalia_features::poll::PollPart
 impl PartialEq for lalia_features::poll::PollView
 impl PartialOrd for lalia_features::PollPart
 impl PartialOrd for lalia_features::poll::PollPart
+impl StructuralPartialEq for lalia_features::AppItem
 impl StructuralPartialEq for lalia_features::ChatCommand
 impl StructuralPartialEq for lalia_features::ChatItemData
 impl StructuralPartialEq for lalia_features::ChatItemState
@@ -393,6 +424,7 @@ impl StructuralPartialEq for lalia_features::PersonalRefuse
 impl StructuralPartialEq for lalia_features::PollPart
 impl StructuralPartialEq for lalia_features::PollView
 impl StructuralPartialEq for lalia_features::Stretch
+impl StructuralPartialEq for lalia_features::app::AppItem
 impl StructuralPartialEq for lalia_features::chat::ChatCommand
 impl StructuralPartialEq for lalia_features::chat::ChatItemData
 impl StructuralPartialEq for lalia_features::chat::ChatItemState
@@ -450,12 +482,15 @@ pub lalia_features::notes::tree::Tree::fn splice(self: &Self, at: usize, count: 
 pub lalia_features::notes::tree::Tree::fn text(self: &Self) -> String
 pub lalia_features::poll::PollView::fn tally(self: &Self) -> Vec<u32>
 pub mod lalia_features
+pub mod lalia_features::app
 pub mod lalia_features::chat
 pub mod lalia_features::folders
 pub mod lalia_features::notes
 pub mod lalia_features::notes::tree
 pub mod lalia_features::personal
 pub mod lalia_features::poll
+pub struct lalia_features::AppFeature
+pub struct lalia_features::AppItem
 pub struct lalia_features::ChatFeature
 pub struct lalia_features::ChatItemData
 pub struct lalia_features::ChatItemState
@@ -467,6 +502,8 @@ pub struct lalia_features::NotesFeature
 pub struct lalia_features::PersonalFeature
 pub struct lalia_features::PollView
 pub struct lalia_features::Stretch
+pub struct lalia_features::app::AppFeature
+pub struct lalia_features::app::AppItem
 pub struct lalia_features::chat::ChatFeature
 pub struct lalia_features::chat::ChatItemData
 pub struct lalia_features::chat::ChatItemState
@@ -483,6 +520,8 @@ pub struct lalia_features::notes::tree::Tree
 pub struct lalia_features::personal::PersonalFeature
 pub struct lalia_features::personal::PersonalState
 pub struct lalia_features::poll::PollView
+pub use lalia_features::AppFeature (= app::AppFeature)
+pub use lalia_features::AppItem (= app::AppItem)
 pub use lalia_features::ChatCommand (= chat::ChatCommand)
 pub use lalia_features::ChatFeature (= chat::ChatFeature)
 pub use lalia_features::ChatItemData (= chat::ChatItemData)

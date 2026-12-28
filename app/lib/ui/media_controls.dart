@@ -9,6 +9,8 @@ import '../core/player_device.dart';
 import 'key_fence.dart';
 import 'pane.dart' show Glyph, iconButtonSize;
 import 'player_channel.dart';
+import 'store.dart';
+import 'talk_status.dart';
 import 'theme.dart';
 import 'watch.dart' show rateLabel;
 
@@ -44,7 +46,7 @@ Future<void> showFullscreen(BuildContext context, Widget child) async {
           const SingleActivator(LogicalKeyboardKey.escape): () =>
               exitFullscreen(context),
         },
-        child: child,
+        child: SizedBox.expand(child: child),
       ),
     ),
   );
@@ -64,6 +66,29 @@ Future<void> showFullscreen(BuildContext context, Widget child) async {
     _windowChannel.setMethodCallHandler(null);
     unawaited(_window(false));
   }
+}
+
+/// The picture keeps the whole screen, even when a warning takes several
+/// lines. Only the words and buttons take pointer events.
+class FullscreenMic extends StatelessWidget {
+  const FullscreenMic(this.store, {this.controls = true, super.key});
+  final Store store;
+  final bool controls;
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.topRight,
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height / 3,
+      ),
+      child: TalkStatus(
+        store,
+        pictureControls: controls,
+        beforeChange: () => exitFullscreen(context),
+      ),
+    ),
+  );
 }
 
 /// Also from under a menu or a dialog.

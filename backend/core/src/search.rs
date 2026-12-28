@@ -4,22 +4,19 @@
 mod words;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use lalia_contract::{
     ChatStatus, FeatureDef, ItemStatus, WindowCursor, WindowPage, WindowPart, WindowReadError,
     WindowRow, default_item_key,
 };
-use lalia_proto::chat::AuthorId;
 use lalia_proto::ids::{AudienceId, NetworkId};
-use rusqlite::OpenFlags;
 
 use crate::changes::chat_status;
 use crate::db::Connection;
 use crate::names;
 use crate::ordinary::{self, Spot};
-use crate::registry::FeatureRegistry;
+use crate::reader::{Reader, Source};
 use crate::window::{WindowVerifyCtx, query_window_conn};
 pub use words::Words;
 
@@ -157,43 +154,21 @@ pub struct Hit {
 }
 
 /// What a search needs from the store. It opens the file later, and elsewhere.
-pub struct SearchSource {
-    path: PathBuf,
-    registry: FeatureRegistry,
-    local_author: Option<AuthorId>,
-    view_version: u32,
-    network: NetworkId,
-}
+pub struct SearchSource(Source);
 
 pub struct SearchReader {
-    pub(crate) db: Connection,
-    of: SearchSource,
-    /// The state of the file whose keys are held.
-    keys_of: Option<i64>,
+    pub(crate) reader: Reader,
 }
 
 impl crate::CoreStore {
     pub fn search_source(&self, network: NetworkId) -> Result<SearchSource> {
-        let path = self.conn.raw().path().filter(|path| !path.is_empty());
-        Ok(SearchSource {
-            path: path.context("a store without a file")?.into(),
-            registry: self.registry.clone(),
-            local_author: self.local_author(),
-            view_version: self.view_version(),
-            network,
-        })
+        self.read_source(network).map(SearchSource)
     }
 }
 
 impl SearchSource {
     pub fn open(self) -> Result<SearchReader> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::new(rusqlite::Connection::open_with_flags(&self.path, flags)?);
-        Ok(SearchReader {
-            db,
-            of: self,
-            keys_of: None,
-        })
+        self.0.open().map(|reader| SearchReader { reader })
     }
 }
 
@@ -206,7 +181,7 @@ enum Turn {
 impl SearchReader {
     /// Whether it has met what nobody can trust. An answer may not say so.
     pub fn is_unreadable(&self) -> bool {
-        self.db.health.is_bad()
+        self.reader.is_unreadable()
     }
 
     /// The next hits, newest first. `go_on` is asked before each turn.
@@ -242,16 +217,7 @@ impl SearchReader {
 
     /// One short read. If it fails, the search stands where it stood.
     fn turn<F: FeatureDef>(&mut self, search: &mut Search, limit: usize) -> Result<Turn> {
-        let Self { db, of, keys_of } = self;
-        let tx = db.transaction()?;
-        // Keys come while it reads. One that is missing beside its message
-        // would mean that the store is damaged.
-        let saved = Some(tx.query_row("PRAGMA data_version", [], |r| r.get(0))?);
-        if *keys_of != saved {
-            let book = crate::store::key_book(&tx)?;
-            tx.keys.unlock(of.network, &book);
-            *keys_of = saved;
-        }
+        let (of, tx) = self.reader.snapshot()?;
         let status = |chat| chat_status(&tx, chat, of.view_version, None);
         if let Some(&chat) = search.fresh.last() {
             let status = status(chat)?;
@@ -336,7 +302,7 @@ struct Unreadable;
 
 type Look<T> = Result<Result<Option<T>, Unreadable>>;
 
-impl SearchSource {
+impl Source {
     /// The key of the message, if it has the words. Quick, without the checks
     /// of a window.
     fn has<F: FeatureDef>(

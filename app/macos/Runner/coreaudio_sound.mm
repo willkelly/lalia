@@ -326,6 +326,9 @@ class Mic final : public Stream<Microphone, Input> {
 
 class System final : public SoundSystem {
  public:
+  Clock clock() const override {
+    return [] { return static_cast<int64_t>(now()); };
+  }
   ~System() override { disconnect(); }
   bool connect() override {
     connected_ = events_->connect();

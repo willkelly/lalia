@@ -165,6 +165,14 @@ class VoiceGestures extends ScreenFeature {
       me.screen.chats[chat] = plain(d.store.state.labelName(chat));
     }
     final all = calls(d.world);
+    // No packets in these histories. Only the real node knows whether
+    // it woke a second after opening. The call model knows the reason.
+    final outgoing = d.core.newestVoice?.mine?.outgoing;
+    final stalled =
+        me.open &&
+        me.way != told.Way.speak &&
+        (outgoing == VoiceOutgoingDto.alone ||
+            outgoing == VoiceOutgoingDto.stopped);
     me.screen.chats.removeWhere((place, _) => told.isFilm(place));
     for (final MapEntry(key: place, value: film) in all.films.entries) {
       if (all.knows(me, place)) me.screen.chats[place] = film.name;
@@ -186,6 +194,7 @@ class VoiceGestures extends ScreenFeature {
           d.chat,
           wide: true,
           header: d.held.title == null,
+          stalled: stalled,
           filmNamed: told.isFilm(me.place) && !d.held.showsFilm,
         ),
       if (d is Windowed && me.place != null)
@@ -396,7 +405,7 @@ class VoiceGestures extends ScreenFeature {
     },
   );
 
-  /// The worker says that packets go out, or no more.
+  /// The worker encodes or pauses. No packet has gone to a listener.
   late final _sound = Gesture<bool>(
     'start or stop to speak',
     when: (w, d) => caller(d).open,
@@ -404,11 +413,11 @@ class VoiceGestures extends ScreenFeature {
       d.store.state.voice!.mine!.opening!.toInt(),
       on,
     ]),
-    headless: (d, on) => d.store.dispatch(
-      VoiceSends(d.store.state.voice!.mine!.opening!.toInt(), on: on),
+    headless: (d, _) => d.store.dispatch(
+      VoiceCapture(d.store.state.voice!.mine!.opening!.toInt()),
     ),
     deed: (w, d, press) async {
-      final on = !caller(d).screen.sends;
+      final on = caller(d).screen.sent?.$2 != true;
       w.note('${d.name}: ${on ? 'speaks' : 'is silent'}');
       await press(on);
       calls(w).speak(caller(d), on: on);

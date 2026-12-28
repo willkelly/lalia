@@ -40,14 +40,16 @@ void lalia_apm_switch(LaliaApm* apm, bool echo, bool noise, bool gain);
 // levels, noise and echo path. Submit nothing until it goes on.
 bool lalia_apm_pause(LaliaApm* apm);
 
-// Submit each final render and each contiguous capture block on their
-// own clocks, the render also while the microphone is closed: its last
-// 50 ms are still in the room when it opens. Supply the measured sum of
-// playback and capture delays.
+// For each capture, submit its reference first, including the preceding
+// four blocks at opening. The reference can already be partway back
+// through the measured playback and capture delay.
+typedef struct {
+  int total_ms, reference_ms;
+} LaliaDelay;
 // Native AEC needs no render. All calls stay on the processing worker.
 // On false, discard output and close capture until a new processor is ready.
 bool lalia_apm_render(LaliaApm* apm, const float* render);
-bool lalia_apm_capture(LaliaApm* apm, int delay_ms, const float* capture,
+bool lalia_apm_capture(LaliaApm* apm, LaliaDelay delay, const float* capture,
                        float* output);
 
 // How sure it is that the last block of the microphone held a voice, from 0 to
@@ -62,8 +64,9 @@ float lalia_apm_gain(const LaliaApm* apm);
 static inline bool lalia_apm_process(LaliaApm* apm, const float* render,
                                      int delay_ms, const float* capture,
                                      float* output) {
+  const LaliaDelay delay = {delay_ms, 0};
   return lalia_apm_render(apm, render) &&
-         lalia_apm_capture(apm, delay_ms, capture, output);
+         lalia_apm_capture(apm, delay, capture, output);
 }
 
 #ifdef __cplusplus

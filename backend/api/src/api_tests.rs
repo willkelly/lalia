@@ -10,6 +10,12 @@ use super::search::*;
 use super::voice::*;
 use super::*;
 
+// The trial already compiles this policy. Also run its properties in
+// ordinary builds without bringing in a desktop launcher or a worker.
+#[cfg(not(feature = "highlight-trial"))]
+#[path = "api/extension_points.rs"]
+mod extension_points;
+
 /// The rules of the call itself. What a search finds is compared with the
 /// windows in the histories of `sync_peers`.
 #[test]
@@ -617,8 +623,8 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ),
         ("do_sign_film", said(do_sign_film(sid, join, None, 0))),
         ("do_leave_voice", said(do_leave_voice(sid))),
-        ("do_talk", said(do_talk(sid, join))),
-        ("do_hush", said(do_hush(sid))),
+        ("do_talk", said(do_talk(sid, join, 1, 1, 1, 0))),
+        ("do_hush", said(do_hush(sid, join, 1, 1, 1))),
         ("do_mute_mic", said(do_mute_mic(sid, join, false))),
         (
             "do_choose_way",

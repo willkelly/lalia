@@ -107,6 +107,8 @@ struct Recording {
     out: Outbox<()>,
     encoder: SharedEncoder,
     sum: Sum,
+    /// The runner's monotonic clock when this recording began.
+    start_us: Option<u64>,
     /// When the last packet was due, and its number.
     last: Option<(u64, u32)>,
     silent: u32,
@@ -125,6 +127,7 @@ impl Recording {
             out: Outbox::from_app(number),
             encoder: SharedEncoder::new().ok()?,
             sum: Sum::default(),
+            start_us: None,
             last: None,
             silent: SILENT,
         })
@@ -132,13 +135,18 @@ impl Recording {
 
     /// All packets that are complete now.
     fn send(&mut self, now_us: u64) -> io::Result<()> {
+        let elapsed = now_us.saturating_sub(*self.start_us.get_or_insert(now_us));
         while let Some(sound) = self.sum.next() {
-            let clock = u32::try_from(now_us / 20_000).map_err(|_| invalid())?;
+            let clock = u32::try_from(elapsed / 20_000).map_err(|_| invalid())?;
             let sequence = match self.last {
                 None => clock,
                 Some((at, last)) if now_us.saturating_sub(at) <= PAUSE_US => last + 1,
                 Some((_, last)) => clock.max(last + 1),
             };
+            // Even a silent packet must leave room for the next number.
+            if sequence == u32::MAX {
+                return Err(invalid());
+            }
             self.last = Some((now_us, sequence));
             if sound.iter().all(|pair| *pair == [0.; 2]) {
                 self.silent = (self.silent + 1).min(SILENT + 1);

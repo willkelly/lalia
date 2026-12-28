@@ -12,11 +12,13 @@ import '../core/protocol.dart' show PeerRoute, Chat, FolderReshare;
 import '../core/search.dart';
 import 'account_screen.dart';
 import 'alert_session.dart';
+import 'app_menu_setting.dart';
 import 'calendar_screen.dart';
 import 'calendar_time.dart' show monthOf, shortDay;
 import 'catalog_screen.dart';
 import 'courier_screen.dart';
 import 'devices.dart' show DeviceList;
+import 'extension_screen.dart';
 import 'file_limit.dart';
 import 'files_dialogs.dart';
 import 'file_view.dart';
@@ -46,6 +48,7 @@ import 'sidebar.dart'
         markerLabel,
         two;
 import 'store.dart';
+import 'talk_setting.dart';
 import 'theme.dart';
 import 'version_setting.dart';
 import 'windows_notifications.dart';
@@ -74,11 +77,21 @@ class DialogLayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dialog = store.state.dialog!;
+    void close() => store.dispatch(
+      dialog is ExtensionDialog
+          ? ExtensionDecision(dialog.request, ExtensionAction.close)
+          : const Escape(),
+    );
     final (String title, double width, Widget body) = switch (dialog) {
       SettingsDialog() => (
         'Settings',
         480.0,
         _Settings(store: store, notifications: notifications, alerts: alerts),
+      ),
+      ExtensionDialog d => (
+        extensionTitle(d.page, store),
+        620.0,
+        ExtensionScreen(key: ObjectKey(d.request), store: store, dialog: d),
       ),
       OverviewDialog() => ('Overview', 900.0, _Overview(store: store)),
       DraftsDialog() => ('Local drafts', 560.0, _DraftReview(store: store)),
@@ -292,7 +305,7 @@ class DialogLayer extends StatelessWidget {
             child: ModalBarrier(
               color: Lalia.scrim,
               semanticsLabel: 'Close',
-              onDismiss: () => store.dispatch(const Escape()),
+              onDismiss: close,
             ),
           ),
           Align(
@@ -368,7 +381,7 @@ class DialogLayer extends StatelessWidget {
                             constraints: BoxConstraints.tight(
                               Size.square(buttonSize(context, 40)),
                             ),
-                            onPressed: () => store.dispatch(const Escape()),
+                            onPressed: close,
                             icon: const Glyph(Icons.close, size: 18),
                           ),
                         ],
@@ -427,6 +440,18 @@ class _Settings extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const VersionSetting(),
+          if (store.extensionsAvailable)
+            page(
+              'extensions-settings',
+              Icons.extension_outlined,
+              'Extensions',
+              const OpenExtensionSettings(),
+            ),
+          AppMenuSetting(
+            below: s.hasSound && s.voice != null && s.coreStopped == null
+                ? (absent) => TalkSetting(store, needsMenu: absent)
+                : null,
+          ),
           if (s.core.networkId != null)
             page(
               'network-setup',

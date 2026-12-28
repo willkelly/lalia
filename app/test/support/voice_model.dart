@@ -117,7 +117,7 @@ enum Sound {
 
 enum Way {
   speak('When I speak'),
-  hold('Hold a key'),
+  hold('Push to talk'),
   always('Always on');
 
   const Way(this.words);
@@ -232,21 +232,22 @@ class VoiceScreen {
   );
   String? notice;
 
-  /// For which opening the worker said last whether it sends.
+  /// The worker reports capture and encoding. These histories never give
+  /// the node any packet to offer a listener.
   (int, bool)? sent;
   var _opened = 0;
 
   /// The devices whose sound arrives, by name.
   var speaking = <String>{};
 
-  bool get sends => switch (sent) {
-    (final opening, true) =>
+  bool get captures => switch (sent) {
+    (final opening, _) =>
       opening > _opened ||
           opening == _opened && (told?.mine?.mic ?? Mic.off) != Mic.off,
     _ => false,
   };
-  String get _mic => sends
-      ? 'Sending'
+  String get _mic => captures
+      ? Mic.on.words
       : closed ??
             (_holds && told!.mine!.mic == Mic.off
                 ? 'Hold F9 to talk'
@@ -255,14 +256,20 @@ class VoiceScreen {
   /// My own line in the list, with the name of the icon.
   String get _me => [
     ['You', ?closed].join(' · '),
-    if (sends) 'Talking' else if (told!.mine!.muted && closed == null) 'Muted',
+    if (!captures &&
+        told!.mine!.mic != Mic.on &&
+        told!.mine!.muted &&
+        closed == null)
+      'Muted',
     if (told!.mine!.share?.isNotEmpty ?? false) 'Streaming',
   ].join(' | ');
 
   /// Why nobody hears me, while I did not choose it.
   Unheard? get _unheard {
     final why = told?.mine?.unheard;
-    if (told?.mine == null || sends || told!.mine!.mic != Mic.off) return null;
+    if (told?.mine == null || captures || told!.mine!.mic != Mic.off) {
+      return null;
+    }
     if (worker?.missing != null) return Unheard.noMicrophone;
     if (why == Unheard.refused) return why;
     final there = worker?.microphones;
@@ -283,7 +290,7 @@ class VoiceScreen {
       _unheard == null &&
       told?.mine?.unheard == Unheard.noMicrophone &&
       told!.mine!.mic == Mic.off &&
-      !sends &&
+      !captures &&
       !told!.muted;
   bool get _holds => told?.way == Way.hold;
 
@@ -300,7 +307,11 @@ class VoiceScreen {
 
   /// A late word about an earlier opening changes nothing.
   void hearSent(int opening, {required bool on}) {
-    if (opening >= (sent?.$1 ?? 0)) sent = (opening, on);
+    if (opening == 0) {
+      sent = null;
+    } else if (opening >= (sent?.$1 ?? 0)) {
+      sent = (opening, on);
+    }
   }
 
   List<String> _person(Person p) => p.words(speaks: speaking.contains(p.name));
@@ -448,7 +459,7 @@ class VoiceScreen {
   /// microphone.
   void switchMic() {
     final mine = told!.mine!;
-    final on = mine.mic == Mic.off && !sends;
+    final on = mine.mic == Mic.off && !captures;
     ask('${on ? 'unmute' : 'mute'} ${mine.join}');
   }
 
@@ -535,6 +546,7 @@ class VoiceScreen {
     required bool wide,
     bool header = true,
     bool filmNamed = false,
+    bool stalled = false,
   }) {
     final mine = told?.mine;
     return [
@@ -599,11 +611,16 @@ class VoiceScreen {
           'There is a microphone now.${_holds ? '' : ' Unmute to be heard.'}',
         [
           if (!filmNamed) chats[mine.place] ?? _notHere,
-          _mic,
+          if (stalled)
+            _here.isEmpty
+                ? 'Mic open · Nobody else here'
+                : 'Mic open · Sound stopped'
+          else
+            _mic,
           if (!_noSpeaker &&
               (mine.sound != Sound.listenOnly || _unheard == null))
             ?mine.sound.words,
-          if (_here.isEmpty) 'Waiting for others',
+          if (_here.isEmpty && !stalled) 'Waiting for others',
           if (worker case (on: _, channels: _, microphones: null, missing: _))
             "Can't read audio devices",
         ].join(' · '),
@@ -613,7 +630,7 @@ class VoiceScreen {
               ? 'Hold to talk (F9)'
               : 'Release to mute'
         else
-          mine.mic == Mic.off && !sends ? closed ?? 'Unmute' : 'Mute',
+          mine.mic == Mic.off && !captures ? closed ?? 'Unmute' : 'Mute',
         if (mine.share != null)
           'Stop sharing'
         // A film is what this room looks at.
@@ -642,15 +659,16 @@ class VoiceScreen {
   List<String> panelWords() => switch (panel) {
     Panel.closed => const [],
     Panel.switches => [
+      _mic,
       'Your microphone sends',
       for (final way in Way.values)
         '${way.words}${told!.way == way ? ' chosen' : ''}',
-      if (_holds) 'Hold F9 to talk.',
+      if (_holds) 'Change talk key',
       if (told!.way == Way.speak) ...[
         'It sends while the bar is past the mark.',
         [
           mark == null ? 'Mark: automatic' : 'Mark: your own',
-          if (told!.mine!.mic != Mic.on) 'The microphone is off.',
+          if (!captures && told!.mine!.mic != Mic.on) 'The microphone is off.',
         ].join(' · '),
         if (mark != null) 'Reset to automatic',
       ],
@@ -672,6 +690,7 @@ class VoiceScreen {
       if (placesOffered) 'Places',
     ],
     Panel.places => [
+      _mic,
       'Places',
       if (!_inForce.contains(Effect.positional)) 'Positional audio is off.',
       if (movable.isEmpty) 'Nobody else is here.',

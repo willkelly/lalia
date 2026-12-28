@@ -870,6 +870,14 @@ impl Profile {
             id.save(&self.dir, true)?;
         }
         let member = id.member(binding);
+        #[cfg(all(
+            any(feature = "highlight-trial", feature = "desktop-extensions"),
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
+        let extensions = (id.dev_signer.is_some()
+            && matches!(reach, Reach::Local { .. })
+            && self.dir.is_absolute())
+        .then(|| packages::dialog::Controls::new(self.dir.join("extensions")));
         let open = member.open(self.writer, reach, offer, clock(), Arc::new(screen));
         let way_back = id.dev_signer.is_none();
         let node = runtime().block_on(open).map_err(|e| {
@@ -903,6 +911,11 @@ impl Profile {
         let (closed_tx, _) = tokio::sync::watch::channel(false);
         let (show_tx, _) = tokio::sync::watch::channel(ShowSpec::default());
         let rt = Arc::new(SessionRuntime {
+            #[cfg(all(
+                any(feature = "highlight-trial", feature = "desktop-extensions"),
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
+            extensions,
             member_id: id.member,
             node,
             network_id: binding.network,

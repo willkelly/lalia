@@ -66,12 +66,23 @@ class _Worker {
     if (done.isCompleted) return;
     final frame = [0, 9 + fields.length, tag, ...join, ...fields];
     buffer.asTypedList(2048).setAll(0, frame);
-    final control = lines.ref;
-    final write = control.write.asFunction<_Transfer>();
-    final count = write(control.end, buffer, frame.length);
+    final lane = lines[tag == 33 ? 1 : 0];
+    final write = lane.write.asFunction<_Transfer>();
+    final count = write(lane.end, buffer, frame.length);
     if (count == 0) return close();
     expectSync(count, frame.length);
   }
+
+  void packet(int firstUs) {
+    final fields = ByteData(8 + 8 + 4 + 40)
+      ..setInt64(8, firstUs)
+      ..setUint32(16, _sequence++);
+    final bytes = fields.buffer.asUint8List()..setAll(0, _request);
+    _say(33, _join, bytes);
+  }
+
+  late Uint8List _join, _request;
+  int _sequence = 0;
 
   void _pump() {
     // Another wake may already have been queued when the worker ended.
@@ -96,6 +107,8 @@ class _Worker {
             _say(17, join, [...frame.sublist(9, 17), 1]);
           case 3 when frame.last == 1:
             final request = frame.sublist(9, 17);
+            _join = join;
+            _request = request;
             void sound(int state) => _say(17, join, [...request, state]);
             newest = sound;
             opened(sound);
@@ -164,6 +177,10 @@ class VoiceWorkers {
   /// The open microphone of [join] ends, for a reason of the worker's own.
   void fail(BigInt session, BigInt join, int why) =>
       _running[(session.toInt(), join.toInt())]!.newest!(why);
+
+  /// On the media line of this join, independently of the window's signs.
+  void packet(BigInt session, BigInt join, int firstUs) =>
+      _running[(session.toInt(), join.toInt())]!.packet(firstUs);
 
   /// What the runner says to the app.
   Future<void> say(String what, List<Object?> list) =>

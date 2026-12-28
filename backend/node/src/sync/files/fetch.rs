@@ -125,8 +125,9 @@ impl Files {
         node.tasks.spawn(async move {
             let result = tokio::select! {
                 result = files.fetch(&weak, fetch) => result,
-                () = files.watch(&weak, fetch) => Err(End::Source(Outcome::Cancelled)),
+                end = files.watch(&weak, fetch) => Err(end),
             };
+            let database_failed = matches!(result, Err(End::Own(Fault::Database(_))));
             let outcome = match result {
                 Ok(()) => Outcome::Done,
                 Err(End::Source(outcome)) => outcome,
@@ -154,8 +155,13 @@ impl Files {
                 if let Some(node) = weak.upgrade() {
                     node.folder_worked(1).await;
                 }
-            } else if reached > 0 {
-                files.remember(&weak, fetch, reached).await;
+            } else if !database_failed && reached > 0 {
+                let noted = files.remember(&weak, fetch, reached).await;
+                if let Err(error) = noted.map_err(Fault::error)
+                    && is_failure(&error)
+                {
+                    tracing::error!(?error, "note the pieces of a file");
+                }
             }
             // Whoever sees that it has ended also sees that the driver has to
             // look.
@@ -167,7 +173,7 @@ impl Files {
 
     /// Until the person cancels, the message is gone, or a right ends. What
     /// has come meanwhile is noted now and then, for the end of the app.
-    async fn watch(&self, node: &Weak<Node>, fetch: Fetch) {
+    async fn watch(&self, node: &Weak<Node>, fetch: Fetch) -> End {
         let mut wake = self.wake.subscribe();
         let mut shown = self.changed.subscribe();
         let mut noted = 0;
@@ -180,7 +186,9 @@ impl Files {
             let done = self.reached(fetch);
             if done >= noted + NOTE_EACH {
                 noted = done;
-                self.remember(node, fetch, done).await;
+                if let Err(fault) = self.remember(node, fetch, done).await {
+                    return End::Own(fault);
+                }
             }
             // The senders live in `self`.
             tokio::select! {
@@ -188,6 +196,7 @@ impl Files {
                 _ = shown.changed() => {}
             }
         }
+        End::Source(Outcome::Cancelled)
     }
 
     /// A dial to a device that is gone ends only after half a minute, also if it
@@ -203,17 +212,13 @@ impl Files {
 
     /// So many bytes from the start have come through this chat. An empty file
     /// has come in full with none, and that has to be noted too.
-    async fn remember(&self, node: &Weak<Node>, fetch: Fetch, reached: u64) {
+    async fn remember(&self, node: &Weak<Node>, fetch: Fetch, reached: u64) -> Result<(), Fault> {
         let Some(node) = node.upgrade() else {
-            return;
+            return Ok(());
         };
         let FileId { chat, hash } = fetch.file;
-        let noted = node.file_note(move |s| s.store.set_file_reached(chat, hash, reached));
-        if let Err(error) = noted.await.map_err(Fault::error)
-            && is_failure(&error)
-        {
-            tracing::error!(?error, "note the pieces of a file");
-        }
+        node.file_note(move |s| s.store.set_file_reached(chat, hash, reached))
+            .await
     }
 
     async fn fetch(self: &Arc<Self>, node: &Weak<Node>, fetch: Fetch) -> Result<(), End> {
@@ -244,7 +249,7 @@ impl Files {
         self.take_bytes()?;
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
-        self.remember(node, fetch, fetch.size).await;
+        self.remember(node, fetch, fetch.size).await?;
         store.sync_db().await?;
         // Its size and every byte were right, so this is no fault of the
         // source. What is damaged now waits until the store has forgotten it.

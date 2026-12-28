@@ -144,11 +144,11 @@ impl History {
     // Link. Deliver the signed service heads to every disconnected node.
     pub(super) async fn service(&mut self, head: Head) {
         assert!(self.connected.is_none() && self.secondary.is_none());
-        if self
-            .peers
-            .iter()
-            .any(|p| p.model.head.devices != head.devices)
-        {
+        // A revoked giver stays listed, but its files will say Barred.
+        if self.peers.iter().any(|p| {
+            let old = &p.model.head;
+            old.devices != head.devices || old.inactive != head.inactive
+        }) {
             self.check_ways_with(BTreeSet::new());
         }
         for p in &mut self.peers {

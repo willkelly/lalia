@@ -2,6 +2,16 @@
   lalia_proto::files::Access::fn reads(self: &Self, device: DeviceId, chat: AudienceId) -> bool
   lalia_proto::live::Access::fn may(self: &Self, device: DeviceId, place: AudienceId) -> bool
   lalia_proto::live::Access::fn person(self: &Self, device: DeviceId) -> Option<MemberId>
+  pub field lalia_proto::app::Operation.body: &'a [u8]
+  pub field lalia_proto::app::Operation.format: u32
+  pub field lalia_proto::app::Operation.kind: u32
+  pub field lalia_proto::app::Operation.package: &'a [u8]
+  pub field lalia_proto::app::Operation.root: Option<Root>
+  pub field lalia_proto::app::Operation.stamp_ms: i64
+  pub field lalia_proto::app::Root.audience: crate::ids::AudienceId
+  pub field lalia_proto::app::Root.device: crate::ids::DeviceId
+  pub field lalia_proto::app::Root.event: crate::ids::EventId
+  pub field lalia_proto::app::Root.hash: crate::ids::EntryHash
   pub field lalia_proto::chat::AttachmentRef.blind_ref: Option<BlindBlobRef>
   pub field lalia_proto::chat::AttachmentRef.blob_hash: crate::ids::BlobHash
   pub field lalia_proto::chat::AttachmentRef.height: Option<u32>
@@ -362,6 +372,9 @@
   pub field lalia_proto::wire::EnvelopeFields.signer: crate::ids::DeviceId
   pub field lalia_proto::wire::RecordTooLarge.actual: usize
   pub field lalia_proto::wire::RecordTooLarge.limit: usize
+  variant lalia_proto::app::Read::Damaged(Option<i64>)
+  variant lalia_proto::app::Read::Known(Operation<'a>)
+  variant lalia_proto::app::Read::Newer(Option<i64>)
   variant lalia_proto::chat::AuthorId::Device(crate::ids::DeviceId)
   variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
   variant lalia_proto::chat::ChatPayload::Close { posted_time_ms: i64, target: MessageRef, closed: bool, seen: Option<Vec<u32>> }
@@ -783,6 +796,7 @@
   variant lalia_proto::sync::walk::Event::Keys(Vec<(super::Key, i64)>)
   variant lalia_proto::sync::walk::Event::Original(Option<crate::wire::SignedEnvelope>)
   variant lalia_proto::sync::walk::Event::Sent
+  variant lalia_proto::sync_gate::FeatureLabel::App
   variant lalia_proto::sync_gate::FeatureLabel::Bridge
   variant lalia_proto::sync_gate::FeatureLabel::Calendar
   variant lalia_proto::sync_gate::FeatureLabel::Chat
@@ -843,6 +857,8 @@
   variant lalia_proto::wire::WireError::InvalidPublicKey
   variant lalia_proto::wire::WireError::RecordTooLarge(RecordTooLarge)
 impl Access for lalia_proto::trust::Trust
+impl Clone for lalia_proto::app::Operation
+impl Clone for lalia_proto::app::Root
 impl Clone for lalia_proto::chat::AttachmentRef
 impl Clone for lalia_proto::chat::AuthorId
 impl Clone for lalia_proto::chat::BlindBlobRef
@@ -1047,6 +1063,8 @@ impl Clone for lalia_proto::wire::EnvelopeFields
 impl Clone for lalia_proto::wire::RecordTooLarge
 impl Clone for lalia_proto::wire::SignedEnvelope
 impl Clone for lalia_proto::wire::WireError
+impl Copy for lalia_proto::app::Operation
+impl Copy for lalia_proto::app::Root
 impl Copy for lalia_proto::chat::AuthorId
 impl Copy for lalia_proto::chat::Count
 impl Copy for lalia_proto::chat::MessageRef
@@ -1144,6 +1162,9 @@ impl Copy for lalia_proto::trust::Source
 impl Copy for lalia_proto::trust::SyncScope
 impl Copy for lalia_proto::trust::VerifiedEntry
 impl Copy for lalia_proto::wire::RecordTooLarge
+impl Debug for lalia_proto::app::Operation
+impl Debug for lalia_proto::app::Read
+impl Debug for lalia_proto::app::Root
 impl Debug for lalia_proto::chat::AttachmentRef
 impl Debug for lalia_proto::chat::AuthorId
 impl Debug for lalia_proto::chat::BlindBlobRef
@@ -1377,6 +1398,7 @@ impl Decode<'b, C> for lalia_proto::roster::DeviceKind
 impl Decode<'b, C> for lalia_proto::roster::DeviceProvenance
 impl Decode<'b, C> for lalia_proto::roster::Role
 impl Decode<'b, C> for lalia_proto::sync_gate::FeatureLabel
+impl Decode<'bytes, Ctx> for lalia_proto::app::Root
 impl Decode<'bytes, Ctx> for lalia_proto::chat::AttachmentRef
 impl Decode<'bytes, Ctx> for lalia_proto::chat::AuthorId
 impl Decode<'bytes, Ctx> for lalia_proto::chat::BlindBlobRef
@@ -1483,6 +1505,7 @@ impl Encode<C> for lalia_proto::roster::DeviceProvenance
 impl Encode<C> for lalia_proto::roster::Role
 impl Encode<C> for lalia_proto::sync_gate::FeatureLabel
 impl Encode<C> for lalia_proto::wire::SignedEnvelope
+impl Encode<Ctx> for lalia_proto::app::Root
 impl Encode<Ctx> for lalia_proto::chat::AttachmentRef
 impl Encode<Ctx> for lalia_proto::chat::AuthorId
 impl Encode<Ctx> for lalia_proto::chat::BlindBlobRef
@@ -1549,6 +1572,9 @@ impl Encode<Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Encode<Ctx> for lalia_proto::trust::Left
 impl Encode<Ctx> for lalia_proto::wire::EnvelopeFields
 impl Encode<Ctx> for lalia_proto::wire::RecordTooLarge
+impl Eq for lalia_proto::app::Operation
+impl Eq for lalia_proto::app::Read
+impl Eq for lalia_proto::app::Root
 impl Eq for lalia_proto::chat::AttachmentRef
 impl Eq for lalia_proto::chat::AuthorId
 impl Eq for lalia_proto::chat::BlindBlobRef
@@ -1828,6 +1854,9 @@ impl Ord for lalia_proto::sync::Set
 impl Ord for lalia_proto::sync_gate::FeatureLabel
 impl Ord for lalia_proto::sync_gate::UnknownFeatureTag
 impl Ord for lalia_proto::trust::SyncScope
+impl PartialEq for lalia_proto::app::Operation
+impl PartialEq for lalia_proto::app::Read
+impl PartialEq for lalia_proto::app::Root
 impl PartialEq for lalia_proto::chat::AttachmentRef
 impl PartialEq for lalia_proto::chat::AuthorId
 impl PartialEq for lalia_proto::chat::BlindBlobRef
@@ -2058,6 +2087,9 @@ impl PartialOrd for lalia_proto::sync::Set
 impl PartialOrd for lalia_proto::sync_gate::FeatureLabel
 impl PartialOrd for lalia_proto::sync_gate::UnknownFeatureTag
 impl PartialOrd for lalia_proto::trust::SyncScope
+impl StructuralPartialEq for lalia_proto::app::Operation
+impl StructuralPartialEq for lalia_proto::app::Read
+impl StructuralPartialEq for lalia_proto::app::Root
 impl StructuralPartialEq for lalia_proto::chat::AttachmentRef
 impl StructuralPartialEq for lalia_proto::chat::AuthorId
 impl StructuralPartialEq for lalia_proto::chat::BlindBlobRef
@@ -2308,6 +2340,7 @@ pub const lalia_proto::trust::DOMAIN_ATTESTATION: &str
 pub const lalia_proto::trust::DOMAIN_LEFT: &str
 pub const lalia_proto::wire::FIRST_IGNORABLE_KEY: i64
 pub const lalia_proto::wire::MAX_RECORD_BYTES: usize
+pub enum lalia_proto::app::Read<'a>
 pub enum lalia_proto::chat::AuthorId
 pub enum lalia_proto::chat::ChatPayload
 pub enum lalia_proto::chat::ReactionState
@@ -2405,6 +2438,7 @@ pub enum lalia_proto::trust::Source
 pub enum lalia_proto::trust::SyncScope
 pub enum lalia_proto::trust::TrustError
 pub enum lalia_proto::wire::WireError
+pub fn lalia_proto::app::read(payload: &[u8]) -> Read<'_>
 pub fn lalia_proto::chat::author_of(roster: &crate::roster::RosterState, device_id: crate::ids::DeviceId) -> AuthorId
 pub fn lalia_proto::chat::derive_personal_replica_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> crate::ids::AudienceId
 pub fn lalia_proto::chat::payload_posted_ms(payload: &ChatPayload) -> i64
@@ -2839,6 +2873,7 @@ pub lalia_proto::wire::SignedEnvelope::fn sign<T: Encode<()>>(signing_key: &Sign
 pub lalia_proto::wire::SignedEnvelope::fn verify_and_decode<T>(self: &Self, expected_domain: &str) -> Result<T, WireError>
 pub lalia_proto::wire::SignedEnvelope::fn verify_once<T>(self: &Self, signatures: &Signatures, expected_domain: &str) -> Result<T, WireError>
 pub mod lalia_proto
+pub mod lalia_proto::app
 pub mod lalia_proto::chat
 pub mod lalia_proto::dm
 pub mod lalia_proto::files
@@ -2865,6 +2900,8 @@ pub mod lalia_proto::sync::walk
 pub mod lalia_proto::sync_gate
 pub mod lalia_proto::trust
 pub mod lalia_proto::wire
+pub struct lalia_proto::app::Operation<'a>
+pub struct lalia_proto::app::Root
 pub struct lalia_proto::chat::AttachmentRef
 pub struct lalia_proto::chat::BlindBlobRef
 pub struct lalia_proto::chat::Count

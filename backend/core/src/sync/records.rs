@@ -152,6 +152,22 @@ pub(crate) fn winner(
         .optional()?)
 }
 
+pub(super) fn winner_id(
+    db: &Connection,
+    a: AudienceId,
+    device: DeviceId,
+    event: EventId,
+) -> Result<Option<EntryHash>> {
+    let Some(n) = winner(db, a, device, event)? else {
+        return Ok(None);
+    };
+    Ok(Some(db.query_row(
+        "SELECT id FROM sync_records WHERE record_no=?",
+        [n],
+        |r| Ok(EntryHash::from_bytes(r.get(0)?)),
+    )?))
+}
+
 impl Read<'_> {
     pub fn winner(
         &self,
@@ -159,14 +175,7 @@ impl Read<'_> {
         device: DeviceId,
         event: EventId,
     ) -> Result<Option<EntryHash>> {
-        let Some(n) = winner(self.db, a, device, event)? else {
-            return Ok(None);
-        };
-        Ok(Some(self.db.query_row(
-            "SELECT id FROM sync_records WHERE record_no=?",
-            [n],
-            |r| Ok(EntryHash::from_bytes(r.get(0)?)),
-        )?))
+        winner_id(self.db, a, device, event)
     }
 
     pub fn verified(&self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>> {

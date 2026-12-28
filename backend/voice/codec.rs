@@ -184,8 +184,8 @@ impl Encoder {
         self.next.is_some()
     }
 
-    /// Discard both prediction and a possible half-frame on a playback
-    /// underrun. OPUS_RESET_STATE retains the negotiated rate and FEC.
+    /// Discard prediction and a possible half-frame after an input gap.
+    /// OPUS_RESET_STATE retains the negotiated rate and FEC.
     pub(crate) fn rebuffer(&mut self) -> Result<(), Error> {
         // SAFETY: RESET takes no argument; the encoder is uniquely owned.
         if self.failed || unsafe { opus_encoder_ctl(self.handle.0.as_ptr(), RESET) } != 0 {

@@ -164,6 +164,26 @@ impl Shared {
 }
 
 #[test]
+fn a_long_uptime_does_not_use_up_the_recording_clock() {
+    let mut high = Shared::new();
+    high.now += (u64::from(u32::MAX) + 1) * 960;
+    let mut low = Shared::new();
+    for line in [&mut high, &mut low] {
+        assert!(line.play(12, 0.3));
+    }
+    let first = high.numbers();
+    assert!(!first.is_empty());
+    assert_eq!(first, low.numbers());
+    for line in [&mut high, &mut low] {
+        line.now += 48_000 * 10;
+        assert!(line.play(6, 0.3));
+    }
+    let resumed = high.numbers();
+    assert_eq!(resumed, low.numbers());
+    assert!((498..=506).contains(&(resumed[0] - first.last().unwrap())));
+}
+
+#[test]
 fn silence_is_not_sent_and_the_numbers_go_on_with_the_clock() {
     let mut line = Shared::new();
     assert!(line.play(6, 0.));
@@ -258,13 +278,14 @@ fn the_last_change_gets_through_when_the_line_has_room_again() {
 #[test]
 fn a_core_that_is_slow_loses_old_sound_and_one_that_is_gone_ends_it() {
     let mut line = Shared::new();
+    let start = line.now;
     assert!(line.play(4000, 0.3));
     let mut all = line.numbers();
     assert!(line.play(2, 0.3));
     all.extend(line.numbers());
     assert!(all.len() < 1900, "{}", all.len());
     // The newest is there: 40 ms wait for the next packet.
-    let clock = u32::try_from(line.now / 960).unwrap();
+    let clock = u32::try_from((line.now - start) / 960).unwrap();
     assert!(clock - all.last().unwrap() <= 2);
     line.core = None;
     assert!(!line.play(4, 0.3));

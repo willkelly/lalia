@@ -95,6 +95,14 @@ fn main() {
         left = frame.channels.channels.iter().map(|c| c.unconfirmed).sum();
         eprintln!("not received yet: {left}");
     }
+    // A receipt confirms storage. The reader can still be admitting
+    // entries that arrived before their key.
+    let node = session_node(to.session_id).unwrap();
+    let mut progress = node.watch_progress().unwrap();
+    while !node.jobs(0).unwrap().is_empty() {
+        wait(progress.changed()).unwrap();
+    }
+    drop(node);
     close_session(to.session_id).unwrap();
     close_session(id).unwrap();
 }

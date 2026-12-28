@@ -52,7 +52,10 @@ GDBusConnection* connect(GTestDBus* bus) {
 
 // All that was sent before this on either side has been handled after it.
 void settle(GDBusConnection* a, GDBusConnection* b) {
-  for (int round = 0; round < 3; ++round) {
+  // The longest chain after answer(): GetCapabilities reply (b to a),
+  // Mako Get alongside Notify (a to b), Modes reply (b to a). Allow a
+  // round to pass the sender's fence and one for the receiver per hop.
+  for (int round = 0; round < 2 + 2 + 2; ++round) {
     for (auto* bus : {a, b}) {
       bool back = false;
       g_dbus_connection_call(
@@ -308,7 +311,10 @@ void sounds(GTestDBus* test, const char* pulse) {
       reinterpret_cast<void (*)(int, int)>(dlsym(steer, "fake_wait"));
   g_autofree char* folder = g_dir_make_tmp("lalia-chime-XXXXXX", nullptr);
   check(folder != nullptr, "a folder");
-  const std::string library = std::string(folder) + "/pulse.so";
+  // dlopen remembers even a deleted symlink. A temporary directory name
+  // used again must not install the library early in the next history.
+  const std::string library =
+      std::string(folder) + "/pulse-" + std::to_string(seed) + ".so";
   const std::string wave = std::string(folder) + "/chime.wav";
   check(g_file_set_contents(wave.c_str(), std::string(144, 'x').c_str(), 144,
                             nullptr),
@@ -359,7 +365,11 @@ void sounds(GTestDBus* test, const char* pulse) {
     while (chime.playing()) g_main_context_iteration(nullptr, TRUE);
     count(&after, &heard);
     // One that comes while another one waits is dropped.
-    check(after - calls == (installed ? 1 : 0), "one sound at a time");
+    const int expected_calls = installed ? 1 : 0;
+    if (after - calls != expected_calls)
+      std::fprintf(stderr, "step %d: %d sound calls, expected %d\n", step,
+                   after - calls, expected_calls);
+    check(after - calls == expected_calls, "one sound at a time");
     check(heard - bytes == (installed && running && !breaks ? 100 : 0),
           "the whole sound");
     const std::string kind = !installed ? "the sound library is missing: "

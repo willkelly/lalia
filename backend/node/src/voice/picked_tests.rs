@@ -1,12 +1,8 @@
 //! A real voice driver and recording line, with an invented desktop.
-#[path = "../../../test_common.rs"]
-mod common;
-
 use std::io::Write;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{TestRosterBuilder, seed_aud, seed_dev, seed_member};
 use lalia_proto::ids::NetworkId;
 use lalia_proto::live::ShareSound;
 use lalia_proto::roster::{AudienceKind, Role};
@@ -14,6 +10,7 @@ use lalia_proto::trust;
 use lalia_screen::{Captured, Decoded, Demand, PickedSource, Picture};
 use lalia_voice::wire;
 
+use super::common::{TestRosterBuilder, seed_aud, seed_dev, seed_member};
 use super::*;
 
 struct Desktop(mpsc::UnboundedSender<(PickedSource, mpsc::Sender<Captured>)>);

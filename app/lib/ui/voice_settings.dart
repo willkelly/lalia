@@ -4,10 +4,10 @@ import 'package:flutter/material.dart';
 import '../core/voice.dart';
 import '../core/voice_runner.dart' show AudioDevices, VoiceRunner;
 import 'ident.dart';
-import 'keys.dart' show talkKey;
 import 'model.dart';
 import 'pane.dart' show Glyph;
 import 'store.dart';
+import 'talk_status.dart';
 import 'theme.dart';
 import 'voice_level.dart';
 import 'voice_menu.dart';
@@ -34,6 +34,7 @@ class VoiceSettings extends StatefulWidget {
 
 class _VoiceSettingsState extends State<VoiceSettings> {
   bool _places = false;
+  final _menu = MenuController();
 
   UiState get _s => widget.store.state;
 
@@ -45,6 +46,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
   @override
   Widget build(BuildContext context) {
     return VoiceMenu(
+      controller: _menu,
       page: _places,
       onClose: () {
         if (mounted) setState(() => _places = false);
@@ -59,7 +61,13 @@ class _VoiceSettingsState extends State<VoiceSettings> {
           icon: const Glyph(Icons.tune, size: 20),
         ),
       ),
-      children: _places ? _tuning(VoiceMenu.innerWidth(context)) : _switches(),
+      children: [
+        TalkStatus(widget.store, beforeChange: _menu.close),
+        if (_places)
+          ..._tuning(VoiceMenu.innerWidth(context))
+        else
+          ..._switches(),
+      ],
     );
   }
 
@@ -75,7 +83,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         children: [
           for (final (it, words) in const [
             (VoiceWayDto.speak, 'When I speak'),
-            (VoiceWayDto.hold, 'Hold a key'),
+            (VoiceWayDto.hold, 'Push to talk'),
             (VoiceWayDto.always, 'Always on'),
           ])
             ChoiceChip(
@@ -86,16 +94,24 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         ],
       ),
       const SizedBox(height: 2 * Lalia.gap),
-      if (way == VoiceWayDto.hold)
-        Text(
-          'Hold ${talkKey.keyLabel} to talk.',
-          style: const TextStyle(fontSize: 14, color: Lalia.textDim),
+      if (way == VoiceWayDto.hold) ...[
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () {
+              _menu.close();
+              widget.store.dispatch(const OpenSettings());
+              widget.store.talk.choose();
+            },
+            child: const Text('Change talk key'),
+          ),
         ),
+      ],
       if (way == VoiceWayDto.speak)
         VoiceLevel(
           runner: widget.runner,
           level: widget.level,
-          open: _s.voice?.mine?.mic == VoiceMicDto.on_,
+          open: _s.micOpen,
           mark: _s.channelPrefs.speechMark,
           onMark: (mark) =>
               widget.store.dispatch(SetSpeechMark(_s.channelScope, mark)),

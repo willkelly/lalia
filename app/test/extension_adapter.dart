@@ -1,0 +1,728 @@
+// Opt in after generating the extension bridge.
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/core/frb/api.dart';
+import 'package:lalia/core/frb/api/extension_window.dart';
+import 'package:lalia/core/frb/api/voice.dart';
+import 'package:lalia/core/frb/frb_generated.dart';
+import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/protocol.dart' show Row;
+import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/store.dart';
+
+import 'support/quiet_bridge.dart';
+import 'support/until.dart';
+
+const _copy = ExtensionCopyDto(
+  name: 'film-club',
+  publisher: 'Ada',
+  digest: 'digest',
+  bytes: 5,
+);
+final _post = quietMessage(1, '', mine: false);
+
+FileDto _saved({int part = 0, String hash = '01', String path = '/a'}) =>
+    FileDto(
+      key: FileKeyDto(
+        chatIdHex: quietChat,
+        feature: FeatureDto.chat,
+        item: _post.id,
+        part_: part,
+      ),
+      file: FileRefDto(
+        name: 'example.lalia',
+        hashHex: hash * 32,
+        size: BigInt.from(5),
+      ),
+      state: FileStateDto.saved,
+      savedPath: '$path/example.lalia',
+      done: BigInt.from(5),
+      originalKnown: false,
+    );
+
+class ExtensionBridge extends QuietBridge {
+  var omitFiles = false;
+  var omitRows = false;
+  OutsideDto? outside;
+  ExtensionRunDto? extensionRun;
+  ExtensionCopyDto? installed = _copy;
+  ExtensionCopyDto? previous;
+  final changes = <ExtensionChoicesDto>[];
+  ExtensionFailureDto? changeFailure;
+  ExtensionFailureDto? switchFailure;
+  final installations = <ExtensionChoicesDto>[];
+  final switches = <bool>[];
+  var panels = 0;
+  final inspected = <(int, FileDto, int)>[];
+  final confirmed = <(BigInt, BigInt)>[];
+  final dismissed = Completer<BigInt>();
+  final checking = Completer<void>();
+  final answerCheck = Completer<ExtensionCopyDto?>();
+  final saving = Completer<String>();
+  final answerSave = Completer<void>();
+
+  @override
+  Future<VoiceFrameDto?> crateApiVoiceNextVoice({
+    required BigInt sessionId,
+    required BigInt lastNumber,
+  }) async => null;
+
+  @override
+  void crateApiVoiceDoLeaveVoice({required BigInt sessionId}) {}
+
+  void show(int revision, [FileDto? first, FileDto? second]) {
+    final parts = [?first, ?second];
+    files
+      ..clear()
+      ..addAll(parts);
+    parts.sort((a, b) => a.key.part_.compareTo(b.key.part_));
+    rows[0] = ItemRowDto(
+      id: _post.id,
+      status: _post.status,
+      place: _post.place,
+      at: _post.at,
+      changed: revision,
+      unread: 0,
+      author: _post.author,
+      authorDeviceHex: _post.authorDeviceHex,
+      mine: false,
+      body: BodyDto(
+        chat: ChatBodyDto(
+          text: 'revision $revision',
+          outside: outside,
+          postedMs: 1,
+          edited: revision > 1,
+          newer: false,
+          textNewer: false,
+          channels: const [],
+          reactions: const [],
+          files: [for (final f in parts) f.file],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<SessionFrameDto?> crateApiNextFrame({
+    required BigInt sessionId,
+    required BigInt lastNumber,
+  }) async {
+    final f = await super.crateApiNextFrame(
+      sessionId: sessionId,
+      lastNumber: lastNumber,
+    );
+    if (f == null) return null;
+    return SessionFrameDto(
+      number: f.number,
+      extensionRun: extensionRun,
+      showNumber: f.showNumber,
+      stateRev: f.stateRev,
+      channels: f.channels,
+      files: omitFiles ? null : f.files,
+      windows: omitRows
+          ? [
+              for (final w in f.windows)
+                WindowDto(
+                  chatIdHex: w.chatIdHex,
+                  feature: w.feature,
+                  limit: w.limit,
+                  status: w.status,
+                  older: w.older,
+                  hasOlder: w.hasOlder,
+                  hasNewer: w.hasNewer,
+                  arrival: w.arrival,
+                ),
+            ]
+          : f.windows,
+      reading: f.reading,
+      alerts: f.alerts,
+      folders: f.folders,
+      folderViews: f.folderViews,
+    );
+  }
+
+  @override
+  Future<bool> crateApiExtensionWindowExtensionsAvailable({
+    required BigInt sessionId,
+  }) async => true;
+
+  @override
+  Future<BigInt> crateApiExtensionWindowOpenExtension({
+    required BigInt sessionId,
+  }) async => BigInt.from(++panels);
+
+  @override
+  Future<ExtensionReviewDto> crateApiExtensionWindowInspectExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+    required int index,
+    required FileDto file,
+    required int changed,
+  }) async {
+    inspected.add((index, file, changed));
+    if (changed == 1) throw ExtensionFailureDto.invalid;
+    return ExtensionReviewDto(
+      incoming: _copy,
+      installed: previous,
+      author: _post.author,
+      device: _post.authorDeviceHex,
+      decision: panel + BigInt.from(10),
+    );
+  }
+
+  @override
+  Future<ExtensionCopyDto> crateApiExtensionWindowInstallExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+    required BigInt decision,
+    required ExtensionChoicesDto choices,
+  }) async {
+    installations.add(choices);
+    confirmed.add((panel, decision));
+    if (confirmed.length > 1) return _copy;
+    checking.complete();
+    return (await answerCheck.future)!;
+  }
+
+  @override
+  Future<ExtensionSettingsDto?> crateApiExtensionWindowReviewExtensionSettings({
+    required BigInt sessionId,
+    required BigInt panel,
+  }) async {
+    final copy = installed;
+    return copy == null
+        ? null
+        : ExtensionSettingsDto(
+            installed: copy,
+            decision: panel + BigInt.from(20),
+          );
+  }
+
+  @override
+  Future<void> crateApiExtensionWindowChangeExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+    required BigInt decision,
+    required ExtensionChoicesDto choices,
+  }) async {
+    expect(decision, panel + BigInt.from(20));
+    changes.add(choices);
+    if (changeFailure case final failure?) throw failure;
+  }
+
+  @override
+  Future<ExtensionCopyDto?> crateApiExtensionWindowExtensionStatus({
+    required BigInt sessionId,
+    required BigInt panel,
+    required String name,
+  }) async => _copy;
+
+  @override
+  Future<ExtensionRemovalDto> crateApiExtensionWindowReviewExtensionRemoval({
+    required BigInt sessionId,
+    required BigInt panel,
+    required String name,
+    required String pin,
+  }) async {
+    final copy = installed!;
+    expect((name, pin), (copy.name, copy.digest));
+    return ExtensionRemovalDto(installed: copy, decision: panel + BigInt.one);
+  }
+
+  @override
+  Future<ExtensionCopyDto?> crateApiExtensionWindowConfirmExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+    required BigInt decision,
+  }) async {
+    expect(decision, panel + BigInt.one);
+    installed = null;
+    return null;
+  }
+
+  @override
+  Future<void> crateApiExtensionWindowSwitchExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+    required BigInt decision,
+    required bool on_,
+  }) async {
+    expect(decision, panel + BigInt.from(20));
+    switches.add(on_);
+    if (switchFailure case final failure?) throw failure;
+  }
+
+  @override
+  Future<void> crateApiExtensionWindowCloseExtension({
+    required BigInt sessionId,
+    required BigInt panel,
+  }) async {
+    if (!dismissed.isCompleted) dismissed.complete(panel);
+  }
+
+  @override
+  Future<void> crateApiDoSaveDrafts({
+    required BigInt sessionId,
+    required String chatIdHex,
+    required List<DraftDto> drafts,
+  }) {
+    if (!saving.isCompleted) saving.complete(drafts.single.text);
+    return answerSave.future;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late ExtensionBridge bridge;
+  late Store store;
+  ExtensionDialog dialog() => switch (store.state.dialog) {
+    final ExtensionDialog d => d,
+    _ => fail('Expected an extension dialog'),
+  };
+  void press(ExtensionAction action) =>
+      store.dispatch(ExtensionDecision(dialog().request, action));
+  Future<void> inspected() =>
+      until(store, (_) => dialog().page is! LookingForExtension);
+  Future<void> refresh(int revision) {
+    bridge.news();
+    return until(
+      store,
+      (s) => s.core.rows.any((r) => r.text == 'revision $revision'),
+    );
+  }
+
+  setUp(() async {
+    bridge = ExtensionBridge()..show(1, _saved());
+    RustLib.initMock(api: bridge);
+    addTearDown(RustLib.dispose);
+    final core = await FrbCore.openLocal(dataDir: 'unused');
+    addTearDown(core.close);
+    store = Store(core, clientId: 't');
+    addTearDown(store.close);
+    await until(
+      store,
+      (s) => s.core.fileUses?.any(store.canReviewExtension) == true,
+    );
+  });
+
+  Future<void> invalid() async {
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    expect(
+      dialog().page,
+      isA<ExtensionProblem>().having(
+        (p) => p.reason,
+        'reason',
+        ExtensionFailure.invalid,
+      ),
+    );
+  }
+
+  test('Look again follows the saved use across a delta frame', () async {
+    await invalid();
+    final other = _saved(part: 1, hash: '02', path: '/b');
+    bridge.show(2, other, _saved());
+    await refresh(2);
+    bridge
+      ..omitFiles = true
+      ..show(3, other, _saved());
+    await refresh(3);
+    press(ExtensionAction.again);
+    await inspected();
+    expect(dialog().page, isA<IncomingExtension>());
+    expect(bridge.inspected, [(0, _saved(), 1), (1, _saved(), 3)]);
+  });
+
+  test(
+    'Settings discovers the copy and scopes controls to its digest',
+    () async {
+      bridge.installed = null;
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+      await inspected();
+      expect((dialog().page as AbsentExtension).name, isNull);
+      expect(store.hasExtensionControls, isFalse);
+      press(ExtensionAction.close);
+
+      bridge
+        ..installed = const ExtensionCopyDto(
+          name: 'film-club',
+          publisher: 'Ada',
+          digest: 'replacement',
+          bytes: 5,
+        )
+        ..previous = _copy
+        ..extensionRun = ExtensionRunDto(
+          instance: BigInt.one,
+          copy: bridge.installed!,
+          choices: ExtensionChoicesDto(
+            channel: quietChat,
+            read: true,
+            mark: true,
+          ),
+          phase: ExtensionPhaseDto.on_,
+          marked: [_post.id],
+        )
+        ..show(2, _saved());
+      await refresh(2);
+      store.reviewExtension(store.state.core.fileUses!.single);
+      await inspected();
+      expect(
+        (dialog().page as IncomingExtension).choices?.mark,
+        isFalse,
+        reason: 'other digest supplied choices',
+      );
+      press(ExtensionAction.showInstalled);
+      await inspected();
+      expect((dialog().page as InstalledExtension).copy.digest, _copy.digest);
+      expect(
+        store.hasExtensionControls,
+        isFalse,
+        reason: 'other digest got controls',
+      );
+      expect(store.markedBy(store.state.core.rows.single), _copy.name);
+    },
+  );
+
+  test('only Install confirms the displayed channel and rights', () async {
+    final films = '00' * 32, direct = '04' * 32;
+    bridge.channels.addAll({films: 'Films', direct: 'Direct'});
+    bridge.direct.add(direct);
+    bridge.show(2, _saved());
+    await refresh(2);
+    expect(store.extensionChannels, {quietChat: 'General', films: 'Films'});
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    final first = dialog();
+    expect((first.page as IncomingExtension).choices, (
+      channel: quietChat,
+      read: true,
+      mark: true,
+    ), reason: 'suggested choices');
+    store.dispatch(
+      ChooseExtensionRights(first.request, (
+        channel: films,
+        read: false,
+        mark: true,
+      )),
+    );
+    store.dispatch(ExtensionDecision(first.request, ExtensionAction.confirm));
+    expect(dialog().page, isA<IncomingExtension>(), reason: 'old choices');
+    expect(bridge.installations, isEmpty);
+    press(ExtensionAction.confirm);
+    await bridge.checking.future;
+    expect(
+      bridge.installations.single,
+      ExtensionChoicesDto(channel: films, read: false, mark: true),
+      reason: 'confirmed choices',
+    );
+    bridge.answerCheck.complete(_copy);
+    await until(store, (_) => dialog().page is! CheckingExtension);
+    expect(bridge.switches, isEmpty);
+    press(ExtensionAction.close);
+    bridge
+      ..previous = _copy
+      ..extensionRun = ExtensionRunDto(
+        instance: BigInt.two,
+        copy: _copy,
+        choices: bridge.installations.single,
+        phase: ExtensionPhaseDto.off,
+        marked: const [],
+      )
+      ..show(3, _saved());
+    await refresh(3);
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    expect((dialog().page as IncomingExtension).choices, (
+      channel: films,
+      read: false,
+      mark: true,
+    ), reason: 'preserve restrictions');
+    press(ExtensionAction.close);
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await inspected();
+    final edit = ChooseExtensionRights(dialog().request, (
+      channel: quietChat,
+      read: true,
+      mark: false,
+    ));
+    store.dispatch(edit);
+    await until(store, (_) => dialog().page is InstalledExtension);
+    store.dispatch(edit);
+    expect(
+      bridge.changes.single,
+      ExtensionChoicesDto(channel: quietChat, read: true, mark: false),
+    );
+    expect(store.extensionRun, isNull, reason: 'retired choices');
+    expect(bridge.switches, isEmpty);
+  });
+
+  test('removing a different slot keeps the current mark', () async {
+    bridge
+      ..extensionRun = ExtensionRunDto(
+        instance: BigInt.one,
+        copy: _copy,
+        choices: ExtensionChoicesDto(
+          channel: quietChat,
+          read: true,
+          mark: true,
+        ),
+        phase: ExtensionPhaseDto.on_,
+        marked: [_post.id],
+      )
+      ..show(2, _saved());
+    await refresh(2);
+    final row = store.state.core.rows.single;
+    expect(store.markedBy(row), _copy.name);
+    for (final copy in [
+      const ExtensionCopyDto(
+        name: 'another',
+        publisher: 'Ada',
+        digest: 'other',
+        bytes: 5,
+      ),
+      _copy,
+    ]) {
+      bridge.installed = copy;
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+      await inspected();
+      press(ExtensionAction.removal);
+      await inspected();
+      press(ExtensionAction.confirm);
+      final expected = copy == _copy ? null : _copy.name;
+      expect(store.markedBy(row), expected, reason: 'removing ${copy.name}');
+      await until(store, (s) => s.dialog == null);
+      expect(bridge.installed, isNull);
+      expect(store.markedBy(row), expected, reason: 'removed ${copy.name}');
+    }
+  });
+
+  test(
+    'a mark follows the checked text and never crosses a local Off',
+    () async {
+      ExtensionRunDto run(int instance) => ExtensionRunDto(
+        instance: BigInt.from(instance),
+        copy: _copy,
+        choices: ExtensionChoicesDto(
+          channel: quietChat,
+          read: true,
+          mark: true,
+        ),
+        phase: ExtensionPhaseDto.on_,
+        marked: [_post.id],
+      );
+      final shown = store.state.core.rows.single;
+      expect(store.markedBy(shown), isNull);
+      bridge
+        ..omitRows = true
+        ..extensionRun = run(2)
+        ..news();
+      await until(store, (_) => store.extensionRun != null);
+      expect(store.markedBy(shown), _copy.name, reason: 'mark on omitted row');
+      Row other({String? chat, String? event, String? text}) => Row(
+        chat: chat ?? shown.chat,
+        id: 'local display id',
+        eventId: event ?? shown.eventId,
+        author: shown.author,
+        text: text ?? shown.text,
+        status: shown.status,
+      );
+      expect(store.markedBy(other()), _copy.name, reason: 'signed identity');
+      expect(
+        store.markedBy(other(chat: 'different')),
+        isNull,
+        reason: 'wrong channel',
+      );
+      expect(
+        store.markedBy(other(event: 'different')),
+        isNull,
+        reason: 'wrong item',
+      );
+      expect(
+        store.markedBy(other(text: 'other text')),
+        isNull,
+        reason: 'wrong text',
+      );
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+      await inspected();
+      expect(dialog().page, isA<InstalledExtension>());
+      final off = ExtensionDecision(dialog().request, ExtensionAction.turnOff);
+      store.dispatch(off);
+      expect(store.markedBy(shown), isNull, reason: 'immediate stop');
+      await until(store, (_) => dialog().page is InstalledExtension);
+      store.dispatch(off);
+      expect(bridge.switches, [false]);
+      expect(
+        store.extensionRun?.choices.read,
+        isTrue,
+        reason: 'Off keeps rights',
+      );
+      bridge
+        ..omitRows = false
+        ..show(2, _saved());
+      await refresh(2);
+      expect(
+        store.markedBy(store.state.core.rows.single),
+        isNull,
+        reason: 'late mark',
+      );
+      expect(
+        store.extensionRun?.phase,
+        ExtensionPhaseDto.off,
+        reason: 'late status',
+      );
+      expect(store.extensionRun?.marked, isEmpty);
+      bridge
+        ..outside = const OutsideDto(
+          name: 'Mira',
+          writerId: '42',
+          program: false,
+          stickers: [],
+          files: 0,
+        )
+        ..extensionRun = run(3)
+        ..show(3, _saved());
+      await refresh(3);
+      expect(store.state.core.rows.single.outside?.name, 'Mira');
+      expect(
+        store.markedBy(store.state.core.rows.single),
+        _copy.name,
+        reason: 'fresh run',
+      );
+      final current = store.state.core.rows.single;
+      void revoke() => store.dispatch(
+        ChooseExtensionRights(dialog().request, (
+          channel: quietChat,
+          read: true,
+          mark: false,
+        )),
+      );
+      bridge.changeFailure = ExtensionFailureDto.changed;
+      revoke();
+      await until(store, (_) => dialog().page is ExtensionProblem);
+      expect(store.markedBy(current), _copy.name, reason: 'stale decision');
+      press(ExtensionAction.again);
+      await inspected();
+      bridge.changeFailure = ExtensionFailureDto.unavailable;
+      revoke();
+      await until(store, (_) => dialog().page is ExtensionProblem);
+      expect(store.markedBy(current), isNull, reason: 'failed after stop');
+      expect(store.extensionRun, isNull);
+      bridge
+        ..extensionRun = run(4)
+        ..show(4, _saved());
+      await refresh(4);
+      expect(store.markedBy(store.state.core.rows.single), _copy.name);
+      press(ExtensionAction.again);
+      await inspected();
+      bridge.switchFailure = ExtensionFailureDto.unavailable;
+      press(ExtensionAction.turnOff);
+      await until(store, (_) => dialog().page is ExtensionProblem);
+      expect(
+        store.markedBy(store.state.core.rows.single),
+        isNull,
+        reason: 'failed Off',
+      );
+      expect(store.extensionRun?.choices.mark, isTrue);
+      bridge
+        ..extensionRun = ExtensionRunDto(
+          instance: BigInt.from(4),
+          copy: _copy,
+          choices: run(4).choices,
+          phase: ExtensionPhaseDto.failed,
+          reason: ExtensionStopDto.cleanup,
+          marked: const [],
+        )
+        ..show(5, _saved());
+      await refresh(5);
+      expect(store.extensionRun?.reason, ExtensionStopDto.cleanup);
+      bridge
+        ..extensionRun = run(5)
+        ..show(6, _saved());
+      await refresh(6);
+      final unchanged = store.state.core.rows.single;
+      expect(store.markedBy(unchanged), _copy.name);
+      // Drop just the grant. Different text would itself hide a stale star.
+      final rev = store.state.core.rev;
+      bridge
+        ..omitRows = true
+        ..extensionRun = null
+        ..news();
+      await until(store, (s) => s.core.rev > rev);
+      expect(store.state.core.rows.single.text, unchanged.text);
+      expect(store.markedBy(unchanged), isNull, reason: 'lost grant');
+      expect(store.extensionRun, isNull, reason: 'lost choices');
+    },
+  );
+
+  for (final (what, replacement) in [
+    ('bytes', _saved(hash: '02')),
+    ('path', _saved(path: '/b')),
+  ]) {
+    test('changed $what: never follow the original to another part', () async {
+      await invalid();
+      bridge.show(2, replacement, _saved(part: 1));
+      await refresh(2);
+      final uses = store.state.core.fileUses!;
+      expect(uses, hasLength(2));
+      expect(uses.every(store.canReviewExtension), isTrue);
+      press(ExtensionAction.again);
+      await inspected();
+      expect(
+        dialog().page,
+        isA<ExtensionProblem>().having(
+          (p) => p.reason,
+          'reason',
+          ExtensionFailure.chooseAgain,
+        ),
+      );
+      expect(bridge.inspected, hasLength(1));
+    });
+  }
+
+  test('exit cancels confirmation while a draft save is blocked', () async {
+    bridge.show(2, _saved());
+    await refresh(2);
+    addTearDown(() {
+      if (!bridge.answerSave.isCompleted) bridge.answerSave.complete();
+    });
+    final chat = store.state.core.fileUses!.single.chat;
+    store.dispatch(DraftChanged(chat, 'draft', 5, 5));
+    expect(await bridge.saving.future, 'draft');
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    final old = ExtensionDecision(dialog().request, ExtensionAction.confirm);
+    store.dispatch(old);
+    await bridge.checking.future;
+    expect(bridge.dismissed.isCompleted, isFalse);
+    final exit = store.requestExit();
+    expect(store.state.dialog, isNull);
+    expect(await bridge.dismissed.future, BigInt.one);
+    store.reviewExtension(store.state.core.fileUses!.single);
+    expect(store.state.dialog, isNull, reason: 'reopened during exit');
+    bridge.answerSave.completeError(StateError('disk full'));
+    expect(await exit, isFalse);
+    expect(store.state.dialog, isA<DraftsDialog>());
+    store.dispatch(const Escape());
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    final fresh = dialog();
+    expect(fresh.page, isA<IncomingExtension>());
+    store.dispatch(old);
+    expect(dialog(), same(fresh));
+    bridge.answerCheck.complete(_copy);
+    // Observe a subsequent frame after delivering the old panel's success.
+    bridge.show(3, _saved());
+    await refresh(3);
+    expect(dialog(), same(fresh));
+    expect(bridge.confirmed, [(BigInt.one, BigInt.from(11))]);
+    press(ExtensionAction.confirm);
+    await until(store, (_) => dialog().page is! CheckingExtension);
+    expect(dialog().page, isA<InstalledExtension>());
+    expect(bridge.confirmed.last, (BigInt.two, BigInt.from(12)));
+  });
+}

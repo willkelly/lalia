@@ -607,6 +607,23 @@ fn id(row: &FileRow) -> FileId {
     }
 }
 
+/// A saved use, not permission to read its post. Any committed file row
+/// change invalidates it, even saving another file. Transfer wakeups do not.
+pub struct SavedCopy {
+    pub file: FileRef,
+    pub path: PathBuf,
+    rows: watch::Receiver<u64>,
+    access: AccessWatch,
+}
+
+impl SavedCopy {
+    /// Takes the state lock; never call from a writer input.
+    pub fn current(&self) -> bool {
+        self.access
+            .check(|| matches!(self.rows.has_changed(), Ok(false)))
+    }
+}
+
 /// Both the file name and the player need the own file before it has a hash.
 fn own_film(s: &State, key: &FileKey) -> Result<Option<(OwnShare, SharedFile)>> {
     let Some((share, path)) = unread_of(key) else {
@@ -619,6 +636,27 @@ fn own_film(s: &State, key: &FileKey) -> Result<Option<(OwnShare, SharedFile)>> 
 }
 
 impl Node {
+    /// Read just this key and subscribe to both changes under one lock.
+    pub fn saved_copy(self: &Arc<Self>, key: &FileKey) -> Result<Option<SavedCopy>> {
+        let state = self.state.lock()?;
+        let access = self.access_watch(&state)?;
+        let Some(FileRow {
+            file,
+            bytes: Bytes::Here | Bytes::Local | Bytes::Gone | Bytes::Barred,
+            save: Save::Done { folder, name },
+            ..
+        }) = state.store.file(key)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(SavedCopy {
+            file,
+            path: Path::new(&folder).join(name),
+            rows: state.store.watch_files(),
+            access,
+        }))
+    }
+
     /// Grows when `files` could answer something else.
     pub fn watch_files(&self) -> watch::Receiver<u64> {
         self.files.changed.subscribe()

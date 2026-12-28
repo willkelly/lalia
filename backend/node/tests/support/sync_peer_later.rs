@@ -66,6 +66,7 @@ pub fn all() -> Vec<(&'static str, &'static str)> {
     all.extend(KINDS.map(|name| ("Chat", name)));
     all.extend(ON_POLLS.map(|name| ("Chat", name)));
     all.extend(COUNTS.map(|(name, _)| ("Chat", name)));
+    all.extend([("App", "root"), ("App", "child")]);
     all
 }
 
@@ -196,7 +197,55 @@ fn on_poll(wrong: bool) -> &'static [u8] {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct AppWrite {
+    pub root: Option<lalia_proto::app::Root>,
+    pub stamp: i64,
+    pub size: usize,
+    pub shape: Shape,
+}
+
+impl AppWrite {
+    fn payload(self) -> Payload {
+        let reference = self.root.map(|root| {
+            let message = MessageRef {
+                device: root.device,
+                event_id: root.event,
+            };
+            (root.audience, message, root.hash)
+        });
+        app::payload(self.stamp, reference, self.size, self.shape)
+    }
+
+    pub fn shown(self, device: DeviceId) -> lalia_node::AppItem {
+        chat::plain::app::operation(&self.payload())
+            .unwrap()
+            .shown(fixture_author(device))
+    }
+}
+
 impl Kit {
+    pub(super) async fn app_entry(&mut self, p: &Peer, id: Id, op: AppWrite) -> Written {
+        let value = op.payload();
+        let item = Some(Key(id.0, FeatureLabel::App, app::key(id.1, &value)));
+        let w = Written {
+            stamp: op.stamp,
+            feature: "App",
+            command: if op.root.is_none() { "root" } else { "child" },
+            fact: Fact { id, item, value },
+            early: false,
+            overtaken: false,
+            cases: Vec::new(),
+            files: Vec::new(),
+        };
+        send::<lalia_node::AppFeature>(&p.node, &w).await;
+        // The restore history records both signed versions together.
+        if self.again != Some(id) {
+            self.record(&w);
+        }
+        w
+    }
+
     /// The writer may not hold the note, and no other device either.
     fn later_note(&self, pick: &mut Pick, chat: AudienceId, stamp_ms: i64) -> LaterNote {
         use chat::plain;

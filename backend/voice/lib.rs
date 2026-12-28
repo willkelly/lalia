@@ -7,8 +7,6 @@ pub const FRAME: usize = 2 * BLOCK;
 pub const SHARED: usize = 320;
 
 #[cfg(feature = "opus")]
-mod capture;
-#[cfg(feature = "opus")]
 pub mod codec;
 #[cfg(feature = "opus")]
 mod engine;
@@ -18,6 +16,8 @@ pub mod line;
 pub mod mix;
 pub mod noise;
 pub mod rate;
+#[cfg(feature = "opus")]
+mod reference;
 #[cfg(feature = "opus")]
 mod shared;
 pub mod wire;

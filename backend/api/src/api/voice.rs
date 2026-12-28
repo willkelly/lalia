@@ -8,8 +8,8 @@ use flutter_rust_bridge::frb;
 use lalia_node::sync::Node;
 use lalia_node::sync::app::Directory;
 use lalia_node::voice::{
-    App, Command, End, FilmId, Mic, Notice, Person, Pictures, Place, Press, Shared, Sign, Sound,
-    SoundOffer, Tile, Unheard, View, Waits, Way,
+    App, Command, End, FilmId, Hold, Mic, Notice, Outgoing, Person, Pictures, Place, Press, Shared,
+    Sign, Sound, SoundOffer, Source, Tile, Unheard, View, Waits, Way,
 };
 use lalia_node::{
     AudienceId, DeviceId, FeatureLabel, FileKey, MemberId, chat_item_key, decode_chat_item_key,
@@ -35,8 +35,18 @@ pub enum VoiceMicDto {
     Off,
     /// Wanted, but nothing leaves this computer yet.
     Opening,
-    /// Open. The sound worker says whether it sends just now.
+    /// Open, even when nobody is listening.
     On,
+}
+
+/// Whether a current listener's transport has taken sound from this mic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceOutgoingDto {
+    Quiet,
+    Sending,
+    Alone,
+    NoConnection,
+    Stopped,
 }
 
 /// What opens my microphone, kept on this device.
@@ -124,6 +134,7 @@ pub struct MyVoiceDto {
     /// The room of a film, not the voice of the chat.
     pub film: Option<MyFilmDto>,
     pub mic: VoiceMicDto,
+    pub outgoing: VoiceOutgoingDto,
     /// Which opening of the microphone this is. What the sound worker says
     /// of an earlier one is out of date.
     pub opening: Option<u64>,
@@ -429,6 +440,13 @@ fn frame(names: &Directory, me: DeviceId, view: &View) -> VoiceFrameDto {
             Mic::Opening(_) => VoiceMicDto::Opening,
             Mic::On(_) => VoiceMicDto::On,
         },
+        outgoing: match m.outgoing {
+            Outgoing::Quiet => VoiceOutgoingDto::Quiet,
+            Outgoing::Sending => VoiceOutgoingDto::Sending,
+            Outgoing::Alone => VoiceOutgoingDto::Alone,
+            Outgoing::NoConnection => VoiceOutgoingDto::NoConnection,
+            Outgoing::Stopped => VoiceOutgoingDto::Stopped,
+        },
         opening: match m.mic {
             Mic::Off => None,
             Mic::Opening(number) | Mic::On(number) => Some(number),
@@ -527,8 +545,11 @@ fn node(session_id: u64) -> Result<Arc<Node>, String> {
 
 #[frb(ignore)]
 fn send(session_id: u64, command: Command) -> Result<(), String> {
-    node(session_id)?.voice().send(command);
-    Ok(())
+    node(session_id)?
+        .voice()
+        .try_send(command)
+        .then_some(())
+        .ok_or_else(|| "voice has ended".to_owned())
 }
 
 /// Join as the way says, and leave any other place. The next frame
@@ -670,17 +691,51 @@ pub fn do_leave_voice(session_id: u64) -> Result<(), String> {
     send(session_id, Command::Leave)
 }
 
-/// A press begins: open my microphone in the join that was on the screen, and
-/// in no later one. Only in the way [`VoiceWayDto::Hold`], as [`do_hush`].
-#[frb(sync)]
-pub fn do_talk(session_id: u64, join: u64) -> Result<(), String> {
-    send(session_id, Command::Talk(join))
+#[frb(ignore)]
+fn hold(join: u64, binding: u64, source: u8, press: u64) -> Result<Hold, String> {
+    let source = match source {
+        0 => Source::Button,
+        1 => Source::Key,
+        2 => Source::Global,
+        _ => return Err("unknown Hold source".to_owned()),
+    };
+    Ok(Hold {
+        join,
+        binding,
+        source,
+        press,
+    })
 }
 
-/// Close my microphone: the talk key went up, or the focus went elsewhere.
+/// Number presses across sources before dispatch, increasing within each
+/// binding generation. Source 0: button, 1: local key, 2: desktop shortcut.
+/// For 2, stamp `down_us` at desktop event entry on [`film_clock_us`]'s
+/// clock (Linux CLOCK_MONOTONIC). The other sources ignore it.
 #[frb(sync)]
-pub fn do_hush(session_id: u64) -> Result<(), String> {
-    send(session_id, Command::Hush)
+pub fn do_talk(
+    session_id: u64,
+    join: u64,
+    binding: u64,
+    source: u8,
+    press: u64,
+    down_us: i64,
+) -> Result<(), String> {
+    let owner = hold(join, binding, source, press)?;
+    send(session_id, Command::Talk(owner, down_us))
+}
+
+/// Release or cancel exactly the press named in [`do_talk`], even if its
+/// opening has not arrived yet or its time has already run out.
+#[frb(sync)]
+pub fn do_hush(
+    session_id: u64,
+    join: u64,
+    binding: u64,
+    source: u8,
+    press: u64,
+) -> Result<(), String> {
+    let owner = hold(join, binding, source, press)?;
+    send(session_id, Command::Hush(owner))
 }
 
 /// Close my microphone in this join, or open it again, in the other two ways.

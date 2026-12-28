@@ -265,7 +265,7 @@ fn files(row: &WindowRow) -> Vec<String> {
     names.collect()
 }
 
-fn all<F: FeatureDef>(node: &Node, search: &mut Search) -> Vec<(AudienceId, WindowRow)> {
+pub(super) fn all<F: FeatureDef>(node: &Node, search: &mut Search) -> Vec<(AudienceId, WindowRow)> {
     let mut hits = Vec::new();
     loop {
         let before = search.checked;

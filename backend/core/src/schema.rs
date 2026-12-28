@@ -9,7 +9,7 @@ use crate::db::{Connection, Transaction};
 use anyhow::{Context, Result};
 use lalia_contract::FeatureOps;
 use lalia_proto::ids::AudienceId;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::rebuild::start_chat_rebuild_tx;
 
@@ -240,12 +240,18 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     tx.raw().execute_batch(crate::folders::CLEAR)?;
     store.sync.init(&tx)?;
     let features = store.registry.view_versions();
-    let same_features = crate::meta::read::<Vec<u8>>(&tx, "feature_views")?
-        .is_some_and(|saved| saved == features.as_bytes());
-    if !same_features {
+    let saved = tx
+        .query_row(
+            "SELECT v FROM meta WHERE k='feature_views' AND typeof(v)='blob'",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    let added = added_features(saved.as_deref(), &features);
+    if added.as_deref() != Some(&[]) {
         crate::meta::save(&tx, "feature_views", features.as_bytes())?;
     }
-    for aud in outdated_chats(&tx, view_version, replace, same_features)? {
+    for aud in outdated_chats(&tx, view_version, replace, added.as_deref())? {
         #[cfg(any(test, feature = "test-support"))]
         let _scope = store.meter.start(aud);
         start_chat_rebuild_tx(&tx, aud, view_version)?;
@@ -259,13 +265,26 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     store.wakes.commit(tx)
 }
 
-/// Identify missing projections and version mismatches. A new, changed or
-/// removed feature can affect every chat.
+/// Only whole records may be added to the saved, tag-ordered view versions.
+/// Parse tags only from the current registry. The final `page:` record has
+/// no numeric tag, so it must match too. None means rebuild every chat.
+fn added_features(saved: Option<&[u8]>, current: &str) -> Option<Vec<u32>> {
+    let mut old = std::str::from_utf8(saved?).ok()?.split(' ').peekable();
+    let mut added = Vec::new();
+    for record in current.split(' ') {
+        if old.next_if_eq(&record).is_none() {
+            added.push(record.split_once(':')?.0.parse().ok()?);
+        }
+    }
+    old.next().is_none().then_some(added)
+}
+
+/// Identify missing projections and version mismatches.
 fn outdated_chats(
     tx: &Transaction<'_>,
     view_version: u32,
     replace: bool,
-    same_features: bool,
+    added: Option<&[u32]>,
 ) -> Result<impl Iterator<Item = AudienceId> + use<>> {
     // Purge any disposable view/chat-status rows with invalid chat widths (`length != 32`)
     // in O(distinct chats) index seeks (NEVER a full table scan over 1M `items` rows!),
@@ -305,10 +324,24 @@ fn outdated_chats(
             .query_map([], read_chat)?
             .collect::<rusqlite::Result<_>>()?;
     }
-    let outdated: Vec<AudienceId> = tx
+    let mut outdated: BTreeSet<AudienceId> = tx
         .prepare("SELECT chat FROM chats WHERE version != ?1 OR NOT ?2")?
-        .query_map(params![ver, same_features], read_chat)?
+        .query_map(params![ver, added.is_some()], read_chat)?
         .collect::<rusqlite::Result<_>>()?;
+    // Probe both entry indexes, even for features that produced no visible item.
+    // Like the rebuild walk, leave nr < 1 to store_damage_rows.
+    for tag in added.unwrap_or_default() {
+        let mut affected = tx.prepare(
+            "SELECT chats.chat FROM chats CROSS JOIN names ON names.id=chats.chat
+             WHERE EXISTS (SELECT 1 FROM entries INDEXED BY idx_entries_item
+                           WHERE chat=names.short AND feature=?1 AND item IS NOT NULL AND nr>=1)
+                OR EXISTS (SELECT 1 FROM entries INDEXED BY idx_entries_ordinary
+                           WHERE chat=names.short AND feature=?1 AND item IS NULL AND nr>=1)",
+        )?;
+        for chat in affected.query_map([tag], read_chat)? {
+            outdated.insert(chat?);
+        }
+    }
     let mut chats = tx.prepare(
         "WITH RECURSIVE dc(c) AS (
                  SELECT MIN(chat) FROM entries
@@ -337,6 +370,32 @@ fn outdated_chats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_features_require_every_saved_record_in_order() {
+        let current = "1:7 2:8 3:9 page:1";
+        let added = |saved: &str| added_features(Some(saved.as_bytes()), current);
+        assert_eq!(added(current), Some(vec![]));
+        assert_eq!(added("page:1"), Some(vec![1, 2, 3]));
+        assert_eq!(added("2:8 page:1"), Some(vec![1, 3]));
+        assert_eq!(added("1:7 3:9 page:1"), Some(vec![2]));
+        assert_eq!(added_features(None, current), None);
+        assert_eq!(added_features(Some(b"\xff"), current), None);
+        for saved in [
+            "",
+            "1:7",
+            "page:0",
+            "2:7 page:1",
+            "4:9 page:1",
+            "2:8 1:7 page:1",
+            "1:7 1:7 page:1",
+            "01:7 page:1",
+            "1:7  page:1",
+            "page:1 extra",
+        ] {
+            assert_eq!(added(saved), None, "{saved:?}");
+        }
+    }
 
     /// A store from any form gets just what it lacks, in order.
     #[test]

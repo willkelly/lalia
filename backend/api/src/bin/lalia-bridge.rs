@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "lalia-bridge/pack.rs"]
+mod pack;
+
 const USAGE: &str = "\
 usage: lalia-bridge found   DIR NAME
        lalia-bridge prepare DIR
@@ -383,6 +386,9 @@ pub fn serve(
 
 fn run(args: &[&str]) -> Result<(), String> {
     match *args {
+        ["pack-pipe", operation @ ("seal" | "open")] => {
+            pack::run(operation == "seal").map_err(|()| "Cannot transfer the bridge.".to_owned())
+        }
         ["found", dir, name] => found_trial(dir, name).map_err(Into::into),
         ["prepare", dir] => {
             println!("{}", prepare_bridge(dir)?);

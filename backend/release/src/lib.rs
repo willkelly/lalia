@@ -1,10 +1,11 @@
-//! What the owner says about a release of the app, and the check that it was he who said it.
-//! See `doc/design/releases.md`.
+//! Signed releases of the app and, separately, signed extension packages.
+//! See `doc/design/releases.md` and `doc/design/extension-packages.md`.
 
 mod answer;
 mod built;
 mod keys;
 mod manifest;
+pub mod package;
 mod signature;
 #[cfg(unix)]
 mod versions;
@@ -13,6 +14,8 @@ mod versions;
 mod answer_tests;
 #[cfg(test)]
 mod manifest_tests;
+#[cfg(test)]
+mod package_tests;
 #[cfg(test)]
 mod signature_tests;
 #[cfg(unix)]

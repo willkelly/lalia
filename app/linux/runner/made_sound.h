@@ -70,10 +70,15 @@ class MadeSound final : public SoundSystem {
   void hole() { microphone_.hole = true; }
   void burst(int64_t blocks) { microphone_.burst = blocks; }
   void run_dry() { speaker_.dry = true; }
+  // The speaker stays open but accepts and plays nothing.
+  bool frozen = false;
+  // A microphone 200 ppm slow, delivering three samples then 512 at a time.
+  bool slow_input = false;
 
   const Stream& plays() const { return speaker_.at; }
   const Stream& records() const { return microphone_.at; }
   bool listens() const { return microphone_.listens; }
+  uint64_t recorded() const { return recorded_; }
   uint64_t written() const { return speaker_.written; }
   uint64_t turns() const { return turns_; }
   // The whole way of a sound that is written now.
@@ -99,6 +104,16 @@ class MadeSound final : public SoundSystem {
   bool changed() override { return std::exchange(changed_, false); }
   void look_again() override { read(); }
   bool wait(bool sleeps) override;
+  Clock clock() const override { return read_clock; }
+  Clock read_clock = []() -> int64_t { return -1; };
+#ifdef __linux__
+  bool deadline(int64_t us) override {
+    due = us;
+    return true;
+  }
+  int64_t due = 0;
+  bool idle = false;
+#endif
   // Here nobody has another thread.
   void wake() override { woken_ = true; }
 
@@ -173,7 +188,11 @@ class MadeSound final : public SoundSystem {
     int64_t recorded = 0, oldest = 0, burst = 1;
   };
 
+  uint64_t recorded_ = 0;
   int64_t sample() const { return now_ * 48 / 1000; }
+  int64_t input_sample() const {
+    return slow_input ? now_ * 48 * 4999 / 5000000 : sample();
+  }
   void read();
   void step(int64_t us);
   void opens(Stream& at, const VoiceDevices& all, const std::string& standard);

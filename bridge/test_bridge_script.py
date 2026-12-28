@@ -156,9 +156,13 @@ class BridgeScript(unittest.TestCase):
         self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.folder / "token").stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.folder / "server").read_text(), "123")
+        # An existing bridge keeps working with its previous launcher
+        # until the operator deliberately packs it.
+        (self.folder / "managed").rename(self.folder / "mark")
         # Later it asks for nothing, also with the full path.
         code, said = self.script(absolute=True)
         self.assertEqual(code, 0, said)
+        self.assertTrue((self.folder / "mark").is_file())
         self.assertNotIn("founder.mjs", said)
         self.assertIn("the bridge runs", said)
 

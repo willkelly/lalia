@@ -1457,19 +1457,18 @@ impl CoreStore {
     }
 
     pub fn set_file_reached(&mut self, chat: AudienceId, hash: BlobHash, to: u64) -> Result<()> {
-        if !self.fault.file.waits() {
-            self.fault.reached.check()?;
-        } else if self.fault.notes {
-            self.fault.reached.clone().check()?;
-        }
-        self.files_tx(|db| {
+        let mut fault = std::mem::take(&mut self.fault.reached);
+        let noted = self.files_tx(|db| {
             db.execute(
                 "INSERT INTO file_bytes(hash,chat,reached,whole) VALUES(?1,?2,?3,0)
                  ON CONFLICT(hash,chat) DO UPDATE SET reached=max(reached,excluded.reached)",
                 params![hash.as_bytes(), chat.as_bytes(), i64::try_from(to)?],
             )?;
+            fault.check()?;
             Ok(((), false))
-        })
+        });
+        self.fault.reached = fault;
+        noted
     }
 
     /// The complete, durable bytes of a file came through this chat.

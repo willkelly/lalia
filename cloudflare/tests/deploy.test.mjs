@@ -126,6 +126,46 @@ test("the new service takes the place of the old one, and then its data goes", a
   assert.equal((await run([])).stopped, null);
 });
 
+test("an upload replaces only the settings just checked, even when the same version was published again", async () => {
+  await start();
+  const conflict = async (args, change) => {
+    const before = await account.look();
+    const { stopped } = await run(args, { sure: async word => {
+      if (word !== "copied") await account.change(change);
+      return true;
+    } });
+    assert.deepEqual((await account.look()).changes, []);
+    assert.match(stopped, /live.*changed.*Nothing was changed/);
+    await account.change(before);
+  };
+  await conflict(founder, { bindsDatabase: false });
+  assert.equal((await run(founder)).stopped, null);
+  await account.change({ changes: [] });
+  const { number, deployment, texts, secrets } = await account.look();
+  const { DISCORD_ROLE_ID, ...missing } = texts;
+  await conflict([], { texts: { ...texts, DISCORD_ROLE_ID: "623456789012345678" } });
+  await conflict([], { texts: missing });
+  await conflict([], { texts: {} });
+  await conflict([], { number: number + 1 });
+  await conflict([], { deployment: deployment + 1 });
+  await conflict(["--delete-old-data"], { secrets: { ...secrets, MORE: "another one" } });
+});
+
+test("a new source commit can replace one from the dashboard, but cannot drop a setting", async () => {
+  await start();
+  assert.equal((await run(founder)).stopped, null);
+  const { texts } = await account.look();
+  const next = { commit: () => "d".repeat(40) };
+  await account.change({ from: "dash", changes: [] });
+  const { said, stopped } = await run([], next);
+  assert.equal(stopped, null);
+  assert.match(said, /Logs and routes are set as in this folder.*Cloudflare page/);
+  assert.deepEqual((await account.look()).texts, { ...texts, SOURCE_COMMIT: next.commit() });
+  await account.change({ from: "dash", changes: [], texts: { ...texts, MORE: "another one" } });
+  assert.match((await run([], next)).stopped, /Nothing was changed/);
+  assert.deepEqual((await account.look()).changes, []);
+});
+
 test("the relays get their first token, keep it, and can get another one", async () => {
   await start();
   const { RELAY_TOKEN_SHA256, ...texts } = (await account.look()).texts;

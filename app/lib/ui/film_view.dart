@@ -112,6 +112,7 @@ class _FilmViewState extends State<FilmView> {
   /// The words, which stand over the buttons, or all of the bar.
   final _top = GlobalKey();
   bool _overBar = false;
+  bool _overMic = false, _micFocused = false;
   FilmPhase? _last;
 
   /// Where the finger holds the slider. The film moves when it lets go.
@@ -172,6 +173,8 @@ class _FilmViewState extends State<FilmView> {
       final busy =
           film.phase != FilmPhase.playing ||
           _overBar ||
+          _overMic ||
+          _micFocused ||
           _dragged != null ||
           _bar.hasFocus ||
           ModalRoute.isCurrentOf(context) != true;
@@ -779,11 +782,17 @@ class _FilmViewState extends State<FilmView> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [..._plays(), _time(surface)],
     );
-    final others = m.Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: _others(width),
-    );
+    final others = widget.fullscreen && width < 600 * lineScale(context)
+        ? Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: _others(width),
+          )
+        : m.Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: _others(width),
+          );
     // Whoever comes, it stays one line or two: another one would take room from
     // the picture. Only the names get shorter.
     if (_posted != null && _wayFits(width)) {
@@ -957,6 +966,19 @@ class _FilmViewState extends State<FilmView> {
       fit: StackFit.expand,
       children: [
         _surface(surface),
+        MouseRegion(
+          hitTestBehavior: HitTestBehavior.deferToChild,
+          onEnter: (_) => _overMic = true,
+          onExit: (_) => _overMic = false,
+          child: Focus(
+            canRequestFocus: false,
+            onFocusChange: (focused) {
+              _micFocused = focused;
+              if (_awake) _stir();
+            },
+            child: FullscreenMic(widget.store, controls: _awake),
+          ),
+        ),
         if (_awake && surface != null)
           Align(
             alignment: Alignment.bottomCenter,

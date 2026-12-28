@@ -29,8 +29,27 @@ class DoVoice extends VoiceEvent {
 
 /// The talk key or the button went down. [by] tells one press from another.
 class HoldTalk extends VoiceEvent {
-  const HoldTalk(this.by);
+  const HoldTalk(this.by) : source = HoldSource.button, downUs = 0;
+  const HoldTalk.key(this.by) : source = HoldSource.key, downUs = 0;
+  const HoldTalk.global(int generation, this.downUs)
+    : by = (shortcut: generation),
+      source = HoldSource.global;
   final Object by;
+  final HoldSource source;
+  final int downUs;
+}
+
+/// A test registration can never open the microphone.
+class ChoosingTalk extends VoiceEvent {
+  const ChoosingTalk(this.active);
+  final bool active;
+}
+
+/// Only the owner of the current registration may arm or disarm it.
+class TalkShortcut extends VoiceEvent {
+  const TalkShortcut(this.join, this.generation);
+  final BigInt join;
+  final int? generation;
 }
 
 class LetGo extends VoiceEvent {
@@ -47,12 +66,10 @@ class RetryVoice extends VoiceEvent {
   const RetryVoice();
 }
 
-/// The sound worker says whether packets go out in this [opening] of the
-/// microphone.
-class VoiceSends extends VoiceEvent {
-  const VoiceSends(this.opening, {required this.on});
+/// The worker is capturing, including silence. Zero when capture ends.
+class VoiceCapture extends VoiceEvent {
+  const VoiceCapture(this.opening);
   final int opening;
-  final bool on;
 }
 
 /// The devices whose sound arrives just now.
@@ -102,32 +119,47 @@ class SendVoice extends Effect {
 }
 
 extension VoiceControls on UiState {
+  String get talkLabel => 'F${channelPrefs.talk.key}';
+
   /// Each desktop trial builds its own native sound worker.
   bool get hasSound => DesktopMedia.current.sound && (voice?.hasWorker ?? true);
 
-  /// Never less than the truth: when sound leaves, this says so.
+  /// Capture can precede the node's answer. Only the node knows whether
+  /// a listener's transport took any sound from this opening.
   MicShown get mic {
-    final mic = voice?.mine?.mic ?? VoiceMicDto.off;
-    if (_micSent case (final opening, true)) {
-      // The worker can be ahead of the core's frame.
-      if (opening > _micOpening ||
-          opening == _micOpening && mic != VoiceMicDto.off) {
-        return MicShown.sending;
-      }
+    final mine = voice?.mine;
+    if (mine == null) return MicShown.off;
+    if (_capturing > _micOpening ||
+        _capturing == mine.opening && mine.mic == VoiceMicDto.opening) {
+      return MicShown.listening;
     }
-    return switch (mic) {
+    return switch (mine.mic) {
       VoiceMicDto.off => MicShown.off,
       VoiceMicDto.opening => MicShown.starting,
+      VoiceMicDto.on_ when mine.outgoing == VoiceOutgoingDto.sending =>
+        MicShown.sending,
       VoiceMicDto.on_ => MicShown.listening,
     };
   }
+
+  String? get outgoingProblem {
+    if (mic != MicShown.listening || _capturing > _micOpening) return null;
+    return switch (voice?.mine?.outgoing) {
+      VoiceOutgoingDto.alone => 'Nobody else here',
+      VoiceOutgoingDto.noConnection => 'No connection',
+      VoiceOutgoingDto.stopped => 'Sound stopped',
+      _ => null,
+    };
+  }
+
+  bool get micOpen => mic == MicShown.listening || mic == MicShown.sending;
 
   Set<VoiceSign> get mySigns {
     final sends = mic == MicShown.sending;
     return voiceSigns(
       heard: sends,
       // Words say it when that is not my own choice.
-      muted: !sends && unheard == null && (voice?.mine?.muted ?? false),
+      muted: !micOpen && unheard == null && (voice?.mine?.muted ?? false),
       streaming: voice?.mine?.share?.picking == false,
     );
   }
@@ -259,7 +291,7 @@ String joinWords(UiState s) => switch (s.voice!.way) {
     'You join without a microphone. '
         'You hear the others, but they cannot hear you.',
   VoiceWayDto.hold =>
-    'Your microphone is on only while you hold ${talkKey.keyLabel}.',
+    'Your microphone is on only while you hold ${s.talkLabel}.',
   _ when s.voice!.muted => 'You join muted.',
   VoiceWayDto.speak =>
     'You join with your microphone on. It sends when you speak.',
@@ -398,7 +430,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       }
       // What was pressed may have left the screen with the old join, and
       // would never be let go.
-      if (moved || !s.holdsToTalk) _letGo(s, effects);
+      if (moved || !s.holdsToTalk) _disarmTalk(s, effects);
       if (moved) {
         s.speaking = const {};
         s._microphones = null;
@@ -417,7 +449,7 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
       s._tuning = const _Tuning();
       s.speaking = const {};
       s.noiseGaveUp = null;
-      _letGo(s, effects);
+      _disarmTalk(s, effects);
       if (error != null) {
         s.voiceFailed = true;
         s.voiceNotice = 'Voice has stopped working. You are not in voice.';
@@ -439,7 +471,12 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
         s.pickedChoice = (key: key, off: app == null);
       }
       _tune(s, s._tuning.after(deed, told));
-      if (deed is ChooseWay) _letGo(s, effects);
+      if (deed is ChooseWay && deed.way != told.way || deed is LeaveVoice) {
+        _disarmTalk(s, effects);
+      } else if (deed is ChooseWay) {
+        // Choosing Hold again ends the press, not the registration.
+        _letGo(s, effects);
+      }
       final tuning =
           deed is SetVolume ||
           deed is PlacePerson ||
@@ -447,19 +484,36 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
           deed is ChooseWay;
       if (!tuning) s.voiceNotice = null;
       effects.add(SendVoice(deed));
-    case HoldTalk(:final by):
+    case ChoosingTalk(:final active):
+      if (s._choosingTalk == active) return;
+      _disarmTalk(s, effects);
+      s._choosingTalk = active;
+    case TalkShortcut(:final join, :final generation):
+      if (s.voice?.mine?.join != join || s._shortcut == generation) return;
+      if (generation != null &&
+          (s._choosingTalk || !s.holdsToTalk || s.coreStopped != null)) {
+        return;
+      }
+      _disarmTalk(s, effects);
+      s._shortcut = generation;
+    case HoldTalk(:final by, :final source, :final downUs):
       final mine = s.voice?.mine;
-      if (s._talking != null || !s.windowFocused || mine == null) return;
+      if (s._talking != null || s._choosingTalk || mine == null) return;
       if (!s.holdsToTalk) return;
-      s._talking = by;
+      if (source == HoldSource.global) {
+        if (by != (shortcut: s._shortcut)) return;
+      } else if (!s.windowFocused || source == HoldSource.key && s.globalTalk) {
+        return;
+      }
+      final press = HoldPress(mine.join, s._binding, source, ++s._pressNumber);
+      s._talking = (by: by, press: press);
       s.voiceNotice = null;
-      effects.add(SendVoice(Talk(mine.join)));
+      effects.add(SendVoice(Talk(press, downUs: downUs)));
     case LetGo(:final by):
-      if (s._talking == by) _letGo(s, effects);
-    case VoiceSends(:final opening, :final on):
+      if (s.talking == by) _letGo(s, effects);
+    case VoiceCapture(:final opening):
       final now = BigInt.from(opening);
-      if (s._micSent case (final last, _)? when last > now) return;
-      s._micSent = (now, on);
+      if (opening == 0 || now > s._capturing) s._capturing = now;
     case VoiceHears(:final devices):
       s.speaking = devices;
     case DevicesListed(:final microphones, :final missing, :final speaker):
@@ -481,9 +535,16 @@ void _voiceEvent(UiState s, VoiceEvent event, List<Effect> effects) {
 
 /// Whatever ends a press, the core is told.
 void _letGo(UiState s, List<Effect> effects) {
-  if (s._talking == null) return;
+  final held = s._talking;
+  if (held == null) return;
   s._talking = null;
-  effects.add(const SendVoice(Hush()));
+  effects.add(SendVoice(Hush(held.press)));
+}
+
+void _disarmTalk(UiState s, List<Effect> effects) {
+  _letGo(s, effects);
+  s._shortcut = null;
+  s._binding++;
 }
 
 const noVoiceWords = 'This version of Lalia cannot do voice yet.';

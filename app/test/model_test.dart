@@ -1355,6 +1355,22 @@ void checkStep(
             reason: why,
           );
           before = a.copy()..dialog = b.dialog;
+        } else if (a.filing[snapshot.seq] case (:final file, :final op)?
+            when answered &&
+                snapshot.simulated &&
+                snapshot.error == null &&
+                const {'open', 'export', 'verify'}.contains(op) &&
+                (a.dialog == null || a.dialog is FilesDialog)) {
+          // The simulator shows which file it would have opened or saved.
+          final name = b.file(file)?.filename ?? file.id;
+          expect(
+            b.dialog,
+            isA<FileDemoDialog>()
+                .having((d) => d.filename, 'filename', name)
+                .having((d) => d.op, 'operation', op),
+            reason: why,
+          );
+          before = a.copy()..dialog = b.dialog;
         }
         expect(layout(b), layout(before), reason: 'snapshot moved focus: $why');
       }
@@ -2629,6 +2645,54 @@ void main() {
     expect(sim.s.dialog, isNull);
     expect(sim.s.activeChat, '#dev');
     expect(sim.conv('#dev').draft, 'unfinished');
+  });
+
+  group('simulated file receipts', () {
+    const file = (chat: '#dev', sender: localMember, id: 'case');
+    late Sim sim;
+    late Outstanding outstanding;
+    void checked(UiEvent e) {
+      final before = sim.s;
+      sim.fire(e);
+      checkStep(before, e, sim.s, sim.effects, describe(e), outstanding);
+    }
+
+    setUp(() {
+      sim = Sim();
+      outstanding = Outstanding();
+      checked(Inject(Command.fileOffer(sender: file.sender)));
+      checked(sim.receiveAnswer());
+    });
+
+    test('the answer to open shows the file', () {
+      checked(const FileAct(file, 'open'));
+      expect(sim.s.dialog, isNull);
+      checked(sim.receiveAnswer());
+      expect(sim.showing<FileDemoDialog>().filename, 'case.zip');
+    });
+
+    test('open brings the card back before the repeated offer arrives', () {
+      // The card must be present to ask. It can disappear while we wait.
+      checked(const Inject(Command.snapshot()));
+      checked(Inject(Command.fileOffer(sender: file.sender)));
+      checked(const FileAct(file, 'open'));
+      final missing = sim.take().toJson()..['files'] = <Object?>[];
+      checked(CoreSnapshot(Snapshot.fromJson(missing)));
+      expect(sim.s.file(file), isNull);
+      checked(sim.receiveAnswer(1));
+      expect(sim.showing<FileDemoDialog>().filename, 'case.zip');
+      checked(sim.receiveAnswer());
+      expect(sim.showing<FileDemoDialog>().filename, 'case.zip');
+    });
+
+    test('an unrelated snapshot cannot open a file', () {
+      checked(const FileAct(file, 'open'));
+      checked(const Inject(Command.snapshot()));
+      checked(sim.receiveAnswer(1));
+      expect(sim.s.dialog, isNull);
+      checked(sim.receiveAnswer());
+      expect(sim.showing<FileDemoDialog>().op, 'open');
+    });
   });
 
   property('any sequence of events keeps the window consistent', (tc) {

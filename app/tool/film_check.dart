@@ -162,10 +162,11 @@ Future<void> _friend(Store store, FrbCore core) async {
   store.dispatch(DoVoice(JoinVoice(generalChannel.id)));
   await until(store, (s) => s.voice!.mine?.sound == VoiceSoundDto.running);
   await say('friend is in');
-  store.dispatch(DoVoice(Talk(store.state.voice!.mine!.join)));
+  final press = HoldPress(store.state.voice!.mine!.join, 1, HoldSource.key, 1);
+  store.dispatch(DoVoice(Talk(press)));
   await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.on_);
   await say('friend talks');
-  store.dispatch(const DoVoice(Hush()));
+  store.dispatch(DoVoice(Hush(press)));
   await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.off);
   await say('friend is quiet');
   await doWithdrawPost(
@@ -269,7 +270,9 @@ Future<void> _watch(Store store, _Tap tap) async {
   final off = store.state.channelPrefs.effectsOff;
   check(!off.contains(VoiceEffect.echo), 'echo removal is off');
   check(off.contains(VoiceEffect.noise), 'noise suppression is on');
-  store.dispatch(DoVoice(Talk(store.state.voice!.mine!.join)));
+  final join = store.state.voice!.mine!.join;
+  var held = HoldPress(join, 1, HoldSource.key, 1);
+  store.dispatch(DoVoice(Talk(held)));
   await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.on_);
   await plays(film, mixed: true, ms: 4000);
   await say('microphone');
@@ -277,14 +280,15 @@ Future<void> _watch(Store store, _Tap tap) async {
   await say('I talk');
   // The canceller may still learn in the first press, but not in the fourth.
   for (var press = 2; press <= 4; press++) {
-    store.dispatch(const DoVoice(Hush()));
+    store.dispatch(DoVoice(Hush(held)));
     await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.off);
-    store.dispatch(DoVoice(Talk(store.state.voice!.mine!.join)));
+    held = HoldPress(join, 1, HoldSource.key, press);
+    store.dispatch(DoVoice(Talk(held)));
     await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.on_);
     await plays(film, mixed: true, ms: 2500);
   }
   await say('I talk again');
-  store.dispatch(const DoVoice(Hush()));
+  store.dispatch(DoVoice(Hush(held)));
   await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.off);
 
   film.pause();

@@ -76,6 +76,28 @@ void main() {
     timeout: const Timeout(Duration(minutes: 30)),
   );
 
+  testWidgets('leaving a film ends only an unfinished watch', (tester) async {
+    await tester.runAsync(loadFontsForPictures);
+    final (features, close) = _features(tester);
+    addTearDown(close);
+    final red = _shortest();
+    await checkProperty(
+      (tc) => _saysWhatNobodyAwaits(() async {
+        for (final keep in [false, true]) {
+          final world = _Directed(tc, tester, features, Seen());
+          await _play(
+            world,
+            most: 0,
+            red: red,
+            first: () => world.leaveFilm(keep: keep),
+          );
+        }
+      }),
+      seed: _fixed,
+      testCases: 1,
+    );
+  }, variant: _desktop);
+
   final given = int.tryParse(Platform.environment['SCREEN_SEED'] ?? '');
   // Both runs are in one process, so what differs only between two machines is
   // not seen here. For that compare what SCREEN_TRACE prints on each.
@@ -221,6 +243,33 @@ class _Directed extends World {
     await perform(from, 'pause or play for everyone');
     await perform(d, 'take the film along that plays');
   }
+
+  Future<void> leaveFilm({required bool keep}) async {
+    final films = features.whereType<FilmGestures>().single;
+    if (other.chat != window.chat) await other.open(window.chat);
+    await quiet();
+    await perform(other, 'post a film');
+    await restart(window, dies: true);
+    await perform(window, 'watch together');
+    expect(window.core.opening, hasLength(1));
+    if (keep) await films.getFilm(window);
+    await perform(window, 'join voice');
+    // End the open offline. Only an explicit Get survives the restart.
+    await restart(window, dies: true);
+    compare();
+    if (!keep) {
+      // The later join on my other device takes the room on relink.
+      await perform(window, 'watch together');
+      await perform(other, 'watch together');
+    }
+    await link();
+    await films.rest(this);
+    compare();
+    // Once whole, the file stays after closing and restarting.
+    await perform(window, 'watch together');
+    await perform(window, 'close the film');
+    await restart(window, dies: true);
+  }
 }
 
 /// One history. It says how many random deeds followed its opening.
@@ -245,6 +294,15 @@ Future<int> _play(
     for (var n = tc.draw(integers(min: 1, max: most)); n > 0; n--) {
       await world.step();
       steps++;
+      world.compare();
+    }
+    // A history cannot finish on the allowance for an outstanding open.
+    if ([world.window, world.other].any((d) => d.core.opening.isNotEmpty)) {
+      expect(world.linked, isFalse);
+      await world.link();
+      for (final f in features) {
+        await f.rest(world);
+      }
       world.compare();
     }
     return steps;

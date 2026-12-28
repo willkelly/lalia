@@ -78,6 +78,93 @@ void choose(Store store, String id, AlertLevel? level) =>
     store.dispatch(SetAlertLevel(store.state.channelScope, id, level));
 
 void main() {
+  const global = (key: 19, trigger: 'Press F19');
+  const localKey = (key: 24, trigger: null);
+
+  test('unrecognised talk options stay intact and cannot arm a key', () {
+    for (final field in [
+      {'key': 10},
+      {'key': 25},
+      {'key': 19, 'trigger': '  '},
+      {'key': 19, 'trigger': global.trigger, 'later': true},
+    ]) {
+      final saved = readChoices(jsonEncode({'talk': field}));
+      expect(saved.choices.talk, initialTalkChoice);
+      final text = writeChoices(
+        saved.fields,
+        saved.choices.copyWith(admin: true),
+      );
+      expect(readChoices(text).fields['talk'], field);
+      expect(
+        () => writeChoices(saved.fields, saved.choices.copyWith(talk: global)),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test('a talk key save belongs to one opening, even on A/B/A', () async {
+    final root = Directory.systemTemp.createTempSync('talk-key-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final local = 'c' * 64, a = 'a' * 64, b = 'b' * 64;
+    File('${root.path}/$local-$a.json.lock').createSync();
+    final peer = _Peer(root.path, local, a);
+    final store = Store(peer, clientId: 'switch');
+    addTearDown(peer.close);
+    addTearDown(store.close);
+    final scope = store.state.channelScope;
+    final saving = store.saveTalkChoice(scope, global);
+    expect(store.state.channelPrefs.talk, initialTalkChoice);
+    peer.push(b, 2);
+    expect(await store.saveTalkChoice(scope, localKey), isFalse);
+    peer.push(a, 3);
+    expect(await saving, isFalse);
+    await store.flushChannelPreferences();
+    expect(store.state.channelPrefs.talk, global);
+    peer.push(b, 4);
+    await store.flushChannelPreferences();
+    expect(store.state.channelPrefs.talk, initialTalkChoice);
+    expect(peer.commands, ['snapshot']);
+  });
+
+  test('Hold keeps the last saved key on a failed write and restart', () async {
+    final root = Directory.systemTemp.createTempSync('hold-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final path = '${root.path}/sim';
+    File('$path.lock').createSync();
+    final file = File('$path.channels');
+    for (final first in [true, false]) {
+      final driver = _Simulator(path);
+      final store = Store(driver, clientId: 'sim');
+      try {
+        await store.flushDrafts();
+        await store.flushChannelPreferences();
+        final scope = store.state.channelScope;
+        if (first) {
+          expect(await store.saveTalkChoice(scope, global), isTrue);
+          final saved = file.readAsStringSync();
+          file.writeAsStringSync('unreadable');
+          expect(await store.saveTalkChoice(scope, localKey), isFalse);
+          expect(store.channelError, isNotNull);
+          expect(file.readAsStringSync(), 'unreadable');
+          file.writeAsStringSync(saved);
+        }
+        expect(store.state.channelPrefs.talk, global);
+        if (!first) {
+          expect(await store.saveTalkChoice(scope, localKey), isTrue);
+          expect(readChoices(file.readAsStringSync()).choices.talk, localKey);
+          expect(await store.saveTalkChoice(scope, initialTalkChoice), isTrue);
+          expect(
+            readChoices(file.readAsStringSync()).choices.talk,
+            initialTalkChoice,
+          );
+        }
+      } finally {
+        await store.close();
+        await driver.close();
+      }
+    }
+  });
+
   test('noise choice keeps the old off switch and later fields', () {
     expect(readChoices(null).choices.noise, NoiseChoice.strong);
     expect(

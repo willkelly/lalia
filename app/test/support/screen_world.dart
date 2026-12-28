@@ -894,6 +894,10 @@ class World {
             : '${d.name} to close, which waits for ${[if (d.savesDrafts) 'the store to save drafts', if (d.store.channelPreferencesBusy) 'the open chat to be saved', ...d.core.ending]}',
       );
     }
+    // Closing the session also answers opens still waiting for a film.
+    if (d.core.opening.isNotEmpty) {
+      await until(() => d.core.opening.isEmpty ? null : 'the old film opens');
+    }
     linked = false;
     d.held.restarted();
     for (final f in features) {

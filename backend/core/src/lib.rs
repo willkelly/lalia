@@ -42,6 +42,7 @@ mod work;
 pub use work::RebuildWork;
 #[cfg(any(test, feature = "test-support"))]
 pub mod observe;
+mod reader;
 pub mod rebuild;
 mod refold;
 pub mod registry;

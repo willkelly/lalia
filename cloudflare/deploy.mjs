@@ -54,12 +54,45 @@ export function options(args) {
 // What is live, as far as it matters here.
 function now(cf) {
   const { ask, only } = cloudflare(cf, () => {});
+  const objects = list(ask("objects")).filter(o => o.script === worker);
+  const secrets = list(ask("secrets")).map(s => name(s.name));
+  // Read the deployment and its bindings last, as close to the upload as possible.
   const version = only();
+  const bindings = new Map(version.bindings.map(b => [b.name, b]));
+  need(bindings.size === version.bindings.length, "The live version has two bindings with the same name. Nothing was changed.");
   const texts = Object.fromEntries(version.bindings.filter(b => b.type === "plain_text").map(b => [b.name, text(b.text)]));
   return {
-    id: version.id, texts, secrets: list(ask("secrets")).map(s => name(s.name)),
-    classes: list(ask("objects")).filter(o => o.script === worker).map(o => name(o.class)),
+    id: version.id, texts, secrets, classes: objects.map(o => name(o.class)),
+    // The same version can be put live again. `only` already read this list.
+    snapshot: { version: version.id, deployments: new Set(ask("deployments", worker).deployments.map(d => text(d.id))),
+      bindings, secrets: new Set(secrets), objects: new Map(objects.map(o => [o.class, text(o.id)])) },
   };
+}
+
+// `cf deploy --force` can also drop settings that we never asked to change.
+// Only the first deployment replaces the bindings of the old service.
+function replacing(live, settings) {
+  const first = !live.texts.NETWORK_ID;
+  const retired = { AUTH_DB: "d1", SOURCE: "assets", EMAIL: "send_email", DISCORD_ADMISSION: "plain_text",
+    RECOVERY_SERVICE: "plain_text", GOOGLE_CLIENT_ID: "plain_text", RESET_FROM: "plain_text" };
+  const { bindings } = live.snapshot;
+  const expected = ({ name, type, text }) => {
+    if (Object.hasOwn(settings, name)) return type === "plain_text"
+      && (name === "SOURCE_COMMIT" || name === "RELAY_TOKEN_SHA256" || text === settings[name]);
+    if (name === "AUTH_BURST") return type === "ratelimit";
+    if (type === "secret_text") return live.secrets.includes(name);
+    return first && retired[name] === type;
+  };
+  const expectedSecret = key => {
+    if (bindings.has(key)) return bindings.get(key).type === "secret_text";
+    // Unused secrets of the old service can outlive their bindings.
+    return !secrets.includes(key) && !Object.hasOwn(settings, key) && key !== "AUTH_BURST";
+  };
+  const network = live.classes.includes("Network");
+  const complete = first ? !network && !live.texts.SIGNER && !live.texts.FOUNDER_DISCORD_ID
+    : network && live.texts.FOUNDER_DISCORD_ID;
+  need(complete && [...bindings.values()].every(expected) && live.secrets.every(expectedSecret),
+    "The live bindings are not what this deployment expects. Run node look.mjs. Nothing was changed.");
 }
 
 // The settings of the next version, all out of the live one, the keys and the
@@ -138,6 +171,7 @@ export async function deploy(args, io) {
   const live = now(io.cf);
   const { settings, old } = settle(live, keys, io.relay(), wanted);
   settings.SOURCE_COMMIT = io.commit();
+  replacing(live, settings);
   need(!wanted.deleting || live.texts.SOURCE_COMMIT === settings.SOURCE_COMMIT,
     "Another version is live than the one in this folder. First put this one live: node deploy.mjs");
   const sameRelays = live.texts.RELAY_TOKEN_SHA256 === settings.RELAY_TOKEN_SHA256;
@@ -169,6 +203,9 @@ export async function deploy(args, io) {
     io.say(`The check value of the relays is ${live.texts.RELAY_TOKEN_SHA256 ? "another one than before" : "new"}. Until they are set up with the
 token in pass (deploy/relay/README.md), they do not let in devices that they do not know yet.`);
   }
+  if (!rest || old.length) {
+    io.say("Logs and routes are set as in this folder, even if somebody changed them on the Cloudflare page.");
+  }
   if (wanted.check) {
     io.say(`Without a terminal, this agrees: ${words.map(word => `--agree-${word} ${exact[word]}`).join(" ")}`);
     return io.say("Only checked. Nothing was changed.");
@@ -181,11 +218,20 @@ the GPG key that opens them. To copy the entries, still encrypted:
   }
   await agree(rest ? "delete" : "deploy");
 
+  let sent = null;
   if (!rest || old.length) {
     // A key goes there once. The old service may have had others by these names.
     const missing = own.filter(s => !live.texts.NETWORK_ID || !live.secrets.includes(s));
-    const sent = { ...Object.fromEntries(missing.map(s => [s, keys.secrets[s]])), ...wanted.discordSecret && { DISCORD_CLIENT_SECRET: need(io.pass(discordEntry),
+    sent = { ...Object.fromEntries(missing.map(s => [s, keys.secrets[s]])), ...wanted.discordSecret && { DISCORD_CLIENT_SECRET: need(io.pass(discordEntry),
       `There is no ${discordEntry} in pass, or it could not be read. Nothing was changed.`) } };
+  }
+  // The build, the questions and even opening pass can take a while. Use a
+  // fresh set of answers, including when only the last deletions are left.
+  // Another deployment can still land between this last check and the upload.
+  need((!rest || isDeepStrictEqual(leftovers(io.cf, live, old), rest))
+    && isDeepStrictEqual(now(io.cf).snapshot, live.snapshot),
+  "The live deployment or its settings changed. Run node look.mjs. Nothing was changed.");
+  if (sent) {
     const worked = io.upload(sent, variables);
     let after;
     try {
@@ -264,7 +310,7 @@ export const outside = {
   // Secrets are in a file only while the tool runs, in the user's runtime
   // folder, which is in memory, and only this user can read it.
   upload(sent, variables) {
-    const send = more => hiding(variables, tool, ["deploy", "--prebuilt", ...more],
+    const send = more => hiding(variables, tool, ["deploy", "--prebuilt", "--force", ...more],
       { cwd: folder, env: { ...environment, ...variables } });
     if (!Object.keys(sent).length) return send([]);
     const runtime = need(process.env.XDG_RUNTIME_DIR,

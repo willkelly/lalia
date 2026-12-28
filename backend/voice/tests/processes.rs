@@ -11,9 +11,9 @@ use std::io::{BufRead, BufReader, Lines, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::ptr::{from_mut, from_ref, null};
-use std::sync::Arc;
+use std::ptr::from_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use lalia_node::SystemClock;
@@ -52,32 +52,38 @@ struct State {
 }
 
 const DUPLEX: u8 = 2;
+const MIC_FAILED: u8 = 3;
 const MIC_READY: u8 = 4;
+const SPEAKER_LOST: u8 = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Devices {
+    Normal,
+    Frozen,
+    Absent,
+    Restored,
+    InputLost,
+}
 
 unsafe extern "C" {
     fn lalia_device_create(lines: *const [Line; 2]) -> *mut c_void;
     fn lalia_device_destroy(device: *mut c_void);
+    fn lalia_device_clock(device: *mut c_void, micros: extern "C" fn() -> i64);
     fn lalia_device_pump(device: *mut c_void, state: *mut State) -> bool;
     fn lalia_device_event(device: *mut c_void, state: *const State, event: u8) -> bool;
     fn lalia_device_tick(
         device: *mut c_void,
         state: *const State,
         media: *const [[f32; 2]; BLOCK],
-        capture: *const [f32; BLOCK],
         output: *mut [[f32; 2]; BLOCK],
     ) -> bool;
-    fn lalia_capture_push(
+    fn lalia_device_capture(
         device: *mut c_void,
         state: *const State,
-        samples: *const f32,
-        count: usize,
+        samples: *const [f32; BLOCK],
         sure: f32,
+        first_us: i64,
     ) -> bool;
-    fn lalia_capture_read(
-        device: *mut c_void,
-        state: *const State,
-        block: *mut [f32; BLOCK],
-    ) -> i32;
 }
 
 /// Which tones the speaker plays now, and what it noticed so far.
@@ -152,10 +158,23 @@ fn stands(window: &[f32], own: usize) -> bool {
     })
 }
 
+// One real system clock per process, with the origin of the node's clock.
+static ORIGIN: OnceLock<(Instant, i64)> = OnceLock::new();
+
+extern "C" fn micros() -> i64 {
+    let (start, base) = ORIGIN.get().unwrap();
+    base + i64::try_from(start.elapsed().as_micros()).unwrap()
+}
+
 /// `Worker::run` of the app with a clock in place of PulseAudio. It ends
 /// when the node drops the lines.
-fn play(lines: [End; 2], own: usize, heard: &watch::Sender<Heard>) {
-    let tone = TONES[own];
+fn play(
+    lines: [End; 2],
+    own: usize,
+    heard: &watch::Sender<Heard>,
+    devices: watch::Receiver<Devices>,
+) {
+    let mut held = None;
     let state = &mut State::default();
     let lines = lines.map(Line::from);
     // SAFETY: both lines live until after `destroy`, every pointer is
@@ -163,12 +182,33 @@ fn play(lines: [End; 2], own: usize, heard: &watch::Sender<Heard>) {
     unsafe {
         let device = lalia_device_create(&lines);
         assert!(!device.is_null());
+        lalia_device_clock(device, micros);
         let start = Instant::now();
         let (mut ticks, mut asked, mut phase) = (0u32, 0, 0f32);
         let mut window = Vec::new();
         while lalia_device_pump(device, state) {
             let now = &*state;
-            if now.generation != 0 && !now.live && (now.loss == 0 || now.recovery != 0) {
+            let ports = *devices.borrow();
+            if ports == Devices::Frozen {
+                held.get_or_insert(now.request);
+            }
+            if let Some(request) = held {
+                assert!(now.capture && now.request == request);
+                if ports == Devices::InputLost {
+                    assert!(lalia_device_event(device, now, MIC_FAILED));
+                    held = None;
+                    continue;
+                }
+            }
+            if ports == Devices::Absent && now.live {
+                assert!(lalia_device_event(device, now, SPEAKER_LOST));
+                continue;
+            }
+            if ports != Devices::Absent
+                && now.generation != 0
+                && !now.live
+                && (now.loss == 0 || now.recovery != 0)
+            {
                 assert!(lalia_device_event(device, now, DUPLEX));
                 continue;
             }
@@ -177,29 +217,30 @@ fn play(lines: [End; 2], own: usize, heard: &watch::Sender<Heard>) {
                 assert!(lalia_device_event(device, now, MIC_READY));
                 continue;
             }
-            let mut block = [0.; BLOCK];
-            let mut input = null();
             if now.capture {
+                // The third person is away during these changes. Use their
+                // frequency to distinguish new sound from buffered packets.
+                let marker = ports == Devices::Frozen || (ports == Devices::Restored && now.live);
+                let tone = if marker { TONES[2] } else { TONES[own] };
                 let mut voice = [0.; BLOCK];
                 for sample in &mut voice {
                     *sample = 0.3 * phase.sin();
                     phase = (phase + std::f32::consts::TAU * tone / 48_000.)
                         .rem_euclid(std::f32::consts::TAU);
                 }
-                assert!(lalia_capture_push(device, now, voice.as_ptr(), BLOCK, 1.));
-                if lalia_capture_read(device, now, &mut block) > 0 {
-                    input = from_ref(&block);
-                }
+                assert!(lalia_device_capture(
+                    device,
+                    now,
+                    &voice,
+                    1.,
+                    micros() - 10_000
+                ));
             }
             let mut output = [[0.; 2]; BLOCK];
             let film = [[0.; 2]; BLOCK];
-            assert!(lalia_device_tick(
-                device,
-                now,
-                &film,
-                input,
-                from_mut(&mut output)
-            ));
+            if now.live && ports != Devices::Frozen {
+                assert!(lalia_device_tick(device, now, &film, from_mut(&mut output)));
+            }
             window.extend(output.iter().map(|[l, r]| l + r));
             if window.len() == 4 * BLOCK {
                 let mut tones = TONES.map(|hz| power(&window, hz) > LIMIT);
@@ -286,6 +327,7 @@ async fn person() {
     let mut view = node.voice().view();
     let (_, mut heard) = watch::channel(Heard::default());
     let mut worker = None;
+    let (change, devices) = watch::channel(Devices::Normal);
     let me = usize::from(seed) - 1;
     // What this person was last asked to wait for. What they hear at some
     // moment can be a hole.
@@ -300,6 +342,12 @@ async fn person() {
         }
     });
     println!("\nok");
+    let mut hold = voice::Hold {
+        join: 0,
+        binding: 1,
+        source: voice::Source::Key,
+        press: 0,
+    };
     for line in std::io::stdin().lines() {
         let line = line.unwrap();
         let send = |command| node.voice().send(command);
@@ -317,7 +365,9 @@ async fn person() {
                 let lines = node.voice().take_lines(number).unwrap();
                 let (tx, rx) = watch::channel(Heard::default());
                 heard = rx;
-                worker = Some(std::thread::spawn(move || play(lines, me, &tx)));
+                ORIGIN.get_or_init(|| (Instant::now(), node.voice().micros()));
+                let ports = devices.clone();
+                worker = Some(std::thread::spawn(move || play(lines, me, &tx, ports)));
                 let runs =
                     |v: &Arc<View>| v.mine.as_ref().is_some_and(|m| m.sound == Sound::Running);
                 until("running", &mut view, runs).await;
@@ -329,13 +379,29 @@ async fn person() {
                 should = [false; TONES.len()];
             }
             "talk" => {
-                let number = view.borrow().mine.as_ref().unwrap().number;
-                send(voice::Command::Talk(number));
+                change.send_replace(Devices::Normal);
+                hold.join = view.borrow().mine.as_ref().unwrap().number;
+                if !on(&view.borrow()) {
+                    hold.press += 1;
+                }
+                send(voice::Command::Talk(hold, 0));
                 until("on", &mut view, on).await;
             }
             "quiet" => {
-                send(voice::Command::Hush);
+                send(voice::Command::Hush(hold));
                 until("off", &mut view, |v| !on(v)).await;
+            }
+            "freeze" => change.send(Devices::Frozen).unwrap(),
+            "remove" => change.send(Devices::Absent).unwrap(),
+            "restore" => change.send(Devices::Restored).unwrap(),
+            "lose-input" => {
+                change.send(Devices::InputLost).unwrap();
+                until("input lost", &mut view, |v| {
+                    v.mine.as_ref().is_some_and(|m| {
+                        m.mic == Mic::Off && m.unheard == Some(voice::Unheard::Failed)
+                    })
+                })
+                .await;
             }
             "with" => until("with them", &mut view, |v| people(v) == which).await,
             "hear" => {
@@ -577,6 +643,20 @@ fn processes_hear_each_other() {
     a.does("talk");
     b.does("hear 1");
     same(&mut [&mut a, &mut b]);
+
+    // Each distinct tone must reach the other process on this same press,
+    // even with no speaker ticks and during output revalidation.
+    for (change, next, old) in [("freeze", 3, 1), ("remove", 1, 3), ("restore", 3, 1)] {
+        a.does(change);
+        b.does(&format!("hear {next}"));
+        b.does(&format!("silence {old}"));
+    }
+    a.does("lose-input");
+    b.does("silence 3");
+    a.does("quiet");
+    same(&mut [&mut a, &mut b]);
+    a.does("talk");
+    b.does("hear 1");
 
     // A process that dies in the middle of a word, and comes back.
     drop(a);

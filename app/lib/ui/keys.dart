@@ -5,9 +5,12 @@ import 'package:flutter/widgets.dart' show KeyEventResult;
 import 'key_fence.dart' show focusedController;
 import 'model.dart';
 
-/// Hold it to talk. It types nothing and is in no shortcut, so the microphone
-/// never opens by accident.
-const talkKey = LogicalKeyboardKey.f9;
+// The two USB function key ranges are contiguous within each range. Use
+// the physical position even if the layout calls F13 "Tools", for example.
+PhysicalKeyboardKey talkKey(int number) {
+  final first = number <= 12 ? PhysicalKeyboardKey.f1 : PhysicalKeyboardKey.f13;
+  return PhysicalKeyboardKey(first.usbHidUsage + (number - 1) % 12);
+}
 
 /// A snapshot for one press. Only the focused editor can own a composition.
 class KeyContext {
@@ -87,10 +90,11 @@ class KeyContext {
 }) {
   const handled = (result: KeyEventResult.handled, action: null);
   const ignored = (result: KeyEventResult.ignored, action: null);
-  final talking = talk && event.logicalKey == talkKey;
+  final key = talkKey(state.channelPrefs.talk.key);
+  final talking = talk && event.physicalKey == key;
   // Even a synthesized release must close the microphone.
   if (talking && event is KeyUpEvent) {
-    return (result: KeyEventResult.handled, action: const LetGo(talkKey));
+    return (result: KeyEventResult.handled, action: LetGo(key));
   }
   // Keep the original talk-key priority on other platforms.
   if (!talking || KeyContext._protectsTyping(keys.platform)) {
@@ -101,7 +105,8 @@ class KeyContext {
   if (keys.editor case final result?) return (result: result, action: null);
   if (talking) {
     if (event is! KeyDownEvent || event.synthesized) return handled;
-    return (result: KeyEventResult.handled, action: const HoldTalk(talkKey));
+    if (state.globalTalk || state.choosingTalk) return handled;
+    return (result: KeyEventResult.handled, action: HoldTalk.key(key));
   }
   if (!onTop) return ignored;
   final action = _shortcut(state, event, keys);

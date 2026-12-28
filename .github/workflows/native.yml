@@ -155,6 +155,7 @@ jobs:
         working-directory: app
         env:
           LALIA_MEDIA: ${{ matrix.media }}
+          LALIA_APP_MENU: "1"
           LALIA_PLUGINS_BESIDE: "1"
         run: |
           libs=${PWD%/app}/target/libs

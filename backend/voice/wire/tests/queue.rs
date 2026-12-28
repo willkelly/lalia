@@ -232,7 +232,11 @@ fn fragmented_writes_follow_live_seats_and_permissions_under_churn(tc: TestCase)
             }
             (7, _) => {
                 let (request, way) = (id(u64::from(step) + 1), Way::Hold);
-                let message = Message::Prepare { request, way };
+                let message = Message::Prepare {
+                    request,
+                    way,
+                    deadline_us: None,
+                };
                 out.control(Frame {
                     generation: g,
                     message,

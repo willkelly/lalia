@@ -504,12 +504,989 @@ impl Drop for World {
     }
 }
 
+#[cfg(feature = "highlight-trial")]
+#[path = "../../../experiments/highlights/consent.rs"]
+mod consent;
+#[cfg(any(feature = "desktop-extensions", feature = "highlight-trial"))]
+#[path = "../../../experiments/highlights/description.rs"]
+mod description;
+#[cfg(feature = "desktop-extensions")]
+#[path = "../../../experiments/highlights/review.rs"]
+mod review;
+
+#[cfg(any(feature = "desktop-extensions", feature = "highlight-trial"))]
+mod attachments {
+    use super::*;
+
+    pub(super) const FRIENDS: &str = include_str!("../../../experiments/highlights/friends.wat");
+    pub(super) const HEADER: &str = include_str!("../../release/vectors/friends.txt");
+
+    pub(super) fn send_package(
+        from: u64,
+        chat: &str,
+        path: &std::path::Path,
+        action: String,
+    ) -> FileKeyDto {
+        let draft = choose_file(from, chat.into(), path.to_str().unwrap().into(), false);
+        let files = looked(from, vec![draft.unwrap().unwrap()]).unwrap();
+        let sent = do_send_post(from, chat.into(), action, String::new(), None, files);
+        FileKeyDto {
+            chat_id_hex: chat.into(),
+            feature: FeatureDto::Chat,
+            item: sent.unwrap().item.unwrap(),
+            part: 0,
+        }
+    }
+
+    pub(super) fn save(
+        id: u64,
+        app: &mut App,
+        key: &FileKeyDto,
+        folder: &std::path::Path,
+    ) -> Vec<FileDto> {
+        use files::{SaveToDto, do_want_file};
+        let to = SaveToDto {
+            folder: folder.to_str().unwrap().into(),
+            is_own: false,
+        };
+        assert!(do_want_file(id, key.clone(), Some(to)).unwrap());
+        loop {
+            let frame = app.next().unwrap();
+            if let Some(files) = frame.files
+                && files
+                    .iter()
+                    .any(|f| f.key == *key && f.state == FileStateDto::Saved)
+            {
+                // The saved row can appear before the driver finishes
+                // the copy. Start inspection with the committed result.
+                wait(session_node(id).unwrap().files_rest()).unwrap();
+                *app = App::open(id);
+                return app.next().unwrap().files.unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "desktop-extensions")]
+    #[test]
+    fn passive_host_reviews_saved_cards_and_only_allows_removal() {
+        use extensions::{Panel, Slot};
+        use review::Confirmation;
+        use ring::digest::{SHA256, digest};
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let dir = profile.join("extensions");
+        let slot = dir.join("filter-friends.lalia");
+        let source = root.path().join("incoming.lalia");
+        fs::write(&source, [HEADER, FRIENDS].concat()).unwrap();
+        let session = create_profile(profile.to_str().unwrap().into(), NAME.into(), true).unwrap();
+        let id = session.session_id;
+        let chat = session.default_chat_id_hex;
+        let window = request(&chat, FeatureDto::Chat);
+        show_windows(id, 1, vec![window.clone()], vec![]).unwrap();
+        let key = send_package(id, &chat, &source, "send".into());
+        let folder = root.path().join("downloads");
+        fs::create_dir(&folder).unwrap();
+        let files = save(id, &mut App::open(id), &key, &folder);
+        let i = files.iter().position(|f| f.key == key).unwrap();
+        let page = read_window(id, &window).unwrap();
+        let row = rows(&page).iter().find(|r| r.id == key.item).unwrap();
+        assert!(!dir.exists());
+        let panel = Panel::open(id).unwrap();
+        assert!(Panel::open(id).is_err());
+        assert!(panel.inspect_saved(i, &files[i], row.changed - 1).is_err());
+        let original = [
+            include_bytes!("../../release/vectors/extension.txt").as_slice(),
+            b"\0asm\x0d\0\x01\0",
+        ]
+        .concat();
+        let saved = files[i].saved_path.as_ref().unwrap();
+        let bytes = fs::read(saved).unwrap();
+        let pin = |bytes: &[u8]| hex::encode(digest(&SHA256, bytes));
+        for installed in [false, true] {
+            if installed {
+                fs::write(&slot, &original).unwrap();
+            }
+            let button = panel.inspect_saved(i, &files[i], row.changed).unwrap();
+            assert_eq!(button.posted_by.as_ref().unwrap().author, row.author);
+            let text = review::attachment(&button);
+            assert!(text.contains(&format!("Posted by: {:?}", row.author)));
+            assert!(text.contains(&format!("Posting device: {}", row.author_device_hex)));
+            assert!(text.contains(HEADER.lines().next().unwrap()));
+            assert!(text.contains(&pin(&bytes)));
+            assert_eq!(text.contains("Different publisher key."), installed);
+            assert_eq!(text.contains(&pin(&original)), installed);
+            assert_eq!(button.current.is_some(), installed);
+            if let Some(old) = &button.current {
+                assert_ne!(old.pin, button.incoming.as_ref().unwrap().pin);
+                assert_ne!(old.publisher, button.incoming.as_ref().unwrap().publisher);
+                assert!(text.contains(&old.publisher));
+            }
+            let failure = panel.confirm(&button).unwrap_err();
+            assert!(failure.to_string().contains("Installation is disabled"));
+            assert!(panel.confirm(&button).is_err());
+            assert_eq!(slot.try_exists().unwrap(), installed);
+        }
+        assert_eq!(fs::read(&slot).unwrap(), original);
+        let status = panel.status().unwrap();
+        assert!(matches!(status.slots.as_slice(), [Slot::Installed(_)]));
+        assert!(review::listing(&status).contains("Installed — off: friends"));
+        let installed = &status.slots[0];
+        let remove = |panel: &Panel| Confirmation::open(panel, installed).unwrap().unwrap();
+        let changed = remove(&panel);
+        fs::write(&slot, &bytes).unwrap();
+        assert!(changed.confirm(&panel).is_err());
+        assert!(Confirmation::open(&panel, installed).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), bytes);
+        fs::write(&slot, &original).unwrap();
+        let old = remove(&panel);
+        let (text, label) = old.prompt();
+        assert_eq!(label, "Remove installed copy");
+        assert!(text.contains(&pin(&original)));
+        assert!(text.contains("post and saved attachment will stay"));
+        panel.revoke().unwrap();
+        assert!(old.confirm(&panel).is_err());
+        let superseded = remove(&panel);
+        panel.inspect_saved(i, &files[i], row.changed).unwrap();
+        assert!(superseded.confirm(&panel).is_err());
+        let dismissed = remove(&panel);
+        drop(panel);
+        let panel = Panel::open(id).unwrap();
+        assert!(dismissed.confirm(&panel).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), original);
+        let confirmed = remove(&panel);
+        confirmed.confirm(&panel).unwrap();
+        assert!(confirmed.confirm(&panel).is_err());
+        assert!(!slot.exists());
+        fs::write(&slot, b"broken").unwrap();
+        let broken = panel.status().unwrap();
+        let damaged = &broken.slots[0];
+        let discard = |panel: &Panel| Confirmation::open(panel, damaged).unwrap().unwrap();
+        let cancelled = discard(&panel);
+        panel.revoke().unwrap();
+        assert!(cancelled.confirm(&panel).is_err());
+        let earlier = discard(&panel);
+        let dismissed = discard(&panel);
+        assert!(earlier.confirm(&panel).is_err());
+        drop(panel);
+        let panel = Panel::open(id).unwrap();
+        assert!(dismissed.confirm(&panel).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), b"broken");
+        let damage = discard(&panel);
+        let (text, label) = damage.prompt();
+        assert_eq!(label, "Remove damaged slot");
+        assert!(text.contains("Damaged slot: friends (invalid package)"));
+        assert!(!text.contains("Publisher key"));
+        fs::write(&slot, b"different").unwrap();
+        assert!(damage.confirm(&panel).is_err());
+        assert_eq!(fs::read(&slot).unwrap(), b"different");
+        let confirmed = discard(&panel);
+        confirmed.confirm(&panel).unwrap();
+        assert!(confirmed.confirm(&panel).is_err());
+        assert!(!slot.exists());
+        fs::create_dir(&slot).unwrap();
+        let unavailable = panel.status().unwrap();
+        let entry = &unavailable.slots[0];
+        assert!(matches!(entry, Slot::Unavailable(_)));
+        assert!(Confirmation::open(&panel, entry).unwrap().is_none());
+        assert_eq!(fs::read(saved).unwrap(), bytes);
+        let after = read_window(id, &window).unwrap();
+        let kept = rows(&after).iter().find(|r| r.id == key.item).unwrap();
+        assert_eq!(kept.changed, row.changed);
+        stop_session(id).unwrap();
+        assert!(panel.status().is_err());
+        close_session(id).unwrap();
+    }
+}
+
+#[cfg(all(
+    feature = "highlight-trial",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+mod trial {
+    use super::attachments::{FRIENDS, HEADER, save, send_package};
+    use super::*;
+
+    fn begin(world: &World, guest: &str, raise: bool, suppress: bool) -> u64 {
+        let id = world.mine[0].as_ref().unwrap().id;
+        let grant = highlight::Grant {
+            chat: audience(&world.chats[0]),
+            raise,
+            suppress,
+        };
+        let worker = PathBuf::from(
+            std::env::var_os("LALIA_HIGHLIGHT_WORKER")
+                .expect("build the trial worker and set LALIA_HIGHLIGHT_WORKER"),
+        );
+        App::compare_highlights(id, &worker, &[(grant, guest.as_bytes())]).unwrap();
+        id
+    }
+
+    pub(super) fn observe(world: &World) {
+        let id = world.mine[0].as_ref().unwrap().id;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let film = highlight::Grant {
+            chat: audience(&world.chats[0]),
+            raise: true,
+            suppress: false,
+        };
+        let quiet = highlight::Grant {
+            raise: false,
+            suppress: true,
+            ..film
+        };
+        highlight::start_many(
+            id,
+            &worker,
+            &[
+                (film, FRIENDS.as_bytes()),
+                (
+                    quiet,
+                    include_bytes!("../../../experiments/highlights/quiet.wat"),
+                ),
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_saved_package_is_attributed_to_the_selected_post() {
+        use std::fs;
+
+        let mut w = World::new();
+        let id = w.mine[0].as_ref().unwrap().id;
+        let phone = w.mine[1].as_ref().unwrap().id;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let panel = extensions::Panel::open(id, &worker).unwrap();
+        let package = [HEADER, FRIENDS].concat();
+        let source = w._root.path().join("friends.lalia");
+        fs::write(&source, &package).unwrap();
+        let folder = w._root.path().join("downloads");
+        fs::create_dir(&folder).unwrap();
+
+        let posts = [(w.mira, 0), (phone, 1)].map(|(from, chat)| {
+            let chat = w.chats[chat].clone();
+            let key = send_package(from, &chat, &source, w.action());
+            let window = request(&chat, FeatureDto::Chat);
+            w.until(id, &window, |rows| {
+                rows.iter().any(|row| row.id == key.item)
+            });
+            let page = read_window(id, &window).unwrap();
+            let row = rows(&page).iter().find(|row| row.id == key.item).unwrap();
+            (key, row.clone())
+        });
+        let laptop = w.mine[0].as_mut().unwrap();
+        let [(channel_key, channel), (direct_key, direct)] = posts;
+        let files = save(id, &mut laptop.app, &channel_key, &folder);
+        let at =
+            |files: &[FileDto], key: &FileKeyDto| files.iter().position(|f| f.key == *key).unwrap();
+        let i = at(&files, &channel_key);
+        // The direct message names the same bytes, but has no saved copy yet.
+        let crossed = FileDto {
+            key: direct_key.clone(),
+            ..files[i].clone()
+        };
+        assert!(panel.inspect_saved(i, &crossed, direct.changed).is_err());
+        let files = save(id, &mut laptop.app, &direct_key, &folder);
+        let [i, j] = [&channel_key, &direct_key].map(|key| at(&files, key));
+        let [first, second] = [i, j].map(|index| files[index].clone());
+        assert_ne!(first.saved_path, second.saved_path);
+        assert_ne!(channel.author, direct.author);
+        assert_ne!(channel.author_device_hex, direct.author_device_hex);
+        assert!(panel.inspect_saved(j, &crossed, direct.changed).is_err());
+        assert!(panel.inspect_saved(j, &first, channel.changed).is_err());
+        let mut absent = first.clone();
+        absent.saved_path = None;
+        assert!(panel.inspect_saved(i, &absent, channel.changed).is_err());
+        assert!(panel.inspect_saved(i, &first, channel.changed - 1).is_err());
+        for change in [
+            |f: &mut FileDto| f.key.feature = FeatureDto::Notes,
+            |f: &mut FileDto| f.key.item.clear(),
+            |f: &mut FileDto| f.key.part += 1,
+            |f: &mut FileDto| f.state = FileStateDto::NoAccess,
+            |f: &mut FileDto| f.file.size += 1,
+            |f: &mut FileDto| f.file.hash_hex = "00".repeat(32),
+        ] {
+            let mut other = first.clone();
+            change(&mut other);
+            assert!(panel.inspect_saved(i, &other, channel.changed).is_err());
+        }
+
+        let path = PathBuf::from(first.saved_path.as_ref().unwrap());
+        assert!(panel.inspect(&path).unwrap().posted_by.is_none());
+        let inspect = |index, row: &ItemRowDto| {
+            let proposal = panel
+                .inspect_saved(index, &files[index], row.changed)
+                .unwrap();
+            let poster = proposal.posted_by.as_ref().unwrap();
+            assert_eq!(poster.author, row.author);
+            assert_eq!(poster.author_device_hex, row.author_device_hex);
+            proposal
+        };
+        let prior = inspect(i, &channel);
+        let mut replaced = package.as_bytes().to_vec();
+        *replaced.last_mut().unwrap() ^= 1;
+        fs::write(&path, replaced).unwrap();
+        assert!(panel.inspect_saved(i, &first, channel.changed).is_err());
+        assert!(panel.confirm(&prior).is_err());
+        fs::write(&path, &package).unwrap();
+        let installed = laptop.dir.join("extensions/filter-friends.lalia");
+        let valid = inspect(j, &direct);
+        let (text, button) = consent::review(&valid);
+        assert_eq!(button, Some("Check and install off"));
+        assert!(text.starts_with(&format!("Posted by: {:?}\n", direct.author)));
+        assert!(text.contains(&format!("Posting device: {}", direct.author_device_hex)));
+        assert!(text.contains("The poster may have forwarded this file."));
+        assert!(text.contains(HEADER.lines().next().unwrap()));
+        assert!(!text.contains("sender unknown"));
+        fs::remove_file(second.saved_path.unwrap()).unwrap();
+        panel.confirm(&valid).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), package.as_bytes());
+        let chat = &channel_key.chat_id_hex;
+        let action = w.action();
+        let withdrawn = do_withdraw_post(w.mira, chat.clone(), action, channel.id.clone()).unwrap();
+        assert_eq!(withdrawn.refusal, None);
+        w.until(id, &request(chat, FeatureDto::Chat), |rows| {
+            rows.iter()
+                .any(|row| row.id == channel.id && row.status == RowStatusDto::Deleted)
+        });
+        assert!(panel.inspect_saved(i, &first, channel.changed).is_err());
+        assert_eq!(fs::read(&path).unwrap(), package.as_bytes());
+        assert_eq!(fs::read(installed).unwrap(), package.as_bytes());
+
+        // Even a zero limit protects the most recently requested content.
+        let other = w._root.path().join("other.txt");
+        fs::write(&other, b"newer").unwrap();
+        let newer = send_package(w.mira, chat, &other, w.action());
+        w.until(id, &request(chat, FeatureDto::Chat), |rows| {
+            rows.iter().any(|row| row.id == newer.item)
+        });
+        save(id, &mut App::open(id), &newer, &folder);
+        // With both senders away, giving up the local blob then asking
+        // again leaves the saved name in the table during the fetch.
+        w.close(1);
+        close_session(w.mira).unwrap();
+        let node = session_node(id).unwrap();
+        wait(node.set_file_limit(Some(0))).unwrap();
+        wait(node.files_rest()).unwrap();
+        let row = || {
+            node.file_table()
+                .unwrap()
+                .into_iter()
+                .find(|r| hex::encode(&r.key.item) == direct_key.item)
+                .unwrap()
+        };
+        let previous = row();
+        assert_eq!(previous.bytes, lalia_node::Bytes::Gone);
+        assert!(node.saved_copy(&previous.key).unwrap().is_some());
+        assert!(files::do_want_file(id, direct_key.clone(), None).unwrap());
+        let fetching = row();
+        assert_eq!(fetching.bytes, lalia_node::Bytes::Wanted);
+        assert_eq!(fetching.save, previous.save);
+        assert!(
+            node.saved_copy(&fetching.key).unwrap().is_none(),
+            "fetching file reported as saved"
+        );
+    }
+
+    #[test]
+    fn a_saved_file_outlives_permission_to_inspect_the_post() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let dir = |name: &str| root.path().join(name).to_str().unwrap().to_owned();
+        let id = create_profile(dir("one"), NAME.into(), true)
+            .unwrap()
+            .session_id;
+        let members = ["two", "three"].map(|name| {
+            let join =
+                prepare_join(dir(name), name.into(), None, export_join(id).unwrap()).unwrap();
+            let member = join.member_id_hex.clone();
+            admit_member_device(id, join).unwrap();
+            member
+        });
+        let chat = do_create_dm(id, members.into()).unwrap().dm_id_hex;
+        let window = request(&chat, FeatureDto::Chat);
+        show_windows(id, 1, vec![window.clone()], vec![]).unwrap();
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let panel = extensions::Panel::open(id, &worker).unwrap();
+        let source = root.path().join("friends.lalia");
+        fs::write(&source, [HEADER, FRIENDS].concat()).unwrap();
+        session_node(id).unwrap().set_files_stay(false);
+        let key = send_package(id, &chat, &source, "send".into());
+        let folder = root.path().join("downloads");
+        fs::create_dir(&folder).unwrap();
+        let files = save(id, &mut App::open(id), &key, &folder);
+        let (i, file) = files
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.key == key)
+            .unwrap();
+        let page = read_window(id, &window).unwrap();
+        let changed = rows(&page)
+            .iter()
+            .find(|row| row.id == key.item)
+            .unwrap()
+            .changed;
+        // Collection asks what to keep, even when nothing changed. Its
+        // wakeups must not make a saved post impossible to inspect.
+        let old = App::inspect_during_read(&panel, i, file, changed, || {
+            wait(session_node(id).unwrap().files_rest()).unwrap();
+        })
+        .expect("unchanged saved post after collection");
+        let node = session_node(id).unwrap();
+        let native = node
+            .file_table()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.key.chat == audience(&chat) && hex::encode(&r.key.item) == key.item)
+            .unwrap()
+            .key;
+        let saved = || node.saved_copy(&native).unwrap().unwrap();
+        let prior = saved();
+        let rights = node.watch_access().unwrap();
+        fs::remove_file(&prior.path).unwrap();
+        assert!(prior.current());
+        let renewed = save(id, &mut App::open(id), &key, &folder);
+        assert_eq!(&renewed[i], file);
+        let fresh = saved();
+        assert_eq!(prior.path, fresh.path);
+        assert_eq!(prior.file, fresh.file);
+        assert!(fresh.current() && rights.current());
+        assert!(!prior.current(), "same key and path revived saved copy");
+        assert!(panel.confirm(&old).is_err(), "confirmed a recreated copy");
+        let old = panel.inspect_saved(i, file, changed).unwrap();
+        let mut left = false;
+        let late = App::inspect_during_read(&panel, i, file, changed, || {
+            do_leave_dm(id, chat).unwrap();
+            left = true;
+        });
+        assert!(left && late.is_err(), "offered a post after access ended");
+        assert!(panel.inspect_saved(i, file, changed).is_err());
+        assert!(panel.confirm(&old).is_err());
+        assert!(
+            panel
+                .inspect(std::path::Path::new(file.saved_path.as_ref().unwrap()))
+                .unwrap()
+                .posted_by
+                .is_none()
+        );
+        drop(node);
+        close_session(id).unwrap();
+    }
+
+    #[test]
+    fn access_loss_and_writer_stop_expire_held_reviews() {
+        let root = tempfile::tempdir().unwrap();
+        let session = create_profile(
+            root.path().join("one").to_str().unwrap().into(),
+            NAME.into(),
+            true,
+        )
+        .unwrap();
+        let id = session.session_id;
+        let node = session_node(id).unwrap();
+        let chat = audience(&session.default_chat_id_hex);
+        let member = MemberId::from_bytes(bytes(&session.member_id_hex));
+        let members = |members| {
+            administer_session(
+                id,
+                lalia_node::TypedRosterRequest::SetChannelMembers {
+                    audience_id: chat,
+                    members,
+                },
+            )
+            .unwrap();
+        };
+        let reads = || node.trust().unwrap().rights(node.device_id(), chat).reads;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let panel = extensions::Panel::open(id, &worker).unwrap();
+        let source = root.path().join("friends.lalia");
+        std::fs::write(&source, [HEADER, FRIENDS].concat()).unwrap();
+        panel.confirm(&panel.inspect(&source).unwrap()).unwrap();
+        let ask = || panel.permission(chat, &["friends"]).unwrap();
+        let button = ask();
+        let before = node.watch_access().unwrap();
+        assert!(before.current() && reads());
+        members(vec![]);
+        assert!(!reads());
+        members(vec![member]);
+        assert!(reads());
+        assert!(!before.current(), "restored read rights revived watch");
+        assert!(panel.approve(&button).is_err());
+        panel.approve(&ask()).unwrap();
+        node.set_files_stay(false);
+        let window = request(&session.default_chat_id_hex, FeatureDto::Chat);
+        show_windows(id, 1, vec![window.clone()], vec![]).unwrap();
+        let key = send_package(id, &session.default_chat_id_hex, &source, "send".into());
+        let folder = root.path().join("downloads");
+        std::fs::create_dir(&folder).unwrap();
+        let cards = save(id, &mut App::open(id), &key, &folder);
+        assert!(
+            panel.approved().unwrap().is_some(),
+            "file transfer cancelled access"
+        );
+        members(vec![]);
+        members(vec![member]);
+        assert!(
+            panel.approved().is_err(),
+            "restored read rights revived approval"
+        );
+        assert!(panel.approved().unwrap().is_none());
+        let i = cards.iter().position(|f| f.key == key).unwrap();
+        let page = read_window(id, &window).unwrap();
+        let row = rows(&page).iter().find(|r| r.id == key.item).unwrap();
+        let held = panel.inspect_saved(i, &cards[i], row.changed).unwrap();
+        let last = node.watch_access().unwrap();
+        assert!(last.current());
+        let mut listening = std::pin::pin!(last.invalidated());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(listening.as_mut().poll(&mut cx).is_pending());
+        wait(node.stop()).unwrap();
+        assert!(panel.confirm(&held).is_err(), "confirmed after writer stop");
+        assert!(!last.current(), "watch survived writer stop");
+        assert!(
+            listening.as_mut().poll(&mut cx).is_ready(),
+            "stop missed by waiter"
+        );
+        drop(node);
+        close_session(id).unwrap();
+    }
+
+    #[test]
+    fn independent_providers_and_new_boundary_after_revocation() {
+        let mut w = World::new();
+        w.look(0);
+        let id = w.mine[0].as_ref().unwrap().id;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        // A joined device cannot use the developer founder's panel,
+        // even when it belongs to the same member.
+        let phone = w.mine[1].as_ref().unwrap();
+        assert!(extensions::Panel::open(phone.id, &worker).is_err());
+        assert!(!phone.dir.join("extensions").exists());
+        let raise = highlight::Grant {
+            chat: audience(&w.chats[0]),
+            raise: true,
+            suppress: false,
+        };
+        let suppress = highlight::Grant {
+            raise: false,
+            suppress: true,
+            ..raise
+        };
+        let other = highlight::Grant {
+            chat: audience(&w.chats[1]),
+            ..raise
+        };
+        let film = (raise, FRIENDS.as_bytes());
+        let quiet = FRIENDS.replace("(i32.const 3))", "(i32.const 1))");
+        let veto = (suppress, quiet.as_bytes());
+        let trap = FRIENDS.replace("(block $done", "unreachable (block $done");
+        let start =
+            |bindings: &[(highlight::Grant, &[u8])]| App::compare_highlights(id, &worker, bindings);
+        assert!(start(&[film, (other, film.1)]).is_err());
+        assert!(start(&[film; highlight::MAX_FILTERS + 1]).is_err());
+        assert!(start(&[film, (suppress, b"invalid")]).is_err());
+        start(&[film]).unwrap();
+        w.post(w.mira, 0, ("old film", false), Way::Plain);
+        w.settle();
+        highlight::revoke(id).unwrap();
+        assert!(highlight::finish(id).is_err());
+        for pair in [[film, veto], [veto, film]] {
+            start(&pair).unwrap();
+            w.post(w.mira, 0, ("@will test film", true), Way::Plain);
+            w.settle();
+            w.look(0);
+            let r = highlight::finish(id).unwrap();
+            assert_eq!(
+                (r.compared, r.suppressed, r.highlighted),
+                (1, 1, 0),
+                "{r:?}"
+            );
+            assert_eq!(r.providers.iter().map(|p| p.highlighted).sum::<usize>(), 1);
+        }
+        start(&[(suppress, trap.as_bytes()), film]).unwrap();
+        for _ in 0..4 {
+            w.post(w.mira, 0, ("film", false), Way::Plain);
+        }
+        w.settle();
+        w.look(0);
+        let r = highlight::finish(id).unwrap();
+        // A missing veto blocks extra interruptions until that binding
+        // pauses. The other provider sees exactly the same four posts.
+        assert_eq!((r.compared, r.raised, r.highlighted), (4, 1, 1), "{r:?}");
+        assert_eq!(r.providers[0].failed, 3);
+        assert!(r.providers[0].paused);
+        assert!(!r.providers[0].timed_out);
+        assert_eq!(r.providers[1].highlighted, 4);
+    }
+
+    #[hegel::test(test_cases = 8, suppress_health_check = [HealthCheck::TooSlow])]
+    fn an_old_decision_never_controls_a_new_selection(tc: TestCase) {
+        use consent::Step::{Approve, Start};
+        let root = tempfile::tempdir().unwrap();
+        let session = create_profile(
+            root.path().join("one").to_str().unwrap().into(),
+            NAME.into(),
+            true,
+        )
+        .unwrap();
+        let id = session.session_id;
+        let chat = audience(&session.default_chat_id_hex);
+        let member = MemberId::from_bytes(bytes(&session.member_id_hex));
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let open = || extensions::Panel::open(id, &worker).unwrap();
+        let mut panel = open();
+        let source = root.path().join("friends.lalia");
+        std::fs::write(&source, [HEADER, FRIENDS].concat()).unwrap();
+        panel.confirm(&panel.inspect(&source).unwrap()).unwrap();
+        let mut actions = vec![0, 1, 2, 3, 4];
+        let mut previous = Vec::new();
+        while !actions.is_empty() {
+            let choice = tc.draw(gs::integers::<usize>().max_value(actions.len() - 1));
+            let request = panel.permission(chat, &["friends"]).unwrap();
+            let (shown, button) = Approve.prompt(&request);
+            assert!(button.is_some());
+            if tc.draw(gs::booleans()) {
+                panel.approve(&request).unwrap();
+                let approved = panel.approved().unwrap().unwrap();
+                assert_eq!(Start.prompt(&approved).0, shown);
+                assert!(highlight::finish(id).is_err(), "approval started a worker");
+            }
+            previous.push(request);
+            let action = actions.swap_remove(choice);
+            match action {
+                0 => panel.revoke().unwrap(),
+                1 => {
+                    drop(panel);
+                    panel = open();
+                }
+                2 => {
+                    let same = panel.inspect(&source).unwrap();
+                    assert_eq!(consent::review(&same).1, Some("Check and replace off"));
+                    panel.confirm(&same).unwrap();
+                }
+                3 => {
+                    for members in [vec![], vec![member]] {
+                        administer_session(
+                            id,
+                            lalia_node::TypedRosterRequest::SetChannelMembers {
+                                audience_id: chat,
+                                members,
+                            },
+                        )
+                        .unwrap();
+                    }
+                }
+                _ => {} // The next permission request itself supersedes this one.
+            }
+            if action != 4 {
+                let last = previous.last().unwrap();
+                assert!(panel.approve(last).is_err(), "revived pending decision");
+                assert!(panel.enable(last).is_err(), "revived previous approval");
+                assert!(panel.approved().unwrap().is_none());
+            }
+            let next = panel.permission(chat, &["friends"]).unwrap();
+            assert_eq!(Approve.prompt(&next).0, shown);
+            for old in &previous {
+                assert!(panel.approve(old).is_err(), "old decision was accepted");
+            }
+            panel.approve(&next).unwrap();
+            for old in &previous {
+                assert!(panel.enable(old).is_err(), "old decision started a worker");
+            }
+            let fresh = panel.approved().unwrap().unwrap();
+            assert_eq!(Start.prompt(&fresh).0, shown);
+            previous.push(next);
+        }
+        drop(panel);
+        close_session(id).unwrap();
+    }
+
+    #[test]
+    fn removing_another_slot_keeps_the_approved_worker() {
+        use std::fs;
+
+        let mut w = World::new();
+        w.choose(0, 0, Some(AlertLevelDto::Mentions));
+        w.settle();
+        let laptop = w.mine[0].as_ref().unwrap();
+        let id = laptop.id;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let panel = extensions::Panel::open(id, &worker).unwrap();
+        let source = w._root.path().join("friends.lalia");
+        fs::write(&source, [HEADER, FRIENDS].concat()).unwrap();
+        panel.confirm(&panel.inspect(&source).unwrap()).unwrap();
+        let chat = audience(&w.chats[0]);
+        let approve = || {
+            let button = panel.permission(chat, &["friends"]).unwrap();
+            panel.approve(&button).unwrap();
+            button
+        };
+        let button = approve();
+        let dir = laptop.dir.join("extensions");
+        let other = dir.join("filter-other.lalia");
+        // A misplaced copy has the same signed name as the running one.
+        // Only the confirmed slot identifies the worker to stop.
+        fs::copy(&source, &other).unwrap();
+        let remove = panel.damaged_removal("other").unwrap();
+        assert_eq!(remove.reason, extensions::Damage::WrongSlot);
+        App::compare_installed(&panel, &button, || {}).unwrap();
+        fs::write(&other, b"changed").unwrap();
+        assert!(panel.confirm_damaged(&remove).is_err());
+        assert!(
+            panel.approved().unwrap().is_some(),
+            "failed removal revoked another permission"
+        );
+        fs::copy(&source, &other).unwrap();
+        let fresh = panel.damaged_removal("other").unwrap();
+        assert!(panel.confirm_damaged(&remove).is_err());
+        panel.confirm_damaged(&fresh).unwrap();
+        assert!(!other.try_exists().unwrap());
+        assert_eq!(panel.approved().unwrap().unwrap().copies, button.copies);
+        assert!(panel.enable(&button).is_err());
+        w.post(w.mira, 0, ("next film", false), Way::Plain);
+        w.settle();
+        w.look(0);
+        let r = highlight::finish(id).unwrap();
+        assert_eq!(
+            (r.compared, r.highlighted, r.failed, r.skipped),
+            (1, 1, 0, 0)
+        );
+        highlight::revoke(id).unwrap();
+        assert!(
+            panel.approved().unwrap().is_none(),
+            "revoked grant survived"
+        );
+
+        // A failed removal of the running slot must do the opposite.
+        let next = approve();
+        App::compare_installed(&panel, &next, || {}).unwrap();
+        let slot = dir.join("filter-friends.lalia");
+        fs::write(&slot, b"damaged").unwrap();
+        let remove = panel.damaged_removal("friends").unwrap();
+        fs::copy(&source, &slot).unwrap();
+        assert!(panel.confirm_damaged(&remove).is_err());
+        assert!(panel.approved().unwrap().is_none());
+        assert!(highlight::finish(id).is_err());
+        assert!(panel.enable(&next).is_err());
+
+        // The worker can outlive a file removed outside the library.
+        let last = approve();
+        App::compare_installed(&panel, &last, || {}).unwrap();
+        fs::remove_file(&slot).unwrap();
+        let install = panel.inspect(&source).unwrap();
+        assert!(install.current.is_none());
+        let (text, action) = consent::review(&install);
+        assert_eq!(action, Some("Check and install off"));
+        assert!(text.contains("Installing does not turn it on."));
+        panel.confirm(&install).unwrap();
+        assert!(highlight::finish(id).is_err());
+        assert!(panel.approved().unwrap().is_none());
+        assert!(panel.enable(&last).is_err());
+    }
+
+    #[test]
+    fn installed_comparison_sees_only_new_silent_channel_posts() {
+        use consent::Step::{Approve, Start};
+        use ring::digest::{SHA256, digest};
+        let mut w = World::new();
+        let id = w.mine[0].as_ref().unwrap().id;
+        let worker = PathBuf::from(std::env::var_os("LALIA_HIGHLIGHT_WORKER").unwrap());
+        let panel = extensions::Panel::open(id, &worker).unwrap();
+        let source = w._root.path().join("friends.lalia");
+        let package = [HEADER, FRIENDS].concat();
+        let pin = hex::encode(digest(&SHA256, package.as_bytes()));
+        std::fs::write(&source, package).unwrap();
+        let install = panel.inspect(&source).unwrap();
+        let (local, action) = consent::review(&install);
+        assert_eq!(action, Some("Check and install off"));
+        assert!(local.starts_with("Local file, sender unknown.\n"));
+        assert!(local.contains(&pin));
+        panel.confirm(&install).unwrap();
+        assert!(panel.approved().unwrap().is_none());
+        let button = panel
+            .permission(audience(&w.chats[0]), &["friends"])
+            .unwrap();
+        let (question, action) = Approve.prompt(&button);
+        assert_eq!(action, Some("Approve for this dialog without starting"));
+        assert!(question.starts_with(&format!("Chat: {}\nFilter: friends\n", w.chats[0])));
+        assert!(question.contains(HEADER.lines().next().unwrap()));
+        assert!(question.contains(&pin));
+        // A modified handle can still be inspected. Only the supplied
+        // package by itself ever gets a button on either screen.
+        let mut altered = button.clone();
+        let mut extra = altered.copies[0].clone();
+        extra.name = "another".into();
+        extra.pin[31] ^= 1;
+        altered.copies.push(extra);
+        for step in [Approve, Start] {
+            let (text, action) = step.prompt(&altered);
+            assert_eq!(action, None);
+            assert!(text.starts_with(&format!("Chat: {}\nFilter: friends\n", w.chats[0])));
+            assert!(text.contains(&format!("Package SHA-256: {pin}\nFilter: another\n")));
+        }
+        assert!(panel.enable(&button).is_err());
+        panel.approve(&button).unwrap();
+        assert!(highlight::finish(id).is_err());
+        let stopped = panel.approved().unwrap().unwrap();
+        assert_eq!(Start.prompt(&stopped).0, question);
+        let replace = panel.inspect(&source).unwrap();
+        assert_eq!(consent::review(&replace).1, Some("Check and replace off"));
+        panel.confirm(&replace).unwrap();
+        assert!(panel.approved().unwrap().is_none());
+        let button = panel
+            .permission(audience(&w.chats[0]), &["friends"])
+            .unwrap();
+        panel.approve(&button).unwrap();
+        assert!(panel.enable(&stopped).is_err(), "same bytes revived grant");
+        w.choose(0, 0, Some(AlertLevelDto::Mentions));
+        w.post(w.mira, 0, ("before enable film", false), Way::Plain);
+        w.settle();
+        let slot = w.mine[0]
+            .as_ref()
+            .unwrap()
+            .dir
+            .join("extensions/filter-friends.lalia");
+        let mut compiled = false;
+        let result = App::compare_installed(&panel, &button, || {
+            compiled = true;
+            std::fs::write(&slot, b"changed").unwrap();
+        });
+        assert!(compiled && result.is_err(), "launched after slot changed");
+        assert!(highlight::finish(id).is_err());
+        assert!(panel.approved().unwrap().is_none());
+        std::fs::copy(&source, &slot).unwrap();
+        let button = panel
+            .permission(audience(&w.chats[0]), &["friends"])
+            .unwrap();
+        assert_eq!(Approve.prompt(&button).0, question);
+        panel.approve(&button).unwrap();
+        let button = panel.approved().unwrap().unwrap();
+        let (start, action) = Start.prompt(&button);
+        assert_eq!(action, Some("Start comparison"));
+        assert_eq!(start, question);
+        let mut during = false;
+        App::compare_installed(&panel, &button, || {
+            w.post(w.mira, 0, ("during startup film", false), Way::Plain);
+            w.settle();
+            during = true;
+        })
+        .unwrap();
+        assert!(during);
+        w.look(0);
+        w.post(w.mira, 1, ("private film", false), Way::Plain);
+        w.post(w.mira, 0, ("film night", false), Way::Plain);
+        w.post(w.mira, 0, ("@will test film", true), Way::Plain);
+        w.post(w.mira, 0, ("reply film", false), Way::Answer(0));
+        w.settle();
+        w.look(0);
+        let r = highlight::finish(id).unwrap();
+        assert_eq!((r.compared, r.highlighted, r.failed), (1, 1, 0), "{r:?}");
+        assert_eq!(r.skipped, 2, "only the native mention and reply: {r:?}");
+        assert_eq!((r.native_alerts, r.suppressed), (0, 0));
+        panel.revoke().unwrap();
+        assert_eq!(
+            consent::result(&r),
+            "Posts compared: 1. Suggested marks: 1. Skipped: 2. Failed: 0. Any filter paused: false.\
+             \nFilter 1: 0 failures. Paused: false."
+        );
+        assert!(panel.approved().unwrap().is_none());
+        assert!(panel.enable(&button).is_err());
+        for (chat, level) in [(0, AlertLevelDto::Everything), (1, AlertLevelDto::Mentions)] {
+            w.choose(0, chat, Some(level));
+            w.settle();
+            let button = panel
+                .permission(audience(&w.chats[chat]), &["friends"])
+                .unwrap();
+            panel.approve(&button).unwrap();
+            App::compare_installed(&panel, &button, || {}).unwrap();
+            w.post(w.mira, chat, ("ineligible film", false), Way::Plain);
+            w.settle();
+            w.look(0);
+            let r = highlight::finish(id).unwrap();
+            assert_eq!((r.compared, r.failed, r.skipped), (0, 0, 0), "{r:?}");
+            panel.revoke().unwrap();
+        }
+    }
+
+    #[test]
+    fn only_new_eligible_posts_in_the_granted_chat() {
+        let mut w = World::new();
+        w.post(w.mira, 0, ("old film", false), Way::Plain);
+        w.settle();
+        let id = begin(&w, FRIENDS, true, false);
+        w.look(0);
+        w.show(0, Some(0));
+        w.post(w.mira, 0, ("focused film", false), Way::Plain);
+        w.settle();
+        w.look(0);
+        w.show(0, None);
+        w.choose(0, 0, Some(AlertLevelDto::Nothing));
+        w.post(w.mira, 0, ("muted film", false), Way::Plain);
+        w.settle();
+        w.look(0);
+        w.choose(0, 0, Some(AlertLevelDto::Mentions));
+        w.post(w.mira, 1, ("private film", false), Way::Plain);
+        w.post(w.mira, 0, ("||film||", false), Way::Plain);
+        w.post(w.mira, 0, ("film tonight?", false), Way::Plain);
+        w.post(w.mira, 0, ("@will test", true), Way::Plain);
+        w.settle();
+        // The independent native model checks the actual frames and rings.
+        w.look(0);
+        let r = highlight::finish(id).unwrap();
+        assert_eq!((r.compared, r.skipped, r.failed), (2, 1, 0), "{r:?}");
+        assert_eq!((r.native_alerts, r.raised, r.highlighted), (1, 1, 1));
+        assert_eq!(r.suppressed, 0);
+        assert!(!r.paused);
+    }
+
+    #[test]
+    fn trapping_guest_cannot_silence_a_mention() {
+        let mut w = World::new();
+        w.look(0);
+        let guest = FRIENDS.replace("(block $done", "unreachable (block $done");
+        let id = begin(&w, &guest, true, true);
+        w.post(w.mira, 0, ("@will test film", true), Way::Plain);
+        w.settle();
+        w.look(0);
+        let r = highlight::finish(id).unwrap();
+        assert_eq!((r.compared, r.failed, r.skipped), (0, 1, 0), "{r:?}");
+    }
+
+    #[test]
+    fn suppression_is_advisory_and_needs_its_own_grant() {
+        let mut w = World::new();
+        w.look(0);
+        let guest = FRIENDS.replace("(i32.const 3))", "(i32.const 1))");
+        for allow in [true, false] {
+            let id = begin(&w, &guest, true, allow);
+            for _ in 0..4 {
+                w.post(w.mira, 0, ("@will test film", true), Way::Plain);
+            }
+            w.settle();
+            w.look(0);
+            let r = highlight::finish(id).unwrap();
+            assert_eq!(r.paused, !allow, "{r:?}");
+            if allow {
+                assert_eq!((r.native_alerts, r.suppressed, r.failed), (4, 4, 0));
+            } else {
+                assert_eq!((r.suppressed, r.failed, r.skipped), (0, 3, 1));
+            }
+        }
+    }
+}
+
 // Each case opens three whole profiles. Their time says nothing about the
 // draws.
 #[hegel::test(test_cases = 40, suppress_health_check = [HealthCheck::TooSlow])]
 fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
     eprintln!("alerts begin");
     let mut w = World::new();
+    #[cfg(all(
+        feature = "highlight-trial",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    trial::observe(&w);
     for _ in 0..pick(&tc, 24) + 4 {
         let (at, chat) = (pick(&tc, 2), pick(&tc, 2));
         let open = w.mine[at].is_ok();
@@ -520,7 +1497,7 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                 let of_chat = (0..w.posts.len()).filter(|&n| w.posts[n].chat == chat);
                 let of_chat: Vec<_> = of_chat.collect();
                 let text = [
-                    ("hello", false),
+                    ("hello film", false),
                     ("Hi @will TEST, come", true),
                     ("@will testing", false),
                     ("a@will test b", false),

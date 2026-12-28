@@ -54,6 +54,41 @@ async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
 }
 
 #[tokio::test]
+async fn a_queued_stop_wakes_access_waiters_even_if_the_caller_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(&dir.path().join("store.db")).await;
+    node.files_ready().await.unwrap();
+    node.files_rest().await.unwrap();
+    let access = node.watch_access().unwrap();
+    let mut waiting = pin!(access.invalidated());
+    assert!(
+        poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    // Poll and drop on the single node thread. The writer cannot take
+    // the queued input until this turn ends.
+    let caller = node.clone();
+    node.tasks
+        .node(async move {
+            let mut stop = pin!(caller.stop());
+            assert!(
+                poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+        })
+        .await
+        .unwrap();
+    // The following input can only be refused once the stop has run.
+    assert!(node.barrier().await.is_err());
+    assert!(!access.current());
+    let answer = poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await;
+    assert!(answer.is_ready(), "cancelled stop left the waiter asleep");
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_test_that_waits_for_files_of_a_closed_node_hears_of_it() {
     let dir = tempfile::tempdir().unwrap();
     let node = open(&dir.path().join("store.db")).await;

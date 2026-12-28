@@ -1,4 +1,4 @@
-//! Two devices change the same item of every feature while they are apart.
+//! Two devices change the same item of every writable feature while apart.
 //! Neither has seen the other's change, so both get the same stamp.
 use super::*;
 use features::Pick;
@@ -62,6 +62,31 @@ impl History {
                     break;
                 }
             }
+        }
+        // Keep all the later writer draws above. A child can come from
+        // another person even before their device receives the root.
+        if r != Personal && pick.next(4) == 0 {
+            let author = profile::fixture_author(id(self.peers[i].seed));
+            let mut writer = i;
+            if pick.next(2) == 0
+                && let Some(j) = self.peers.iter().position(|p| {
+                    p.model.writes(r, p.seed) && profile::fixture_author(id(p.seed)) != author
+                })
+            {
+                writer = j;
+            }
+            // Each payload already has its time when the command clamps
+            // the import. Keep the tie within both writers' clocks.
+            let now = self.peers[i].now.min(self.peers[writer].now);
+            let mut op = features::AppWrite {
+                root: None,
+                stamp: features::app_stamp(now),
+                size: 16,
+                shape: features::Shape::Plain,
+            };
+            op.root = Some(self.send_app(i, r, op, totals).await);
+            op.shape = features::Shape::Ignorable;
+            self.send_app(writer, r, op, totals).await;
         }
     }
 

@@ -19,12 +19,19 @@
 
 # Features that are off by default and that a suite turns on.
 # The tests of lalia-screen turn on its invented pictures themselves.
-features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn"]
+features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn", "lalia-api/highlight-trial", "lalia-api/desktop-extensions", "lalia-api/installed-extensions"]
+
+# Separate desktop experiment. Keep Wasmtime out of the normal Rust suite.
+[suite.highlights]
+command = "python3 -B experiments/highlights/check.py"
+files = ["experiments/highlights/src/linux.rs", "experiments/highlights/tests/guest.rs", "experiments/highlights/tests/marks.rs", "experiments/highlights/tests/session.rs", "experiments/highlights/tests/stopping.rs", "experiments/highlights/review.rs", "experiments/highlights/consent.rs", "experiments/highlights/test_kit.py", "experiments/highlights/test_linux.py"]
+passed = 71
+skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 410
+passed = 431
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -36,7 +43,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 235
+passed = 246
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -49,7 +56,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 204
+passed = 267
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO
@@ -66,7 +73,7 @@ skipped = 0
 # Needs libopus: the shell of desktop.scm has it.
 [suite.voice]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-voice --features opus"
-passed = 87
+passed = 97
 skipped = 0
 
 # The Linux pack's check_voice, after its release build or `tool/linux-build flutter release`
@@ -103,8 +110,8 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded test
 """
 files = ["app/test/*_test.dart"]
-passed = 1699
-skipped = 2
+passed = 1788
+skipped = 3
 
 # PYTHON has bridge/requirements-test.txt.
 [suite.bridge]
@@ -120,33 +127,52 @@ files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetc
 passed = 67
 skipped = 2
 
-# LALIA_OLD_PROGRAM names the kept trial_peer of the first version (doc/design/two-versions.md).
+# LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).
 # Every step of both ways round counts. 0264c7482 does not know polls, notes and files at a post: skipped before its update.
 [suite.versions]
-command = "cargo build --offline --locked --release -p lalia-api --features convert --example trial_peer --example convert_profile && python3 -B tool/two-computer-trial.py --programs ${LALIA_OLD_PROGRAM:?the kept trial_peer of the first version} ${CARGO_TARGET_DIR:-$PWD/target}/release/examples/trial_peer --seed 145"
-passed = 18
+command = """
+cargo build --offline --locked --release -p lalia-api --features convert --example trial_peer --example convert_profile &&
+cargo build --offline --locked --release -p lalia-screen --bin lalia-share --features drawn &&
+python3 -B tool/two-computer-trial.py --kept "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release" --seed 145
+"""
+passed = 108
 skipped = 6
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.
 [suite.cloudflare]
 command = "cd cloudflare && node --test"
 files = ["cloudflare/*.test.mjs"]
-passed = 71
+passed = 73
 skipped = 0
 
 # FLUTTER_ENGINE names the engine folder of a Flutter SDK. Needs docker and the image of
 # tool/linux-runner/Dockerfile. It counts the files that the compiler of the download reads.
 [suite.runner]
 command = "tool/linux-runner/check.sh"
-passed = 7
+passed = 23
 skipped = 0
 
 # In `guix shell -m manifest.scm glib dbus pkg-config`. It starts a message bus of its own
 # and loads a scripted sound library, so it shows and plays nothing.
 [suite.notifier]
-command = "t=$(mktemp -d) && trap 'rm -r \"$t\"' EXIT && cd app/linux/runner && g++ -std=c++17 -shared -fPIC -pthread chime_test_pulse.cc -o $t/pulse.so && g++ -std=c++17 -pthread notifier_test.cc notifier.cc chime.cc -o $t/check $(pkg-config --cflags --libs gio-2.0) -ldl && $t/check $t/pulse.so"
-files = ["app/linux/runner/notifier_test.cc"]
-passed = 3
+command = '''
+set -e
+t=$(mktemp -d)
+trap 'rm -r "$t"' EXIT
+cd app/linux/runner
+g++ -std=c++17 -shared -fPIC -pthread chime_test_pulse.cc -o "$t/pulse.so"
+g++ -std=c++17 -pthread notifier_test.cc notifier.cc chime.cc -o "$t/check" $(pkg-config --cflags --libs gio-2.0) -ldl
+"$t/check" "$t/pulse.so"
+g++ -std=c++17 -Wall -Werror '-DAPPLICATION_ID="org.lalia.lalia"' app_menu_test.cc app_menu.cc -o "$t/menu" $(pkg-config --cflags --libs glib-2.0)
+"$t/menu"
+echo '# pass 1'
+g++ -std=c++17 -Wall -Werror '-DAPPLICATION_ID="org.lalia.lalia"' talk_portal_test.cc talk_portal.cc -o "$t/portal" $(pkg-config --cflags --libs gio-2.0)
+"$t/portal"
+echo '# pass 1'
+'''
+files = ["app/linux/runner/notifier_test.cc", "app/linux/runner/app_menu_test.cc",
+         "app/linux/runner/talk_portal_test.cc"]
+passed = 5
 skipped = 0
 
 # In the shell of desktop.scm. The stretcher of the film's sound, and the lock that holds

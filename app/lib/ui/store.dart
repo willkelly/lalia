@@ -6,6 +6,13 @@ import 'dart:math' show min;
 import 'package:flutter/foundation.dart';
 
 import '../core/core.dart';
+import '../core/extensions.dart';
+import '../core/frb/api/extension_window.dart'
+    show
+        ExtensionChoicesDto,
+        ExtensionCopyDto,
+        ExtensionFailureDto,
+        ExtensionRunDto;
 import '../core/frb/api/folders.dart' show FileChangeDto, FolderFileDto;
 import '../core/line_core.dart';
 import '../core/links.dart' show mentionedWriters;
@@ -15,6 +22,7 @@ import '../core/player_device.dart';
 import '../core/protocol.dart';
 import '../core/search.dart';
 import '../core/shared_folders.dart';
+import '../core/talk_portal.dart';
 import '../core/voice.dart';
 import 'account.dart';
 import 'calendar_time.dart';
@@ -35,6 +43,8 @@ import 'player_channel.dart' show LocalSound;
 import 'watch.dart';
 
 part 'store_drafts.dart';
+part 'store_extensions.dart';
+part 'store_talk.dart';
 
 /// Holds the current [UiState], feeds it events and carries out the
 /// effects [step] asks for.  This is the only impure part of the UI
@@ -51,6 +61,7 @@ class Store extends ChangeNotifier {
     this.player,
     this.filmLog,
     SessionDrafts? drafts,
+    TalkPortal? talkPortal,
   }) : klipy = klipy ?? Klipy.fromEnvironment(),
        _displayOnly = false,
        _state = UiState(
@@ -60,9 +71,13 @@ class Store extends ChangeNotifier {
              : referenceMatches,
        ),
        now = clock ?? _monotonic() {
+    _portal = talkPortal;
     final storage = drafts ?? draftsFor(core);
     _drafts = storage == null ? null : _DraftQueue(this, storage);
     _born = now();
+    if (core case final ExtensionHost host) {
+      unawaited(_checkExtensions(host));
+    }
     // Listened to from the start and for as long as the window lives:
     // a device closes its players when nobody listens.
     _said = player?.events.listen(
@@ -240,6 +255,20 @@ class Store extends ChangeNotifier {
   }
 
   final Core core;
+  ExtensionHost? _extensionHost;
+  _SavedReview? _review;
+
+  Future<void> _checkExtensions(ExtensionHost host) async {
+    try {
+      if (!await host.extensionWindow.available()) return;
+    } on Object {
+      // An unavailable host has no action on a saved card.
+      return;
+    }
+    if (_disposed || _state.coreStopped != null) return;
+    _extensionHost = host;
+    notifyListeners();
+  }
 
   /// Why the core stopped, if its database is damaged.
   LockedCore? locked;
@@ -328,6 +357,9 @@ class Store extends ChangeNotifier {
   bool get closed => _disposed;
   StreamSubscription<Snapshot>? _snapshots;
   StreamSubscription<VoiceView>? _voice;
+  TalkPortal? _portal;
+  TalkControls? _talk;
+  TalkControls get talk => _talk ??= TalkControls._(this);
 
   void _voiceFailed(Object error) {
     debugPrint('voice: $error');
@@ -490,12 +522,41 @@ class Store extends ChangeNotifier {
       history.waitingForNoise = false;
       if (_channelHistory == history && !_disposed) {
         history.alertsReady = result.choices != null && history._notice == null;
+        if (result.choices case final choices?
+            when _state.channelPrefs.talk != choices.talk) {
+          // ChannelInput skips effects. End the old press before replacing
+          // the saved key, including a local press during the first read.
+          if (_state.globalTalk && _state.voice?.mine != null) {
+            dispatch(TalkShortcut(_state.voice!.mine!.join, null));
+          } else if (_state.talking case final by?) {
+            dispatch(LetGo(by));
+          }
+        }
         dispatch(result);
       }
     });
   }
 
   Future<void> flushChannelPreferences() => _channelIO ?? Future.value();
+
+  /// Keep using the saved key until this write succeeds. A new profile
+  /// cannot confirm a save made for the previous one.
+  Future<bool> saveTalkChoice(ChannelScope scope, TalkChoice choice) async {
+    final history = _channelHistory;
+    if (history == null ||
+        _disposed ||
+        history.scope != scope ||
+        !availableTalkKey(choice.key) ||
+        choice.trigger?.trim().isEmpty == true) {
+      return false;
+    }
+    history.pendingTalk = choice;
+    _scheduleChannelIO();
+    await flushChannelPreferences();
+    return !_disposed &&
+        history == _channelHistory &&
+        history._choices?.talk == choice;
+  }
 
   /// The account screen's state, which [accountStep] decides.
   AccountUi get account => _account;
@@ -1303,6 +1364,10 @@ class Store extends ChangeNotifier {
   }
 
   void dispatch(UiEvent event) {
+    if (event is OpenExtensionSettings &&
+        (_exit != null || !extensionsAvailable)) {
+      return;
+    }
     if (event case CancelFile(
       :final use,
     ) when (use.chat, use.item, use.part) == _filmOf) {
@@ -1341,6 +1406,10 @@ class Store extends ChangeNotifier {
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
+    _extensionStep(previous.dialog, _state.dialog, event);
+    if (_talk != null || _state.channelPrefs.talk.trigger != null) {
+      talk._follow(event, previous);
+    }
     // A later edit or change of focus wins over a pending room join.
     if (_focusRoom != null &&
         (event is ComposerEvent ||
@@ -1378,6 +1447,7 @@ class Store extends ChangeNotifier {
     _checkHost();
     notifyListeners();
     var voiceRefused = false;
+    BigInt? failedRelease;
     for (final effect in result.effects) {
       switch (effect) {
         case LaunchLink(:final uri):
@@ -1391,7 +1461,10 @@ class Store extends ChangeNotifier {
             }),
           );
         case SendVoice(:final deed):
-          voiceRefused |= !_askVoice(deed);
+          if (!_askVoice(deed)) {
+            voiceRefused = true;
+            if (deed is Hush) failedRelease = deed.press.join;
+          }
         case SendCommand(:final command, :final seq):
           if (command.op == 'submit' && drafts?.network == true) continue;
           core.send(command, seq);
@@ -1405,6 +1478,15 @@ class Store extends ChangeNotifier {
       }
     }
     drafts?.pump();
+    // Never leave a worker running on the strength of a lost release.
+    // Leaving drops the control lines. On an already ended session both
+    // commands can be refused; the voice stream owns the final status.
+    if (failedRelease != null &&
+        failedRelease == _state.voice?.mine?.join &&
+        event is! VoiceEnded &&
+        !(event is DoVoice && event.deed is LeaveVoice)) {
+      dispatch(const DoVoice(LeaveVoice()));
+    }
     if (voiceRefused) dispatch(const VoiceRefused());
     if (event is CoreSnapshot) _tellSign();
     // A jump that ended some other way no longer needs its timer.
@@ -1541,6 +1623,11 @@ class Store extends ChangeNotifier {
       await flushChannelPreferences();
       return true;
     }
+    // An extension check can be cancelled independently of a blocked
+    // save. Even a refused exit leaves its old buttons expired.
+    if (_state.dialog case ExtensionDialog(:final request)) {
+      dispatch(ExtensionDecision(request, ExtensionAction.close));
+    }
     // What the node refuses at the last moment must still reach the screens:
     // they say why, and a text is in its field again. What waits for its
     // draft is sent first.
@@ -1589,6 +1676,7 @@ class Store extends ChangeNotifier {
 
   @override
   void dispose() {
+    _dismissExtension();
     _clearOpening();
     unawaited(_opening?.cancel());
     if (core case LineCore peer when !_displayOnly) {
@@ -1608,6 +1696,7 @@ class Store extends ChangeNotifier {
     }
     unawaited(flushChannelPreferences());
     _disposed = true;
+    _talk?._close();
     unawaited(_drafts?.close());
     _jumpTimer?.cancel();
     unawaited(_snapshots?.cancel());
@@ -1647,6 +1736,7 @@ class _ChannelHistory {
   bool waitingForNoise = true;
   bool alertsReady = false;
   (int?,)? pendingMark;
+  TalkChoice? pendingTalk;
   bool get hasPending =>
       pending.isNotEmpty ||
       pendingChat != null ||
@@ -1658,6 +1748,7 @@ class _ChannelHistory {
       pendingHideOffer != null ||
       pendingAdmin != null ||
       pendingEffects.isNotEmpty ||
+      pendingTalk != null ||
       pendingMark != null;
   bool busy = false;
   bool saved(String chat) => !busy && _choices?.lastChat == chat;
@@ -1705,6 +1796,8 @@ class _ChannelHistory {
     pendingEffects.clear();
     final mark = pendingMark;
     pendingMark = null;
+    final talk = pendingTalk;
+    pendingTalk = null;
     if (loaded == null) {
       pending.clear();
       return ChannelPreferencesReceived(
@@ -1725,6 +1818,7 @@ class _ChannelHistory {
         hideOffer != null && hideOffer != loaded.hideNotificationOffer ||
         admin != null && admin != loaded.admin ||
         effects.isNotEmpty ||
+        talk != null && talk != loaded.talk ||
         mark != null) {
       choices = choices
           .switched(effects)
@@ -1737,19 +1831,21 @@ class _ChannelHistory {
             hideNotificationOffer: hideOffer,
             admin: admin,
             speechMark: mark,
+            talk: talk,
             filmVolume: volume,
           );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);
       }
       pending.clear();
-      _choices = choices;
       try {
         await _file.write(choices);
       } on Object {
+        if (talk != null) choices = choices.copyWith(talk: loaded.talk);
         error =
             'Could not save channel options. Changes apply this session only.';
       }
+      _choices = choices;
     }
     return ChannelPreferencesReceived(scope, choices, error: error);
   }

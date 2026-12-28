@@ -4,13 +4,34 @@
 
 mod bridge;
 mod channels;
+#[cfg(feature = "highlight-trial")]
+mod extension_points;
+pub mod extension_window;
+#[cfg(all(feature = "desktop-extensions", not(target_os = "linux")))]
+compile_error!("The desktop extension host is available only on Linux.");
+#[cfg(all(feature = "desktop-extensions", feature = "highlight-trial"))]
+compile_error!("Build the disposable trial separately from the desktop host.");
+#[cfg(all(
+    any(feature = "highlight-trial", feature = "desktop-extensions"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub mod extensions;
 pub mod folders;
+#[cfg(feature = "highlight-trial")]
+pub mod highlight;
 #[cfg(target_os = "linux")]
 mod house;
 #[cfg(target_os = "linux")]
 pub use house::run_house;
 #[cfg(feature = "test-support")]
 mod observe;
+#[cfg(all(
+    feature = "highlight-trial",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub mod packages;
+#[cfg(all(feature = "desktop-extensions", not(feature = "highlight-trial")))]
+mod packages;
 #[cfg(not(feature = "test-support"))]
 mod observe {
     pub(super) fn clock() -> std::sync::Arc<dyn lalia_node::Clock> {
@@ -218,6 +239,8 @@ enum NotParsed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ShowSpec {
     number: u64,
+    #[cfg(feature = "installed-extensions")]
+    extension_revision: u64,
     windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, NotParsed>)>,
     /// The chats that somebody can see now.
     looking_at: BTreeSet<AudienceId>,
@@ -228,6 +251,11 @@ struct ShowSpec {
 }
 
 struct SessionRuntime {
+    #[cfg(all(
+        any(feature = "highlight-trial", feature = "desktop-extensions"),
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    extensions: Option<packages::dialog::Controls>,
     member_id: MemberId,
     node: Arc<Node>,
     network_id: NetworkId,
@@ -250,40 +278,6 @@ struct SessionRuntime {
     asked: Mutex<Option<search::Asked>>,
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     films: crate::film::Films,
-}
-
-impl WindowRequestDto {
-    fn parse(&self) -> Result<Parsed, NotParsed> {
-        let chat = parse_hex32("chat_id", &self.chat_id_hex).map_err(NotParsed::Other)?;
-        let item = self.item.as_ref().map(hex::decode).transpose();
-        let at = self
-            .at
-            .as_ref()
-            .map(|at| parse_place(at).ok_or(NotParsed::Position));
-        Ok(Parsed {
-            chat: AudienceId::from_bytes(chat),
-            item: item.map_err(|e| NotParsed::Other(format!("invalid item: {e}")))?,
-            at: at.transpose()?,
-        })
-    }
-}
-
-impl WindowDto {
-    fn new(request: &WindowRequestDto, status: StatusDto) -> Self {
-        Self {
-            chat_id_hex: request.chat_id_hex.clone(),
-            feature: request.feature,
-            item: request.item.clone(),
-            limit: request.limit,
-            at: request.at.clone(),
-            status,
-            rows: None,
-            older: 0,
-            has_older: false,
-            has_newer: false,
-            arrival: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -651,25 +645,6 @@ pub struct StatusDto {
     pub text: Option<String>,
 }
 
-impl From<ChatStatus> for StatusDto {
-    fn from(status: ChatStatus) -> Self {
-        let (state, done, total, text) = match status {
-            ChatStatus::Ready { .. } => (StateDto::Ready, 0, 0, None),
-            ChatStatus::Denied => (StateDto::NoAccess, 0, 0, None),
-            ChatStatus::Preparing { done, total, .. } => (StateDto::Preparing, done, total, None),
-            ChatStatus::Stalled {
-                done, total, error, ..
-            } => (StateDto::Stalled, done, total, Some(error)),
-        };
-        Self {
-            state,
-            done,
-            total,
-            text,
-        }
-    }
-}
-
 /// Everything one window shows now. The first five fields are those of its
 /// request, whatever the status.
 #[derive(Debug, Clone)]
@@ -694,6 +669,7 @@ pub struct WindowDto {
 #[derive(Debug, Clone)]
 pub struct SessionFrameDto {
     pub number: u64,
+    pub extension_run: Option<extension_window::ExtensionRunDto>,
     pub show_number: u64,
     pub state_rev: u64,
     pub channels: ChannelsViewDto,
@@ -1146,6 +1122,8 @@ fn get_session(session_id: u64) -> Result<Arc<SessionRuntime>, String> {
 struct Reader {
     /// Of the last frame, or 0 before the first.
     number: u64,
+    #[cfg(feature = "installed-extensions")]
+    extension_revision: u64,
     /// The show, state and file numbers that frame covers.
     covers: (u64, u64, u64),
     /// The last request for writers and the node's answers to it.
@@ -1159,6 +1137,8 @@ struct Reader {
     answers: folders::Answers,
     windows: BTreeMap<Address, WatchedWindow>,
     alerts: Alerts,
+    #[cfg(feature = "highlight-trial")]
+    highlight: Option<highlight::Trial>,
 }
 
 #[frb(ignore)]
@@ -1191,10 +1171,14 @@ impl SessionRuntime {
         let show = self.show_tx.borrow().clone();
         // Any other number: a new program, or one that lost the last answer.
         let taken = last_number != 0 && last_number == reader.number;
+        #[cfg(feature = "installed-extensions")]
+        let unchanged = taken && reader.extension_revision == show.extension_revision;
+        #[cfg(not(feature = "installed-extensions"))]
+        let unchanged = taken;
         let files_number = *self.node.watch_files().borrow();
         let state_number = *self.node.watch_state().borrow();
         let names = self.node.watch_writer_names();
-        if taken
+        if unchanged
             && reader.covers == (show.number, state_number, files_number)
             && reader.writer_revisions == (show.writer_number, *names.borrow())
         {
@@ -1205,6 +1189,10 @@ impl SessionRuntime {
             .filter_map(|(_, parsed)| Some(parsed.as_ref().ok()?.chat))
             .collect();
         let mut channels = (self.node).channels(&shown, |chat| reader.alerts.ask(chat))?;
+        #[cfg(feature = "highlight-trial")]
+        if let Some(trial) = &mut reader.highlight {
+            trial.observe(&channels, &show);
+        }
         let alerts = self.alerts(&mut reader.alerts, &mut channels, &show.looking_at);
         // The views of folders tell of their files, but not of a film that is
         // watched.
@@ -1271,7 +1259,8 @@ impl SessionRuntime {
         };
         let mut writer_revisions = (show.writer_number, *names.borrow());
         let mut writer_names = read_names(writer_revisions)?;
-        if same
+        if unchanged
+            && same
             && writer_names.is_none()
             && (reader.covers.0, reader.covers.1) == (covers.0, covers.1)
         {
@@ -1307,6 +1296,13 @@ impl SessionRuntime {
             });
             reader.windows.insert(address, now);
         }
+        #[cfg(feature = "installed-extensions")]
+        let extension_run = {
+            reader.extension_revision = show.extension_revision;
+            extensions::observe(self, reader, show.number, &show.looking_at)
+        };
+        #[cfg(not(feature = "installed-extensions"))]
+        let extension_run = None;
         // The windows themselves can uncover damage and withdraw a name.
         let after = *names.borrow();
         if after != writer_revisions.1 {
@@ -1327,6 +1323,7 @@ impl SessionRuntime {
         }
         Ok(Some(SessionFrameDto {
             number: reader.number,
+            extension_run,
             show_number: show.number,
             state_rev: channels.revision,
             channels: self.build_channels_view(channels, store_error),
@@ -2306,6 +2303,11 @@ pub fn do_recover_dms_with_provider(
     let rp = rp_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_FIDO2_RP_ID.to_owned());
+    #[cfg(all(
+        any(feature = "highlight-trial", feature = "desktop-extensions"),
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    let _extensions = rt.extensions.as_ref().map(|controls| controls.recovery());
     let run = rt
         .node
         .begin_recovery(rt.member_id, rt.closed_tx.subscribe())
@@ -2420,6 +2422,8 @@ pub fn stop_session(session_id: u64) -> Result<(), String> {
         return Ok(());
     };
     rt.closed_tx.send_replace(true);
+    #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
+    shutdown_extensions(&rt);
     drop(rt.reader.lock());
     drop(rt.asked.lock());
     runtime()
@@ -2434,6 +2438,8 @@ pub fn close_session(session_id: u64) -> Result<(), String> {
     // Retain closure even when a recovery caller has obtained the session
     // but has not yet subscribed to its close signal.
     rt.closed_tx.send_replace(true);
+    #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
+    shutdown_extensions(&rt);
     // A frame or a search that is being read is finished first. None begins after it.
     drop(rt.reader.lock());
     // Closing waits here for a search, which has the database open on its own.
@@ -2458,6 +2464,18 @@ pub fn close_session(session_id: u64) -> Result<(), String> {
         }
         Ok(())
     })
+}
+
+#[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
+fn shutdown_extensions(rt: &SessionRuntime) {
+    #[cfg(feature = "highlight-trial")]
+    highlight::shutdown(rt);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(controls) = &rt.extensions {
+        controls.close();
+        #[cfg(feature = "installed-extensions")]
+        controls.runner.end();
+    }
 }
 
 #[cfg(test)]

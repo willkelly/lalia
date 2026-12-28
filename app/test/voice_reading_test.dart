@@ -67,6 +67,7 @@ VoiceFrameDto _frame(int number, {bool mine = false}) => VoiceFrameDto(
           join: BigInt.from(7),
           chatIdHex: 'a' * 64,
           mic: VoiceMicDto.on_,
+          outgoing: VoiceOutgoingDto.quiet,
           opening: null,
           unheard: null,
           muted: false,
@@ -82,6 +83,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final bridge = _Bridge();
   setUpAll(() => RustLib.initMock(api: bridge));
+  // An absent runner answers with an empty message. Give that answer here:
+  // pumping the Dart queue cannot wait for a reply from the engine thread.
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const channel = 'lalia/voice';
+  setUp(() => messenger.setMockMessageHandler(channel, (_) async => null));
+  tearDown(() => messenger.setMockMessageHandler(channel, null));
 
   for (final gone in [false, true]) {
     test('voice that cannot be read is left, and can be read again'

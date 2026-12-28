@@ -1,0 +1,7 @@
+package lalia:alerts;
+
+world highlight {
+    enum class { friends }
+    variant advice { abstain, suppress, notify, highlight(class) }
+    export filter: func(text: string, names-me: bool, answers-me: bool) -> advice;
+}

@@ -2,6 +2,9 @@
 
 #include <glib.h>
 #include <pulse/pulseaudio.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <cstring>
 #include <map>
@@ -208,6 +211,7 @@ class PulseSpeaker final : public PulseStream<Speaker> {
 class PulseMicrophone final : public PulseStream<Microphone> {
  public:
   bool open(const char* name) override {
+    flushing_ = 0;
     if (!create("Microphone", mono)) return false;
     pa_stream_set_overflow_callback(handle_, overflow, this);
     const pa_buffer_attr attr{12 * kMonoBlock, UINT32_MAX, UINT32_MAX,
@@ -225,9 +229,13 @@ class PulseMicrophone final : public PulseStream<Microphone> {
     return issued(pa_stream_cork(handle_, 0, completed, this)) && flush();
   }
   bool flush() override {
-    return issued(pa_stream_flush(handle_, flushed, this));
+    if (!issued(pa_stream_flush(handle_, flushed, this))) return false;
+    ++flushing_;
+    return true;
   }
   std::optional<size_t> waiting() override {
+    // Neither clock's timing reply is a barrier for an earlier recording.
+    if (flushing_) return 0;
     const auto bytes = pa_stream_readable_size(handle_);
     if (bytes == size_t(-1) || bytes % sizeof(float)) return {};
     return bytes / sizeof(float);
@@ -243,14 +251,24 @@ class PulseMicrophone final : public PulseStream<Microphone> {
   bool next() override { return pa_stream_drop(handle_) >= 0; }
 
  private:
+  unsigned flushing_ = 0;
+
   // The server sends everything in order, so what is here now is older than
   // the flush. If the worker stood still, sound that came later may follow
   // before it looks.
   static void flushed(pa_stream* stream, int success, void* data) {
     auto* current = static_cast<PulseMicrophone*>(data);
     if (stream != current->handle_) return;
-    while (const auto left = current->waiting())
-      if (!*left || !current->piece() || !current->next()) break;
+    --current->flushing_;
+    while (success) {
+      const auto left = current->waiting();
+      if (!left) {
+        success = 0;
+        break;
+      }
+      if (!*left) break;
+      success = current->piece() && current->next();
+    }
     completed(stream, success, data);
   }
 };
@@ -269,6 +287,7 @@ class PulseSound final : public SoundSystem {
   ~PulseSound() override {
     disconnect();
     if (loop_) pa_mainloop_free(loop_);
+    if (timer_ >= 0) close(timer_);
   }
 
   bool connect() override {
@@ -310,6 +329,43 @@ class PulseSound final : public SoundSystem {
     if (devices_) devices_->refresh();
   }
 
+  Clock clock() const override {
+    // LinkClock::micros and the desktop key event use this same origin.
+    return []() -> int64_t {
+      timespec now{};
+      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+      return int64_t{now.tv_sec} * 1000000 + now.tv_nsec / 1000;
+    };
+  }
+
+  bool deadline(int64_t us) override {
+    if (us == deadline_) return true;
+    if (!loop_) return false;
+    if (timer_ < 0) {
+      timer_ = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+      if (timer_ < 0) return false;
+      auto* api = pa_mainloop_get_api(loop_);
+      if (!api->io_new(
+              api, timer_, PA_IO_EVENT_INPUT,
+              [](pa_mainloop_api*, pa_io_event*, int fd, pa_io_event_flags_t,
+                 void*) {
+                uint64_t count;
+                // Returning to the worker is the notification.
+                const auto bytes = read(fd, &count, sizeof count);
+                (void)bytes;
+              },
+              nullptr))
+        return false;
+    }
+    itimerspec timer{};
+    timer.it_value.tv_sec = us / 1000000;
+    timer.it_value.tv_nsec = us % 1000000 * 1000;
+    if (timerfd_settime(timer_, TFD_TIMER_ABSTIME, &timer, nullptr) < 0)
+      return false;
+    deadline_ = us;
+    return true;
+  }
+
   bool wait(bool sleeps) override {
     if (!hears_ || pa_mainloop_iterate(loop_, sleeps, nullptr) < 0) return false;
     if (!devices_ && link() == Link::kReady) devices_.emplace().start(context_);
@@ -323,6 +379,8 @@ class PulseSound final : public SoundSystem {
   pa_context* context_ = nullptr;
   std::optional<PulseDevices> devices_;
   Bell bell_;
+  int timer_ = -1;
+  int64_t deadline_ = 0;
   bool hears_ = false;
   PulseSpeaker speaker_;
   PulseMicrophone microphone_;

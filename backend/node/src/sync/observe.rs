@@ -231,6 +231,11 @@ impl Node {
         self.files.fail_next_read();
     }
 
+    /// Cancel a failure of the next read if no device has asked yet.
+    pub fn clear_file_read_fault(&self) {
+        self.files.read_fails();
+    }
+
     /// The store refuses the next file that has been loaded, once. The
     /// database still works.
     pub fn fail_next_file_write(&self, reason: String) {
@@ -367,6 +372,11 @@ impl Node {
     /// its own (`core-tables.md`, T1).
     pub fn rebuild_due(&self) -> Option<u64> {
         self.running().worker.next_due_ms()
+    }
+
+    /// Whether a failed read has used this chat's one rebuild since open.
+    pub fn rebuilt_after_read(&self, chat: AudienceId) -> bool {
+        self.running().work.rebuilt.contains(&chat)
     }
 
     /// The three waits in words, for the message of a test.

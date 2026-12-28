@@ -74,9 +74,17 @@ endif()
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
-# Only the paired smoke entry point can observe decoded frame evidence.
 get_directory_property(flutter_env DIRECTORY "${FLUTTER_MANAGED_DIR}"
                        DEFINITION FLUTTER_TOOL_ENVIRONMENT)
+# Only the pack build opts in. This covers unnumbered downloads too.
+get_filename_component(app_main "../lib/main.dart" ABSOLUTE)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND
+   "$ENV{LALIA_APP_MENU}" STREQUAL "1" AND
+   ("FLUTTER_TARGET=lib/main.dart" IN_LIST flutter_env OR
+    "FLUTTER_TARGET=${app_main}" IN_LIST flutter_env))
+  target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_APP_MENU)
+endif()
+# Only the paired smoke entry point can observe decoded frame evidence.
 if("FLUTTER_TARGET=tool/player_check.dart" IN_LIST flutter_env OR
    "FLUTTER_TARGET=tool/film_check.dart" IN_LIST flutter_env)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_PLAYER_CHECK)

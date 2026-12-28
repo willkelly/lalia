@@ -402,6 +402,7 @@ pub(crate) fn file(row: FileRow, state: FileState, names: &Directory) -> FileDto
                 FeatureLabel::Folders => FeatureDto::Folders,
                 // The others show no files.
                 FeatureLabel::Chat
+                | FeatureLabel::App
                 | FeatureLabel::Calendar
                 | FeatureLabel::Bridge
                 | FeatureLabel::Page

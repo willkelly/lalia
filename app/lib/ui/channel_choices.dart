@@ -44,6 +44,18 @@ typedef SavedChoices = ({
   Map<String, Object?> fields,
 });
 
+TalkChoice? _talk(Object? field) {
+  if (field is! Map<String, Object?>) return null;
+  final key = field['key'];
+  if (key is! int || !availableTalkKey(key)) return null;
+  if (field.length == 1) return (key: key, trigger: null);
+  final trigger = field['trigger'];
+  if (field.length != 2 || trigger is! String || trigger.trim().isEmpty) {
+    return null;
+  }
+  return (key: key, trigger: trigger);
+}
+
 /// A field that is missing, or that a later version writes in another form,
 /// has its first value.
 SavedChoices readChoices(String? saved) {
@@ -69,6 +81,7 @@ SavedChoices readChoices(String? saved) {
       messageText: json['messageText'] != false,
       hideNotificationOffer: json['hideNotificationOffer'] == true,
       admin: json['admin'] == true,
+      talk: _talk(json['talk']) ?? initialTalkChoice,
       effectsOff: {
         for (final effect in VoiceEffect.values)
           if (switch (json[effect.key]) {
@@ -100,6 +113,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   bool known(String key, Object? value) => switch (key) {
     'lastChat' => value is String?,
     'speechMark' => value is int?,
+    'talk' => _talk(value) != null,
     'filmVolume' => _level(value),
     'variableWidth' ||
     'externalMedia' ||
@@ -110,6 +124,11 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     _ when switches.contains(key) => value is bool,
     _ => _ids(value) != null,
   };
+  if (fields.containsKey('talk') &&
+      !known('talk', fields['talk']) &&
+      choices.talk != initialTalkChoice) {
+    throw const FormatException('Unknown talk key settings');
+  }
   final all = {
     ...choices.toJson(),
     // These are left out while they have their first value.
@@ -125,6 +144,8 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
       'hideNotificationOffer': choices.hideNotificationOffer,
     if (fields.containsKey('admin')) 'admin': choices.admin,
     if (fields.containsKey('speechMark')) 'speechMark': choices.speechMark,
+    if (fields.containsKey('talk') && choices.talk == initialTalkChoice)
+      'talk': {'key': choices.talk.key},
     for (final effect in VoiceEffect.values)
       if (fields.containsKey(effect.key))
         effect.key: !choices.effectsOff.contains(effect),

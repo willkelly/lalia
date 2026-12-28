@@ -603,6 +603,62 @@ fn one_answer_has_one_database_fault() {
     assert_eq!([second, third, fourth], [first, fault.clone(), fault]);
 }
 
+/// Seed 145, batch 18, history 7. The first run forgets an unused path
+/// after deciding what to keep. Only the second can give up the partial
+/// file, and only the third knows that its bytes are gone.
+#[tokio::test]
+async fn files_rest_after_the_last_path_and_its_partial_file_are_gone() {
+    use n0_future::future::poll_once;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.files_ready().await.unwrap();
+    node.set_files_stay(true);
+    let path = dir.path().join("one.txt");
+    std::fs::write(&path, b"one").unwrap();
+    let left = node.leave_files(vec![path]).await.unwrap();
+    let hash = left.files[0].as_ref().unwrap().hash;
+    let chat = AudienceId::from_bytes([1; 32]);
+    node.input(move |s| s.store.set_file_reached(chat, hash, 1))
+        .await
+        .unwrap();
+    drop(left);
+    node.files_rest().await.unwrap();
+
+    // Run the collections ourselves, without a real-time interval.
+    let mut options = Options::new(dir.path());
+    options.gc = None;
+    let store = FsStore::load_with_opts(dir.path().join("blobs.db"), options)
+        .await
+        .unwrap();
+    assert!(node.files.store.set(store).is_ok());
+    let mut rest = std::pin::pin!(node.files_rest());
+    assert!(poll_once(&mut rest).await.is_none());
+    node.files.collect(&node).await;
+    let reached = || node.input(move |s| s.store.file_reached(chat, hash));
+    assert_eq!(reached().await.unwrap(), 1);
+
+    // Hold the second run before it can ask the writer.
+    let places = node
+        .inputs
+        .reserve_many(node.inputs.max_capacity())
+        .await
+        .unwrap();
+    let mut second = std::pin::pin!(node.files.collect(&node));
+    assert!(poll_once(&mut second).await.is_none());
+    let early = poll_once(&mut rest).await;
+    drop(places);
+    assert!(early.is_none(), "the second run has only started");
+    second.await;
+    assert_eq!(locked(&node.files.view).collection.leaving, [hash].into());
+    assert!(poll_once(&mut rest).await.is_none());
+    node.files.collect(&node).await;
+    assert_eq!(reached().await.unwrap(), 0);
+    node.files.collect(&node).await;
+    assert!(poll_once(&mut rest).await.transpose().unwrap().is_some());
+    node.shutdown().await.unwrap();
+}
+
 /// Something can still be leaving when the store fails. Until the timer no run
 /// looks at it, so nothing moves, and whoever waits for that must hear it.
 #[tokio::test(flavor = "multi_thread")]
@@ -685,7 +741,7 @@ async fn files_rest_while_a_failed_database_waits() {
     drop(tag);
     store.sync_db().await.unwrap();
     assert_eq!(node.files_move(), None);
-    // Let two more collections start, the same as any quiet wait requires.
+    // While stopped, two starts suffice: neither can decide what to keep.
     let mut rest = std::pin::pin!(node.files_rest());
     let early = poll_once(&mut rest).await.transpose().unwrap();
     assert_eq!(node.stored_files().await.unwrap(), Some([file.hash].into()));

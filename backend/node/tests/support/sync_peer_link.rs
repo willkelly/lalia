@@ -772,8 +772,8 @@ impl Socket for Wire {
             }
         })
     }
-    fn send_datagram(&self, raw: Vec<u8>) {
-        self.voice.send(raw).ok();
+    fn send_datagram(&self, raw: Vec<u8>) -> bool {
+        self.voice.send(raw).is_ok()
     }
     fn send_datagram_behind(&self, raw: Vec<u8>, _: usize) {
         self.send_datagram(raw);

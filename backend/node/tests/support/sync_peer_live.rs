@@ -10,7 +10,7 @@ use lalia_contract::{DraftRecord, FeatureOps, UnreadCount};
 use lalia_core::CoreStore;
 use lalia_core::sync::Leave;
 use lalia_node::sync::{Class, Observation};
-use lalia_node::{ChatCommand, FeatureDef, LinkClock, WindowReadError};
+use lalia_node::{ChatCommand, ChatRefuse, FeatureDef, LinkClock, WindowReadError};
 use lalia_proto::link::{Keeper, State as LinkState};
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
 use lalia_proto::sync::{Network, Open};
@@ -434,6 +434,7 @@ enum Step {
 }
 
 const SAVE_WHILE_STOPPING: &str = "save while it stops";
+const HALF_STOP: &str = "reopen after half a stop";
 
 /// What a step sets out to do. A step that finds nothing to do says why.
 pub(super) const KINDS: [&str; 24] = [
@@ -456,7 +457,7 @@ pub(super) const KINDS: [&str; 24] = [
     "body",
     "witness",
     "reopen",
-    "reopen after half a stop",
+    HALF_STOP,
     "remove",
     SAVE_WHILE_STOPPING,
     "refuse behind the stop",
@@ -492,7 +493,7 @@ impl Step {
             Step::Reopen {
                 stop: Stop::Cancelled(_),
                 ..
-            } => "reopen after half a stop",
+            } => HALF_STOP,
             Step::Reopen { .. } => "reopen",
             Step::Folder { .. } => "folder",
         }
@@ -659,6 +660,7 @@ pub(super) struct Live<'a> {
     // Whether commands were saved and refused, for each `Stop::Crossing`.
     crossed: Vec<[bool; 2]>,
     send_first: bool,
+    cancelled_stop: bool,
 }
 
 fn live_event(n: u64) -> EventId {
@@ -704,10 +706,39 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
         counts: BTreeMap::new(),
         crossed: Vec::new(),
         send_first: false,
+        cancelled_stop: false,
     };
     live.settle().await;
     live.check();
     live
+}
+
+pub(super) fn directed() -> [String; 2] {
+    [
+        format!("Chat refused {}", features::SAME_EVENT),
+        cell(HALF_STOP),
+    ]
+}
+
+/// The draws can meet these too, but need not (HEGEL_SEED=1093).
+pub(super) fn on_purpose(totals: &Seen) {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let [same, half] = directed();
+        first::step("directed", 0, None, format_args!("{same}"));
+        let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+        h.connect().await;
+        h.drain(0).await;
+        let mut live = begin(&mut h, 0).await;
+        live.same_event().await;
+        totals.count(same);
+        first::step("directed", 1, Some(1), format_args!("{half}"));
+        live.half_stop().await;
+        totals.count(half);
+        for i in [1, 0] {
+            live.stop(i, Stop::Once, false).await;
+        }
+    });
 }
 
 pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut Seen) {
@@ -766,6 +797,47 @@ pub(super) async fn run(h: &mut History, plan: &Plan, first: usize, totals: &mut
 }
 
 impl Live<'_> {
+    // Each person posts under the same event. The first tries to withdraw
+    // the second person's message.
+    async fn same_event(&mut self) {
+        let event = self.event();
+        let chat = self.chats[0].a;
+        for i in [0, 1] {
+            self.counting(i, 0);
+            let stamp = self.h.peers[i].now;
+            let text = format!("from {i}");
+            let post = chat_command::post(self.node(i), chat, event, text.clone(), None, stamp);
+            let message = post.await.unwrap();
+            assert_eq!((message.device, message.event_id), (self.device(i), event));
+            self.posted(0, message.device, event, stamp, text);
+        }
+        self.settle().await;
+        self.check();
+        let request = CommandRequest {
+            chat,
+            action_id: "withdraw".into(),
+            explicit_event_id: Some(self.event()),
+            base_nr: None,
+            base_fingerprint: None,
+            command: chat_command::withdraw(self.h.peers[1].message(event)),
+        };
+        let answer = self.node(0).command::<ChatFeature>(request).await.unwrap();
+        let refused = CommandRefusal::Feature(ChatRefuse::NotCreator);
+        assert!(
+            matches!(&answer, CommandOutcome::Refused(r) if *r == refused),
+            "{answer:?}"
+        );
+        self.check();
+    }
+
+    async fn half_stop(&mut self) {
+        self.reopen(1, Stop::Cancelled(1), None).await;
+        assert!(self.cancelled_stop, "no shutdown was dropped in progress");
+        self.join().await;
+        self.settle().await;
+        self.check();
+    }
+
     fn node(&self, i: usize) -> &Arc<Node> {
         &self.h.peers[i].node
     }
@@ -1605,6 +1677,7 @@ impl Live<'_> {
                 // From then on it refuses every change, so no peer may
                 // still count on one of its Links.
                 if node.barrier().await.is_err() {
+                    self.cancelled_stop = polls > 0 && !finished;
                     self.unlinked(&node, how, false);
                 }
                 match node.shutdown().await {

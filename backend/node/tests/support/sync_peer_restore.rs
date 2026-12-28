@@ -482,6 +482,7 @@ impl History {
         // What was noted about rows of this one store ends with it.
         let seed = self.peers[i].seed;
         self.removed.retain(|(local, ..), _| *local != seed);
+        self.before_relist.retain(|(local, _), _| *local != seed);
         let unsent = self.unsent.take_if(|(local, ..)| *local == seed);
         self.restored.unsent += usize::from(unsent.is_some());
         let damaged = self.damaged.take_if(|w| w.local == seed);
@@ -827,6 +828,7 @@ impl History {
                 post.1 == device
                     // A page has no command that could be repeated.
                     && !self.features.in_page(message(post))
+                    && self.features.has_writer(&self.posts[post].0)
                     && p.model.writes(post.0, p.seed)
                     && !sent.any(|(_, v)| v.post == *post)
             })
@@ -892,13 +894,27 @@ impl History {
         }
         let sent = self.send(i, r, Some(event), again, totals).await;
         self.features.sends_again(None);
-        let Some((hash, new, key)) = sent else {
+        let Some(sent) = sent else {
             // It has just come back over a Link, or what it refers to is
             // missing here as well. `send` has checked which.
             return;
         };
         self.restored.resent += 1;
         self.features.given_twice(self.peers[i].seed);
+        self.replacement(i, post, old.map(|(_, first)| first), sent, changed);
+    }
+
+    /// The restored device has signed the same event again. The sequence
+    /// and the envelope hash decide which original the event names.
+    pub(super) fn replacement(
+        &mut self,
+        i: usize,
+        post: Event,
+        old: Option<EntryHash>,
+        (hash, new, key): (EntryHash, features::Written, Key),
+        changed: bool,
+    ) {
+        let r = post.0;
         let sequence = self.row(i, r, hash).author_seq.unwrap();
         eprintln!(
             "peer-resend seed={} room={r:?} {} {} changed={changed} sequence={sequence} other={}",
@@ -907,7 +923,7 @@ impl History {
             new.command,
             old.is_some()
         );
-        let Some((_, first)) = old else {
+        let Some(first) = old else {
             assert!(self.restored.gone_posts.remove(&post));
             self.posts.insert(post, (new, key));
             return;
@@ -918,15 +934,15 @@ impl History {
             .find_map(|p| p.node.record(r.a(), first).unwrap())
             .unwrap();
         let old_sequence = row.author_seq.unwrap();
-        let old_key = self.posts[&post].1;
+        let (old_written, old_key) = self.posts[&post].clone();
         // What nobody can open is never admitted, and takes no part.
         let wins = self.locked(r, old_key) || rank(sequence, hash) > rank(old_sequence, first);
         eprintln!("peer-contest old={old_sequence} new={sequence} new_wins={wins}");
         if wins {
-            self.features.contest(&new, (first, old_written));
+            self.features.contest(hash, &new, (first, old_written));
             self.posts.insert(post, (new, key));
         } else {
-            self.features.contest(&old_written, (hash, new));
+            self.features.contest(first, &old_written, (hash, new));
         }
         for (hash, sequence, key) in [(first, old_sequence, old_key), (hash, sequence, key)] {
             let version = Version {

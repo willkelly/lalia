@@ -1,4 +1,8 @@
 //! Connects offline sessions for tests.
+
+#[cfg(feature = "installed-extensions")]
+compile_error!("Build the installed extension host without test support.");
+
 use super::*;
 use lalia_node::{Clock, SystemClock};
 use std::ffi::{CStr, CString, c_char};
@@ -61,6 +65,58 @@ pub struct App {
 }
 
 impl App {
+    /// Change access after the saved file was read, before publishing a review.
+    #[cfg(all(
+        feature = "highlight-trial",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn inspect_during_read(
+        panel: &extensions::Panel,
+        index: usize,
+        file: &FileDto,
+        changed: i64,
+        act: impl FnOnce(),
+    ) -> std::io::Result<packages::dialog::Proposal> {
+        panel.read_saved(index, file, changed, |path| {
+            let review = packages::Review::read(path)?;
+            act();
+            Ok(review)
+        })
+    }
+
+    /// Exact outcome tests need the worker's reply, even on a busy host.
+    /// Keep one shared deadline per post, with the guest tests' allowance.
+    #[cfg(all(
+        feature = "highlight-trial",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn compare_highlights(
+        session_id: u64,
+        worker: &std::path::Path,
+        bindings: &[(highlight::Grant, &[u8])],
+    ) -> Result<(), String> {
+        highlight::start_with_budget(
+            session_id,
+            worker,
+            bindings,
+            std::time::Duration::from_secs(5),
+        )
+    }
+
+    /// The same allowance for exact counts in the installed comparison.
+    /// `ready` runs during prewarm; it must not wait for teardown.
+    #[cfg(all(
+        feature = "highlight-trial",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
+    pub fn compare_installed(
+        panel: &extensions::Panel,
+        approval: &packages::dialog::Approval,
+        ready: impl FnOnce(),
+    ) -> std::io::Result<()> {
+        panel.enable_with_budget(approval, std::time::Duration::from_secs(5), ready)
+    }
+
     pub fn open(id: u64) -> Self {
         Self {
             id,

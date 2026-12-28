@@ -1,6 +1,59 @@
 //! Read a requested window and remember what was sent.
 use super::*;
 
+impl From<ChatStatus> for StatusDto {
+    fn from(status: ChatStatus) -> Self {
+        let (state, done, total, text) = match status {
+            ChatStatus::Ready { .. } => (StateDto::Ready, 0, 0, None),
+            ChatStatus::Denied => (StateDto::NoAccess, 0, 0, None),
+            ChatStatus::Preparing { done, total, .. } => (StateDto::Preparing, done, total, None),
+            ChatStatus::Stalled {
+                done, total, error, ..
+            } => (StateDto::Stalled, done, total, Some(error)),
+        };
+        Self {
+            state,
+            done,
+            total,
+            text,
+        }
+    }
+}
+
+impl WindowRequestDto {
+    pub(super) fn parse(&self) -> Result<Parsed, NotParsed> {
+        let chat = parse_hex32("chat_id", &self.chat_id_hex).map_err(NotParsed::Other)?;
+        let item = self.item.as_ref().map(hex::decode).transpose();
+        let at = self
+            .at
+            .as_ref()
+            .map(|at| parse_place(at).ok_or(NotParsed::Position));
+        Ok(Parsed {
+            chat: AudienceId::from_bytes(chat),
+            item: item.map_err(|e| NotParsed::Other(format!("invalid item: {e}")))?,
+            at: at.transpose()?,
+        })
+    }
+}
+
+impl WindowDto {
+    fn new(request: &WindowRequestDto, status: StatusDto) -> Self {
+        Self {
+            chat_id_hex: request.chat_id_hex.clone(),
+            feature: request.feature,
+            item: request.item.clone(),
+            limit: request.limit,
+            at: request.at.clone(),
+            status,
+            rows: None,
+            older: 0,
+            has_older: false,
+            has_newer: false,
+            arrival: 0,
+        }
+    }
+}
+
 impl SessionRuntime {
     /// The one place that names every feature.
     pub(super) fn read_window(

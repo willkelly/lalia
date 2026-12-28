@@ -4,8 +4,8 @@
 #   FLUTTER_ENGINE=FLUTTER/bin/cache/artifacts/engine/linux-x64 tool/linux-runner/check.sh
 #
 # Needs docker and the image of the Dockerfile beside this, and no network. It only reads
-# the files: nothing is optimised or linked, so a missing symbol stays unseen. Not here:
-# the files of media.cmake and Flutter's list of plugins.
+# the files: nothing is optimised or linked, so a missing symbol stays unseen.
+# The full build also checks Flutter's plugins and the media files named below.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -z "${LALIA_RUNNER_CHECK:-}" ]; then
@@ -19,15 +19,25 @@ cd "$root/app/linux"
 for line in 'PUBLIC cxx_std_17)' 'PRIVATE -Wall -Werror)' '"$<$<NOT:$<CONFIG:Debug>>:NDEBUG>")'; do
   grep -qF -- "$line" CMakeLists.txt || { echo "CMakeLists.txt no longer says: $line" >&2; exit 1; }
 done
-files=$(sed -n '/^add_executable(\${BINARY_NAME}/,/^)/s/^ *"\([^"$]*\.cc\)"$/\1/p' runner/CMakeLists.txt)
 id=$(sed -n 's/^set(APPLICATION_ID "\(.*\)")$/\1/p' CMakeLists.txt)
 gtk=$(pkg-config --cflags gtk+-3.0)
 clang++ --version | head -1
 passed=0 failed=0
-for file in $files; do
+# CMake adds sources in several places, including libraries and target_sources.
+# Check new files by default, even before they reach a target.
+shopt -s dotglob
+for source in runner/*.cc; do
+  file=${source#runner/}
+  case "$file" in
+    *_test.cc) continue ;;
+    media_sink.cc|player_channel.cc|video_texture.cc) continue ;; # GStreamer
+    app_sound.cc|pulse_sound.cc) continue ;; # PulseAudio
+    screen_awake.cc) continue ;; # generated Wayland idle-inhibit-client.h
+  esac
   # $gtk is a list of flags.
   if clang++ -std=gnu++17 -Wall -Werror -fsyntax-only -I. -I/engine -DNDEBUG "-DAPPLICATION_ID=\"$id\"" \
-    "-DLALIA_LAUNCH_KEYS=\"$(paste -sd: runner/launch-keys.txt)\"" $gtk "runner/$file"; then
+    -I../../backend/voice -DLALIA_VOICE_GLIB \
+    "-DLALIA_LAUNCH_KEYS=\"$(paste -sd: runner/launch-keys.txt)\"" $gtk "$source"; then
     passed=$((passed + 1)); echo "ok $file"
   else
     failed=$((failed + 1)); echo "NOT OK $file"

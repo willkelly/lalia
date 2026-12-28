@@ -6,7 +6,9 @@ use super::voice_recorder::Recorder;
 use super::voice_screen::{Desktop, Open};
 use super::voice_worker::{self, Heard, Played, Worker};
 use super::*;
-use lalia_node::voice::{Command, FilmId, Mic, Notice, Press, Sign, Sound, Unheard, View, Way};
+use lalia_node::voice::{
+    Command, FilmId, Hold, Mic, Notice, Press, Sign, Sound, Source, Unheard, View, Way,
+};
 use lalia_proto::ids::BlobHash;
 use lalia_voice::wire::{Microphone, Route};
 use std::task::Poll;
@@ -68,6 +70,7 @@ pub(super) enum Act {
     MicFails(Unheard),
     LoseSpeaker {
         chosen: bool,
+        input: bool,
     },
     Crash,
     /// For everybody at the film: whether it plays, from where, how fast.
@@ -177,6 +180,7 @@ pub(super) struct Place {
     pub(super) room: Room,
     mic: Shown,
     pressed: bool,
+    press: u64,
     muted: bool,
     failed: Option<Unheard>,
     pub(super) screens: Screens,
@@ -187,6 +191,13 @@ pub(super) struct Place {
 }
 
 impl Place {
+    fn key(&mut self, down: bool) -> Command {
+        if down && !self.pressed {
+            self.press += 1;
+        }
+        key(self.number, self.press, down)
+    }
+
     pub(super) fn spot(&self) -> Spot {
         (self.room, self.film)
     }
@@ -217,6 +228,20 @@ impl Place {
         } else if again || self.mic == Shown::Off {
             self.mic = Shown::Starting;
         }
+    }
+}
+
+fn key(join: u64, press: u64, down: bool) -> Command {
+    let hold = Hold {
+        join,
+        binding: 1,
+        source: Source::Key,
+        press,
+    };
+    if down {
+        Command::Talk(hold, 0)
+    } else {
+        Command::Hush(hold)
     }
 }
 
@@ -286,6 +311,57 @@ impl Contact {
 /// This member does not exist. A click on their volume shows that every
 /// click before it was heard, also one that changed nothing.
 const NOBODY: u8 = 250;
+
+impl Peer {
+    /// A last click as the node closes. An earlier click, even one already
+    /// heard, can still be waiting for the disk or have been refused.
+    pub(super) async fn shutdown_with_click(&mut self) {
+        let before = self.voice.volumes.clone();
+        // Keep the writer still while reading its counter and the saved fence.
+        let (commits, failures, saved) = self.node.inspect_sync(|_, _, _, _| {
+            let saved = self.app.saved_volume(NOBODY);
+            (self.commits(), self.failures(), saved)
+        });
+        self.voice.hears_clicks(&self.node);
+        self.node.shutdown().await.unwrap();
+        let refused = self.failures() - failures;
+        if refused == 0 {
+            return;
+        }
+        if self.commits() - commits == refused {
+            // Nothing was saved. Only the fence can differ from the choices
+            // we expect for real members.
+            self.voice.volumes.remove(&NOBODY);
+            if let Some(volume) = saved {
+                assert!(before.contains_key(&NOBODY) && matches!(volume, 1 | 2));
+                self.voice.volumes.insert(NOBODY, volume);
+            }
+        } else {
+            // A commit before the refusal could have saved the earlier click.
+            self.voice.unsaved = Some(before);
+        }
+    }
+}
+
+/// The click after a lost Link and the one at shutdown both fail
+/// (HEGEL_SEED=682398836752, LALIA_BATCH=3).
+#[test]
+fn heard_clicks_on_a_broken_disk() {
+    evidence::fixed(|| {
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let p = &mut h.peers[0];
+            p.fail(0, disk::BROKEN);
+            p.voice.heard_clicks(&p.node).await;
+            h.restart(0, &mut Trace::default()).await;
+            assert!(h.peers[0].voice.volumes.is_empty());
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
 
 /// The app of one node.
 pub(super) struct App {
@@ -379,7 +455,7 @@ impl App {
     }
 
     /// What comes next is compared only once every click so far was heard.
-    pub(super) fn hears_clicks(&mut self, node: &Node) {
+    fn hears_clicks(&mut self, node: &Node) {
         let other = 1 + self.volumes.get(&NOBODY).copied().unwrap_or(0) % 2;
         node.voice()
             .send(Command::Volume(seed_member(NOBODY), other));
@@ -458,7 +534,10 @@ pub(super) fn call(tc: &hegel::TestCase) -> Vec<(usize, Act)> {
                 acts.extend(both.map(|(i, who)| (i, Act::Volume(who, percent))));
                 Act::Speak
             }
-            10 | 21 => Act::LoseSpeaker { chosen: coin() },
+            loss @ (10 | 21) => Act::LoseSpeaker {
+                chosen: coin(),
+                input: loss == 10,
+            },
             22 | 23 => Act::Way(way()),
             6 | 7 | 24 | 25 => Act::Mute(coin()),
             26 => Act::Quiet,
@@ -466,7 +545,10 @@ pub(super) fn call(tc: &hegel::TestCase) -> Vec<(usize, Act)> {
                 let why = [Unheard::NoMicrophone, Unheard::Refused, Unheard::Failed];
                 acts.push((here, Act::MicFails(why[up_to(2)])));
                 match up_to(2) {
-                    0 => Act::LoseSpeaker { chosen: true },
+                    0 => Act::LoseSpeaker {
+                        chosen: true,
+                        input: true,
+                    },
                     1 => Act::Mute(false),
                     _ => Act::Join(spot()),
                 }
@@ -725,6 +807,7 @@ impl History {
             room: Channel,
             mic: Shown::Off,
             pressed: false,
+            press: 0,
             muted: false,
             failed: None,
             screens: Screens::default(),
@@ -743,11 +826,7 @@ impl History {
                 voice.mine = None;
             }
             Act::Talk(on) => {
-                send(if on {
-                    Command::Talk(number)
-                } else {
-                    Command::Hush
-                });
+                send(mine.key(on));
                 if !on && voice.way == Way::Hold && mine.mic == Shown::Starting {
                     saw(seen, "key released before any sound");
                 }
@@ -775,8 +854,8 @@ impl History {
                 }
             }
             Act::Tap => {
-                send(Command::Talk(number));
-                send(Command::Hush);
+                send(mine.key(true));
+                send(mine.key(false));
                 if voice.way == Way::Hold {
                     if inside && !mine.pressed {
                         mine.failed = None;
@@ -787,7 +866,7 @@ impl History {
             Act::LatePress => {
                 let old = voice.joins.iter().rev().find(|&&n| n != number);
                 if let Some(&old) = old {
-                    send(Command::Talk(old));
+                    send(key(old, 1, true));
                     send(Command::Mute(old, false));
                     send(Command::Sign(old, Some(Sign::CannotPlay)));
                     send(Command::FilmDeleted(old));
@@ -851,15 +930,21 @@ impl History {
                 }
                 return voice.hears_clicks(&node);
             }
-            Act::LoseSpeaker { chosen } if inside => {
-                // A held key goes on with the next speaker.
-                again = true;
-                if chosen && mine.failed.take().is_some() {
+            Act::LoseSpeaker { chosen, input } if inside => {
+                again = input;
+                if input && chosen && mine.failed.take().is_some() {
                     saw(seen, "microphone cured by another device");
                 }
                 let worker = voice.worker.as_mut().expect("one for each join");
-                worker.act(voice_worker::Act::LoseSpeaker { chosen }).await;
+                let before = worker.heard.borrow().mic;
+                let loss = voice_worker::Act::LoseSpeaker { chosen, input };
+                worker.act(loss).await;
                 saw(seen, "speaker lost");
+                if !input {
+                    assert_eq!(worker.heard.borrow().mic, before);
+                    // The clicks decide who must hear the next word.
+                    return self.speak(i, seen).await;
+                }
             }
             Act::Crash if inside => {
                 voice.mine = None;
@@ -920,10 +1005,10 @@ impl History {
                 route.sleep(false);
                 if mine.mic != Shown::Off {
                     let worker = voice.worker.as_mut().expect("one for each join");
-                    let late = voice_worker::Act::Speak(u32::MAX - 1, vec![0; 40]);
+                    let late = voice_worker::Act::Speak(u32::MAX - 1, vec![0; 40], micros(*seed));
                     worker.act(late).await;
                 } else {
-                    send(Command::Talk(number));
+                    send(mine.key(true));
                     send(Command::Mute(number, false));
                 }
                 voice.mine = None;
@@ -988,9 +1073,9 @@ impl History {
             node.voice().send(match *click {
                 Click::Join(r) => Command::Join(place(r)),
                 Click::Leave => Command::Leave,
-                Click::Talk => Command::Talk(number.unwrap_or(0)),
+                Click::Talk => key(number.unwrap_or(0), u64::MAX, true),
                 Click::Unmute => Command::Mute(number.unwrap_or(0), false),
-                Click::Hush => Command::Hush,
+                Click::Hush => key(number.unwrap_or(0), u64::MAX, false),
                 Click::Share => Command::Share,
                 Click::StopShare => Command::StopShare,
                 Click::Watch => match offered {
@@ -1058,6 +1143,7 @@ impl History {
             room,
             mic: Shown::Off,
             pressed: false,
+            press: 0,
             muted: voice.muted || before.as_ref().is_some_and(|m| m.muted),
             failed: before.and_then(|m| m.failed),
             screens: Screens::default(),
@@ -1303,9 +1389,10 @@ impl History {
     async fn speak(&mut self, i: usize, seen: &mut Seen) {
         self.said += 1;
         let (sequence, opus) = (self.said, self.said.to_be_bytes().repeat(10));
+        let first_us = micros(self.peers[i].seed);
         let voice = &mut self.peers[i].voice;
         if let Some(worker) = &mut voice.worker {
-            let act = voice_worker::Act::Speak(sequence, opus.clone());
+            let act = voice_worker::Act::Speak(sequence, opus.clone(), first_us);
             worker.act(act).await;
         }
         match &mut voice.mine {

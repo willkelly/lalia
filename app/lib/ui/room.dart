@@ -13,6 +13,7 @@ import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
 import 'player.dart';
 import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
+import 'talk_status.dart';
 import 'theme.dart';
 import 'watch.dart';
 
@@ -625,12 +626,14 @@ class _RoomPanelState extends State<RoomPanel>
       fit: StackFit.expand,
       children: [
         _surfaceOf(view, player, () => exitFullscreen(context)),
+        if (!_controls) FullscreenMic(store, controls: false),
         if (_controls) ...[
           overlay(
             top: true,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                TalkStatus(store, beforeChange: () => exitFullscreen(context)),
                 _header(view),
                 if (store.watch.room?.localOnly == true && view.banner != null)
                   _banner(view.banner!, view.tone),

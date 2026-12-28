@@ -3,6 +3,7 @@
 # says it step by step. Nothing is sent to Discord.
 #
 #     tool/discord-bridge.sh PROGRAMS [history|saved FILE|files FOLDER|compare|lines|token]
+#     tool/discord-bridge.sh PROGRAMS pack|unpack FILE|take-back|forget|run
 #
 # PROGRAMS is the folder with lalia-bridge. The first start asks for the server's
 # number and the bot's token, keeps the bridge's key in pass, and lets the bridge
@@ -28,23 +29,43 @@ kept() { (cd "$here/cloudflare" && node keys.mjs --bridge "$dir" "$programs/lali
 run() { "$python" -E -s -B "$bridge/mirror.py" "$@"; }
 
 [[ $dir = /* ]] || stop "XDG_DATA_HOME must be a full path."
-[[ $what =~ ^(|history|saved|files|compare|lines|token)$ ]] || stop "Unknown word: $what"
+[[ $what =~ ^(|history|saved|files|compare|lines|token|pack|unpack|take-back|forget|run)$ ]] || stop "Unknown word: $what"
 [[ $what != saved || -f $saved ]] || stop "After \"saved\" comes the file with the messages. There is none: $saved"
 [[ $what != files || -d $saved ]] || stop "After \"files\" comes the folder with the saved files. There is none: $saved"
 [ -x "$programs/lalia-bridge" ] || stop "There is no program lalia-bridge in $programs"
 # It is also started from the folder cloudflare.
 [[ $programs = /* ]] || programs=$PWD/$programs
 umask 077
+case $what in
+    pack|unpack|take-back|forget)
+        if [[ $what == unpack && $# == 3 && -f $saved && ! -e $dir && ! -L $dir ]]; then
+            mkdir -p "$dir"
+        fi
+        exec python3 -EsB "$bridge/move.py" "$programs/lalia-bridge" "$dir" "${@:2}" ;;
+esac
 if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
     [ "$what" = "" ] || stop "Start the bridge once without a word. Then come back with \"$what\"."
     mkdir -p "$(dirname "$dir")"
     mkdir "$dir"
-    echo "$mark" > "$dir/mark"
+    echo "$mark" > "$dir/managed"
 fi
-[ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] && [ -f "$dir/mark" ] && [ ! -L "$dir/mark" ] &&
-    [ "$(cat "$dir/mark")" = "$mark" ] || stop "This folder was not made by this script, so it is not used: $dir"
+unused="This folder was not made by this script, so it is not used: $dir"
+[ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || stop "$unused"
+exec 9<"$dir"
+flock -n 9 || stop "Another bridge command is running. Stop it first."
+note=$dir/managed
+if [ ! -e "$note" ]; then note=$dir/mark; fi
+[ -f "$note" ] && [ ! -L "$note" ] && [ "$(cat "$note")" = "$mark" ] || stop "$unused"
 [ ! -e "$dir/service" ] && [ ! -e "$dir/person" ] ||
     stop "This folder has a throw-away network, so it is not used: $dir"
+[ ! -e "$dir/bridge/identity.parked" ] || stop "This bridge has moved. Start it at the new place."
+check_start() { python3 -EsB "$bridge/move.py" "$programs/lalia-bridge" "$dir" check-start "$@"; }
+if [ -e "$dir/joined" ]; then
+    [ -f "$dir/bridge/identity.cbor" ] || stop "The bridge identity is missing. Stay stopped."
+    case $what in files) check_start "$saved" ;; saved) ;; *) check_start ;; esac
+elif [ "$what" = run ]; then
+    stop "The bridge is not in the network yet."
+fi
 
 if [ "$what" = lines ]; then
     [ -e "$dir/joined" ] || stop "The bridge is not in the network yet."
@@ -63,14 +84,16 @@ if [ "$what" = token ] || [ ! -e "$dir/token" ]; then
     printf '%s\n' "$token" > "$dir/token"
     unset token
 fi
-if [ ! -e "$dir/joined" ]; then
-    # Every step can be repeated when it was interrupted.
+if [ ! -e "$dir/joined" ] || [ ! -x "$python" ]; then
     if ! "$python" -c "import websockets" 2>/dev/null; then
         echo "The bridge needs the Python package websockets. It comes from pypi.org now, once."
         "$python" -m pip --version >/dev/null 2>&1 || python3 -m venv --clear "$dir/python"
         "$python" -m pip install -q --disable-pip-version-check --require-hashes \
             --only-binary=:all: -r "$bridge/requirements.txt"
     fi
+fi
+if [ ! -e "$dir/joined" ]; then
+    # Every step can be repeated when it was interrupted.
     [ -e "$dir/server" ] || echo "$guild" | run setup "$dir"
     (cd "$here/cloudflare" && node keys.mjs --bridge-back "$dir" "$programs/lalia-bridge") ||
         stop "If the PIN or the touch came too late, start again. A new key would mean a second bridge, and there can be only one."
@@ -90,6 +113,7 @@ END
     read -r -p "Its answer (the line that begins with network-): " answer
     "$programs/lalia-bridge" join "$dir" "$answer"
     touch "$dir/joined"
+    check_start
     echo "Old messages do not come yet. The word \"history\" or \"saved\" brings them later."
 fi
 if [ "$what" = history ] || [ "$what" = saved ]; then
@@ -110,7 +134,7 @@ if [ "$what" = history ] || [ "$what" = saved ]; then
     [ "$answer" = yes ] || stop "Nothing was started."
 fi
 case $what in
-saved | files) run "$what" "$dir" "$saved" ;;
+saved | files) run "$what" "$dir" "$saved"; check_start ;;
 history | compare) run "$what" "$dir" ;;
 esac
 exec "$python" -E -s -B "$bridge/mirror.py" run "$programs/lalia-bridge" "$dir"

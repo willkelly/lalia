@@ -2911,11 +2911,13 @@ dependencies = [
  "iroh-blobs",
  "lalia-api",
  "lalia-contract",
+ "lalia-highlight-desktop",
  "lalia-node",
  "lalia-pictures",
  "lalia-proto",
  "lalia-release",
  "lalia-screen",
+ "lalia-voice",
  "minicbor",
  "postcard",
  "ring",
@@ -2971,6 +2973,16 @@ dependencies = [
  "lalia-proto",
  "minicbor",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "lalia-highlight-desktop"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "sha2 0.10.8",
+ "tempfile",
+ "win-custody",
 ]
 
 [[package]]
@@ -6857,6 +6869,15 @@ name = "widestring"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
+name = "win-custody"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfa7047ab48b00da23546f909c4572feb8224775afba7ed14570b0c5503f1b9d"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "winapi"

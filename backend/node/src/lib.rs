@@ -56,6 +56,7 @@ pub use lalia_core::{
     STORE_FORM, StalledRun, StepWorkerOutcome, SystemClock, Unreadable, flush, guarded,
     is_disk_full,
 };
+pub use lalia_features::{AppFeature, AppItem};
 pub use lalia_features::{
     ChatCommand, ChatFeature, ChatItemData, ChatItemState, ChatRefuse, MENTION_LIMIT,
     builtin_features, chat_item_key, decode_chat_item_key,

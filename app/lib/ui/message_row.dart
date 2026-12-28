@@ -41,6 +41,43 @@ final _stampStyle = Lalia.mono.copyWith(
   fontFeatures: Lalia.clockFeatures,
 );
 
+class _ExtensionMark extends StatefulWidget {
+  const _ExtensionMark(this.name);
+  final String name;
+
+  @override
+  State<_ExtensionMark> createState() => _ExtensionMarkState();
+}
+
+class _ExtensionMarkState extends State<_ExtensionMark> {
+  final tooltip = GlobalKey<TooltipState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final label = 'Marked by ${widget.name}';
+    // The inset is outside the message's explicit semantics container.
+    // Give each mark its own label instead of merging it with the log.
+    return Semantics(
+      container: true,
+      label: label,
+      child: Focus(
+        onFocusChange: (focused) {
+          if (focused) tooltip.currentState?.ensureTooltipVisible();
+        },
+        child: Tooltip(
+          key: tooltip,
+          message: label,
+          excludeFromSemantics: true,
+          child: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Glyph(Icons.star_rounded, size: 18, color: Lalia.amber),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // No member lookup, menu, link parser or file card. Both brackets stay
 // outside the name's ellipsis and bidi context, even in a narrow pane.
 Widget _discordLine(

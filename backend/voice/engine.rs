@@ -82,7 +82,38 @@ enum Mic {
 }
 
 impl Voice {
+    fn reset_playback(&mut self) {
+        self.streams.clear();
+        self.app = None;
+        let positional = self.mixer.positional;
+        self.mixer = Mixer::default();
+        self.mixer.positional = positional;
+        if let Some(next) = self.next.take() {
+            self.earliest = next;
+        }
+        self.failed = false;
+    }
+
     fn capture(
+        &mut self,
+        at: u64,
+        request: u64,
+        input: Option<&[f32; BLOCK]>,
+        packet: &mut Packet,
+    ) -> bool {
+        if self.encode(at, request, input, packet) {
+            return true;
+        }
+        // Retire the encoder now. The control path will free it.
+        self.mic = match std::mem::replace(&mut self.mic, Mic::Idle) {
+            Mic::Open(encoder) => Mic::Closed { _retired: encoder },
+            closed @ Mic::Closed { .. } => closed,
+            Mic::Idle | Mic::Prepared => Mic::Idle,
+        };
+        false
+    }
+
+    fn encode(
         &mut self,
         at: u64,
         request: u64,
@@ -116,6 +147,34 @@ impl Voice {
             packet.data[..bytes.len()].copy_from_slice(bytes);
         }
         true
+    }
+
+    /// Advance only the speaker clock. A failure stays latched until the
+    /// control path resets playback.
+    fn playout(&mut self, at: u64, media: &Stereo) -> Option<Stereo> {
+        if self.failed {
+            return None;
+        }
+        self.failed = true;
+        if at < self.earliest || self.next.is_some_and(|expected| expected != at) {
+            return None;
+        }
+        let next = at.checked_add(480)?;
+        self.next = Some(next);
+        let mut media = *media;
+        if let Some((_, app)) = &mut self.app {
+            app.add(at, &mut media).ok()?;
+        }
+        let mut block = [0.; BLOCK];
+        for stream in self.streams.values_mut() {
+            let source = stream.playout.render(at, &mut block).ok()?;
+            if source == Source::Real {
+                stream.voiced = Some(next);
+            }
+            self.mixer.remote(&mut stream.talker, source, &block);
+        }
+        self.failed = false;
+        Some(media)
     }
 }
 
@@ -158,16 +217,8 @@ extern "C" fn lalia_voice_route(voice: Option<&mut Voice>, generation: u64) -> b
     if generation != voice.generation {
         return false;
     }
-    voice.streams.clear();
-    voice.app = None;
+    voice.reset_playback();
     voice.mic = Mic::Idle;
-    let positional = voice.mixer.positional;
-    voice.mixer = Mixer::default();
-    voice.mixer.positional = positional;
-    if let Some(next) = voice.next.take() {
-        voice.earliest = next;
-    }
-    voice.failed = false;
     true
 }
 
@@ -370,48 +421,19 @@ extern "C" fn lalia_voice_tick(
     if generation != voice.generation || voice.failed {
         return Tick::Failed;
     }
-    // Fail closed without freeing memory in a tick. The control path
-    // handles interruption, resets devices and constructs fresh state.
-    voice.failed = true;
     let (Some(media), Some(output), Some(packet)) = (media, output, packet) else {
+        voice.failed = true;
         return Tick::Failed;
     };
-    if at < voice.earliest || voice.next.is_some_and(|expected| expected != at) {
-        return Tick::Failed;
-    }
-    let Some(next) = at.checked_add(480) else {
+    let Some(media) = voice.playout(at, media) else {
         return Tick::Failed;
     };
-    voice.next = Some(next);
-    let mut media = *media;
-    if let Some((_, app)) = &mut voice.app
-        && app.add(at, &mut media).is_err()
-    {
-        return Tick::Failed;
-    }
-    let mut block = [0.; BLOCK];
-    for stream in voice.streams.values_mut() {
-        let Ok(source) = stream.playout.render(at, &mut block) else {
-            return Tick::Failed;
-        };
-        if source == Source::Real {
-            stream.voiced = Some(next);
-        }
-        voice.mixer.remote(&mut stream.talker, source, &block);
-    }
-    let status = if voice.capture(at, request, capture, packet) {
+    if voice.capture(at, request, capture, packet) {
         let mine = capture.filter(|_| voice.speaks);
         voice.mixer.render(&media, mine, voice.echoes, output);
         Tick::Rendered
     } else {
-        voice.mic = match std::mem::replace(&mut voice.mic, Mic::Idle) {
-            Mic::Open(encoder) => Mic::Closed { _retired: encoder },
-            closed @ Mic::Closed { .. } => closed,
-            Mic::Idle | Mic::Prepared => Mic::Idle,
-        };
         voice.mixer.render(&media, None, voice.echoes, output);
         Tick::CaptureClosed
-    };
-    voice.failed = false;
-    status
+    }
 }

@@ -46,6 +46,7 @@ LEFT_OUT = {
     "tool/private-words.txt": "the names to refuse",
     "tool/two-computer-trial.py": "only for the computers at home",
     "tool/toast-probe/README.md": "private desktop trial instructions",
+    "deploy/bridge/": "only for the computers at home",
     "deploy/house/": "only for the computers at home",
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
@@ -70,6 +71,8 @@ DOCUMENTS = set("""
     doc/vectors/links.json doc/vectors/notes.json doc/vectors/recovery-service.json doc/vectors/removal.json
     doc/vectors/removal.py doc/vectors/safe-event.json doc/vectors/safe-event.py doc/vectors/text.json
     doc/vectors/text.py doc/vectors/watch-retry.json doc/voice.md doc/watch.md
+    experiments/highlights/README.md experiments/highlights/demo/README.md experiments/highlights/marks.md
+    experiments/highlights/review.md
 """.split())
 # License texts must keep the addresses of their authors.
 NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
@@ -90,7 +93,7 @@ EXAMPLE_FOLDERS = {"a", "x", "me", "you", "alice", "anna", "ada", "Ada",
                    "/mnt/gone", "/mnt/other"}
 # Made-up IDs, and the edges of what a number can hold.
 EXAMPLE_IDS = set("""123456789012345678 223456789012345678 323456789012345678 423456789012345678
-    523456789012345678 987654321098765432 9007199254740993 9223372036854775807 9223372036854775808
+    523456789012345678 623456789012345678 987654321098765432 9007199254740993 9223372036854775807 9223372036854775808
     9223372036249975808 9223372032016375808 9223372036854775806 18446744073709551615 18446744073709551616""".split())
 # Made-up keys for the tests, and the addresses of authors of parts.
 TEST_KEYS = {"app/test/discord_channels_test.dart", "app/test/trust_roots_test.dart", "doc/vectors/general-seal.json"}

@@ -29,7 +29,6 @@ import 'commands.dart';
 import 'desktop_media.dart';
 import 'file_card.dart';
 import 'general_watch.dart';
-import 'keys.dart' show talkKey;
 import 'path.dart';
 
 part 'block_model.dart';
@@ -42,6 +41,7 @@ part 'layout_model.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
 part 'download_model.dart';
+part 'extension_model.dart';
 part 'files_model.dart';
 part 'folder_model.dart';
 part 'library_model.dart';
@@ -74,6 +74,14 @@ typedef ChannelScope = HistoryIdentity;
 
 enum ChannelOption { dim }
 
+/// An actual desktop assignment is saved only after a successful hold test.
+typedef TalkChoice = ({int key, String? trigger});
+
+const initialTalkChoice = (key: 9, trigger: null);
+
+// Shift+F10 opens the menu at a channel. F1 is reserved for help.
+bool availableTalkKey(int key) => key >= 2 && key <= 24 && key != 10;
+
 /// Personal presentation only. Keep choices for temporarily absent channels.
 class ChannelPreferences {
   const ChannelPreferences({
@@ -88,6 +96,7 @@ class ChannelPreferences {
     this.admin = false,
     this.effectsOff = VoiceEffect.offAtFirst,
     this.speechMark,
+    this.talk = initialTalkChoice,
   });
   final Set<String> dimmed;
   final String? lastChat;
@@ -115,6 +124,7 @@ class ChannelPreferences {
   /// How sure it must be that I speak before my microphone sends, 0 to 100.
   /// Null: automatic.
   final int? speechMark;
+  final TalkChoice talk;
 
   /// Of the films that I watch, from 1 to 100.
   final int filmVolume;
@@ -131,6 +141,7 @@ class ChannelPreferences {
     bool? admin,
     Set<VoiceEffect>? effectsOff,
     (int?,)? speechMark,
+    TalkChoice? talk,
   }) => ChannelPreferences(
     dimmed: dimmed ?? this.dimmed,
     lastChat: lastChat ?? this.lastChat,
@@ -143,6 +154,7 @@ class ChannelPreferences {
     admin: admin ?? this.admin,
     effectsOff: effectsOff ?? this.effectsOff,
     speechMark: speechMark == null ? this.speechMark : speechMark.$1,
+    talk: talk ?? this.talk,
   );
 
   ChannelPreferences switched(Map<VoiceEffect, bool> to) => copyWith(
@@ -182,6 +194,8 @@ class ChannelPreferences {
           VoiceEffect.offAtFirst.contains(effect))
         effect.key: !effectsOff.contains(effect),
     'speechMark': ?speechMark,
+    if (talk != initialTalkChoice)
+      'talk': {'key': talk.key, 'trigger': ?talk.trigger},
   };
 }
 
@@ -1053,12 +1067,16 @@ class UiState {
   BigInt _noticed = BigInt.zero;
 
   /// What holds the microphone open until it is let go.
-  Object? _talking;
-  Object? get talking => _talking;
+  ({Object by, HoldPress press})? _talking;
+  Object? get talking => _talking?.by;
+  int _binding = 0, _pressNumber = 0;
+  int? _shortcut;
+  bool _choosingTalk = false;
+  bool get choosingTalk => _choosingTalk;
+  bool get globalTalk => _shortcut != null;
 
-  /// What the sound worker said last of the packets that go out, and for
-  /// which opening of the microphone.
-  (BigInt, bool)? _micSent;
+  /// The worker can start capture before the next voice view arrives.
+  BigInt _capturing = BigInt.zero;
 
   /// The latest opening that the core has told of.
   BigInt _micOpening = BigInt.zero;
@@ -1199,7 +1217,11 @@ class UiState {
       ..voiceFailed = voiceFailed
       .._noticed = _noticed
       .._talking = _talking
-      .._micSent = _micSent
+      .._binding = _binding
+      .._pressNumber = _pressNumber
+      .._shortcut = _shortcut
+      .._choosingTalk = _choosingTalk
+      .._capturing = _capturing
       .._micOpening = _micOpening
       .._microphones = _microphones
       ..missingMicrophone = missingMicrophone
@@ -3649,6 +3671,10 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   }
   if (calendarTime != null) s.agenda?.time = calendarTime;
   _apply(s, event, effects);
+  if (s.dialog is ExtensionDialog &&
+      (s.coreStopped != null || s.core.identity != state.core.identity)) {
+    s.dialog = null;
+  }
   if (state._restoring case final restore?) {
     if (event is LayoutEvent ||
         event is Navigate ||
@@ -3734,7 +3760,12 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
   _settleFolders(state, s);
   _advanceFolderBatch(state, s, effects);
   _downloads(s, event, effects);
-  if (!s.windowFocused) _letGo(s, effects);
+  if (!s.windowFocused && s._talking?.press.source != HoldSource.global) {
+    _letGo(s, effects);
+  }
+  if (state.dialog is SettingsDialog && s.dialog is! SettingsDialog) {
+    s._choosingTalk = false;
+  }
   // The path typed for a file to share is dropped with its dialog, and
   // the dialog goes with the chat it was for and with the core.
   final review = switch (s.dialog) {
@@ -4072,6 +4103,8 @@ void _onSnapshot(
   final libraryReply = _libraryReply(s, snap, late: late);
   if (!late) {
     if (changedProfile) {
+      _disarmTalk(s, effects);
+      s._choosingTalk = false;
       s.previewEpoch++;
       s.channelPrefs = const ChannelPreferences();
       s.channelError = null;
@@ -4614,10 +4647,17 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       _folderEvent(s, event, effects);
     case CatalogEvent():
       _catalogEvent(s, event, effects);
+    case ExtensionEvent():
+      _extensionEvent(s, event);
     case CoreSnapshot(:final snapshot, :final located):
       if (located != null) s.filing.remove(located);
       _onSnapshot(s, snapshot, effects, event.preview);
     case CoreStopped(:final reason):
+      // The chat stream stopped. Voice has its own stream and the local
+      // controls of a continuing call must keep working.
+      if (s._talking?.press.source == HoldSource.global) _letGo(s, effects);
+      s._shortcut = null;
+      s._choosingTalk = false;
       s.coreStopped ??= reason;
       s._startingChat = null;
       s._blockRequest = null;

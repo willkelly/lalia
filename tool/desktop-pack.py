@@ -95,28 +95,33 @@ def startup_libraries(needs):
 
 
 def check_linux(app):
+    share = app / "lalia-share"
+    if not share.is_file():
+        refuse("lalia-share is missing, the program that shares a screen")
+    return check_linux_files(app, share)
+
+
+def check_linux_files(app, helper):
     libraries = linux_libraries(app)
     shipped = {path.name for path in libraries}
     if "liblalia_api.so" not in shipped:
         refuse("the Rust library is missing")
-    if not (share := app / "lalia-share").is_file():
-        refuse("lalia-share is missing, the program that shares a screen")
     newest, missing = (0,), []
     needs = {}
-    for path in [app / "lalia", share, *libraries]:
+    for path in [app / "lalia", helper, *libraries]:
         about = output("readelf", "--wide", "--dynamic", "--version-info", path)
         needed = re.findall(r"\(NEEDED\).*\[(.+)\]", about)
         if path.name in needs:
             refuse(f"ambiguous library name: {path.name}")
         needs[path.name] = needed
         missing += [f"{path.name}: {n}" for n in needed if n not in shipped and not SYSTEM.fullmatch(n)
-                    and not (path == share and SHARING.fullmatch(n))]
+                    and not (path == app / "lalia-share" and SHARING.fullmatch(n))]
         for version in re.findall(r"\bGLIBC_([0-9.]+)", about):
             newest = max(newest, tuple(map(int, version.split("."))))
         table = output("readelf", "--wide", "--dyn-syms", path)
         names = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +([^@\s]+)", table)
-        # lalia-share shows none, and only uses those of others.
-        if not names and (path != share or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
+        # A helper may use only the names of others.
+        if not names and (path != helper or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
             refuse(f"no names found in {path.name}, so readelf writes them in another form now")
         if path.name == "liblalia_api.so":
             check_diagnostics("linux", names)

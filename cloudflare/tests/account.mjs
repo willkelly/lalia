@@ -16,6 +16,8 @@ const texts = {
 
 class Account {
   number = 41;
+  deployment = 9;
+  from = "cf";
   texts = { ...texts };
   secrets = { DISCORD_CLIENT_SECRET: "old one", BETTER_AUTH_SECRET: "old one", RECOVERY_SIGNING_KEY: "old one" };
   classes = ["Registration", "Recovery"];
@@ -61,6 +63,7 @@ class Account {
   answer(action, body) {
     if (!action.startsWith("GET ")) this.changes.push(action.replace(/^(\w+) .*\/(?=[^/]+\/[^/]+$)/, "$1 "));
     const script = `/workers/scripts/${worker}`;
+    const environment = `/workers/services/${worker}/environments/production`;
     const secret = action.startsWith(`DELETE ${script}/secrets/`) && action.split("/").pop();
     if (secret) {
       if (!(secret in this.secrets)) return undefined;
@@ -70,13 +73,20 @@ class Account {
     }
     if (action.startsWith("GET /workers/scripts/") && action.endsWith("/deployments")) {
       const version = action.includes(worker) ? this.number : 7;
-      return { deployments: [{ id: uuid(9), created_on: "2026-12-18T10:00:00Z", versions: [{ version_id: uuid(version), percentage: 100 }] }] };
+      return { deployments: [{ id: uuid(this.deployment), created_on: "2026-12-18T10:00:00Z", versions: [{ version_id: uuid(version), percentage: 100 }] }] };
     }
     switch (action) {
+      case `GET ${environment}/bindings`: return this.bindings();
+      case `GET ${environment}/routes`: return [];
+      case `GET ${environment}/subdomain`: return { enabled: false, previews_enabled: false };
+      case `GET ${environment}`: return { script: { id: worker, compatibility_date: "2026-09-01", tags: [],
+        observability: { redact_query_string: true, logs: { enabled: true, invocation_logs: false }, traces: { enabled: false } } } };
+      case `GET ${script}/schedules`: return { schedules: [] };
+      case "GET /workers/domains/records": return [{ hostname: "auth.example.org" }];
       case `GET /workers/services/${worker}`:
-        return { id: worker, default_environment: { environment: "production", script: { id: worker, tag: "t", last_deployed_from: "cf", tags: [] } } };
+        return { id: worker, default_environment: { environment: "production", script: { id: worker, tag: "t", last_deployed_from: this.from, tags: [] } } };
       case `GET ${script}/secrets`: return Object.keys(this.secrets).map(name => ({ name, type: "secret_text" }));
-      case `GET ${script}/settings`: return {};
+      case `GET ${script}/settings`: return this.from === "dash" ? { bindings: this.bindings() } : {};
       case `GET ${script}/versions/${uuid(this.number)}`:
       case `GET /workers/workers/${worker}/versions/${uuid(this.number)}`:
         return { id: uuid(this.number), number: this.number, created_on: "2026-12-18T09:59:00Z", bindings: this.bindings() };

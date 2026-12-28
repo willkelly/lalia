@@ -15,6 +15,9 @@ use std::fmt::Write as _;
 use std::io::BufRead;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "trial_peer/live.rs"]
+mod live;
+
 type Result<T> = std::result::Result<T, String>;
 
 /// The build that is handed out is kept and stands for its version for ever. What
@@ -110,6 +113,7 @@ fn feature(label: FeatureLabel) -> Option<&'static [Kind]> {
         FeatureLabel::Personal => Some(PERSONAL),
         FeatureLabel::Notes => Some(NOTES),
         FeatureLabel::Folders => Some(FOLDERS),
+        FeatureLabel::App => Some(&[Not("shared App operation", UNUSED)]),
         FeatureLabel::Calendar
         | FeatureLabel::Bridge
         | FeatureLabel::Page
@@ -403,6 +407,7 @@ fn flag(s: &str) -> Result<bool> {
 struct Peer {
     session: u64,
     shows: u64,
+    call: Option<live::Call>,
 }
 
 impl Peer {
@@ -526,6 +531,7 @@ impl Peer {
         match command {
             ["ping"] => Ok("null".to_owned()),
             ["kinds"] => kinds(),
+            ["live", args @ ..] => live::run(id, &mut self.call, args),
             ["create", dir, name] => {
                 self.opened(create_profile(own(dir), own(name), local_only()).map_err(err)?)
             }

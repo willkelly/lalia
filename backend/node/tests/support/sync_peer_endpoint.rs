@@ -82,6 +82,111 @@ impl Closing {
     }
 }
 
+/// Seed 145, batch 9, history 7. A listener who returns during a press
+/// hears the rest of the sentence without the speaker pressing again.
+#[test]
+fn a_press_outlasts_the_listeners_link() {
+    use lalia_node::voice::{Mic, Way::Hold};
+    use voice::Act::{Join, Leave, LoseSpeaker, Speak, Talk, Way};
+
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut seen = Seen::default();
+            let mut trace = Trace::default();
+            let close = Closing {
+                peer: 1,
+                refused: 0,
+                fails: 0,
+                again: None,
+                approve: false,
+                post: None,
+                stop: false,
+            };
+            let mic = |h: &History| h.peers[0].voice.view.borrow().mine.as_ref().unwrap().mic;
+            h.connect().await;
+            h.drain(0).await;
+            let join = Join((Channel, Some(2)));
+            for (i, act) in [
+                (0, join),
+                (1, join),
+                (0, Way(Hold)),
+                (0, Talk(true)),
+                (0, Speak),
+            ] {
+                h.act_voice(i, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+            }
+            let held = mic(&h);
+            assert!(matches!(held, Mic::On(_)));
+
+            // The Link ends before any word of leaving.
+            h.disconnect(&mut trace).await;
+            h.voices(&mut seen, false).await;
+            assert_eq!(mic(&h), held);
+            h.connect().await;
+            h.voices(&mut seen, false).await;
+
+            // Let the endpoint close and the last word race as in the history.
+            h.closing(close, &mut trace, &mut seen).await;
+            h.voices(&mut seen, true).await;
+            assert_eq!(mic(&h), held);
+            for (i, act) in [(1, join), (0, Speak)] {
+                h.act_voice(i, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+                assert_eq!(mic(&h), held);
+            }
+            let listener = h.peers[1].voice.worker.as_ref().unwrap();
+            assert_eq!(listener.heard.borrow().played.last().unwrap().3, h.said);
+
+            // Losing just the speaker preserves the press. A word in each
+            // direction checks both sending and the restored playback stream.
+            for chosen in [false, true] {
+                let loss = LoseSpeaker {
+                    chosen,
+                    input: false,
+                };
+                for (i, act) in [(0, loss), (1, Speak)] {
+                    h.act_voice(i, act, &mut seen).await;
+                    h.voices(&mut seen, true).await;
+                    assert_eq!(mic(&h), held);
+                    let other = h.peers[1 - i].voice.worker.as_ref().unwrap();
+                    assert_eq!(other.heard.borrow().played.last().unwrap().3, h.said);
+                }
+            }
+
+            // This time the word of leaving came first.
+            h.act_voice(1, Leave, &mut seen).await;
+            h.voices(&mut seen, true).await;
+            h.closing(close, &mut trace, &mut seen).await;
+            h.voices(&mut seen, true).await;
+            assert_eq!(mic(&h), held);
+            h.act_voice(0, Talk(false), &mut seen).await;
+            h.voices(&mut seen, true).await;
+            assert_eq!(mic(&h), Mic::Off);
+
+            // A press can also start alone.
+            for act in [Talk(true), Speak] {
+                h.act_voice(0, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+            }
+            let alone = mic(&h);
+            assert!(matches!(alone, Mic::On(_)));
+            h.closing(close, &mut trace, &mut seen).await;
+            h.voices(&mut seen, true).await;
+            assert_eq!(mic(&h), alone);
+            h.act_voice(0, Talk(false), &mut seen).await;
+            h.voices(&mut seen, true).await;
+            assert_eq!(mic(&h), Mic::Off);
+            h.disconnect(&mut trace).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
 impl Peer {
     fn contacts(&self) -> BTreeMap<u8, Contact> {
         let now = self.route.time();
@@ -161,6 +266,13 @@ impl History {
                 }
             }
             let mut before = self.peers[i].contacts();
+            // An incoming Link hides the wait for its caller. Going offline
+            // must reveal that same deadline if it has not passed.
+            if let Some((d, wait @ Contact::Waiting { .. })) = self.peers[i].before_incoming
+                && before.get(&d) == Some(&Contact::Linked)
+            {
+                before.insert(d, wait);
+            }
             // First for real, so that its router ends as it does in the app.
             self.peers[i].node.endpoint().close().await;
             self.peers[i].route.close();
@@ -229,10 +341,9 @@ impl History {
                 totals.count(WAITED);
             }
             // Without any more time.
+            let dialling: BTreeMap<_, _> = before.keys().map(|&d| (d, Contact::Dialling)).collect();
             self.peers[i]
-                .reaches("a dial of every device", |p| {
-                    p.contacts().values().all(|s| *s == Contact::Dialling)
-                })
+                .reaches("a dial of every device", |p| p.contacts() == dialling)
                 .await;
         }
         if up {

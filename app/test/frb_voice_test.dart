@@ -88,6 +88,12 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      void packet() => sound.packet(
+        ada.opened.sessionId,
+        store.state.voice!.mine!.join,
+        ada.filmClock() - 20000,
+      );
+
       Future<void> withdrawAndRetry() async {
         final before = store.state.voice!.mine!;
         final old = sounds.current;
@@ -159,7 +165,12 @@ void main() {
       expect(find.textContaining('Listening, not sending'), findsWidgets);
       await withdrawAndRetry();
       await says(true);
-      expect(find.textContaining('Sending'), findsWidgets);
+      expect(find.textContaining('Sending'), findsNothing);
+      for (var i = 0; i < 50; i++) {
+        packet();
+      }
+      await sees((v) => v.mine?.outgoing == VoiceOutgoingDto.alone);
+      expect(find.textContaining('Mic open · Nobody else here'), findsWidgets);
       await says(false);
       expect(find.textContaining('Sending'), findsNothing);
       // The talk key has no part in this.
@@ -179,7 +190,7 @@ void main() {
       // Another way closes it, and from there on only a press opens it.
       await tester.tap(find.byTooltip('Voice settings'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Hold a key'));
+      await tester.tap(find.text('Push to talk'));
       await sees(
         (v) => v.way == VoiceWayDto.hold && v.mine?.mic == VoiceMicDto.off,
       );
@@ -205,7 +216,8 @@ void main() {
         hear(sounds.current);
         await sees((v) => v.mine!.mic == VoiceMicDto.on_);
         await says(true);
-        expect(find.textContaining('Sending'), findsWidgets);
+        expect(find.textContaining('Sending'), findsNothing);
+        expect(find.textContaining('Listening, not sending'), findsWidgets);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.f9);
         await sees((v) => v.mine!.mic == VoiceMicDto.off);
         expect(find.textContaining('Sending'), findsNothing);
@@ -238,7 +250,13 @@ void main() {
       await join();
       await sees((v) => isIn(v) && withBob(v));
       await until(other, (s) => s.voice?.mine?.sound == VoiceSoundDto.running);
-      other.dispatch(DoVoice(Talk(other.state.voice!.mine!.join)));
+      final press = HoldPress(
+        other.state.voice!.mine!.join,
+        1,
+        HoldSource.key,
+        1,
+      );
+      other.dispatch(DoVoice(Talk(press)));
       expect(await sounds.moveNext(), isTrue);
       expect(find.text('Bob'), findsOneWidget);
       hear(sounds.current);
@@ -251,9 +269,15 @@ void main() {
       await until(other, (s) => s.voice!.places[generalChannel.id]!.single.mic);
       await picture(tester, 'voice-ui-both-talk');
       await says(true);
+      expect(find.textContaining('Sending'), findsNothing);
+      packet();
+      await sees((v) => v.mine?.outgoing == VoiceOutgoingDto.sending);
       expect(find.textContaining('Sending'), findsWidgets);
       await withdrawAndRetry();
       await says(true);
+      expect(find.textContaining('Sending'), findsNothing);
+      packet();
+      await sees((v) => v.mine?.outgoing == VoiceOutgoingDto.sending);
       expect(find.textContaining('Sending'), findsWidgets);
       await until(other, (s) => s.voice!.places[generalChannel.id]!.single.mic);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.f9);

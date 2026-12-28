@@ -1366,6 +1366,8 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
             # The same two. It asks through `rights.py` as well.
             "count.py": {"http.client", "urllib.parse"},
             "saved.py": {"urllib.parse"},  # Only to take a question apart.
+            "move.py": {"subprocess"},  # The local pack pipe, checked below.
+            "move_checks.py": {"pty", "subprocess"},  # Isolated launcher trials.
             # Sockets of this computer, of the old network layer.
             "collector.py": {"socket"},
             "writer.py": {"socket"},
@@ -1379,6 +1381,8 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         opened = {
             "delivery.py": [program],
             "mirror.py": [program],
+            "move.py": ["subprocess.Popen"],
+            "move_checks.py": ["os.fork", "pty.openpty", "subprocess.Popen", "subprocess.run"],
             # A file of this computer, never an address.
             "collector.py": [own],
             "writer.py": sorted([program, program, own, "asyncio.open_unix_connection"]),
@@ -1395,11 +1399,27 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                 if name.split(".")[0] in ways}
             with self.subTest(file=file.name):
                 self.assertEqual(found, allowed.get(file.name, set()))
+                # Keep starts visible as qualified names below.
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.ImportFrom):
+                        self.assertNotIn(node.module, ("subprocess", "pty"))
+                    elif isinstance(node, ast.Import):
+                        for alias in node.names:
+                            if alias.name in ("subprocess", "pty"):
+                                self.assertIsNone(alias.asname)
                 names = [ast.unparse(node) for node in ast.walk(tree)
                          if isinstance(node, (ast.Attribute, ast.Name))]
                 self.assertEqual(sorted(name for name in names
-                                        if opens.fullmatch(name.split(".")[-1])),
+                                        if opens.fullmatch(name.split(".")[-1])
+                                        or (name.startswith(("subprocess.", "pty."))
+                                            and name not in ("subprocess.PIPE", "subprocess.DEVNULL"))),
                                  opened.get(file.name, []))
+                if file.name == "move.py":
+                    pipes = [ast.unparse(node) for node in ast.walk(tree)
+                             if isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.Popen"]
+                    self.assertEqual(pipes, ["subprocess.Popen([binary, 'pack-pipe', operation], "
+                                             "stdin=subprocess.PIPE, stdout=subprocess.PIPE, "
+                                             "stderr=subprocess.DEVNULL)"])
                 calls = {ast.unparse(node) for node in ast.walk(tree)
                          if isinstance(node, ast.Attribute)
                          and ast.unparse(node).startswith("http.client.")}

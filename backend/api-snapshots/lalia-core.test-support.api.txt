@@ -693,6 +693,9 @@
   variant lalia_core::sync::Target::Body
   variant lalia_core::sync::Target::Key(lalia_proto::sync::Set, lalia_proto::sync::Key)
   variant lalia_core::sync::Target::Record(lalia_proto::ids::EntryHash)
+  variant lalia_core::sync::windows::Windows::Denied
+  variant lalia_core::sync::windows::Windows::Preparing
+  variant lalia_core::sync::windows::Windows::Ready(Snapshot<'a>)
   variant lalia_core::worker::StepWorkerOutcome::AlreadyDone { chat: lalia_proto::ids::AudienceId }
   variant lalia_core::worker::StepWorkerOutcome::Finished { chat: lalia_proto::ids::AudienceId, skipped_bad_entries: usize }
   variant lalia_core::worker::StepWorkerOutcome::Idle
@@ -1421,6 +1424,7 @@ pub enum lalia_core::sync::Kind
 pub enum lalia_core::sync::Plaintext
 pub enum lalia_core::sync::Status
 pub enum lalia_core::sync::Target
+pub enum lalia_core::sync::windows::Windows<'a>
 pub enum lalia_core::worker::StepWorkerOutcome
 pub fn lalia_core::clock::unix_now_ms() -> i64
 pub fn lalia_core::film_of(key: &crate::files::FileKey) -> Option<(&[u8], lalia_proto::ids::BlobHash)>
@@ -1601,6 +1605,7 @@ pub lalia_core::CoreStore::fn watch_state(self: &Self) -> tokio::sync::watch::Re
 pub lalia_core::CoreStore::fn watch_writer_names(self: &Self) -> watch::Receiver<u64>
 pub lalia_core::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::CoreStore::fn window_source(self: &Self) -> Result<WindowSource>
 pub lalia_core::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
 pub lalia_core::CoreStore::fn wish_folder_file(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, on: bool) -> Result<()>
 pub lalia_core::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
@@ -1844,6 +1849,7 @@ pub lalia_core::store::CoreStore::fn watch_state(self: &Self) -> tokio::sync::wa
 pub lalia_core::store::CoreStore::fn watch_writer_names(self: &Self) -> watch::Receiver<u64>
 pub lalia_core::store::CoreStore::fn watched_files(self: &Self, keys: &[FileKey]) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn window<F: FeatureDef>(self: &Self, chat: AudienceId, before: Option<&WindowCursor>, limit: usize) -> std::result::Result<WindowPage, WindowReadError>
+pub lalia_core::store::CoreStore::fn window_source(self: &Self) -> Result<WindowSource>
 pub lalia_core::store::CoreStore::fn window_with_worker<F: FeatureDef>(self: &Self, chat: AudienceId, worker: &RebuildWorker, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize, verify_ctx: Option<WindowVerifyCtx>) -> std::result::Result<WindowPage, WindowReadError>
 pub lalia_core::store::CoreStore::fn wish_folder_file(self: &mut Self, chat: AudienceId, share: &[u8], path: &str, on: bool) -> Result<()>
 pub lalia_core::store::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
@@ -1881,9 +1887,15 @@ pub lalia_core::sync::Read::fn verified(self: &Self, a: AudienceId, id: EntryHas
 pub lalia_core::sync::Read::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
 pub lalia_core::sync::Read::fn whole_again(self: &Self, at: &mut Marked) -> Result<Option<(AudienceId, SignedEnvelope)>>
 pub lalia_core::sync::Read::fn winner(self: &Self, a: AudienceId, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
+pub lalia_core::sync::Read::fn withdrawn(self: &Self, chat: AudienceId, device: DeviceId, event: EventId) -> Result<bool>
 pub lalia_core::sync::Read::fn work(self: &Self, position: &Position) -> Result<Work>
 pub lalia_core::sync::Staged::fn change(self: &Self) -> &trust::Change
 pub lalia_core::sync::Staged::fn trust(self: &Self) -> &Trust
+pub lalia_core::sync::windows::Snapshot::fn page<F: FeatureDef>(self: &Self, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize) -> Result<WindowPage>
+pub lalia_core::sync::windows::Snapshot::fn verified_entry(self: &Self, id: EntryHash) -> Result<Option<SignedEnvelope>>
+pub lalia_core::sync::windows::Snapshot::fn winner(self: &Self, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
+pub lalia_core::sync::windows::Snapshot::fn winner_withdrawn(self: &Self, device: DeviceId, event: EventId) -> Result<Option<bool>>
+pub lalia_core::sync::windows::WindowSource::fn read<T>(self: Self, chat: AudienceId, read: impl FnOnce(Windows<'_>) -> Result<T>) -> Result<T>
 pub lalia_core::worker::RebuildWorker::fn chat_state(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, UnreadCount)>
 pub lalia_core::worker::RebuildWorker::fn chat_status(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<ChatStatus>
 pub lalia_core::worker::RebuildWorker::fn chat_summary(self: &Self, store: &CoreStore, aud: AudienceId) -> Result<(ChatStatus, crate::Summary)>
@@ -1913,6 +1925,7 @@ pub mod lalia_core::schema
 pub mod lalia_core::search
 pub mod lalia_core::store
 pub mod lalia_core::sync
+pub mod lalia_core::sync::windows
 pub mod lalia_core::tx
 pub mod lalia_core::window
 pub mod lalia_core::worker
@@ -2029,6 +2042,8 @@ pub struct lalia_core::sync::SharePage
 pub struct lalia_core::sync::Staged
 pub struct lalia_core::sync::Waiting
 pub struct lalia_core::sync::Work
+pub struct lalia_core::sync::windows::Snapshot<'a>
+pub struct lalia_core::sync::windows::WindowSource
 pub struct lalia_core::tx::AcceptedEntryWrite
 pub struct lalia_core::tx::CommitPlanResult
 pub struct lalia_core::tx::SentCommandWrite

@@ -11,6 +11,7 @@ import 'media_controls.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
 import 'store.dart';
+import 'talk_status.dart';
 import 'theme.dart';
 
 /// What leaves this computer, and who sees it.
@@ -357,7 +358,11 @@ class ScreenTiles extends StatelessWidget {
     ];
   }
 
-  StreamTile _tile(VoicePersonDto person, {VoidCallback? onLarge}) {
+  StreamTile _tile(
+    VoicePersonDto person, {
+    VoidCallback? onLarge,
+    Widget? microphone,
+  }) {
     final stream = person.stream!;
     return StreamTile(
       person: person,
@@ -369,6 +374,7 @@ class ScreenTiles extends StatelessWidget {
           store.dispatch(DoVoice(SetAppVolume(person.deviceHex, percent))),
       height: height / 2,
       onLarge: onLarge,
+      microphone: microphone,
     );
   }
 
@@ -377,14 +383,28 @@ class ScreenTiles extends StatelessWidget {
       showFullscreen(
         context,
         ListenableBuilder(
-          listenable: store,
+          listenable: Listenable.merge([store, store.talk]),
           builder: (context, _) {
             for (final person in _sharing) {
               final stream = person.stream!;
               if (person.deviceHex == device &&
                   stream.stream == number &&
                   stream.state != StreamStateDto.offered) {
-                return _tile(person);
+                final urgent = TalkStatus.urgent(store);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _tile(
+                      person,
+                      microphone: urgent ? null : TalkStatus(store),
+                    ),
+                    // The controls already speak the ordinary status.
+                    ExcludeSemantics(
+                      excluding: !urgent,
+                      child: FullscreenMic(store, controls: false),
+                    ),
+                  ],
+                );
               }
             }
             return endFullscreen(context);
@@ -478,6 +498,7 @@ class StreamTile extends StatelessWidget {
     required this.onVolume,
     required this.height,
     this.onLarge,
+    this.microphone,
   });
 
   /// With a stream.
@@ -496,6 +517,7 @@ class StreamTile extends StatelessWidget {
 
   /// Null in the large view itself.
   final VoidCallback? onLarge;
+  final Widget? microphone;
 
   /// Whether there is a picture, which takes the height that is left.
   bool get shows =>
@@ -579,6 +601,7 @@ class StreamTile extends StatelessWidget {
               ),
           ],
         ),
+        ?microphone,
         if (stream.sound != null && watching)
           const Text(
             _headphones,

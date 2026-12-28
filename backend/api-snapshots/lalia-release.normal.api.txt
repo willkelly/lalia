@@ -12,6 +12,10 @@
   pub field lalia_release::Manifest.list: [u8; 32]
   pub field lalia_release::Manifest.number: u64
   pub field lalia_release::Manifest.version: String
+  pub field lalia_release::package::Package.component: &'a [u8]
+  pub field lalia_release::package::Package.name: &'a str
+  pub field lalia_release::package::Package.pin: [u8; 32]
+  pub field lalia_release::package::Package.publisher: &'a str
   variant lalia_release::Answer::BadSignature
   variant lalia_release::Answer::Newer { release: crate::manifest::Manifest, file: crate::manifest::File }
   variant lalia_release::Answer::NotForThisSystem { version: String }
@@ -37,6 +41,10 @@
   variant lalia_release::Refused::TooLarge
   variant lalia_release::Refused::UnknownKey
   variant lalia_release::Refused::Version
+  variant lalia_release::package::Invalid::Digest
+  variant lalia_release::package::Invalid::Header
+  variant lalia_release::package::Invalid::Signature(signature::Refused)
+  variant lalia_release::package::Invalid::Size
 impl Clone for lalia_release::Answer
 impl Clone for lalia_release::BadKeys
 impl Clone for lalia_release::Built
@@ -59,6 +67,8 @@ impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
 impl Debug for lalia_release::Unreadable
 impl Debug for lalia_release::Versions
+impl Debug for lalia_release::package::Invalid
+impl Debug for lalia_release::package::Package
 impl Display for lalia_release::BadKeys
 impl Display for lalia_release::Unreadable
 impl Eq for lalia_release::Answer
@@ -67,6 +77,7 @@ impl Eq for lalia_release::File
 impl Eq for lalia_release::Manifest
 impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
+impl Eq for lalia_release::package::Invalid
 impl Error for lalia_release::BadKeys
 impl Error for lalia_release::Unreadable
 impl From<Error> for lalia_release::Failed
@@ -78,17 +89,24 @@ impl PartialEq for lalia_release::File
 impl PartialEq for lalia_release::Manifest
 impl PartialEq for lalia_release::Refused
 impl PartialEq for lalia_release::Unreadable
+impl PartialEq for lalia_release::package::Invalid
 impl StructuralPartialEq for lalia_release::Answer
 impl StructuralPartialEq for lalia_release::BadKeys
 impl StructuralPartialEq for lalia_release::File
 impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
+impl StructuralPartialEq for lalia_release::package::Invalid
+pub const lalia_release::package::MAX_LEN: usize
 pub enum lalia_release::Answer
 pub enum lalia_release::Failed
 pub enum lalia_release::Refused
+pub enum lalia_release::package::Invalid
 pub fn lalia_release::no_way_back() -> io::Result<()>
 pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<crate::manifest::Manifest, Refused>
+pub fn lalia_release::package::header(publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
+pub fn lalia_release::package::open(object: &[u8]) -> Result<Package<'_>, Invalid>
+pub fn lalia_release::package::valid_name(name: &str) -> bool
 pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
 pub lalia_release::Built::fn find(library: &[u8]) -> Option<Self>
 pub lalia_release::Built::fn this() -> Option<Self>
@@ -103,6 +121,7 @@ pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
 pub mod lalia_release
+pub mod lalia_release::package
 pub struct lalia_release::BadKeys
 pub struct lalia_release::Built
 pub struct lalia_release::File
@@ -110,6 +129,7 @@ pub struct lalia_release::Keys
 pub struct lalia_release::Manifest
 pub struct lalia_release::Unreadable
 pub struct lalia_release::Versions
+pub struct lalia_release::package::Package<'a>
 pub use lalia_release::Answer (= answer::Answer)
 pub use lalia_release::BadKeys (= keys::BadKeys)
 pub use lalia_release::Built (= built::Built)

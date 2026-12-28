@@ -340,13 +340,13 @@ impl Files {
         collection.strays = strays;
         collection.leaving.clone_from(&collected.given_up);
         let first = !std::mem::replace(&mut collection.ran, true);
-        if unwanted.is_empty() && !first {
+        collection.given_up = unwanted;
+        self.has_decided();
+        if collection.given_up.is_empty() && !first {
             return None;
         }
         let keep = collected.keep.difference(&hollow).copied().map(blob);
-        let keep = keep.collect();
-        collection.given_up = unwanted;
-        Some(keep)
+        Some(keep.collect())
     }
 
     async fn stored_hashes(&self) -> Result<BTreeSet<BlobHash>> {

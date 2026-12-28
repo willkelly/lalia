@@ -924,11 +924,11 @@ def gate(bundle, flutter, media):
                         ignore=shutil.ignore_patterns("build", ".dart_tool", "ephemeral",
                                                       ".flutter-plugins-dependencies"))
         env = os.environ.copy()
-        # CMake installs the drivers from $CARGO_TARGET_DIR/release. Exercise
-        # the same bytes as the chat app, including the final runtime paths.
+        # CMake takes liblalia_api.so from $CARGO_TARGET_DIR/release.
+        # Use the copy installed in the chat app's lib directory.
         target = Path(scratch) / "target"
         target.mkdir()
-        (target / "release").symlink_to(bundle.resolve())
+        (target / "release").symlink_to(bundle.resolve() / "lib")
         env["CARGO_TARGET_DIR"] = str(target)
         sdk = [flutter, "--no-version-check", "--suppress-analytics"]
         subprocess.run([*sdk, "pub", "get", "--offline", "--enforce-lockfile"],

@@ -7,6 +7,7 @@ mod proof;
 mod records;
 mod recovery;
 mod share;
+pub mod windows;
 
 pub(crate) use records::{find, winner};
 

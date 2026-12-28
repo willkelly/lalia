@@ -1,0 +1,18 @@
+[package]
+name = "lalia-highlight-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[features]
+developer = []
+installed = ["dep:rustix", "dep:sha2"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
+win-custody = "=0.1.7"

@@ -20,6 +20,16 @@ windows-films = []
 # this version opens one. Never in an app.
 convert = ["dep:rustix", "lalia-node/convert"]
 test-support = ["lalia-node/test-support", "windows-films"]
+# Disposable sessions only. The worker has its own workspace.
+highlight-trial = ["test-support", "dep:lalia-highlight-desktop", "lalia-highlight-desktop?/developer"]
+# Passive Linux host. No launcher, worker path or test support.
+desktop-extensions = []
+# Linux only. Select the pinned launcher separately from the passive host.
+installed-extensions = [
+    "desktop-extensions",
+    "dep:lalia-highlight-desktop",
+    "lalia-highlight-desktop?/installed",
+]
 updates = ["lalia-release/updates"]
 
 [dependencies]
@@ -31,10 +41,14 @@ lalia-pictures = { path = "../pictures" }
 lalia-release = { path = "../release" }
 lalia-screen = { path = "../screen", features = ["codec"] }
 minicbor = { version = "2.3", features = ["alloc", "derive"] }
+ring = "0.17"
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"], optional = true }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 tracing = "0.1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+lalia-highlight-desktop = { path = "../../experiments/highlights/desktop", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio = { version = "1", features = ["signal"] }
@@ -55,9 +69,9 @@ iroh-blobs = { version = "=0.105.0", default-features = false, features = ["fs-s
 lalia-api = { path = ".", default-features = false, features = ["test-support"] }
 lalia-contract = { path = "../contract" }
 lalia-proto = { path = "../proto" }
-lalia-screen = { path = "../screen", features = ["test-support"] }
+lalia-screen = { path = "../screen", features = ["test-support", "drawn"] }
+lalia-voice = { path = "../voice" }
 postcard = { version = "1.1", features = ["use-std"] }
-ring = "0.17"
 rusqlite = { version = "=0.44.0", default-features = false }
 serde_json = "1"
 # Ctrl+C in `check_profile`.
@@ -74,6 +88,10 @@ required-features = ["convert"]
 [[example]]
 name = "check_profile"
 required-features = ["convert"]
+
+[[example]]
+name = "highlights"
+required-features = ["highlight-trial"]
 
 [lints]
 workspace = true

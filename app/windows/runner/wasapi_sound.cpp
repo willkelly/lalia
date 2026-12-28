@@ -471,6 +471,9 @@ class WasapiMicrophone final : public Stream<InputStream, Input> {
 
 class System final : public SoundSystem {
  public:
+  Clock clock() const override {
+    return [] { return static_cast<int64_t>(now() / 10); };
+  }
   ~System() override { disconnect(); }
   bool connect() override {
     if (!wake_.handle || FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return false;
