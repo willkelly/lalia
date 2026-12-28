@@ -33,7 +33,7 @@ Future<void> _notes(NoteDesk desk, bool Function() right) {
 
   desk.addListener(check);
   check();
-  return done.future.whenComplete(() => desk.removeListener(check));
+  return traceWait(done.future.whenComplete(() => desk.removeListener(check)));
 }
 
 void main() {
@@ -163,11 +163,10 @@ void main() {
 
     // Half a sentence is saved when the window closes.
     await tester.enterText(field, 'Shopping\nmilk 🥛\nand br');
-    await closeWindow(alice, () async {});
+    await traceWait(closeWindow(alice, () async {}));
     mine.dispose();
-    final again = await FrbCore.openLocal(
-      dataDir: '${root.path}/alice',
-      localOnly: true,
+    final again = await traceWait(
+      FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
     );
     mine = await window(again, 'second');
     await _notes(again.notes, () => again.notes.list?.rows.length == 1);
@@ -184,10 +183,10 @@ void main() {
     // The node is gone, so neither it nor the disk takes these words.
     await tester.tap(byId('new-note'));
     await tester.pumpAndSettle();
-    await closeSession(sessionId: again.opened.sessionId);
+    await traceWait(closeSession(sessionId: again.opened.sessionId));
     await tester.enterText(field, 'and cheese');
     await expectLater(
-      closeWindow(again, () async {}),
+      traceWait(closeWindow(again, () async {})),
       throwsA(
         isA<CoreFailure>().having(
           (e) => e.reason,
@@ -197,8 +196,8 @@ void main() {
       ),
     );
 
-    await mine.core.close();
+    await traceWait(mine.core.close());
     mine.dispose();
-    await bob.close();
+    await traceWait(bob.close());
   });
 }

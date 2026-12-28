@@ -1,7 +1,26 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
+
+// A runner can be stopped without giving the test time to say where it
+// was. Print the caller now. Include the next caller for shared helpers.
+final _source = RegExp(r'[/\\]test[/\\]([^/\\]+\.dart:\d+:\d+)');
+
+Future<T> traceWait<T>(Future<T> result) {
+  final stack = StackTrace.current.toString();
+  final calls = _source.allMatches(stack).take(2).map((m) => m[1]);
+  final where = calls.isEmpty
+      ? stack.split('\n').take(4).join(' ')
+      : calls.join(' from ');
+  debugPrintSynchronously('Waiting at $where');
+  return result.whenComplete(() => debugPrintSynchronously('Ended at $where'));
+}
+
+extension LiveWait<T> on Stream<T> {
+  Future<T> awaitWhere(bool Function(T) test) => traceWait(firstWhere(test));
+}
 
 /// Completes when [store]'s state first satisfies [test], and fails if
 /// the core stops before that.
@@ -21,5 +40,5 @@ Future<void> until(Store store, bool Function(UiState) test) {
 
   store.addListener(check);
   check();
-  return done.future.whenComplete(() => store.removeListener(check));
+  return traceWait(done.future.whenComplete(() => store.removeListener(check)));
 }

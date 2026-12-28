@@ -64,8 +64,12 @@ void main() {
     await loadFontsForPictures();
     final root = await Directory.systemTemp.createTemp('lalia-screens-');
     addTearDown(() => root.delete(recursive: true));
-    final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
-    final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+    final alice = await traceWait(
+      foundCore('${root.path}/alice', memberName: 'Alice'),
+    );
+    final bob = await traceWait(
+      joinCore(alice, '${root.path}/bob', memberName: 'Bob'),
+    );
     final other = Store(bob, clientId: 'bob');
 
     Future<Store> window(FrbCore core, String key) async {
@@ -298,10 +302,12 @@ void main() {
     await until(mine, (s) => s.activeChat == _general);
 
     // Close the window as the app does, then start again.
-    await closeWindow(alice, () async {});
+    await traceWait(closeWindow(alice, () async {}));
     mine.dispose();
     mine = await window(
-      await FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
+      await traceWait(
+        FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
+      ),
       'second',
     );
     await until(mine, (s) => _post(s, 'hello back') != null);
@@ -327,9 +333,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('still here'), findsOneWidget);
 
-    await mine.core.close();
+    await traceWait(mine.core.close());
     mine.dispose();
-    await other.core.close();
+    await traceWait(other.core.close());
     other.dispose();
   });
 
@@ -340,8 +346,12 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final root = await Directory.systemTemp.createTemp('lalia-paperclip-');
     addTearDown(() => root.delete(recursive: true));
-    final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
-    final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+    final alice = await traceWait(
+      foundCore('${root.path}/alice', memberName: 'Alice'),
+    );
+    final bob = await traceWait(
+      joinCore(alice, '${root.path}/bob', memberName: 'Bob'),
+    );
     final other = Store(bob, clientId: 'bob');
     final messenger = tester.binding.defaultBinaryMessenger;
     final before = FileSelectorPlatform.instance;
@@ -394,12 +404,11 @@ void main() {
         await until(mine, (s) => _post(s, 'from the $start start') != null);
         await tester.pumpAndSettle();
         expect(mine.state.waitingFiles(_general), isEmpty);
-        await closeWindow(core, () async {});
+        await traceWait(closeWindow(core, () async {}));
         mine.dispose();
         if (start != 'third') {
-          core = await FrbCore.openLocal(
-            dataDir: '${root.path}/alice',
-            localOnly: true,
+          core = await traceWait(
+            FrbCore.openLocal(dataDir: '${root.path}/alice', localOnly: true),
           );
         }
       }
@@ -411,7 +420,7 @@ void main() {
         messenger.setMockMethodCallHandler(desktopPaths, null);
       }
     }
-    await other.core.close();
+    await traceWait(other.core.close());
     other.dispose();
   });
 
@@ -423,8 +432,12 @@ void main() {
       addTearDown(() => HttpOverrides.global = before);
       final root = await Directory.systemTemp.createTemp('lalia-link-');
       addTearDown(() => root.delete(recursive: true));
-      final alice = await foundCore('${root.path}/alice', memberName: 'Alice');
-      final bob = await joinCore(alice, '${root.path}/bob', memberName: 'Bob');
+      final alice = await traceWait(
+        foundCore('${root.path}/alice', memberName: 'Alice'),
+      );
+      final bob = await traceWait(
+        joinCore(alice, '${root.path}/bob', memberName: 'Bob'),
+      );
       final other = Store(bob, clientId: 'bob');
       final mine = await pumpApp(tester, core: alice, disposeAtEnd: false);
       await until(mine, (s) => s.activeChat == _general);
@@ -447,9 +460,9 @@ void main() {
         findsOneWidget,
       );
       expect(asked.times, 0);
-      await closeWindow(alice, () async {});
+      await traceWait(closeWindow(alice, () async {}));
       mine.dispose();
-      await other.core.close();
+      await traceWait(other.core.close());
       other.dispose();
     },
   );

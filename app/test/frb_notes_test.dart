@@ -10,6 +10,7 @@ import 'package:lalia/core/notes.dart';
 import 'package:lalia/core/protocol.dart' show wellFormed;
 
 import 'support/hegel.dart';
+import 'support/until.dart';
 
 // Letters of one to four bytes, a letter with its accent apart, and emoji
 // that are joined from several.
@@ -42,7 +43,8 @@ class _Notes {
 
   Future<ItemRowDto> row(String note, AnswerDto after) async {
     while (_rev < after.stateRev) {
-      final frame = (await nextFrame(sessionId: sid, lastNumber: _last))!;
+      final next = nextFrame(sessionId: sid, lastNumber: _last);
+      final frame = (await traceWait(next))!;
       _last = frame.number;
       _rev = frame.stateRev;
       _rows = frame.windows.single.rows ?? _rows;

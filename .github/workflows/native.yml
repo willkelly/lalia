@@ -16,13 +16,18 @@ on:
         description: Build only the experimental Mac voice and film app. Leave release empty and Windows voice off.
         type: boolean
         default: false
+      windows_screens:
+        description: Run only frb_screens_test.dart on Windows this many times (1–40). Leave the other inputs empty or off.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
   group: >-
-    ${{ inputs.macos_media && inputs.windows_voice && 'desktop-conflict' ||
+    ${{ inputs.windows_screens && 'desktop-windows-screens' ||
+        inputs.macos_media && inputs.windows_voice && 'desktop-conflict' ||
         inputs.macos_media && 'desktop-macos-media' ||
         inputs.windows_voice && 'desktop-windows-voice' || 'desktop' }}
   cancel-in-progress: true
@@ -43,7 +48,7 @@ defaults:
 jobs:
   build:
     name: Build for ${{ matrix.system }}
-    if: ${{ !inputs.windows_voice && !inputs.macos_media }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens }}
     strategy:
       fail-fast: false
       matrix:
@@ -251,7 +256,7 @@ jobs:
 
   windows-voice:
     name: Windows 10 and 11 x64 voice and films trial
-    if: inputs.windows_voice && !inputs.macos_media
+    if: inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
@@ -393,7 +398,7 @@ jobs:
 
   macos-media:
     name: macOS 14 Apple and Intel voice and film trial
-    if: inputs.macos_media
+    if: inputs.macos_media && !inputs.windows_screens
     runs-on: macos-15-intel
     timeout-minutes: 180
     env: *mac-target
@@ -514,7 +519,7 @@ jobs:
     name: Files and pictures on ${{ matrix.runner }}
     # Apart from the two copies, so that neither hides the result of the other.
     needs: build
-    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -563,7 +568,7 @@ jobs:
     name: Two copies on ${{ matrix.runner }}
     needs: build
     # A failed build of one system must not hide the others.
-    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -641,7 +646,7 @@ jobs:
 
   windows-probes:
     name: Build the separate Windows ${{ matrix.target }}
-    if: inputs.windows_voice && !inputs.macos_media
+    if: inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens
     runs-on: windows-2025
     timeout-minutes: 15
     strategy:
@@ -668,26 +673,32 @@ jobs:
   unchecked:
     name: Say so if no Apple processor was free
     needs: [check, pictures]
-    if: ${{ !inputs.windows_voice && !inputs.macos_media && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
+    if: ${{ !inputs.windows_voice && !inputs.macos_media && !inputs.windows_screens && !cancelled() && (needs.check.outputs.apple == '' || needs.pictures.outputs.apple == '') }}
     runs-on: ubuntu-24.04
     steps:
       - run: echo "::warning::NOT CHECKED on an Apple processor, or only in part. GitHub had no machine for it."
 
   windows-flutter-tests:
     name: Flutter app tests on Windows x64
-    if: inputs.windows_voice && !inputs.macos_media
+    if: inputs.windows_screens != '' || (inputs.windows_voice && !inputs.macos_media)
     runs-on: windows-2025
     timeout-minutes: 120
     env:
+      SCREENS: ${{ inputs.windows_screens }}
       FLUTTER_SUPPRESS_ANALYTICS: "true"
       DART_SUPPRESS_ANALYTICS: "true"
     steps:
       - name: Require an x64 trial without updates
         env:
           RELEASE: ${{ inputs.release }}
+          MEDIA: ${{ inputs.windows_voice || inputs.macos_media }}
         run: |
           test "$RUNNER_ARCH" = X64
           test -z "$RELEASE" || { echo "::error::Leave release empty for the trial"; exit 1; }
+          if [[ -n $SCREENS ]]; then
+            [[ $MEDIA == false && $SCREENS =~ ^([1-9]|[12][0-9]|3[0-9]|40)$ ]] ||
+              { echo "::error::Set windows_screens to 1–40 and leave both media options off"; exit 1; }
+          fi
       - *checkout
       - name: Install Flutter on Windows
         run: *windows-flutter
@@ -721,14 +732,24 @@ jobs:
           LALIA_API_LIB: ${{ github.workspace }}\target\release\lalia_api.dll
           LALIA_V2_LOCAL_ONLY: "1"
         run: |
-          flutter test --no-pub --concurrency=4 --reporter expanded \
-            --file-reporter=json:windows-flutter.json \
-            --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true test
+          run() {
+            flutter test --no-pub --concurrency=4 --reporter expanded \
+              --file-reporter="json:$1" \
+              --dart-define=LALIA_WINDOWS_VOICE=true --dart-define=LALIA_WINDOWS_FILMS=true "$2"
+          }
+          if [[ -z $SCREENS ]]; then
+            run windows-flutter.json test
+          else
+            for ((i=1; i<=SCREENS; i++)); do
+              echo "frb_screens_test.dart $i of $SCREENS"
+              run "windows-flutter-$i.json" test/frb_screens_test.dart
+            done
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.suite.outcome != 'skipped'
         with:
           name: windows-flutter-results
-          path: app/windows-flutter.json
+          path: app/windows-flutter*.json
           if-no-files-found: error
           retention-days: 7
       - name: Check the lockfiles even if the tests failed

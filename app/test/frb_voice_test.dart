@@ -132,7 +132,7 @@ void main() {
           expect(find.byTooltip('Microphone not allowed'), findsOneWidget);
           await tester.tap(byId('voice:unmute'));
         }
-        expect(await sounds.moveNext(), isTrue);
+        expect(await traceWait(sounds.moveNext()), isTrue);
         await sees((v) => v.mine?.mic == VoiceMicDto.opening);
         final fresh = store.state.voice!.mine!;
         expect(fresh.join, before.join);
@@ -157,7 +157,7 @@ void main() {
       expect(store.state.voice!.way, VoiceWayDto.speak);
       expect(find.byTooltip(RegExp('with your microphone on')), findsOne);
       await join();
-      expect(await sounds.moveNext(), isTrue);
+      expect(await traceWait(sounds.moveNext()), isTrue);
       await sees((v) => v.mine?.mic == VoiceMicDto.opening);
       expect(find.textContaining('Mic starting, not sending'), findsWidgets);
       hear(sounds.current);
@@ -184,7 +184,7 @@ void main() {
       await sees(isIn);
       expect(store.state.voice!.mine!.mic, VoiceMicDto.off);
       await tester.tap(find.byTooltip('Unmute'));
-      expect(await sounds.moveNext(), isTrue);
+      expect(await traceWait(sounds.moveNext()), isTrue);
       hear(sounds.current);
       await sees((v) => v.mine?.mic == VoiceMicDto.on_);
       // Another way closes it, and from there on only a press opens it.
@@ -197,7 +197,7 @@ void main() {
       await tester.tap(find.byTooltip('Voice settings'));
       await tester.tap(byId('voice:leave'));
       await sees(isOut);
-      await sound.ended();
+      await traceWait(sound.ended());
       other.dispatch(const DoVoice(ChooseWay(VoiceWayDto.hold)));
       await until(other, (s) => s.voice?.way == VoiceWayDto.hold);
 
@@ -209,7 +209,7 @@ void main() {
         expect(sound.running, 1, reason: 'one worker took both lines');
         await tester.sendKeyDownEvent(LogicalKeyboardKey.f9);
         // Its stream is open, and no sound has come.
-        expect(await sounds.moveNext(), isTrue);
+        expect(await traceWait(sounds.moveNext()), isTrue);
         await sees((v) => v.mine!.mic != VoiceMicDto.off);
         expect(find.textContaining('Mic starting'), findsWidgets);
         expect(find.textContaining('Sending'), findsNothing);
@@ -223,7 +223,7 @@ void main() {
         expect(find.textContaining('Sending'), findsNothing);
         await tester.tap(byId('voice:leave'));
         await sees(isOut);
-        await sound.ended();
+        await traceWait(sound.ended());
         expect(sound.running, 0, reason: 'after round $round');
       }
 
@@ -257,13 +257,13 @@ void main() {
         1,
       );
       other.dispatch(DoVoice(Talk(press)));
-      expect(await sounds.moveNext(), isTrue);
+      expect(await traceWait(sounds.moveNext()), isTrue);
       expect(find.text('Bob'), findsOneWidget);
       hear(sounds.current);
       await sees((v) => withBob(v, mic: true));
       expect(find.text('Bob'), findsOneWidget);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.f9);
-      expect(await sounds.moveNext(), isTrue);
+      expect(await traceWait(sounds.moveNext()), isTrue);
       hear(sounds.current);
       await sees((v) => v.mine!.mic == VoiceMicDto.on_);
       await until(other, (s) => s.voice!.places[generalChannel.id]!.single.mic);
@@ -328,7 +328,7 @@ void main() {
       expect(await store.requestExit(), isTrue);
       await until(other, (s) => s.voice!.places.isEmpty);
       expect(await other.requestExit(), isTrue);
-      await sound.ended();
+      await traceWait(sound.ended());
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox());
     },

@@ -6,6 +6,8 @@ import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb_core.dart';
 import 'package:lalia/core/protocol.dart';
 
+import 'until.dart';
+
 /// An isolated home and the directory where a start should put its data.
 /// Keep the expectation independent of the app's profile lookup.
 (String, Map<String, String>) testHome(String home, {String? xdg}) {
@@ -74,7 +76,7 @@ Future<FrbCore> joinCore(
 /// Waits until what [core] shows is [right], if it is not so already.
 Future<void> sees(FrbCore core, bool Function(Snapshot) right) async {
   if (!right(core.adapterState.lastSnapshot)) {
-    await core.snapshots.firstWhere(right);
+    await core.snapshots.awaitWhere(right);
   }
 }
 

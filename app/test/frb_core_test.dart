@@ -61,9 +61,9 @@ class _LateNo implements DraftStore {
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {
     if (late case final command?) {
       late = null;
-      await _turn.future;
+      await traceWait(_turn.future);
       final seq = 1000 + answers.length;
-      final answer = snapshots.firstWhere((s) => s.seq == seq);
+      final answer = snapshots.awaitWhere((s) => s.seq == seq);
       send(command, seq);
       answers.add((await answer).error);
     }
@@ -1010,13 +1010,13 @@ void main() {
         bobCore = await joinCore(aliceCore, bobDir, memberName: 'bob');
 
         // Unwired op fails loudly.
-        final unwiredFail = aliceCore.snapshots.firstWhere((s) => s.seq == 99);
+        final unwiredFail = aliceCore.snapshots.awaitWhere((s) => s.seq == 99);
         aliceCore.send(const Command('not_there', {}), 99);
         final failSnap = await unwiredFail;
         expect(failSnap.error, equals('not available yet: not_there'));
 
         // Unknown reply target fails loudly in Rust (`V3`).
-        final badReplyFail = aliceCore.snapshots.firstWhere((s) => s.seq == 98);
+        final badReplyFail = aliceCore.snapshots.awaitWhere((s) => s.seq == 98);
         aliceCore.send(
           Command.submit(
             chat: generalChannel.id,
@@ -1031,13 +1031,13 @@ void main() {
         expect(badReplySnap.error, contains('invalid message id'));
 
         // Alice posts via Core.send; Bob sees Alice's endpoint + signed display name!
-        final bobSeesPost = bobCore.snapshots.firstWhere(
+        final bobSeesPost = bobCore.snapshots.awaitWhere(
           (s) =>
               s.rows.any((r) => r.text == 'hello from frozen UI seam') &&
               s.networkNames.containsKey(aliceCore!.opened.deviceIdHex) &&
               s.routes.values.any((rt) => rt.status == 'online'),
         );
-        final aliceAck = aliceCore.snapshots.firstWhere((s) => s.seq == 1);
+        final aliceAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 1);
         aliceCore.send(
           Command.submit(
             chat: generalChannel.id,
@@ -1077,12 +1077,12 @@ void main() {
         expect(bobUi.memberName(row.author), isNot(equals('Unknown')));
 
         // Alice edits her post via `aliceRow.eventId!` (`V3`); Bob sees edit!
-        final bobSeesEdit = bobCore.snapshots.firstWhere(
+        final bobSeesEdit = bobCore.snapshots.awaitWhere(
           (s) => s.rows.any(
             (r) => r.eventId == row.eventId && r.text == 'edited cleanly',
           ),
         );
-        final editAck = aliceCore.snapshots.firstWhere((s) => s.seq == 2);
+        final editAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 2);
         aliceCore.send(
           Command('edit_post', {
             'chat': generalChannel.id,
@@ -1097,7 +1097,7 @@ void main() {
         await bobSeesEdit;
 
         // Bob reacts 🔥 via `bobUi.messageId(row)!` (item key); Alice sees reaction!
-        final aliceSeesReaction = aliceCore.snapshots.firstWhere(
+        final aliceSeesReaction = aliceCore.snapshots.awaitWhere(
           (s) => s.rows.any(
             (r) =>
                 r.eventId == row.eventId &&
@@ -1107,7 +1107,7 @@ void main() {
                     false),
           ),
         );
-        final bobReactAck = bobCore.snapshots.firstWhere((s) => s.seq == 3);
+        final bobReactAck = bobCore.snapshots.awaitWhere((s) => s.seq == 3);
         bobCore.send(
           Command.react(
             chat: generalChannel.id,
@@ -1127,10 +1127,10 @@ void main() {
         expect(aliceUi.memberName(bobCore.opened.deviceIdHex), contains('bob'));
 
         // Alice withdraws her post via `aliceRow.eventId!`; Bob sees it cleared!
-        final bobSeesWithdraw = bobCore.snapshots.firstWhere(
+        final bobSeesWithdraw = bobCore.snapshots.awaitWhere(
           (s) => s.rows.any((r) => r.eventId == row.eventId && r.text.isEmpty),
         );
-        final withdrawAck = aliceCore.snapshots.firstWhere((s) => s.seq == 4);
+        final withdrawAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 4);
         aliceCore.send(
           Command('withdraw_post', {
             'chat': generalChannel.id,
@@ -1157,16 +1157,16 @@ void main() {
         expect(dm1Dup.dmIdHex, equals(dm1.dmIdHex));
 
         await listed(bobCore, dm1.dmIdHex);
-        final bobSubAck = bobCore.snapshots.firstWhere((s) => s.seq == 5);
+        final bobSubAck = bobCore.snapshots.awaitWhere((s) => s.seq == 5);
         bobCore.send(Command('snapshot', {'chat': dm1.dmIdHex}), 5);
         expect((await bobSubAck).error, isNull);
 
-        final bobSeesDm = bobCore.snapshots.firstWhere(
+        final bobSeesDm = bobCore.snapshots.awaitWhere(
           (s) => s.rows.any(
             (r) => r.chat == dm1.dmIdHex && r.text == 'private dm hello',
           ),
         );
-        final aliceDmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 6);
+        final aliceDmAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 6);
         aliceCore.send(
           Command.submit(
             chat: dm1.dmIdHex,
@@ -1207,7 +1207,7 @@ void main() {
       final path = '${tmp.path}/a list.txt';
       await File(path).writeAsString('content');
 
-      final waits = alice.snapshots.firstWhere(
+      final waits = alice.snapshots.awaitWhere(
         (s) => s.fileUses?.isNotEmpty ?? false,
       );
       alice.send(Command.addFile(generalChannel.id, path), 1);
@@ -1216,8 +1216,8 @@ void main() {
         (draft.item, draft.file.name, draft.file.size, draft.state),
         ('', 'a list.txt', 7, FileUseState.draft),
       );
-      final arrived = bob.snapshots.firstWhere((s) => s.rows.isNotEmpty);
-      final own = alice.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+      final arrived = bob.snapshots.awaitWhere((s) => s.rows.isNotEmpty);
+      final own = alice.snapshots.awaitWhere((s) => s.rows.isNotEmpty);
       alice.send(
         Command.submit(
           chat: generalChannel.id,
@@ -1231,7 +1231,7 @@ void main() {
       final row = (await arrived).rows.single;
       expect(row.files.single.name, 'a list.txt');
 
-      final saved = bob.snapshots.firstWhere(
+      final saved = bob.snapshots.awaitWhere(
         (s) => s.fileUses?.firstOrNull?.state == FileUseState.saved,
       );
       bob.send(Command.saveFile(generalChannel.id, row.eventId!, 0), 1);
@@ -1241,7 +1241,7 @@ void main() {
       expect(await File(use.savedPath!).readAsString(), 'content');
 
       // A folder in place of a file is refused, and says so.
-      final refused = alice.snapshots.firstWhere((s) => s.seq == 3);
+      final refused = alice.snapshots.awaitWhere((s) => s.seq == 3);
       alice.send(Command.addFile(generalChannel.id, tmp.path), 3);
       expect((await refused).error, isNotNull);
     },
@@ -1255,7 +1255,7 @@ void main() {
     final large = '${tmp.path}/large.bin';
     await File(large).writeAsBytes(List.filled(40 << 20, 1));
     final chat = generalChannel.id;
-    final all = alice.snapshots.firstWhere((s) => s.fileUses?.length == 2);
+    final all = alice.snapshots.awaitWhere((s) => s.fileUses?.length == 2);
     final answers = alice.snapshots
         .where((s) => s.seq != null)
         .take(3)
@@ -1272,7 +1272,7 @@ void main() {
     expect((await answers).map((s) => s.seq), unorderedEquals([1, 2, 3]));
     // Demand a fresh frame after both adds and the refusal. The two
     // draft rows remain available without keeping any read requests.
-    final shown = alice.snapshots.firstWhere((s) => s.seq == 4);
+    final shown = alice.snapshots.awaitWhere((s) => s.seq == 4);
     alice.send(Command.openWindow(chat), 4);
     final next = await shown;
     expect(next.error, isNull);
@@ -1294,7 +1294,7 @@ void main() {
     addTearDown(heard.cancel);
     Future<Snapshot> answer(Command command) {
       final mine = ++seq;
-      final answered = core.snapshots.firstWhere((s) => s.seq == mine);
+      final answered = core.snapshots.awaitWhere((s) => s.seq == mine);
       core.send(command, mine);
       return answered;
     }
@@ -1314,7 +1314,7 @@ void main() {
         final wanted = [for (final file in waits) file.said];
         printOnFailure('$trail: $wanted, last seen ${seen()}');
         if (listEquals(seen(), wanted)) return;
-        await core.snapshots.firstWhere((_) => listEquals(seen(), wanted));
+        await core.snapshots.awaitWhere((_) => listEquals(seen(), wanted));
       }
 
       Future<void> choose() async {
@@ -1416,7 +1416,7 @@ void main() {
     final bob = await joinCore(alice, '${tmp.path}/bob', memberName: 'bob');
     addTearDown(bob.close);
     Future<Snapshot> answer(Command command, int seq) {
-      final answered = alice.snapshots.firstWhere((s) => s.seq == seq);
+      final answered = alice.snapshots.awaitWhere((s) => s.seq == seq);
       alice.send(command, seq);
       return answered;
     }
@@ -1430,7 +1430,7 @@ void main() {
     final chat = generalChannel.id;
     FileUse waiting(Snapshot s) =>
         s.fileUses!.firstWhere((f) => f.item.isEmpty);
-    final waits = alice.snapshots.firstWhere(
+    final waits = alice.snapshots.awaitWhere(
       (s) => s.fileUses?.isNotEmpty ?? false,
     );
     final pasted = await answer(Command.addPicture(chat, 'Paste', bmp), 1);
@@ -1449,7 +1449,7 @@ void main() {
       (stays.placeDataStays, stays.waitingFile, stays.error),
       (true, null, null),
     );
-    final kept = alice.snapshots.firstWhere((s) => s.fileUses?.length == 2);
+    final kept = alice.snapshots.awaitWhere((s) => s.fileUses?.length == 2);
     final original = await answer(
       Command.addFile(chat, half, original: true),
       3,
@@ -1460,7 +1460,7 @@ void main() {
     );
     expect(waitsToo.placeData, PlaceData.kept);
 
-    final arrived = bob.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+    final arrived = bob.snapshots.awaitWhere((s) => s.rows.isNotEmpty);
     await answer(
       Command.submit(
         chat: chat,
@@ -1473,7 +1473,7 @@ void main() {
     final row = (await arrived).rows.single;
     final file = row.files.single;
     expect((file.width, file.height), (3, 1));
-    final here = bob.snapshots.firstWhere(
+    final here = bob.snapshots.awaitWhere(
       (s) => s.fileUses?.firstOrNull?.state == FileUseState.here,
     );
     bob.send(Command.showFile(chat, row.eventId!, 0), 1);
@@ -1539,13 +1539,13 @@ void main() {
 
           var founderUi = UiState(clientId: 'f-win');
           var peerUi = UiState(clientId: 'p-win');
-          final founderReady = founderCore.snapshots.firstWhere(
+          final founderReady = founderCore.snapshots.awaitWhere(
             (s) =>
                 s.online &&
                 s.routes.values.any((rt) => rt.status == 'online') &&
                 s.networkNames.containsKey(peerCore!.opened.deviceIdHex),
           );
-          final peerReady = peerCore.snapshots.firstWhere(
+          final peerReady = peerCore.snapshots.awaitWhere(
             (s) =>
                 s.online &&
                 s.routes.values.any((rt) => rt.status == 'online') &&
@@ -1570,10 +1570,10 @@ void main() {
           founderUi = sendStep.state;
           final sendCmd = sendStep.effects.whereType<SendCommand>().single;
 
-          final ackFuture = founderCore.snapshots.firstWhere(
+          final ackFuture = founderCore.snapshots.awaitWhere(
             (s) => s.seq == sendCmd.seq,
           );
-          final peerSeesFuture = peerCore.snapshots.firstWhere(
+          final peerSeesFuture = peerCore.snapshots.awaitWhere(
             (s) =>
                 s.rows.any((r) => r.text == 'hello via frozen composer') &&
                 s.routes.values.any((rt) => rt.status == 'online'),
@@ -1590,7 +1590,7 @@ void main() {
                 latest.routes.values.any((rt) => rt.status == 'online')) {
               founderUi = step(founderUi, CoreSnapshot(latest)).state;
             } else {
-              final nextOnline = await founderCore.snapshots.firstWhere(
+              final nextOnline = await founderCore.snapshots.awaitWhere(
                 (s) =>
                     s.rev > founderUi.core.rev &&
                     s.routes.values.any((rt) => rt.status == 'online'),
@@ -1656,7 +1656,7 @@ void main() {
       }
       final answers = [
         for (final (i, _) in chosen.indexed)
-          alice.snapshots.firstWhere((s) => s.seq == first + i),
+          alice.snapshots.awaitWhere((s) => s.seq == first + i),
       ];
       for (final (i, path) in chosen.indexed) {
         alice.send(Command.addFile(generalChannel.id, path), first + i);
@@ -1730,18 +1730,20 @@ void main() {
         environment: {'LALIA_V2_PROFILE': profile, 'LALIA_V2_LOCAL_ONLY': '1'},
         onDraining: waiting.complete,
       ).whenComplete(() => open = true);
-      await waiting.future;
+      await traceWait(waiting.future);
       expect(mark.existsSync(), marked);
       if (marked) expect(mark.lastModifiedSync(), isNot(DateTime(1970)));
       expect(open, isFalse);
       final log = File(logPath(profile));
       final before = log.readAsStringSync().length;
       String recent() => log.readAsStringSync().substring(before);
-      await closeWindow(core, () async {
-        expect(recent(), isNot(contains(' app closing\n')));
-      });
+      await traceWait(
+        closeWindow(core, () async {
+          expect(recent(), isNot(contains(' app closing\n')));
+        }),
+      );
       expect(recent(), contains(' app closing\n'));
-      core = await opening as FrbCore;
+      core = await traceWait(opening) as FrbCore;
     }
     await core.close();
   }, skip: !Platform.isLinux);
@@ -1759,19 +1761,19 @@ void main() {
     await bob.close();
     await sees(alice, (s) => !here(s));
 
-    final answer = alice.snapshots.firstWhere((s) => s.seq == 1);
+    final answer = alice.snapshots.awaitWhere((s) => s.seq == 1);
     alice.send(Command.startPrivateChat(person), 1);
     final made = await answer;
     expect(made.error, isNull);
     final chat = made.chats.singleWhere((c) => c.person == person).id;
-    final sent = alice.snapshots.firstWhere((s) => s.seq == 2);
+    final sent = alice.snapshots.awaitWhere((s) => s.seq == 2);
     alice.send(Command.submit(chat: chat, id: 'x', text: 'when you wake'), 2);
     expect((await sent).error, isNull);
 
     bob = await FrbCore.openLocal(dataDir: '${tmp.path}/bob', localOnly: true);
     connect(alice, bob);
     await listed(bob, chat);
-    final heard = bob.snapshots.firstWhere(
+    final heard = bob.snapshots.awaitWhere(
       (s) => s.rows.any((r) => r.chat == chat && r.text == 'when you wake'),
     );
     bob.send(Command.openWindow(chat), 3);
@@ -1789,7 +1791,7 @@ void main() {
       var core = await foundCore(profile, memberName: 'alice');
       Future<Store> start() async {
         final store = Store(core, clientId: 'a');
-        await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+        await core.snapshots.awaitWhere((s) => s.chats.isNotEmpty);
         await store.flushDrafts();
         store.dispatch(const ViewportChanged(fit: 1, lines: 40));
         store.dispatch(const SelectChat('#general'));
@@ -1806,7 +1808,7 @@ void main() {
       }
 
       var store = await start();
-      final posted = core.snapshots.firstWhere((s) => s.rows.isNotEmpty);
+      final posted = core.snapshots.awaitWhere((s) => s.rows.isNotEmpty);
       store.dispatch(const DraftChanged('#general', 'the first', 0, 0));
       store.dispatch(const Submit('#general', nowMs: 1));
       final first = (await posted).rows.single.eventId!;
@@ -1836,7 +1838,7 @@ void main() {
           ),
         );
       }
-      final changed = core.snapshots.firstWhere(
+      final changed = core.snapshots.awaitWhere(
         (s) =>
             s.seq != null && s.rows.any((r) => r.text == 'the first, changed'),
       );
@@ -1886,7 +1888,7 @@ void main() {
         hide: () async {},
         close: (asked) async {
           await ask(tmp.path);
-          await asked;
+          await traceWait(asked);
         },
       );
     }, skip: !Platform.isLinux);
@@ -1896,19 +1898,19 @@ void main() {
       addTearDown(() => tmp.delete(recursive: true));
       final profile = '${tmp.path}/alice';
       var core = await foundCore(profile, memberName: 'alice');
-      await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+      await core.snapshots.awaitWhere((s) => s.chats.isNotEmpty);
       for (var i = 1; i <= 5; i++) {
         core.send(
           Command.submit(chat: '#general', id: '$i', text: 'text $i'),
           i,
         );
       }
-      final closing = closeWindow(core, () async {});
+      final closing = traceWait(closeWindow(core, () async {}));
       await ask(profile);
       await closing;
       await core.close();
       core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
-      await core.snapshots.firstWhere((s) => s.rows.length == 5);
+      await core.snapshots.awaitWhere((s) => s.rows.length == 5);
       await core.close();
     }, skip: !Platform.isLinux);
   }
@@ -1981,7 +1983,7 @@ void main() {
         }
         expect(asked, isFalse);
         await cutGoodbye(tmp.path);
-        await request;
+        await traceWait(request);
       },
     );
   }, skip: !Platform.isLinux);
@@ -2016,7 +2018,8 @@ void main() {
     store.dispatch(const SelectChat('#general'));
     await store.flushDrafts();
     var closed = 0;
-    Future<bool> exit() => store.requestExit(closeWindow: () async => closed++);
+    Future<bool> exit() =>
+        traceWait(store.requestExit(closeWindow: () async => closed++));
     for (final (i, command) in [
       Command.renameChannel('#general', from: 'other', to: 'tea'),
       Command.react(
@@ -2051,14 +2054,14 @@ void main() {
         Command.submit(chat: '#general', id: id, text: 'text $id');
     var core = await foundCore(profile, memberName: 'alice');
     try {
-      await core.snapshots.firstWhere((s) => s.chats.isNotEmpty);
+      await core.snapshots.awaitWhere((s) => s.chats.isNotEmpty);
       // No answer is awaited here: closing has to do it.
       for (var i = 1; i <= 5; i++) {
         core.send(post('$i'), i);
       }
-      await closeWindow(core, () async {});
+      await traceWait(closeWindow(core, () async {}));
       core = await FrbCore.openLocal(dataDir: profile, localOnly: true);
-      final kept = await core.snapshots.firstWhere((s) => s.rows.length == 5);
+      final kept = await core.snapshots.awaitWhere((s) => s.rows.length == 5);
       expect(
         {for (final r in kept.rows) r.text},
         {for (var i = 1; i <= 5; i++) 'text $i'},
@@ -2066,7 +2069,7 @@ void main() {
       // The node knows what became of an action: the same text again is the
       // same message, another text is refused with that message.
       Future<Snapshot> again(String text, int seq) {
-        final answer = core.snapshots.firstWhere((s) => s.seq == seq);
+        final answer = core.snapshots.awaitWhere((s) => s.seq == seq);
         core.send(Command.submit(chat: '#general', id: '1', text: text), seq);
         return answer;
       }
@@ -2085,12 +2088,12 @@ void main() {
         opid: 'edit-6',
       );
       // The window learns of a refusal before it goes, and stays.
-      expect(await core.settled(), isTrue);
-      final heard = core.snapshots.firstWhere((s) => s.seq == 5);
+      expect(await traceWait(core.settled()), isTrue);
+      final heard = core.snapshots.awaitWhere((s) => s.seq == 5);
       core.send(unknown, 5);
-      expect(await core.settled(), isFalse);
+      expect(await traceWait(core.settled()), isFalse);
       expect((await heard).error, isNotNull);
-      expect(await core.settled(), isTrue);
+      expect(await traceWait(core.settled()), isTrue);
       // Words in a note take their time to be saved. What is refused
       // meanwhile holds the window as well.
       core.notes
@@ -2099,19 +2102,21 @@ void main() {
       core.send(unknown, 7);
       core.notes.open!.typed('words', 5, 5);
       core.notes.changed();
-      expect(await core.settled(), isFalse);
-      expect(await core.settled(), isTrue);
+      expect(await traceWait(core.settled()), isFalse);
+      expect(await traceWait(core.settled()), isTrue);
       // So does what is sent while the window already waits.
       core.notes.open!.typed('words, more', 11, 11);
       core.notes.changed();
-      final leaving = core.settled();
+      final leaving = traceWait(core.settled());
       core.send(unknown, 8);
       expect(await leaving, isFalse);
-      expect(await core.settled(), isTrue);
+      expect(await traceWait(core.settled()), isTrue);
       // Sent at the last moment, so its answer is still on its way.
       core.send(unknown, 6);
       await expectLater(
-        closeWindow(core, () async => fail('hidden before it was saved')),
+        traceWait(
+          closeWindow(core, () async => fail('hidden before it was saved')),
+        ),
         throwsA(
           isA<CoreFailure>().having(
             (e) => e.reason,
@@ -2142,7 +2147,7 @@ void main() {
 
         final uiIds = <int, String>{};
         for (var i = 1; i <= 5; i++) {
-          final ack = core.snapshots.firstWhere((s) => s.seq == i);
+          final ack = core.snapshots.awaitWhere((s) => s.seq == i);
           core.send(
             Command.submit(
               chat: generalChannel.id,
@@ -2161,7 +2166,7 @@ void main() {
 
         // The goodbye takes a while, so the window goes first.
         var hidden = false;
-        await closeWindow(core, () async {
+        final closing = closeWindow(core, () async {
           final again = FrbCore.start(
             dataDir: '${tmp.path}/alice',
             localOnly: true,
@@ -2178,6 +2183,7 @@ void main() {
           );
           hidden = true;
         });
+        await traceWait(closing);
         expect(hidden, isTrue);
         // Reopen with fresh FrbCore(limit: 2) -> only [msg-4, msg-5] start in RAM!
         core = await FrbCore.openLocal(
@@ -2185,7 +2191,7 @@ void main() {
           localOnly: true,
           limit: 2,
         );
-        final initialSnap = await core.snapshots.firstWhere(
+        final initialSnap = await core.snapshots.awaitWhere(
           (s) => s.rows.any((r) => r.text == 'msg-5'),
         );
         expect([
@@ -2197,7 +2203,7 @@ void main() {
         );
 
         // V3: Editing an OLDER message OUTSIDE the current window works via Rust's ID!
-        final outOfWindowEditAck = core.snapshots.firstWhere((s) => s.seq == 9);
+        final outOfWindowEditAck = core.snapshots.awaitWhere((s) => s.seq == 9);
         core.send(
           Command('edit_post', {
             'chat': generalChannel.id,
@@ -2211,7 +2217,7 @@ void main() {
         expect((await outOfWindowEditAck).error, isNull);
 
         // V2 addition: `snapshot(chat, limit: 4)` on an ALREADY-OPEN quiet chat updates limit to 4!
-        final resizeAck = core.snapshots.firstWhere((s) => s.seq == 11);
+        final resizeAck = core.snapshots.awaitWhere((s) => s.seq == 11);
         core.send(
           Command('snapshot', {'chat': generalChannel.id, 'limit': 4}),
           11,
@@ -2225,7 +2231,7 @@ void main() {
 
         // A window of 6 -> loads msg-1 (already edited out-of-window!)
         expect(resizeSnap.loadedPart(generalChannel.id)!.hasOlder, isTrue);
-        final pageAck = core.snapshots.firstWhere((s) => s.seq == 12);
+        final pageAck = core.snapshots.awaitWhere((s) => s.seq == 12);
         core.send(Command.openWindow(generalChannel.id, limit: 6), 12);
         final pageSnap = await pageAck;
         expect(pageSnap.error, isNull);
@@ -2245,7 +2251,7 @@ void main() {
         );
 
         // Around msg-3: one row before it, and it.
-        final aroundAck = core.snapshots.firstWhere((s) => s.seq == 21);
+        final aroundAck = core.snapshots.awaitWhere((s) => s.seq == 21);
         final place = pageSnap.rows[2].place;
         core.send(
           Command.openWindow(generalChannel.id, at: place, limit: 2),
@@ -2256,12 +2262,12 @@ void main() {
         final part = around.loadedPart(generalChannel.id)!;
         expect((part.at, part.limit), (place, 2));
         expect((part.hasOlder, part.hasNewer), (true, true));
-        final backAck = core.snapshots.firstWhere((s) => s.seq == 22);
+        final backAck = core.snapshots.awaitWhere((s) => s.seq == 22);
         core.send(Command.openWindow(generalChannel.id, limit: 6), 22);
         expect((await backAck).rows, hasLength(5));
 
         // Live withdraw of OLDER loaded row `msg-2` updates immediately on screen!
-        final withdrawAck = core.snapshots.firstWhere((s) => s.seq == 13);
+        final withdrawAck = core.snapshots.awaitWhere((s) => s.seq == 13);
         core.send(
           Command('withdraw_post', {
             'chat': generalChannel.id,
@@ -2281,7 +2287,7 @@ void main() {
         // V3 / R8:
         // Submit Post 2 whose `clientId` equals Post 1's raw 32-hex `eventIdHex`!
         final p1RawEventHex = uiIds[1]!.substring(64); // 32 lowercase hex chars
-        final post2Ack = core.snapshots.firstWhere((s) => s.seq == 14);
+        final post2Ack = core.snapshots.awaitWhere((s) => s.seq == 14);
         core.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2295,7 +2301,7 @@ void main() {
         expect(post2Snap.error, isNull);
 
         // Bare 32-hex alias MUST be refused by edit_post (`V3`)!
-        final bareEditAck = core.snapshots.firstWhere((s) => s.seq == 15);
+        final bareEditAck = core.snapshots.awaitWhere((s) => s.seq == 15);
         core.send(
           Command('edit_post', {
             'chat': generalChannel.id,
@@ -2309,7 +2315,7 @@ void main() {
         expect((await bareEditAck).error, isNotNull);
 
         // `displayed` takes the place of a row, never its message.
-        final bareDispAck = core.snapshots.firstWhere((s) => s.seq == 16);
+        final bareDispAck = core.snapshots.awaitWhere((s) => s.seq == 16);
         core.send(
           Command.displayedTo(
             generalChannel.id,
@@ -2330,7 +2336,7 @@ void main() {
         expect(ui.replyTarget('#general', post2MsgId), isNotNull);
         expect(ui.canReact(post2Row), isTrue);
 
-        final edit2Ack = core.snapshots.firstWhere((s) => s.seq == 17);
+        final edit2Ack = core.snapshots.awaitWhere((s) => s.seq == 17);
         core.send(
           Command('edit_post', {
             'chat': generalChannel.id,
@@ -2350,7 +2356,7 @@ void main() {
         expect(text(post2MsgId), equals('post-2-edited-via-ui-id'));
 
         // Reply via `UiState.messageId` round-trips cleanly!
-        final replyAck = core.snapshots.firstWhere((s) => s.seq == 18);
+        final replyAck = core.snapshots.awaitWhere((s) => s.seq == 18);
         core.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2370,7 +2376,7 @@ void main() {
           equals(post2MsgId),
         );
 
-        final dispAck = core.snapshots.firstWhere((s) => s.seq == 19);
+        final dispAck = core.snapshots.awaitWhere((s) => s.seq == 19);
         core.send(
           Command.displayedTo(
             generalChannel.id,
@@ -2405,18 +2411,18 @@ void main() {
           sessionId: aliceCore.opened.sessionId,
           memberIdsHex: [bobCore.opened.memberIdHex],
         );
-        final aliceSubAck = aliceCore.snapshots.firstWhere((s) => s.seq == 100);
+        final aliceSubAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 100);
         aliceCore.send(Command('snapshot', {'chat': dm.dmIdHex}), 100);
         expect((await aliceSubAck).error, isNull);
 
         await listed(bobCore, dm.dmIdHex);
-        final bobSubAck = bobCore.snapshots.firstWhere((s) => s.seq == 1);
+        final bobSubAck = bobCore.snapshots.awaitWhere((s) => s.seq == 1);
         bobCore.send(Command('snapshot', {'chat': dm.dmIdHex}), 1);
         expect((await bobSubAck).error, isNull);
 
         // Submit the EXACT SAME client action ID `'shared-draft-1'` in BOTH `#general` and DM!
         const sharedId = 'shared-draft-1';
-        final genAck = aliceCore.snapshots.firstWhere((s) => s.seq == 1);
+        final genAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 1);
         aliceCore.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2432,7 +2438,7 @@ void main() {
             .firstWhere((r) => r.chat == '#general' && r.id == sharedId)
             .eventId!;
 
-        final dmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 2);
+        final dmAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 2);
         aliceCore.send(
           Command.submit(
             chat: dm.dmIdHex,
@@ -2449,14 +2455,14 @@ void main() {
             .eventId!;
 
         // Edit each chat independently via its chat + `uiIdHex`: Rust scopes by `chat`!
-        final bobSeesBothEdits = bobCore.snapshots.firstWhere(
+        final bobSeesBothEdits = bobCore.snapshots.awaitWhere(
           (s) =>
               s.rows.any(
                 (r) => r.chat == '#general' && r.text == 'general-edited',
               ) &&
               s.rows.any((r) => r.chat == dm.dmIdHex && r.text == 'dm-edited'),
         );
-        final editGenAck = aliceCore.snapshots.firstWhere((s) => s.seq == 3);
+        final editGenAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 3);
         aliceCore.send(
           Command('edit_post', {
             'chat': generalChannel.id,
@@ -2469,7 +2475,7 @@ void main() {
         );
         expect((await editGenAck).error, isNull);
 
-        final editDmAck = aliceCore.snapshots.firstWhere((s) => s.seq == 4);
+        final editDmAck = aliceCore.snapshots.awaitWhere((s) => s.seq == 4);
         aliceCore.send(
           Command('edit_post', {
             'chat': dm.dmIdHex,
@@ -2560,7 +2566,7 @@ void main() {
       FrbCore? core;
       try {
         core = await foundCore(dir, memberName: 'alice');
-        final firstAck = core.snapshots.firstWhere((s) => s.seq == 1);
+        final firstAck = core.snapshots.awaitWhere((s) => s.seq == 1);
         core.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2576,7 +2582,7 @@ void main() {
 
         for (var i = 0; i < 5; i++) {
           core = await FrbCore.openLocal(dataDir: dir, localOnly: true);
-          final resendAck = core.snapshots.firstWhere((s) => s.seq == i + 2);
+          final resendAck = core.snapshots.awaitWhere((s) => s.seq == i + 2);
           core.send(
             Command.submit(
               chat: generalChannel.id,
@@ -2608,7 +2614,7 @@ void main() {
       FrbCore? core;
       try {
         core = await foundCore('${tmp.path}/alice', memberName: 'alice');
-        final a1 = core.snapshots.firstWhere((s) => s.seq == 1);
+        final a1 = core.snapshots.awaitWhere((s) => s.seq == 1);
         core.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2621,12 +2627,12 @@ void main() {
         expect((await a1).error, isNull);
 
         // Open a non-existent/invalid chat ID: fails ONLY this command!
-        final badAck = core.snapshots.firstWhere((s) => s.seq == 2);
+        final badAck = core.snapshots.awaitWhere((s) => s.seq == 2);
         core.send(const Command('snapshot', {'chat': '#old-channel'}), 2);
         expect((await badAck).error, isNotNull);
 
         // Submitting to `#general` and snapshotting `#general` still succeed cleanly!
-        final a3 = core.snapshots.firstWhere((s) => s.seq == 3);
+        final a3 = core.snapshots.awaitWhere((s) => s.seq == 3);
         core.send(
           Command.submit(
             chat: generalChannel.id,
@@ -2638,7 +2644,7 @@ void main() {
         );
         expect((await a3).error, isNull);
 
-        final a4 = core.snapshots.firstWhere((s) => s.seq == 4);
+        final a4 = core.snapshots.awaitWhere((s) => s.seq == 4);
         core.send(Command('snapshot', {'chat': generalChannel.id}), 4);
         final s4 = await a4;
         expect(s4.error, isNull);
@@ -2670,7 +2676,7 @@ void main() {
         // Do NOT open `dm.dmIdHex` in `aliceCore` (only `#general` is visible!).
         expect(aliceCore.visibleChatCount, equals(1));
         for (var i = 1; i <= 5; i++) {
-          final ack = aliceCore.snapshots.firstWhere((s) => s.seq == i);
+          final ack = aliceCore.snapshots.awaitWhere((s) => s.seq == i);
           aliceCore.send(
             Command.submit(
               chat: dm.dmIdHex,
