@@ -458,18 +458,15 @@ void main() {
       tester.getSemantics(byId('chat:$chat')).label,
       contains('Discord, incoming only'),
     );
-    expect(
-      find.byTooltip('Imported from Discord · Incoming only'),
-      findsOneWidget,
-    );
+    expect(byHint('Imported from Discord · Incoming only'), findsOneWidget);
     expect(
       tester.getSemantics(byId('members:$chat')).label,
       startsWith('8 Lalia members.'),
     );
     const destination = 'Typing in $label. Change conversation';
     expect(tester.getSemantics(byId('destination:$chat')).label, destination);
-    expect(find.byTooltip(destination), findsOneWidget);
-    expect(find.byTooltip('Discord · Incoming only'), findsOneWidget);
+    expect(byHint(destination), findsOneWidget);
+    expect(byHint('Discord · Incoming only'), findsOneWidget);
 
     tester.view.physicalSize = const Size(320, 720);
     await tester.pumpAndSettle();
@@ -861,11 +858,11 @@ void main() {
       store.dispatch(_page([_post], rev: 1, older: _older));
       store.dispatch(SelectChat(safeChannel.id));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Older Discord messages'), findsNothing);
+      expect(byHint('Older Discord messages'), findsNothing);
       store.dispatch(const SelectChat(_chat));
       await tester.pumpAndSettle();
       const older = 'discord-older:$_chat';
-      expect(find.byTooltip('Older Discord messages'), findsOneWidget);
+      expect(byHint('Older Discord messages'), findsOneWidget);
       checkReach(tester, older, 'keyboard history access');
       final history = store.state.discordHistory!;
       await tabTo(tester, older);
@@ -903,11 +900,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.state.activeChat, safeChannel.id);
       expect(store.state.conv(_chat).unread, 0);
-      expect(find.byTooltip('Newer Discord messages'), findsNothing);
+      expect(byHint('Newer Discord messages'), findsNothing);
       store.dispatch(const SelectChat(_chat));
       await tester.pumpAndSettle();
       expect(find.text('Imported 1').hitTestable(), findsOneWidget);
-      expect(find.byTooltip('Latest Discord messages'), findsOneWidget);
+      expect(byHint('Latest Discord messages'), findsOneWidget);
       expect(wire.ops('displayed'), isEmpty);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
@@ -942,7 +939,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Imported 2').hitTestable(), findsOneWidget);
       expect(byId('discord-latest:$_chat'), findsNothing);
-      expect(find.byTooltip('Older Discord messages'), findsNothing);
+      expect(byHint('Older Discord messages'), findsNothing);
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
@@ -992,8 +989,8 @@ void main() {
       expect(tester.getTopLeft(find.text('Before')).dy, lessThan(y));
       expect(tester.getTopLeft(find.text('Hello')).dy, greaterThan(y));
       expect(find.text('<Sam>'), findsOneWidget);
-      expect(find.byTooltip('\u2068Sam\u2069'), findsOneWidget);
-      expect(find.byTooltip(_endpoint), findsNothing);
+      expect(byHint('\u2068Sam\u2069'), findsOneWidget);
+      expect(byHint(_endpoint), findsNothing);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: tester.getCenter(textIn(_msg, 'Sam')));
       await tester.pumpAndSettle();

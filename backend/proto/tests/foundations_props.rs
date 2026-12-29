@@ -112,6 +112,7 @@ fn wire_unknown_fields_roundtrip_and_verify_signature(tc: TestCase) {
         author_seq: None,
         stream_id: None,
         hour: None,
+        erase: Default::default(),
     };
 
     let raw = encode(&body).unwrap();

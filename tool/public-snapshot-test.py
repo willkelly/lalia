@@ -66,6 +66,7 @@ class Snapshot(unittest.TestCase):
 
         files = names("f0adb14e3")
         self.assertEqual(len(files), 11)
+        self.assertEqual(names("ac243ee26"), files)
         marker = snapshot.ROOT / "backend/api/tests/omitted-profiles.txt"
         if marker.exists():
             self.assertEqual(marker.read_text("utf-8"), "dedcae88c\n")
@@ -75,6 +76,9 @@ class Snapshot(unittest.TestCase):
         for file in files:
             self.assertIn("NOT CHECKED", snapshot.left_out(profiles + "dedcae88c/" + file))
             self.assertIsNone(snapshot.left_out(profiles + "f0adb14e3/" + file))
+            path = profiles + "ac243ee26/" + file
+            self.assertIsNone(snapshot.left_out(path))
+            self.assertEqual(found((snapshot.ROOT / path).read_bytes(), path), [])
             self.assertIsNone(snapshot.left_out(profiles + "10ced4ccb/" + file))
 
     def test_unknown_files(self):

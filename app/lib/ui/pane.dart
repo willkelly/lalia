@@ -36,6 +36,7 @@ import 'file_view.dart';
 import 'files_pane.dart';
 import 'film_view.dart';
 import 'gif_picker.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'inline_image.dart';
 import 'key_fence.dart';
@@ -576,10 +577,10 @@ class PaneView extends StatelessWidget {
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Dismiss event reminder',
-            onPressed: () => store.dispatch(DismissEvent(row)),
-            icon: const Glyph(Icons.close, size: 16, color: Lalia.soft),
+          Hint.button(
+            'Dismiss event reminder',
+            const Glyph(Icons.close, size: 16, color: Lalia.soft),
+            () => store.dispatch(DismissEvent(row)),
           ),
         ],
       ),
@@ -967,8 +968,8 @@ class PaneView extends StatelessWidget {
                 // for a second one.
                 final publisher = extensionPublisher(id);
                 final label = publisher != null
-                    ? Tooltip(
-                        message: 'Extension by ${publisher.substring(0, 8)}…',
+                    ? Hint(
+                        'Extension by ${publisher.substring(0, 8)}…',
                         child: plain,
                       )
                     : active && s.canRenameChannel(id)
@@ -1017,36 +1018,41 @@ class PaneView extends StatelessWidget {
                       Semantics(
                         identifier: ident('pane-actions', id),
                         container: true,
-                        child: PopupMenuButton<void>(
-                          tooltip: 'More actions for $labelName',
-                          itemBuilder: (_) => [
-                            for (final a in actions.skip(count)) a.menuItem(),
-                            if (resize)
-                              action(
-                                'Cycle column width',
-                                Icons.width_wide_outlined,
-                                CycleWidth(id),
-                              ).menuItem(),
-                            if (options) ...channelOptions(store, id),
-                            if (menuClose) close.menuItem(),
-                          ],
-                          child: SizedBox(
-                            width: target,
-                            height: double.infinity,
-                            child: Center(
-                              child: Badge(
-                                isLabelVisible: actions
-                                    .skip(count)
-                                    .any((a) => a.badge),
-                                backgroundColor: Lalia.amber,
-                                child: const Glyph(
-                                  Icons.more_vert,
-                                  size: 18,
-                                  color: Lalia.soft,
+                        child: Hint.menu(
+                          'More actions for $labelName',
+                          const Glyph(
+                            Icons.more_vert,
+                            size: 18,
+                            color: Lalia.soft,
+                          ),
+                          (icon) => PopupMenuButton<void>(
+                            tooltip: '',
+                            itemBuilder: (_) => [
+                              for (final a in actions.skip(count)) a.menuItem(),
+                              if (resize)
+                                action(
+                                  'Cycle column width',
+                                  Icons.width_wide_outlined,
+                                  CycleWidth(id),
+                                ).menuItem(),
+                              if (options) ...channelOptions(store, id),
+                              if (menuClose) close.menuItem(),
+                            ],
+                            child: SizedBox(
+                              width: target,
+                              height: double.infinity,
+                              child: Center(
+                                child: Badge(
+                                  isLabelVisible: actions
+                                      .skip(count)
+                                      .any((a) => a.badge),
+                                  backgroundColor: Lalia.amber,
+                                  child: icon,
                                 ),
                               ),
                             ),
                           ),
+                          customChild: true,
                         ),
                       ),
                     if (trailingClose) close.button(target),
@@ -1069,8 +1075,8 @@ class PaneView extends StatelessWidget {
       for (final item in s.spaces[at.space].columns[at.column].items)
         s.labelName(item.chat),
     ];
-    return Tooltip(
-      message: 'Drag onto the lower edge of a column to stack',
+    return Hint(
+      'Drag onto the lower edge of a column to stack',
       excludeFromSemantics: true,
       child: Draggable<String>(
         data: id,
@@ -1160,13 +1166,14 @@ class _TitleFieldState extends State<_TitleField> {
     final store = widget.store, title = widget.title;
     final pending = title.sent != null;
     void save() => store.dispatch(const SaveTitle());
-    Widget button(IconData icon, String label, VoidCallback? tap) => IconButton(
-      constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
-      padding: EdgeInsets.zero,
-      tooltip: label,
-      onPressed: tap,
-      icon: Glyph(icon, size: 18),
-    );
+    Widget button(IconData icon, String label, VoidCallback? tap) =>
+        Hint.button(
+          label,
+          Glyph(icon, size: 18),
+          tap,
+          constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
+          padding: EdgeInsets.zero,
+        );
     return ColoredBox(
       color: Lalia.panelRaised,
       child: m.Row(
@@ -1270,13 +1277,14 @@ class _FindBarState extends State<_FindBar> {
       widget.focus.requestFocus();
     }
 
-    Widget button(IconData icon, String label, VoidCallback? tap) => IconButton(
-      constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
-      padding: EdgeInsets.zero,
-      tooltip: label,
-      onPressed: tap,
-      icon: Glyph(icon, size: 18),
-    );
+    Widget button(IconData icon, String label, VoidCallback? tap) =>
+        Hint.button(
+          label,
+          Glyph(icon, size: 18),
+          tap,
+          constraints: BoxConstraints.tightFor(width: buttonSize(context, 32)),
+          padding: EdgeInsets.zero,
+        );
     return ColoredBox(
       color: Lalia.panelRaised,
       child: m.Row(
@@ -1379,8 +1387,8 @@ class _SafeAudience extends StatelessWidget {
       liveRegion: true,
       label: safeAudience,
       excludeSemantics: true,
-      child: Tooltip(
-        message: safeAudience,
+      child: Hint(
+        safeAudience,
         triggerMode: TooltipTriggerMode.tap,
         child: SizedBox(
           width: width,
@@ -1419,20 +1427,16 @@ class _HeaderAction {
       : Semantics(identifier: identifier, container: true, child: child);
 
   Widget button(double size) => _identified(
-    IconButton(
+    Hint.button(
+      label,
+      badge
+          ? Badge(backgroundColor: Lalia.amber, child: Glyph(icon, size: 18))
+          : Glyph(icon, size: 18),
+      press,
       key: ValueKey('action:$label'),
-      tooltip: label,
       padding: EdgeInsets.zero,
       constraints: BoxConstraints.tight(Size.square(size)),
       color: Lalia.soft,
-      onPressed: press,
-      // GTK exposes the tooltip as a description, not the button's name.
-      icon: Semantics(
-        label: label,
-        child: badge
-            ? Badge(backgroundColor: Lalia.amber, child: Glyph(icon, size: 18))
-            : Glyph(icon, size: 18),
-      ),
     ),
   );
 
@@ -1507,8 +1511,8 @@ class _StackDividerState extends State<StackDivider> {
       // without Flutter hearing of it.  The pointer goes through to the
       // drag itself; assistive technology still has the slider.
       hitTestBehavior: SemanticsHitTestBehavior.transparent,
-      child: Tooltip(
-        message: label,
+      child: Hint(
+        label,
         child: MouseRegion(
           cursor: SystemMouseCursors.resizeRow,
           child: GestureDetector(

@@ -172,6 +172,24 @@ impl World {
                 }
             }
         }
+        // Sharing an individual chat does not confirm the phone. The
+        // notification histories start with two confirmed readers.
+        let phone = session_node(ids[1]).unwrap();
+        let waiting = || {
+            let frame = phone.channels(&[], |_| Default::default()).unwrap();
+            assert_eq!(frame.problem, None);
+            frame.list.waiting_for_marks
+        };
+        assert!(waiting());
+        let yes = NetworkAskDto::ApproveDevice;
+        let answer = ask_network(ids[0], yes, second.device_id_hex, vec![]).unwrap();
+        assert_eq!(answer.refused, None);
+        assert_eq!(answer.request, None);
+        world.until(
+            ids[1],
+            &request(&world.personal, FeatureDto::Personal),
+            |_| !waiting(),
+        );
         // Whoever has read one post of each device can read all.
         for from in ids {
             for chat in 0..2 {

@@ -1737,7 +1737,13 @@ impl History {
         before.snapshot.chats.retain(|c| !lost(&c.chat));
         self.model.viewed = access;
         self.model.converted();
+        // The first open queues one inspection of the old originals for
+        // erasures. Its pages share one generation. A plain reopen below
+        // must leave that counter and every surviving job unchanged.
+        before.generation += 1;
         store = open_at(&self.core, self.model.limits);
+        let inspected = store.sync().unwrap().generation().unwrap();
+        assert_eq!(inspected, before.generation);
         rebuild(&mut store).unwrap();
         drop(store);
         // What a rebuild reports is kept in memory.

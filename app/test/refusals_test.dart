@@ -87,6 +87,7 @@ class _Node {
             networkIdHex: '07' * 32,
             defaultChatIdHex: _general,
             personalChatIdHex: '08' * 32,
+            waitingForMarks: false,
             canManageChannels: true,
             canRenameChannels: true,
             channels: [

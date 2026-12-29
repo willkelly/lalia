@@ -76,6 +76,14 @@ pub(crate) fn chat_status(
     if !is_readable(db, chat)? {
         return Ok(ChatStatus::Denied);
     }
+    if crate::sync::erasing(db, chat)? {
+        return Ok(ChatStatus::Preparing {
+            version,
+            next_nr: 1,
+            done: 0,
+            total: 1,
+        });
+    }
     let run = chat_run_state_conn(db, chat)?;
     if let Some(rs) = run
         && let Some(next_nr) = rs.next
@@ -226,6 +234,7 @@ pub(crate) struct Changes {
     summaries: BTreeMap<AudienceId, Summary>,
     /// Whether the read marks were readable before. All counts follow it.
     marks: Option<bool>,
+    pub(crate) marks_changed: bool,
     pub(crate) listed: Option<BTreeSet<AudienceId>>,
     pub(crate) personal: Option<AudienceId>,
     version: u32,
@@ -238,6 +247,7 @@ pub(crate) struct Changes {
     // Only a change to our own winners can affect a grant's running sum.
     // A delivery receipt or another person's edits can change the timeline.
     pub(crate) app_history: BTreeSet<AudienceId>,
+    pub(crate) erased: BTreeSet<(AudienceId, u32, Vec<u8>)>,
     notices: BTreeSet<(AudienceId, i64)>,
     pub(crate) lifecycle: BTreeSet<AudienceId>,
     repaired: BTreeSet<Identity>,
@@ -456,6 +466,9 @@ impl Changes {
             let transition = !same_status(&before, &after);
             if transition {
                 self.app_history.insert(chat);
+                if ready && chat.is_channel_id() {
+                    self.global |= crate::sync::channel_ready(&tx, chat)?;
+                }
             }
             if transition || !matches!(after, ChatStatus::Denied) && self.rows.contains(&chat) {
                 changed.insert(chat);
@@ -478,6 +491,12 @@ impl Changes {
         }
         commit.check()?;
         wakes.commit(tx)?;
+        if self.marks_changed {
+            // A comparison can finish without writing any rows. Invalidate
+            // unread mention searches as well as the list of chats.
+            wakes.seen = wakes.seen.wrapping_add(1);
+            self.global = true;
+        }
         for chat in self.app_history {
             wakes.app_history_changed(chat);
         }

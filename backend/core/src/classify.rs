@@ -590,6 +590,51 @@ pub(crate) fn move_entry_out_tx(
     }
 }
 
+/// Remove every membership, including old departure marks. A surviving
+/// protected version goes through the usual placement and fold afterwards.
+pub(crate) fn erase(
+    tx: &Transaction<'_>,
+    chat: AudienceId,
+    device: DeviceId,
+    event: EventId,
+    changes: &mut Changes,
+    touched: &mut crate::refold::Touched,
+    ranks: &mut RankWriter<'_>,
+) -> Result<()> {
+    let own = default_item_key(device, event);
+    let short = number(tx, chat.as_bytes())?;
+    let rows = tx
+        .prepare(
+            "SELECT nr,feature,item FROM entries INDEXED BY idx_entries_event
+        WHERE chat=?1 AND device=?2 AND substr(event,4,5)=substr(?3,4,5) AND event=?3",
+        )?
+        .query_map(
+            params![short, number(tx, device.as_bytes())?, event.as_bytes()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    ordinary::key(tx, r.get(2)?, &own)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (nr, feature, item) in rows {
+        ranks.remove(chat, nr)?;
+        if delete_damage_row_tx(tx, chat, feature, nr)? {
+            changes.notice_changed(chat, nr);
+        }
+        advance_walk_done_if_pending_tx(tx, chat, nr)?;
+        move_entry_out_tx(tx, chat, nr, &[])?;
+        crate::files::take_found(tx, chat, nr)?;
+        changes.erased.insert((chat, feature, item.clone()));
+        touched.note(feature, item, nr, false);
+    }
+    changes.replaced(chat);
+    changes.removed_row(chat);
+    Ok(())
+}
+
 /// Entries with what they say, for `map_entry_row`.
 macro_rules! entry_rows {
     ($index:literal, $which:literal) => {

@@ -228,6 +228,7 @@ ChannelsViewDto _channelsDto(
   networkIdHex: '07' * 32,
   defaultChatIdHex: defHex,
   personalChatIdHex: '09' * 32,
+  waitingForMarks: false,
   canManageChannels: true,
   canRenameChannels: true,
   channels: [

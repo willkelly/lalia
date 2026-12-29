@@ -10,6 +10,7 @@ import '../core/shared_folders.dart' show fileAskedFor;
 import '../core/voice.dart' show PostedFilm;
 import 'calendar_time.dart' show shortDay;
 import 'file_card.dart' show byteSize;
+import 'hint.dart';
 import 'ident.dart';
 import 'keys.dart' show KeyContext;
 import 'message_file.dart';
@@ -1449,27 +1450,31 @@ class _FilesPaneState extends State<FilesPane> {
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final way in ways)
-            IconButton(
-              tooltip: way.said,
+            Hint.button(
+              way.said,
+              Icon(way.icon, size: 20),
+              way.press,
               visualDensity: VisualDensity.compact,
-              onPressed: way.press,
-              icon: Icon(way.icon, size: 20),
             ),
         ],
       );
     }
-    return PopupMenuButton<VoidCallback>(
-      tooltip: 'Play or watch $name',
-      style: const ButtonStyle(visualDensity: VisualDensity.compact),
-      icon: const Icon(Icons.play_arrow, size: 20),
-      onSelected: (press) => press(),
-      itemBuilder: (_) => [
-        for (final way in ways)
-          PopupMenuItem(
-            value: way.press,
-            child: Text(way.label, semanticsLabel: way.said),
-          ),
-      ],
+    return Hint.menu(
+      'Play or watch $name',
+      const Icon(Icons.play_arrow, size: 20),
+      (icon) => PopupMenuButton<VoidCallback>(
+        tooltip: '',
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        icon: icon,
+        onSelected: (press) => press(),
+        itemBuilder: (_) => [
+          for (final way in ways)
+            PopupMenuItem(
+              value: way.press,
+              child: Text(way.label, semanticsLabel: way.said),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1491,10 +1496,10 @@ class _FilesPaneState extends State<FilesPane> {
     }
     if (s.files.isWaitedFor(file)) {
       return said(null, [
-        IconButton(
-          tooltip: 'Cancel $name',
-          onPressed: _on ? () => store.cancelRead(file) : null,
-          icon: const Icon(Icons.close, size: 18),
+        Hint.button(
+          'Cancel $name',
+          const Icon(Icons.close, size: 18),
+          _on ? () => store.cancelRead(file) : null,
         ),
       ]);
     }
@@ -1503,10 +1508,10 @@ class _FilesPaneState extends State<FilesPane> {
     if (use != null) {
       final steps = [
         for (final step in _steps(use))
-          IconButton(
-            tooltip: '${step.label} $name',
-            onPressed: step.press,
-            icon: Icon(step.icon, size: 18),
+          Hint.button(
+            '${step.label} $name',
+            Icon(step.icon, size: 18),
+            step.press,
           ),
       ];
       if (use.state == FileUseState.fetching) {
@@ -1705,10 +1710,10 @@ class _FilesPaneState extends State<FilesPane> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _tile(file.kind, size: 64),
-                  IconButton(
-                    tooltip: 'Close the details',
-                    onPressed: () => store.dispatch(CloseDetails(id)),
-                    icon: const Icon(Icons.close, size: 20),
+                  Hint.button(
+                    'Close the details',
+                    const Icon(Icons.close, size: 20),
+                    () => store.dispatch(CloseDetails(id)),
                   ),
                 ],
               ),

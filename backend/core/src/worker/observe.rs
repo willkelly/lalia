@@ -54,8 +54,12 @@ impl WorkerObservation {
     /// Whether the last turn kept the write lock only for its own rows: its
     /// work must not grow with the chat. Code of ours that is slow without
     /// `SQLite` calls does not show here, only in the measured times.
-    /// The dearest row is one that moves to an ordinary message: it takes
-    /// 1,268 steps alone, because the message then gets a number and a row.
+    /// The costliest empty turn measured on upgrade took 396 steps:
+    /// check status and read marks before and after, check for pending
+    /// keys and stale rows, and mark the chat ready. Keep 400 for that.
+    /// Moving edits costs at most 384 fixed steps including page
+    /// exhaustion and 957 per edit (rounded up to 960) to leave one
+    /// key and give a distinct ordinary message a number and a row.
     /// Answers how much of its limit the turn used, in percent.
     pub fn check_turn_cost(&self) -> u64 {
         let handled = self.last_chunk_entry_visits
@@ -63,7 +67,7 @@ impl WorkerObservation {
             + self.last_chunk_obsolete_ranks
             + self.last_chunk_discarded_candidates
             + self.last_chunk_stale_items;
-        let steps = 400 + 900 * handled as u64;
+        let steps = 400 + 960 * handled as u64;
         assert!(
             self.last_chunk_vm_steps <= steps,
             "a turn over {handled} rows took {} steps, more than {steps}",

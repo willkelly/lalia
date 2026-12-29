@@ -84,7 +84,8 @@ static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     }, g_object_ref(call), g_object_unref);
     return;
   }
-  if (g_str_equal(method, "show") && GTK_IS_WINDOW(window)) {
+  if ((g_str_equal(method, "show") || g_str_equal(method, "raise")) &&
+      GTK_IS_WINDOW(window)) {
     gtk_window_present(GTK_WINDOW(window));
     fl_method_call_respond_success(call, nullptr, nullptr);
     return;

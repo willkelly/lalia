@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/ui/hint.dart' show Hint;
 import 'package:lalia/ui/pane.dart';
 import 'package:lalia/ui/theme.dart';
 
@@ -50,9 +51,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: Lalia.theme(),
-        home: const Center(
-          child: Tooltip(message: title, child: Text('Notes')),
-        ),
+        home: const Center(child: Hint(title, child: Text('Notes'))),
       ),
     );
     await tester.longPress(find.text('Notes'));

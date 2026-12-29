@@ -990,7 +990,7 @@ Future<void> _history(
           did = 'goes without ${file.name}';
         case 'leave out' when chat.reading.isNotEmpty:
           final file = tc.draw(sampled([...chat.reading]));
-          final button = find.byTooltip('Leave out ${file.name}');
+          final button = byHint('Leave out ${file.name}');
           await tester.ensureVisible(button);
           await tester.pumpAndSettle();
           await tester.tap(button);

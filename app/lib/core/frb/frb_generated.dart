@@ -5844,6 +5844,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FirstSyncDto dco_decode_box_autoadd_first_sync_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_first_sync_dto(raw);
+  }
+
+  @protected
   FolderAnswerDto dco_decode_box_autoadd_folder_answer_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_folder_answer_dto(raw);
@@ -6128,8 +6134,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChannelsViewDto dco_decode_channels_view_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return ChannelsViewDto(
       online: dco_decode_bool(arr[0]),
       relayRefusals: dco_decode_u_32(arr[1]),
@@ -6137,17 +6143,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       networkIdHex: dco_decode_String(arr[3]),
       defaultChatIdHex: dco_decode_String(arr[4]),
       personalChatIdHex: dco_decode_String(arr[5]),
-      discordMe: dco_decode_opt_String(arr[6]),
-      channels: dco_decode_list_channel_view_dto(arr[7]),
-      channelAlert: dco_decode_opt_box_autoadd_alert_level_dto(arr[8]),
-      canManageChannels: dco_decode_bool(arr[9]),
-      canRenameChannels: dco_decode_bool(arr[10]),
-      pendingReaders: dco_decode_list_audience_device_dto(arr[11]),
-      waiting: dco_decode_list_audience_device_dto(arr[12]),
-      damagedChats: dco_decode_u_32(arr[13]),
-      networkNames: dco_decode_list_network_name_dto(arr[14]),
-      routes: dco_decode_list_peer_route_dto(arr[15]),
-      lastError: dco_decode_opt_String(arr[16]),
+      waitingForMarks: dco_decode_bool(arr[6]),
+      firstSync: dco_decode_opt_box_autoadd_first_sync_dto(arr[7]),
+      discordMe: dco_decode_opt_String(arr[8]),
+      channels: dco_decode_list_channel_view_dto(arr[9]),
+      channelAlert: dco_decode_opt_box_autoadd_alert_level_dto(arr[10]),
+      canManageChannels: dco_decode_bool(arr[11]),
+      canRenameChannels: dco_decode_bool(arr[12]),
+      pendingReaders: dco_decode_list_audience_device_dto(arr[13]),
+      waiting: dco_decode_list_audience_device_dto(arr[14]),
+      damagedChats: dco_decode_u_32(arr[15]),
+      networkNames: dco_decode_list_network_name_dto(arr[16]),
+      routes: dco_decode_list_peer_route_dto(arr[17]),
+      lastError: dco_decode_opt_String(arr[18]),
     );
   }
 
@@ -6675,6 +6683,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FilmWaitsDto dco_decode_film_waits_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return FilmWaitsDto.values[raw as int];
+  }
+
+  @protected
+  FirstSyncDto dco_decode_first_sync_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return FirstSyncDto(
+      done: dco_decode_u_32(arr[0]),
+      total: dco_decode_u_32(arr[1]),
+      waiting: dco_decode_bool(arr[2]),
+    );
   }
 
   @protected
@@ -7665,6 +7686,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FilmWaitsDto? dco_decode_opt_box_autoadd_film_waits_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_film_waits_dto(raw);
+  }
+
+  @protected
+  FirstSyncDto? dco_decode_opt_box_autoadd_first_sync_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_first_sync_dto(raw);
   }
 
   @protected
@@ -8853,6 +8880,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FirstSyncDto sse_decode_box_autoadd_first_sync_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_first_sync_dto(deserializer));
+  }
+
+  @protected
   FolderAnswerDto sse_decode_box_autoadd_folder_answer_dto(
     SseDeserializer deserializer,
   ) {
@@ -9186,6 +9221,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_networkIdHex = sse_decode_String(deserializer);
     var var_defaultChatIdHex = sse_decode_String(deserializer);
     var var_personalChatIdHex = sse_decode_String(deserializer);
+    var var_waitingForMarks = sse_decode_bool(deserializer);
+    var var_firstSync = sse_decode_opt_box_autoadd_first_sync_dto(deserializer);
     var var_discordMe = sse_decode_opt_String(deserializer);
     var var_channels = sse_decode_list_channel_view_dto(deserializer);
     var var_channelAlert = sse_decode_opt_box_autoadd_alert_level_dto(
@@ -9206,6 +9243,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       networkIdHex: var_networkIdHex,
       defaultChatIdHex: var_defaultChatIdHex,
       personalChatIdHex: var_personalChatIdHex,
+      waitingForMarks: var_waitingForMarks,
+      firstSync: var_firstSync,
       discordMe: var_discordMe,
       channels: var_channels,
       channelAlert: var_channelAlert,
@@ -9858,6 +9897,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return FilmWaitsDto.values[inner];
+  }
+
+  @protected
+  FirstSyncDto sse_decode_first_sync_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_done = sse_decode_u_32(deserializer);
+    var var_total = sse_decode_u_32(deserializer);
+    var var_waiting = sse_decode_bool(deserializer);
+    return FirstSyncDto(done: var_done, total: var_total, waiting: var_waiting);
   }
 
   @protected
@@ -11396,6 +11444,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FirstSyncDto? sse_decode_opt_box_autoadd_first_sync_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_first_sync_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   FolderAnswerDto? sse_decode_opt_box_autoadd_folder_answer_dto(
     SseDeserializer deserializer,
   ) {
@@ -12923,6 +12984,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_first_sync_dto(
+    FirstSyncDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_first_sync_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_folder_answer_dto(
     FolderAnswerDto self,
     SseSerializer serializer,
@@ -13308,6 +13378,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.networkIdHex, serializer);
     sse_encode_String(self.defaultChatIdHex, serializer);
     sse_encode_String(self.personalChatIdHex, serializer);
+    sse_encode_bool(self.waitingForMarks, serializer);
+    sse_encode_opt_box_autoadd_first_sync_dto(self.firstSync, serializer);
     sse_encode_opt_String(self.discordMe, serializer);
     sse_encode_list_channel_view_dto(self.channels, serializer);
     sse_encode_opt_box_autoadd_alert_level_dto(self.channelAlert, serializer);
@@ -13784,6 +13856,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_film_waits_dto(FilmWaitsDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_first_sync_dto(FirstSyncDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.done, serializer);
+    sse_encode_u_32(self.total, serializer);
+    sse_encode_bool(self.waiting, serializer);
   }
 
   @protected
@@ -15106,6 +15186,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_film_waits_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_first_sync_dto(
+    FirstSyncDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_first_sync_dto(self, serializer);
     }
   }
 

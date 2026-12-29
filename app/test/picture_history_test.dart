@@ -184,7 +184,7 @@ class _World {
       String text(String said) => [byteSize(p.size), said].join(' · ');
       if (p.row) {
         expect(
-          within(p.id, find.byTooltip(rowButton(p.seen), skipOffstage: false)),
+          within(p.id, byHint(rowButton(p.seen), skipOffstage: false)),
           findsOneWidget,
           reason: reason,
         );
@@ -502,12 +502,12 @@ void main() {
                 await tester.pumpAndSettle();
                 final again = find.descendant(
                   of: find.byType(PictureView),
-                  matching: find.byTooltip(does),
+                  matching: byHint(does),
                 );
                 expect(
                   find.descendant(
                     of: find.byType(PictureView),
-                    matching: find.byTooltip('Choose another folder'),
+                    matching: byHint('Choose another folder'),
                   ),
                   findsOneWidget,
                   reason: what,
@@ -669,10 +669,7 @@ void main() {
               final view = find.byType(PictureView);
               expect(view, findsOneWidget, reason: what);
               expect(
-                find.descendant(
-                  of: view,
-                  matching: find.byTooltip(rowButton(p.state)),
-                ),
+                find.descendant(of: view, matching: byHint(rowButton(p.state))),
                 findsOneWidget,
                 reason: what,
               );
@@ -699,7 +696,7 @@ void main() {
                 case 'Esc':
                   await tester.sendKeyEvent(LogicalKeyboardKey.escape);
                 case 'Close':
-                  await tester.tap(find.byTooltip('Close'));
+                  await tester.tap(byHint('Close'));
                 case 'beside':
                   await tester.tapAt(const Offset(2, 2));
                 case 'gone':
@@ -717,7 +714,7 @@ void main() {
                   await tester.pumpAndSettle();
                   final other = find.descendant(
                     of: view,
-                    matching: find.byTooltip('Choose another folder'),
+                    matching: byHint('Choose another folder'),
                   );
                   await tester.ensureVisible(other);
                   await tester.pumpAndSettle();
@@ -746,7 +743,7 @@ void main() {
                   if (rowButton(p.state) == 'Download') {
                     final download = find.descendant(
                       of: view,
-                      matching: find.byTooltip('Download'),
+                      matching: byHint('Download'),
                     );
                     await tester.ensureVisible(download);
                     await tester.pumpAndSettle();

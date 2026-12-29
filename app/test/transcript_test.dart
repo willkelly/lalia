@@ -12,7 +12,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/core.dart' show DraftStore, SavedDraft;
 import 'package:lalia/core/protocol.dart' show Command, Snapshot;
 import 'package:lalia/core/reference_core.dart' show ReferenceCore;
-import 'package:lalia/ui/app.dart' show leaveChats;
+import 'package:lalia/ui/app.dart' show Shell, leaveChats;
 import 'package:lalia/ui/calendar_time.dart'
     show restOfDay, transcriptDivider, utcOffset;
 import 'package:lalia/ui/desktop_files.dart';
@@ -186,6 +186,29 @@ void main() {
     await t.pump();
     expect(find.text('Yesterday, 15 Dec'), findsOneWidget);
     expect(find.text('Today, 15 Dec'), findsNothing);
+  });
+
+  testWidgets('midnight after exit leaves the closing window alone', (t) async {
+    final midnight = DateTime.utc(2026, 12, 15).millisecondsSinceEpoch;
+    final start = t.binding.clock.now();
+    final store = await pumpApp(
+      t,
+      disposeAtEnd: false,
+      calendarOffset: utcOffset,
+      wallClock: () =>
+          midnight -
+          1000 +
+          t.binding.clock.now().difference(start).inMilliseconds,
+    );
+    expect(store.wallClock(), lessThan(midnight));
+    expect(await store.requestExit(), isTrue);
+    expect(store.closed, isTrue);
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(Shell), findsOneWidget);
+    expect(t.takeException(), isNull);
+    final revision = store.zoneRevision;
+    store.timeZoneChanged();
+    expect(store.zoneRevision, revision);
   });
 
   testWidgets(

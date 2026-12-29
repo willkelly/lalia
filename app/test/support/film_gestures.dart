@@ -1027,7 +1027,7 @@ class FilmGestures extends ScreenFeature {
     window: (d, _) async {
       final button = byId('film-together');
       if (button.evaluate().isNotEmpty) return d.tap(button);
-      await d.tap(find.byTooltip('Speed, volume and more'));
+      await d.tap(byHint('Speed, volume and more'));
       await d.tap(
         find.descendant(
           of: find.byType(PopupMenuItem<void>),

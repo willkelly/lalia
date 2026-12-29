@@ -197,6 +197,11 @@ void main() {
     await tester.ensureVisible(message);
     await tester.pumpAndSettle();
     expect(message.hitTestable(), findsOneWidget);
+    expectButtonName(
+      tester,
+      message,
+      'Message ${store.state.memberName(_phone)}',
+    );
     checkFit(tester, 'Friends search at 3×');
     store.dispatch(_snapshot(rev: 2, members: {_local: _own}, direct: true));
     await tester.pumpAndSettle();
@@ -440,7 +445,7 @@ void main() {
     await tester.enterText(_query, _phone);
     await tester.pumpAndSettle();
     expect(find.text('No matches. Try a name or ID.'), findsOneWidget);
-    await tester.tap(find.byTooltip('Clear search'));
+    await tester.tap(byHint('Clear search'));
     await tester.pumpAndSettle();
     expect(textIn('members-dialog', '4 active members'), findsOneWidget);
     store.dispatch(_snapshot(rev: 4, members: const {}));
@@ -523,7 +528,7 @@ void main() {
     expect(store.state.activeChat, '#general');
     expect(store.state.conv('#general').unread, 1);
     expect(wire.ops('displayed'), isEmpty);
-    await tester.tap(find.byTooltip('Clear search'));
+    await tester.tap(byHint('Clear search'));
     await tester.pumpAndSettle();
     expect(find.text('Active member count unavailable'), findsOneWidget);
     expect(store.state.conv('#general').unread, 1);
@@ -583,7 +588,7 @@ void main() {
     await tester.enterText(_query, 'Bridge author');
     await tester.pumpAndSettle();
     expect(find.text('No matches. Try a name or ID.'), findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
     expect(byId('members-dialog'), findsNothing);
   });

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/frb/api/extension_window.dart' show ReaderWarningDto;
 import '../core/outside.dart' show labelControls;
+import 'hint.dart';
 import 'theme.dart';
 
 enum ReaderKind { lists, groups }
@@ -78,8 +79,8 @@ class OlderReaders extends StatelessWidget {
     if (names.length <= 2) {
       return Text('$people can’t see this yet', style: style);
     }
-    return Tooltip(
-      message: people,
+    return Hint(
+      people,
       triggerMode: TooltipTriggerMode.tap,
       child: Text('${names.length} people can’t see this yet', style: style),
     );

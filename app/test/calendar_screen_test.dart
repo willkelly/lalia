@@ -126,7 +126,7 @@ void main() {
     expect(banner, findsNothing);
     peer.show([row]);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Dismiss event reminder'));
+    await tester.tap(byHint('Dismiss event reminder'));
     peer.show([
       {...row, 'rsvp': 'going'},
     ]);
@@ -148,12 +148,12 @@ void main() {
       await _open(tester);
       await _tap(tester, 'New event');
       await tester.enterText(_field('Title'), 'Brunch');
-      await tester.tap(find.byTooltip('Choose start date'));
+      await tester.tap(byHint('Choose start date'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('5'));
       await _tap(tester, 'OK');
       expect(find.text('Sat, 5 Jan'), findsNWidgets(2));
-      await tester.tap(find.byTooltip('Choose start time'));
+      await tester.tap(byHint('Choose start time'));
       await tester.pumpAndSettle();
       expect(find.byType(TimePickerDialog), findsOneWidget);
       await tester.tap(find.byTooltip('Switch to text input mode'));
@@ -358,7 +358,7 @@ void main() {
       await _tap(tester, 'Edit');
       expect(find.text(use24Hour ? '00:00' : '12:00 AM'), findsOneWidget);
       expect(find.byType(CalendarDatePicker), findsNothing);
-      expect(find.byTooltip('Choose start date'), findsOneWidget);
+      expect(byHint('Choose start date'), findsOneWidget);
     });
   }
 
@@ -638,7 +638,7 @@ void main() {
       expect(tester.getSize(find.text('x' * 512)).height, lessThan(100));
       await _tap(tester, 'x' * 512);
       expect(find.widgetWithText(SelectableText, description), findsOneWidget);
-      await tester.tap(find.byTooltip('Show less'));
+      await tester.tap(byHint('Show less'));
       await tester.pumpAndSettle();
       await _tap(tester, 'Edit');
       await tester.enterText(_field('Title'), 'Updated');
@@ -696,7 +696,7 @@ void main() {
     expect(find.text('09:30'), findsOneWidget);
     expect(find.text('08:30'), findsOneWidget);
     expect(find.text('first\nsecond'), findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
     await _open(tester);
     await _tap(tester, 'New event');
@@ -775,7 +775,7 @@ void main() {
     'only the active supported chat opens; Escape restores its draft',
     (tester) async {
       final peer = await _pump(tester, null);
-      expect(find.byTooltip('Calendar'), findsNothing);
+      expect(byHint('Calendar'), findsNothing);
       peer.store.dispatch(ShowCalendar('#dev', time: peer.store.calendarTime));
       expect(peer.store.state.dialog, isNull);
       peer.show([]);

@@ -94,6 +94,9 @@ impl crate::CoreStore {
         label: FeatureLabel,
         entry: (DeviceId, EventId),
     ) -> Result<Option<(i64, Vec<u8>)>> {
+        if crate::sync::erasing(&self.conn, chat)? {
+            return Ok(None);
+        }
         Ok(by_event(&self.conn, chat, label, entry, false)?
             .and_then(|row| row.payload.map(|payload| (row.nr, payload))))
     }

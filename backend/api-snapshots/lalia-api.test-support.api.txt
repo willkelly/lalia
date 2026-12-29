@@ -46,6 +46,7 @@
   pub field lalia_api::api::ChannelsViewDto.damaged_chats: u32
   pub field lalia_api::api::ChannelsViewDto.default_chat_id_hex: String
   pub field lalia_api::api::ChannelsViewDto.discord_me: Option<String>
+  pub field lalia_api::api::ChannelsViewDto.first_sync: Option<FirstSyncDto>
   pub field lalia_api::api::ChannelsViewDto.last_error: Option<String>
   pub field lalia_api::api::ChannelsViewDto.local_endpoint: String
   pub field lalia_api::api::ChannelsViewDto.network_id_hex: String
@@ -56,6 +57,7 @@
   pub field lalia_api::api::ChannelsViewDto.relay_refusals: u32
   pub field lalia_api::api::ChannelsViewDto.routes: Vec<PeerRouteDto>
   pub field lalia_api::api::ChannelsViewDto.waiting: Vec<AudienceDeviceDto>
+  pub field lalia_api::api::ChannelsViewDto.waiting_for_marks: bool
   pub field lalia_api::api::ChatBodyDto.answers_me: bool
   pub field lalia_api::api::ChatBodyDto.channels: Vec<ChannelSignDto>
   pub field lalia_api::api::ChatBodyDto.edited: bool
@@ -110,6 +112,9 @@
   pub field lalia_api::api::FileRefDto.name: String
   pub field lalia_api::api::FileRefDto.size: u64
   pub field lalia_api::api::FileRefDto.width: Option<u32>
+  pub field lalia_api::api::FirstSyncDto.done: u32
+  pub field lalia_api::api::FirstSyncDto.total: u32
+  pub field lalia_api::api::FirstSyncDto.waiting: bool
   pub field lalia_api::api::ItemRowDto.at: String
   pub field lalia_api::api::ItemRowDto.author: String
   pub field lalia_api::api::ItemRowDto.author_device_hex: String
@@ -800,6 +805,7 @@ impl Clone for lalia_api::api::FileDto
 impl Clone for lalia_api::api::FileKeyDto
 impl Clone for lalia_api::api::FileRefDto
 impl Clone for lalia_api::api::FileStateDto
+impl Clone for lalia_api::api::FirstSyncDto
 impl Clone for lalia_api::api::ItemRowDto
 impl Clone for lalia_api::api::Join
 impl Clone for lalia_api::api::JoinRequest
@@ -991,6 +997,7 @@ impl Debug for lalia_api::api::FileDto
 impl Debug for lalia_api::api::FileKeyDto
 impl Debug for lalia_api::api::FileRefDto
 impl Debug for lalia_api::api::FileStateDto
+impl Debug for lalia_api::api::FirstSyncDto
 impl Debug for lalia_api::api::ItemRowDto
 impl Debug for lalia_api::api::Join
 impl Debug for lalia_api::api::JoinRequest
@@ -1290,6 +1297,7 @@ impl IntoDart for lalia_api::api::FileDto
 impl IntoDart for lalia_api::api::FileKeyDto
 impl IntoDart for lalia_api::api::FileRefDto
 impl IntoDart for lalia_api::api::FileStateDto
+impl IntoDart for lalia_api::api::FirstSyncDto
 impl IntoDart for lalia_api::api::ItemRowDto
 impl IntoDart for lalia_api::api::Join
 impl IntoDart for lalia_api::api::JoinRequest
@@ -1431,6 +1439,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::FileDto
 impl IntoDartExceptPrimitive for lalia_api::api::FileKeyDto
 impl IntoDartExceptPrimitive for lalia_api::api::FileRefDto
 impl IntoDartExceptPrimitive for lalia_api::api::FileStateDto
+impl IntoDartExceptPrimitive for lalia_api::api::FirstSyncDto
 impl IntoDartExceptPrimitive for lalia_api::api::ItemRowDto
 impl IntoDartExceptPrimitive for lalia_api::api::Join
 impl IntoDartExceptPrimitive for lalia_api::api::JoinRequest
@@ -1604,6 +1613,7 @@ impl IntoIntoDart<FilmLoadDto> for lalia_api::api::files::FilmLoadDto
 impl IntoIntoDart<FilmSignDto> for lalia_api::api::voice::FilmSignDto
 impl IntoIntoDart<FilmStepDto> for lalia_api::api::voice::FilmStepDto
 impl IntoIntoDart<FilmWaitsDto> for lalia_api::api::voice::FilmWaitsDto
+impl IntoIntoDart<FirstSyncDto> for lalia_api::api::FirstSyncDto
 impl IntoIntoDart<FolderAnswerDto> for lalia_api::api::folders::FolderAnswerDto
 impl IntoIntoDart<FolderFileDto> for lalia_api::api::folders::FolderFileDto
 impl IntoIntoDart<FolderInsideDto> for lalia_api::api::folders::FolderInsideDto
@@ -2197,6 +2207,7 @@ pub struct lalia_api::api::Fido2EnrolledDto
 pub struct lalia_api::api::FileDto
 pub struct lalia_api::api::FileKeyDto
 pub struct lalia_api::api::FileRefDto
+pub struct lalia_api::api::FirstSyncDto
 pub struct lalia_api::api::ItemRowDto
 pub struct lalia_api::api::Join
 pub struct lalia_api::api::JoinRequest

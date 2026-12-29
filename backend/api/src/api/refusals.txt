@@ -30,5 +30,6 @@ message Later: Not saved yet. Try again in a moment.
 message Later: Not saved: your disk is full. Free some space, then try again.
 message NoAccess: You do not have access to this chat.
 message NotFound: This message is not on this device.
+message NotFound: This was deleted.
 message Other: This could not be saved.
 message TooLarge: This is too large to send.

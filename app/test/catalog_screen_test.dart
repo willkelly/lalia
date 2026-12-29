@@ -290,7 +290,7 @@ void main() {
       await t.pump();
       await tap(t, 'catalog-review');
       await tap(t, 'catalog-confirm');
-      await t.tap(find.byTooltip('Close'));
+      await t.tap(byHint('Close'));
       await t.pumpAndSettle();
       expect(byId('dialog'), findsNothing);
       peer.answer();

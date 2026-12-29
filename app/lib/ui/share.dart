@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show PlatformException;
 import '../core/share.dart';
 import '../core/voice.dart';
 import 'desktop_media.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'media_controls.dart';
 import 'model.dart';
@@ -594,10 +595,10 @@ class StreamTile extends StatelessWidget {
                 child: const Text('Back to the chat'),
               )
             else if (shows)
-              IconButton(
-                tooltip: 'Large view',
-                onPressed: onLarge,
-                icon: const Glyph(Icons.fullscreen, size: 20),
+              Hint.button(
+                'Large view',
+                const Glyph(Icons.fullscreen, size: 20),
+                onLarge,
               ),
           ],
         ),

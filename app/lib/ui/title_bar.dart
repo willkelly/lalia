@@ -80,7 +80,7 @@ class TitleBar extends StatelessWidget {
           Pressable(
             identifier: 'review-drafts',
             label: label,
-            tooltip: true,
+            showHint: true,
             radius: Lalia.radius,
             onTap: () => store.dispatch(const ReviewDrafts()),
             child: Container(
@@ -150,7 +150,7 @@ class TitleBar extends StatelessWidget {
           Pressable(
             identifier: 'overview',
             label: 'Overview',
-            tooltip: true,
+            showHint: true,
             radius: Lalia.radius,
             onTap: () => store.dispatch(const OpenOverview()),
             child: SizedBox.square(
@@ -173,7 +173,7 @@ class TitleBar extends StatelessWidget {
       label: label,
       selected: selected,
       radius: Lalia.radius,
-      tooltip: !words,
+      showHint: !words,
       onTap: () {
         if (selected) return;
         store.dispatch(
@@ -255,8 +255,8 @@ class TitleBar extends StatelessWidget {
       liveRegion: true,
       label: message,
       button: true,
-      child: Tooltip(
-        message: compact ? message : 'Show status',
+      child: Hint(
+        compact ? message : 'Show status',
         excludeFromSemantics: true,
         child: InkWell(
           // Why it stopped stands in the line below the bar.
@@ -308,7 +308,7 @@ class TitleBar extends StatelessWidget {
       child: Pressable(
         identifier: ident('activity', id),
         label: label,
-        tooltip: true,
+        showHint: true,
         onTap: go,
         radius: 5,
         child: ConstrainedBox(

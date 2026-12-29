@@ -1,6 +1,7 @@
 // What a person can read about voice on the screen.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lalia/ui/hint.dart';
 import 'package:lalia/ui/voice_places.dart' show VoicePlaces;
 
 import 'app.dart';
@@ -44,7 +45,7 @@ Finder get tryStrong => find.descendant(
 
 /// All of the panel, also what is scrolled away.
 List<String> panelOn(WidgetTester tester) {
-  final back = find.byTooltip('Back');
+  final back = byHint('Back');
   final menu = back.evaluate().isEmpty
       ? _switches
       : find.ancestor(of: back, matching: find.byType(SingleChildScrollView));
@@ -94,7 +95,7 @@ Iterable<String> _sentence(
 List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
   final buttons = find.byWidgetPredicate(
     (w) =>
-        w is Tooltip &&
+        w is Hint &&
         const {
           'Mute',
           'Unmute',
@@ -104,11 +105,9 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
           'Share a screen or window',
           'Stop sharing',
           'Leave',
-        }.contains(w.message),
+        }.contains(w.words),
   );
-  final join = find.byWidgetPredicate(
-    (w) => w is IconButton && (w.tooltip?.startsWith('Join voice') ?? false),
-  );
+  final join = byHint(RegExp('^Join voice'));
   // A film has the same button.
   final ofFilm = find
       .descendant(of: byId('film-again'), matching: find.byType(Text))
@@ -125,7 +124,7 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
       // The open panel may cover it until a click beside closes the panel.
       for (final e
           in (panelOn(tester).isEmpty ? join.hitTestable() : join).evaluate())
-        (e.widget as IconButton).tooltip!,
+        (e.widget as Hint).words,
     for (final e
         in find
             .descendant(of: byId('voice:screens'), matching: find.byType(Text))
@@ -140,7 +139,6 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
     ...textsIn(byId('voice-status')),
     ...textsIn(byId('voice:people')),
     ...textsIn(byId('voice:ptt')),
-    for (final e in buttons.hitTestable().evaluate())
-      (e.widget as Tooltip).message!,
+    for (final e in buttons.hitTestable().evaluate()) (e.widget as Hint).words,
   ];
 }

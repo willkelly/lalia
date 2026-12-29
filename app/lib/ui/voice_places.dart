@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/voice.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'theme.dart';
 
@@ -195,8 +196,8 @@ class _VoicePlacesState extends State<VoicePlaces> {
               onHorizontalDragUpdate: (e) => _drag(e.delta.dx),
               onHorizontalDragEnd: (_) => end(),
               onHorizontalDragCancel: end,
-              child: Tooltip(
-                message: '${p.name} · ${placeWords(degrees)}',
+              child: Hint(
+                '${p.name} · ${placeWords(degrees)}',
                 excludeFromSemantics: true,
                 child: _Disc(
                   p.name,

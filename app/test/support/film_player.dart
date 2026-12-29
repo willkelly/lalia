@@ -8,7 +8,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, ValueListenable, ValueNotifier;
 import 'package:flutter/material.dart'
-    show Icons, IconButton, PopupMenuButton, PopupMenuItem;
+    show Icons, PopupMenuButton, PopupMenuItem;
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter/widgets.dart'
     show EdgeInsets, Focus, FocusNode, Size, ValueKey, Text;
@@ -17,7 +17,7 @@ import 'package:lalia/core/player_device.dart';
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/ui/film.dart' show filmSpeeds;
 import 'package:lalia/ui/ident.dart';
-import 'package:lalia/ui/media_controls.dart' show HintsAbove;
+import 'package:lalia/ui/hint.dart' show Hint, HintsAbove;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/player_channel.dart' show LocalSound, SoundLevel;
 import 'package:lalia/ui/watch.dart' show rateLabel;
@@ -142,18 +142,18 @@ void _checkHeader(WidgetTester tester, String after) {
     matching: byId(ident('pane-actions', filmPane)),
   );
   final offers = <String>[
-    for (final it in tester.widgetList<IconButton>(
+    for (final it in tester.widgetList<Hint>(
       find.descendant(
         of: pictureInPane,
         matching: find.byWidgetPredicate(
           (it) =>
-              it is IconButton &&
+              it is Hint &&
               it.key is ValueKey<String> &&
               '${it.key}'.contains('action:'),
         ),
       ),
     ))
-      it.tooltip!,
+      it.words,
     if (more.evaluate().isNotEmpty)
       for (final entry
           in tester

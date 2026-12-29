@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../core/voice.dart';
 import '../core/voice_runner.dart' show AudioDevices, VoiceRunner;
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -57,10 +58,10 @@ class _VoiceSettingsState extends State<VoiceSettings> {
         identifier: 'voice:settings',
         container: true,
         expanded: isOpen,
-        child: IconButton(
-          tooltip: 'Voice settings',
-          onPressed: toggle,
-          icon: const Glyph(Icons.tune, size: 20),
+        child: Hint.button(
+          'Voice settings',
+          const Glyph(Icons.tune, size: 20),
+          toggle,
         ),
       ),
       children: [
@@ -211,10 +212,10 @@ class _VoiceSettingsState extends State<VoiceSettings> {
     return [
       Row(
         children: [
-          IconButton(
-            tooltip: 'Back',
-            onPressed: () => setState(() => _places = false),
-            icon: const Glyph(Icons.arrow_back, size: 20),
+          Hint.button(
+            'Back',
+            const Glyph(Icons.arrow_back, size: 20),
+            () => setState(() => _places = false),
           ),
           const Expanded(child: Text('Places')),
         ],

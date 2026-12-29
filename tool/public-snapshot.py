@@ -81,7 +81,7 @@ BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/
                     r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3|app/sounds/message\.wav"
                     r"|tool/parts/player/films/(H264|HEVC|HEVC10|MPEG4)-[A-Z0-9]+\.(mp4|mkv|avi)"
                     r"|backend/pictures/tests/camera/written/(progressive|restarts)\.jpg"
-                    r"|backend/api/tests/profiles/(10ced4ccb|39e585570|7f7fb346c|904385303|e531b3a7c|f0adb14e3)/(ada|bo)"
+                    r"|backend/api/tests/profiles/(10ced4ccb|39e585570|7f7fb346c|904385303|ac243ee26|e531b3a7c|f0adb14e3)/(ada|bo)"
                     r"/(identity\.cbor|lalia\.sqlite3(-files/(blobs\.db|checks/[0-9a-f]{64}))?)")
 FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
 EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1 10.0.0.2

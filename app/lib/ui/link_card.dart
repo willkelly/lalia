@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/links.dart';
 import '../core/protocol.dart' as chat;
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -31,8 +32,8 @@ class LinkCard extends StatelessWidget {
       container: true,
       link: true,
       enabled: true,
-      child: Tooltip(
-        message: link.text,
+      child: Hint(
+        link.text,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 480),
           margin: const EdgeInsets.symmetric(vertical: 5),

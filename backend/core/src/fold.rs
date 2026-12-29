@@ -483,6 +483,20 @@ pub(crate) fn refold_items_tx<'a>(
             Ok(shown) => shown,
             Err(Failed) => failed_item(tx, registry, chat, feat, key, !readable(&history.rows))?,
         };
+        let erased = !changes.erased.is_empty()
+            && changes
+                .erased
+                .contains(&(chat, feat.to_tag(), key.to_vec()));
+        if erased {
+            if shown.is_none() {
+                changes.files |= crate::files::correct(tx, chat, feat, key, &[])?.0;
+            }
+            // A replacement can name different files, or none at all.
+            // The surviving projection supplies its own live sources below.
+            if tx.house && feat == FeatureLabel::Chat && chat.is_channel_id() {
+                changes.files |= crate::house::withdraw(tx, chat, key)?;
+            }
+        }
         if let Some(shown) = &shown
             && let Some((_, before)) = new.written.filter(|(item, _)| item.as_slice() == key)
         {
@@ -507,9 +521,21 @@ pub(crate) fn refold_items_tx<'a>(
                 crate::folders::shared(tx, key)?;
             }
         }
-        // A row that is there stays until a rebuild.
         let alone = history.rows.iter().find(|row| row.item.is_none());
-        if changes.watch_edits && feat == FeatureLabel::Chat && alone.is_none() {
+        // Erasing a post and all its edits can expose an older protected
+        // post as an ordinary entry. The ordinary fast path assumes there
+        // is no previous item row, including its searchable text.
+        if erased
+            && alone.is_some()
+            && let Some(old) = stmts.old(tx, feat, key)?
+        {
+            if let Some(target) = old.target {
+                changes.capture_summary(tx, target)?;
+            }
+            stmts.remove(old.row_id)?;
+            changes.removed_row(chat);
+        }
+        if changes.watch_edits && feat == FeatureLabel::Chat && (alone.is_none() || erased) {
             changes.edited(chat, key, shown.as_ref(), new.arrived, |post, role| {
                 // A correction which keeps a name must not create another
                 // unread reason, even after restart. Fold just the original

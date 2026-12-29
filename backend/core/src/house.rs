@@ -650,6 +650,22 @@ pub(crate) fn rescan(db: &Connection, chat: AudienceId) -> Result<bool> {
     )? != 0)
 }
 
+/// Retire this reason to fetch the file. A completed pin survives both
+/// an ordinary withdrawal and the permanent loss of the message.
+pub(crate) fn withdraw(db: &Connection, chat: AudienceId, item: &[u8]) -> Result<bool> {
+    // A withdrawn bridge attachment no longer supplies native reposts
+    // in its channel. Revisit just those aliases, preserving the name.
+    db.execute(
+        "UPDATE house_sources SET due=0 WHERE chat=?1 AND origin=0 AND (hash,size) IN
+         (SELECT hash,size FROM house_sources WHERE chat=?1 AND item=?2 AND origin=1)",
+        params![chat.as_bytes(), item],
+    )?;
+    Ok(db.execute(
+        "UPDATE house_sources SET due=NULL,origin=-1 WHERE chat=?1 AND item=?2 AND origin>=0",
+        params![chat.as_bytes(), item],
+    )? > 0)
+}
+
 /// A source is evidence of a name, never of receipt. Only the creator
 /// may replace a Chat attachment. Read the author's kind as admitted,
 /// even if that device has since left or changed roles.
@@ -660,18 +676,8 @@ pub(crate) fn sources(
     shown: &Projection,
 ) -> Result<bool> {
     if shown.files.is_empty() {
-        // A withdrawn bridge attachment no longer supplies native reposts
-        // in its channel. Revisit just those aliases, preserving the name.
         if shown.view.status == lalia_contract::ItemStatus::Deleted {
-            db.execute(
-                "UPDATE house_sources SET due=0 WHERE chat=?1 AND origin=0 AND (hash,size) IN
-                 (SELECT hash,size FROM house_sources WHERE chat=?1 AND item=?2 AND origin=1)",
-                params![chat.as_bytes(), item],
-            )?;
-            return Ok(db.execute(
-                "UPDATE house_sources SET due=NULL,origin=-1 WHERE chat=?1 AND item=?2 AND origin>=0",
-                params![chat.as_bytes(), item],
-            )? > 0);
+            return withdraw(db, chat, item);
         }
         return Ok(false);
     }

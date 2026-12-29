@@ -280,7 +280,7 @@ void main() {
       await tabTo(tester, 'review-drafts');
       await resize(320);
       expect(find.text('Review drafts'), findsNothing);
-      expect(find.byTooltip('Review drafts').hitTestable(), findsOneWidget);
+      expect(byHint('Review drafts').hitTestable(), findsOneWidget);
       expect(focusedId(), 'review-drafts');
       await pressKey(tester, LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
@@ -395,7 +395,7 @@ void main() {
         await tester.ensureVisible(draft);
         await tester.pumpAndSettle();
         expect(draft.hitTestable(), findsOneWidget);
-        await tester.tap(find.byTooltip('Close'));
+        await tester.tap(byHint('Close'));
         await tester.pumpAndSettle();
         expect(typingIn(tester), ['#general']);
         tester.testTextInput.enterText('unsent and kept');
@@ -424,7 +424,7 @@ void main() {
         store.dispatch(const FocusItem('#dev'));
         await tester.pumpAndSettle();
         checkTitle(tester, '#dev');
-        expect(find.byTooltip('Conversations').hitTestable(), findsOneWidget);
+        expect(byHint('Conversations').hitTestable(), findsOneWidget);
         expect(byId('attach:#dev').hitTestable(), findsOneWidget);
         await tester.enterText(composer('#dev'), 'x');
         await tester.pumpAndSettle();
@@ -436,7 +436,7 @@ void main() {
           expect(
             size.shortestSide,
             greaterThanOrEqualTo(48),
-            reason: button.tooltip,
+            reason: button.icon.toString(),
           );
         }
         for (final id in ['attach:#dev', 'send:#dev']) {
@@ -465,7 +465,10 @@ void main() {
           ('Watch together', 'watch-open:#dev'),
           ('Close #dev', null),
         ]) {
-          if (find.byTooltip(name).evaluate().isNotEmpty) continue;
+          if (byHint(name).evaluate().isNotEmpty ||
+              byHint(name).evaluate().isNotEmpty) {
+            continue;
+          }
           final item = find.text(name);
           await tester.ensureVisible(item);
           await tester.pumpAndSettle();
@@ -718,10 +721,7 @@ void main() {
         // A link too long to show whole can still be read whole.
         if (long == longLink && msg(chat, 'm3').evaluate().isNotEmpty) {
           expect(
-            find.descendant(
-              of: msg(chat, 'm3'),
-              matching: find.byTooltip(longLink),
-            ),
+            find.descendant(of: msg(chat, 'm3'), matching: byHint(longLink)),
             findsOneWidget,
             reason: why,
           );

@@ -8,6 +8,8 @@ mod chat_command;
 mod commands;
 #[path = "support/sync_directory.rs"]
 mod directory;
+#[path = "support/sync_erase.rs"]
+mod erase;
 #[path = "support/sync_evidence.rs"]
 #[allow(dead_code)]
 mod evidence;

@@ -319,7 +319,7 @@ void main() {
       core.counts[42]!.complete(2);
       await tester.pumpAndSettle();
       if (width == 320) {
-        await click(tester, find.byTooltip('Conversations'));
+        await click(tester, byHint('Conversations'));
         await tester.pumpAndSettle();
       }
       expect(core.pages, isEmpty);
@@ -360,10 +360,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('This message was deleted.'), findsOneWidget);
       if (width == 320) {
-        expect(find.byTooltip('Conversations'), findsOneWidget);
+        expect(byHint('Conversations'), findsOneWidget);
       }
       await tester.runAsync(() => picture(tester, 'mentions-back-$width'));
-      await click(tester, find.byTooltip('Back to Mentions'));
+      await click(tester, byHint('Back to Mentions'));
       expect(core.pages.last.after, isNull);
       expect(core.pages.last.rev, 43);
       core.answer([_reply, _message(3, 'What time, @Will?')], more: true);
@@ -440,7 +440,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.state.conv(_chat).jumped, isTrue);
     expect(core.seen.single, (_chat, corrected.id, 151));
-    await click(tester, find.byTooltip('Back to Mentions'));
+    await click(tester, byHint('Back to Mentions'));
     core.answer(first, more: true);
     await tester.pumpAndSettle();
     core.answer([earlier]);

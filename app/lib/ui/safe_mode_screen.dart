@@ -178,8 +178,8 @@ class _NetworkNotices extends StatelessWidget {
                         ),
                       if (signIn != null)
                         ExcludeSemantics(
-                          child: Tooltip(
-                            message: state.core.signInNotice?.endpoint ?? '',
+                          child: Hint(
+                            state.core.signInNotice?.endpoint ?? '',
                             child: Text(
                               signIn,
                               style: const TextStyle(
@@ -245,10 +245,10 @@ class _NetworkNotices extends StatelessWidget {
           if (replacement != null)
             if (MediaQuery.sizeOf(context).width <
                 24 * MediaQuery.textScalerOf(context).scale(14))
-              IconButton(
-                tooltip: review,
-                onPressed: reviewAction,
-                icon: const Glyph(Icons.policy_outlined, size: 20),
+              Hint.button(
+                review,
+                const Glyph(Icons.policy_outlined, size: 20),
+                reviewAction,
               )
             else
               TextButton(
@@ -257,9 +257,10 @@ class _NetworkNotices extends StatelessWidget {
               ),
           if ((direct || safeSend && state.activeChat != safeChannel.id) &&
               state.hasSafeChannel)
-            IconButton(
-              tooltip: 'Open Safe mode',
-              onPressed: _covered || state.jump != null
+            Hint.button(
+              'Open Safe mode',
+              const Glyph(Icons.arrow_forward, size: 20),
+              _covered || state.jump != null
                   ? null
                   : () {
                       if (!_covered &&
@@ -268,7 +269,6 @@ class _NetworkNotices extends StatelessWidget {
                         store.dispatch(SelectChat(safeChannel.id));
                       }
                     },
-              icon: const Glyph(Icons.arrow_forward, size: 20),
             ),
         ],
       ),

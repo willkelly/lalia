@@ -130,6 +130,7 @@ class Screen {
           networkIdHex: '07' * 32,
           defaultChatIdHex: general,
           personalChatIdHex: '08' * 32,
+          waitingForMarks: false,
           canManageChannels: true,
           canRenameChannels: true,
           channels: [

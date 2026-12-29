@@ -112,6 +112,7 @@ fn entry(a: AudienceId, author: usize, n: i64, size: usize) -> (Key, SignedEnvel
         author_seq: Some(u64::try_from(n).unwrap()),
         stream_id: None,
         hour: Some(hour),
+        erase: Default::default(),
     };
     let env = sign_encrypted_entry(&seed_sk(SEEDS[author]), &body).unwrap();
     (Key::Entry(Hour::new(hour).unwrap(), record_id(&env)), env)

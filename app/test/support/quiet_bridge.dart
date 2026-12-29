@@ -153,6 +153,7 @@ class QuietBridge extends Fake implements RustLibApi {
         networkIdHex: '07' * 32,
         defaultChatIdHex: quietChat,
         personalChatIdHex: '08' * 32,
+        waitingForMarks: false,
         canManageChannels: true,
         canRenameChannels: true,
         channels: [

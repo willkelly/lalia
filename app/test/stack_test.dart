@@ -172,15 +172,15 @@ void main() {
       'and is offered only where that can be done', (tester) async {
     final store = await withDev(tester);
     // Nothing is on the left of the first column.
-    expect(find.byTooltip('Stack under #dev'), findsNothing);
+    expect(byHint('Stack under #dev'), findsNothing);
     await openBeside(tester, '@mira');
     // The buttons are the active item's: clicking @mira brings them.
-    expect(find.byTooltip('Stack under #dev'), findsNothing);
+    expect(byHint('Stack under #dev'), findsNothing);
     await tester.tap(find.text('Start the conversation').last);
     await tester.pump();
     await tester.pump();
     expect(store.state.activeChat, '@mira');
-    await tester.tap(find.byTooltip('Stack under #dev'));
+    await tester.tap(byHint('Stack under #dev'));
     await tester.pump();
     await tester.pump();
     expect(arrangement(store.state), [
@@ -316,12 +316,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(store.state.activeChat, '#design');
-    expect(
-      find.byWidgetPredicate(
-        (w) => w is IconButton && (w.tooltip ?? '').startsWith('Stack under'),
-      ),
-      findsNothing,
-    );
+    expect(byHint(RegExp('^Stack under')), findsNothing);
   });
 
   testWidgets('Alt+Up and Alt+Down address the composer to each item, and '
@@ -556,11 +551,11 @@ void main() {
   testWidgets('the header button moves the item to its own column, and is '
       'not offered to a column of one', (tester) async {
     final store = await withDev(tester);
-    expect(find.byTooltip('Move to its own column'), findsNothing);
+    expect(byHint('Move to its own column'), findsNothing);
     await openBeside(tester, '@mira');
     await alt(tester, LogicalKeyboardKey.bracketLeft);
     await tester.enterText(composer('#dev'), 'kept');
-    await tester.tap(find.byTooltip('Move to its own column'));
+    await tester.tap(byHint('Move to its own column'));
     await tester.pump();
     await tester.pump();
     expect(arrangement(store.state), [
@@ -571,7 +566,7 @@ void main() {
     ]);
     expect(typingIn(tester), ['#dev']);
     expect(tester.widget<TextField>(composer('#dev')).controller!.text, 'kept');
-    expect(find.byTooltip('Move to its own column'), findsNothing);
+    expect(byHint('Move to its own column'), findsNothing);
   });
 
   testWidgets('closing an item lets the other fill the column and take focus', (
@@ -582,7 +577,7 @@ void main() {
     await tester.enterText(composer('#dev'), 'not lost');
     await tester.pump();
     final column = rect(tester, '#music');
-    await tester.tap(find.byTooltip('Close #dev'));
+    await tester.tap(byHint('Close #dev'));
     await tester.pump();
     await tester.pump();
     expect(arrangement(store.state), [
@@ -600,12 +595,12 @@ void main() {
     expect(store.state.conv('#dev').draft, 'not lost');
     // Closing the unfocused item of a stack leaves focus alone.
     await alt(tester, LogicalKeyboardKey.bracketLeft);
-    await tester.tap(find.byTooltip('Close #music'));
+    await tester.tap(byHint('Close #music'));
     await tester.pump();
     await tester.pump();
     expect(typingIn(tester), ['@mira']);
     // The last item in the window cannot be closed.
-    expect(find.byTooltip('Close @mira'), findsNothing);
+    expect(byHint('Close @mira'), findsNothing);
     checkScreen(tester, store.state, 'closed');
   });
 
@@ -692,8 +687,8 @@ void main() {
     expect(find.byType(PaneView), findsOneWidget);
     expect(typingIn(tester), ['#dev']);
     // No buttons for arranging what cannot be seen.
-    expect(find.byTooltip('Move to its own column'), findsNothing);
-    await tester.tap(find.byTooltip('Overview'));
+    expect(byHint('Move to its own column'), findsNothing);
+    await tester.tap(byHint('Overview'));
     await tester.pump();
     expect(tester.takeException(), isNull);
     await tester.tap(byId('overview:@mira'));
@@ -730,6 +725,7 @@ void main() {
         expect(exposedIds(tester), isNot(contains('emoji:#general')));
         expect(focusActions(tester, 'send:#dev'), 1);
         expect(focusActions(tester, 'emoji:#dev'), 1);
+        expectButtonName(tester, byId('emoji:#dev'), 'Insert emoji in #dev');
         expect(clickedWithoutFocus(tester), isEmpty);
       }
       expect(typingIn(tester), ['#dev']);
@@ -1343,7 +1339,7 @@ void main() {
       tester.widget<TextField>(composer('#dev')).controller!.text,
       'for the channel',
     );
-    await tester.tap(find.byTooltip('Send to #dev'));
+    await tester.tap(byHint('Send to #dev'));
     await tester.pump();
     expect(
       [for (final r in store.state.core.rows) (r.chat, r.text)],
@@ -1361,7 +1357,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(typingIn(tester), ['@mira']);
-    await tester.tap(find.byTooltip('Open beside'));
+    await tester.tap(byHint('Open beside'));
     await tester.pump();
     await tester.tap(byId('picker:#music'));
     await tester.pump();
@@ -1487,7 +1483,7 @@ void main() {
       expect(logHeight(tester, '#dev'), greaterThanOrEqualTo(sixLines));
       expect(logHeight(tester, '@mira'), greaterThanOrEqualTo(sixLines));
       expect(byId('quote:#dev').hitTestable(), findsOneWidget);
-      expect(find.byTooltip('Cancel reply').hitTestable(), findsOneWidget);
+      expect(byHint('Cancel reply').hitTestable(), findsOneWidget);
       // The draft scrolls inside the bar below the entire stack.
       final bar = tester.getRect(find.byType(ComposerBar));
       expect(bar.top, rect(tester, '@mira').bottom);

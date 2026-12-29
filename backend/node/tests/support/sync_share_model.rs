@@ -909,6 +909,9 @@ impl Model {
                         | JobKind::Wraps
                         | JobKind::Seals
                         | JobKind::Proof
+                        | JobKind::Erase
+                        | JobKind::InspectErases
+                        | JobKind::Leftovers
                         | JobKind::Share => unreachable!(),
                     }
                 }

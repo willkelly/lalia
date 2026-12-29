@@ -60,8 +60,10 @@ class Press {
     timeStamp: Duration.zero,
   );
 
-  /// What the press means in [state], in words.
-  String? on(UiState state, [TargetPlatform platform = TargetPlatform.linux]) {
+  ({KeyEventResult result, UiEvent? action}) decide(
+    UiState state,
+    TargetPlatform platform,
+  ) {
     final keys = KeyContext(
       platform,
       logical: {
@@ -71,8 +73,12 @@ class Press {
         if (shift) LogicalKeyboardKey.shiftLeft,
       },
     );
-    return show(eventForKey(state, down, keys, talk: false).action);
+    return eventForKey(state, down, keys, talk: false);
   }
+
+  /// What the press means in [state], in words.
+  String? on(UiState state, [TargetPlatform platform = TargetPlatform.linux]) =>
+      show(decide(state, platform).action);
 }
 
 String? show(UiEvent? e) => switch (e) {
@@ -101,8 +107,7 @@ const escape = Press(
   LogicalKeyboardKey.escape,
 );
 
-/// Every documented shortcut except Escape and the digits, with what it
-/// does.
+/// Shared and Alt shortcuts except Escape and the digits.
 const shortcuts = <(Press, String)>[
   (
     Press(
@@ -380,16 +385,59 @@ const digitKeys =
     ];
 
 /// A digit key as a press: Shift changes what it types, not where it is.
-Press digit(int d, {bool alt = false, bool shift = false}) {
+Press digit(int d, {bool alt = false, bool meta = false, bool shift = false}) {
   final (physical, plain, shifted) = digitKeys[d];
+  final modifier = meta ? 'Cmd+' : (alt ? 'Alt+' : '');
   return Press(
-    '${alt ? 'Alt+' : ''}${shift ? 'Shift+' : ''}$d',
+    '$modifier${shift ? 'Shift+' : ''}$d',
     physical,
     shift ? shifted : plain,
     alt: alt,
+    meta: meta,
     shift: shift,
   );
 }
+
+const cmdJ = Press(
+  'Cmd+J',
+  PhysicalKeyboardKey.keyJ,
+  LogicalKeyboardKey.keyJ,
+  meta: true,
+);
+
+final macChats = <(Press, String)>[
+  (
+    const Press(
+      'Cmd+Shift+A',
+      PhysicalKeyboardKey.keyA,
+      LogicalKeyboardKey.keyA,
+      meta: true,
+      shift: true,
+    ),
+    'go nextUnread',
+  ),
+  (cmdJ, 'jump'),
+  (
+    const Press(
+      'Cmd+[',
+      PhysicalKeyboardKey.bracketLeft,
+      LogicalKeyboardKey.bracketLeft,
+      meta: true,
+    ),
+    'go back',
+  ),
+  (
+    const Press(
+      'Cmd+]',
+      PhysicalKeyboardKey.bracketRight,
+      LogicalKeyboardKey.bracketRight,
+      meta: true,
+    ),
+    'go forward',
+  ),
+  for (var d = 0; d < 10; d++)
+    (digit(d, meta: true), 'number ${d == 0 ? 10 : d} beside=false'),
+];
 
 const modifierKeys = <(PhysicalKeyboardKey, LogicalKeyboardKey)>[
   (PhysicalKeyboardKey.shiftLeft, LogicalKeyboardKey.shiftLeft),
@@ -529,6 +577,8 @@ void main() {
             for (final press in [
               escape,
               for (final (press, _) in shortcuts) press,
+              if (mac)
+                for (final (press, _) in macChats) press,
               for (var d = 0; d < 10; d++) digit(d, shift: shift),
               const Press(
                 '2 as Q',
@@ -609,6 +659,152 @@ void main() {
       }
     });
   }
+
+  group('Mac chat shortcuts', () {
+    const mac = TargetPlatform.macOS;
+    const ignored = (result: KeyEventResult.ignored, action: null);
+
+    test('only on Mac, with exactly the listed modifiers', () {
+      for (final (press, meaning) in macChats) {
+        final decision = press.decide(idle(), mac);
+        expect(decision.result, KeyEventResult.handled, reason: press.name);
+        expect(show(decision.action), meaning, reason: press.name);
+        for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+          expect(press.decide(idle(), platform), ignored, reason: press.name);
+        }
+        for (final other in [
+          ...press.oneLess,
+          Press(
+            'Ctrl+${press.name}',
+            press.physical,
+            press.logical,
+            control: true,
+            meta: true,
+            shift: press.shift,
+          ),
+          if (!press.shift)
+            Press(
+              'Shift+${press.name}',
+              press.physical,
+              press.logical,
+              meta: true,
+              shift: true,
+            ),
+        ]) {
+          expect(other.decide(idle(), mac), ignored, reason: other.name);
+        }
+        final dialog = inDialog(const PickerDialog());
+        expect(press.decide(dialog, mac), ignored, reason: press.name);
+      }
+    });
+
+    test('history follows bracket positions even with other labels', () {
+      for (final (position, meaning) in [
+        (PhysicalKeyboardKey.bracketLeft, 'go back'),
+        (PhysicalKeyboardKey.bracketRight, 'go forward'),
+      ]) {
+        final press = Press(
+          'alias',
+          position,
+          LogicalKeyboardKey.slash,
+          meta: true,
+        );
+        expect(press.on(idle(), mac), meaning);
+      }
+      const elsewhere = Press(
+        'Cmd+[ elsewhere',
+        PhysicalKeyboardKey.slash,
+        LogicalKeyboardKey.bracketLeft,
+        meta: true,
+      );
+      expect(elsewhere.decide(idle(), mac), ignored);
+    });
+
+    test('only editing commands cancel a jump among reserved keys', () {
+      for (final (physical, logical) in [
+        (PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA),
+        (PhysicalKeyboardKey.keyC, LogicalKeyboardKey.keyC),
+        (PhysicalKeyboardKey.keyV, LogicalKeyboardKey.keyV),
+        (PhysicalKeyboardKey.keyX, LogicalKeyboardKey.keyX),
+        (PhysicalKeyboardKey.keyZ, LogicalKeyboardKey.keyZ),
+        (PhysicalKeyboardKey.digit2, LogicalKeyboardKey.keyX),
+      ]) {
+        final name = 'Cmd+${logical.keyLabel}';
+        final press = Press(name, physical, logical, meta: true);
+        expect(press.decide(idle(), mac), ignored, reason: name);
+        for (final state in [jumping(), jumping('1')]) {
+          final decision = press.decide(state, mac);
+          expect(decision.result, KeyEventResult.handled, reason: name);
+          expect(decision.action, isA<JumpCancel>(), reason: name);
+        }
+      }
+      for (final (physical, logical) in [
+        (PhysicalKeyboardKey.keyW, LogicalKeyboardKey.keyW),
+        (PhysicalKeyboardKey.keyQ, LogicalKeyboardKey.keyQ),
+        (PhysicalKeyboardKey.keyH, LogicalKeyboardKey.keyH),
+        (PhysicalKeyboardKey.keyM, LogicalKeyboardKey.keyM),
+        (PhysicalKeyboardKey.digit2, LogicalKeyboardKey.keyQ),
+      ]) {
+        final name = 'Cmd+${logical.keyLabel}';
+        final press = Press(name, physical, logical, meta: true);
+        for (final state in [idle(), jumping(), jumping('1')]) {
+          expect(press.decide(state, mac), ignored, reason: name);
+        }
+      }
+    });
+
+    test('Cmd+J takes both jump digits with Cmd held', () {
+      var state = idle();
+      for (final (press, meaning) in [
+        (cmdJ, 'jump'),
+        (digit(0, meta: true), 'digit 0 beside=false'),
+        (digit(7, meta: true), 'digit 7 beside=false'),
+      ]) {
+        final decision = press.decide(state, mac);
+        expect(decision.result, KeyEventResult.handled, reason: press.name);
+        expect(show(decision.action), meaning, reason: press.name);
+        state = step(state, decision.action!).state;
+      }
+      expect(state.jump, isNull);
+    });
+
+    test('Shift opens beside in a jump; Cmd+Shift leaves digits alone', () {
+      for (var d = 0; d < 10; d++) {
+        final screenshot = digit(d, meta: true, shift: true);
+        for (final state in [idle(), jumping(), jumping('1')]) {
+          expect(
+            screenshot.decide(state, mac),
+            ignored,
+            reason: screenshot.name,
+          );
+        }
+        expect(
+          digit(d, shift: true).on(jumping('0'), mac),
+          'digit $d beside=true',
+        );
+      }
+    });
+
+    test('help names the shortcuts for this platform', () {
+      final help = chatKeyHelp(mac);
+      for (final hint in [
+        'Cmd+Shift+A',
+        'Cmd+J',
+        'Cmd+1 to Cmd+0',
+        'Cmd+[',
+        'Cmd+]',
+      ]) {
+        expect(help, contains(hint));
+      }
+      expect(help, isNot(contains('Alt+')));
+      for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+        final other = chatKeyHelp(platform);
+        expect(other, contains('Alt+A'));
+        expect(other, contains('Alt+J'));
+        expect(other, isNot(contains('Cmd+')));
+      }
+    });
+  });
 
   test('GTK keeps its own composition and jump handling', () {
     final keys = KeyContext(

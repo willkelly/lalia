@@ -21,7 +21,7 @@ import 'package:lalia/ui/talk_setting.dart';
 import 'package:lalia/ui/talk_status.dart';
 import 'package:lalia/ui/theme.dart';
 
-import 'support/app.dart' show byId;
+import 'support/app.dart' show byHint, byId;
 import 'support/film_player.dart';
 import 'support/fonts.dart';
 import 'support/voice.dart';
@@ -192,7 +192,7 @@ void main() {
       core.told.add(inVoice(chat));
       await tester.pumpWidget(LaliaApp(store: store));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.pumpAndSettle();
 
       Future<void> show(String state, String words) async {
@@ -844,7 +844,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.byTooltip('Large view'));
+    await tester.tap(byHint('Large view'));
     await tester.pumpAndSettle();
     final corner = find.byType(FullscreenMic);
     Finder over(Finder what) => find.descendant(of: corner, matching: what);
@@ -901,7 +901,7 @@ void main() {
     await tester.pumpWidget(LaliaApp(store: store));
     await tester.pumpAndSettle();
     for (final installing in [true, false]) {
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Use in other apps'));
       await tester.pumpAndSettle();

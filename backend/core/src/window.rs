@@ -73,7 +73,12 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     let map_db = |e: rusqlite::Error| WindowReadError::Store(e.to_string());
     // A page at a place may be older than all that is prepared.
     let ready = matches!(status, ChatStatus::Ready { .. });
-    if matches!(status, ChatStatus::Denied) || (!ready && !matches!(part, WindowPart::Newest)) {
+    if matches!(status, ChatStatus::Denied)
+        || (!ready
+            && (!matches!(part, WindowPart::Newest)
+                || crate::sync::erasing(conn, chat)
+                    .map_err(|e| WindowReadError::Store(e.to_string()))?))
+    {
         return Ok(WindowPage {
             has_more: !matches!(status, ChatStatus::Denied),
             status,
@@ -534,6 +539,9 @@ impl crate::CoreStore {
         feature: FeatureLabel,
         item: &[u8],
     ) -> Result<Option<i64>> {
+        if crate::sync::erasing(&self.conn, chat)? {
+            return Ok(None);
+        }
         let history = crate::effective::Statements::new(&self.conn).load(
             &self.registry,
             chat,

@@ -215,6 +215,7 @@ pub fn stage_at(
         author_seq: Some(seq),
         stream_id: Some([1; 16]),
         hour: Some(Hour::from_stamp(stamp).unwrap_or(Hour::MAX).value()),
+        erase: Default::default(),
     };
     let author = [1, 2, 3]
         .into_iter()

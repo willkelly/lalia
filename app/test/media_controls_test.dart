@@ -150,8 +150,8 @@ void main() {
       }
     }
     await tap(tester, 'watch-fullscreen');
-    expect(find.byTooltip('Pause for me').hitTestable(), findsOneWidget);
-    expect(find.byTooltip('Pause for everyone').hitTestable(), findsOneWidget);
+    expect(byHint('Pause for me').hitTestable(), findsOneWidget);
+    expect(byHint('Pause for everyone').hitTestable(), findsOneWidget);
   });
 
   testWidgets(
@@ -179,7 +179,7 @@ void main() {
         closeTo(4 / 3, 0.001),
       );
       expect(tester.getSize(find.byType(Texture)).height, 800);
-      expect(find.byTooltip('Unmute video'), findsOneWidget);
+      expect(byHint('Unmute video'), findsOneWidget);
       expect(byId('watch-action:pause'), findsNothing);
       expect(byId('watch-action:request'), findsNothing);
       expect(byId('watch-action:pause_for_me'), findsOneWidget);
@@ -211,7 +211,7 @@ void main() {
       );
       await tester.pump();
       expect(calls.last.method, 'target');
-      expect(find.byTooltip('Unmute video'), findsOneWidget);
+      expect(byHint('Unmute video'), findsOneWidget);
       await tap(tester, 'watch-player-reload');
       core.show(seq: core.asked('file').last.$2, path: secretPath);
       await tester.pump();
@@ -226,7 +226,7 @@ void main() {
         'level': 100,
         'muted': true,
       });
-      expect(find.byTooltip('Unmute video'), findsOneWidget);
+      expect(byHint('Unmute video'), findsOneWidget);
       expect(core.asked('watch'), isEmpty);
     },
   );
@@ -255,7 +255,7 @@ void main() {
       expect(byId('watch-action:request'), findsNothing);
       await tap(tester, 'watch-action:cancel');
       expect(core.asked('watch').last.$1.args['action'], {'op': 'cancel'});
-      await tester.tap(find.byTooltip('Back to panes (Esc)'));
+      await tester.tap(byHint('Back to panes (Esc)'));
       await tester.pump();
       await tester.pump();
       expect(fullscreen, [true, false]);
@@ -366,7 +366,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(fullscreen, [true, false]);
     expect(byId('host-confirm'), findsOneWidget);
-    expect(find.byTooltip('Unmute video'), findsOneWidget);
+    expect(byHint('Unmute video'), findsOneWidget);
     expect(core.asked('watch'), isEmpty);
     expect(calls.map((c) => c.method), ['open', 'volume']);
   });

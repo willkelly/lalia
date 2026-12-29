@@ -114,7 +114,9 @@ impl CoreStore {
         let Some(home) = self.wakes.personal else {
             return Ok(Some(AlertLevel::Mentions));
         };
-        if !marks_ready(&self.conn)? {
+        // A new device can still choose to mute a chat while it waits
+        // for the other device's read marks.
+        if !personal_ready(&self.conn)? {
             return Ok(None);
         }
         let own = Settings::read(&self.conn, home)?.alert;
@@ -140,6 +142,10 @@ pub(crate) fn personal(db: &Connection) -> Result<Option<AudienceId>> {
 /// The read marks are entries of the personal chat. A store without one
 /// belongs to no member and has no marks either.
 pub(crate) fn marks_ready(db: &Connection) -> Result<bool> {
+    Ok(personal_ready(db)? && !crate::sync::waiting_for_marks(db)?)
+}
+
+fn personal_ready(db: &Connection) -> Result<bool> {
     let Some(home) = personal(db)? else {
         return Ok(true);
     };
@@ -247,6 +253,9 @@ impl CoreStore {
         after: i64,
     ) -> Result<(Option<i64>, Option<i64>)> {
         const STEP: u32 = 256;
+        if crate::sync::erasing(&self.conn, chat)? {
+            return Ok((None, None));
+        }
         let Some(chat) = names::find(&self.conn, chat.as_bytes())? else {
             return Ok((None, None));
         };
@@ -278,6 +287,9 @@ impl CoreStore {
         end: &WindowCursor,
         arrival: i64,
     ) -> Result<Vec<(DeviceId, i64)>> {
+        if crate::sync::erasing(&self.conn, chat)? {
+            return Ok(Vec::new());
+        }
         seen(&self.conn, chat, end, arrival)
     }
 }
@@ -425,6 +437,9 @@ impl CoreStore {
         mut each: impl FnMut(UnreadRow<'_>) -> Result<()>,
     ) -> Result<()> {
         let db = &self.conn;
+        if crate::sync::erasing(db, chat)? {
+            return Ok(());
+        }
         let seen = Settings::read(db, chat)?.seen;
         let mut arrived = db.prepare(UNREAD_ARRIVALS)?;
         let mut view = db.prepare(
@@ -478,6 +493,9 @@ impl CoreStore {
         mut check: impl FnMut(i64, &[u8], &[u8], Option<&str>) -> Result<()>,
     ) -> Result<BTreeMap<i64, Place>> {
         let db = &self.conn;
+        if crate::sync::erasing(db, chat)? {
+            return Ok(BTreeMap::new());
+        }
         let seen = Settings::read(db, chat)?.seen;
         let mut arrived = db.prepare(UNREAD_ARRIVALS)?;
         let short = names::find(db, chat.as_bytes())?;

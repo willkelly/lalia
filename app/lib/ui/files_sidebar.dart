@@ -68,8 +68,8 @@ class FilesSection extends StatelessWidget {
         if (followed)
           const Padding(
             padding: EdgeInsets.only(left: 6),
-            child: Tooltip(
-              message: 'You follow this folder',
+            child: Hint(
+              'You follow this folder',
               excludeFromSemantics: true,
               child: Glyph(Icons.sync, size: 15, color: Lalia.aqua),
             ),

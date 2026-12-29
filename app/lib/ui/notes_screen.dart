@@ -6,6 +6,7 @@ import '../core/frb/api.dart' show ItemRowDto, RowStatusDto;
 import '../core/note_desk.dart';
 import '../core/note_model.dart';
 import 'calendar_time.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'key_fence.dart' show movingKeyboard, preeditReset, resetPreedit;
 import 'note_field.dart';
@@ -251,14 +252,14 @@ class _OpenNote extends StatelessWidget {
       children: [
         m.Row(
           children: [
-            IconButton(
-              tooltip: 'All notes',
-              onPressed: () {
+            Hint.button(
+              'All notes',
+              const Glyph(Icons.arrow_back, size: 18),
+              () {
                 // The input method finishes its word while the field is here.
                 movingKeyboard();
                 desk.closeNote(words: resetPreedit());
               },
-              icon: const Glyph(Icons.arrow_back, size: 18),
             ),
             Expanded(
               child: Text(switch (body?.changed ?? body?.begun) {
@@ -272,11 +273,11 @@ class _OpenNote extends StatelessWidget {
             ),
             if (!note.canType) _copy(note.text, 'Copy text'),
             if (key != null && body != null && !note.deleted && !note.closed)
-              IconButton(
-                tooltip: 'Delete note',
-                onPressed: () =>
+              Hint.button(
+                'Delete note',
+                const Glyph(Icons.delete_outline, size: 18),
+                () =>
                     desk.setDeleted(key, deleted: true, words: resetPreedit()),
-                icon: const Glyph(Icons.delete_outline, size: 18),
               ),
           ],
         ),
@@ -343,10 +344,10 @@ class _OpenNote extends StatelessWidget {
   }
 }
 
-Widget _copy(String text, String tooltip) => IconButton(
-  tooltip: tooltip,
-  onPressed: () => Clipboard.setData(ClipboardData(text: text)),
-  icon: const Glyph(Icons.copy, size: 18),
+Widget _copy(String text, String tooltip) => Hint.button(
+  tooltip,
+  const Glyph(Icons.copy, size: 18),
+  () => Clipboard.setData(ClipboardData(text: text)),
 );
 
 /// Text that belongs to the note but has no place in it.

@@ -14,6 +14,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/desktop_files.dart'
     show addSelection, desktopPaths, stillChoosing;
+import 'package:lalia/ui/hint.dart' show Hint;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/model.dart';
@@ -297,14 +298,14 @@ class _World {
     );
     expect(s.canSubmit(model.active), model.canSend, reason: after);
     if (model.mayWrite) {
-      final send = tester.widget<IconButton>(
+      final send = tester.widget<Hint>(
         find.descendant(
           of: byId(ident('send', model.active)),
-          matching: find.byType(IconButton),
+          matching: find.byType(Hint),
         ),
       );
       expect(
-        send.tooltip,
+        send.words,
         model.hold == null ? isNot(contains('. ')) : endsWith(model.hold!),
         reason: after,
       );
@@ -411,6 +412,84 @@ Thing _thing(
 }
 
 void main() {
+  for (final attach in [false, true]) {
+    final target = attach ? 'Attach' : 'the other photo’s ×';
+    testWidgets(
+      'a photo hint lets the first click reach $target',
+      (tester) async {
+        final core = PictureCore();
+        final store = await pumpApp(
+          tester,
+          core: core,
+          size: const Size(320, 480),
+        );
+        final world = _World(
+          tester,
+          TargetPlatform.linux,
+          store,
+          core,
+          ChooseModel(_a, at: '2026-12-23 14.05.09'),
+        );
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(desktopPaths, world.answer);
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(desktopPaths, null),
+        );
+        core.push();
+        await tester.pumpAndSettle();
+        store.dispatch(const SelectChat(_a));
+        await tester.pumpAndSettle();
+        const first = '1 été 写真.jpg';
+        final last = attach
+            ? 'a particularly long photo name.jpg'
+            : '2 été 写真.jpg';
+        final paths = [
+          if (!attach)
+            for (var i = 0; i < 12; i++) '/there/$i.png',
+          '/there/$first',
+          '/there/$last',
+        ];
+        store.dispatch(AttachFile(_a, paths: paths));
+        await tester.pumpAndSettle();
+        Iterable<String> reading() =>
+            store.state.readingFiles(_a).map((f) => f.value.path);
+        expect(reading(), paths);
+        final button = attach
+            ? byId(ident('attach', _a))
+            : byHint('Leave out $first');
+        final source = byHint('Leave out $last');
+        // Scroll the lower × to the foot of the window for a hint above
+        // it. At the end of the strip a long hint extends over Attach.
+        if (!attach) await tester.ensureVisible(source);
+        await tester.pumpAndSettle();
+        final from = tester.getCenter(source);
+        final to = tester.getCenter(button);
+        expect(button.hitTestable(), findsOneWidget);
+        expect(source.hitTestable(), findsOneWidget);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: from);
+        await tester.pumpAndSettle();
+        final hint = find.text('Leave out $last', findRichText: true);
+        expect(hint, findsOneWidget);
+        expect(
+          tester.getRect(hint).contains(to),
+          isTrue,
+          reason: '$from → $to',
+        );
+        await mouse.moveTo(to);
+        await tester.pump();
+        await mouse.down(to);
+        await mouse.up();
+        await mouse.removePointer();
+        await tester.pumpAndSettle();
+        expect(world.choosers, attach ? 1 : 0);
+        expect(reading(), paths.where((p) => attach || p != '/there/$first'));
+        expect(hint, findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
+  }
+
   testWidgets('choosing, pasting and dropping', (tester) async {
     // The core sends by content, so it could take the copy that goes.
     var heldBackTwins = 0;
@@ -1034,7 +1113,7 @@ void main() {
               what = await answer();
             case 'remove':
               final at = draw(integers(min: 0, max: model.waiting.length - 1));
-              await _press(tester, find.byTooltip('Remove').at(at));
+              await _press(tester, byHint('Remove').at(at));
               model.remove(model.waiting[at]);
             case 'leave out':
               final at = draw(integers(min: 0, max: model.reading.length - 1));
@@ -1042,24 +1121,17 @@ void main() {
               what = 'leave out ${q.add!.name}';
               await _press(
                 tester,
-                find
-                    .byWidgetPredicate(
-                      (w) =>
-                          w is IconButton &&
-                          (w.tooltip?.startsWith('Leave out ') ?? false),
-                      skipOffstage: false,
-                    )
-                    .at(at),
+                byHint(RegExp('^Leave out '), skipOffstage: false).at(at),
               );
               model.leaveOut(q);
               leftOut++;
             case 'remove twin':
               final at = model.waiting.indexWhere(model.hasTwin);
-              await _press(tester, find.byTooltip('Remove').at(at));
+              await _press(tester, byHint('Remove').at(at));
               model.remove(model.waiting[at]);
             case 'remove exchanged':
               final at = model.waiting.indexWhere(model.exchanges);
-              await _press(tester, find.byTooltip('Remove').at(at));
+              await _press(tester, byHint('Remove').at(at));
               model.remove(model.waiting[at]);
             case 'exchange':
               final able = [

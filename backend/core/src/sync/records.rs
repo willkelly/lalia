@@ -235,11 +235,31 @@ impl Read<'_> {
         device: DeviceId,
         event: EventId,
     ) -> Result<Option<EntryHash>> {
+        // A replay can recover its receipt even when the result cannot
+        // yet be opened. No intermediate winner may escape with it.
+        if erasing(self.db, a)? {
+            return Ok(None);
+        }
         winner_id(self.db, a, device, event)
     }
 
     pub fn verified(&self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>> {
-        let Some(row) = self.record(a, id)?.filter(|r| r.damage.is_none()) else {
+        // The unreadable queue uses this same check. Report damage even
+        // while no bytes may leave the store.
+        let envelope = self.saved_envelope(a, id)?;
+        if erasing(self.db, a)? {
+            return Ok(None);
+        }
+        Ok(envelope)
+    }
+
+    // Membership and key work must continue while serving is suspended.
+    pub(super) fn saved_envelope(
+        &self,
+        a: AudienceId,
+        id: EntryHash,
+    ) -> Result<Option<SignedEnvelope>> {
+        let Some(row) = self.saved_record(a, id)?.filter(|r| r.damage.is_none()) else {
             return Ok(None);
         };
         // Dormant membership must be checked against the next Introduce.
@@ -291,10 +311,17 @@ impl Read<'_> {
     /// last one. So of an own entry, whether this store did not write it.
     pub fn is_new(&self, a: AudienceId, signer: DeviceId, id: EntryHash, nr: u64) -> Result<bool> {
         let last = u64::try_from(crate::tx::author_count(self.db, a, signer)?)?;
-        Ok(nr >= last && self.record(a, id)?.is_none())
+        Ok(nr >= last && self.saved_record(a, id)?.is_none())
     }
 
     pub fn record(&self, a: AudienceId, id: EntryHash) -> Result<Option<Record>> {
+        ensure!(!erasing(self.db, a)?, "preparing chat");
+        self.saved_record(a, id)
+    }
+
+    // The writer needs the actual row even during cleanup, e.g. to
+    // recognize a duplicate offer or apply a late delivery credit.
+    pub(super) fn saved_record(&self, a: AudienceId, id: EntryHash) -> Result<Option<Record>> {
         Record::load(self.db, a, id)
     }
 }
@@ -420,6 +447,7 @@ impl Read<'_> {
     }
 
     pub fn inclusions(&self, a: AudienceId, after: i64, limit: usize) -> Result<Vec<Inclusion>> {
+        ensure!(!erasing(self.db, a)?, "preparing chat");
         ensure!(
             after >= 0 && (1..=1000).contains(&limit),
             "invalid sequence page"
@@ -595,7 +623,7 @@ impl Batch<'_, '_> {
         );
         let signer = env.signer;
         let id = entry_envelope_hash(env);
-        let old = self.read().record(a, id)?;
+        let old = self.read().saved_record(a, id)?;
         let size = i64::try_from(signed_content_len(env))?;
         let mut sender = None;
         let mut key_id = None;
@@ -604,6 +632,26 @@ impl Batch<'_, '_> {
         let mut seal = None;
         let (kind, status, charged) = if env.domain == DOMAIN_ENTRY {
             let e = trust.entry(a, env).map_err(invalid)?;
+            if !e.has_erase() && self.state.erased(self.tx, a, signer, e.event())? {
+                // An older copy can arrive here for the first time after
+                // the erase. Its signed sequence must never be reused.
+                if e.sequence() > u64::try_from(crate::tx::author_count(self.tx, a, signer)?)? {
+                    crate::tx::observe_sequence(self.tx, a, signer, e.sequence())?;
+                }
+                // A repair can decide a damaged pre-upgrade original.
+                if let Some(row) = &old {
+                    self.tx.execute(
+                        "UPDATE sync_records SET has_erase=0 WHERE record_no=?",
+                        [row.n],
+                    )?;
+                    self.pending
+                        .names
+                        .entry(a)
+                        .or_default()
+                        .insert((signer, e.event()));
+                }
+                return Ok(Outcome::Stored);
+            }
             let (status, installed) = self
                 .read()
                 .classify(&e, old.as_ref().map(|row| row.status))?;
@@ -685,21 +733,23 @@ impl Batch<'_, '_> {
             // Any part can have been what was damaged.
             self.tx.execute(
                 "UPDATE sync_records SET damage=NULL,signer=?,status=?,charge=?,unavailable=?,event=?,author_seq=?,hour=?,
-                        sender=?,key_id=?,recipient=?,proof=?,body=?,raw=? WHERE record_no=?",
+                        sender=?,key_id=?,recipient=?,proof=?,body=?,raw=?,has_erase=?,
+                        displaced=iif(displaced=2 AND NOT ?,1,displaced) WHERE record_no=?",
                 params![short(signer.as_bytes())?, status as u8, charge, unavailable, event_id, sequence, hour_no,
-                    sender_no, key_no, recipient_no, kept.proof, kept.body, kept.raw, row.n],
+                    sender_no, key_no, recipient_no, kept.proof, kept.body, kept.raw, entry.map(|e| e.has_erase()),
+                    entry.is_some_and(|e| e.feature() == FeatureLabel::Page), row.n],
             )?;
             row.n
         } else {
-            self.tx.query_row("INSERT INTO sync_records(a,id,signer,kind,event,author_seq,hour,sender,key_id,recipient,status,unavailable,size,charge,own,proof,body,raw)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING record_no",
+            self.tx.query_row("INSERT INTO sync_records(a,id,signer,kind,event,author_seq,hour,sender,key_id,recipient,status,unavailable,size,charge,own,proof,body,raw,has_erase)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING record_no",
             params![short(a.as_bytes())?,id.as_bytes(),short(signer.as_bytes())?,kind as u8,event_id,
                 sequence,hour_no,sender_no,key_no,recipient_no,
-                status as u8,unavailable,size,charge,own,kept.proof,kept.body,kept.raw], |r| r.get(0))?
+                status as u8,unavailable,size,charge,own,kept.proof,kept.body,kept.raw,entry.map(|e| e.has_erase())], |r| r.get(0))?
         };
         if old.is_some() && kind == Kind::Wrap {
             self.read()
-                .verified(a, id)?
+                .saved_envelope(a, id)?
                 .context("missing repaired wrap")?;
         }
         self.adjust(a, signer, n, old.as_ref().map_or(0, |r| r.charge), charge)?;
@@ -729,22 +779,18 @@ impl Batch<'_, '_> {
             )?;
         }
         if let Some(e) = entry {
+            self.remember_names(&e, env, status, old.is_none())?;
             if old.is_none() {
                 crate::tx::observe_sequence(self.tx, a, signer, e.sequence())?;
             }
             if status == Status::Admitted {
                 let plain = plain.context("missing plaintext")?;
-                if old.as_ref().is_some_and(|r| r.status == Status::Admitted) {
-                    // Only the version that counts is shown. A page can hold
-                    // some that count.
-                    if e.feature() == FeatureLabel::Page
-                        || winner(self.tx, a, signer, e.event())? == Some(n)
-                    {
-                        self.project(e, plain)?;
-                    }
-                } else {
-                    self.project(e, plain)?;
+                if old.is_none() {
+                    self.arriving_edit(&e, plain);
                 }
+                // A winner can have been erased while this version was
+                // damaged. Let placement compare it with today's winner.
+                self.project(e, plain)?;
                 if old.is_some() {
                     self.queue(JobKind::Seals, Some(a), Some(signer))?;
                 }

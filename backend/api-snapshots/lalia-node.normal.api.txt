@@ -98,9 +98,14 @@
   pub field lalia_node::sync::app::ChatList.channels: Vec<Channel>
   pub field lalia_node::sync::app::ChatList.damaged: u64
   pub field lalia_node::sync::app::ChatList.discord_me: Option<u64>
+  pub field lalia_node::sync::app::ChatList.first_sync: Option<FirstSync>
   pub field lalia_node::sync::app::ChatList.pending_readers: std::collections::BTreeSet<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId)>
   pub field lalia_node::sync::app::ChatList.waiting: std::collections::BTreeSet<(lalia_proto::ids::AudienceId, lalia_proto::ids::DeviceId)>
+  pub field lalia_node::sync::app::ChatList.waiting_for_marks: bool
   pub field lalia_node::sync::app::Directory.local: lalia_proto::ids::DeviceId
+  pub field lalia_node::sync::app::FirstSync.done: u32
+  pub field lalia_node::sync::app::FirstSync.total: u32
+  pub field lalia_node::sync::app::FirstSync.waiting: bool
   pub field lalia_node::sync::app::TimelineToken.chat: u64
   pub field lalia_node::sync::app::Window.directory: Directory
   pub field lalia_node::sync::app::Window.page: lalia_contract::WindowPage
@@ -1128,6 +1133,7 @@ pub struct lalia_node::sync::app::Channel
 pub struct lalia_node::sync::app::Channels
 pub struct lalia_node::sync::app::ChatList
 pub struct lalia_node::sync::app::Directory
+pub struct lalia_node::sync::app::FirstSync
 pub struct lalia_node::sync::app::TimelineToken
 pub struct lalia_node::sync::app::Window
 pub struct lalia_node::sync::app_reader::Applied

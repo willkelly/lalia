@@ -21,17 +21,16 @@ pub(crate) fn mirrored(network: NetworkId, discord: u64) -> AudienceId {
     lalia_node::mirrored_channel(network, discord)
 }
 
-/// Make a throw-away network in `dir` for the person `name`. `service` signs
-/// its members and channels in place of the real service, `person` is for the
-/// app, and `bridge` writes. Can be repeated when it was interrupted.
+/// Make a throw-away network in `dir`. The founder `service` signs members
+/// and channels, `person` is the first device of a separate member `name`,
+/// and `bridge` writes. Can be repeated when it was interrupted.
 #[frb(ignore)]
 pub fn found_trial(dir: &str, name: &str) -> Result<(), ApiError> {
     let path = |part: &str| format!("{dir}/{part}");
-    let service = create_profile(path("service"), name.to_owned(), true)?;
+    let service = create_profile(path("service"), "Trial service".into(), true)?;
     let done = || {
         let join = export_join(service.session_id)?;
-        let member = Some(service.member_id_hex.clone());
-        let request = prepare_join(path("person"), name.to_owned(), member, join.clone())?;
+        let request = prepare_join(path("person"), name.to_owned(), None, join.clone())?;
         let person = admit_member_device(service.session_id, request)?;
         let request = prepare_join(path("bridge"), "Discord".to_owned(), None, join)?;
         let bridge = admit_bridge(service.session_id, &request)?;

@@ -18,7 +18,7 @@ import 'package:lalia/core/protocol.dart'
     show FileUse, FileUseState, NamedFile, Row, Snapshot, generalChannel;
 import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/film_view.dart';
-import 'package:lalia/ui/media_controls.dart' show HintsAbove;
+import 'package:lalia/ui/hint.dart' show HintsAbove;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/watch.dart' show rateLabel, time;
 
@@ -917,8 +917,8 @@ class _History {
           reason: '$after: ${time(told)} to ${time(place)}',
         );
       }
-      expect(find.byTooltip(plays ? 'Pause' : 'Play'), findsOneWidget);
-      if (find.byTooltip('Speed and volume').evaluate().isEmpty) {
+      expect(byHint(plays ? 'Pause' : 'Play'), findsOneWidget);
+      if (byHint('Speed and volume').evaluate().isEmpty) {
         expect(
           find.text(rateLabel(speed)),
           hidden ? findsNothing : findsOneWidget,
@@ -1070,7 +1070,7 @@ void main() {
           defaultTargetPlatform == TargetPlatform.linux ||
           defaultTargetPlatform == TargetPlatform.windows && windowsFilms ||
           defaultTargetPlatform == TargetPlatform.macOS && macFilms;
-      expect(find.byTooltip('Play Trip.MP4'), films ? findsOne : findsNothing);
+      expect(byHint('Play Trip.MP4'), films ? findsOne : findsNothing);
       expect(find.text('Watch together'), films ? findsOne : findsNothing);
       expect(core.films, isEmpty);
     },
@@ -1086,7 +1086,7 @@ void main() {
     final chat = generalChannel.id, field = composer(chat);
     await tester.enterText(field, 'draft');
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Play Trip.MP4'));
+    await tester.tap(byHint('Play Trip.MP4'));
     await tester.pumpAndSettle();
     final film = store.film!;
     expect(pictureKeys(tester).hasPrimaryFocus, isTrue);
@@ -1145,9 +1145,9 @@ void main() {
     core.showUse(null);
     await tester.pumpAndSettle();
     expect(core.films, isEmpty, reason: 'nothing is read before the click');
-    expect(find.byTooltip('Play notes.pdf'), findsNothing);
+    expect(byHint('Play notes.pdf'), findsNothing);
     Future<Completer<Film>> play() async {
-      await tester.tap(find.byTooltip('Play Trip.MP4'));
+      await tester.tap(byHint('Play Trip.MP4'));
       await tester.pump();
       final (key, answer) = core.films.last;
       expect(key, (generalChannel.id, 'e1', 1));
@@ -1164,7 +1164,7 @@ void main() {
     );
     expect(loads, findsOneWidget);
     // Cancel at the file ends the wish to see it.
-    await tester.tap(find.byTooltip('Cancel'));
+    await tester.tap(byHint('Cancel'));
     await tester.pumpAndSettle();
     expect(store.film, isNull);
 

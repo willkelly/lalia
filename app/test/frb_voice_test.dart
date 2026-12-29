@@ -129,7 +129,7 @@ void main() {
           await tester.sendKeyUpEvent(LogicalKeyboardKey.f9);
           await tester.sendKeyDownEvent(LogicalKeyboardKey.f9);
         } else {
-          expect(find.byTooltip('Microphone not allowed'), findsOneWidget);
+          expect(byHint('Microphone not allowed'), findsOneWidget);
           await tester.tap(byId('voice:unmute'));
         }
         expect(await traceWait(sounds.moveNext()), isTrue);
@@ -156,13 +156,13 @@ void main() {
       // Even before the first list, the default can open a microphone.
       expect(store.state.voice!.way, VoiceWayDto.speak);
       expect(
-        find.byTooltip(
+        byHint(
           'Join voice. If you have a microphone, it turns on. '
           'It sends when you speak.',
         ),
         findsOne,
       );
-      expect(find.byTooltip(RegExp('with your microphone on')), findsNothing);
+      expect(byHint(RegExp('with your microphone on')), findsNothing);
       await join();
       expect(await traceWait(sounds.moveNext()), isTrue);
       await sees((v) => v.mine?.mic == VoiceMicDto.opening);
@@ -182,26 +182,26 @@ void main() {
       expect(find.textContaining('Sending'), findsNothing);
       // The talk key has no part in this.
       await tester.sendKeyEvent(LogicalKeyboardKey.f9);
-      await tester.tap(find.byTooltip('Mute'));
+      await tester.tap(byHint('Mute'));
       await sees((v) => v.mine?.mic == VoiceMicDto.off && v.muted);
       await tester.tap(byId('voice:leave'));
       await sees(isOut);
-      expect(find.byTooltip(RegExp('You join muted')), findsOne);
+      expect(byHint(RegExp('You join muted')), findsOne);
       await join();
       await sees(isIn);
       expect(store.state.voice!.mine!.mic, VoiceMicDto.off);
-      await tester.tap(find.byTooltip('Unmute'));
+      await tester.tap(byHint('Unmute'));
       expect(await traceWait(sounds.moveNext()), isTrue);
       hear(sounds.current);
       await sees((v) => v.mine?.mic == VoiceMicDto.on_);
       // Another way closes it, and from there on only a press opens it.
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Push to talk'));
       await sees(
         (v) => v.way == VoiceWayDto.hold && v.mine?.mic == VoiceMicDto.off,
       );
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.tap(byId('voice:leave'));
       await sees(isOut);
       await traceWait(sound.ended());
@@ -241,7 +241,7 @@ void main() {
       await sees((v) => v.mine == null && v.notice != null);
       expect(find.text(noVoiceWords), findsOneWidget);
       expect(find.textContaining('The sound stopped'), findsNothing);
-      expect(find.byTooltip(RegExp('^Join voice')), findsNothing);
+      expect(byHint(RegExp('^Join voice')), findsNothing);
       expect(sound.running, 0);
       sound.present = true;
       store.dispatch(DoVoice(JoinVoice(generalChannel.id)));
@@ -302,7 +302,7 @@ void main() {
       VoicePersonDto seen() =>
           store.state.voice!.places[generalChannel.id]!.single;
       expect((seen().place, seen().ownPlace), (0, false));
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Places'));
       await tester.pumpAndSettle();
@@ -315,7 +315,7 @@ void main() {
       await sees((_) => seen().place == -90 && seen().ownPlace);
       expect(find.textContaining('90° left · Own place'), findsOneWidget);
       await picture(tester, 'voice-ui-places');
-      await tester.tap(find.byTooltip('Voice settings'));
+      await tester.tap(byHint('Voice settings'));
       await tester.pumpAndSettle();
 
       await tester.tap(byId('voice:leave'));

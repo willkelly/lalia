@@ -34,6 +34,7 @@ import 'extension_pane.dart' show ExtensionPane, PaneDrafts;
 import 'file_browser.dart';
 import 'file_card.dart' show byteSize;
 import 'friend_networks.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'key_fence.dart';
 import 'keys.dart';
@@ -1913,7 +1914,7 @@ class ShellState extends State<Shell> {
         child: Pressable(
           identifier: ident('peek', id),
           label: state.labelName(id),
-          tooltip: true,
+          showHint: true,
           radius: Lalia.radius,
           onTap: () => store.dispatch(FocusItem(id)),
           child: Center(

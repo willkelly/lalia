@@ -601,12 +601,16 @@ class Store extends ChangeNotifier {
   int _zoneRevision = 0;
   int get zoneRevision => _zoneRevision;
 
+  // The shell can still receive clock changes while the window closes.
   void timeZoneChanged() {
+    if (_disposed) return;
     _zoneRevision++;
     notifyListeners();
   }
 
-  void dayChanged() => notifyListeners();
+  void dayChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   static int _wallClock() => DateTime.now().millisecondsSinceEpoch;
   CalendarMoment get calendarTime =>

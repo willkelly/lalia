@@ -55,7 +55,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
   private let messages: MessageNotices
   private let channel: FlutterMethodChannel
 
-  init(window: NSWindow, messenger: FlutterBinaryMessenger) {
+  init(window: MainFlutterWindow, messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "lalia/notify", binaryMessenger: messenger)
     let centre = UNUserNotificationCenter.current()
     self.channel = channel
@@ -66,12 +66,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
           DispatchQueue.main.async { accepted(reply as? Bool == true) }
         }
       },
-      raise: { [weak window] in
-        guard let window, (NSApp.delegate as? AppDelegate)?.leaving != true else { return }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-      })
+      raise: { [weak window] in window?.presentWindow() })
     super.init()
     centre.delegate = self
     channel.setMethodCallHandler { [weak self] call, result in

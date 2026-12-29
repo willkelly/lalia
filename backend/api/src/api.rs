@@ -925,6 +925,13 @@ pub struct PeerRouteDto {
 }
 
 #[derive(Debug, Clone)]
+pub struct FirstSyncDto {
+    pub done: u32,
+    pub total: u32,
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ChannelsViewDto {
     pub online: bool,
     /// Our relays refuse this device. The service can say why.
@@ -934,6 +941,10 @@ pub struct ChannelsViewDto {
     pub default_chat_id_hex: String,
     /// Holds the member's settings.
     pub personal_chat_id_hex: String,
+    /// This computer has yet to get the member's read marks.
+    pub waiting_for_marks: bool,
+    /// Present until the last channel of the first sync is fetched.
+    pub first_sync: Option<FirstSyncDto>,
     /// The selected Discord writer as an exact decimal ID, on our devices only.
     pub discord_me: Option<String>,
     pub channels: Vec<ChannelViewDto>,

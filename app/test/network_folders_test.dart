@@ -1083,7 +1083,9 @@ void main() {
     expect(store.state.filesOf(_chat), isEmpty);
     expect(store.state.core.folders!.page!.entries.single.digest, _digest);
     expect(core.asked('file'), isEmpty);
-    await clickButton(tester, 'folder-download:$_peer:été/תמונה.png');
+    final download = 'folder-download:$_peer:été/תמונה.png';
+    expectButtonName(tester, byId(download), 'Download été/תמונה.png');
+    await clickButton(tester, download);
     expect(core.actions.last, {
       'op': 'download',
       'chat': _chat,
@@ -1324,7 +1326,7 @@ void main() {
       await tester.enterText(field, '/discarded');
       await tester.pumpAndSettle();
       final stale = _act(store, const FolderDestination('/discarded'));
-      await tester.tap(find.byTooltip('Back to Settings'));
+      await tester.tap(byHint('Back to Settings'));
       await tester.pumpAndSettle();
       await _press(tester, 'Downloads folder');
       store.dispatch(stale);
@@ -1509,7 +1511,7 @@ void main() {
       expect(core.actions, hasLength(2));
       expect(core.actions.last, containsPair('prefix', 'Lake.png'));
       if (stop == 'early cancel') {
-        await tester.tap(find.byTooltip('Cancel download queue'));
+        await tester.tap(byHint('Cancel download queue'));
         expect(core.actions, hasLength(2));
       }
       core.push(
@@ -1566,7 +1568,7 @@ void main() {
         expect(find.textContaining('1 of 2'), findsOneWidget);
       }
       if (stop == 'cancel') {
-        await tester.tap(find.byTooltip('Cancel download queue'));
+        await tester.tap(byHint('Cancel download queue'));
         expect(core.actions.last, containsPair('op', 'cancel_save'));
       }
       core.push(
@@ -1603,7 +1605,7 @@ void main() {
         await clickButton(tester, 'folder-browse:$_peer');
         core.push(seq: core.receipt, shares: [share], folders: {'page': page});
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Open Lake.png'), findsOneWidget);
+        expect(byHint('Open Lake.png'), findsOneWidget);
         final entry = store.state.core.folders!.page!.entries.singleWhere(
           (entry) => entry.path == 'Lake.png',
         );
@@ -2477,7 +2479,7 @@ void main() {
         folders: {'page': _page},
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('More folder actions'));
+      await tester.tap(byHint('More folder actions'));
       await tester.pumpAndSettle();
       await _press(tester, 'Save folder as…');
       final field = _path('folder-destination-path');
@@ -2517,7 +2519,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('0 of 1'), findsOneWidget);
-      await tester.tap(find.byTooltip('Cancel download queue'));
+      await tester.tap(byHint('Cancel download queue'));
       expect(core.actions.last, {'op': 'cancel_save', 'chat': _chat});
       core.push(
         seq: core.receipt,

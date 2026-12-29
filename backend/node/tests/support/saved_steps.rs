@@ -18,83 +18,115 @@ fn write(store: &mut CoreStore, tape: &mut Tape, event: Delivery) {
     receive(store, event);
 }
 
+fn root(n: u64) -> Delivery {
+    fact(
+        FeatureLabel::Chat,
+        id(1, n),
+        encode(&post(1, format!("item {n}"), None)).unwrap(),
+    )
+}
+
+fn change(n: usize, target: u64, stamp: i64) -> Delivery {
+    let mut e = edit(seed_aud(1), target, stamp);
+    e.1.event_id = seed_event(u64::try_from(n).unwrap());
+    e
+}
+
 #[hegel::test(test_cases = 12, show_statistics = true)]
 fn one_key_across_classification_pages(tc: TestCase) {
-    let chat = seed_aud(1);
-    let k = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
-    let count = tc.draw(gs::integers::<usize>().min_value(2 * k + 1).max_value(13));
-    let root = |n| {
-        fact(
-            FeatureLabel::Chat,
-            id(1, n),
-            encode(&post(1, format!("item {n}"), None)).unwrap(),
-        )
-    };
-    let change = |i: usize, target, stamp| {
-        let mut e = edit(chat, target, stamp);
-        e.1.event_id = seed_event(u64::try_from(3 + i).unwrap());
-        e
-    };
     // The original quadratic counterexample. Sign in the reverse of
     // receipt order so the final drain must not replay arrival order.
     let mut opaque = vec![root(1)];
-    opaque.extend((0..9).map(|i| change(i, 1, i64::try_from(10 - i).unwrap())));
+    opaque.extend((0..9).map(|i| change(3 + i, 1, i64::try_from(10 - i).unwrap())));
     exercise_with_pages(&tc, opaque, History::OpaqueUpgrade, 2, true);
 
-    // The former reader placed all edits on the other Create. Observe
-    // both saved rows at every commit, including partial selection/drain.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("move.sqlite");
-    let mut store = open(&path, k, false);
-    let mut tape = Tape::default();
-    for n in 1..=2 {
-        write(&mut store, &mut tape, root(n));
+    // The last full page and the short page move each edit to a distinct
+    // ordinary message. Exhaustion costs extra even with just one edit.
+    let k = tc.draw(gs::integers::<usize>().min_value(2).max_value(8));
+    let rest = tc.draw(gs::integers::<usize>().min_value(0).max_value(k - 1));
+    let total = 5 * k + rest;
+    // One origin, then a message and an edit per destination. For an
+    // even total, repeat the first destination before the measured pages.
+    let mut targets: Vec<_> = (2..).take((total - 1) / 2).collect();
+    if total.is_multiple_of(2) {
+        targets.insert(0, 2);
     }
+    move_edits(k, 1, &targets);
+
+    let k = tc.draw(gs::integers::<usize>().min_value(1).max_value(4));
+    let count = tc.draw(gs::integers::<usize>().min_value(2 * k + 1).max_value(13));
     let (from, to) = if tc.draw(gs::booleans()) {
         (1, 2)
     } else {
         (2, 1)
     };
+    move_edits(k, from, &vec![to; count]);
+}
+
+// The former reader placed all edits on one Create. Observe every
+// saved row at each commit, including partial selection and drain.
+fn move_edits(k: usize, from: u64, targets: &[u64]) {
+    let chat = seed_aud(1);
+    let count = targets.len();
+    // Each destination's edit count and newest timestamp, newest first.
+    let mut destinations = BTreeMap::new();
+    for (i, &to) in targets.iter().enumerate() {
+        let key = model::item(id(1, to));
+        let (edits, _) = destinations.entry(key).or_insert((0, count + 2 - i));
+        *edits += 1;
+    }
+    let roots = destinations.len() + 1;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("move.sqlite");
+    let mut store = open(&path, k, false);
+    let mut tape = Tape::default();
+    for n in 1..=u64::try_from(roots).unwrap() {
+        write(&mut store, &mut tape, root(n));
+    }
     let mut changes = vec![];
     let mut moved = vec![];
-    for i in 0..count {
+    for (i, &to) in targets.iter().enumerate() {
+        let nr = roots + 1 + i;
         let stamp = i64::try_from(count + 2 - i).unwrap();
-        let old = change(i, from, stamp);
+        let old = change(nr, from, stamp);
         write(&mut store, &mut tape, old.clone());
         write(&mut store, &mut tape, old);
-        let current = change(i, to, stamp);
+        let current = change(nr, to, stamp);
         changes.push((
             EntryChange {
                 payload: Some(current.1.payload.clone()),
                 stamp: Some(None),
                 ..Default::default()
             },
-            i64::try_from(i + 3).unwrap(),
+            i64::try_from(nr).unwrap(),
         ));
         moved.push(current);
     }
     let prior = sql::collect(snapshot(&store, None).unwrap()).items;
-    assert_eq!(prior.len(), 2);
+    assert_eq!(prior.len(), roots);
     drop(store);
     old_view(&path, chat, &changes).unwrap();
     let mut store = open(&path, k, false);
-    let total = count + 2;
+    let total = count + roots;
+    let origin_nr = usize::try_from(from).unwrap();
     let mut plan: Vec<_> = (0..=total / k)
         .map(|i| {
             let a = k.min(total - i * k);
-            let marks = a.saturating_sub(2usize.saturating_sub(i * k));
-            // The message that the changes come to is done where it stands.
-            let passed = i * k + a >= to.try_into().unwrap();
+            let marks = a.saturating_sub(roots.saturating_sub(i * k));
+            // Only the original Create and the edits need a later fold.
+            let crossed = i * k + a;
+            let held = crossed.saturating_sub(roots) + usize::from(crossed >= origin_nr);
             rebuild::Turn {
                 marks,
-                ..rebuild::classify(a, i * k + a - usize::from(passed))
+                ..rebuild::classify(a, held)
             }
         })
         .collect();
-    let keys = BTreeMap::from([
-        (model::item(id(1, from)), (count + 1, 0, 1)),
-        (model::item(id(1, to)), (count + 1, count, count)),
-    ]);
+    let origin = model::item(id(1, from));
+    let mut keys = BTreeMap::from([(origin.clone(), (count + 1, 0, 1))]);
+    for (key, &(edits, _)) in &destinations {
+        keys.insert(key.clone(), (edits + 1, edits, edits));
+    }
     plan.extend(rebuild::folds(k, keys.values().copied()));
     let mut settled = 0;
     let mut input = moved.iter();
@@ -105,7 +137,7 @@ fn one_key_across_classification_pages(tc: TestCase) {
             tape.record(input.next().unwrap(), false);
         }
         let raw = sql::collect(snapshot(s, None).unwrap());
-        assert_eq!(raw.items.len(), 2);
+        assert_eq!(raw.items.len(), roots);
         assert_eq!(raw.next_nr, i64::try_from(tape.history.nr()).unwrap());
         settled += turn.finished;
         for (index, key) in keys.keys().enumerate() {
@@ -121,10 +153,10 @@ fn one_key_across_classification_pages(tc: TestCase) {
                 }
                 assert_eq!(*row, before);
             } else {
-                let text = if *key == model::item(id(1, from)) {
+                let text = if *key == origin {
                     format!("item {from}")
                 } else {
-                    format!("revision {}", count + 2)
+                    format!("revision {}", destinations[key].1)
                 };
                 assert_eq!(row.text.as_ref(), Some(&text));
                 assert_eq!(
@@ -136,7 +168,7 @@ fn one_key_across_classification_pages(tc: TestCase) {
             }
         }
     });
-    assert_eq!((settled, input.len(), turns.len()), (2, 0, 0));
+    assert_eq!((settled, input.len(), turns.len()), (roots, 0, 0));
     check(
         &store,
         &tape,
@@ -150,7 +182,7 @@ fn one_key_across_classification_pages(tc: TestCase) {
     let mut returns = Vec::new();
     let mut changes = vec![];
     for i in 0..moved.len() {
-        let prior = change(i, from, i64::try_from(count + 2 - i).unwrap());
+        let prior = change(roots + 1 + i, from, i64::try_from(count + 2 - i).unwrap());
         let nr = total + 2 * (i + 1);
         changes.push((
             EntryChange {
@@ -163,12 +195,12 @@ fn one_key_across_classification_pages(tc: TestCase) {
     }
     old_view(&path, chat, &changes).unwrap();
     let mut store = open(&path, k, false);
-    let n = 2 + 2 * count;
+    let n = roots + 2 * count;
     let mut plan: Vec<_> = (0..=n / k)
         .map(|i| {
             let a = k.min(n - i * k);
             let hits = (i * k..i * k + a)
-                .filter(|&index| index >= 2 && index % 2 == 1)
+                .filter(|&index| index >= roots && (index - roots) % 2 == 1)
                 .count();
             rebuild::Turn {
                 probes: hits,
@@ -177,10 +209,10 @@ fn one_key_across_classification_pages(tc: TestCase) {
             }
         })
         .collect();
-    let keys = BTreeMap::from([
-        (model::item(id(1, from)), (count + 1, count, 1 + 2 * count)),
-        (model::item(id(1, to)), (count + 1, 0, 1)),
-    ]);
+    let mut keys = BTreeMap::from([(origin, (count + 1, count, 1 + 2 * count))]);
+    for (key, (edits, _)) in destinations {
+        keys.insert(key, (edits + 1, 0, 1));
+    }
     plan.extend(rebuild::folds(k, keys.into_values()));
     let mut turns = plan.iter();
     let mut input = returns.iter();

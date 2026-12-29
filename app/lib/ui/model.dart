@@ -366,14 +366,20 @@ class NetworkSetupDialog extends Dialog {
 
 /// Keep the message the person opened even if a later reply clears it.
 class StatusDialog extends Dialog {
-  const StatusDialog(this.message, {this.commandHelp = false});
+  const StatusDialog(
+    this.message, {
+    this.commandHelp = false,
+    this.showChatKeys = false,
+  });
   final String message;
   final bool commandHelp;
+  final bool showChatKeys;
   @override
   Map<String, Object?> toJson() => {
     'dialog': 'status',
     'message': message,
     if (commandHelp) 'commandHelp': true,
+    if (showChatKeys) 'showChatKeys': true,
   };
 }
 

@@ -303,7 +303,7 @@ void main() {
         try {
           tell(tc.draw(sampled([Shares.playing, Shares.stalled])));
           await tester.pumpAndSettle();
-          await tester.tap(find.byTooltip('Large view'));
+          await tester.tap(byHint('Large view'));
           await tester.pumpAndSettle();
           final back = find.text('Back to the chat');
           expect(back, findsOneWidget);
@@ -425,7 +425,7 @@ void main() {
           for (final it in [
             find.byType(Slider),
             find.text('Stop watching'),
-            find.byTooltip('Large view'),
+            byHint('Large view'),
           ]) {
             expect(it.hitTestable(), findsOneWidget);
             final at = tester.getRect(it);
@@ -613,7 +613,7 @@ void main() {
               );
               store.dispatch(FocusItem(chat));
             case 'a menu':
-              await tester.tap(find.byTooltip('Voice settings'));
+              await tester.tap(byHint('Voice settings'));
             case 'a form':
               store.dispatch(const OpenSettings());
             case 'a folder':

@@ -232,7 +232,7 @@ void main() {
     // What a card opens takes the list's place.
     await tap(tester, 'shared-file-action:verify:#dev:mira:case');
     expect(store.state.dialog, isA<FileDemoDialog>());
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
 
     // The file of one's own is withdrawn from here.

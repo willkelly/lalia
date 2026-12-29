@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/player_device.dart';
+import 'hint.dart';
 import 'key_fence.dart';
 import 'pane.dart' show Glyph, iconButtonSize;
 import 'player_channel.dart';
@@ -133,57 +134,6 @@ extension SoundKeys on LocalSound {
   }
 }
 
-/// The hints of the buttons in [child] stand above what has the key [top].
-/// The pointer cannot go through a hint, which stays for as long as it is on
-/// it: beside its button it would cover the next ones.
-class HintsAbove extends InheritedWidget {
-  const HintsAbove({super.key, required this.top, required super.child});
-  final GlobalKey top;
-
-  @override
-  bool updateShouldNotify(HintsAbove old) => top != old.top;
-}
-
-/// What a button does. Within [HintsAbove] or [beside] it covers no other one.
-class Hint extends StatelessWidget {
-  const Hint(this.words, {super.key, this.beside = false, required this.child});
-  final String words;
-
-  /// It stands to the left of the button, where no other one is.
-  final bool beside;
-  final Widget child;
-
-  Offset _place(BuildContext context, TooltipPositionContext at) {
-    if (beside) {
-      final size = at.tooltipSize;
-      return Offset(
-        max(0, at.target.dx - at.targetSize.width / 2 - size.width - 4),
-        at.target.dy - size.height / 2,
-      );
-    }
-    final usual = positionDependentBox(
-      size: at.overlaySize,
-      childSize: at.tooltipSize,
-      target: at.target,
-      verticalOffset: at.verticalOffset,
-      preferBelow: at.preferBelow,
-    );
-    final bar = context.getInheritedWidgetOfExactType<HintsAbove>()?.top;
-    final box = bar?.currentContext?.findRenderObject();
-    if (box is! RenderBox) return usual;
-    final overlay = Overlay.of(context).context.findRenderObject();
-    final top = box.localToGlobal(Offset.zero, ancestor: overlay).dy;
-    return Offset(usual.dx, max(0, top - at.tooltipSize.height - 4));
-  }
-
-  @override
-  Widget build(BuildContext context) => Tooltip(
-    message: words,
-    positionDelegate: (at) => _place(context, at),
-    child: child,
-  );
-}
-
 /// How wide [text] is on one line.
 double textWidth(BuildContext context, String text, TextStyle style) {
   final painter = TextPainter(
@@ -249,16 +199,28 @@ class SpeedButton extends StatelessWidget {
   static const _height = 40.0;
 
   @override
-  Widget build(BuildContext context) => Hint(
+  Widget build(BuildContext context) => Hint.menu(
     volume == null
         ? 'Playback speed'
         : more.isEmpty
         ? 'Speed and volume'
         : 'Speed, volume and more',
-    child: PopupMenuButton<void>(
-      enabled: enabled || volume != null,
-      // It has the one around it.
+    volume != null
+        ? ConstrainedBox(
+            constraints: iconButtonSize(context, 36),
+            child: const Glyph(Icons.more_vert, size: 20),
+          )
+        : Padding(
+            padding: const EdgeInsets.all(8),
+            child: SteadyText(
+              rateLabel(speed),
+              all: speeds.map(rateLabel),
+              style: Lalia.time,
+            ),
+          ),
+    (icon) => PopupMenuButton<void>(
       tooltip: '',
+      enabled: enabled || volume != null,
       menuPadding: EdgeInsets.zero,
       offset: Offset(
         0,
@@ -290,20 +252,9 @@ class SpeedButton extends StatelessWidget {
             ),
           ),
       ],
-      child: volume != null
-          ? ConstrainedBox(
-              constraints: iconButtonSize(context, 36),
-              child: const Glyph(Icons.more_vert, size: 20),
-            )
-          : Padding(
-              padding: const EdgeInsets.all(8),
-              child: SteadyText(
-                rateLabel(speed),
-                all: speeds.map(rateLabel),
-                style: Lalia.time,
-              ),
-            ),
+      child: icon,
     ),
+    customChild: true,
   );
 }
 
@@ -404,17 +355,12 @@ class VolumeControl extends StatelessWidget {
               Semantics(
                 identifier: 'watch-mute',
                 container: true,
-                child: Hint(
+                child: Hint.button(
                   muted ? 'Unmute video' : 'Mute video',
-                  child: IconButton(
-                    constraints: iconButtonSize(context, 36),
-                    padding: EdgeInsets.zero,
-                    icon: Glyph(
-                      muted ? Icons.volume_off : Icons.volume_up,
-                      size: 20,
-                    ),
-                    onPressed: player.mute,
-                  ),
+                  Glyph(muted ? Icons.volume_off : Icons.volume_up, size: 20),
+                  player.mute,
+                  constraints: iconButtonSize(context, 36),
+                  padding: EdgeInsets.zero,
                 ),
               ),
               if (slider)
@@ -451,18 +397,13 @@ class FullscreenButton extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     identifier: enter == null ? 'watch-exit-fullscreen' : 'watch-fullscreen',
     container: true,
-    child: Hint(
+    child: Hint.button(
       enter == null ? 'Exit fullscreen' : 'Fullscreen',
-      child: IconButton(
-        autofocus: autofocus,
-        constraints: iconButtonSize(context, 36),
-        padding: EdgeInsets.zero,
-        icon: Glyph(
-          enter == null ? Icons.fullscreen_exit : Icons.fullscreen,
-          size: 24,
-        ),
-        onPressed: enter ?? () => exitFullscreen(context),
-      ),
+      Glyph(enter == null ? Icons.fullscreen_exit : Icons.fullscreen, size: 24),
+      enter ?? () => exitFullscreen(context),
+      autofocus: autofocus,
+      constraints: iconButtonSize(context, 36),
+      padding: EdgeInsets.zero,
     ),
   );
 }

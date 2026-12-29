@@ -481,7 +481,7 @@ void main() {
     driver.push();
     await tester.pumpAndSettle();
     expect(textIn('presence', 'Online'), findsOneWidget);
-    expect(find.byTooltip('Peer links: 1 direct · 1 relayed'), findsOneWidget);
+    expect(byHint('Peer links: 1 direct · 1 relayed'), findsOneWidget);
     expect(
       tester.getSemantics(byId('presence')).label,
       'Online. Peer links: 1 direct · 1 relayed. Show device connections',
@@ -556,8 +556,8 @@ void main() {
       await tester.pumpAndSettle();
       const destination = 'Typing in $label. Change conversation';
       expect(tester.getSemantics(byId('destination:$id')).label, destination);
-      expect(find.byTooltip(destination), findsOneWidget);
-      expect(find.byTooltip('Insert emoji in $label'), findsOneWidget);
+      expect(byHint(destination), findsOneWidget);
+      expect(byHint('Insert emoji in $label'), findsOneWidget);
       expect(
         tester.getSemantics(byId('compose:$id')).label,
         '$label\nMessage $label',
@@ -566,12 +566,12 @@ void main() {
       await tester.enterText(composer(id), 'draft');
       await tester.pumpAndSettle();
       expect(tester.getSemantics(byId('compose:$id')).label, label);
-      expect(find.byTooltip('Send to $label'), findsOneWidget);
+      expect(byHint('Send to $label'), findsOneWidget);
 
       store.dispatch(const SelectChat(_general, beside: true));
       store.dispatch(const FocusItem(_general));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Close $label'), findsOneWidget);
+      expect(byHint('Close $label'), findsOneWidget);
       await tester.tap(byId('pane-actions:$_general'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Stack under $label'));
@@ -603,7 +603,7 @@ void main() {
           tester.getSemantics(byId('compose:$chat')).label,
           '$chat\nMessage $chat',
         );
-        expect(find.byTooltip('Send to $chat'), findsOneWidget);
+        expect(byHint('Send to $chat'), findsOneWidget);
       }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
@@ -848,7 +848,7 @@ void main() {
         for (final target in [
           find.text('<Sam>'),
           find.text(code),
-          find.byTooltip('\u2068Sam\u2069 · $code'),
+          byHint('\u2068Sam\u2069 · $code'),
         ]) {
           expect(find.descendant(of: line, matching: target), findsOneWidget);
         }
@@ -923,7 +923,7 @@ void main() {
       ).shortestSide,
       greaterThanOrEqualTo(12 * 2),
     );
-    expect(find.byTooltip('\u2068$name\u2069 · #1'), findsOneWidget);
+    expect(byHint('\u2068$name\u2069 · #1'), findsOneWidget);
     expect(find.text('Self-set name:'), findsNothing);
     await _copyAuthor(tester, post);
     expect(driver.ops('submit'), isEmpty);
@@ -988,7 +988,7 @@ void main() {
     expect(find.text('cccccccc'), findsNothing);
     expect(find.text('Self-set name:'), findsNothing);
     expect(find.text('<Mira>'), findsOneWidget);
-    expect(find.byTooltip('\u2068Mira\u2069'), findsOneWidget);
+    expect(byHint('\u2068Mira\u2069'), findsOneWidget);
     driver
       ..names = {
         _author: {'self_name': 'Mira'},
@@ -1053,7 +1053,7 @@ void main() {
       contains('New device added via sign-in · 1970-01-01 00:00:00 UTC'),
     );
     expect(label, isNot(contains(_author)));
-    expect(find.byTooltip(_author), findsOneWidget);
+    expect(byHint(_author), findsOneWidget);
     checkFit(tester, 'sign-in notice');
     await tester.ensureVisible(find.text('Recognize'));
     await tester.pumpAndSettle();
@@ -1246,7 +1246,7 @@ void main() {
         tester.getSemantics(byId('safe-audience')).label,
         contains('Safe mode: text only'),
       );
-      await tester.tap(find.byTooltip('Review replacement alert'));
+      await tester.tap(byHint('Review replacement alert'));
       await tester.pumpAndSettle();
       checkFit(tester, 'replacement review');
       final details = find.descendant(
@@ -2554,7 +2554,7 @@ void main() {
         reason: label,
       );
     }
-    await tester.tap(find.byTooltip('Cancel reply'));
+    await tester.tap(byHint('Cancel reply'));
     await tester.pumpAndSettle();
     expect(store.state.conv(_general).quote, isNull);
     expect(store.state.canSubmit(_general), isTrue);
@@ -3188,7 +3188,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(typingGoesTo(tester, _private.id), isTrue);
-    await tester.tap(find.byTooltip('Conversations'));
+    await tester.tap(byHint('Conversations'));
     await tester.pumpAndSettle();
     await tester.tap(byId('chat:$_chat'));
     await tester.pumpAndSettle();
@@ -3370,13 +3370,13 @@ void main() {
     await tester.enterText(composer(_general), 'keep here');
     await chord(tester, LogicalKeyboardKey.enter);
     expect(driver.ops('submit'), isEmpty);
-    await tester.tap(find.byTooltip('Open Safe mode'));
+    await tester.tap(byHint('Open Safe mode'));
     await tester.pumpAndSettle();
     expect(store.state.conv(_general).draft, 'keep here');
     expect(store.state.conv(_chat).draft, isEmpty);
     await tester.enterText(composer(_chat), 'how do I update?');
     await tester.pump();
-    expect(find.byTooltip('Send to Safe mode'), findsOneWidget);
+    expect(byHint('Send to Safe mode'), findsOneWidget);
     expect(
       tester.getSemantics(byId('presence')).label,
       contains('Safe mode only'),
@@ -3479,10 +3479,7 @@ void main() {
       );
       expect(find.text('Chat offline'), findsNothing);
       expect(focusActions(tester, 'send:$_chat'), 0);
-      expect(
-        find.byTooltip('Send to Safe mode. Read-only: $reason'),
-        findsOneWidget,
-      );
+      expect(byHint('Send to Safe mode. Read-only: $reason'), findsOneWidget);
       await tester.tap(byId('send:$_chat'));
       await chord(tester, LogicalKeyboardKey.enter);
       await chord(tester, LogicalKeyboardKey.numpadEnter);
@@ -3558,7 +3555,7 @@ void main() {
       expect(tester.getSemantics(byId('safe-mode')).label, contains(reason));
       await tester.tap(byId('read-only:$_chat'));
       await _readExplanation(tester, reason);
-      await tester.tap(find.byTooltip('Close'));
+      await tester.tap(byHint('Close'));
       await tester.pumpAndSettle();
       expect(typingGoesTo(tester, _chat), isTrue);
       driver
@@ -3642,9 +3639,7 @@ void main() {
     expect(find.text('Too long: 16,385 / 16,384 UTF-8 bytes'), findsOneWidget);
     expect(focusActions(tester, 'send:$_chat'), 0);
     expect(
-      find.byTooltip(
-        'Send to Safe mode. Shorten the message to 16,384 UTF-8 bytes.',
-      ),
+      byHint('Send to Safe mode. Shorten the message to 16,384 UTF-8 bytes.'),
       findsOneWidget,
     );
     await tester.tap(byId('send:$_chat'));
@@ -3899,8 +3894,8 @@ void main() {
     // The historical author has no route, but is not the unnamed relay.
     expect(find.text('<Unnamed member #1>'), findsNWidgets(2));
     expect(store.state.memberName(_relay), 'Unnamed member #2');
-    expect(find.byTooltip(_author), findsNothing);
-    expect(find.byTooltip(_relay), findsNothing);
+    expect(byHint(_author), findsNothing);
+    expect(byHint(_relay), findsNothing);
     expect(store.state.memberName(''), 'Unknown');
     expect(store.state.memberName('You'), 'Unknown');
     expect(find.text('Message unavailable'), findsNothing);

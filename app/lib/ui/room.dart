@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../core/protocol.dart' show WatchRoom;
+import 'hint.dart';
 import 'ident.dart';
 import 'media_controls.dart';
 import 'model.dart';
@@ -35,16 +36,16 @@ Widget _playbackButton({
   required VoidCallback? onPressed,
   required bool play,
   IconData? scope,
-}) => IconButton(
-  tooltip: label,
-  onPressed: onPressed,
-  icon: m.Row(
+}) => Hint.button(
+  label,
+  m.Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       Glyph(play ? Icons.play_arrow : Icons.pause, size: 24),
       if (scope != null) Glyph(scope, size: 16),
     ],
   ),
+  onPressed,
 );
 
 /// One of the view's buttons, named `watch-action:<op>`.
@@ -149,7 +150,7 @@ class WatchFoot extends StatelessWidget {
       child: Pressable(
         identifier: 'watch-open',
         label: 'Watch together',
-        tooltip: true,
+        showHint: true,
         onTap: open,
         radius: Lalia.radius,
         child: Padding(
@@ -226,8 +227,8 @@ class RoomChip extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(left: 8),
       // What the pointer is told is shorter than what is heard.
-      child: Tooltip(
-        message: 'Return to the room',
+      child: Hint(
+        'Return to the room',
         excludeFromSemantics: true,
         child: Pressable(
           identifier: 'watch-chip',
@@ -733,24 +734,24 @@ class _RoomPanelState extends State<RoomPanel>
       child: m.Row(
         children: [
           if (_fullscreen)
-            IconButton(
-              tooltip: 'Back to panes (Esc)',
+            Hint.button(
+              'Back to panes (Esc)',
+              const Glyph(Icons.arrow_back_ios_new, size: 18),
+              () => exitFullscreen(context),
               padding: EdgeInsets.zero,
               constraints: iconButtonSize(context, 32),
-              onPressed: () => exitFullscreen(context),
-              icon: const Glyph(Icons.arrow_back_ios_new, size: 18),
             )
           else
             Semantics(
               identifier: ident('watch-action', 'close'),
               container: true,
-              child: IconButton(
-                tooltip: 'Return to chat',
+              child: Hint.button(
+                'Return to chat',
+                const Glyph(Icons.chevron_left, size: 18),
+                () => store.watching(const PanelClosed()),
                 padding: EdgeInsets.zero,
                 constraints: iconButtonSize(context, 32),
                 color: Lalia.soft,
-                onPressed: () => store.watching(const PanelClosed()),
-                icon: const Glyph(Icons.chevron_left, size: 18),
               ),
             ),
           Expanded(
@@ -776,8 +777,8 @@ class _RoomPanelState extends State<RoomPanel>
               identifier: 'watch-status',
               container: true,
               liveRegion: true,
-              child: Tooltip(
-                message: status,
+              child: Hint(
+                status,
                 child: Text(
                   narrow ? view.status : status,
                   textAlign: TextAlign.end,
@@ -798,12 +799,12 @@ class _RoomPanelState extends State<RoomPanel>
                 identifier: 'watch-viewers',
                 container: true,
                 expanded: menu.isOpen,
-                child: IconButton(
-                  tooltip: menu.isOpen ? 'Hide viewers' : 'Show viewers',
+                child: Hint.button(
+                  menu.isOpen ? 'Hide viewers' : 'Show viewers',
+                  const Glyph(Icons.people_outline, size: 18),
+                  menu.isOpen ? menu.close : menu.open,
                   padding: EdgeInsets.zero,
                   constraints: iconButtonSize(context, 32),
-                  onPressed: menu.isOpen ? menu.close : menu.open,
-                  icon: const Glyph(Icons.people_outline, size: 18),
                 ),
               ),
               menuChildren: [

@@ -24,6 +24,7 @@ pub(crate) struct StageEntryParams<'a> {
     pub(crate) author_seq: u64,
     pub(crate) stream_id: [u8; 16],
     pub(crate) plaintext: &'a [u8],
+    pub(crate) erase: lalia_proto::sync_gate::Erase,
     pub(crate) entropy: [u8; 32],
     pub(crate) nonce: Nonce,
 }
@@ -62,6 +63,7 @@ pub(crate) fn stage(
         author_seq: Some(p.author_seq),
         stream_id: Some(p.stream_id),
         hour: Some(p.hour.value()),
+        erase: p.erase,
     };
     let env = sign_encrypted_entry(p.signing_key, &body)?;
     let accepted = AcceptedEntryWrite { envelope: env };

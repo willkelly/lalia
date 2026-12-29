@@ -20,6 +20,7 @@ import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/calendar_time.dart' show deviceOffset, shortDay;
 import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
 import 'package:lalia/ui/files_pane.dart';
+import 'package:lalia/ui/hint.dart' show Hint;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show ComposerBar;
@@ -678,8 +679,8 @@ class _World {
           inside = true;
         case Text(:final semanticsLabel?) when inButton && rows.isNotEmpty:
           rows.last.buttons.add(semanticsLabel);
-        case IconButton(:final tooltip?) when rows.isNotEmpty:
-          rows.last.buttons.add(tooltip);
+        case Hint(:final words, child: IconButton()) when rows.isNotEmpty:
+          rows.last.buttons.add(words);
         case _:
           break;
       }

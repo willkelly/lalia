@@ -35,6 +35,7 @@ fn body() -> EncryptedEntryBody {
         author_seq: Some(25),
         stream_id: None,
         hour: None,
+        erase: Default::default(),
     }
 }
 
@@ -249,6 +250,74 @@ fn new_path_requires_hour_sequence_and_feature_but_accepts_unknown_tags() {
         );
     }
     trace.emit("entry");
+}
+
+#[test]
+fn erase_names_are_signed_and_bad_values_protect_but_erase_nothing() {
+    use lalia_proto::sync_gate::Erase;
+    let mut entry = body();
+    entry.hour = Some(0);
+    let key = SigningKey::from_bytes(&SEED);
+    let original = sign_encrypted_entry(&key, &entry).unwrap();
+    let trust = Trust::new(
+        entry.network_id,
+        DeviceId::from_bytes([9; 32]),
+        original.signer,
+    );
+    let check = |env: &SignedEnvelope| trust.entry(entry.audience_id, env).unwrap();
+    assert!(!check(&original).has_erase());
+    let a = DeviceId::from_bytes([1; 32]);
+    let b = DeviceId::from_bytes([2; 32]);
+    let x = EventId::from_bytes([3; 16]);
+    let y = EventId::from_bytes([4; 16]);
+    assert!(Erase::new([]).is_none());
+    assert!(Erase::new([(a, x), (a, x)]).is_none());
+    let names = |n: u128| (0..n).map(|i| (a, EventId::from_bytes(i.to_be_bytes())));
+    assert!(Erase::new(names(257)).is_none());
+    for n in [1, 256] {
+        entry.erase = Erase::new(names(n)).unwrap();
+        let env = sign_encrypted_entry(&key, &entry).unwrap();
+        assert_eq!(check(&env).erase_names(&env), names(n).collect::<Vec<_>>());
+    }
+    entry.erase = Erase::new([(b, x), (a, y), (a, x)]).unwrap();
+    let signed = sign_encrypted_entry(&key, &entry).unwrap();
+    let checked = check(&signed);
+    assert!(checked.has_erase());
+    assert_eq!(checked.erase_names(&signed), [(a, x), (a, y), (b, x)]);
+    assert!(checked.erase_names(&original).is_empty());
+    let pair = |device: DeviceId, bytes: &[u8]| {
+        let mut out = minicbor::Encoder::new(Vec::new());
+        out.bytes(device.as_bytes()).unwrap().bytes(bytes).unwrap();
+        out.into_writer()
+    };
+    let first = pair(a, x.as_bytes());
+    let repeated = [*x.as_bytes(), *x.as_bytes()].concat();
+    for bad in [
+        vec![0xf6],
+        vec![0x80],
+        vec![0xa0],
+        [&[0xa1, 0x41, 0, 0x50][..], x.as_bytes()].concat(),
+        [&[0xa2][..], &first, &pair(a, y.as_bytes())].concat(),
+        [&[0xa2][..], &first, &pair(b, &repeated)].concat(),
+        [&[0xa2][..], &first, &pair(b, &[7; 17])].concat(),
+    ] {
+        let mut payload = original.payload.to_vec();
+        payload[0] += 1;
+        payload.push(12);
+        payload.extend(bad);
+        let env = SignedEnvelope::from_fields(EnvelopeFields {
+            domain: original.domain.clone(),
+            signer: original.signer,
+            signature: sign_domain(&key, &original.domain, &payload).into(),
+            payload: payload.into(),
+        })
+        .unwrap();
+        let record = check(&env);
+        assert!(record.has_erase());
+        assert!(record.erase_names(&env).is_empty());
+        let decoded: EncryptedEntryBody = decode(&env.payload).unwrap();
+        assert_eq!(encode(&decoded).unwrap(), env.payload.as_slice());
+    }
 }
 
 #[test]

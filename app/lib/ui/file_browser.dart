@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/protocol.dart' show folderPageSize;
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -73,8 +74,8 @@ class DownloadProgress extends StatelessWidget {
         children: [
           const SizedBox(width: 12),
           Expanded(
-            child: Tooltip(
-              message: path,
+            child: Hint(
+              path,
               child: Text(
                 width < 36 ? label : '$label to \u2068$path\u2069',
                 maxLines: 1,
@@ -83,17 +84,17 @@ class DownloadProgress extends StatelessWidget {
             ),
           ),
           if (width < 17)
-            IconButton(
-              tooltip: 'Show in folder',
-              onPressed: reveal,
-              icon: const Glyph(Icons.folder_open_outlined, size: 18),
+            Hint.button(
+              'Show in folder',
+              const Glyph(Icons.folder_open_outlined, size: 18),
+              reveal,
             )
           else
             TextButton(onPressed: reveal, child: const Text('Show in folder')),
-          IconButton(
-            tooltip: 'Dismiss download',
-            onPressed: () => store.dispatch(FinishDownload(receipt)),
-            icon: const Glyph(Icons.close, size: 18),
+          Hint.button(
+            'Dismiss download',
+            const Glyph(Icons.close, size: 18),
+            () => store.dispatch(FinishDownload(receipt)),
           ),
         ],
       ),
@@ -133,10 +134,10 @@ class DownloadProgress extends StatelessWidget {
             ),
           ),
           if (cancel != null)
-            IconButton(
-              tooltip: 'Cancel download queue',
-              onPressed: cancel,
-              icon: const Glyph(Icons.close, size: 18),
+            Hint.button(
+              'Cancel download queue',
+              const Glyph(Icons.close, size: 18),
+              cancel,
             )
           else
             const Padding(

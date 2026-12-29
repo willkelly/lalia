@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/protocol.dart' show Command, generalChannel;
+import 'package:lalia/ui/hint.dart' show Hint;
 import 'package:lalia/ui/model.dart' show Escape, SelectChat;
 
 import 'support/app.dart';
@@ -43,14 +44,32 @@ void main() {
 
       // What a person can press is what a screen reader can press.
       final semantics = tester.ensureSemantics();
-      Map<String, SemanticsNode> shown() => {
-        for (final node
-            in find.semantics.byAction(SemanticsAction.tap).evaluate())
-          if (node.getSemanticsData() case final data
-              when data.flagsCollection.isEnabled != Tristate.isFalse &&
-                  !data.flagsCollection.isTextField)
-            '${data.tooltip} ${data.label}'.trim().replaceAll('\n', ' '): node,
-      };
+      final icons = <String>{};
+      Map<String, SemanticsNode> shown() {
+        for (final e in find.byType(IconButton).hitTestable().evaluate()) {
+          final hint = e.findAncestorWidgetOfExactType<Hint>();
+          final button = find.byElementPredicate((it) => it == e);
+          final data = tester.getSemantics(button).getSemanticsData();
+          final where = '$path: ${hint?.words ?? e.widget}';
+          expect(data.label.trim(), isNotEmpty, reason: where);
+          expect(data.tooltip, isNot(data.label), reason: where);
+          if (hint != null && (e.widget as IconButton).onPressed != null) {
+            expect(data.label, hint.words, reason: where);
+            expect(data.hasAction(SemanticsAction.tap), isTrue, reason: where);
+            icons.add(data.label);
+          }
+        }
+        return {
+          for (final node
+              in find.semantics.byAction(SemanticsAction.tap).evaluate())
+            if (node.getSemanticsData() case final data
+                when data.flagsCollection.isEnabled != Tristate.isFalse &&
+                    !data.flagsCollection.isTextField)
+              '${data.tooltip} ${data.label}'.trim().replaceAll('\n', ' '):
+                  node,
+        };
+      }
+
       Future<void> home() async {
         tester
             .state<NavigatorState>(find.byType(Navigator).first)
@@ -99,6 +118,7 @@ void main() {
       // The walk went through the message menu and the field, not only
       // through what it found first.
       expect(pressed, containsAll(['Edit message', 'Nothing']));
+      expect(icons, contains('Close'));
       // These belong to the service of the old network.
       expect(seen.where((p) => p.contains('Manage devices')), isEmpty);
       expect(refused, isEmpty);

@@ -351,6 +351,7 @@
   pub field lalia_proto::sync_gate::EncryptedEntryBody.author_seq: Option<u64>
   pub field lalia_proto::sync_gate::EncryptedEntryBody.blob_hash: Option<crate::ids::BlobHash>
   pub field lalia_proto::sync_gate::EncryptedEntryBody.ciphertext: minicbor::bytes::ByteVec
+  pub field lalia_proto::sync_gate::EncryptedEntryBody.erase: Erase
   pub field lalia_proto::sync_gate::EncryptedEntryBody.event_id: crate::ids::EventId
   pub field lalia_proto::sync_gate::EncryptedEntryBody.feature: Option<FeatureLabel>
   pub field lalia_proto::sync_gate::EncryptedEntryBody.hour: Option<i64>
@@ -1048,6 +1049,7 @@ impl Clone for lalia_proto::sync::pair::Start
 impl Clone for lalia_proto::sync::pair::State
 impl Clone for lalia_proto::sync::retry::State
 impl Clone for lalia_proto::sync_gate::EncryptedEntryBody
+impl Clone for lalia_proto::sync_gate::Erase
 impl Clone for lalia_proto::sync_gate::FeatureLabel
 impl Clone for lalia_proto::sync_gate::RejectReason
 impl Clone for lalia_proto::sync_gate::UnknownFeatureTag
@@ -1374,6 +1376,7 @@ impl Debug for lalia_proto::sync::walk::Effect
 impl Debug for lalia_proto::sync::walk::Event
 impl Debug for lalia_proto::sync::walk::Walk
 impl Debug for lalia_proto::sync_gate::EncryptedEntryBody
+impl Debug for lalia_proto::sync_gate::Erase
 impl Debug for lalia_proto::sync_gate::FeatureLabel
 impl Debug for lalia_proto::sync_gate::RejectReason
 impl Debug for lalia_proto::sync_gate::UnknownFeatureTag
@@ -1402,6 +1405,7 @@ impl Debug for lalia_proto::wire::RecordTooLarge
 impl Debug for lalia_proto::wire::Signatures
 impl Debug for lalia_proto::wire::SignedEnvelope
 impl Debug for lalia_proto::wire::WireError
+impl Decode<'a, C> for lalia_proto::sync_gate::Erase
 impl Decode<'a, C> for lalia_proto::wire::SignedEnvelope
 impl Decode<'b, C> for lalia_proto::chat::ChatPayload
 impl Decode<'b, C> for lalia_proto::live::What
@@ -1495,6 +1499,7 @@ impl Default for lalia_proto::origin::Fixed
 impl Default for lalia_proto::sync::RecordBatch
 impl Default for lalia_proto::sync::discovery::Lists
 impl Default for lalia_proto::sync::retry::Retry
+impl Default for lalia_proto::sync_gate::Erase
 impl Default for lalia_proto::trust::EntryFacts
 impl Default for lalia_proto::trust::Readers
 impl Default for lalia_proto::trust::Rights
@@ -1522,6 +1527,7 @@ impl Encode<C> for lalia_proto::roster::AudienceKind
 impl Encode<C> for lalia_proto::roster::DeviceKind
 impl Encode<C> for lalia_proto::roster::DeviceProvenance
 impl Encode<C> for lalia_proto::roster::Role
+impl Encode<C> for lalia_proto::sync_gate::Erase
 impl Encode<C> for lalia_proto::sync_gate::FeatureLabel
 impl Encode<C> for lalia_proto::wire::SignedEnvelope
 impl Encode<Ctx> for lalia_proto::app::Cause
@@ -1768,6 +1774,7 @@ impl Eq for lalia_proto::sync::pair::Start
 impl Eq for lalia_proto::sync::pair::State
 impl Eq for lalia_proto::sync::retry::State
 impl Eq for lalia_proto::sync_gate::EncryptedEntryBody
+impl Eq for lalia_proto::sync_gate::Erase
 impl Eq for lalia_proto::sync_gate::FeatureLabel
 impl Eq for lalia_proto::sync_gate::RejectReason
 impl Eq for lalia_proto::sync_gate::UnknownFeatureTag
@@ -2053,6 +2060,7 @@ impl PartialEq for lalia_proto::sync::pair::Start
 impl PartialEq for lalia_proto::sync::pair::State
 impl PartialEq for lalia_proto::sync::retry::State
 impl PartialEq for lalia_proto::sync_gate::EncryptedEntryBody
+impl PartialEq for lalia_proto::sync_gate::Erase
 impl PartialEq for lalia_proto::sync_gate::FeatureLabel
 impl PartialEq for lalia_proto::sync_gate::RejectReason
 impl PartialEq for lalia_proto::sync_gate::UnknownFeatureTag
@@ -2289,6 +2297,7 @@ impl StructuralPartialEq for lalia_proto::sync::pair::Start
 impl StructuralPartialEq for lalia_proto::sync::pair::State
 impl StructuralPartialEq for lalia_proto::sync::retry::State
 impl StructuralPartialEq for lalia_proto::sync_gate::EncryptedEntryBody
+impl StructuralPartialEq for lalia_proto::sync_gate::Erase
 impl StructuralPartialEq for lalia_proto::sync_gate::FeatureLabel
 impl StructuralPartialEq for lalia_proto::sync_gate::RejectReason
 impl StructuralPartialEq for lalia_proto::sync_gate::UnknownFeatureTag
@@ -2367,6 +2376,7 @@ pub const lalia_proto::sync::Hour::MAX: Self
 pub const lalia_proto::sync::Hour::MIN: Self
 pub const lalia_proto::sync::T: usize
 pub const lalia_proto::sync_gate::DOMAIN_ENTRY: &str
+pub const lalia_proto::sync_gate::Erase::LIMIT: usize
 pub const lalia_proto::sync_gate::FeatureLabel::ALL_KNOWN: &[Self]
 pub const lalia_proto::sync_gate::RETIRED_FEATURES: [u32; 1]
 pub const lalia_proto::trust::DOMAIN_ATTESTATION: &str
@@ -2855,6 +2865,9 @@ pub lalia_proto::sync::retry::Retry::fn state(self: &Self) -> State
 pub lalia_proto::sync::walk::Walk::fn begin(start: Start, keeper: &Keeper, trust: &Trust) -> std::result::Result<(Self, Effect), super::pair::Reason>
 pub lalia_proto::sync::walk::Walk::fn ranges(self: &Self) -> &[Range]
 pub lalia_proto::sync::walk::Walk::fn step(self: &mut Self, trust: &Trust, event: Event) -> std::result::Result<Effect, super::pair::Reason>
+pub lalia_proto::sync_gate::Erase::fn names(self: &Self) -> Option<Vec<(DeviceId, EventId)>>
+pub lalia_proto::sync_gate::Erase::fn new(names: impl IntoIterator<Item = (DeviceId, EventId)>) -> Option<Self>
+pub lalia_proto::sync_gate::Erase::fn present(self: &Self) -> bool
 pub lalia_proto::sync_gate::FeatureLabel::const fn from_tag(tag: u32) -> Self
 pub lalia_proto::sync_gate::FeatureLabel::const fn to_tag(self: Self) -> u32
 pub lalia_proto::trust::DmBody::fn direct(network: NetworkId, pair: [MemberId; 2]) -> Result<Self, TrustError>
@@ -2896,8 +2909,10 @@ pub lalia_proto::trust::VerifiedControl::fn body(self: &Self) -> &Control
 pub lalia_proto::trust::VerifiedControl::fn id(self: &Self) -> EntryHash
 pub lalia_proto::trust::VerifiedControl::fn signer(self: &Self) -> DeviceId
 pub lalia_proto::trust::VerifiedEntry::fn audience(self: &Self) -> AudienceId
+pub lalia_proto::trust::VerifiedEntry::fn erase_names(self: &Self, envelope: &SignedEnvelope) -> Vec<(DeviceId, EventId)>
 pub lalia_proto::trust::VerifiedEntry::fn event(self: &Self) -> EventId
 pub lalia_proto::trust::VerifiedEntry::fn feature(self: &Self) -> FeatureLabel
+pub lalia_proto::trust::VerifiedEntry::fn has_erase(self: &Self) -> bool
 pub lalia_proto::trust::VerifiedEntry::fn hour(self: &Self) -> Hour
 pub lalia_proto::trust::VerifiedEntry::fn id(self: &Self) -> EntryHash
 pub lalia_proto::trust::VerifiedEntry::fn key_id(self: &Self) -> KeyId
@@ -3064,6 +3079,7 @@ pub struct lalia_proto::sync::retry::Retry
 pub struct lalia_proto::sync::walk::Completion
 pub struct lalia_proto::sync::walk::Walk
 pub struct lalia_proto::sync_gate::EncryptedEntryBody
+pub struct lalia_proto::sync_gate::Erase
 pub struct lalia_proto::sync_gate::UnknownFeatureTag
 pub struct lalia_proto::trust::DmBody
 pub struct lalia_proto::trust::EntryFacts
@@ -3144,6 +3160,7 @@ pub use lalia_proto::sync::Open (= frame::Open)
 pub use lalia_proto::sync::Push (= transfer::Push)
 pub use lalia_proto::sync::Receive (= transfer::Receive)
 pub use lalia_proto::sync::RecordBatch (= frame::RecordBatch)
+pub use lalia_proto::sync_gate::Erase (= erase::Erase)
 pub use lalia_proto::trust::Control (= records::Control)
 pub use lalia_proto::trust::DOMAIN_ATTESTATION (= membership::DOMAIN_ATTESTATION)
 pub use lalia_proto::trust::DOMAIN_LEFT (= membership::DOMAIN_LEFT)

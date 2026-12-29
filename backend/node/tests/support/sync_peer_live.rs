@@ -28,7 +28,7 @@ use tokio::sync::watch;
 const ROUNDS: usize = 1000;
 
 impl Peer {
-    async fn save_draft(&self, chat: AudienceId, text: String) -> anyhow::Result<()> {
+    pub(super) async fn save_draft(&self, chat: AudienceId, text: String) -> anyhow::Result<()> {
         let request = CommandRequest {
             chat,
             action_id: text.clone(),

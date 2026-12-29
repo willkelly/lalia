@@ -304,7 +304,7 @@ fn main() {
     }
     drop(panel);
     if std::env::args().nth(1).unwrap() == "remove" {
-        window(id, &files, &rows);
+        window(id, &files, &rows, &runtime);
         drawing(id, &files, &rows, last, &runtime);
     }
     close_session(id).unwrap();
@@ -328,10 +328,16 @@ fn drawing(
     let file = &files[i];
     let post = rows.iter().find(|r| r.id == file.key.item).unwrap();
     let decision = || {
-        wait(inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed))
-            .unwrap()
-            .decision
-            .unwrap()
+        rt.block_on(inspect_extension(
+            id,
+            panel,
+            i.try_into().unwrap(),
+            file.clone(),
+            post.changed,
+        ))
+        .unwrap()
+        .decision
+        .unwrap()
     };
     let choices = ExtensionChoicesDto {
         channel: file.key.chat_id_hex.clone(),
@@ -530,7 +536,7 @@ fn drawing(
 }
 
 #[cfg(not(prepare))]
-fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
+fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::Runtime) {
     use extension_window::{ExtensionFailureDto as Failure, *};
 
     assert!(extensions_available(id));
@@ -540,7 +546,13 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto]) {
         let i = files.iter().position(|f| f.file.name == name).unwrap();
         let file = &files[i];
         let post = rows.iter().find(|r| r.id == file.key.item).unwrap();
-        wait(inspect_extension(id, panel, i.try_into().unwrap(), file.clone(), post.changed))
+        rt.block_on(inspect_extension(
+            id,
+            panel,
+            i.try_into().unwrap(),
+            file.clone(),
+            post.changed,
+        ))
     };
     let old = inspect(first, "example.lalia").unwrap().decision.unwrap();
     assert_eq!(

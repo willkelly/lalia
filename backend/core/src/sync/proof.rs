@@ -66,6 +66,7 @@ impl Batch<'_, '_> {
                 "invalid observation generation"
             );
             self.clear_wait(a, session.peer, through, true)?;
+            self.compared(a)?;
         }
         let Some(cut) = cut.filter(|_| self.reader(session)) else {
             return Ok(());
@@ -165,7 +166,7 @@ impl Batch<'_, '_> {
 
     /// Whether a message on the screen stands for this very record.
     pub(super) fn visible(&self, a: AudienceId, id: EntryHash) -> Result<bool> {
-        let Some(row) = self.read().record(a, id)? else {
+        let Some(row) = self.read().saved_record(a, id)? else {
             return Ok(false);
         };
         let Some(event) = row.event else {

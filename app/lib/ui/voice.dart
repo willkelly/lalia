@@ -6,8 +6,9 @@ import 'package:flutter/services.dart';
 import '../core/voice.dart';
 import 'desktop_media.dart';
 import 'film_view.dart';
+import 'hint.dart';
 import 'ident.dart';
-import 'media_controls.dart' show Hint, SteadyText;
+import 'media_controls.dart' show SteadyText;
 import 'model.dart';
 import 'pane.dart' show Glyph, iconScale;
 import 'share.dart' show VolumeSlider;
@@ -50,8 +51,8 @@ class VoiceRow extends StatelessWidget {
           SizedBox(
             width: 20 * iconScale(context),
             child: signs.contains(sign)
-                ? Tooltip(
-                    message: sign.words,
+                ? Hint(
+                    sign.words,
                     excludeFromSemantics: true,
                     child: Glyph(
                       _icon(sign),
@@ -140,8 +141,8 @@ class VoiceTile extends StatelessWidget {
               ],
             ] else if (s.canJoinVoice(chat))
               // The line above the list may be scrolled away or not there.
-              Tooltip(
-                message: joinWords(s),
+              Hint(
+                joinWords(s),
                 child: TextButton(
                   onPressed: () => store.dispatch(DoVoice(JoinVoice(chat))),
                   child: const Text('Join'),
@@ -303,13 +304,11 @@ Widget _button(
 }) => Semantics(
   identifier: 'voice:${label.toLowerCase()}',
   container: true,
-  child: Hint(
+  child: Hint.button(
     hint ?? label,
-    child: IconButton(
-      onPressed: () => store.dispatch(DoVoice(deed)),
-      color: color,
-      icon: Glyph(icon, size: 20),
-    ),
+    Glyph(icon, size: 20),
+    () => store.dispatch(DoVoice(deed)),
+    color: color,
   ),
 );
 

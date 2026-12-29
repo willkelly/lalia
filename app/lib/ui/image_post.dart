@@ -175,8 +175,8 @@ class _ImagePostState extends State<_ImagePost> {
               ),
             m.Row(
               children: [
-                const Tooltip(
-                  message: 'On this device',
+                const Hint(
+                  'On this device',
                   child: Glyph(
                     Icons.check_circle_outline,
                     size: 16,
@@ -197,7 +197,7 @@ class _ImagePostState extends State<_ImagePost> {
                     builder: (context) => Pressable(
                       identifier: fileIdent('image-actions', key),
                       label: 'Image actions',
-                      tooltip: true,
+                      showHint: true,
                       radius: Lalia.radius,
                       onTap: () {
                         final box = context.findRenderObject();

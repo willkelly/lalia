@@ -21,6 +21,11 @@ use profile::{PEOPLE, Person, file_of, shown, text_with_file};
 // This pair already had form 7 when copy_parts was added.
 const BEFORE_COPY_PARTS: &str = "dedcae88c";
 
+// House reserved 8 in identity.cbor only. Its SQLite header stayed at 7.
+fn earlier_database_forms() -> impl DoubleEndedIterator<Item = u32> {
+    (FIRST_FORM..STORE_FORM).filter(|&form| form != 8)
+}
+
 fn has_copy_parts(dir: &Path) -> bool {
     let db = rusqlite::Connection::open(dir.join("lalia.sqlite3")).unwrap();
     let sql = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='copy_parts'";
@@ -402,6 +407,12 @@ fn a_store_that_already_has_what_a_step_adds_is_named() {
                 "CREATE TABLE chosen_folders (path TEXT)",
                 "table chosen_folders already exists",
             ),
+            (
+                9,
+                "sync_records",
+                "ALTER TABLE sync_records ADD COLUMN has_erase INTEGER",
+                "duplicate column name: has_erase",
+            ),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let bo = tmp.path().join("bo");
@@ -429,7 +440,7 @@ fn a_store_that_already_has_what_a_step_adds_is_named() {
             met.insert(step);
         }
     }
-    assert_eq!(met, BTreeSet::from([4, 5, 6, 7]));
+    assert_eq!(met, BTreeSet::from([4, 5, 6, 7, 9]));
 }
 
 /// From form 5 on a sent file is given from where it lies. It lies beside the
@@ -619,7 +630,7 @@ fn profiles_of_earlier_versions_open_and_go_on() {
         forms.push(old);
     }
     // Whoever adds a form keeps a profile of the one before it.
-    let missing: Vec<_> = (FIRST_FORM..STORE_FORM)
+    let missing: Vec<_> = earlier_database_forms()
         .chain([0])
         .filter(|form| !forms.contains(form))
         .collect();
@@ -873,7 +884,8 @@ fn a_failed_continue_can_be_done_again() {
     use std::os::unix::fs::PermissionsExt;
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/profiles");
     let mut all = std::fs::read_dir(all).unwrap().map(|v| v.unwrap().path());
-    let last = all.find(|v| form(&v.join("bo/lalia.sqlite3")) + 1 == STORE_FORM);
+    let previous = earlier_database_forms().next_back().unwrap();
+    let last = all.find(|v| form(&v.join("bo/lalia.sqlite3")) == previous);
     let last = last.unwrap().join("bo");
     for marked in [
         #[cfg(unix)]

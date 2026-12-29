@@ -12,6 +12,7 @@ import '../core/shared_folders.dart' show fileAskedFor, folderFilmGone;
 import '../core/voice.dart';
 import 'decoders.dart';
 import 'film.dart';
+import 'hint.dart';
 import 'media_controls.dart';
 import 'model.dart'
     show FilmRooms, FocusItem, ShowPage, filmPane, filmSignWords;
@@ -500,34 +501,32 @@ class _FilmViewState extends State<FilmView> {
   }) => Semantics(
     identifier: id,
     container: true,
-    child: Hint(
+    child: Hint.button(
       words,
-      child: IconButton(
-        constraints: who == null
-            ? iconButtonSize(context, 36)
-            : BoxConstraints.tight(const Size(64, 40) * iconScale(context)),
-        padding: EdgeInsets.zero,
-        color: marked ? Lalia.accent : null,
-        // The two signs of one button belong together.
-        style: who == null
-            ? null
-            : IconButton.styleFrom(
-                backgroundColor: Lalia.panelRaised,
-                shape: const RoundedRectangleBorder(
-                  side: BorderSide(color: Lalia.line),
-                  borderRadius: BorderRadius.all(Radius.circular(Lalia.radius)),
-                ),
-              ),
-        onPressed: press,
-        icon: m.Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 2,
-          children: [
-            Glyph(pauses ? Icons.pause : Icons.play_arrow, size: 24),
-            if (who != null) Glyph(who, size: 20),
-          ],
-        ),
+      m.Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 2,
+        children: [
+          Glyph(pauses ? Icons.pause : Icons.play_arrow, size: 24),
+          if (who != null) Glyph(who, size: 20),
+        ],
       ),
+      press,
+      constraints: who == null
+          ? iconButtonSize(context, 36)
+          : BoxConstraints.tight(const Size(64, 40) * iconScale(context)),
+      padding: EdgeInsets.zero,
+      color: marked ? Lalia.accent : null,
+      // The two signs of one button belong together.
+      style: who == null
+          ? null
+          : IconButton.styleFrom(
+              backgroundColor: Lalia.panelRaised,
+              shape: const RoundedRectangleBorder(
+                side: BorderSide(color: Lalia.line),
+                borderRadius: BorderRadius.all(Radius.circular(Lalia.radius)),
+              ),
+            ),
     ),
   );
 
@@ -1150,14 +1149,12 @@ class _FilmViewState extends State<FilmView> {
             Semantics(
               identifier: 'film-close',
               container: true,
-              child: Hint(
+              child: Hint.button(
                 'Close the video',
-                child: IconButton(
-                  constraints: iconButtonSize(context, 36),
-                  padding: EdgeInsets.zero,
-                  onPressed: widget.store.closeFilm,
-                  icon: const Glyph(Icons.close, size: 20),
-                ),
+                const Glyph(Icons.close, size: 20),
+                widget.store.closeFilm,
+                constraints: iconButtonSize(context, 36),
+                padding: EdgeInsets.zero,
               ),
             ),
         ],

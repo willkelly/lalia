@@ -1708,6 +1708,17 @@ class Snapshot {
   /// the settings are prepared.
   AlertLevel? get channelAlert => alertLevelFrom(_extensions['channel_alert']);
 
+  bool get waitingForMarks => _extensions['waiting_for_marks'] == true;
+
+  (int, int, bool)? get firstSync => switch (_extensions['first_sync']) {
+    [int done, int total, bool waiting] when 0 <= done && done < total => (
+      done,
+      total,
+      waiting,
+    ),
+    _ => null,
+  };
+
   /// The core said no to the command. An [error] without this can also mean
   /// that nobody knows whether it was done.
   bool get refused => _extensions['refused'] == true;

@@ -18,6 +18,9 @@ fn axis(k: JobKind) -> &'static str {
         JobKind::Wraps => "job.wraps",
         JobKind::Seals => "job.seals",
         JobKind::Proof => "job.proof",
+        JobKind::Erase => "job.erase",
+        JobKind::Leftovers => "job.leftovers",
+        JobKind::InspectErases => unreachable!("inspection ends before open returns"),
         JobKind::Share => unreachable!("Share has its own ledger"),
     }
 }

@@ -102,6 +102,7 @@ impl Post {
                     author_seq: Some(seq),
                     stream_id: Some(stream_id),
                     hour: Some(self.stamp.div_euclid(3_600_000)),
+                    erase: Default::default(),
                 };
                 let envelope = sign_encrypted_entry(&seed_sk(self.seed), &body).unwrap();
                 Ok(StagedEnvelopeWrite {
@@ -433,6 +434,286 @@ fn core_commit_reaches_reader_before_replay() {
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
             }
+        });
+    });
+}
+
+// A different writer can already put key 12 on a Withdraw. Use the
+// device's real key book while the node is stopped, then let the normal
+// comparison, offer and delivery paths carry it across the Link.
+async fn erase(
+    h: &mut History,
+    i: usize,
+    room: Room,
+    target: MessageRef,
+    other: MessageRef,
+) -> SignedEnvelope {
+    use lalia_core::sync::{Action, Incoming, Plaintext};
+    use lalia_proto::chat::ChatPayload;
+    use lalia_proto::sync_gate::Erase;
+    let a = room.a();
+    let Peer {
+        seed,
+        core,
+        model,
+        node,
+        now,
+        ..
+    } = h.peers.remove(i);
+    node.shutdown().await.unwrap();
+    drop(node);
+    let mut store = CoreStore::open(
+        core.clone(),
+        Config {
+            network: network(),
+            service: seed_dev(SERVICE),
+            local: id(seed),
+            limits: Limits::default(),
+        },
+    )
+    .unwrap();
+    store.set_local_author(Some(AuthorId::Member(seed_member(seed))));
+    let stream = store
+        .load_or_create_stream_id(|| panic!("missing stream"))
+        .unwrap();
+    let mut keys = SenderKeyState::new_device(seed_sk(seed), seed_enc(seed));
+    keys.restore_persisted_key_book(store.load_key_book().unwrap());
+    let event_id = seed_event(900);
+    let nonce = Nonce::from_bytes([97; 12]);
+    let payload = lalia_proto::wire::encode(&ChatPayload::Withdraw {
+        posted_time_ms: now,
+        target,
+    })
+    .unwrap();
+    let (key_id, ciphertext) = keys
+        .encrypt_payload(network(), a, event_id, nonce, &payload)
+        .unwrap();
+    let body = EncryptedEntryBody {
+        network_id: network(),
+        audience_id: a,
+        event_id,
+        key_id,
+        nonce,
+        ciphertext: ciphertext.into(),
+        blob_hash: None,
+        feature: Some(FeatureLabel::Chat),
+        author_seq: Some(3),
+        stream_id: Some(stream),
+        hour: Some(now.div_euclid(3_600_000)),
+        erase: Erase::new([
+            (target.device, target.event_id),
+            (other.device, other.event_id),
+        ])
+        .unwrap(),
+    };
+    let envelope = sign_encrypted_entry(&seed_sk(seed), &body).unwrap();
+    let result = store
+        .commit_tx_plan(&lalia_core::TxPlan {
+            sync: Some(Action::Record {
+                audience: a,
+                origin: None,
+                records: vec![Incoming {
+                    envelope: envelope.clone(),
+                    plaintext: Some(Plaintext::Opened(payload)),
+                }],
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(result.sync.outcomes, [lalia_proto::sync::Outcome::Stored]);
+    assert!(
+        store
+            .sync()
+            .unwrap()
+            .winner(a, target.device, target.event_id)
+            .unwrap()
+            .is_none()
+    );
+    store.release_writer().unwrap();
+    drop(store);
+    let mut peer = Peer::open(seed, core, now).await;
+    peer.model = model;
+    h.peers.insert(i, peer);
+    envelope
+}
+
+#[test]
+fn signed_erase_converges_with_an_offline_reader_and_an_unrelated_post() {
+    evidence::histories("peer-erase", 8, |tc, t| {
+        let i = usize::from(tc.draw(gs::booleans()));
+        let j = 1 - i;
+        let room = CHANNELS[usize::from(tc.draw(gs::booleans()))];
+        let already_received = tc.draw(gs::booleans());
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_700_000; 2], false).await;
+            let a = room.a();
+            let mut totals = Seen::default();
+            let mut write = async |index: usize, text: &str| {
+                let event = h.next_event();
+                let message = h.peers[index].message(event);
+                let post = features::post((a, message), text.into());
+                let (hash, _, _) = h
+                    .send(
+                        index,
+                        room,
+                        Some(event),
+                        Ask::Again(&post, false),
+                        &mut totals,
+                    )
+                    .await
+                    .unwrap();
+                let raw = h.peers[index].node.record(a, hash).unwrap().unwrap().raw;
+                (message, hash, raw)
+            };
+            let (target, gone, _) = write(i, "erase me").await;
+            let (foreign, keep_theirs, theirs) = write(j, "theirs").await;
+            let (_, keep_mine, mine) = write(i, "mine").await;
+            if already_received {
+                h.connect().await;
+                h.drain(j).await;
+                h.disconnect(t).await;
+            }
+            assert_eq!(
+                h.peers[j].node.record(a, gone).unwrap().is_some(),
+                already_received
+            );
+            let signed = erase(&mut h, i, room, target, foreign).await;
+            let erased = entry_envelope_hash(&signed);
+            h.connect().await;
+            stream::settle(&h, |_| true).await;
+            for peer in &h.peers {
+                let n = &peer.node;
+                assert!(n.record(a, gone).unwrap().is_none());
+                assert_eq!(n.unconfirmed(a).unwrap(), 0);
+                for (hash, raw) in [
+                    (keep_mine, mine.as_slice()),
+                    (keep_theirs, theirs.as_slice()),
+                    (erased, signed.as_bytes()),
+                ] {
+                    assert_eq!(n.record(a, hash).unwrap().unwrap().raw, raw);
+                }
+                let entries: BTreeSet<_> = n
+                    .inclusion_page(a, 0, 1000)
+                    .unwrap()
+                    .2
+                    .into_iter()
+                    .filter_map(|row| {
+                        if let ComparisonKey::Entry(_, hash) = row.key {
+                            Some(hash)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                assert_eq!(entries, BTreeSet::from([keep_mine, keep_theirs, erased]));
+                assert_eq!(n.window::<ChatFeature>(a, None, 50).unwrap().rows.len(), 2);
+            }
+            for p in &h.peers {
+                p.node.shutdown().await.unwrap();
+            }
+            t.observed("NS", "erase", "offline", "reconnect", "converged");
+        });
+    });
+}
+
+#[test]
+fn offline_sibling_edit_is_erased_only_by_its_author() {
+    evidence::histories("peer-erase-edit", 8, |tc, t| {
+        let room = CHANNELS[usize::from(tc.draw(gs::booleans()))];
+        let first = usize::from(tc.draw(gs::booleans()));
+        let later = tc.draw(gs::integers::<i64>().min_value(1).max_value(3_600_000));
+        let dir = tempfile::tempdir().unwrap();
+        worker::run(async {
+            let mut h = History::new(dir.path(), [3_700_000; 2], false).await;
+            h.connect().await;
+            h.add_peer(0, 3_700_000 + later).await;
+            let mut totals = Seen::default();
+            let a = room.a();
+            let mut post = async |i: usize, text: &str| {
+                let event = h.next_event();
+                let message = h.peers[i].message(event);
+                let fact = features::post((a, message), text.into());
+                let (hash, _, _) = h
+                    .send(i, room, Some(event), Ask::Again(&fact, false), &mut totals)
+                    .await
+                    .unwrap();
+                (message, hash)
+            };
+            let (target, original) = post(0, "tea").await;
+            let (other, foreign) = post(1, "coffee").await;
+            let (_, keep) = post(0, "milk").await;
+            h.drain(first).await;
+            h.disconnect(t).await;
+            let event = h.next_event();
+            let sibling = &h.peers[2];
+            let edit = sibling.message(event);
+            let change = features::edit((a, edit), target, "lemon tea".into(), sibling.now);
+            let (edited, _, _) = h
+                .send(
+                    2,
+                    room,
+                    Some(event),
+                    Ask::Again(&change, false),
+                    &mut totals,
+                )
+                .await
+                .unwrap();
+            assert!(h.peers[0].node.record(a, edited).unwrap().is_none());
+            let signed = erase(&mut h, 0, room, target, other).await;
+            let deletion = entry_envelope_hash(&signed);
+            assert!(h.peers[2].node.record(a, deletion).unwrap().is_none());
+            h.connect().await;
+            stream::settle(&h, |h| {
+                let ids = stream::ids(&h.peers[0].node, room);
+                h.peers.iter().all(|p| {
+                    p.node.jobs(0).unwrap().is_empty() && stream::ids(&p.node, room) == ids
+                })
+            })
+            .await;
+            for p in &h.peers {
+                let n = &p.node;
+                for missing in [original, edited] {
+                    assert!(n.record(a, missing).unwrap().is_none());
+                }
+                let mut entries = n
+                    .inclusion_page(a, 0, 1000)
+                    .unwrap()
+                    .2
+                    .into_iter()
+                    .filter_map(|row| {
+                        if let ComparisonKey::Entry(_, hash) = row.key {
+                            Some(hash)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<BTreeSet<_>>();
+                for kept in [deletion, foreign, keep] {
+                    assert!(entries.remove(&kept));
+                }
+                // Both devices can discover the leftover before either
+                // receives the other one's erase. Neither signs twice.
+                let mut signers = BTreeSet::new();
+                assert!(!entries.is_empty());
+                for hash in entries {
+                    let record = n.record(a, hash).unwrap().unwrap();
+                    let env = SignedEnvelope::from_bytes(&record.raw).unwrap();
+                    let body: EncryptedEntryBody = env
+                        .verify_and_decode(lalia_proto::sync_gate::DOMAIN_ENTRY)
+                        .unwrap();
+                    assert!([target.device, edit.device].contains(&env.signer));
+                    assert!(signers.insert(env.signer));
+                    assert_eq!(body.feature, Some(FeatureLabel::Chat));
+                    assert_eq!(body.erase.names().unwrap(), [(edit.device, edit.event_id)]);
+                }
+                assert_eq!(n.window::<ChatFeature>(a, None, 50).unwrap().rows.len(), 2);
+                assert_eq!(n.unconfirmed(a).unwrap(), 0);
+            }
+            for p in &h.peers {
+                p.node.shutdown().await.unwrap();
+            }
+            t.observed("NS", "erase", "offline edit", "reconnect", "converged");
         });
     });
 }

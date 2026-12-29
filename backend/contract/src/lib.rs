@@ -158,6 +158,8 @@ pub enum CommandRefusal<R> {
         total: u64,
     },
     NotFound,
+    /// A permanent erase reached a restored store before the action.
+    Deleted,
     StampOverflow,
     /// The action ID already saved other content, for this item if it is known.
     Conflict(Option<Vec<u8>>),
@@ -187,6 +189,7 @@ impl<R: std::fmt::Display> std::fmt::Display for CommandRefusal<R> {
                 write!(f, "chat preparing ({done} of {total}, draft retained)")
             }
             Self::NotFound => write!(f, "target item not found"),
+            Self::Deleted => write!(f, "deleted"),
             Self::StampOverflow => write!(f, "saved timestamp cannot advance"),
             Self::Conflict(_) => write!(f, "refusing to resend action_id with different content"),
             Self::FromFuture { base_nr, max_nr } => {

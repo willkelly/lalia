@@ -94,10 +94,10 @@ void main() {
     tester.testTextInput.enterText('ridge');
     await tester.pumpAndSettle();
     expect(find.text('1 of 2'), findsOneWidget);
-    await tester.tap(find.byTooltip('Previous match'));
+    await tester.tap(byHint('Previous match'));
     await tester.pumpAndSettle();
     expect(byId('msg:#general:line0').hitTestable(), findsOneWidget);
-    await tester.tap(find.byTooltip('Next match'));
+    await tester.tap(byHint('Next match'));
     await tester.pumpAndSettle();
     expect(byId('msg:#general:line79').hitTestable(), findsOneWidget);
     await chord(tester, LogicalKeyboardKey.enter, shift: true);
@@ -162,7 +162,7 @@ void main() {
     store.dispatch(const Reply('#general', 'm1'));
     await tester.pump();
     expect(store.state.conv('#general').quote, 'm1');
-    await tester.tap(find.byTooltip('React or reply'));
+    await tester.tap(byHint('React or reply'));
     await tester.pumpAndSettle();
     expect(find.text('Reply in #general'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -179,7 +179,7 @@ void main() {
     final store = await pumpApp(tester);
     store.dispatch(Inject(incoming('#general', 'm1')));
     await tester.pump();
-    await tester.tap(find.byTooltip('React or reply'));
+    await tester.tap(byHint('React or reply'));
     await tester.pumpAndSettle();
     final heart = tester.getSemantics(find.bySemanticsLabel('React ❤️'));
     final thumb = tester.getSemantics(find.bySemanticsLabel('React 👍'));

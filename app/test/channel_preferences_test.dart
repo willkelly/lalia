@@ -868,7 +868,7 @@ void main() {
     checkFit(tester, 'channel picker');
     await pressKey(tester, LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Conversations'));
+    await tester.tap(byHint('Conversations'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(byId('chat:@mira'));
     await tester.tap(

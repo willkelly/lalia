@@ -626,7 +626,7 @@ final _save = Gesture<bool>(
   inDialog: true,
   when: _titled,
   window: (d, enter) async {
-    if (!enter) return d.tap(find.byTooltip('Save name'));
+    if (!enter) return d.tap(byHint('Save name'));
     await d.tester.testTextInput.receiveAction(TextInputAction.done);
     await d.tester.pumpAndSettle();
   },
@@ -643,7 +643,7 @@ final _leave = Gesture<bool>(
   inDialog: true,
   when: _titled,
   window: (d, key) =>
-      key ? d.world.escape(d) : d.tap(find.byTooltip('Keep the old name')),
+      key ? d.world.escape(d) : d.tap(byHint('Keep the old name')),
   headless: (d, _) => d.store.dispatch(const Escape()),
   deed: (w, d, press) async {
     final key = w.tc.draw(booleans());

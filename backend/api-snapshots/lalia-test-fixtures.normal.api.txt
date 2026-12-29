@@ -57,9 +57,11 @@ pub enum lalia_test_fixtures::DiskCorruption
 pub enum lalia_test_fixtures::IncompatibleSetting
 pub enum lalia_test_fixtures::SyncPart
 pub fn lalia_test_fixtures::apply_disk_corruption(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
+pub fn lalia_test_fixtures::before_erasure(path: &std::path::Path) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::corrupt_open_store(db_path: &std::path::Path, fault: DiskCorruption) -> anyhow::Result<usize>
 pub fn lalia_test_fixtures::damage_open_text(path: &std::path::Path, chat: lalia_proto::ids::AudienceId, feature: lalia_proto::sync_gate::FeatureLabel, item: &[u8]) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::file_tables(path: &std::path::Path) -> anyhow::Result<FileTables>
+pub fn lalia_test_fixtures::forget_early_name(path: &std::path::Path) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::incompatible_store(path: &std::path::Path, setting: IncompatibleSetting) -> anyhow::Result<()>
 pub fn lalia_test_fixtures::item(db: &rusqlite::Connection, key: &[u8]) -> anyhow::Result<i64>
 pub fn lalia_test_fixtures::lose_answers(path: &std::path::Path) -> anyhow::Result<()>

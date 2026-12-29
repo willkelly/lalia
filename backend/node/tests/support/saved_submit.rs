@@ -123,6 +123,7 @@ pub fn refused<R>(why: CommandRefusal<R>, refusal: impl FnOnce(R) -> Refusal) ->
         NoAccess => Refusal::Denied,
         NotOpenYet { .. } => Refusal::Preparing,
         NotFound => Refusal::Missing,
+        Deleted => Refusal::Deleted,
         Conflict(_) => Refusal::Conflict,
         FromFuture { .. } => Refusal::Future,
         BaseGone { .. } => Refusal::BaseGone,

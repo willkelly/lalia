@@ -133,7 +133,7 @@ Future<String> visit(
     case 'Close':
       await click(
         tester,
-        find.descendant(of: byId('dialog'), matching: find.byTooltip('Close')),
+        find.descendant(of: byId('dialog'), matching: byHint('Close')),
       );
     case 'outside':
       await tester.tapAt(const Offset(4, 4));
@@ -321,15 +321,13 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
     case 11:
       final name = pick(tooltips);
       final f = name == 'Close' || name == 'Stack under'
-          ? find.byWidgetPredicate(
-              (w) => w is IconButton && (w.tooltip ?? '').startsWith('$name '),
-            )
-          : find.byTooltip(name);
+          ? byHint(RegExp('^$name '))
+          : byHint(name);
       return tapIfThere(f, 'button $name');
     case 12:
       return tc.draw(booleans())
           ? tapIfThere(byId('more'), 'more channels')
-          : tapIfThere(find.byTooltip('Conversations'), 'drawer');
+          : tapIfThere(byHint('Conversations'), 'drawer');
     case 13 || 14:
       // N02: stack, unstack, move within the stack and resize; and
       // along the strip.
@@ -376,7 +374,7 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
       return 'name space ${at + 1} "$name"';
     case 20:
       // The move menu of a column in Overview, and one of its entries.
-      final f = find.byTooltip('Move column');
+      final f = byHint('Move column');
       if (f.evaluate().isEmpty) return 'move (absent)';
       final at = tc.draw(integers(min: 0, max: f.evaluate().length - 1));
       await tester.ensureVisible(f.at(at));
@@ -600,7 +598,7 @@ void main() {
       expect(find.text(progress), findsOneWidget);
       expect(
         find
-            .descendant(of: byId('dialog'), matching: find.byTooltip('Close'))
+            .descendant(of: byId('dialog'), matching: byHint('Close'))
             .hitTestable(),
         findsOneWidget,
       );
@@ -770,7 +768,7 @@ void main() {
     final second = store.state.activeChat!;
     expect(second, isNot(first));
     await tester.enterText(composer(second), 'second draft');
-    await tester.tap(find.byTooltip('Conversations'));
+    await tester.tap(byHint('Conversations'));
     await tester.pump();
     await alt(tester, LogicalKeyboardKey.pageUp);
     expect(store.state.activeChat, first);

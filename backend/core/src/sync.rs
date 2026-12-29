@@ -1,14 +1,21 @@
 //! Durable audience state. All changes go through the ordinary TxPlan commit.
 mod authority;
+mod catch_up;
 mod charges;
 mod directory;
+mod erase;
 mod jobs;
+mod leftovers;
+mod marks;
 mod proof;
 mod records;
 mod recovery;
 mod share;
 pub mod windows;
 
+pub(crate) use catch_up::channel_ready;
+pub(crate) use erase::erasing;
+pub(crate) use marks::waiting_for_marks;
 pub(crate) use records::{find, winner, winning_payload};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +44,7 @@ fn invalid(e: trust::TrustError) -> anyhow::Error {
 
 pub use directory::Chunk;
 pub use jobs::Work;
+pub use leftovers::Leftover;
 pub use records::{Marked, Record};
 pub use recovery::{RecoveryCursor, RecoveryPage};
 pub use share::{Confirmation, Need, SharePage};
@@ -107,6 +115,9 @@ pub enum JobKind {
     Seals,
     Proof,
     Share,
+    Erase,
+    InspectErases,
+    Leftovers,
 }
 
 macro_rules! stored_enum {
@@ -122,7 +133,7 @@ macro_rules! stored_enum {
 }
 stored_enum!(Kind: Entry, Wrap, Seal, Attestation, Left);
 stored_enum!(Status: Control, Admitted, HeldSeal, Key, Blind);
-stored_enum!(JobKind: Enumerate, Inclusion, Recount, Recheck, Wraps, Seals, Proof, Share);
+stored_enum!(JobKind: Enumerate, Inclusion, Recount, Recheck, Wraps, Seals, Proof, Share, Erase, InspectErases, Leftovers);
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Leave {
@@ -482,6 +493,11 @@ pub(crate) struct Projection {
 pub(crate) struct Pending {
     pub next: Option<State>,
     pub entries: Vec<Projection>,
+    pub removed: BTreeSet<(AudienceId, DeviceId, EventId)>,
+    names: BTreeMap<AudienceId, BTreeSet<(DeviceId, EventId)>>,
+    // True when an edit itself has arrived and has yet to be placed.
+    check_edits: BTreeMap<(AudienceId, DeviceId, EventId), bool>,
+    erased_versions: usize,
     pub access: Vec<(AudienceId, bool)>,
     pub skip: bool,
     share: BTreeSet<AudienceId>,
@@ -552,7 +568,19 @@ impl State {
         };
         batch.execute(plan, changes)?;
         if !batch.pending.skip {
+            batch.withdraw_erased(changes)?;
+            batch.queue_leftovers()?;
+            batch.restore_singles()?;
             batch.finish_sharing(self, plan.key_book.as_ref())?;
+            if let Some(action) = &plan.sync
+                && (matches!(batch.effects.authority, Some(trust::Change::Roster { .. }))
+                    || batch.effects.committed.is_some_and(|a| a.is_personal_id()))
+                && batch
+                    .state
+                    .update_marks(tx, self.trust.roster().version() == 0, Some(action))?
+            {
+                changes.marks_changed = true;
+            }
             if batch.pending.channels_changed
                 || matches!(
                     batch.effects.authority,
@@ -598,9 +626,10 @@ impl Batch<'_, '_> {
         {
             return Err(CommitError::Stale.into());
         }
+        let leftovers = matches!(&plan.sync, Some(Action::Page { position, .. }) if position.kind == JobKind::Leftovers);
         if let Some(action) = &plan.sync {
             ensure!(
-                plan.accepted.is_empty() && plan.shared_records.is_empty(),
+                leftovers || plan.accepted.is_empty() && plan.shared_records.is_empty(),
                 "mixed record sources"
             );
             match action {
@@ -616,6 +645,8 @@ impl Batch<'_, '_> {
                         "install received keys through wrap work"
                     );
                     for input in records {
+                        // Release any held charge before testing the next offer.
+                        self.withdraw_erased(changes)?;
                         let outcome = self.record(
                             *audience,
                             &input.envelope,
@@ -687,7 +718,9 @@ impl Batch<'_, '_> {
         if !plan.accepted.is_empty() || !plan.shared_records.is_empty() {
             ensure!(
                 plan.accepted.len() == 1
-                    && (plan.sent_command.is_some() || plan.accepted[0].0 == FeatureLabel::Page),
+                    && (leftovers
+                        || plan.sent_command.is_some()
+                        || plan.accepted[0].0 == FeatureLabel::Page),
                 "only local commands and pages stage accepted entries"
             );
             let (_, input, write) = &plan.accepted[0];

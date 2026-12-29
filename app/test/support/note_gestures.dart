@@ -307,7 +307,7 @@ List<String> _onScreen(Windowed d) {
       tester.widget<TextField>(_field).controller!.text,
       ...archived,
       ...texts(find.textContaining(' deleted this note.')),
-      if (find.byTooltip('Delete note').evaluate().isNotEmpty) 'Delete',
+      if (byHint('Delete note').evaluate().isNotEmpty) 'Delete',
       if (find.text('Restore').evaluate().isNotEmpty) 'Restore',
       for (final e in find.byType(SelectableText).evaluate())
         ?(e.widget as SelectableText).data,
@@ -583,7 +583,7 @@ final _back = Gesture<void>(
   inDialog: true,
   leadsTo: const {'new note', 'open a note', _earlyOf},
   when: _page,
-  window: (d, _) => d.tap(find.byTooltip('All notes')),
+  window: (d, _) => d.tap(byHint('All notes')),
   headless: (d, _) => _desk(d).closeNote(),
   deed: (w, d, press) async {
     w.note('${d.name}: back to all notes');
@@ -641,7 +641,7 @@ final _delete = _setDeleted(
   'delete a note',
   (w, d) => _writes(w, d) && d.held.noting!.note != null,
   deleted: true,
-  button: find.byTooltip('Delete note'),
+  button: byHint('Delete note'),
   leadsTo: const {'restore a note', _deadPage},
 );
 final _restore = _setDeleted(

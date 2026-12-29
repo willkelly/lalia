@@ -198,6 +198,7 @@ impl CoreStore {
         init_schema(self)?;
         self.wakes.personal = crate::summary::personal(&self.conn)?;
         self.wakes.listed = crate::summary::listed(&self.conn)?;
+        self.upgrade_erases()?;
         Ok(())
     }
 

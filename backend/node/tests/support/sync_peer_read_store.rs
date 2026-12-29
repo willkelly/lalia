@@ -6,9 +6,12 @@ use super::store;
 use super::*;
 use hegel::TestCase;
 use lalia_contract::{AcceptedInput, FeatureDef, WindowCursor};
+use lalia_core::sync::{Action, Incoming, Plaintext};
 use lalia_core::{CoreStore, RebuildWorker, TxPlan};
 use lalia_node::{PersonalFeature, UnreadCount, builtin_features};
+use lalia_proto::chat::derive_personal_replica_id;
 use lalia_proto::chat::{AuthorId, ChatPayload, Count};
+use lalia_proto::roster::{AudienceKind, Role};
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
 
@@ -102,6 +105,85 @@ impl Reader {
         };
         store::receive(&mut self.store, input, entry);
     }
+}
+
+#[test]
+fn a_missing_key_does_not_restart_a_settled_readers_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = CoreConfig::persistent(dir.path().join("reader.sqlite"), builtin_features());
+    let network = store::config().network;
+    let home = derive_personal_replica_id(network, seed_member(1));
+    let chat = seed_aud(1);
+    let roster = TestRosterBuilder::new(network, 250)
+        .member(1, Role::Founder, true)
+        .device(2, 1, true)
+        .approved_device(1, 1, 2, true)
+        .audience(home, AudienceKind::Personal, &[1])
+        .audience(chat, AudienceKind::Channel, &[1]);
+    let mut db = store::open(core.clone());
+    store::grant_with(&mut db, roster, &[chat, home], &[1]);
+    let session = Session {
+        peer: seed_dev(2),
+        audience: home,
+        start: [7; 16],
+        counter: 1,
+    };
+    assert!(db.sync().unwrap().waiting_for_marks().unwrap());
+    db.commit_tx_plan(&TxPlan {
+        personal: Some(home),
+        sync: Some(Action::Complete {
+            session,
+            clean_through: Some(0),
+            full_cut: Some(0),
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!db.sync().unwrap().waiting_for_marks().unwrap());
+    // A later mark reaches us without its key. The sender is now offline.
+    let mark = Setting {
+        chat,
+        value: Value::Read(seed_dev(3), 1),
+        stamp: 1,
+    };
+    let entry = store::stage(
+        home,
+        session.peer,
+        seed_event(1),
+        PersonalFeature::LABEL,
+        &mark.bytes(),
+        1,
+    )
+    .unwrap();
+    let hash = entry_envelope_hash(&entry.envelope);
+    db.commit_tx_plan(&TxPlan {
+        sync: Some(Action::Record {
+            audience: home,
+            records: vec![Incoming {
+                envelope: entry.envelope,
+                plaintext: Some(Plaintext::KeyMissing),
+            }],
+            origin: Some(session),
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    let check = |db: &CoreStore| {
+        let read = db.sync().unwrap();
+        assert_eq!(
+            read.record(home, hash).unwrap().unwrap().status,
+            Status::Key
+        );
+        assert!(!read.waiting_for_marks().unwrap());
+        let worker = RebuildWorker::from_store(db).unwrap();
+        assert_eq!(
+            worker.chat_state(db, chat).unwrap().1,
+            UnreadCount::Known(0)
+        );
+    };
+    check(&db);
+    drop(db);
+    check(&store::open(core));
 }
 
 #[hegel::test(test_cases = 200)]

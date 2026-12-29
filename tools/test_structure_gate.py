@@ -1,8 +1,32 @@
-"""The hook inventory distinguishes a product implementation from a test hook."""
+"""Checks for test hooks and app hints."""
+import tempfile
 import unittest
 from pathlib import Path
 
-from structure_gate import CrateInfo, check_d_test_hooks, lex_rust
+from structure_gate import CrateInfo, check_d_test_hooks, check_j_hints, lex_rust
+
+
+class Hints(unittest.TestCase):
+    def test_only_shared_hints_can_cover_another_button(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            ui = root / "app/lib/ui"
+            ui.mkdir(parents=True)
+            self.assertFalse(check_j_hints(root)[0])
+            (ui / "hint.dart").write_text("RawTooltip(child: IconButton())")
+            pane = ui / "pane.dart"
+            pane.write_text("// Use Hint.button instead of IconButton.\n"
+                            "Hint.button('Go', icon, go, style: IconButton.styleFrom())\n"
+                            "PopupMenuButton<void>(\n  tooltip: '', itemBuilder: items)")
+            self.assertTrue(check_j_hints(root)[0])
+            for source in ("Tooltip(message: words)", "RawTooltip (", "IconButton.filled(",
+                           "Button(tooltip: 'More')", "Button(tooltip:\n label)",
+                           "PopupMenuButton(child: PopupMenuButton(tooltip: ''))"):
+                with self.subTest(source=source):
+                    pane.write_text("\n" + source)
+                    ok, lines = check_j_hints(root)
+                    self.assertFalse(ok)
+                    self.assertIn("app/lib/ui/pane.dart:2:", lines[1])
 
 
 class TestHooks(unittest.TestCase):

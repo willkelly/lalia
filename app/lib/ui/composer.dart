@@ -61,17 +61,17 @@ class ComposerBar extends StatelessWidget {
                   : ValueKey(('reading', reading.number)),
               children: [
                 Flexible(child: _withWarning(text, reading?.mayHavePlace)),
-                IconButton(
-                  tooltip: 'Leave out $name',
+                Hint.button(
+                  'Leave out $name',
+                  const Icon(Icons.close),
+                  s.coreStopped == null
+                      ? () => store.dispatch(LeaveOut(id))
+                      : null,
                   constraints: BoxConstraints.tight(
                     Size.square(buttonSize(context, 32)),
                   ),
                   padding: EdgeInsets.zero,
                   iconSize: 16,
-                  onPressed: s.coreStopped == null
-                      ? () => store.dispatch(LeaveOut(id))
-                      : null,
-                  icon: const Icon(Icons.close),
                 ),
               ],
             ),
@@ -291,8 +291,8 @@ class ComposerBar extends StatelessWidget {
                         container: true,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: Tooltip(
-                            message: error,
+                          child: Hint(
+                            error,
                             excludeFromSemantics: true,
                             child: Text(
                               error,
@@ -422,11 +422,11 @@ class ComposerBar extends StatelessWidget {
             identifier: ident('next-draft', id),
             container: true,
             child: s.core.networkId != null && lineScale(context) > 1.5
-                ? IconButton(
-                    tooltip: 'Next draft',
+                ? Hint.button(
+                    'Next draft',
+                    const Glyph(Icons.swap_horiz, size: 18),
+                    () => store.dispatch(NextDraft(id)),
                     constraints: iconButtonSize(context, 40),
-                    onPressed: () => store.dispatch(NextDraft(id)),
-                    icon: const Glyph(Icons.swap_horiz, size: 18),
                   )
                 : TextButton(
                     onPressed: () => store.dispatch(NextDraft(id)),
@@ -436,12 +436,11 @@ class ComposerBar extends StatelessWidget {
           Semantics(
             identifier: ident('copy-draft', id),
             container: true,
-            child: IconButton(
-              tooltip: 'Copy next draft',
+            child: Hint.button(
+              'Copy next draft',
+              const Glyph(Icons.copy, size: 16),
+              () => Clipboard.setData(ClipboardData(text: next.text)),
               constraints: iconButtonSize(context, 40),
-              onPressed: () =>
-                  Clipboard.setData(ClipboardData(text: next.text)),
-              icon: const Glyph(Icons.copy, size: 16),
             ),
           ),
         ],
@@ -505,17 +504,17 @@ class ComposerBar extends StatelessWidget {
               ),
             ),
           ),
-          IconButton(
-            tooltip: editing == null ? 'Cancel reply' : 'Cancel editing',
-            constraints: network
-                ? BoxConstraints.tight(Size.square(buttonSize(context, 32)))
-                : iconButtonSize(context, 32),
-            onPressed: editing?.sent != null
+          Hint.button(
+            editing == null ? 'Cancel reply' : 'Cancel editing',
+            const Glyph(Icons.close, size: 16),
+            editing?.sent != null
                 ? null
                 : () => store.dispatch(
                     editing == null ? CancelQuote(id) : CancelEdit(id),
                   ),
-            icon: const Glyph(Icons.close, size: 16),
+            constraints: network
+                ? BoxConstraints.tight(Size.square(buttonSize(context, 32)))
+                : iconButtonSize(context, 32),
           ),
         ],
       ),
@@ -627,7 +626,7 @@ class Composer extends StatelessWidget {
     builder: (context) => Pressable(
       identifier: ident('gif', chat),
       label: 'Insert GIF in $name',
-      tooltip: true,
+      showHint: true,
       radius: Lalia.radius,
       onTap: !store.state.canComposeIfVisible(chat)
           ? null
@@ -676,7 +675,7 @@ class Composer extends StatelessWidget {
       return Pressable(
         identifier: id,
         label: 'Attach a file to $name',
-        tooltip: true,
+        showHint: true,
         enabled: enabled,
         radius: Lalia.radius,
         onTap: enabled ? file : null,
@@ -700,7 +699,7 @@ class Composer extends StatelessWidget {
       builder: (_, controller, child) => Pressable(
         identifier: id,
         label: 'Attach to $name',
-        tooltip: true,
+        showHint: true,
         radius: Lalia.radius,
         enabled: enabled,
         onTap: !enabled
@@ -740,7 +739,7 @@ class Composer extends StatelessWidget {
   Widget _pollButton(String name, double size) => Pressable(
     identifier: ident('poll', chat),
     label: 'Ask a poll in $name',
-    tooltip: true,
+    showHint: true,
     radius: Lalia.radius,
     onTap: () {
       ComposerBar.activate(store, chat);
@@ -763,28 +762,32 @@ class Composer extends StatelessWidget {
         label: label,
         child: SizedBox.square(
           dimension: size,
-          child: PopupMenuButton<String>(
-            enabled: enabled,
-            tooltip: label,
-            padding: EdgeInsets.zero,
-            icon: const Glyph(Icons.sentiment_satisfied_alt, size: 22),
-            constraints: const BoxConstraints(minWidth: 56),
-            onOpened: () => ComposerBar.activate(store, chat),
-            onSelected: _insert,
-            itemBuilder: (context) => [
-              for (final emoji in reactionChoices)
-                PopupMenuItem(
-                  value: emoji,
-                  height: size,
-                  child: Center(
-                    child: Text(
-                      emoji,
-                      semanticsLabel: 'Insert $emoji',
-                      style: const TextStyle(fontSize: 18),
+          child: Hint.menu(
+            label,
+            const Glyph(Icons.sentiment_satisfied_alt, size: 22),
+            (icon) => PopupMenuButton<String>(
+              tooltip: '',
+              enabled: enabled,
+              padding: EdgeInsets.zero,
+              icon: icon,
+              constraints: const BoxConstraints(minWidth: 56),
+              onOpened: () => ComposerBar.activate(store, chat),
+              onSelected: _insert,
+              itemBuilder: (context) => [
+                for (final emoji in reactionChoices)
+                  PopupMenuItem(
+                    value: emoji,
+                    height: size,
+                    child: Center(
+                      child: Text(
+                        emoji,
+                        semanticsLabel: 'Insert $emoji',
+                        style: const TextStyle(fontSize: 18),
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -935,7 +938,7 @@ class Composer extends StatelessWidget {
             Pressable(
               identifier: ident('destination', chat),
               label: 'Typing in $name. Change conversation',
-              tooltip: true,
+              showHint: true,
               radius: Lalia.radius,
               onTap: () => store.dispatch(const OpenPicker()),
               child: Container(
@@ -1136,8 +1139,25 @@ class Composer extends StatelessWidget {
             child: OffButton(
               off: !canSend,
               label: sendLabel,
-              child: IconButton.filled(
-                tooltip: sendLabel,
+              child: Hint.button(
+                sendLabel,
+                Glyph(
+                  edit != null
+                      ? Icons.check
+                      : incoming || s.hasCommand(chat)
+                      ? Icons.terminal
+                      : Icons.send_outlined,
+                  size: 19,
+                ),
+                canSend
+                    ? () {
+                        ComposerBar.activate(store, chat);
+                        if (store.state.activeChat == chat) {
+                          _submit(s, chat);
+                        }
+                      }
+                    : null,
+                filled: true,
                 padding: EdgeInsets.zero,
                 constraints: BoxConstraints.tight(Size.square(send)),
                 style: IconButton.styleFrom(
@@ -1146,22 +1166,6 @@ class Composer extends StatelessWidget {
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(Lalia.radius),
                   ),
-                ),
-                onPressed: canSend
-                    ? () {
-                        ComposerBar.activate(store, chat);
-                        if (store.state.activeChat == chat) {
-                          _submit(s, chat);
-                        }
-                      }
-                    : null,
-                icon: Glyph(
-                  edit != null
-                      ? Icons.check
-                      : incoming || s.hasCommand(chat)
-                      ? Icons.terminal
-                      : Icons.send_outlined,
-                  size: 19,
                 ),
               ),
             ),

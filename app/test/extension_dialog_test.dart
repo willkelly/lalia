@@ -351,9 +351,10 @@ void main() {
         find.widgetWithText(OutlinedButton, 'Replace'),
       );
       final header = tester.widget<IconButton>(
-        find
-            .byWidgetPredicate((w) => w is IconButton && w.tooltip == 'Close')
-            .last,
+        find.descendant(
+          of: byHint('Close').last,
+          matching: find.byType(IconButton),
+        ),
       );
       final barrier = tester.widget<ModalBarrier>(
         find.byType(ModalBarrier).last,

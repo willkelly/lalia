@@ -284,7 +284,7 @@ class VoiceGestures extends ScreenFeature {
   late final _leave = Gesture<void>(
     'leave voice',
     when: _in,
-    window: (d, _) => d.tap(find.byTooltip('Leave')),
+    window: (d, _) => d.tap(byHint('Leave')),
     headless: (d, _) => d.store.dispatch(const DoVoice(LeaveVoice())),
     deed: (w, d, press) async {
       w.note('${d.name}: leave voice');
@@ -474,11 +474,11 @@ class VoiceGestures extends ScreenFeature {
     Future<void> Function() what, {
     bool places = false,
   }) async {
-    await d.tap(find.byTooltip('Voice settings'));
+    await d.tap(byHint('Voice settings'));
     if (places) await _tapSetting(d, find.text('Places'));
     await what();
     await d.tester.pumpAndSettle();
-    await d.tap(find.byTooltip('Voice settings'));
+    await d.tap(byHint('Voice settings'));
   }
 
   static Future<void> _tapSetting(Windowed d, Finder what) async {

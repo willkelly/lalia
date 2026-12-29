@@ -12,6 +12,7 @@ import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/calendar_time.dart';
+import 'package:lalia/ui/hint.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/key_fence.dart';
 import 'package:lalia/ui/klipy.dart';
@@ -97,6 +98,39 @@ Future<Store> pumpApp(
 }
 
 Finder byId(String identifier) => find.bySemanticsIdentifier(identifier);
+
+/// Include the outer row: the action itself must have the whole name,
+/// and neither the row nor a tooltip should announce the action again.
+void expectButtonName(WidgetTester tester, Finder row, String name) {
+  final spoken = <String>[];
+  final actions = <String>[];
+  final verb = name.split(' ').first;
+  void visit(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    if (data.hasAction(SemanticsAction.tap)) actions.add(data.label);
+    for (final words in [data.label, data.hint, data.tooltip]) {
+      if (words.contains(verb)) spoken.add(words);
+    }
+    node.visitChildren((child) {
+      visit(child);
+      return true;
+    });
+  }
+
+  visit(tester.getSemantics(row));
+  expect(actions, [name]);
+  expect(spoken, [name]);
+}
+
+/// The visible words, including hints whose button already speaks them.
+Finder byHint(Pattern words, {bool skipOffstage = true}) =>
+    find.byWidgetPredicate(
+      (w) =>
+          w is Hint &&
+          (words is RegExp ? words.hasMatch(w.words) : words == w.words),
+      description: 'hint "$words"',
+      skipOffstage: skipOffstage,
+    );
 
 /// [text], if the place where it begins is in sight and nothing covers it.
 /// Just inside: rounding can put the corner itself beside the text, and at the

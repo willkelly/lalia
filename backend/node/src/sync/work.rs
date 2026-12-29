@@ -589,6 +589,13 @@ impl State {
     fn advance(&mut self, position: &Position) -> Result<()> {
         let work = self.store.sync()?.work(position)?;
         let mut plan = TxPlan::default();
+        if let Some(edit) = work.leftover {
+            self.stage_leftover(
+                &mut plan,
+                position.audience.context("missing erase audience")?,
+                edit,
+            )?;
+        }
         let mut opened = Vec::with_capacity(work.open.len());
         if !work.open.is_empty() {
             let keys = self.keys()?;

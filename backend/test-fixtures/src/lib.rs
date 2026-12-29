@@ -319,6 +319,35 @@ pub fn lose_answers(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Continue a legacy history after receiving an erase before its target.
+/// The old writer stored the whole signed record but learned no names.
+pub fn forget_early_name(path: &Path) -> Result<()> {
+    let (_guard, db) = open(path)?;
+    ensure!(db.execute("DELETE FROM sync_erased WHERE pending IS NULL", [])? == 1);
+    Ok(())
+}
+
+/// Recreate the last numbered layout that kept key 12 without interpreting
+/// it. Use only histories in which no target has yet been removed.
+pub fn before_erasure(path: &Path) -> Result<()> {
+    let (_guard, mut db) = open(path)?;
+    let tx = db.transaction()?;
+    ensure!(
+        !tx.prepare("SELECT 1 FROM sync_jobs WHERE kind IN (8,9,10)")?
+            .exists([])?
+    );
+    tx.execute_batch(
+        "DROP TABLE sync_erased;
+         DROP INDEX sync_other_versions;
+         ALTER TABLE sync_records DROP COLUMN displaced;
+         ALTER TABLE sync_records DROP COLUMN has_erase;
+         CREATE INDEX sync_held ON sync_records(a,signer,event,author_seq DESC,id) WHERE status=2;
+         PRAGMA user_version=7;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Recreate a closed version 5 store with stale reply positions.
 pub fn old_reply_positions(path: &Path, positions: &[(AudienceId, i64)]) -> Result<()> {
     let (_guard, mut db) = open(path)?;

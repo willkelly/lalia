@@ -100,6 +100,12 @@ impl SessionRuntime {
             personal_chat_id_hex: hex::encode(
                 derive_personal_replica_id(self.network_id, self.member_id).as_bytes(),
             ),
+            waiting_for_marks: snapshot.list.waiting_for_marks,
+            first_sync: snapshot.list.first_sync.map(|s| FirstSyncDto {
+                done: s.done,
+                total: s.total,
+                waiting: s.waiting,
+            }),
             discord_me: snapshot.list.discord_me.map(|id| id.to_string()),
             channels,
             channel_alert: channel_alert.map(Into::into),

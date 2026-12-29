@@ -1051,6 +1051,16 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
         };
         let req = F::named(req, by);
         let command = F::command(&request.command);
+        // In this kit only the third device joins another of its person.
+        // Its first comparison can finish during the command. An unknown
+        // count before it starts allows a refusal. As for all refusals, we
+        // check that it saved no action.
+        let joining = F::LABEL == FeatureLabel::Personal
+            && command == "read"
+            && peer.seed == 3
+            && peer.model.head.active(1)
+            && !peer.model.head.is_first(peer.seed)
+            && node.chat_state(a).unwrap().1 == UnreadCount::Unknown;
         first::note(format_args!(
             "device {}: {} {command} chat={a:?} event={event_id:?} base={:?}",
             peer.seed, self.name, request.base_nr
@@ -1215,6 +1225,10 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
                 let mut sent = after.saved.sent.keys();
                 assert!(!sent.any(|(chat, _, name)| *chat == a && *name == action));
                 let why = submit::refused(why, F::refusal);
+                if joining && why == model::Refusal::Denied {
+                    *before = after;
+                    return Err(Some(why));
+                }
                 let mut held = (before.tape.nr()..=after.tape.nr()).map(then);
                 let Some(held) = held.find(|held| answer(held).0 == model::Answer::Refuse(why))
                 else {
@@ -1291,8 +1305,14 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Commands for Of<F> {
             let Place { a, rooms, by, .. } = place;
             let mut before = Device::read(place.node, place.version, place.kit, None);
             // The device can also refuse. The simplest write must then work.
-            for _ in 0..2 {
-                let req = F::choose(pick, a, rooms, &before.tape, by);
+            for attempt in 0..2 {
+                // Picking the first existing setting can pick a read mark
+                // again. Ask for a fresh setting on the second attempt.
+                let req = if attempt == 1 && F::LABEL == FeatureLabel::Personal {
+                    F::choose(pick, a, rooms, &before.tape.prefix(0), by)
+                } else {
+                    F::choose(pick, a, rooms, &before.tape, by)
+                };
                 if let Ok(saved) = self.send(req, &mut before, place).await {
                     return saved;
                 }

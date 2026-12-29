@@ -37,7 +37,7 @@ void main() {
       final panel = byId('files-details');
       Finder action(String label) => details
           ? find.descendant(of: panel, matching: find.text(label))
-          : find.byTooltip('$label a.txt');
+          : byHint('$label a.txt');
       final choose = action('Choose another folder');
       expect(action('Cancel'), findsOneWidget);
       expect(choose, findsNothing);

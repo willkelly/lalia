@@ -60,6 +60,7 @@ pub struct VerifiedEntry {
     feature: FeatureLabel,
     key_id: KeyId,
     nonce: Nonce,
+    has_erase: bool,
 }
 
 impl VerifiedEntry {
@@ -91,6 +92,21 @@ impl VerifiedEntry {
     }
     pub fn key_id(&self) -> KeyId {
         self.key_id
+    }
+
+    pub fn has_erase(&self) -> bool {
+        self.has_erase
+    }
+
+    /// Only a field from this checked original can name other records.
+    /// `verified` already checked that its map keys are distinct.
+    pub fn erase_names(&self, envelope: &SignedEnvelope) -> Vec<(DeviceId, EventId)> {
+        if !self.has_erase || self.id != entry_envelope_hash(envelope) {
+            return Vec::new();
+        }
+        crate::wire::field::<crate::sync_gate::Erase>(&envelope.payload, 12)
+            .and_then(|field| field.names())
+            .unwrap_or_default()
     }
 }
 
@@ -223,6 +239,7 @@ impl Trust {
             feature,
             key_id: body.key_id,
             nonce: body.nonce,
+            has_erase: body.erase.present(),
         })
     }
 

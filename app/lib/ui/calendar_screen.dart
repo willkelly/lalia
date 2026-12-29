@@ -3,6 +3,7 @@ import 'package:flutter/material.dart' as m show Row;
 
 import '../core/protocol.dart';
 import 'calendar_time.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -199,8 +200,8 @@ class CalendarScreen extends StatelessWidget {
             OffButton(
               off: !enabled,
               label: '$label: $dayLabel',
-              child: Tooltip(
-                message: 'Choose ${field.name} date',
+              child: Hint(
+                'Choose ${field.name} date',
                 child: OutlinedButton.icon(
                   onPressed: enabled ? date : null,
                   icon: const Glyph(Icons.event_outlined, size: 16),
@@ -212,8 +213,8 @@ class CalendarScreen extends StatelessWidget {
               OffButton(
                 off: !enabled,
                 label: '$label: $timeLabel',
-                child: Tooltip(
-                  message: 'Choose ${field.name} time',
+                child: Hint(
+                  'Choose ${field.name} time',
                   child: OutlinedButton(
                     onPressed: enabled ? clock : null,
                     child: Text(timeLabel),
@@ -698,8 +699,8 @@ class CalendarScreen extends StatelessWidget {
                     children: [
                       Expanded(child: _details(row)),
                       if (expandable)
-                        Tooltip(
-                          message: expanded ? 'Show less' : 'Event details',
+                        Hint(
+                          expanded ? 'Show less' : 'Event details',
                           child: Glyph(
                             expanded ? Icons.expand_less : Icons.chevron_right,
                             size: 18,

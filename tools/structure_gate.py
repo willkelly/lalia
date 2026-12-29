@@ -14,6 +14,7 @@ Checks:
   (g) Per-file production line budget (> 2,500 FAIL, > 1,500 WARN)
   (h) Review aid (non-failing): `.ok()`, `.unwrap_or*`, `let Ok`, `filter_map(Result::ok)` in core
   (i) Test helpers with hidden unused code, although only one test file uses them
+  (j) App hints and icon buttons use the shared click-through hint
 """
 
 from __future__ import annotations
@@ -1506,6 +1507,41 @@ def check_i_hidden_unused(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[b
 
 
 # =============================================================================
+# (j) The visible hint must never take a click from the control beneath it.
+# =============================================================================
+
+# A popup supplies its own words when tooltip is omitted. Require its
+# suppression first so a nested menu cannot satisfy the check for its parent.
+EMPTY_HINT = r"""\s*(?:''|"")\s*[,)]"""
+DIRECT_HINT = re.compile(
+    r"\b(?:Raw)?Tooltip\s*(?:\(|\.new\b)"
+    r"|\bIconButton\b(?!\s*\.styleFrom\b)"
+    rf"|\btooltip\s*:(?!{EMPTY_HINT})"
+    rf"|\bPopupMenuButton\s*(?:<[^()]*>)?\s*\((?!\s*tooltip\s*:{EMPTY_HINT})"
+)
+
+
+def check_j_hints(ws_root: Path) -> Tuple[bool, List[str]]:
+    lines = ["=== (j) Click-through hints and named icon buttons ==="]
+    lib = ws_root / "app/lib"
+    shared = lib / "ui/hint.dart"
+    if not shared.is_file():
+        lines.append("  FAIL app/lib/ui/hint.dart: missing shared hint")
+    for path in sorted(lib.rglob("*.dart")):
+        if path == shared:
+            continue
+        text = re.sub(r"(?m)^[ \t]*//.*", "", path.read_text(encoding="utf-8"))
+        for found in DIRECT_HINT.finditer(text):
+            line = text.count("\n", 0, found.start()) + 1
+            lines.append(f"  FAIL {rel_path(ws_root, path)}:{line}: use Hint or Hint.button; "
+                         "start popup arguments with tooltip: ''")
+    ok = len(lines) == 1
+    if ok:
+        lines.append("  PASS: hints and icon buttons use ui/hint.dart")
+    return ok, lines
+
+
+# =============================================================================
 # Main driver
 # =============================================================================
 
@@ -1516,7 +1552,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--snapshot-dir", type=Path, default=Path("backend/api-snapshots"), help="Directory for saved API snapshots")
     ap.add_argument("--update-snapshots", action="store_true", help="Write/update API snapshot files")
     ap.add_argument("--skip-surface", action="store_true", help="Skip (b) rustdoc JSON check")
-    ap.add_argument("--only", type=str, default="a,b,c,d,e,f,g,h,i", help="Comma-separated checks to run")
+    ap.add_argument("--only", type=str, default="a,b,c,d,e,f,g,h,i,j", help="Comma-separated checks to run")
     ap.add_argument("--full-review", action="store_true", help="Print all (h) review-aid sites")
     args = ap.parse_args(argv)
 
@@ -1573,6 +1609,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if "i" in selected:
         ok, out = check_i_hidden_unused(ws_root, crates)
         results.append(("i", ok, out))
+    if "j" in selected:
+        ok, out = check_j_hints(ws_root)
+        results.append(("j", ok, out))
 
     for check_id, ok, out in results:
         if not ok:

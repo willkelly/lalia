@@ -23,11 +23,12 @@ import 'file_limit.dart';
 import 'files_dialogs.dart';
 import 'file_view.dart';
 import 'folder_screen.dart';
+import 'hint.dart';
 import 'shared_folders.dart';
 import 'general_watch.dart' show deviceLabels;
 import 'host_view.dart';
 import 'ident.dart';
-import 'keys.dart' show KeyContext;
+import 'keys.dart' show KeyContext, chatKeyHelp;
 import 'library_screen.dart';
 import 'licenses.dart';
 import 'members.dart';
@@ -156,7 +157,12 @@ class DialogLayer extends StatelessWidget {
         SingleChildScrollView(
           child: Focus(
             autofocus: true,
-            child: Text(message, style: commandHelp ? Lalia.code : null),
+            child: Text(
+              dialog.showChatKeys
+                  ? '$message\n\n${chatKeyHelp(Theme.of(context).platform)}'
+                  : message,
+              style: commandHelp ? Lalia.code : null,
+            ),
           ),
         ),
       ),
@@ -355,11 +361,10 @@ class DialogLayer extends StatelessWidget {
                       m.Row(
                         children: [
                           if (dialog.fromSettings)
-                            IconButton(
-                              tooltip: 'Back to Settings',
-                              onPressed: () =>
-                                  store.dispatch(const OpenSettings()),
-                              icon: const Glyph(Icons.arrow_back, size: 18),
+                            Hint.button(
+                              'Back to Settings',
+                              const Glyph(Icons.arrow_back, size: 18),
+                              () => store.dispatch(const OpenSettings()),
                             ),
                           // On one line, smaller where it is too long
                           // for that at the person's text size.
@@ -388,13 +393,13 @@ class DialogLayer extends StatelessWidget {
                             ),
                           if (body is FolderScreen && body.canShare)
                             body.shareButton(context),
-                          IconButton(
-                            tooltip: 'Close',
+                          Hint.button(
+                            'Close',
+                            const Glyph(Icons.close, size: 18),
+                            close,
                             constraints: BoxConstraints.tight(
                               Size.square(buttonSize(context, 40)),
                             ),
-                            onPressed: close,
-                            icon: const Glyph(Icons.close, size: 18),
                           ),
                         ],
                       ),
@@ -1339,33 +1344,38 @@ class _Overview extends StatelessWidget {
                 child: Semantics(
                   identifier: ident('move', top),
                   container: true,
-                  child: PopupMenuButton<int>(
-                    tooltip: 'Move column',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 120),
-                    onSelected: (to) => store.dispatch(DragColumn(top, to)),
-                    itemBuilder: (context) => [
-                      if (place.column > 0) move('Move left', -1),
-                      if (place.column + 1 < columns.length)
-                        move('Move right', 1),
-                      for (final to in targets)
-                        PopupMenuItem<int>(
-                          value: to,
-                          child: Text(s.spaceLabel(to)),
-                        ),
-                    ],
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.grab,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: max(
-                            buttonSize(context, 32),
-                            lineHeight * lineScale(context),
+                  child: Hint.menu(
+                    'Move column',
+                    grip,
+                    (icon) => PopupMenuButton<int>(
+                      tooltip: '',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 120),
+                      onSelected: (to) => store.dispatch(DragColumn(top, to)),
+                      itemBuilder: (context) => [
+                        if (place.column > 0) move('Move left', -1),
+                        if (place.column + 1 < columns.length)
+                          move('Move right', 1),
+                        for (final to in targets)
+                          PopupMenuItem<int>(
+                            value: to,
+                            child: Text(s.spaceLabel(to)),
                           ),
+                      ],
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.grab,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: max(
+                              buttonSize(context, 32),
+                              lineHeight * lineScale(context),
+                            ),
+                          ),
+                          child: icon,
                         ),
-                        child: grip,
                       ),
                     ),
+                    customChild: true,
                   ),
                 ),
               ),
@@ -1380,17 +1390,13 @@ class _Overview extends StatelessWidget {
                     Positioned(
                       top: 0,
                       right: 0,
-                      child: IconButton(
-                        tooltip: 'Close ${s.labelName(item.chat)}',
+                      child: Hint.button(
+                        'Close ${s.labelName(item.chat)}',
+                        const Glyph(Icons.close, size: 16, color: Lalia.soft),
+                        () => store.dispatch(CloseItem(item.chat)),
                         style: IconButton.styleFrom(
                           minimumSize: Size.square(buttonSize(context, 36)),
                         ),
-                        icon: const Glyph(
-                          Icons.close,
-                          size: 16,
-                          color: Lalia.soft,
-                        ),
-                        onPressed: () => store.dispatch(CloseItem(item.chat)),
                       ),
                     ),
                 ],

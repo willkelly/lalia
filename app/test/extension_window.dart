@@ -64,7 +64,7 @@ void main() {
       expect(use.state, FileUseState.saved);
       return find.descendant(
         of: byId(ident('message-file', use.chat, use.item, '${use.part}')),
-        matching: find.byTooltip(label),
+        matching: byHint(label),
       );
     }
 
@@ -75,7 +75,7 @@ void main() {
     expect(card('example', 'Show in folder'), findsOneWidget);
     expect(await library.exists(), isFalse);
     if (!installed) {
-      expect(find.byTooltip('Review extension'), findsNothing);
+      expect(byHint('Review extension'), findsNothing);
       store.dispatch(const OpenSettings());
       await tester.pumpAndSettle();
       expect(find.text('Extensions'), findsNothing);
@@ -185,7 +185,7 @@ void main() {
       await until(store, (_) => store.markedBy(film) != null);
       await tester.pumpAndSettle();
       const label = 'Marked by friends';
-      final mark = find.byTooltip(label);
+      final mark = byHint(label);
       expect(mark, findsOneWidget);
       expect(find.bySemanticsLabel(label), findsOneWidget);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -399,14 +399,14 @@ void main() {
       );
       final tooLong = 'é' * 511;
       await tester.enterText(field, tooLong);
-      await press(find.byTooltip('Add item'));
+      await press(byHint('Add item'));
       expect((await drawn()).rows.length, 1);
       expect(find.text(tooLong), findsOneWidget);
       expect(find.textContaining('1,024 bytes once encoded'), findsOneWidget);
       await tester.enterText(field, 'Tea');
       await tester.pumpAndSettle();
       expect(store.extensionRun!.drawing!.revision, previous);
-      await press(find.byTooltip('Add item'));
+      await press(byHint('Add item'));
       expect((await drawn()).rows.last.first.label, 'Tea');
       await choose('Tea');
       expect((await drawn()).rows.last.first.checked, isTrue);

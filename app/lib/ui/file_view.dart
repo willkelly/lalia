@@ -6,6 +6,7 @@ import '../core/protocol.dart' show FileRow, validFolderComponent;
 import 'desktop_files.dart';
 import 'file_browser.dart';
 import 'file_card.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'key_fence.dart' show onDesktop, usesGtk;
 import 'model.dart';
@@ -184,10 +185,10 @@ class FileCard extends StatelessWidget {
           child: OffButton(
             off: press == null,
             label: label,
-            child: IconButton(
-              tooltip: label,
-              onPressed: press,
-              icon: Glyph(symbol, size: 18, color: watch ? Lalia.accent : null),
+            child: Hint.button(
+              label,
+              Glyph(symbol, size: 18, color: watch ? Lalia.accent : null),
+              press,
             ),
           ),
         );
@@ -382,14 +383,15 @@ class FileCard extends StatelessWidget {
           Semantics(
             identifier: fileIdent('$kind-actions', key),
             container: true,
-            child: PopupMenuButton<void>(
-              tooltip: 'More actions for ${file.filename}',
-              itemBuilder: (_) => menu,
-              child: SizedBox(
-                width: 36,
-                height: line,
-                child: const Glyph(Icons.more_horiz, size: 17),
+            child: Hint.menu(
+              'More actions for ${file.filename}',
+              const Glyph(Icons.more_horiz, size: 17),
+              (icon) => PopupMenuButton<void>(
+                tooltip: '',
+                itemBuilder: (_) => menu,
+                child: SizedBox(width: 36, height: line, child: icon),
               ),
+              customChild: true,
             ),
           ),
       ],
@@ -1037,10 +1039,10 @@ class FileOffer extends StatelessWidget {
                     ),
                   ),
                   if (sent == null && paths.length > 1)
-                    IconButton(
-                      tooltip: 'Remove ${splitPath(path).$2}',
-                      onPressed: () => store.dispatch(RemoveOffer(d, path)),
-                      icon: const Glyph(Icons.close, size: 18),
+                    Hint.button(
+                      'Remove ${splitPath(path).$2}',
+                      const Glyph(Icons.close, size: 18),
+                      () => store.dispatch(RemoveOffer(d, path)),
                     ),
                 ],
               ),

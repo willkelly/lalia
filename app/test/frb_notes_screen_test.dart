@@ -176,7 +176,7 @@ void main() {
     await _notes(again.notes, () => again.notes.open?.canType ?? false);
     await tester.pumpAndSettle();
     expect(shown(), 'Shopping\nmilk 🥛\nand br');
-    await tester.tap(find.byTooltip('All notes'));
+    await tester.tap(byHint('All notes'));
     await tester.pumpAndSettle();
     expect(find.text('Shopping'), findsOneWidget);
 

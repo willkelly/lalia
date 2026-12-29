@@ -38,7 +38,7 @@ fn head(version: u64, denied: Option<AudienceId>) -> SignedEnvelope {
     b.sign()
 }
 
-fn reader(local: u8, core: CoreConfig) -> (CoreStore, bulk::Writers) {
+pub(super) fn reader(local: u8, core: CoreConfig) -> (CoreStore, bulk::Writers) {
     let mut db = CoreStore::open(
         core,
         Config {

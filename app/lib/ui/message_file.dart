@@ -6,6 +6,7 @@ import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show FileUse, FileUseState, NamedFile, PlaceData;
 import '../core/voice.dart' show PostedFilm;
 import 'file_card.dart' show byteProgress, byteSize;
+import 'hint.dart';
 import 'ident.dart';
 import 'message_picture.dart' show PicturePixels, showsPicture;
 import 'model.dart';
@@ -210,7 +211,7 @@ class FileName extends StatelessWidget {
       );
       return shown == name
           ? text
-          : Tooltip(message: name, excludeFromSemantics: true, child: text);
+          : Hint(name, excludeFromSemantics: true, child: text);
     },
   );
 }
@@ -254,7 +255,7 @@ class FileWords extends StatelessWidget {
       children: [
         FileName(named.name, strut: logStrut),
         if (use case FileUse(state: FileUseState.notThere, :final reason?))
-          Tooltip(message: reason, child: words)
+          Hint(reason, child: words)
         else
           words,
       ],
@@ -408,19 +409,20 @@ class MessageFile extends StatelessWidget {
                 final buttons = [
                   if (onPlay case final play?
                       when use?.state != FileUseState.noAccess)
-                    IconButton(
-                      tooltip: playLabel(store.state, named.name),
-                      onPressed: play,
-                      icon: const Icon(Icons.play_arrow, size: 20),
+                    Hint.button(
+                      playLabel(store.state, named.name),
+                      const Icon(Icons.play_arrow, size: 20),
+                      play,
                     ),
                   for (final step in fileSteps(store, use, onSave))
                     OffButton(
                       off: step.press == null,
                       label: '${step.label} ${named.name}',
-                      child: IconButton(
-                        tooltip: step.label,
-                        onPressed: step.press,
-                        icon: Icon(step.icon, size: 20),
+                      child: Hint.button(
+                        step.label,
+                        Icon(step.icon, size: 20),
+                        step.press,
+                        semanticLabel: '${step.label} ${named.name}',
                       ),
                     ),
                 ];

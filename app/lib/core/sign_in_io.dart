@@ -74,7 +74,7 @@ class SignInIo extends ServiceIo implements SignInPort {
 
   @override
   Future<void> bringToFront() async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux) return;
     const window = MethodChannel('lalia/window');
     await window.invokeMethod<void>('raise');
   }
@@ -185,7 +185,7 @@ class Loopback implements BrowserAnswer {
     final answer = _read(request);
     final text = answer == null
         ? 'This is not a sign-in that Lalia waits for.'
-        : 'Go back to Lalia. You can close this page.';
+        : 'You can go back to Lalia now.';
     final response = request.response
       ..statusCode = answer == null ? HttpStatus.badRequest : HttpStatus.ok
       ..persistentConnection = false

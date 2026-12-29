@@ -42,6 +42,7 @@ fn sized_entry(
         author_seq: Some(seq),
         stream_id: None,
         hour: Some(hour),
+        erase: Default::default(),
     };
     let env = sign_encrypted_entry(&seed_sk(SEEDS[author]), &body).unwrap();
     (Key::Entry(Hour::new(hour).unwrap(), record_id(&env)), env)

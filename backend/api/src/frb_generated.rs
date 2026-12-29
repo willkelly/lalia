@@ -5246,6 +5246,8 @@ impl SseDecode for crate::api::ChannelsViewDto {
         let mut var_networkIdHex = <String>::sse_decode(deserializer);
         let mut var_defaultChatIdHex = <String>::sse_decode(deserializer);
         let mut var_personalChatIdHex = <String>::sse_decode(deserializer);
+        let mut var_waitingForMarks = <bool>::sse_decode(deserializer);
+        let mut var_firstSync = <Option<crate::api::FirstSyncDto>>::sse_decode(deserializer);
         let mut var_discordMe = <Option<String>>::sse_decode(deserializer);
         let mut var_channels = <Vec<crate::api::ChannelViewDto>>::sse_decode(deserializer);
         let mut var_channelAlert = <Option<crate::api::AlertLevelDto>>::sse_decode(deserializer);
@@ -5264,6 +5266,8 @@ impl SseDecode for crate::api::ChannelsViewDto {
             network_id_hex: var_networkIdHex,
             default_chat_id_hex: var_defaultChatIdHex,
             personal_chat_id_hex: var_personalChatIdHex,
+            waiting_for_marks: var_waitingForMarks,
+            first_sync: var_firstSync,
             discord_me: var_discordMe,
             channels: var_channels,
             channel_alert: var_channelAlert,
@@ -6060,6 +6064,20 @@ impl SseDecode for crate::api::voice::FilmWaitsDto {
             0 => crate::api::voice::FilmWaitsDto::Clock,
             1 => crate::api::voice::FilmWaitsDto::Newer,
             _ => unreachable!("Invalid variant for FilmWaitsDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::FirstSyncDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_done = <u32>::sse_decode(deserializer);
+        let mut var_total = <u32>::sse_decode(deserializer);
+        let mut var_waiting = <bool>::sse_decode(deserializer);
+        return crate::api::FirstSyncDto {
+            done: var_done,
+            total: var_total,
+            waiting: var_waiting,
         };
     }
 }
@@ -7629,6 +7647,17 @@ impl SseDecode for Option<crate::api::voice::FilmWaitsDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::voice::FilmWaitsDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::FirstSyncDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FirstSyncDto>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -9445,6 +9474,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChannelsViewDto {
             self.network_id_hex.into_into_dart().into_dart(),
             self.default_chat_id_hex.into_into_dart().into_dart(),
             self.personal_chat_id_hex.into_into_dart().into_dart(),
+            self.waiting_for_marks.into_into_dart().into_dart(),
+            self.first_sync.into_into_dart().into_dart(),
             self.discord_me.into_into_dart().into_dart(),
             self.channels.into_into_dart().into_dart(),
             self.channel_alert.into_into_dart().into_dart(),
@@ -10469,6 +10500,23 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::voice::FilmWaitsDto>
     for crate::api::voice::FilmWaitsDto
 {
     fn into_into_dart(self) -> crate::api::voice::FilmWaitsDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FirstSyncDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.done.into_into_dart().into_dart(),
+            self.total.into_into_dart().into_dart(),
+            self.waiting.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FirstSyncDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FirstSyncDto> for crate::api::FirstSyncDto {
+    fn into_into_dart(self) -> crate::api::FirstSyncDto {
         self
     }
 }
@@ -12499,6 +12547,8 @@ impl SseEncode for crate::api::ChannelsViewDto {
         <String>::sse_encode(self.network_id_hex, serializer);
         <String>::sse_encode(self.default_chat_id_hex, serializer);
         <String>::sse_encode(self.personal_chat_id_hex, serializer);
+        <bool>::sse_encode(self.waiting_for_marks, serializer);
+        <Option<crate::api::FirstSyncDto>>::sse_encode(self.first_sync, serializer);
         <Option<String>>::sse_encode(self.discord_me, serializer);
         <Vec<crate::api::ChannelViewDto>>::sse_encode(self.channels, serializer);
         <Option<crate::api::AlertLevelDto>>::sse_encode(self.channel_alert, serializer);
@@ -13155,6 +13205,15 @@ impl SseEncode for crate::api::voice::FilmWaitsDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::FirstSyncDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.done, serializer);
+        <u32>::sse_encode(self.total, serializer);
+        <bool>::sse_encode(self.waiting, serializer);
     }
 }
 
@@ -14357,6 +14416,16 @@ impl SseEncode for Option<crate::api::voice::FilmWaitsDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::voice::FilmWaitsDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FirstSyncDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FirstSyncDto>::sse_encode(value, serializer);
         }
     }
 }

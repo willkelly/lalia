@@ -13,6 +13,13 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   func withdrawNotifications() { notifications?.detach() }
 
+  func presentWindow() {
+    guard (NSApp.delegate as? AppDelegate)?.leaving != true else { return }
+    if isMiniaturized { deminiaturize(nil) }
+    NSApp.activate()
+    makeKeyAndOrderFront(nil)
+  }
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     // As large as on the other systems, or as the space beside menu and Dock.
@@ -61,6 +68,15 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         #endif
         (NSApp.delegate as? AppDelegate)?.leaving = true
         self?.orderOut(nil)
+        result(nil)
+      case "raise":
+        self?.presentWindow()
+        // Activation is a request. If the browser kept focus, bounce once.
+        DispatchQueue.main.async { [weak self] in
+          if self?.isVisible == true && !NSApp.isActive {
+            NSApp.requestUserAttention(.informationalRequest)
+          }
+        }
         result(nil)
       case "show":
         #if LALIA_MAC_VOICE

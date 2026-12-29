@@ -153,11 +153,18 @@ void main() {
       final reason = '${use?.state}';
       // The whole name, so that its ending can be read.
       expect(find.text(_file.name), findsOneWidget, reason: reason);
+      if (use?.state == FileUseState.here) {
+        expectButtonName(
+          tester,
+          byId('message-file:$_chat:e1:0'),
+          'Download ${_file.name}',
+        );
+      }
       if (said != null) {
         expect(find.textContaining(said), findsOneWidget, reason: reason);
       }
       core.sent.clear();
-      await tester.tap(find.byTooltip(label));
+      await tester.tap(byHint(label));
       final (command, _) = core.sent.single;
       expect(command.op, op, reason: reason);
       expect(command.args['item'], 'e1');
@@ -167,7 +174,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('no longer read this chat'), findsOneWidget);
     core.sent.clear();
-    await tester.tap(find.byTooltip('Download'), warnIfMissed: false);
+    await tester.tap(byHint('Download'), warnIfMissed: false);
     expect(core.sent, isEmpty);
     for (final (path, folder, name, address) in [
       ('/home/a/b.pdf', '/home/a/', 'b.pdf', 'file:///home/a/'),
@@ -182,7 +189,7 @@ void main() {
     ]) {
       show([_use(FileUseState.saved, path: path)], rows: [row]);
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Show in folder'), findsOneWidget);
+      expect(byHint('Show in folder'), findsOneWidget);
       final opened = step(
         store.state,
         ShowSavedFile(store.state.core.fileUses!.single),
@@ -296,24 +303,24 @@ void main() {
     );
     show([_use(FileUseState.saving)], rows: [row]);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Choose another folder'), findsNothing);
+    expect(byHint('Choose another folder'), findsNothing);
     final size = tester.view.physicalSize;
     tester.view.physicalSize = const Size(320, 480);
     show([_use(FileUseState.notThere, reason: '/mnt/films')], rows: [row]);
     await tester.pumpAndSettle();
     for (final label in ['Try again', 'Choose another folder', 'Cancel']) {
-      final button = find.byTooltip(label);
+      final button = byHint(label);
       expect(button, findsOneWidget, reason: label);
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
       expect(button.hitTestable(), findsOneWidget, reason: label);
     }
-    expect(find.byTooltip('/mnt/films'), findsOneWidget);
+    expect(byHint('/mnt/films'), findsOneWidget);
     tester.view.physicalSize = size;
     show([_use(FileUseState.cannotSave, reason: 'No.')], rows: [row]);
     await tester.pumpAndSettle();
     core.sent.clear();
-    await tester.tap(find.byTooltip('Choose another folder'));
+    await tester.tap(byHint('Choose another folder'));
     await tester.pumpAndSettle();
     final path = find.bySemanticsIdentifier('save-elsewhere-path');
     final field = find.descendant(of: path, matching: find.byType(TextField));
@@ -328,7 +335,7 @@ void main() {
     store.dispatch(OpenMessage(_chat, null));
     await tester.pumpAndSettle();
     expect(find.text('Save here'), findsNothing);
-    await tester.tap(find.byTooltip('Choose another folder'));
+    await tester.tap(byHint('Choose another folder'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save here'));
     await tester.pumpAndSettle();
@@ -405,7 +412,7 @@ void main() {
     expect(store.state.canSubmit(_chat), isTrue);
 
     core.sent.clear();
-    await tester.tap(find.byTooltip('Remove'));
+    await tester.tap(byHint('Remove'));
     final (remove, removing) = core.sent.single;
     expect(remove.args, {'number': 7});
     // What was removed never leaves, also before the core has answered.

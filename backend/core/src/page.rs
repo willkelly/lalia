@@ -181,6 +181,19 @@ pub(crate) fn again(
     author: AuthorId,
     record: i64,
 ) -> Result<Option<Vec<Projection>>> {
+    let all = candidates(db, registry, chat, author, record)?;
+    Ok(all.filter(|all| all.iter().all(|one| one.number != Some(WHOLE))))
+}
+
+/// Include the placeholder for an unreadable page. It too can have
+/// lost a contest under the outer event before a store upgrade.
+pub(crate) fn candidates(
+    db: &Connection,
+    registry: &FeatureRegistry,
+    chat: AudienceId,
+    author: AuthorId,
+    record: i64,
+) -> Result<Option<Vec<Projection>>> {
     let Some(saved) = Record::read(db, record)? else {
         return Ok(None);
     };
@@ -204,8 +217,10 @@ pub(crate) fn again(
         hour,
         unavailable: saved.unavailable,
     };
-    let all = with(db, record, |read| spread(registry, &page, read))?;
-    Ok(all.filter(|all| all.iter().all(|one| one.number != Some(WHOLE))))
+    if saved.unavailable {
+        return Ok(Some(versions(registry, page)));
+    }
+    with(db, record, |read| spread(registry, &page, read))
 }
 
 /// The entry that stood for a whole page goes when its messages are here.
@@ -223,6 +238,13 @@ pub(crate) fn retire(
         return Ok(None);
     };
     let chat = one.input.chat;
+    // Only the messages have entry rows. Keep the envelope discoverable
+    // by its own signed event even when all its messages win.
+    let n = crate::sync::find(tx, chat, one.id)?.context("missing expanded page")?;
+    tx.execute(
+        "UPDATE sync_records SET displaced=2 WHERE record_no=? AND displaced IS NOT 2",
+        [n],
+    )?;
     let old = tx
         .prepare(
             // CROSS keeps the record first: the other way round reads the whole chat.
@@ -312,6 +334,8 @@ impl crate::CoreStore {
             self.sync.can_write(chat, device) && crate::changes::is_readable(&tx, chat)?,
             "no access"
         );
+        ensure!(!crate::sync::erasing(&tx, chat)?, "preparing chat");
+        ensure!(!self.sync.erased(&tx, chat, device, event)?, "deleted page");
         let mut messages = Vec::new();
         let mut newest = None;
         let mut sequence = next_own(&tx, chat, device)?;
@@ -319,7 +343,7 @@ impl crate::CoreStore {
             let here = tx
                 .prepare("SELECT 1 FROM entries INDEXED BY idx_entries_event WHERE chat=(SELECT short FROM names WHERE id=?1) AND device=(SELECT short FROM names WHERE id=?2) AND substr(event,4,5)=substr(?3,4,5) AND event=?3 AND mark=0")?
                 .exists([&chat.as_bytes()[..], device.as_bytes(), event.as_bytes()])?;
-            if here {
+            if here || self.sync.erased(&tx, chat, device, *event)? {
                 continue;
             }
             // It must be read here before it is signed, as for a command.
@@ -390,6 +414,32 @@ pub(crate) fn numbers(db: &Connection, record: i64) -> Result<Vec<u64>> {
         Err(_) => Vec::new(),
     })?;
     Ok(found.unwrap_or_default())
+}
+
+/// The message addresses in an expanded page. A damaged original cannot
+/// supply them; only then must we look through its signer's projections.
+pub(crate) fn children(
+    db: &Connection,
+    chat: AudienceId,
+    signer: DeviceId,
+    record: i64,
+) -> Result<Vec<EventId>> {
+    if let Some(Some(events)) = with(db, record, |read| {
+        read.as_ref()
+            .ok()
+            .map(|messages| messages.iter().map(|m| m.event).collect())
+    })? {
+        return Ok(events);
+    }
+    let mut rows = db.prepare(
+        "SELECT event FROM entries WHERE chat=(SELECT short FROM names WHERE id=?)
+           AND device=(SELECT short FROM names WHERE id=?) AND record=? AND number>0 AND mark=0",
+    )?;
+    Ok(rows
+        .query_map(params![chat.as_bytes(), signer.as_bytes(), record], |r| {
+            r.get(0).map(EventId::from_bytes)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Only for a page whose key this device has, so whose record was admitted.

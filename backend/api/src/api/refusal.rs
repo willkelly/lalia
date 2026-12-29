@@ -28,6 +28,7 @@ pub(super) fn command<R: Reason>(refusal: &CommandRefusal<R>) -> (Kind, String) 
         }
         C::NoAccess => (Kind::NoAccess, "You do not have access to this chat."),
         C::NotFound => (Kind::NotFound, "This message is not on this device."),
+        C::Deleted => (Kind::NotFound, "This was deleted."),
         C::Conflict(_) => (Kind::Conflict, "This was already saved with other content."),
         C::RecordTooLarge(_) => (Kind::TooLarge, "This is too large to send."),
         C::FromFuture { .. } | C::BaseGone { .. } | C::FingerprintMismatch => (
@@ -119,6 +120,7 @@ mod tests {
             C::NoAccess,
             C::NotOpenYet { done: 1, total: 2 },
             C::NotFound,
+            C::Deleted,
             C::StampOverflow,
             C::Failed,
             C::Conflict(None),

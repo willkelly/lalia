@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'hint.dart';
 import 'klipy.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -146,10 +147,10 @@ class _PickerState extends State<_Picker> {
             decoration: InputDecoration(
               hintText: 'Search KLIPY',
               isDense: true,
-              suffixIcon: IconButton(
-                tooltip: 'Search GIFs',
-                onPressed: enabled ? () => setState(_search) : null,
-                icon: const Icon(Icons.search),
+              suffixIcon: Hint.button(
+                'Search GIFs',
+                const Icon(Icons.search),
+                enabled ? () => setState(_search) : null,
               ),
             ),
           ),

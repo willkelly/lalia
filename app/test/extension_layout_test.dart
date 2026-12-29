@@ -247,7 +247,7 @@ Future<void> _pane(
   final s = store.state;
   expect(s.activeChat, _key);
   expect(s.name(_key), 'list');
-  expect(find.byTooltip('Extension by 93b6c2cd…'), findsOneWidget);
+  expect(byHint('Extension by 93b6c2cd…'), findsOneWidget);
   expect(s.comesBack(_key), isTrue);
   expect(s.page('extension:bad:list:home'), isNull);
   expect(s.visibleItems.length, width == 320 ? 1 : 2);
@@ -357,7 +357,7 @@ Future<void> _pane(
     expect(bridge.actions, hasLength(4));
   }
   await type('é' * 513);
-  await tester.tap(find.byTooltip('Add item'));
+  await tester.tap(byHint('Add item'));
   await tester.pump();
   expect(find.textContaining('Too long.'), findsOneWidget);
   expect(find.text('é' * 513), findsOneWidget);
@@ -640,7 +640,7 @@ Future<void> _pane(
   final shown = revision;
   await publish();
   bridge.actionFailure = ExtensionFailureDto.changed;
-  await tester.tap(find.byTooltip('Add item'));
+  await tester.tap(byHint('Add item'));
   await tester.pumpAndSettle();
   expect(bridge.actions, hasLength(9));
   expect(bridge.actions.last.revision, BigInt.from(shown));
@@ -649,7 +649,7 @@ Future<void> _pane(
   expect(find.text('This changed just now. Look again.'), findsOneWidget);
   expect(find.text('Milk'), findsOneWidget);
   bridge.actionFailure = null;
-  await tester.tap(find.byTooltip('Add item'));
+  await tester.tap(byHint('Add item'));
   await tester.pumpAndSettle();
   expect(find.text('This changed just now. Look again.'), findsNothing);
   expect(find.text('Milk'), findsNothing);
@@ -682,7 +682,7 @@ Future<void> _check(
     bytes: 42,
   );
   const label = 'Marked by cinema';
-  final marks = find.byTooltip(label);
+  final marks = byHint(label);
   expect(marks, findsNothing);
   expect(find.bySemanticsLabel(label), findsNothing);
   final lines = [for (final row in rows) byId(ident('msg', row.chat, row.id))];
@@ -696,7 +696,7 @@ Future<void> _check(
   ];
 
   // The author shares the body column only when stacked above the text.
-  final author = find.byTooltip(store.state.memberName(rows.last.author));
+  final author = byHint(store.state.memberName(rows.last.author));
   expect(find.descendant(of: lines.last, matching: author), findsOneWidget);
   expect(
     find.descendant(of: body(lines.last), matching: author),

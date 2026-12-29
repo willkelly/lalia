@@ -9,6 +9,9 @@ use crate::wire::{SignedEnvelope, WireError};
 
 pub const DOMAIN_ENTRY: &str = "lalia/entry/v1";
 
+mod erase;
+pub use erase::Erase;
+
 /// One list gives each label its variant and its wire tag.
 macro_rules! feature_labels {
     ($($name:ident = $tag:literal,)+) => {
@@ -113,6 +116,9 @@ pub struct EncryptedEntryBody {
     pub hour: Option<i64>,
     // Key 11 is reserved for the records that a page replaces
     // (`doc/design/pages.md`). Never give it to anything else.
+    /// Presence alone, even a malformed value, protects this original.
+    #[n(12)]
+    pub erase: Erase,
 }
 
 pub fn sign_encrypted_entry(

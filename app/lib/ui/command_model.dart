@@ -246,6 +246,7 @@ void _submitChat(
           polls: s.core.polls,
         ),
         commandHelp: true,
+        showChatKeys: topic == null,
       );
       c.edit((text: '', quote: c.quote, base: 0, extent: 0));
       return;

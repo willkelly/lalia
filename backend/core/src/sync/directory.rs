@@ -5,7 +5,7 @@ use lalia_proto::ids::{AudienceId, EntryHash};
 use lalia_proto::sync::{Fingerprint, Key, Range, Set};
 use rusqlite::{OptionalExtension, params};
 
-use super::{Damaged, Read, Target};
+use super::{Damaged, Read, Target, erasing};
 
 const K: usize = 1_000;
 // Strictly above every possible key, including the all-ones id.
@@ -327,6 +327,7 @@ pub(super) fn change(
 
 impl Read<'_> {
     pub fn fingerprint(&self, a: AudienceId, range: Range) -> Result<Fingerprint> {
+        ensure!(!erasing(self.db, a)?, "preparing chat");
         self.directory(a, range.set()).fingerprint(range)
     }
 
@@ -347,6 +348,7 @@ impl Read<'_> {
         before: Option<Key>,
         limit: usize,
     ) -> Result<Vec<(Key, i64)>> {
+        ensure!(!erasing(self.db, a)?, "preparing chat");
         ensure!(
             (1..=K).contains(&limit) && before.is_none_or(|k| range.contains(k)),
             "invalid key page"

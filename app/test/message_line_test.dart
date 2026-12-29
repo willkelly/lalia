@@ -1147,8 +1147,8 @@ void main() {
         tester.widget<Text>(nick).style!.color,
         own ? Lalia.accent : nickColor(theirs),
       );
-      expect(find.byTooltip(e.key), findsNothing);
-      expect(find.byTooltip(store.state.memberName(e.key)), findsWidgets);
+      expect(byHint(e.key), findsNothing);
+      expect(byHint(store.state.memberName(e.key)), findsWidgets);
     }
   });
 

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/core.dart';
@@ -66,7 +67,7 @@ class _Outside implements SignInPort {
   bool other = false;
   Core? _core;
   Uri? page;
-  int raises = 0;
+  Future<void> Function()? raise;
   _Browser? browser;
 
   /// Of the last request to join, and the folder that it came from.
@@ -158,7 +159,7 @@ class _Outside implements SignInPort {
 
   @override
   Future<void> bringToFront() async {
-    raises++;
+    await raise?.call();
   }
 
   @override
@@ -1002,12 +1003,22 @@ void main() {
 
   test('only a current browser answer brings Lalia back, once', () async {
     HttpOverrides.global = null;
+    const window = MethodChannel('lalia/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(window, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
     for (final end in ['code', 'error', 'close', 'cancel']) {
+      calls.clear();
       final real = SignInIo(
         environment: const {},
         service: 'https://example.org',
       );
-      final port = _Outside(real, SignInService());
+      final port = _Outside(real, SignInService())..raise = real.bringToFront;
       final signIn = SignIn(port, onJoined: (_) => fail('unexpected join'));
       final client = HttpClient();
       try {
@@ -1020,12 +1031,16 @@ void main() {
             if (end == 'code') 'code': 'c' * 43 else 'error': 'needs_role',
           });
           final response = await (await client.getUrl(back)).close();
-          await response.drain<void>();
+          final body = await utf8.decoder.bind(response).join();
+          expect(
+            body.contains('You can go back to Lalia now.'),
+            state == asked['state'],
+          );
           return response.statusCode;
         }
 
         expect(await send('wrong'), 400);
-        expect(port.raises, 0);
+        expect(calls, isEmpty);
         if (end == 'close') {
           await signIn.close();
         } else if (end == 'cancel') {
@@ -1035,7 +1050,7 @@ void main() {
         }
         await signIn.ended;
         final answered = end == 'code' || end == 'error';
-        expect(port.raises, answered ? 1 : 0, reason: end);
+        expect(calls, [if (answered) 'raise'], reason: end);
         if (end == 'code') expect(port.refused, 'expired');
         if (end == 'error') {
           expect(signIn.state.value.text, _refusals['needs_role']);

@@ -6,6 +6,7 @@ import 'file_card.dart';
 import 'desktop_files.dart' show PathChoice;
 import 'file_view.dart';
 import 'general_watch.dart' show deviceLabels;
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
@@ -88,10 +89,10 @@ class FolderScreen extends StatelessWidget {
         : () => store.dispatch(FolderNavigate(dialog, FolderPanel.choose));
     if (MediaQuery.sizeOf(context).width <
         24 * MediaQuery.textScalerOf(context).scale(15)) {
-      return IconButton(
-        tooltip: 'Share folder',
-        onPressed: press,
-        icon: const Glyph(Icons.create_new_folder_outlined, size: 18),
+      return Hint.button(
+        'Share folder',
+        const Glyph(Icons.create_new_folder_outlined, size: 18),
+        press,
       );
     }
     return TextButton.icon(
@@ -482,8 +483,8 @@ class FolderScreen extends StatelessWidget {
         FolderScanPhase.verify =>
           '${_files(scan.count)} · ${_bytes(scan.bytes)} prepared',
       }),
-      Tooltip(
-        message: _isolate(location),
+      Hint(
+        _isolate(location),
         excludeFromSemantics: true,
         child: Text(
           _isolate(short),
@@ -883,10 +884,10 @@ class FolderScreen extends StatelessWidget {
       identifier: ident('folder-download', share.sender, prefix),
       container: true,
       child: icon
-          ? IconButton(
-              tooltip: 'Download $title · ${_owner(share.sender)}',
-              onPressed: press,
-              icon: const Glyph(Icons.download_outlined, size: 20),
+          ? Hint.button(
+              'Download $title · ${_owner(share.sender)}',
+              const Glyph(Icons.download_outlined, size: 20),
+              press,
             )
           : OutlinedButton(
               onPressed: press,
@@ -939,17 +940,21 @@ class FolderScreen extends StatelessWidget {
                   if (page.prefix.isEmpty && !view.supportsSync)
                     _go('Save folder as…', FolderPanel.destination)
                   else if (page.prefix.isEmpty && !waiting)
-                    PopupMenuButton<void>(
-                      icon: const Glyph(Icons.more_horiz, size: 18),
-                      tooltip: 'More folder actions',
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          onTap: () => store.dispatch(
-                            FolderNavigate(dialog, FolderPanel.destination),
+                    Hint.menu(
+                      'More folder actions',
+                      const Glyph(Icons.more_horiz, size: 18),
+                      (icon) => PopupMenuButton<void>(
+                        tooltip: '',
+                        icon: icon,
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            onTap: () => store.dispatch(
+                              FolderNavigate(dialog, FolderPanel.destination),
+                            ),
+                            child: const Text('Save folder as…'),
                           ),
-                          child: const Text('Save folder as…'),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -1020,31 +1025,35 @@ class FolderScreen extends StatelessWidget {
           ),
         ),
         if (saved) ...[
-          IconButton(
-            tooltip: 'Open $name',
-            icon: const Glyph(Icons.open_in_new, size: 18),
-            onPressed: () => store.dispatch(OpenFolderCopy(dialog, entry)),
+          Hint.button(
+            'Open $name',
+            const Glyph(Icons.open_in_new, size: 18),
+            () => store.dispatch(OpenFolderCopy(dialog, entry)),
           ),
-          PopupMenuButton<void>(
-            tooltip: 'More actions for $name',
-            icon: const Glyph(Icons.more_horiz, size: 18),
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                onTap: () =>
-                    store.dispatch(OpenFolderCopy(dialog, entry, reveal: true)),
-                child: const Text('Show in folder'),
-              ),
-            ],
+          Hint.menu(
+            'More actions for $name',
+            const Glyph(Icons.more_horiz, size: 18),
+            (icon) => PopupMenuButton<void>(
+              tooltip: '',
+              icon: icon,
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  onTap: () => store.dispatch(
+                    OpenFolderCopy(dialog, entry, reveal: true),
+                  ),
+                  child: const Text('Show in folder'),
+                ),
+              ],
+            ),
           ),
         ] else if (view.save == null && !waiting && view.problem == null)
           Semantics(
             identifier: ident('folder-download', share.sender, path),
             container: true,
-            child: IconButton(
-              tooltip: 'Download $name',
-              onPressed: () =>
-                  store.dispatch(DownloadSelection(dialog, view, [entry])),
-              icon: const Glyph(Icons.download_outlined, size: 20),
+            child: Hint.button(
+              'Download $name',
+              const Glyph(Icons.download_outlined, size: 20),
+              () => store.dispatch(DownloadSelection(dialog, view, [entry])),
             ),
           ),
       ],

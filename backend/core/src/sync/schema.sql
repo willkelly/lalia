@@ -8,14 +8,16 @@
 -- would then name another one.
 -- A record is saved once: its bytes in raw, or proof and body (original.rs).
 -- An own one keeps raw until another device has it.
--- Keep these three last and use a rowid tree: metadata reads need no overflow pages.
+-- Keep proof/body/raw after the common metadata in this rowid tree:
+-- reading that metadata needs no overflow pages. Form 9 appends two
+-- flags in the same order as ALTER TABLE on an existing store.
 CREATE TABLE IF NOT EXISTS sync_records (
     record_no INTEGER PRIMARY KEY AUTOINCREMENT, a INTEGER NOT NULL, id BLOB NOT NULL, signer INTEGER NOT NULL, kind INTEGER NOT NULL,
     damage BLOB,
     event BLOB, author_seq INTEGER, hour INTEGER, sender INTEGER, key_id INTEGER, recipient INTEGER,
     status INTEGER NOT NULL, unavailable INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL, charge INTEGER NOT NULL, own INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
-    seq INTEGER, origin INTEGER, proof BLOB, body BLOB, raw BLOB,
+    seq INTEGER, origin INTEGER, proof BLOB, body BLOB, raw BLOB, has_erase INTEGER, displaced INTEGER,
     CHECK((raw IS NULL)=(body IS NOT NULL) AND (body IS NULL)=(proof IS NULL))
 );
 -- Six bytes of a hash name nearly always one record. Readers compare the rest.
@@ -29,7 +31,19 @@ CREATE INDEX IF NOT EXISTS sync_damaged ON sync_records(a) WHERE damage IS NOT N
 CREATE INDEX IF NOT EXISTS sync_recheck ON sync_records(a,signer,id) WHERE status>1;
 -- Scan backwards, including the rowid (record_no) at the end of each hour.
 CREATE INDEX IF NOT EXISTS sync_recent ON sync_records(a,signer,hour) WHERE status>1;
-CREATE INDEX IF NOT EXISTS sync_held ON sync_records(a,signer,event,author_seq DESC,id) WHERE status=2;
+-- The other half of idx_entries_event: versions without an entry under
+-- their own event. displaced=1 for a loser, 2 for an expanded page.
+CREATE INDEX IF NOT EXISTS sync_other_versions ON sync_records(a,signer,event)
+    WHERE kind=0 AND (status>1 OR damage IS NOT NULL OR displaced IS NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_erased (
+    a INTEGER NOT NULL, device INTEGER NOT NULL, event BLOB NOT NULL, member INTEGER NOT NULL,
+    pending INTEGER, edits INTEGER,
+    PRIMARY KEY(a,device,event,member)
+) WITHOUT ROWID;
+-- Empty except while a large erase is in progress.
+CREATE INDEX IF NOT EXISTS sync_erasing ON sync_erased(a,device,event) WHERE pending=1;
+-- Last entry checked for a concurrent own edit, only while work is due.
+CREATE INDEX IF NOT EXISTS sync_leftovers ON sync_erased(a,device,event) WHERE edits IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_key_wait ON sync_records(a,sender,key_id,id) WHERE status=3;
 CREATE INDEX IF NOT EXISTS sync_wraps ON sync_records(a,sender,key_id,id) WHERE kind=1;
 CREATE INDEX IF NOT EXISTS sync_wrap_page ON sync_records(a,sender,id) WHERE kind=1;
@@ -93,7 +107,8 @@ CREATE TABLE IF NOT EXISTS sync_installed (
 -- Missing scope components use empty blobs, never NULL in a uniqueness key.
 -- Proof jobs carry immutable qualifying facts, recounts carry partial totals.
 -- JobKind: 0 enumerate, 1 inclusion, 2 recount, 3 recheck, 4 wraps, 5 seals,
--- 6 proof, 7 share. A share with n=1 replaces a lost wrap, and no session
+-- 6 proof, 7 share, 8 erase, 9 inspect whole originals on upgrade, 10 leftover edits.
+-- A share with n=1 replaces a lost wrap, and no session
 -- of A opens before it ends. meta.sync_generation survives deleting any job.
 -- Newest-first rechecks keep the id cursor empty for older readers. n is the
 -- last record_no and bytes is its distance in hours from Hour::MAX.

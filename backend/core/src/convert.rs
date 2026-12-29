@@ -111,6 +111,11 @@ pub fn convert(
     store.wakes.commit(tx)?;
     step("Compare it with the old one.")?;
     let records = compare(&store.conn)?;
+    // The next ordinary open has the roster and the registered features.
+    // Inspect the whole originals there, after comparing every old byte.
+    store
+        .conn
+        .execute("INSERT INTO meta(k,v) VALUES('inspect_erases',X'00')", [])?;
     store.conn.raw().flush_prepared_statement_cache();
     store.conn.raw().execute_batch("DETACH old")?;
     store.release_writer()?;

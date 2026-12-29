@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/core/protocol.dart' show Row;
+import 'package:lalia/core/frb_core.dart' show FrbAdapterState;
+import 'package:lalia/core/protocol.dart' show FileUse, Row;
 import 'package:lalia/ui/ident.dart';
 
 import 'app.dart';
@@ -80,6 +81,7 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
     deed: (w, d, press) async {
       final on = w.pick(_spoilers(d, open: !open));
       final text = d.held.text(on.line)!, asked = [...d.core.asked];
+      final frame = d.core.inner.adapterState;
       w.note(
         '${d.name}: ${open ? 'open' : 'hide'} spoiler ${on.which + 1} of '
         '"$text"${key == null ? '' : ' by ${key.debugName}'}',
@@ -91,12 +93,15 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
         which: open ? {...before, on.which} : before.difference({on.which}),
       );
       await w.quiet();
+      final changes = d.core.asked.length == asked.length
+          ? ''
+          : _changes(frame, d.core.inner.adapterState);
       expect(
         d.core.asked,
         asked,
         reason:
             'nobody else hears that a spoiler is turned; '
-            'extra calls: ${d.core.asked.skip(asked.length).join(', ')}',
+            'extra calls: ${d.core.asked.skip(asked.length).join(', ')}$changes',
       );
       expect(
         w.tester.getSemantics(button(d as Windowed, on)).label,
@@ -104,6 +109,39 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
       );
     },
   );
+}
+
+/// Compare only on failure. The wire form omits unread counts and file uses.
+String _changes(FrbAdapterState before, FrbAdapterState after) {
+  Map<String, Object?> fields(FrbAdapterState frame) {
+    final s = frame.lastSnapshot;
+    return {
+      ...(s.toJson()..remove('rows')),
+      'unread': {for (final c in s.chats) c.id: c.unread},
+      'file uses': [
+        for (final f in s.fileUses ?? const <FileUse>[])
+          (f.chat, f.item, f.part, f.state, f.done, f.reason),
+      ],
+      // Report placement and delivery without repeating the message bodies.
+      for (final w in frame.windows.entries)
+        for (final item in w.value.items)
+          '${w.key} ${item.head.id}': (
+            place: item.head.place,
+            changed: item.head.changed,
+            unread: item.head.unread,
+            delivered: item.head.delivered,
+          ),
+    };
+  }
+
+  final a = fields(before), b = fields(after);
+  final changes = [
+    for (final k in {...a.keys, ...b.keys})
+      if (a.containsKey(k) != b.containsKey(k) ||
+          !equals(a[k]).matches(b[k], {}))
+        '$k: ${a[k]} → ${b[k]}',
+  ];
+  return changes.isEmpty ? '\nNo frame change' : '\n${changes.join('\n')}';
 }
 
 /// The app leaves the keyboard on a button only if a key moved it there.

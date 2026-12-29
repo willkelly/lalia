@@ -243,7 +243,7 @@ void main() {
     ]);
     final dialog = byId('dialog');
     Finder close(String chat) =>
-        find.descendant(of: dialog, matching: find.byTooltip('Close $chat'));
+        find.descendant(of: dialog, matching: byHint('Close $chat'));
     for (final id in ['#general', '#music']) {
       await tester.tap(close(id));
       await tester.pumpAndSettle();
@@ -332,7 +332,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: byId('move:#general'),
-        matching: find.byTooltip('Move column'),
+        matching: byHint('Move column'),
       ),
     );
     await tester.pumpAndSettle();
@@ -354,7 +354,7 @@ void main() {
     await tester.tap(
       find.descendant(
         of: byId('move:#design'),
-        matching: find.byTooltip('Move column'),
+        matching: byHint('Move column'),
       ),
     );
     await tester.pumpAndSettle();
@@ -673,7 +673,7 @@ void main() {
       expect(spaceShown(tester), 'A long name for the first of the spaces');
       expect(tester.takeException(), isNull);
       checkScreen(tester, store.state, 'long name');
-      await tester.tap(find.byTooltip('Overview').first);
+      await tester.tap(byHint('Overview').first);
       await tester.pump();
       expect(tester.takeException(), isNull);
       // The card furthest away, in a row below.

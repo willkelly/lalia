@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'hint.dart';
 import 'model.dart' show Presence;
 import 'theme.dart';
 
@@ -39,8 +40,8 @@ class PersonRow extends StatelessWidget {
               ? null
               : Align(
                   alignment: numbered ? Alignment.center : Alignment.centerLeft,
-                  child: Tooltip(
-                    message: link.label,
+                  child: Hint(
+                    link.label,
                     excludeFromSemantics: true,
                     child: Dot(link.connected ? Lalia.online : Lalia.textFaint),
                   ),

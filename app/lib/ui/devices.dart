@@ -58,12 +58,24 @@ class DevicesBar extends StatelessWidget {
       ]);
     }
     final notice = state.notice;
-    if (notice == null) return const SizedBox();
+    final core = store.state.core;
+    final waiting = state.readNotice(core.waitingForMarks);
+    if (notice == null && waiting == null) {
+      final line = state.channelNotice(core.firstSync);
+      if (line == null) return const SizedBox();
+      return noticeBar([
+        Text(line),
+        TextButton(
+          onPressed: devices.channelsLater,
+          child: const Text('Later'),
+        ),
+      ]);
+    }
     final asks = state.questions
         .where((d) => !state.later.contains(d.id))
         .firstOrNull;
     return noticeBar([
-      Text(notice),
+      Text(notice ?? waiting!),
       if (asks != null) ...[
         const Text(
           'It can read the channels. Private chats and settings stay closed '
@@ -75,7 +87,8 @@ class DevicesBar extends StatelessWidget {
           onPressed: () => store.dispatch(const OpenNetworkSetup()),
           child: const Text('Your devices'),
         ),
-      TextButton(onPressed: devices.later, child: const Text('Later')),
+      if (notice != null)
+        TextButton(onPressed: devices.later, child: const Text('Later')),
     ]);
   }
 }

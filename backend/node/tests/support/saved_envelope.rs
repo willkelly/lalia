@@ -101,6 +101,7 @@ impl Writer {
             author_seq: seq,
             stream_id: Some(self.stream),
             hour: None,
+            erase: Default::default(),
         };
         let envelope = sign_encrypted_entry(&self.signer, &body).unwrap();
         AcceptedEntryWrite { envelope }

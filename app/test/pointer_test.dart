@@ -202,8 +202,6 @@ void main() {
       expect(store.state.conv(chat).draft, 'typed $n', reason: what);
     }
 
-    Finder button(String tooltip) =>
-        find.byWidgetPredicate((w) => w is IconButton && w.tooltip == tooltip);
     await check('the open conversation\'s row', byId('chat:#general'));
     await check('a reaction', byId('reaction:#general:m1:$emoji'));
     await check('More channels', byId('more'));
@@ -239,7 +237,7 @@ void main() {
     await check('a divider', find.byType(StackDivider));
     await check('another item', find.text('Start the conversation'));
     expect(store.state.activeChat, '#dev');
-    await check('Close of another item', button('Close #general'));
+    await check('Close of another item', byHint('Close #general'));
     handle.dispose();
   });
 
@@ -393,7 +391,7 @@ void main() {
     await press(tester, action('verify'));
     expect(store.state.dialog, isA<FileDemoDialog>());
     check('nothing to check', [], shown: ['dialog']);
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
     check('the way to the account', ['account']);
     await press(tester, 'account');
@@ -425,7 +423,7 @@ void main() {
     await tester.pumpAndSettle();
     await press(tester, 'account-check');
     check('a failure said', ['account-dismiss'], shown: ['account-error']);
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
 
     // A paired peer saves a copy where the person says.
@@ -447,7 +445,7 @@ void main() {
       ['file-export-save'],
       shown: ['file-export-path'],
     );
-    await tester.tap(find.byTooltip('Close'));
+    await tester.tap(byHint('Close'));
     await tester.pumpAndSettle();
     // And is asked for the path of a file of this device to share.
     check('a composer with a file to attach', ['attach:#dev']);
@@ -533,7 +531,7 @@ void main() {
       await clickButton(tester, action(op));
       expect(store.state.dialog, isA<FileDemoDialog>(), reason: op);
       expect(typingGoesTo(tester, '#dev'), isFalse, reason: op);
-      await click(tester, find.byTooltip('Close'));
+      await click(tester, byHint('Close'));
       await tester.pumpAndSettle();
       types('$op closed');
     }
@@ -639,7 +637,7 @@ void main() {
     expect(tester.widget<TextField>(code).focusNode!.hasPrimaryFocus, isFalse);
     expect(store.state.dialog, isA<AccountDialog>());
 
-    await click(tester, find.byTooltip('Close'));
+    await click(tester, byHint('Close'));
     await tester.pumpAndSettle();
     expect(store.state.dialog, isNull);
     expect(typingGoesTo(tester, '#general'), isTrue);
@@ -722,11 +720,11 @@ void main() {
     final before = open(store.state);
     expect(before, ['#general', '#dev']);
     final row = tester.getCenter(byId('chat:#music'));
-    final close = tester.getCenter(find.byTooltip('Close #dev'));
+    final close = tester.getCenter(byHint('Close #dev'));
 
     for (final dialog in ['Overview', 'Quick switcher']) {
       for (final under in [row, close]) {
-        await tester.tap(find.byTooltip(dialog));
+        await tester.tap(byHint(dialog));
         await tester.pump();
         expect(byId('dialog'), findsOneWidget, reason: dialog);
         await tester.tapAt(under);
@@ -756,11 +754,11 @@ void main() {
     await tester.pump();
     final before = open(store.state);
     expect(before, ['#general', '#dev']);
-    final close = tester.getCenter(find.byTooltip('Close #general'));
-    final overview = tester.getCenter(find.byTooltip('Overview'));
+    final close = tester.getCenter(byHint('Close #general'));
+    final overview = tester.getCenter(byHint('Overview'));
 
     for (final under in [close, overview]) {
-      await tester.tap(find.byTooltip('Conversations'));
+      await tester.tap(byHint('Conversations'));
       await tester.pump();
       expect(store.state.drawerOpen, isTrue);
       expect(byId('sidebar'), findsOneWidget);
@@ -777,7 +775,7 @@ void main() {
 
   testWidgets('clicking a picker row opens that conversation', (tester) async {
     final store = await pumpApp(tester);
-    await tester.tap(find.byTooltip('Quick switcher'));
+    await tester.tap(byHint('Quick switcher'));
     await tester.pump();
     await tester.enterText(
       find.descendant(
@@ -807,7 +805,7 @@ void main() {
     await tester.pump();
     expect(store.state.activeChat, '#general');
 
-    await tester.tap(find.byTooltip('Overview'));
+    await tester.tap(byHint('Overview'));
     await tester.pump();
     await tester.tap(byId('overview:#dev'));
     await tester.pump();
@@ -821,7 +819,7 @@ void main() {
     );
 
     // The card of the pane already in use just closes the dialog.
-    await tester.tap(find.byTooltip('Overview'));
+    await tester.tap(byHint('Overview'));
     await tester.pump();
     await tester.tap(byId('overview:#dev'));
     await tester.pump();
@@ -889,15 +887,15 @@ void main() {
     await tester.tap(pane('#general'));
     await tester.pump();
     expect(store.state.activeChat, '#general');
-    expect(find.byTooltip('Cancel reply'), findsNothing);
+    expect(byHint('Cancel reply'), findsNothing);
     await tester.tap(pane('#dev'));
     await tester.pumpAndSettle();
     expect(find.text('Replying to mira: who is in?'), findsOneWidget);
-    await tester.tap(find.byTooltip('Cancel reply'));
+    await tester.tap(byHint('Cancel reply'));
     await tester.pump();
     expect(byId('quote:#dev'), findsNothing);
     expect(find.textContaining('Replying to'), findsNothing);
-    expect(find.byTooltip('Cancel reply'), findsNothing);
+    expect(byHint('Cancel reply'), findsNothing);
 
     await tester.tap(composer('#dev'));
     await tester.pump();

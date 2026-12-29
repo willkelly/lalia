@@ -364,7 +364,7 @@ class _History {
   Future<void> _together() async {
     final button = byId('film-together');
     if (button.evaluate().isEmpty) {
-      await tester.tap(find.byTooltip('Speed, volume and more'));
+      await tester.tap(byHint('Speed, volume and more'));
       await tester.pumpAndSettle();
       // The row in the chat can say it too.
       await tester.tap(
@@ -879,7 +879,7 @@ class _History {
             final may = moves, speed = tc.draw(sampled(filmSpeeds));
             // The volume in it is always mine.
             final opens =
-                may || find.byTooltip('Speed and volume').evaluate().isNotEmpty;
+                may || byHint('Speed and volume').evaluate().isNotEmpty;
             await tester.tap(byId('film-speed'), warnIfMissed: false);
             await tester.pump();
             await pass(400);
@@ -1161,7 +1161,7 @@ class _History {
         expect(runner.decks, isEmpty, reason: after);
       } else if (film!.surface != null) {
         // In a narrow pane it is in the menu.
-        final menu = find.byTooltip('Speed, volume and more').evaluate();
+        final menu = byHint('Speed, volume and more').evaluate();
         expect(
           find.descendant(
             of: byId('film-together'),
@@ -1233,14 +1233,10 @@ class _History {
     }
 
     for (final words in ['Back to the others', 'Pause for me']) {
-      await seen(find.byTooltip(words), words == mine, inBar: true);
+      await seen(byHint(words), words == mine, inBar: true);
     }
     for (final words in ['Pause for everyone', 'Play for everyone']) {
-      await seen(
-        find.byTooltip(words),
-        words.startsWith('Pause') == runs,
-        inBar: true,
-      );
+      await seen(byHint(words), words.startsWith('Pause') == runs, inBar: true);
     }
     Future<void> caught(String words) async {
       if (catching == null) return;

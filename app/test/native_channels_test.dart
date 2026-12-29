@@ -463,7 +463,7 @@ void main() {
         await tester.pumpAndSettle();
         tester.testTextInput.enterText(' #1 fans of General ');
         await tester.pump();
-        await click(tester, find.byTooltip('Save name'));
+        await click(tester, byHint('Save name'));
         final sent = wire.ops('rename_channel').single;
         expect(sent['chat'], '#general');
         expect(sent['from'], 'General');
@@ -895,10 +895,7 @@ void main() {
         find.text('Conversation unavailable. Your draft stays here.'),
         findsOneWidget,
       );
-      expect(
-        find.byTooltip('Conversation unavailable. Draft only.'),
-        findsOneWidget,
-      );
+      expect(byHint('Conversation unavailable. Draft only.'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       expect(wire.ops('submit'), isEmpty);
       expect(store.state.conv(_id).draft, 'local only');

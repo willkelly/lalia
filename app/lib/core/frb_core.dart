@@ -795,6 +795,9 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
           ],
         },
         'channel_alert': dto.channelAlert?.name,
+        if (dto.waitingForMarks) 'waiting_for_marks': true,
+        if (dto.firstSync case final sync?)
+          'first_sync': [sync.done, sync.total, sync.waiting],
         'edited_messages': {
           for (final MapEntry(key: address, value: window) in windows.entries)
             if (address.feature == FeatureDto.chat && address.item != null)

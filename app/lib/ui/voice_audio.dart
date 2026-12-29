@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/voice.dart' show VoiceEffect;
 import '../core/voice_runner.dart';
+import 'hint.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph;
 import 'theme.dart';
@@ -202,10 +203,10 @@ class _VoiceAudioState extends State<VoiceAudio> {
         onClose: () {
           if (mounted) setState(() => _choice = _devices?.current);
         },
-        button: (toggle, _) => IconButton(
-          tooltip: 'Audio',
-          onPressed: _applying ? null : toggle,
-          icon: const Glyph(Icons.speaker_outlined, size: 20),
+        button: (toggle, _) => Hint.button(
+          'Audio',
+          const Glyph(Icons.speaker_outlined, size: 20),
+          _applying ? null : toggle,
         ),
         children: [_options(devices, choice)],
       ),

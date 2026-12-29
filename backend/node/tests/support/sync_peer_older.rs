@@ -197,6 +197,94 @@ fn admit_later(db: &mut CoreStore, chats: &[AudienceId]) {
 }
 
 #[test]
+fn first_sync_finishes_with_a_held_seal_damage_or_a_newer_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first.sqlite");
+    let core = CoreConfig::persistent(&path, ops());
+    let mut db = store::open(core.clone());
+    let chats = [1, 2, 3].map(seed_aud);
+    let [held, broken, newer] = chats;
+    let roster = TestRosterBuilder::new(store::config().network, 250)
+        .member(1, Role::Founder, true)
+        .device(1, 1, true)
+        .member(2, Role::Member, true)
+        .device(2, 2, true)
+        .member(3, Role::Member, true)
+        .device(3, 3, true)
+        .audience(held, AudienceKind::Channel, &[1, 3])
+        .audience(broken, AudienceKind::Channel, &[1, 2, 3])
+        .audience(newer, AudienceKind::Channel, &[1, 2, 3]);
+    store::grant_with(&mut db, roster, &chats, &[1, 2, 3]);
+    let due = |db: &CoreStore| db.sync().unwrap().channels_to_fetch().unwrap();
+    assert_eq!(due(&db), chats.into());
+    let send = |db: &mut CoreStore, chat, feature| {
+        deliver(db, feature, &post((chat, message(1)), "late".into()), 1)
+    };
+    let seal = send(&mut db, held, FeatureLabel::Chat);
+    let hash = send(&mut db, broken, FeatureLabel::Chat);
+    send(&mut db, newer, FeatureLabel::from_tag(u32::MAX));
+    drop(db);
+    let fault = DiskCorruption::CorruptSyncRecord {
+        audience_id: broken,
+        id: hash,
+        bytes: vec![0xff],
+    };
+    assert_eq!(apply_disk_corruption(&path, fault).unwrap(), 1);
+    let mut db = store::open(core.clone());
+    let error = db.sync().unwrap().verified(broken, hash).unwrap_err();
+    sync(
+        &mut db,
+        Action::Damage(*error.downcast_ref::<Damaged>().unwrap()),
+    );
+    // Peer 3 compared an empty prefix. The later records do not have to
+    // be on both sides yet, and a refusal does not count as a comparison.
+    let compare = |db: &mut CoreStore, audience, clean_through| {
+        sync(
+            db,
+            Action::Complete {
+                session: Session {
+                    peer: seed_dev(3),
+                    audience,
+                    start: [7; 16],
+                    counter: 1,
+                },
+                clean_through,
+                full_cut: Some(0),
+            },
+        );
+    };
+    compare(&mut db, held, None);
+    assert_eq!(due(&db), chats.into());
+    let rev = db.state_rev();
+    compare(&mut db, held, Some(0));
+    assert_eq!(due(&db), [broken, newer].into(), "waiting for a seal");
+    assert_ne!(rev, db.state_rev());
+    compare(&mut db, broken, Some(0));
+    assert_eq!(due(&db), [newer].into(), "waiting for a repair");
+    db.start_chat_rebuild_version(newer, db.view_version())
+        .unwrap();
+    compare(&mut db, newer, Some(0));
+    assert_eq!(due(&db), [newer].into(), "the view is still preparing");
+    drop(db);
+    let mut db = store::open(core.clone());
+    assert_eq!(due(&db), [newer].into());
+    lalia_core::observe::old::rebuild(&mut db).unwrap();
+    assert!(due(&db).is_empty(), "waiting for an upgrade");
+    let read = db.sync().unwrap();
+    assert_eq!(
+        read.record(held, seal).unwrap().unwrap().status,
+        Status::HeldSeal
+    );
+    assert!(read.holds_unread(held).unwrap());
+    assert!(!read.holds_damage(held).unwrap());
+    assert!(read.holds_damage(broken).unwrap());
+    assert!(read.holds_unread(broken).unwrap());
+    assert!(db.holds_unshown(newer).unwrap());
+    drop(db);
+    assert!(due(&store::open(core)).is_empty());
+}
+
+#[test]
 fn adding_chat_after_receive_matches_a_full_rebuild() {
     let dir = tempfile::tempdir().unwrap();
     let chats = [1, 2, 3, 4, 5].map(seed_aud);

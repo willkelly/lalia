@@ -23,6 +23,7 @@ pub(super) enum Cause {
 
 #[derive(Debug, Default)]
 pub struct Work {
+    pub leftover: Option<Leftover>,
     pub open: Vec<(EntryHash, SignedEnvelope)>,
     pub wraps: Vec<SignedEnvelope>,
     pub seal: Vec<(EventId, EntryHash)>,
@@ -172,7 +173,7 @@ impl Read<'_> {
         if self
             .db
             .prepare(
-                "SELECT 1 FROM sync_jobs WHERE kind=1 AND a=?1
+                "SELECT 1 FROM sync_jobs WHERE kind IN (1,8) AND a=?1
                  UNION ALL SELECT 1 FROM sync_jobs WHERE kind=7 AND a=?1 AND n>0 LIMIT 1",
             )?
             .exists([a.as_bytes()])?
@@ -275,6 +276,10 @@ impl Read<'_> {
                 || p.cursor.is_empty() && self.trust().needs_seal(p.audience()?, p.signer()?))
             && self.complete_hours(p.audience()?, p.signer()?)?;
         let (sql, limit) = match p.kind {
+            JobKind::Leftovers => {
+                page.work.leftover = self.leftover_page(p)?.and_then(|page| page.write);
+                return Ok(page);
+            }
             JobKind::Share => anyhow::bail!("stage share work with Read::share"),
             JobKind::Seals => (
                 "SELECT record_no,id FROM sync_records INDEXED BY sync_signer WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND status=1 AND record_no>? ORDER BY record_no LIMIT ?",
@@ -294,7 +299,7 @@ impl Read<'_> {
                 "SELECT record_no,id FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?) AND sender=(SELECT short FROM names WHERE id=?) AND kind=1 AND id>? ORDER BY id LIMIT ?",
                 OPEN,
             ),
-            JobKind::Enumerate | JobKind::Inclusion | JobKind::Proof | JobKind::Recount => {
+            JobKind::Enumerate | JobKind::Inclusion | JobKind::Proof | JobKind::Recount | JobKind::Erase | JobKind::InspectErases => {
                 return Ok(page);
             }
         };
@@ -610,10 +615,13 @@ impl Batch<'_, '_> {
             "unexpected seal"
         );
         ensure!(
-            plan.key_book.is_none() || p.kind == JobKind::Wraps,
+            plan.key_book.is_none() || matches!(p.kind, JobKind::Wraps | JobKind::Leftovers),
             "unexpected key book"
         );
         let next = match p.kind {
+            JobKind::Leftovers => self.commit_leftovers(p, plan)?,
+            JobKind::Erase => self.erase_page(p, changes)?,
+            JobKind::InspectErases => self.inspect_erases(p, changes)?,
             JobKind::Share => anyhow::bail!("commit share work with Action::Share"),
             JobKind::Enumerate => {
                 let signer = p.signer()?;
@@ -664,6 +672,7 @@ impl Batch<'_, '_> {
                         charge,
                     } = candidate;
                     let id = entry.id();
+                    self.remember_names(&entry, &envelope, status, true)?;
                     let mut payload = None;
                     let unavailable = if status == Status::Admitted {
                         let result = results.next().ok_or(CommitError::Stale)?;
@@ -673,6 +682,7 @@ impl Batch<'_, '_> {
                             return Err(CommitError::Stale.into());
                         }
                         records::validate_plain(&result.plaintext, true)?;
+                        self.arriving_edit(&entry, &result.plaintext);
                         self.project(entry, &result.plaintext)?;
                         if let Plaintext::Opened(bytes) = &result.plaintext {
                             // The same rule as for a record that arrives.
@@ -738,7 +748,7 @@ impl Batch<'_, '_> {
             );
             match p.kind {
                 JobKind::Share if job.partial.records == 0 => {}
-                JobKind::Inclusion | JobKind::Share => {
+                JobKind::Inclusion | JobKind::Share | JobKind::Erase => {
                     let a = p.audience()?;
                     if self.read().ready(a)? {
                         self.effects.ready.insert(a);
@@ -753,7 +763,12 @@ impl Batch<'_, '_> {
                         self.begin_proof(next)?;
                     }
                 }
-                JobKind::Enumerate | JobKind::Wraps | JobKind::Seals | JobKind::Recheck => {}
+                JobKind::Enumerate
+                | JobKind::Wraps
+                | JobKind::Seals
+                | JobKind::Recheck
+                | JobKind::InspectErases
+                | JobKind::Leftovers => {}
             }
         }
         Ok(())

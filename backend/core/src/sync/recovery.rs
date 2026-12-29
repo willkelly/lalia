@@ -97,7 +97,7 @@ impl Read<'_> {
                 page.next.within = Some((a, WrapPosition(sender, key, signer, id)));
             }
             if trust.wrap_roles(a, signer, sender, reader) {
-                let env = self.verified(a, id)?.context("missing reader wrap")?;
+                let env = self.saved_envelope(a, id)?.context("missing reader wrap")?;
                 if !self.installed(a, sender, key)? {
                     page.wraps.push(env);
                 }

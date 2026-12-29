@@ -280,19 +280,19 @@ void main() {
         );
         switch (leave) {
           case 'All notes':
-            await tester.tap(find.byTooltip('All notes'));
+            await tester.tap(byHint('All notes'));
             await tester.pump();
             expect(find.byType(TextField), findsNothing);
           case 'All notes at once':
             // GTK answers before the next frame.
-            await tester.tap(find.byTooltip('All notes'));
+            await tester.tap(byHint('All notes'));
           case 'Delete note':
-            await tester.tap(find.byTooltip('Delete note'));
+            await tester.tap(byHint('Delete note'));
           case 'a key and Delete note':
             // The key waits for the same answer of GTK as the deletion.
             resetPreedit();
             unawaited(key());
-            await tester.tap(find.byTooltip('Delete note'));
+            await tester.tap(byHint('Delete note'));
           case 'the chat':
             // As the app does when a dialog closes.
             movingKeyboard();
@@ -309,7 +309,7 @@ void main() {
             // The note has moved on, but not below the word.
             desk.open!.arrived(_empty(deleted: true, text: 'Bea Ana '));
             desk.changed();
-            await tester.tap(find.byTooltip('All notes'));
+            await tester.tap(byHint('All notes'));
             await tester.pump();
           case 'nothing':
             resetPreedit();
@@ -408,7 +408,7 @@ void main() {
       desk.open!.arrived(_empty(closed: closed));
       desk.changed();
       await tester.pump();
-      expect(find.byTooltip('Delete note'), buttons);
+      expect(byHint('Delete note'), buttons);
       desk.open!.arrived(_empty(deleted: true, closed: closed));
       desk.changed();
       await tester.pump();
@@ -440,9 +440,9 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       'milk',
     );
-    expect(find.byTooltip('Copy text'), findsOneWidget);
-    expect(find.byTooltip('Delete note'), findsNothing);
-    await tester.tap(find.byTooltip('All notes'));
+    expect(byHint('Copy text'), findsOneWidget);
+    expect(byHint('Delete note'), findsNothing);
+    await tester.tap(byHint('All notes'));
     await tester.pump();
     expect(find.text('This channel is archived.'), findsOneWidget);
     expect(find.textContaining('Words not saved yet'), findsOneWidget);
@@ -508,7 +508,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('milk'), findsOneWidget);
-    expect(find.byTooltip('Copy'), findsOneWidget);
+    expect(byHint('Copy'), findsOneWidget);
     expect(find.text('Put into the note'), findsNothing);
     expect(find.text('Discard'), findsNothing);
   });
@@ -585,7 +585,7 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(tester.getSize(find.byType(TextField)).height, greaterThan(40));
-    await tester.tap(find.byTooltip('All notes'));
+    await tester.tap(byHint('All notes'));
     await tester.pump();
     expect(tester.takeException(), isNull);
     expect(byId('new-note'), findsOneWidget);

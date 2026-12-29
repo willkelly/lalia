@@ -283,10 +283,8 @@ void main() {
           of: byId(ident('files-row', 's0', 'In/$name')),
           matching: what,
         );
-        final play = line(
-          find.byTooltip(RegExp('^Play ${RegExp.escape(name)}')),
-        );
-        final joinButton = line(find.byTooltip('$join, $name'));
+        final play = line(byHint(RegExp('^Play ${RegExp.escape(name)}')));
+        final joinButton = line(byHint('$join, $name'));
         final menu = line(find.byType(PopupMenuButton<VoidCallback>));
         if (onLine) {
           store.dispatch(CloseDetails(key));

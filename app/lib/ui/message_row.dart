@@ -51,7 +51,7 @@ class _ExtensionMark extends StatefulWidget {
 }
 
 class _ExtensionMarkState extends State<_ExtensionMark> {
-  final tooltip = GlobalKey<TooltipState>();
+  final tooltip = GlobalKey<RawTooltipState>();
 
   @override
   Widget build(BuildContext context) {
@@ -65,9 +65,9 @@ class _ExtensionMarkState extends State<_ExtensionMark> {
         onFocusChange: (focused) {
           if (focused) tooltip.currentState?.ensureTooltipVisible();
         },
-        child: Tooltip(
-          key: tooltip,
-          message: label,
+        child: Hint(
+          label,
+          tooltipKey: tooltip,
           excludeFromSemantics: true,
           child: const FittedBox(
             fit: BoxFit.scaleDown,
@@ -112,8 +112,8 @@ Widget _discordLine(
               Semantics(
                 label: source,
                 excludeSemantics: true,
-                child: Tooltip(
-                  message: source,
+                child: Hint(
+                  source,
                   triggerMode: TooltipTriggerMode.tap,
                   child: m.Row(
                     mainAxisSize: MainAxisSize.min,
@@ -333,8 +333,8 @@ class _MessageLineState extends State<MessageLine> {
         style: nickStyle,
       ),
     );
-    final author = Tooltip(
-      message: row.outside == null
+    final author = Hint(
+      row.outside == null
           ? s.memberName(authorId ?? row.author)
           : '\u2068$display\u2069 on Discord, via bridge',
       triggerMode: network ? TooltipTriggerMode.tap : null,
@@ -740,8 +740,8 @@ class _MessageLineState extends State<MessageLine> {
             container: true,
             link: true,
             enabled: opens,
-            child: Tooltip(
-              message: label,
+            child: Hint(
+              label,
               child: InkWell(
                 onTapUp: (details) =>
                     mouse = details.kind == PointerDeviceKind.mouse,
@@ -853,9 +853,8 @@ class _MessageLineState extends State<MessageLine> {
             style: TextStyle(fontSize: 12, color: Lalia.amber),
           ),
         if (row.late)
-          const Tooltip(
-            message:
-                'This message arrived after newer messages were already on screen.',
+          const Hint(
+            'This message arrived after newer messages were already on screen.',
             child: Text(
               'Arrived late',
               strutStyle: logStrut,
@@ -978,88 +977,92 @@ class _MessageLineState extends State<MessageLine> {
       container: true,
       button: authorId == null ? null : true,
       label: authorId == null ? null : spoken,
-      child: _MessageMenu(
-        tooltip: label,
-        padding: EdgeInsets.zero,
-        child: authorId == null ? child : ExcludeSemantics(child: child),
-        // A choice belongs to the open menu. This line can be gone by then,
-        // and `onSelected` with it.
-        itemBuilder: (context) => [
-          if (react && msg != null) _Palette(store, row.chat, msg),
-          if (reply && msg != null)
-            PopupMenuItem<String>(
-              onTap: () => store.dispatch(Reply(row.chat, msg)),
-              child: Text('Reply in ${s.labelName(row.chat)}'),
-            ),
-          if (choose)
-            PopupMenuItem<String>(
-              onTap: () => store.dispatch(ChooseWriter(row)),
-              child: const Text('This was me on Discord'),
-            ),
-          for (final (part, file) in row.files.indexed) ...[
-            if (store.canPlayPosted(row, file))
+      child: Hint(
+        label,
+        excludeFromSemantics: authorId != null,
+        child: _MessageMenu(
+          tooltip: '',
+          padding: EdgeInsets.zero,
+          child: authorId == null ? child : ExcludeSemantics(child: child),
+          // A choice belongs to the open menu. This line can be gone by then,
+          // and `onSelected` with it.
+          itemBuilder: (context) => [
+            if (react && msg != null) _Palette(store, row.chat, msg),
+            if (reply && msg != null)
               PopupMenuItem<String>(
-                onTap: () => store.playPosted(row, part),
-                child: const Text('Watch beside'),
+                onTap: () => store.dispatch(Reply(row.chat, msg)),
+                child: Text('Reply in ${s.labelName(row.chat)}'),
               ),
-            if (store.filmRoomOf(row, part, file) case final film?
-                when s.canJoinFilm(film))
+            if (choose)
               PopupMenuItem<String>(
-                onTap: () => store.watchPosted(film),
-                child: Text('${s.joinFilmLabel(film)} beside'),
+                onTap: () => store.dispatch(ChooseWriter(row)),
+                child: const Text('This was me on Discord'),
               ),
-          ],
-          if (s.canClose(row) && msg != null)
-            PopupMenuItem<String>(
-              onTap: () => store.dispatch(
-                SetPollClosed(row.chat, msg, closed: !row.poll!.closed),
-              ),
-              child: Text(row.poll!.closed ? 'Reopen poll' : 'Close poll'),
-            ),
-          if (s.canChange(row) && msg != null)
-            for (final (event, name) in [
-              if (s.canEdit(row)) (EditPost(row.chat, msg), 'Edit message'),
-              (DeletePost(row.chat, msg), 'Delete message'),
-            ])
+            for (final (part, file) in row.files.indexed) ...[
+              if (store.canPlayPosted(row, file))
+                PopupMenuItem<String>(
+                  onTap: () => store.playPosted(row, part),
+                  child: const Text('Watch beside'),
+                ),
+              if (store.filmRoomOf(row, part, file) case final film?
+                  when s.canJoinFilm(film))
+                PopupMenuItem<String>(
+                  onTap: () => store.watchPosted(film),
+                  child: Text('${s.joinFilmLabel(film)} beside'),
+                ),
+            ],
+            if (s.canClose(row) && msg != null)
               PopupMenuItem<String>(
-                onTap: () => store.dispatch(event),
-                child: Text(name),
+                onTap: () => store.dispatch(
+                  SetPollClosed(row.chat, msg, closed: !row.poll!.closed),
+                ),
+                child: Text(row.poll!.closed ? 'Reopen poll' : 'Close poll'),
               ),
-          PopupMenuItem<String>(
-            onTap: () =>
-                Clipboard.setData(ClipboardData(text: _whole(store, row))),
-            child: const Text('Copy text'),
-          ),
-          if (authorId != null)
+            if (s.canChange(row) && msg != null)
+              for (final (event, name) in [
+                if (s.canEdit(row)) (EditPost(row.chat, msg), 'Edit message'),
+                (DeletePost(row.chat, msg), 'Delete message'),
+              ])
+                PopupMenuItem<String>(
+                  onTap: () => store.dispatch(event),
+                  child: Text(name),
+                ),
             PopupMenuItem<String>(
-              onTap: () => Clipboard.setData(ClipboardData(text: authorId)),
-              child: const Text('Copy author ID'),
+              onTap: () =>
+                  Clipboard.setData(ClipboardData(text: _whole(store, row))),
+              child: const Text('Copy text'),
             ),
-          if (row.courier
-              case CourierCopy(state: 'deposited', untilMs: final until?)
-              when row.outgoing &&
-                  !row.confirmed &&
-                  !row.undeliverable &&
-                  row.status == 'queued')
-            PopupMenuItem<String>(
-              enabled: false,
-              child: Text(
-                'Courier expiry: ${eventTime(until)}\nWaiting for direct confirmation.',
-                style: Lalia.privateFonts
-                    ? Lalia.time.copyWith(color: Lalia.dim)
-                    : const TextStyle(color: Lalia.dim),
+            if (authorId != null)
+              PopupMenuItem<String>(
+                onTap: () => Clipboard.setData(ClipboardData(text: authorId)),
+                child: const Text('Copy author ID'),
               ),
-            ),
-          if (row.confirmed)
-            if (deliveryLabel(row) case final confirmation?)
+            if (row.courier
+                case CourierCopy(state: 'deposited', untilMs: final until?)
+                when row.outgoing &&
+                    !row.confirmed &&
+                    !row.undeliverable &&
+                    row.status == 'queued')
               PopupMenuItem<String>(
                 enabled: false,
                 child: Text(
-                  confirmation,
-                  style: const TextStyle(color: Lalia.dim),
+                  'Courier expiry: ${eventTime(until)}\nWaiting for direct confirmation.',
+                  style: Lalia.privateFonts
+                      ? Lalia.time.copyWith(color: Lalia.dim)
+                      : const TextStyle(color: Lalia.dim),
                 ),
               ),
-        ],
+            if (row.confirmed)
+              if (deliveryLabel(row) case final confirmation?)
+                PopupMenuItem<String>(
+                  enabled: false,
+                  child: Text(
+                    confirmation,
+                    style: const TextStyle(color: Lalia.dim),
+                  ),
+                ),
+          ],
+        ),
       ),
     );
   }

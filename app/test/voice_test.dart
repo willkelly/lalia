@@ -14,6 +14,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/protocol.dart' show generalChannel;
 import 'package:lalia/core/voice.dart';
 import 'package:lalia/core/voice_runner.dart' show AudioDevices;
+import 'package:lalia/ui/hint.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart'
     show
@@ -504,7 +505,7 @@ class _World {
 
   Future<void> _openPanel() async {
     boxHadKeyboard = _boxHasKeyboard;
-    await _tap(find.byTooltip('Voice settings'));
+    await _tap(byHint('Voice settings'));
     screen.panel = Panel.switches;
   }
 
@@ -515,7 +516,7 @@ class _World {
 
   Future<void> closePanel() async {
     if (screen.panel == Panel.closed) return;
-    await _tap(find.byTooltip('Voice settings'));
+    await _tap(byHint('Voice settings'));
     screen.close();
   }
 
@@ -590,7 +591,7 @@ class _World {
       },
       if (panel == Panel.places) ...{
         'back to the switches': () async {
-          await _inPanel(find.byTooltip('Back'));
+          await _inPanel(byHint('Back'));
           screen.panel = Panel.switches;
           screen.hand = null;
         },
@@ -945,7 +946,7 @@ class _World {
         if (wide) {
           await _press(byId(ident('chat', chat)));
         } else {
-          await _press(find.byTooltip('Conversations'));
+          await _press(byHint('Conversations'));
           await _press(byId(ident('chat', chat)));
         }
       },
@@ -1420,7 +1421,7 @@ class _World {
     );
     for (final e in find.text('Join').evaluate()) {
       expect(
-        e.findAncestorWidgetOfExactType<Tooltip>()?.message,
+        e.findAncestorWidgetOfExactType<Hint>()?.words,
         screen.joining,
         reason: 'each Join says what it does with the microphone',
       );
@@ -1641,7 +1642,7 @@ void main() {
       expect(where, name ??= where, reason: 'the name moved');
       for (final e in icons.evaluate()) {
         final words = (e.widget as Icon).semanticLabel!;
-        expect(find.byTooltip(words), findsOneWidget);
+        expect(byHint(words), findsOneWidget);
         final left = tester.getRect(find.byWidget(e.widget)).left;
         expect(left, places.putIfAbsent(words, () => left));
       }
@@ -1727,7 +1728,7 @@ void main() {
     await tester.pumpAndSettle();
     const hold = 'Your microphone is on only while you hold F9.';
     const unknownHold = 'If you have a microphone, hold F9 to talk.';
-    expect(find.byTooltip('Join voice. $unknownHold'), findsOneWidget);
+    expect(byHint('Join voice. $unknownHold'), findsOneWidget);
     expect(store.state.joinFilmWords, unknownHold);
 
     store.dispatch(SelectChat(_dm));
@@ -1766,7 +1767,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final join = find.byTooltip('Join voice. $words');
+        final join = byHint('Join voice. $words');
         expect(join.hitTestable(), findsOne);
         final opens = way != Way.hold && hasMic != false;
         final icon = opens
@@ -1782,7 +1783,7 @@ void main() {
         );
       }
       final before = core.done.length;
-      await tester.tap(find.byTooltip('Join voice. $absent'));
+      await tester.tap(byHint('Join voice. $absent'));
       await tester.pumpAndSettle();
       expect(core.done.skip(before).map(_words), ['join $_dm']);
       // A headset can be plugged in between calls. The old worker can
@@ -1791,7 +1792,7 @@ void main() {
       expect(store.state.voice!.mine, isNull);
       await _tellDevices(tester, _devicesOf(++revision, effects, mic: false));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Join voice. $unknownHold'), findsOneWidget);
+      expect(byHint('Join voice. $unknownHold'), findsOneWidget);
       expect(store.state.joinFilmWords, unknownHold);
     }
   }, variant: onLinux);
@@ -2412,7 +2413,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         await scrollsTo('voice-speaker');
-        final audio = find.byTooltip('Audio');
+        final audio = byHint('Audio');
         await tester.ensureVisible(audio);
         await tester.pumpAndSettle();
         await tester.tap(audio);
@@ -2476,7 +2477,7 @@ void main() {
       }
 
       Future<void> press(String text) async {
-        final item = text == 'Audio' ? find.byTooltip(text) : find.text(text);
+        final item = text == 'Audio' ? byHint(text) : find.text(text);
         await t.ensureVisible(item);
         await t.pumpAndSettle();
         await t.tap(item);
@@ -2508,13 +2509,13 @@ void main() {
       // Another switch in force is no other list, and the choice stays.
       await update(_devicesOf(3, simple, mic: false));
       expect(find.text('Hold to talk (F9)').hitTestable(), findsOneWidget);
-      expect(find.byTooltip('Leave').hitTestable(), findsOneWidget);
+      expect(byHint('Leave').hitTestable(), findsOneWidget);
       await press('Apply and mute');
       expect(applied, [
         [1, 3, 8, 0xffffffff],
       ]);
       expect(find.text('Hold to talk (F9)'), findsOneWidget);
-      expect(find.byTooltip('Leave'), findsOneWidget);
+      expect(byHint('Leave'), findsOneWidget);
       expect(find.textContaining('Listening'), findsOneWidget);
       store.dispatch(_audio(1, Mic.off));
       await update(_devicesOf(4, allOn, output: 8));
@@ -2572,7 +2573,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.textContaining("Can't read audio devices"), findsOneWidget);
       expect(find.textContaining('using system default'), findsNothing);
-      expect(find.byTooltip('Audio'), findsNothing);
+      expect(byHint('Audio'), findsNothing);
       expect(applied, hasLength(2));
       // A switch acts at once, and the next join hears of it too.
       const noiseOff = [false, false, true, true, true];
@@ -2586,7 +2587,7 @@ void main() {
       await update(_devicesOf(6, noiseOff));
       asked.complete();
       await t.pumpAndSettle();
-      await t.tap(find.byTooltip('Voice settings'));
+      await t.tap(byHint('Voice settings'));
       await t.pumpAndSettle();
       expect(panelOn(t), contains('None chosen'));
       // Unlike the noise choice, the switch shows which answer won.
@@ -2614,7 +2615,7 @@ void main() {
       expect(panelOn(t), contains('Change key'));
       store.dispatch(const DismissVoiceNotice());
       // Another device mutes only where the microphone waits for a press.
-      await t.tap(find.byTooltip('Voice settings'));
+      await t.tap(byHint('Voice settings'));
       store.dispatch(_audio(3, Mic.on, way: Way.speak));
       await t.pumpAndSettle();
       await press('Audio');

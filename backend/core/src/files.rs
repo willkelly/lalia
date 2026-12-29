@@ -271,6 +271,13 @@ macro_rules! rows {
 // `whole` is a fact of the bytes: one line that has it is enough. `reached` is
 // a fact of its chat: only a chat that reached the end is `Here`.
 const ALL: &str = rows!("ORDER BY row");
+// Collection and House must keep seeing every use until its removal
+// commits. Readers and transfers must see no partial channel meanwhile.
+const VISIBLE: &str =
+    rows!("WHERE item=x'' OR chat NOT IN (SELECT a FROM sync_jobs WHERE kind=8) ORDER BY row");
+const VISIBLE_OF: &str = rows!(
+    "WHERE hash=?1 AND (item=x'' OR chat NOT IN (SELECT a FROM sync_jobs WHERE kind=8)) ORDER BY row"
+);
 const ONE: &str = rows!("WHERE chat=?1 AND feature=?2 AND item=?3 AND part=?4");
 const BELOW: &str =
     rows!("WHERE chat=?1 AND feature=?2 AND substr(item,1,length(?3))=?3 ORDER BY row");
@@ -927,7 +934,7 @@ impl CoreStore {
     /// Every use of a file, the oldest first. At the end those that wait for a
     /// message, in the order in which they were chosen.
     pub fn files(&self) -> Result<Vec<FileRow>> {
-        let mut stmt = self.conn.prepare(ALL)?;
+        let mut stmt = self.conn.prepare(VISIBLE)?;
         let rows = stmt.query_map([], file_row)?;
         let mut rows = rows
             .map(|row| {
@@ -944,12 +951,18 @@ impl CoreStore {
     /// This use of a file, if there is one. `may_be_read` says whether its
     /// bytes may be used.
     pub fn file(&self, key: &FileKey) -> Result<Option<FileRow>> {
+        if !key.item.is_empty() && crate::sync::erasing(&self.conn, key.chat)? {
+            return Ok(None);
+        }
         get(&self.conn, key)
     }
 
     /// Every use of this content.
     pub fn uses_of_file(&self, hash: BlobHash) -> Result<Vec<FileRow>> {
-        uses_of_file(&self.conn, hash)
+        let mut stmt = self.conn.prepare(VISIBLE_OF)?;
+        Ok(stmt
+            .query_map([hash.as_bytes()], file_row)?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Grows with changes to files and shared folders, including choices
@@ -1425,6 +1438,9 @@ impl CoreStore {
     /// The file as its item names it, whether or not it was ever asked for.
     /// None if the item is not here, or this device may not read it.
     pub fn named_file(&self, key: &FileKey) -> Result<Option<FileRef>> {
+        if crate::sync::erasing(&self.conn, key.chat)? {
+            return Ok(None);
+        }
         named(&self.conn, &self.registry, self.local_author(), key)
     }
 

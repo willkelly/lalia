@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use lalia_contract::{
     AcceptedInput, AimOutcome, CommandActor, CommandContext, CommandOutcome, CommandRefusal,
     CommandRequest, CommandTarget, DecideResult, FeatureDef, FileRef, RawEntryRow, StageError,
-    StampRule, StoreDamageRow, command_identity, default_item_key, fold_feature,
+    StampRule, StoreDamageRow, SummaryEffect, command_identity, default_item_key, fold_feature,
 };
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
@@ -260,7 +260,7 @@ pub(crate) fn place(
     // The saved version survives even when the original cannot be decoded.
     let saved = tx
         .query_row(
-            "SELECT iif(e.number>0,e.number,r.author_seq),r.id,e.stamp,e.author FROM entries e INDEXED BY idx_entries_event
+            "SELECT iif(e.number>0,e.number,r.author_seq),r.id,e.stamp,e.author,e.record FROM entries e INDEXED BY idx_entries_event
              LEFT JOIN sync_records r ON r.record_no=e.record
              WHERE e.chat=(SELECT short FROM names WHERE id=?1)
                AND e.device=(SELECT short FROM names WHERE id=?2) AND substr(e.event,4,5)=substr(?3,4,5) AND e.event=?3 AND e.mark=0",
@@ -276,17 +276,34 @@ pub(crate) fn place(
                         ))
                     })
                     .transpose()?;
-                Ok((version, r.get::<_, Option<i64>>(2)?, r.get(3)?))
+                Ok((version, r.get::<_, Option<i64>>(2)?, r.get(3)?,r.get::<_,Option<i64>>(4)?))
             },
         )
         .optional()?;
     let incoming = (version.sequence, std::cmp::Reverse(version.id));
+    let record = crate::sync::find(tx, input.chat, version.id)?.context("missing version")?;
     if (saved.as_ref()).is_some_and(|(version, ..)| version.is_some_and(|old| old > incoming)) {
+        tx.execute(
+            "UPDATE sync_records SET displaced=1 WHERE record_no=? AND displaced IS NULL",
+            [record],
+        )?;
         return Ok(None);
     }
+    if let Some((Some(old), _, _, Some(previous))) = &saved
+        && *old != incoming
+    {
+        tx.execute(
+            "UPDATE sync_records SET displaced=1 WHERE record_no=? AND displaced IS NULL",
+            [previous],
+        )?;
+    }
+    tx.execute(
+        "UPDATE sync_records SET displaced=NULL WHERE record_no=? AND displaced=1",
+        [record],
+    )?;
     // Its author was fixed when it came, even if the signer changed roles.
     let author = match &saved {
-        Some((Some(old), _, author)) if *old == incoming => decode(&names::id(tx, *author)?)?,
+        Some((Some(old), _, author, _)) if *old == incoming => decode(&names::id(tx, *author)?)?,
         _ => input.author,
     };
     changes.capture(tx, input.chat)?;
@@ -312,12 +329,11 @@ pub(crate) fn place(
     // comes for it is the lost one, so the entry stays where it is. An entry
     // has no time if the version that saved it did not know its feature. Then
     // the event is enough, as long as this version cannot read it either.
-    let repair = saved.is_some_and(|(version, stamp, _)| match version {
+    let repair = saved.is_some_and(|(version, stamp, _, _)| match version {
         Some(version) => version == incoming,
         None if stamp.is_none() && destination.not_shown.is_some() => true,
         None => stamp == destination.stamp,
     });
-    let record = crate::sync::find(tx, input.chat, version.id)?.context("missing version")?;
     let mode = if repair { Write::Repair } else { Write::Winner };
     let (nr, previous) = Entry {
         chat: input.chat,
@@ -362,7 +378,7 @@ pub(crate) fn commit_tx_plan_inner(
     let mut changes = Changes::new(view_version, registry);
     changes.writers.active = wakes.writers.get_mut().active;
     changes.watch_edits = wakes.watch_edits;
-    let pending = sync.apply(tx, plan, &mut changes, &mut res.sync)?;
+    let mut pending = sync.apply(tx, plan, &mut changes, &mut res.sync)?;
     if pending.skip {
         // Nothing of this plan is saved, also not `own_after`. Without a
         // roster the store still counts as lost, so the next join brings the
@@ -415,6 +431,15 @@ pub(crate) fn commit_tx_plan_inner(
     let mut touched_by_chat = BTreeMap::new();
     let mut ranks = crate::classify::RankWriter::new(tx, registry);
     let arrived = crate::meta::ENTRY.read(tx)?;
+    pending.restore_pages(tx, registry)?;
+    for (chat, device, event) in pending.removed {
+        let touched = touched_by_chat.entry(chat).or_default();
+        crate::classify::erase(tx, chat, device, event, &mut changes, touched, &mut ranks)?;
+        changes.verified(wakes, chat, device, event, true);
+        if device == sync.local() {
+            changes.app_history.insert(chat);
+        }
+    }
     for record in pending.entries {
         let versions = crate::page::versions(registry, record);
         for version in &versions {
@@ -591,6 +616,11 @@ fn prepare_command<F: FeatureDef>(
         &fp,
         (actor.device, event_id),
     )?;
+    // An interrupted erase can still have the old winner. Only our
+    // receipt proves that this device completed the action.
+    if saved.is_none() && sync.erased(tx, req.chat, actor.device, event_id)? {
+        return refuse(CommandRefusal::Deleted);
+    }
     if saved.is_none()
         && let Some(nr) = tx
             .query_row(
@@ -621,7 +651,10 @@ fn prepare_command<F: FeatureDef>(
             nr,
             same: true,
         })) => {
-            if retry_entry(tx, req.chat, device, event)?.is_none() {
+            if retry_entry(tx, req.chat, device, event)?.is_none()
+                && !(sync.erased(tx, req.chat, device, event)?
+                    && crate::sync::winner(tx, req.chat, device, event)?.is_none())
+            {
                 wakes.report_read_damage(&[envelope_damage(req.chat, device, event, nr)]);
             }
             return Ok(Err(CommandOutcome::Done {
@@ -661,6 +694,9 @@ fn prepare_command<F: FeatureDef>(
     }
 
     // T2 Step 3: only an ordinary new item may bypass a rebuild.
+    if crate::sync::erasing(tx, req.chat)? {
+        return refuse(CommandRefusal::NotOpenYet { done: 0, total: 1 });
+    }
     if (F::NEEDS_GRANT || !matches!(cmd_target, CommandTarget::New { .. }))
         && let Some(run) = crate::rebuild::chat_run_state_conn(tx, req.chat)?
         && run.next.is_some()
@@ -809,8 +845,13 @@ fn prepare_command<F: FeatureDef>(
         payload: &payload_bytes,
     };
     let before = history.as_ref().map(History::raw).unwrap_or_default();
-    if !shows::<F>(registry, before, written, local_author) {
+    let Ok(effect) = check_write::<F>(registry, before, written, local_author) else {
         return refuse(CommandRefusal::Failed);
+    };
+    // A window can be older than the roster. Check under the writer lock,
+    // before signing, and leave other settings writable.
+    if matches!(effect, Some(SummaryEffect::ReadUpTo(..))) && !crate::summary::marks_ready(tx)? {
+        return refuse(CommandRefusal::NoAccess);
     }
     Ok(Ok(Ready {
         operation,
@@ -833,21 +874,21 @@ fn prepare_command<F: FeatureDef>(
 
 /// An entry must be read and folded here before it is signed, or this device
 /// would send out what it cannot show itself.
-fn shows<'a, F: FeatureDef>(
+fn check_write<'a, F: FeatureDef>(
     registry: &crate::FeatureRegistry,
     mut rows: Vec<RawEntryRow<'a>>,
     written: RawEntryRow<'a>,
     local_author: Option<AuthorId>,
-) -> bool {
+) -> Result<Option<SummaryEffect>, Failed> {
     let aim = registry.aim_entry(F::LABEL, written.device, written.event_id, written.payload);
     match aim.0 {
-        AimOutcome::Failed { .. } => false,
+        AimOutcome::Failed { .. } => Err(Failed),
         AimOutcome::Item(item) => {
             rows.push(written);
-            let folded = registry.fold_item(F::LABEL, &item, &rows, local_author);
-            folded.is_ok()
+            let folded = registry.fold_item(F::LABEL, &item, &rows, local_author)?;
+            Ok(folded.and_then(|row| row.effect))
         }
-        AimOutcome::Newer { .. } | AimOutcome::Damaged { .. } | AimOutcome::Nothing => true,
+        AimOutcome::Newer { .. } | AimOutcome::Damaged { .. } | AimOutcome::Nothing => Ok(None),
     }
 }
 
@@ -890,11 +931,9 @@ impl crate::CoreStore {
                 mark: false,
                 payload: &payload,
             };
-            if shows::<F>(&self.registry, Vec::new(), written, self.local_author()) {
-                Ok(payload)
-            } else {
-                Err(CommandRefusal::Failed)
-            }
+            check_write::<F>(&self.registry, Vec::new(), written, self.local_author())
+                .map_err(|_| CommandRefusal::Failed)?;
+            Ok(payload)
         };
         guarded(F::LABEL, event_id.as_bytes(), sign).unwrap_or(Err(CommandRefusal::Failed))
     }
@@ -1040,7 +1079,7 @@ pub(crate) fn author_count(conn: &Connection, aud: AudienceId, author: DeviceId)
 const OWN_AFTER: &str = "own_after";
 
 /// One number never stands for two records of this device, also over a loss.
-pub(crate) fn next_own(tx: &Transaction<'_>, chat: AudienceId, own: DeviceId) -> Result<u64> {
+pub(crate) fn next_own(tx: &Connection, chat: AudienceId, own: DeviceId) -> Result<u64> {
     let after = crate::meta::read(tx, OWN_AFTER)?.map_or(0, u64::from_be_bytes);
     let last = u64::try_from(author_count(tx, chat, own)?)?;
     last.max(after)
@@ -1157,6 +1196,9 @@ impl crate::CoreStore {
         item: &[u8],
         base_nr: i64,
     ) -> Result<bool> {
+        if crate::sync::erasing(&self.conn, chat)? {
+            return Ok(false);
+        }
         Ok(matches!(
             check_base(&self.conn, chat, feature, item, base_nr)?,
             Base::Available

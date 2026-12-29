@@ -146,14 +146,106 @@ final Set<LogicalKeyboardKey> _modifiers = {
   LogicalKeyboardKey.scrollLock,
 };
 
+// The window checks Command or Alt first. Keep each platform's /help hint
+// with the press it describes. Alt+A and Alt+J also work with Shift.
+typedef _ChatKey = ({
+  String name,
+  String mac,
+  String alt,
+  UiEvent? Function(KeyEvent event, bool mac, bool shift) press,
+});
+
+final _chatKeys = <_ChatKey>[
+  (
+    name: 'Next unread chat',
+    mac: 'Cmd+Shift+A',
+    alt: 'Alt+A',
+    press: (e, mac, shift) {
+      if (e.logicalKey != LogicalKeyboardKey.keyA || mac && !shift) return null;
+      return const Navigate(Nav.nextUnread);
+    },
+  ),
+  (
+    name: 'Jump by number (two digits)',
+    mac: 'Cmd+J',
+    alt: 'Alt+J',
+    press: (e, mac, shift) {
+      if (e.logicalKey != LogicalKeyboardKey.keyJ || mac && shift) return null;
+      return const JumpStart();
+    },
+  ),
+  (
+    name: 'Chats 1 to 10',
+    mac: 'Cmd+1 to Cmd+0',
+    alt: 'Alt+1 to Alt+0 (Shift to open beside)',
+    press: (e, mac, shift) {
+      if (mac && shift) return null;
+      final d = _digit(e.physicalKey, e.logicalKey);
+      return d == null ? null : GoToNumber(d == 0 ? 10 : d, beside: shift);
+    },
+  ),
+  (
+    name: 'Back in this pane',
+    mac: 'Cmd+[',
+    alt: 'Alt+Shift+,',
+    press: (e, mac, shift) {
+      final back = mac
+          ? !shift && e.physicalKey == PhysicalKeyboardKey.bracketLeft
+          : shift && e.physicalKey == PhysicalKeyboardKey.comma;
+      return back ? const Navigate(Nav.back) : null;
+    },
+  ),
+  (
+    name: 'Forward in this pane',
+    mac: 'Cmd+]',
+    alt: 'Alt+Shift+.',
+    press: (e, mac, shift) {
+      final forward = mac
+          ? !shift && e.physicalKey == PhysicalKeyboardKey.bracketRight
+          : shift && e.physicalKey == PhysicalKeyboardKey.period;
+      return forward ? const Navigate(Nav.forward) : null;
+    },
+  ),
+];
+
+String chatKeyHelp(TargetPlatform platform) {
+  final mac = platform == TargetPlatform.macOS;
+  return [
+    'Chat shortcuts',
+    for (final key in _chatKeys) '${mac ? key.mac : key.alt} — ${key.name}',
+    'Hold Shift on the second jump digit to open beside.',
+  ].join('\n');
+}
+
 /// The window-level meaning of a key press in [state], or null when the
 /// key belongs to whatever has focus.  A key that maps to an event is
 /// consumed, so it can never also type into a draft.
 UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
   final physical = event.physicalKey, logical = event.logicalKey;
   final KeyContext(:alt, :control, :meta, :shift) = keys;
+  final mac = keys.platform == TargetPlatform.macOS;
+  if (mac && meta) {
+    // Leave screenshots to macOS, even between jump digits.
+    if (shift && _digit(physical, logical) != null) return null;
+    if (!shift && !control) {
+      // Check the logical command before trying a bracket or digit by
+      // position. Editing keys cancel a jump without changing the draft.
+      switch (logical) {
+        case LogicalKeyboardKey.keyW ||
+            LogicalKeyboardKey.keyQ ||
+            LogicalKeyboardKey.keyH ||
+            LogicalKeyboardKey.keyM:
+          return null;
+        case LogicalKeyboardKey.keyA ||
+            LogicalKeyboardKey.keyC ||
+            LogicalKeyboardKey.keyV ||
+            LogicalKeyboardKey.keyX ||
+            LogicalKeyboardKey.keyZ:
+          return state.jump == null ? null : const JumpCancel();
+      }
+    }
+  }
   if (state.jump != null) {
-    // Waiting for jump digits: every key is ours.
     if (_modifiers.contains(logical)) return null;
     final d = _digit(physical, logical);
     if (logical == LogicalKeyboardKey.escape || d == null) {
@@ -178,22 +270,27 @@ UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
   if (control && !alt && logical == LogicalKeyboardKey.space) {
     return const OpenOverview();
   }
-  if (!alt || control || meta) return null;
-  if (!shift && logical == LogicalKeyboardKey.keyW && !state.narrow) {
-    final chat = state.activeChat;
-    if (chat != null) return CycleWidth(chat);
+  if (mac) {
+    if (!meta || control || alt) return null;
+  } else {
+    if (!alt || control || meta) return null;
+    if (!shift && logical == LogicalKeyboardKey.keyW && !state.narrow) {
+      final chat = state.activeChat;
+      if (chat != null) return CycleWidth(chat);
+    }
   }
-  if (logical == LogicalKeyboardKey.keyJ) return const JumpStart();
-  if (logical == LogicalKeyboardKey.keyA) {
-    return const Navigate(Nav.nextUnread);
+  // A logical digit on another key is a fallback. Its physical position
+  // may already have a meaning, including one of the Alt-only keys below.
+  GoToNumber? number;
+  for (final key in _chatKeys) {
+    final action = key.press(event, mac, shift);
+    if (action is GoToNumber) {
+      number = action;
+    } else if (action != null) {
+      return action;
+    }
   }
-  // Punctuation is matched by position, so Shift does not change it.
-  if (physical == PhysicalKeyboardKey.comma && shift) {
-    return const Navigate(Nav.back);
-  }
-  if (physical == PhysicalKeyboardKey.period && shift) {
-    return const Navigate(Nav.forward);
-  }
+  if (mac) return number;
   if (physical == PhysicalKeyboardKey.slash) {
     return const Navigate(Nav.lastBuffer);
   }
@@ -232,7 +329,5 @@ UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
       ? 1
       : null;
   if (page != null) return shift ? MoveColumn(page) : SwitchSpace(page);
-  final d = _digit(physical, logical);
-  if (d != null) return GoToNumber(d == 0 ? 10 : d, beside: shift);
-  return null;
+  return number;
 }

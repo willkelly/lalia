@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../core/frb/api/folders.dart';
 import '../core/protocol.dart';
 import 'account_screen.dart';
+import 'hint.dart';
 import 'room.dart';
 import 'ident.dart';
 import 'model.dart';
@@ -91,7 +92,7 @@ class Sidebar extends StatelessWidget {
                 Pressable(
                   identifier: 'new-channel',
                   label: 'Create channel',
-                  tooltip: true,
+                  showHint: true,
                   radius: Lalia.radius,
                   onTap: () => store.dispatch(const OpenNewChannel()),
                   child: const SizedBox.square(
@@ -320,8 +321,8 @@ class Sidebar extends StatelessWidget {
                             radius: Lalia.radius,
                             onTap: () =>
                                 store.dispatch(const OpenNetworkSetup()),
-                            child: Tooltip(
-                              message: counts ?? 'Device connections',
+                            child: Hint(
+                              counts ?? 'Device connections',
                               excludeFromSemantics: true,
                               child: indicator,
                             ),
@@ -348,7 +349,7 @@ class Sidebar extends StatelessWidget {
           Pressable(
             identifier: 'settings',
             label: 'Settings',
-            tooltip: true,
+            showHint: true,
             radius: Lalia.radius,
             onTap: () => store.dispatch(const OpenSettings()),
             child: SizedBox.square(
@@ -387,7 +388,7 @@ class _Find extends StatelessWidget {
       child: Pressable(
         identifier: 'find',
         label: 'Quick switcher',
-        tooltip: true,
+        showHint: true,
         onTap: open,
         radius: Lalia.radius,
         child: Container(
@@ -543,8 +544,8 @@ class Marker extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (state.flagged(chat))
-          Tooltip(
-            message: 'Unsent or unconfirmed message',
+          Hint(
+            'Unsent or unconfirmed message',
             excludeFromSemantics: true,
             child: Padding(
               padding: const EdgeInsets.only(left: 6),
@@ -556,8 +557,8 @@ class Marker extends StatelessWidget {
             ),
           ),
         if (state.waiting(chat))
-          const Tooltip(
-            message: 'You have unsent text here',
+          const Hint(
+            'You have unsent text here',
             excludeFromSemantics: true,
             child: Padding(
               padding: EdgeInsets.only(left: 6),
@@ -668,7 +669,7 @@ class Pressable extends StatelessWidget {
     required this.label,
     this.selected,
     this.enabled,
-    this.tooltip = false,
+    this.showHint = false,
     required this.onTap,
     this.onMenu,
     required this.radius,
@@ -681,7 +682,7 @@ class Pressable extends StatelessWidget {
   final bool? enabled;
 
   /// Whether [label] is also shown when the pointer rests on the button.
-  final bool tooltip;
+  final bool showHint;
   final VoidCallback? onTap;
   final void Function([Offset?])? onMenu;
   final double radius;
@@ -711,8 +712,8 @@ class Pressable extends StatelessWidget {
       hitTestBehavior: onTap == null
           ? SemanticsHitTestBehavior.transparent
           : null,
-      child: tooltip
-          ? Tooltip(message: label, excludeFromSemantics: true, child: ink)
+      child: showHint
+          ? Hint(label, excludeFromSemantics: true, child: ink)
           : ink,
     );
     final menu = onMenu;
@@ -973,8 +974,8 @@ class _ChatRowState extends State<ChatRow> {
           SizedBox(
             width: Dot.size + 12,
             child: s.isDiscord(chat.id)
-                ? const Tooltip(
-                    message: 'Imported from Discord · Incoming only',
+                ? const Hint(
+                    'Imported from Discord · Incoming only',
                     child: Glyph(Icons.south_west, size: 12, color: Lalia.soft),
                   )
                 : null,

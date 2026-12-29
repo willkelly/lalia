@@ -125,6 +125,7 @@ impl State {
                     author_seq,
                     stream_id: self.stream_id,
                     plaintext,
+                    erase: Default::default(),
                     entropy: self
                         .entropy
                         .bytes()
@@ -233,11 +234,63 @@ impl State {
                 author_seq: page.sequence,
                 stream_id: self.stream_id,
                 plaintext: &page.packed,
+                erase: Default::default(),
                 entropy,
                 nonce: Nonce::from_bytes(nonce),
             })
         })?;
         self.after_commit(&result, keys, None);
         Ok(written)
+    }
+
+    /// The core checked the original under this writer lock. It checks
+    /// the same work again on commit, including the signed names.
+    pub(super) fn stage_leftover(
+        &self,
+        plan: &mut TxPlan,
+        a: AudienceId,
+        edit: lalia_core::sync::Leftover,
+    ) -> Result<()> {
+        use lalia_proto::chat::{ChatPayload, author_of};
+        let read = self.store.sync()?;
+        let now = lalia_contract::clock_reading(self.clock.now_ms());
+        let payload = lalia_proto::wire::encode(&ChatPayload::Withdraw {
+            posted_time_ms: now,
+            target: edit.target,
+        })?;
+        let event_id = EventId::from_bytes(self.entropy.bytes()?);
+        let write = publish::stage(StageEntryParams {
+            trust: read.trust(),
+            readers: &read.readers(a)?,
+            hour: Hour::from_stamp(now).context("invalid erase time")?,
+            keys: self.keys()?.as_deref(),
+            signing_key: &self.signing,
+            audience_id: a,
+            event_id,
+            feature: FeatureLabel::Chat,
+            author_seq: edit.sequence,
+            stream_id: self.stream_id,
+            plaintext: &payload,
+            erase: edit.erase,
+            entropy: self.entropy.bytes()?,
+            nonce: Nonce::from_bytes(self.entropy.bytes()?),
+        })
+        .map_err(|e| anyhow::anyhow!("cannot erase edit: {e}"))?;
+        plan.key_base = write.key_book.as_ref().map(|_| read.key_base());
+        plan.key_book = write.key_book;
+        plan.shared_records = write.wraps;
+        plan.accepted.push((
+            FeatureLabel::Chat,
+            lalia_contract::AcceptedInput {
+                chat: a,
+                device: self.local,
+                event_id,
+                author: author_of(read.trust().roster(), self.local),
+                signed_time_ms: Some(now),
+                payload,
+            },
+            write.entry,
+        ));
+        Ok(())
     }
 }

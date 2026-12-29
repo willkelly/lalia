@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../core/protocol.dart';
 import '../core/reference_account.dart' show simulatedCode;
 import 'account.dart';
+import 'hint.dart';
 import 'model.dart';
 import 'pane.dart' show Glyph, iconScale;
 import 'sidebar.dart' show OffButton, Pressable;
@@ -32,7 +33,7 @@ class AccountEntry extends StatelessWidget {
       child: Pressable(
         identifier: 'account',
         label: badge ? 'Account, not registered' : 'Account',
-        tooltip: true,
+        showHint: true,
         onTap: () => store.dispatch(const OpenAccount()),
         radius: Lalia.radius,
         child: Padding(
@@ -371,17 +372,20 @@ class _AccountScreenState extends State<AccountScreen> {
                 Semantics(
                   identifier: 'sim:account-error',
                   container: true,
-                  child: PopupMenuButton<Command>(
-                    tooltip: 'Fail the next request',
-                    onSelected: _simulate,
-                    itemBuilder: (context) => [
-                      for (final MapEntry(key: label, value: command)
-                          in _faults.entries)
-                        PopupMenuItem(value: command, child: Text(label)),
-                    ],
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text('Fail next request…', style: soft),
+                  child: Hint(
+                    'Fail the next request',
+                    child: PopupMenuButton<Command>(
+                      tooltip: '',
+                      onSelected: _simulate,
+                      itemBuilder: (context) => [
+                        for (final MapEntry(key: label, value: command)
+                            in _faults.entries)
+                          PopupMenuItem(value: command, child: Text(label)),
+                      ],
+                      child: const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Text('Fail next request…', style: soft),
+                      ),
                     ),
                   ),
                 ),

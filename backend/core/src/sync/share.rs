@@ -44,7 +44,7 @@ impl Read<'_> {
             return Ok(false);
         }
         let check = |id| -> Result<bool> {
-            self.verified(a, id)?.context("missing wrap edge")?;
+            self.saved_envelope(a, id)?.context("missing wrap edge")?;
             Ok(true)
         };
         // Seek once for the common cases (no edge, or effective first

@@ -715,7 +715,7 @@ final _cancel = Gesture<void>(
       return d.world.escape(d);
     }
     // It cannot be pressed while the answer is still to come.
-    await d.tester.tap(find.byTooltip('Cancel editing'), warnIfMissed: false);
+    await d.tester.tap(byHint('Cancel editing'), warnIfMissed: false);
     await d.tester.pumpAndSettle();
   },
   headless: (d, _) => d.store.dispatch(

@@ -8,6 +8,27 @@ use lalia_proto::sender_keys::SymmetricKey;
 use lalia_proto::trust::{Change, Control, DmBody, Event, SyncScope};
 
 impl State {
+    fn begin_inspection(tx: &Transaction<'_>) -> Result<()> {
+        if tx.execute("DELETE FROM meta WHERE k='inspect_erases'", [])? != 0 {
+            // Also runs on the first open after conversion from unnumbered
+            // stores. Ordinary winners already have idx_entries_event.
+            // Inspection distinguishes a lost contest from an expanded page,
+            // even when every child has subsequently lost its own contest.
+            tx.execute(
+                "UPDATE sync_records AS r SET displaced=2 WHERE r.kind=0 AND r.status=1
+                AND NOT EXISTS (SELECT 1 FROM entries e INDEXED BY idx_entries_event
+                  WHERE e.chat=r.a AND e.device=r.signer AND substr(e.event,4,5)=substr(r.event,4,5)
+                  AND e.event=r.event AND e.mark=0 AND e.record=r.record_no AND ifnull(e.number,0)=0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO sync_jobs(kind,a,signer,generation,cursor) VALUES(?,X'',X'',?,X'')",
+                params![JobKind::InspectErases as u8, meta::GENERATION.advance(tx)?],
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn saved_roster(tx: &Transaction<'_>, config: Config) -> Result<Trust> {
         let mut trust = Trust::new(config.network, config.service, config.local);
         if let Some(raw) = meta::read::<Vec<u8>>(tx, "latest_roster_env")? {
@@ -23,6 +44,7 @@ impl State {
 
     pub(crate) fn init(&mut self, tx: &Transaction<'_>) -> Result<()> {
         tx.raw().execute_batch(include_str!("schema.sql"))?;
+        Self::begin_inspection(tx)?;
         let book = crate::store::key_book(tx)?;
         self.keys = KeyBase::of(&book);
         tx.keys.unlock(self.config.network, &book);
@@ -69,7 +91,7 @@ impl State {
         }
         if startup.is_empty() {
             self.trust = Arc::new(trust);
-            return Ok(());
+            return self.first_channels(tx, false);
         }
         // No damaged original enters the restored snapshot. Remove it under
         // the usual guards, then derive jobs as on reacquiring a dormant DM.
@@ -103,7 +125,7 @@ impl State {
         }
         batch.finish_sharing(self, None)?;
         *self = batch.state;
-        Ok(())
+        self.first_channels(tx, false)
     }
 }
 
@@ -310,6 +332,7 @@ impl Batch<'_, '_> {
                     }
                 }
                 self.state.trust = after.clone();
+                self.resolve_names(added)?;
                 self.witness(before);
                 let audiences: BTreeSet<_> = before
                     .roster()
@@ -321,6 +344,7 @@ impl Batch<'_, '_> {
                 // In a roster that never came here, somebody can have been let
                 // in, got a key that still sends and lost the right again.
                 let held = before.roster().version();
+                self.state.first_channels(self.tx, held == 0)?;
                 if held > 0 && after.roster().version() > held + 1 {
                     self.pending.retire.extend(&audiences);
                 }
@@ -383,7 +407,7 @@ impl Batch<'_, '_> {
         };
         if let Some(id) = saved {
             self.read()
-                .verified(a, id)?
+                .saved_envelope(a, id)?
                 .context("missing membership winner")?;
         }
         if let Change::Dm {
@@ -396,7 +420,7 @@ impl Batch<'_, '_> {
         {
             let signer = env.signer;
             if let Some(old) = replaced
-                && let Some(row) = self.read().record(a, *old)?
+                && let Some(row) = self.read().saved_record(a, *old)?
             {
                 if row.sequence.is_some() {
                     self.inclusion(a, row.n, Set::Membership, Key::Id(*old), false, None)?;
@@ -509,7 +533,7 @@ impl Batch<'_, '_> {
                 self.authority_jobs(a, &before, Cause::Membership)?;
             }
             Target::Key(set, key) => {
-                let row = self.read().record(a, key.id())?;
+                let row = self.read().saved_record(a, key.id())?;
                 if row.as_ref().is_some_and(|r| r.sequence.is_some())
                     || !directory::holds(self.tx, a, set, key)?
                 {
@@ -543,7 +567,7 @@ impl Batch<'_, '_> {
             Target::Record(id) => {
                 let Some(row) = self
                     .read()
-                    .record(a, id)?
+                    .saved_record(a, id)?
                     .filter(|r| r.damage.is_none() && blake3::hash(&r.raw).as_bytes() == &hash)
                 else {
                     self.pending.skip = true;

@@ -1070,6 +1070,7 @@ fn entry(audience_id: AudienceId, signer: u8, author_seq: Option<u64>) -> Signed
             author_seq,
             stream_id: Some([9; 16]),
             hour: Some(0),
+            erase: Default::default(),
         },
     )
     .unwrap()

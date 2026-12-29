@@ -289,8 +289,9 @@ class DevicesState {
   /// The names of the others who can remove a device of somebody else.
   final List<String> managers;
 
-  /// Questions that the person has put off until the next start.
+  /// Notices that the person has put off until the next start.
   final Set<String> later;
+  static const _channels = 'first-sync';
   final DeviceJob? job;
 
   /// The service no longer knows this device: why.
@@ -433,7 +434,32 @@ class DevicesState {
         'write in channels and start new settings now.';
   }
 
-  /// The one sentence that stands above the chats, or nothing.
+  static const _quiet =
+      'Until then there are no unread counts or '
+      'notifications here.';
+
+  /// The effect of a missing read history stays visible after Later. The
+  /// button beside it still opens the instructions for a lost device.
+  String? readNotice(bool waiting) {
+    final me = this.me;
+    if (!waiting || me == null || gone != null) return null;
+    if (me.confirmed) return 'Waiting for your other device. $_quiet';
+    return anyConfirmed
+        ? 'Confirm this device to see what you’ve read. $_quiet'
+        : 'Choose which device you keep. $_quiet';
+  }
+
+  String? channelNotice((int, int, bool)? progress) {
+    if (progress == null || later.contains(_channels)) return null;
+    final (done, total, waiting) = progress;
+    final what = waiting
+        ? 'Waiting for another computer'
+        : 'Getting your messages';
+    return '$what: $done of $total '
+        '${total == 1 ? 'channel' : 'channels'}';
+  }
+
+  /// The question that stands above the chats, or nothing.
   String? get notice {
     final me = this.me;
     if (me == null || gone != null) return null;
@@ -446,7 +472,8 @@ class DevicesState {
     if (_old case final old?) return old;
     return anyConfirmed
         ? 'Open Lalia on your other device and confirm this one: ${me.code}. '
-              'Until then private chats and earlier settings are missing here.'
+              'Then you can see your private chats, earlier settings and '
+              'what you’ve read.'
         : 'None of your devices is confirmed. Choose which one you keep.';
   }
 
@@ -631,6 +658,11 @@ class Devices {
     state.value = now._with(
       later: {...now.later, ?now.me?.id, for (final d in now.questions) d.id},
     );
+  }
+
+  void channelsLater() {
+    final now = state.value;
+    state.value = now._with(later: {...now.later, DevicesState._channels});
   }
 
   /// A button beside [about].

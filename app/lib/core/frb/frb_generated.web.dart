@@ -149,6 +149,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmWaitsDto dco_decode_box_autoadd_film_waits_dto(dynamic raw);
 
   @protected
+  FirstSyncDto dco_decode_box_autoadd_first_sync_dto(dynamic raw);
+
+  @protected
   FolderAnswerDto dco_decode_box_autoadd_folder_answer_dto(dynamic raw);
 
   @protected
@@ -408,6 +411,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmWaitsDto dco_decode_film_waits_dto(dynamic raw);
+
+  @protected
+  FirstSyncDto dco_decode_first_sync_dto(dynamic raw);
 
   @protected
   FolderAnswerDto dco_decode_folder_answer_dto(dynamic raw);
@@ -763,6 +769,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmWaitsDto? dco_decode_opt_box_autoadd_film_waits_dto(dynamic raw);
+
+  @protected
+  FirstSyncDto? dco_decode_opt_box_autoadd_first_sync_dto(dynamic raw);
 
   @protected
   FolderAnswerDto? dco_decode_opt_box_autoadd_folder_answer_dto(dynamic raw);
@@ -1210,6 +1219,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FirstSyncDto sse_decode_box_autoadd_first_sync_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FolderAnswerDto sse_decode_box_autoadd_folder_answer_dto(
     SseDeserializer deserializer,
   );
@@ -1539,6 +1553,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmWaitsDto sse_decode_film_waits_dto(SseDeserializer deserializer);
+
+  @protected
+  FirstSyncDto sse_decode_first_sync_dto(SseDeserializer deserializer);
 
   @protected
   FolderAnswerDto sse_decode_folder_answer_dto(SseDeserializer deserializer);
@@ -1988,6 +2005,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmWaitsDto? sse_decode_opt_box_autoadd_film_waits_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FirstSyncDto? sse_decode_opt_box_autoadd_first_sync_dto(
     SseDeserializer deserializer,
   );
 
@@ -2536,6 +2558,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_first_sync_dto(
+    FirstSyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_folder_answer_dto(
     FolderAnswerDto self,
     SseSerializer serializer,
@@ -2978,6 +3006,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_film_waits_dto(FilmWaitsDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_first_sync_dto(FirstSyncDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_folder_answer_dto(
@@ -3546,6 +3577,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_film_waits_dto(
     FilmWaitsDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_first_sync_dto(
+    FirstSyncDto? self,
     SseSerializer serializer,
   );
 

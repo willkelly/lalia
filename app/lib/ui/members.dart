@@ -8,6 +8,7 @@ import '../core/network_pairing.dart' show FriendProfile, sameFolder;
 import 'desktop_files.dart' show PathChoice, choosePath;
 import 'devices.dart' show PersonActs, RemovedPeople;
 import 'friend_networks.dart';
+import 'hint.dart';
 import 'ident.dart';
 import 'model.dart'
     show
@@ -657,14 +658,14 @@ class _MemberListState extends State<MemberList> {
                   : 'Name or ID',
               suffixIcon: _search.text.isEmpty
                   ? null
-                  : IconButton(
-                      tooltip: 'Clear search',
-                      onPressed: () {
+                  : Hint.button(
+                      'Clear search',
+                      const Glyph(Icons.clear, size: 18),
+                      () {
                         _search.clear();
                         _filter();
                         _focus.requestFocus();
                       },
-                      icon: const Glyph(Icons.clear, size: 18),
                     ),
             ),
           ),
@@ -783,11 +784,12 @@ class _MemberListState extends State<MemberList> {
                 key: ValueKey((profile, account)),
                 container: true,
                 identifier: scoped(ident('message-member', account)),
-                child: IconButton(
-                  tooltip: profile == null
+                child: Hint.button(
+                  profile == null
                       ? 'Message ${entry.name}'
                       : 'Switch network to message ${entry.name}',
-                  onPressed: profile == null
+                  const Glyph(Icons.chat_bubble_outline, size: 20),
+                  profile == null
                       ? () => widget.dispatch(
                           MessageMember(directory.scope, account),
                         )
@@ -798,7 +800,6 @@ class _MemberListState extends State<MemberList> {
                             widget.switchNetwork?.call(profile, account);
                           }
                         },
-                  icon: const Glyph(Icons.chat_bubble_outline, size: 20),
                 ),
               ),
           ],

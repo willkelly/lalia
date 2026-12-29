@@ -125,9 +125,18 @@ pub struct Channel {
     pub unconfirmed_at_leave: Option<u64>,
 }
 
+pub struct FirstSync {
+    pub done: u32,
+    pub total: u32,
+    /// No connected peer can compare any remaining channel with us.
+    pub waiting: bool,
+}
+
 #[derive(Default)]
 pub struct ChatList {
     pub channels: Vec<Channel>,
+    pub waiting_for_marks: bool,
+    pub first_sync: Option<FirstSync>,
     /// The member's private choice, only while Personal is ready.
     pub discord_me: Option<u64>,
     /// For channels without a choice of their own. Absent while the settings
@@ -192,28 +201,18 @@ impl Node {
         let s = self.state.lock()?;
         let read = s.store.sync()?;
         let trust = read.trust();
-        let roster = trust.roster();
         let mut compared = BTreeSet::new();
         for (&(_, a), pair) in &s.pairs.map {
             if a.is_channel_id() && pair.in_sync(&s.devices.keeper, trust) {
                 compared.insert(a);
             }
         }
-        let (mut caught, mut total) = (0, 0);
-        for a in roster.audience_ids() {
-            if !a.is_channel_id() || roster.audience_archived(a) || !trust.rights(s.local, a).reads
-            {
-                continue;
-            }
-            total += 1;
-            if compared.contains(&a)
+        let (caught, total) = s.channel_progress(|a| {
+            Ok(compared.contains(&a)
                 && matches!(s.worker.chat_status(&s.store, a)?, ChatStatus::Ready { .. })
-                && !read.holds_unread(a)?
-                && !s.store.holds_unshown(a)?
-            {
-                caught += 1;
-            }
-        }
+                && !read.holds_damage(a)?
+                && !s.store.holds_unshown(a)?)
+        })?;
         Ok((s.directory(), !s.devices.routes.is_empty(), caught, total))
     }
 
@@ -316,6 +315,28 @@ impl Node {
 }
 
 impl State {
+    /// House reports current comparisons and can flag damage. For the app
+    /// the first comparison and READY are remembered across disconnects.
+    fn channel_progress(
+        &self,
+        fetched: impl Fn(AudienceId) -> Result<bool>,
+    ) -> Result<(usize, usize)> {
+        let read = self.store.sync()?;
+        let trust = read.trust();
+        let roster = trust.roster();
+        let (mut caught, mut total) = (0, 0);
+        for a in roster.audience_ids() {
+            if a.is_channel_id()
+                && !roster.audience_archived(a)
+                && trust.rights(self.local, a).reads
+            {
+                total += 1;
+                caught += usize::from(fetched(a)?);
+            }
+        }
+        Ok((caught, total))
+    }
+
     pub(super) fn history(&self, writer: Option<u64>) -> BTreeMap<AudienceId, TimelineToken> {
         let head = self.directory().trust.roster().body_hash();
         self.store
@@ -443,7 +464,25 @@ impl State {
         let discord_me = self.discord_me()?;
         let read = self.store.sync()?;
         let directory = self.directory();
+        let pending = read.channels_to_fetch()?;
+        let first_sync = if pending.is_empty() {
+            None
+        } else {
+            let (done, total) = self.channel_progress(|a| Ok(!pending.contains(&a)))?;
+            let waiting = !self.devices.routes.keys().any(|&peer| {
+                pending
+                    .iter()
+                    .any(|&a| read.trust().session(peer, a) == trust::SyncScope::Full)
+            });
+            Some(FirstSync {
+                done: u32::try_from(done)?,
+                total: u32::try_from(total)?,
+                waiting,
+            })
+        };
         let mut list = ChatList {
+            waiting_for_marks: read.waiting_for_marks()?,
+            first_sync,
             discord_me: discord_me.map(|(id, _)| id),
             damaged: read.damaged_chats()?,
             channel_alert: self.store.alert_of_channels()?,

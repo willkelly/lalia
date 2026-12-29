@@ -9,6 +9,7 @@ import '../core/frb/api/extension_window.dart';
 import '../core/outside.dart' show labelControls;
 import '../core/protocol.dart' show newActionId;
 import 'calendar_time.dart';
+import 'hint.dart';
 import 'key_fence.dart';
 import 'model.dart';
 import 'pane.dart' show listRowHeight;
@@ -576,10 +577,10 @@ class _DrawingState extends State<_Drawing> {
             onSubmitted: (_) => submit(),
             decoration: InputDecoration(
               labelText: label,
-              suffixIcon: IconButton(
-                tooltip: label,
-                onPressed: enabled ? submit : null,
-                icon: const Icon(Icons.arrow_forward),
+              suffixIcon: Hint.button(
+                label,
+                const Icon(Icons.arrow_forward),
+                enabled ? submit : null,
               ),
             ),
           ),

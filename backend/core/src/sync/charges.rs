@@ -32,13 +32,22 @@ impl Read<'_> {
     /// copy comes.
     pub fn holds_unread(&self, a: AudienceId) -> Result<bool> {
         let mut stmt = self.db.prepare(
-            "WITH chat(a) AS (SELECT short FROM names WHERE id=?)
-             SELECT 1 FROM chat WHERE
-                 EXISTS(SELECT 1 FROM sync_records r WHERE r.a=chat.a AND r.status>1 AND r.status IN (?,?))
-                 OR EXISTS(SELECT 1 FROM sync_records r WHERE r.a=chat.a AND r.damage IS NOT NULL)",
+            "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?)
+             AND status>1 AND status IN (?,?) LIMIT 1",
         )?;
         let (seal, key) = (Status::HeldSeal as u8, Status::Key as u8);
-        Ok(stmt.exists(params![a.as_bytes(), seal, key])?)
+        Ok(stmt.exists(params![a.as_bytes(), seal, key])? || self.holds_damage(a)?)
+    }
+
+    /// A damaged original, independently of any wait for a key or a seal.
+    pub fn holds_damage(&self, a: AudienceId) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?)
+             AND damage IS NOT NULL LIMIT 1",
+            )?
+            .exists([a.as_bytes()])?)
     }
 
     pub fn waiting(
@@ -97,8 +106,9 @@ impl Batch<'_, '_> {
         if room {
             let held = if let Some(event) = event {
                 self.tx.query_row(
-                    "SELECT count(*) FROM (SELECT 1 FROM sync_records INDEXED BY sync_held
-                    WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND event=? AND status=2 LIMIT ?)",
+                    "SELECT count(*) FROM (SELECT 1 FROM sync_records INDEXED BY sync_other_versions
+                    WHERE a=(SELECT short FROM names WHERE id=?) AND signer=(SELECT short FROM names WHERE id=?) AND event=?
+                    AND kind=0 AND (status>1 OR damage IS NOT NULL OR displaced IS NOT NULL) AND status=2 LIMIT ?)",
                     params![
                         a.as_bytes(),
                         signer.as_bytes(),

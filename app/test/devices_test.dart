@@ -841,16 +841,31 @@ void main() {
   });
 
   testWidgets('a new device says what to do', (t) async {
-    final port = _Screen(fresh: true);
+    t.view.physicalSize = const Size(320, 480);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final port = _Screen(fresh: true)..waitingForMarks = true;
     await t.pumpWidget(LaliaStart(port, devices: (_) => port));
     await t.pumpAndSettle();
     expect(find.textContaining('confirm this one: new0'), findsOneWidget);
+    expect(find.textContaining('what you’ve read'), findsOneWidget);
+    await t.ensureVisible(find.text('Later'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Later'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('no unread counts or notifications'), findsOne);
+    await t.ensureVisible(find.text('Your devices'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Your devices'));
     await t.pumpAndSettle();
     expect(find.textContaining('ask Bo to remove old0'), findsOneWidget);
+    await t.ensureVisible(find.text('Do not use this computer'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Do not use this computer'));
     await t.pumpAndSettle();
     port.refused = 'busy';
+    await t.ensureVisible(find.text('Take it out'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Take it out'));
     await t.pumpAndSettle();
     expect(find.textContaining('refused this (busy)'), findsOneWidget);
@@ -1020,6 +1035,95 @@ void main() {
     expect(port.asked, [null, null, null]);
   });
 
+  testWidgets('confirmation can precede the read marks', (t) async {
+    t.view.physicalSize = const Size(320, 480);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final port = _Screen(fresh: true)
+      ..waitingForMarks = true
+      ..firstSync = [12, 41, false];
+    await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+    await t.pumpAndSettle();
+    expect(find.textContaining('what you’ve read'), findsOneWidget);
+    expect(find.textContaining('Getting your messages'), findsNothing);
+    port
+      ..confirmed = true
+      ..firstSync = [12, 41, true]
+      ..show(online: false);
+    await t.pumpAndSettle();
+    final waiting = find.text(
+      'Waiting for your other device. Until then there are no unread counts '
+      'or notifications here.',
+    );
+    expect(waiting, findsOneWidget);
+    final offline = find.text(
+      'Waiting for another computer: 12 of 41 channels',
+    );
+    expect(offline, findsNothing);
+    expect(t.getRect(waiting).right, lessThanOrEqualTo(320));
+    expect(find.text('Your devices').hitTestable(), findsOneWidget);
+    port.waitingForMarks = false;
+    port.show(online: false);
+    await t.pumpAndSettle();
+    expect(waiting, findsNothing);
+    expect(t.getRect(offline).right, lessThanOrEqualTo(320));
+    // Another device connects but cannot supply any remaining channel.
+    port.show(online: true);
+    await t.pumpAndSettle();
+    expect(offline, findsOneWidget);
+    port
+      ..firstSync = [12, 41, false]
+      ..show(online: true);
+    await t.pumpAndSettle();
+    final progress = find.text('Getting your messages: 12 of 41 channels');
+    expect(t.getRect(progress).right, lessThanOrEqualTo(320));
+    expect(offline, findsNothing);
+    port.firstSync = null;
+    port.show(online: true);
+    await t.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(t.getRect(find.byType(Shell)), Offset.zero & const Size(320, 480));
+  });
+
+  testWidgets('Later hides only channel progress until restart', (t) async {
+    final port = _Screen()
+      ..confirmed = true
+      ..firstSync = [40, 41, true];
+    final progress = find.text(
+      'Waiting for another computer: 40 of 41 channels',
+    );
+    await t.pumpWidget(LaliaStart(port, devices: (_) => port));
+    await t.pumpAndSettle();
+    expect(progress, findsOneWidget);
+    await t.tap(find.text('Later'));
+    await t.pumpAndSettle();
+    expect(progress, findsNothing);
+    port
+      ..waitingForMarks = true
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(
+      find.textContaining('Waiting for your other device'),
+      findsOneWidget,
+    );
+    port
+      ..confirmed = false
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Is this new device yours?'), findsOneWidget);
+    port
+      ..confirmed = true
+      ..waitingForMarks = false
+      ..show(online: true);
+    await t.pumpAndSettle();
+    expect(progress, findsNothing);
+    await t.pumpWidget(
+      LaliaStart(key: const ValueKey('restart'), port, devices: (_) => port),
+    );
+    await t.pumpAndSettle();
+    expect(progress, findsOneWidget);
+  });
+
   testWidgets('a network from before the first devices says so', (t) async {
     final port = _Screen(old: true);
     await t.pumpWidget(LaliaStart(port, devices: (_) => port));
@@ -1079,7 +1183,7 @@ void main() {
 
   testWidgets('a new device promises nothing about private chats', (t) async {
     // Narrow, with text at 200 %.
-    t.view.physicalSize = const Size(360, 1280);
+    t.view.physicalSize = const Size(320, 1280);
     t.view.devicePixelRatio = 1;
     t.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(t.view.reset);
@@ -1101,7 +1205,7 @@ void main() {
     await t.pumpAndSettle();
     final place = t.getRect(said);
     expect(place.left, greaterThanOrEqualTo(0));
-    expect(place.right, lessThanOrEqualTo(360));
+    expect(place.right, lessThanOrEqualTo(320));
     // Its last line can be reached too.
     await Scrollable.ensureVisible(t.element(said), alignment: 1);
     await t.pumpAndSettle();
@@ -1209,6 +1313,9 @@ class _Screen implements Core, DevicesPort {
 
   /// Whether this is the new one of the two.
   final bool fresh;
+  bool waitingForMarks = false;
+  List<Object>? firstSync;
+  bool confirmed = false;
 
   /// Whether the network names no first devices.
   final bool old;
@@ -1272,7 +1379,11 @@ class _Screen implements Core, DevicesPort {
   Snapshot _snapshot(bool online, int relayRefusals) => Snapshot(
     rev: ++_rev,
     online: online,
-    extensions: {'relay_refusals': relayRefusals},
+    extensions: {
+      'relay_refusals': relayRefusals,
+      'waiting_for_marks': waitingForMarks,
+      'first_sync': ?firstSync,
+    },
     chats: const [generalChannel],
     rows: const [],
     networkId: '7' * 64,
@@ -1286,7 +1397,7 @@ class _Screen implements Core, DevicesPort {
     devices: [
       if (house != null) _device('keep', 'House', true),
       _device('old0', 'Al', !old),
-      if (!old) _device('new0', 'Al', false),
+      if (!old) _device('new0', 'Al', confirmed),
       _device('boss', 'Bo', !old),
       if (boss) _device('gone', 'Cy', false, here: false),
     ],

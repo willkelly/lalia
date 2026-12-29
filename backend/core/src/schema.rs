@@ -97,7 +97,7 @@ pub const FIRST_FORM: u32 = 2;
 /// keeps the old text as its own. A table that made no new form has no step.
 /// The first step that changes it makes it before that, IF NOT EXISTS. No step
 /// rewrites a message.
-const CHANGES: [&str; 5] = [
+const CHANGES: [&str; 7] = [
     // 3: files of messages have tables of their own.
     FILES_AT_FIRST,
     // 4: a page holds many messages, and this says which one an entry is.
@@ -111,6 +111,14 @@ const CHANGES: [&str; 5] = [
     crate::folders::TABLES,
     // 7: where the disk of a folder began when the person chose it.
     "CREATE TABLE chosen_folders (path TEXT PRIMARY KEY, disk TEXT) WITHOUT ROWID;",
+    // 8 was reserved for House identities. Its tables were optional.
+    "",
+    // 9: permanent deletion. Compact originals cannot have key 12.
+    // Whole originals are inspected in restartable pages before opening.
+    "ALTER TABLE sync_records ADD COLUMN has_erase INTEGER;
+     ALTER TABLE sync_records ADD COLUMN displaced INTEGER;
+     DROP INDEX IF EXISTS sync_held;
+     INSERT INTO meta(k,v) VALUES('inspect_erases',X'00');",
 ];
 
 /// The tables of files as form 3 had them.
@@ -245,6 +253,7 @@ pub(crate) fn init_schema(store: &mut crate::CoreStore) -> Result<()> {
     tx.raw().execute_batch(crate::folders::TABLES)?;
     tx.raw().execute_batch(crate::folders::CLEAR)?;
     store.sync.init(&tx)?;
+    store.sync.update_marks(&tx, false, None)?;
     let features = store.registry.view_versions();
     let saved = tx
         .query_row(

@@ -34,7 +34,7 @@ void main() {
     final chat = store.state.activeChat!;
     await tester.enterText(composer(chat), 'not yet');
     await tester.pump();
-    await tester.tap(find.byTooltip('Conversations'));
+    await tester.tap(byHint('Conversations'));
     await tester.pump();
     expect(store.state.drawerOpen, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);

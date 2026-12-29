@@ -862,6 +862,18 @@ fn a_film_plays_while_it_loads() {
     };
     // Random jumps can all come after a close or find the bytes already here.
     play(false, 0, vec![Op::Open(0), Op::Interrupted]);
+    // Change givers mid-read, then keep the download across a restart.
+    play(
+        true,
+        0,
+        vec![
+            Op::Open(0),
+            Op::HandOver(2 << 20),
+            Op::Download(0),
+            Op::Close,
+            Op::Restart,
+        ],
+    );
     Hegel::new(|tc| {
         let both = tc.draw(gs::booleans());
         let (first, ops) = draw(&tc, both);

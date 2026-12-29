@@ -182,6 +182,7 @@ SessionFrameDto _values(SessionFrameDto f) {
       networkIdHex: c.networkIdHex,
       defaultChatIdHex: c.defaultChatIdHex,
       personalChatIdHex: c.personalChatIdHex,
+      waitingForMarks: c.waitingForMarks,
       channels: _Values(c.channels),
       channelAlert: c.channelAlert,
       canManageChannels: c.canManageChannels,

@@ -102,6 +102,7 @@ pub(crate) fn make(db: &Connection, c: &Columns, proof: &[u8], body: &[u8]) -> R
         author_seq: Some(c.sequence),
         stream_id: Some(names::fixed(db, p.stream)?),
         hour: Some(c.hour.value()),
+        erase: Default::default(),
     })?;
     let made = SignedEnvelope::from_fields(EnvelopeFields {
         domain: DOMAIN_ENTRY.to_owned(),
@@ -136,6 +137,9 @@ impl<'a> Kept<'a> {
     ) -> Result<Self> {
         let whole = Self::whole(envelope);
         let b: EncryptedEntryBody = decode(&envelope.payload)?;
+        if b.erase.present() {
+            return Ok(whole);
+        }
         let (Some(hour), Some(sequence), Some(feature), Some(stream)) = (
             b.hour.and_then(Hour::new),
             b.author_seq,
@@ -313,6 +317,7 @@ mod tests {
                     author_seq: has(2).then_some(1 << fields),
                     stream_id: has(3).then_some([6; 16]),
                     hour: has(4).then_some(hour),
+                    erase: Default::default(),
                 };
                 (sign_encrypted_entry(&signer, &body).unwrap(), secret, said)
             })

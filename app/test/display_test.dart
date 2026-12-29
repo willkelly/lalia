@@ -125,7 +125,7 @@ void main() {
           expect(
             find.descendant(
               of: byId('chat:#dev'),
-              matching: find.byTooltip('You have unsent text here'),
+              matching: byHint('You have unsent text here'),
             ),
             pencil ? findsOneWidget : findsNothing,
             reason: reason,
@@ -201,7 +201,7 @@ void main() {
     expect(badgeIn('pane:#general'), findsNothing);
     expect(badgeIn('chat:#design'), findsNothing);
 
-    await tester.tap(find.byTooltip('Overview'));
+    await tester.tap(byHint('Overview'));
     await tester.pump();
     expect(textIn('overview:#dev', '3'), findsOneWidget);
     expect(badgeIn('overview:#general'), findsNothing);
@@ -435,7 +435,7 @@ void main() {
       expect(store.state.narrow, panes == 1);
       // Wide enough for the sidebar to stay either way.
       expect(byId('sidebar'), findsOneWidget);
-      expect(find.byTooltip('Conversations'), findsNothing);
+      expect(byHint('Conversations'), findsNothing);
     });
   }
 
@@ -446,10 +446,7 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(byId('sidebar'), drawer ? findsNothing : findsOneWidget);
-      expect(
-        find.byTooltip('Conversations'),
-        drawer ? findsOneWidget : findsNothing,
-      );
+      expect(byHint('Conversations'), drawer ? findsOneWidget : findsNothing);
       expect(store.state.drawerOpen, isFalse);
     });
   }
@@ -464,7 +461,7 @@ void main() {
     await tester.enterText(composer('#dev'), 'Ωmega secret');
     await tester.pump();
     expect(store.state.conv('#dev').draft, 'Ωmega secret');
-    await tester.tap(find.byTooltip('Overview'));
+    await tester.tap(byHint('Overview'));
     await tester.pump();
     expect(textIn('overview:#dev', 'Unsent draft'), findsOneWidget);
     expect(textIn('overview:#dev', 'No draft'), findsNothing);

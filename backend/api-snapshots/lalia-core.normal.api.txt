@@ -262,6 +262,9 @@
   pub field lalia_core::sync::Leave.action_id: String
   pub field lalia_core::sync::Leave.fingerprint: [u8; 32]
   pub field lalia_core::sync::Leave.operation: String
+  pub field lalia_core::sync::Leftover.erase: lalia_proto::sync_gate::Erase
+  pub field lalia_core::sync::Leftover.sequence: u64
+  pub field lalia_core::sync::Leftover.target: lalia_proto::chat::MessageRef
   pub field lalia_core::sync::Limits.bytes: u64
   pub field lalia_core::sync::Limits.per_event: u64
   pub field lalia_core::sync::Limits.records: u64
@@ -308,6 +311,7 @@
   pub field lalia_core::sync::Waiting.peer: lalia_proto::ids::DeviceId
   pub field lalia_core::sync::Waiting.restart: Option<i64>
   pub field lalia_core::sync::Waiting.signer: lalia_proto::ids::DeviceId
+  pub field lalia_core::sync::Work.leftover: Option<Leftover>
   pub field lalia_core::sync::Work.open: Vec<(lalia_proto::ids::EntryHash, lalia_proto::wire::SignedEnvelope)>
   pub field lalia_core::sync::Work.seal: Vec<(lalia_proto::ids::EventId, lalia_proto::ids::EntryHash)>
   pub field lalia_core::sync::Work.wraps: Vec<lalia_proto::wire::SignedEnvelope>
@@ -451,7 +455,10 @@
   variant lalia_core::sync::IncompatibleStore::Form(i64)
   variant lalia_core::sync::IncompatibleStore::ModeOrIdentity
   variant lalia_core::sync::JobKind::Enumerate
+  variant lalia_core::sync::JobKind::Erase
   variant lalia_core::sync::JobKind::Inclusion
+  variant lalia_core::sync::JobKind::InspectErases
+  variant lalia_core::sync::JobKind::Leftovers
   variant lalia_core::sync::JobKind::Proof
   variant lalia_core::sync::JobKind::Recheck
   variant lalia_core::sync::JobKind::Recount
@@ -696,6 +703,7 @@ impl Debug for lalia_core::sync::JobKind
 impl Debug for lalia_core::sync::KeyBase
 impl Debug for lalia_core::sync::Kind
 impl Debug for lalia_core::sync::Leave
+impl Debug for lalia_core::sync::Leftover
 impl Debug for lalia_core::sync::Limits
 impl Debug for lalia_core::sync::Opened
 impl Debug for lalia_core::sync::Plaintext
@@ -1470,11 +1478,13 @@ pub lalia_core::store::CoreStore::fn wish_folder_file(self: &mut Self, chat: Aud
 pub lalia_core::store::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
 pub lalia_core::store::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
 pub lalia_core::store::CoreStore::fn writer_names(self: &mut Self, writers: &[u64]) -> Vec<WriterName>
+pub lalia_core::sync::Read::fn channels_to_fetch(self: &Self) -> Result<BTreeSet<AudienceId>>
 pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
 pub lalia_core::sync::Read::fn damaged_chats(self: &Self) -> Result<u64>
 pub lalia_core::sync::Read::fn fingerprint(self: &Self, a: AudienceId, range: Range) -> Result<Fingerprint>
 pub lalia_core::sync::Read::fn generation(self: &Self) -> Result<i64>
 pub lalia_core::sync::Read::fn high_water(self: &Self, a: AudienceId) -> Result<i64>
+pub lalia_core::sync::Read::fn holds_damage(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn holds_unread(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn inclusions(self: &Self, a: AudienceId, after: i64, limit: usize) -> Result<Vec<Inclusion>>
 pub lalia_core::sync::Read::fn installed(self: &Self, a: AudienceId, sender: DeviceId, key: KeyId) -> Result<bool>
@@ -1497,6 +1507,7 @@ pub lalia_core::sync::Read::fn trust(self: &Self) -> &Trust
 pub lalia_core::sync::Read::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
 pub lalia_core::sync::Read::fn verified(self: &Self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>>
 pub lalia_core::sync::Read::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_core::sync::Read::fn waiting_for_marks(self: &Self) -> Result<bool>
 pub lalia_core::sync::Read::fn whole_again(self: &Self, at: &mut Marked) -> Result<Option<(AudienceId, SignedEnvelope)>>
 pub lalia_core::sync::Read::fn winner(self: &Self, a: AudienceId, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
 pub lalia_core::sync::Read::fn withdrawn(self: &Self, chat: AudienceId, device: DeviceId, event: EventId) -> Result<bool>
@@ -1617,6 +1628,7 @@ pub struct lalia_core::sync::Incoming
 pub struct lalia_core::sync::Job
 pub struct lalia_core::sync::KeyBase
 pub struct lalia_core::sync::Leave
+pub struct lalia_core::sync::Leftover
 pub struct lalia_core::sync::Limits
 pub struct lalia_core::sync::Marked
 pub struct lalia_core::sync::Opened
@@ -1723,6 +1735,7 @@ pub use lalia_core::search::Tally (= unread::Tally)
 pub use lalia_core::search::Words (= words::Words)
 pub use lalia_core::sync::Chunk (= directory::Chunk)
 pub use lalia_core::sync::Confirmation (= share::Confirmation)
+pub use lalia_core::sync::Leftover (= leftovers::Leftover)
 pub use lalia_core::sync::Marked (= records::Marked)
 pub use lalia_core::sync::Need (= share::Need)
 pub use lalia_core::sync::Record (= records::Record)

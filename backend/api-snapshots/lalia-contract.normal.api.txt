@@ -154,6 +154,7 @@
   variant lalia_contract::CommandOutcome::Refused(CommandRefusal<R>)
   variant lalia_contract::CommandRefusal::BaseGone { base_nr: i64 }
   variant lalia_contract::CommandRefusal::Conflict(Option<Vec<u8>>)
+  variant lalia_contract::CommandRefusal::Deleted
   variant lalia_contract::CommandRefusal::DiskFull
   variant lalia_contract::CommandRefusal::Failed
   variant lalia_contract::CommandRefusal::Feature(R)
