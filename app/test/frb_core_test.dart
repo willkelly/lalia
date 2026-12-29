@@ -121,6 +121,7 @@ ItemRowDto _row({
   clientId: clientId,
   body: BodyDto(
     chat: ChatBodyDto(
+      canErase: false,
       channels: const [],
       text: text,
       postedMs: posted,
@@ -156,6 +157,7 @@ ItemRowDto _changed(
   clientId: old.clientId,
   body: BodyDto(
     chat: ChatBodyDto(
+      canErase: false,
       channels: const [],
       text: text ?? old.body.chat!.text,
       postedMs: old.body.chat!.postedMs,
@@ -1916,52 +1918,70 @@ void main() {
     }, skip: !Platform.isLinux);
   }
 
-  test('a message is watched while it is edited, far back too', () async {
-    final tmp = await Directory.systemTemp.createTemp('lalia_edit_far_');
-    addTearDown(() => tmp.delete(recursive: true));
-    final core = await foundCore('${tmp.path}/a', memberName: 'a', limit: 1);
-    final store = Store(core, clientId: 'a');
-    const id = '#general';
-    await until(store, (s) => s.baseline && s.listed(id));
-    store.dispatch(const ViewportChanged(fit: 1, lines: 1));
-    store.dispatch(const SelectChat(id));
-    void post(String text) {
-      store.dispatch(DraftChanged(id, text, 0, 0));
-      store.dispatch(const Submit(id, nowMs: 1));
-    }
+  for (final forGood in [false, true]) {
+    test(
+      'a message is watched while it is edited, far back too (for good: $forGood)',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('lalia_edit_far_');
+        addTearDown(() => tmp.delete(recursive: true));
+        final core = await foundCore(
+          '${tmp.path}/a',
+          memberName: 'a',
+          limit: 1,
+        );
+        final store = Store(core, clientId: 'a');
+        const id = '#general';
+        await until(store, (s) => s.baseline && s.listed(id));
+        store.dispatch(const ViewportChanged(fit: 1, lines: 1));
+        store.dispatch(const SelectChat(id));
+        void post(String text) {
+          store.dispatch(DraftChanged(id, text, 0, 0));
+          store.dispatch(const Submit(id, nowMs: 1));
+        }
 
-    Row? row(UiState s, String text) =>
-        s.core.rows.where((r) => r.chat == id && r.text == text).firstOrNull;
-    post('the first');
-    await until(store, (s) => row(s, 'the first')?.eventId != null);
-    final first = row(store.state, 'the first')!.eventId!;
-    store.dispatch(const DraftChanged(id, 'meanwhile', 0, 0));
-    store.dispatch(EditPost(id, first));
-    store.dispatch(DraftChanged(id, 'changed here', 0, 0, edit: first));
+        Row? row(UiState s, String text) => s.core.rows
+            .where((r) => r.chat == id && r.text == text)
+            .firstOrNull;
+        post('the first');
+        await until(store, (s) => row(s, 'the first')?.eventId != null);
+        final first = row(store.state, 'the first')!.eventId!;
+        store.dispatch(const DraftChanged(id, 'meanwhile', 0, 0));
+        store.dispatch(EditPost(id, first));
+        store.dispatch(DraftChanged(id, 'changed here', 0, 0, edit: first));
 
-    // Others write until it is out of the loaded part.
-    core.send(Command.submit(chat: id, id: 'x', text: 'the second'), 900);
-    await until(
-      store,
-      (s) =>
-          row(s, 'the second') != null &&
-          s.core.rows.every((r) => r.eventId != first),
+        // Others write until it is out of the loaded part.
+        core.send(Command.submit(chat: id, id: 'x', text: 'the second'), 900);
+        await until(
+          store,
+          (s) =>
+              row(s, 'the second') != null &&
+              s.core.rows.every((r) => r.eventId != first),
+        );
+        expect(store.state.core.editedMessage(id, first), (
+          text: 'the first',
+          deleted: false,
+        ));
+        expect(store.state.conv(id).box.text, 'changed here');
+
+        core.send(
+          Command.withdrawPost(
+            chat: id,
+            msg: first,
+            opid: 'd',
+            forGood: forGood,
+          ),
+          901,
+        );
+        await until(store, (s) => s.conv(id).editing == null);
+        final conv = store.state.conv(id);
+        expect(conv.box.text, 'meanwhile');
+        expect(conv.otherDrafts.map((d) => d.text), ['changed here']);
+        expect(conv.commandError, contains('was deleted'));
+        store.dispose();
+        await core.close();
+      },
     );
-    expect(store.state.core.editedMessage(id, first), (
-      text: 'the first',
-      deleted: false,
-    ));
-    expect(store.state.conv(id).box.text, 'changed here');
-
-    core.send(Command.withdrawPost(chat: id, msg: first, opid: 'd'), 901);
-    await until(store, (s) => s.conv(id).editing == null);
-    final conv = store.state.conv(id);
-    expect(conv.box.text, 'meanwhile');
-    expect(conv.otherDrafts.map((d) => d.text), ['changed here']);
-    expect(conv.commandError, contains('was deleted'));
-    store.dispose();
-    await core.close();
-  });
+  }
 
   test('an old change of the marker does not end a goodbye', () async {
     final tmp = await Directory.systemTemp.createTemp('lalia_old_');

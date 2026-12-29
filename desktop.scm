@@ -18,6 +18,18 @@
         (manifest-entry (name "lalia-noise-model") (version "3")
                         (item noise-model))
         (package->manifest-entry desktop-mesa "bin")
+        (package->manifest-entry subtitle-breaks)
+        ;; Link to gst-libav's FFmpeg. Keep its programs out of the way
+        ;; of the encoder-equipped ffmpeg used to make test films.
+        (manifest-entry
+         (name "player-ffmpeg") (version (package-version player-ffmpeg))
+         (item (file-union "player-ffmpeg"
+                           `(("lib/pkgconfig/libavcodec.pc"
+                              ,(file-append player-ffmpeg "/lib/pkgconfig/libavcodec.pc"))
+                             ("lib/pkgconfig/libavutil.pc"
+                              ,(file-append player-ffmpeg "/lib/pkgconfig/libavutil.pc"))
+                             ("lib/pkgconfig/libswresample.pc"
+                              ,(file-append player-ffmpeg "/lib/pkgconfig/libswresample.pc"))))))
         ;; The servers, monitor and autospawn control are test tools only.
         ;; The runner links the client-only voice-pulse below.
         (manifest-entry

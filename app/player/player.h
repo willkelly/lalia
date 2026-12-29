@@ -9,6 +9,9 @@
 #include <variant>
 
 class MediaBus;
+namespace subtitles {
+struct Source;
+}
 namespace video {
 struct FilmFrames;
 }
@@ -53,6 +56,10 @@ class PlayerScreen {
   // Borrowed raw video (RGBA on Windows, native decoder output elsewhere).
   // Null shows nothing. False if it cannot be shown.
   virtual bool show(GstSample* sample) = 0;
+  // A separate transparent overlay. A late upload failure is delivered
+  // to the opening and choice that submitted it, even while paused.
+  virtual int64_t subtitle_id() { return -1; }
+  virtual bool subtitle(GstSample*, std::function<void()>) { return false; }
   // For the checks: which picture is seen, and since when.
   virtual void evidence(PlayerMap&) {}
 };
@@ -68,6 +75,7 @@ class PlayerSystem {
   virtual void hold(bool on) = 0;
   // Null if it is gone.
   virtual std::unique_ptr<FilmStream> take(int64_t session, int64_t film) = 0;
+  virtual void subtitle_source(subtitles::Source&) {}
 };
 
 struct Players;

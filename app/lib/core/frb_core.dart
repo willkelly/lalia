@@ -594,6 +594,7 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         edited: body.edited,
         newer: body.newer,
         textNewer: body.textNewer,
+        canErase: body.canErase && head.mine,
         outside: switch (body.outside) {
           final o? => Outside(
             writerId: o.writerId,
@@ -801,13 +802,23 @@ Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
         'edited_messages': {
           for (final MapEntry(key: address, value: window) in windows.entries)
             if (address.feature == FeatureDto.chat && address.item != null)
-              for (final row in window.rows)
-                if (row.gap != 'damaged')
-                  row.chat: {
-                    'msg': address.item,
-                    'text': row.text,
-                    'deleted': row.gap == 'deleted',
-                  },
+              if (window.items.isEmpty &&
+                  !window.window.hasOlder &&
+                  !window.window.hasNewer &&
+                  window.window.status.state == StateDto.ready)
+                mapChat(address.chatIdHex): {
+                  'msg': address.item,
+                  'text': '',
+                  'deleted': true,
+                }
+              else
+                for (final row in window.rows)
+                  if (row.gap != 'damaged')
+                    row.chat: {
+                      'msg': address.item,
+                      'text': row.text,
+                      'deleted': row.gap == 'deleted',
+                    },
         },
         'manages_channels': dto.canManageChannels,
         'renames_channels': dto.canRenameChannels,
@@ -2127,6 +2138,7 @@ class FrbCore
           final opId = command.args['opid']! as String;
           final answer = await _saving(
             doWithdrawPost(
+              forGood: command.args['for_good'] == true,
               sessionId: opened.sessionId,
               chatIdHex: chat,
               opId: opId,

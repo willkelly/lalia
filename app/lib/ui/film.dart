@@ -6,9 +6,11 @@ import 'package:flutter/foundation.dart';
 import '../core/player_device.dart';
 import '../core/voice.dart';
 import '../core/watch.dart' show mediaAdvance;
+import 'subtitle_choices.dart';
 import 'watch.dart' show rateLabel, time;
 
 part 'film_room.dart';
+part 'film_subtitles.dart';
 
 /// The speeds to choose from, in thousandths of normal speed.
 const filmSpeeds = [
@@ -63,6 +65,8 @@ class MyFilm extends ChangeNotifier {
     required int Function() now,
     this.language,
     this.remember,
+    this.subtitleChoices,
+    this.rememberSubtitles,
     int startMs = 0,
     int speed = 1000,
   }) : _device = device,
@@ -80,6 +84,14 @@ class MyFilm extends ChangeNotifier {
   /// A room can be known before the message with its film.
   String name;
   final FilmDevice _device;
+  final SubtitleChoices Function()? subtitleChoices;
+  final ValueChanged<SubtitleChoices>? rememberSubtitles;
+  late final subtitles = FilmSubtitles._(
+    _device,
+    notifyListeners,
+    subtitleChoices,
+    rememberSubtitles,
+  );
   final String? Function()? language;
   final ValueChanged<String>? remember;
 
@@ -240,6 +252,7 @@ class MyFilm extends ChangeNotifier {
     if (_phase == FilmPhase.closed) return;
     _release();
     _enter(FilmPhase.closed);
+    subtitles._end();
     unawaited(_said.cancel());
   }
 
@@ -555,6 +568,7 @@ class MyFilm extends ChangeNotifier {
 
   void _closePlayer(int? player) {
     if (player != null) {
+      subtitles._close(player);
       _readings.remove(player)?.close();
       // One that failed or never opened is closed already.
       unawaited(_device.close(player).catchError((Object _) {}));
@@ -580,6 +594,9 @@ class MyFilm extends ChangeNotifier {
           remember?.call(track.language!);
         }
       }
+    }
+    if (_held == null && _surface != null) {
+      subtitles._show(_player!, _surface!);
     }
     // Also while its data is on the way.
     final runs = _isOpen && _plays;

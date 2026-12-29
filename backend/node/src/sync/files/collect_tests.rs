@@ -229,6 +229,7 @@ async fn whoever_waits_for_the_store_hears_the_end_of_the_node() {
 async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     use super::super::relays::tests::peers;
     use crate::film::FilmSource;
+    use crate::film::matroska::Available;
     use crate::{ChatCommand, ChatFeature, CommandOutcome, CommandRequest};
     use lalia_proto::chat::{AttachmentRef, MessageRef};
     use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
@@ -301,6 +302,13 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
         .unwrap()
         .expect("film opens");
     assert_eq!(film.read(0, 5).await.unwrap().as_ref(), b"first");
+    let index = film.index().unwrap();
+    let loaded = film.loaded();
+    let aims = node.files.aims.subscribe();
+    assert_eq!(index.read_at(6, 4).await.unwrap().as_ref(), b"film");
+    assert_eq!(loaded.borrow().at, 5);
+    assert!(!loaded.borrow().waits);
+    assert!(!aims.has_changed().unwrap());
     let deleted = node
         .command::<ChatFeature>(CommandRequest {
             chat,
@@ -309,6 +317,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
             base_fingerprint: None,
             explicit_event_id: None,
             command: ChatCommand::Delete {
+                for_good: false,
                 target: MessageRef { device, event_id },
             },
         })
@@ -318,6 +327,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
         matches!(deleted, CommandOutcome::Done { .. }),
         "{deleted:?}"
     );
+    assert!(index.read_at(6, 4).await.is_none());
     tokio::time::timeout(Duration::from_secs(10), node.files_rest())
         .await
         .expect("files rest after deleting an open film")
@@ -416,9 +426,12 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
         "open film was evicted while still readable"
     );
     assert_eq!(film.read(0, 6).await.unwrap().as_ref(), b"second");
+    let index = film.index().unwrap();
+    assert_eq!(index.read_at(0, 6).await.unwrap().as_ref(), b"second");
     node.apply_roster(peers::roster(2, &[(1, true)], &[]))
         .await
         .unwrap();
+    assert!(index.read_at(0, 6).await.is_none());
     tokio::time::timeout(Duration::from_secs(10), node.files_rest())
         .await
         .expect("files rest after barring an open film")

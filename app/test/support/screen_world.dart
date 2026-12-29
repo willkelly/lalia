@@ -21,6 +21,7 @@ import 'note_gestures.dart' show closeNotes;
 import 'profiles.dart';
 import 'app.dart' show chord, coveredByReactions;
 import 'screen_devices.dart';
+import 'screen_erases.dart';
 import 'screen_model.dart';
 import 'screen_nodes.dart';
 import 'seen.dart';
@@ -617,6 +618,9 @@ class World {
 
   Deed did(Device d, Object what, {String? chat, Deed? on}) {
     final deed = Deed(d.held.person, chat ?? d.chat, now, what, on: on);
+    if (!linked && !two && what is Edited && on!.shared) {
+      erases.edited(d, on);
+    }
     d.held.add(deed);
     return deed;
   }
@@ -917,7 +921,7 @@ class World {
         "WHERE hex(id)||hex(event)=upper('$id'))",
       );
       d.held.damaged.add(line);
-      d.spoiltIds.add(id!);
+      d.spoiltIds[id!] = line;
     }
     if (next.index <= _Next.damaged.index) open();
     await tester.runAsync(() async {
@@ -961,8 +965,11 @@ class World {
     await quiet();
   }
 
+  final erases = Erases();
+
   Future<void> link() async {
     note('the link comes back');
+    erases.beforeLink();
     connect(window.core.inner, other.core.inner);
     linked = true;
     for (final d in [window, other]) {

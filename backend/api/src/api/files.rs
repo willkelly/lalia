@@ -364,6 +364,20 @@ pub(crate) fn take_film(session_id: u64, id: u32) -> Option<crate::film::Endpoin
     get_session(session_id).ok()?.films.take(id)
 }
 
+#[cfg(any(unix, all(windows, feature = "windows-films")))]
+pub(crate) fn film_subtitles(
+    session_id: u64,
+    id: u32,
+    track: u64,
+    place_ns: u64,
+) -> Option<crate::film::Subtitles> {
+    let rt = get_session(session_id).ok()?;
+    if rt.node.ended().is_some() {
+        return None;
+    }
+    runtime().block_on(rt.films.subtitles(id, track, place_ns))
+}
+
 /// What files may take on this device, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileRoomDto {

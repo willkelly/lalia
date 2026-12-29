@@ -286,6 +286,7 @@ pub fn write(root: &Path) {
         general.clone(),
         "withdraw".into(),
         mistake,
+        false,
     ));
     // Ada gets the file of Bo. He does not click on hers.
     for (person, name) in [&*ada, &*bo].into_iter().zip(PEOPLE) {

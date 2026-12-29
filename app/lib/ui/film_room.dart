@@ -20,6 +20,8 @@ class RoomFilm extends MyFilm {
     required super.now,
     super.language,
     super.remember,
+    super.subtitleChoices,
+    super.rememberSubtitles,
     required this.join,
     required MyFilmDto film,
     required void Function(VoiceDeed) tell,

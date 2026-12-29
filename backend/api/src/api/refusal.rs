@@ -6,6 +6,11 @@ use lalia_node::roster::RosterError;
 use lalia_node::sync::profile::ChannelRefusal;
 use lalia_node::{CommandRefusal, StageError};
 
+/// A confirmed permanent deletion must never turn into a withdrawal alone.
+pub(super) fn changed_post() -> (Kind, String) {
+    (Kind::Changed, "This changed just now. Look again.".into())
+}
+
 /// A command on a message or a setting.
 pub(super) fn command<R: Reason>(refusal: &CommandRefusal<R>) -> (Kind, String) {
     use CommandRefusal as C;
@@ -175,6 +180,7 @@ mod tests {
         let mut lines: Vec<_> = chat
             .iter()
             .map(command)
+            .chain([changed_post()])
             .chain([command(&C::Feature(PersonalRefuse::Encoding))])
             .chain(notes.iter().map(command))
             .map(|(kind, text)| format!("message {kind:?}: {text}\n"))

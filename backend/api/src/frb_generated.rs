@@ -3424,6 +3424,7 @@ fn wire__crate__api__do_withdraw_post_impl(
             let api_chat_id_hex = <String>::sse_decode(&mut deserializer);
             let api_op_id = <String>::sse_decode(&mut deserializer);
             let api_target_ui_id_hex = <String>::sse_decode(&mut deserializer);
+            let api_for_good = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, ApiError>((move || {
@@ -3432,6 +3433,7 @@ fn wire__crate__api__do_withdraw_post_impl(
                         api_chat_id_hex,
                         api_op_id,
                         api_target_ui_id_hex,
+                        api_for_good,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -5404,6 +5406,7 @@ impl SseDecode for crate::api::ChannelsViewDto {
 impl SseDecode for crate::api::ChatBodyDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_canErase = <bool>::sse_decode(deserializer);
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_channels = <Vec<crate::api::ChannelSignDto>>::sse_decode(deserializer);
         let mut var_postedMs = <i64>::sse_decode(deserializer);
@@ -5420,6 +5423,7 @@ impl SseDecode for crate::api::ChatBodyDto {
         let mut var_poll = <Option<crate::api::PollBodyDto>>::sse_decode(deserializer);
         let mut var_outside = <Option<crate::api::OutsideDto>>::sse_decode(deserializer);
         return crate::api::ChatBodyDto {
+            can_erase: var_canErase,
             text: var_text,
             channels: var_channels,
             posted_ms: var_postedMs,
@@ -10087,6 +10091,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::ChannelsViewDto>
 impl flutter_rust_bridge::IntoDart for crate::api::ChatBodyDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.can_erase.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.channels.into_into_dart().into_dart(),
             self.posted_ms.into_into_dart().into_dart(),
@@ -13534,6 +13539,7 @@ impl SseEncode for crate::api::ChannelsViewDto {
 impl SseEncode for crate::api::ChatBodyDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.can_erase, serializer);
         <String>::sse_encode(self.text, serializer);
         <Vec<crate::api::ChannelSignDto>>::sse_encode(self.channels, serializer);
         <i64>::sse_encode(self.posted_ms, serializer);

@@ -14,6 +14,7 @@ pub(crate) struct Source {
     path: PathBuf,
     pub(crate) registry: FeatureRegistry,
     pub(crate) local_author: Option<AuthorId>,
+    pub(crate) sync: crate::sync::State,
     pub(crate) view_version: u32,
     pub(crate) network: NetworkId,
 }
@@ -32,6 +33,7 @@ impl CoreStore {
             path: path.context("a store without a file")?.into(),
             registry: self.registry.clone(),
             local_author: self.local_author(),
+            sync: self.sync.clone(),
             view_version: self.view_version(),
             network,
         })

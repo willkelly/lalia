@@ -14,6 +14,7 @@
   lalia_contract::FeatureDef::fn command_target(cmd: &<Self>::Command) -> CommandTarget
   lalia_contract::FeatureDef::fn count(_decoded: &<Self>::Decoded) -> Option<i64>
   lalia_contract::FeatureDef::fn decide(now: Option<&<Self>::State>, base: Option<&<Self>::State>, context: &CommandContext<'_>, cmd: &<Self>::Command) -> DecideResult<<Self>::Refuse>
+  lalia_contract::FeatureDef::fn erase_post(_: &<Self>::Command) -> Option<lalia_proto::chat::MessageRef>
   lalia_contract::FeatureDef::fn file_names(_data: &[u8]) -> Option<Vec<String>>
   lalia_contract::FeatureDef::fn files(_state: &<Self>::State) -> Vec<FileRef>
   lalia_contract::FeatureDef::fn mentioned(_state: &<Self>::State) -> Option<&[MemberId]>
@@ -209,7 +210,7 @@
   variant lalia_contract::WindowPart::Newest
   variant lalia_contract::WindowReadError::Store(String)
   variant lalia_contract::WindowReadError::StoreIntegrity(Vec<StoreDamageRow>)
-  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool, recipients: Option<(i64, bool)>, mentioned: Option<Vec<lalia_proto::ids::MemberId>> }
+  variant lalia_contract::WindowRow::Item { item_key: Vec<u8>, place: i64, view: ItemRowView, author: Option<lalia_proto::chat::AuthorId>, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, client_id: Option<String>, delivered: bool, can_erase: bool, recipients: Option<(i64, bool)>, mentioned: Option<Vec<lalia_proto::ids::MemberId>> }
   variant lalia_contract::WindowRow::NotShown { nr: i64, entry: Option<(lalia_proto::ids::DeviceId, lalia_proto::ids::EventId)>, item_key: Vec<u8>, place: i64, why: NotShown, reason: String }
   variant lalia_contract::WriteWho::Anyone
   variant lalia_contract::WriteWho::Creator

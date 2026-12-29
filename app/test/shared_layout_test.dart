@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart' show ButtonStyleButton, Text, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
@@ -51,13 +54,57 @@ const newer = 'This layout needs a newer Lalia.';
 const full = 'There isn’t room for this layout.';
 const slot = {'slot': 7};
 
+// The temporary files have real host paths, including the drive on Windows.
+Future<void> _onHost(Future<void> Function() run) async {
+  final before = debugDefaultTargetPlatformOverride;
+  debugDefaultTargetPlatformOverride = switch (Platform.operatingSystem) {
+    'windows' => TargetPlatform.windows,
+    'macos' => TargetPlatform.macOS,
+    _ => TargetPlatform.linux,
+  };
+  try {
+    await run();
+  } finally {
+    debugDefaultTargetPlatformOverride = before;
+  }
+}
+
+String _path(Directory root, String name) =>
+    '${root.path}${Platform.pathSeparator}$name.lalia-layout';
+
+class _Chooser extends FileSelectorPlatform {
+  _Chooser(this.ask);
+  final Future<String?> Function(String) ask;
+
+  @override
+  Future<XFile?> openFile({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    final path = await ask('open');
+    return path == null ? null : XFile(path);
+  }
+
+  @override
+  Future<FileSaveLocation?> getSaveLocation({
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async {
+    final path = await ask('save');
+    return path == null ? null : FileSaveLocation(path);
+  }
+}
+
 class _Profile extends Staged implements LocalCore {
   _Profile(this.stateFile);
   @override
   final String stateFile;
   static final local = 'a' * 64, network = '0' * 64, account = '2' * 64;
   static final dm = '@$account';
-  File get choices => File('$stateFile/network-$network-$local.channels');
+  File get choices => File(
+    '$stateFile${Platform.pathSeparator}network-$network-$local.channels',
+  );
 
   void frame(int rev, {bool complete = true}) => out.add(
     Snapshot.fromJson({
@@ -98,7 +145,7 @@ void withdraw(Sim sim, String chat) {
 void main() {
   testWidgets(
     'choose a namesake by identity, copy and export while in a call',
-    (tester) async {
+    (tester) => _onHost(() async {
       final core = StagedVoice();
       final store = await pumpApp(tester, core: core);
       final one = '#native-${'1' * 64}', two = '#native-${'2' * 64}';
@@ -121,12 +168,26 @@ void main() {
       await tester.pumpAndSettle();
       final root = Directory.systemTemp.createTempSync('layout-dialog-');
       addTearDown(() => root.deleteSync(recursive: true));
-      final original = File('${root.path}/window.lalia-layout');
+      final original = File(_path(root, 'window'));
       const source = '''{"arrangement":"strip","extra":42,"columns":[
        {"items":[{"part":"current-chat"}]},{"items":[{"slot":7}]}]}''';
       original.writeAsStringSync(source);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final selector = FileSelectorPlatform.instance;
+      void chooser(Future<String?> Function(String)? ask) {
+        if (Platform.isWindows || Platform.isMacOS) {
+          FileSelectorPlatform.instance = ask == null
+              ? selector
+              : _Chooser(ask);
+        } else {
+          messenger.setMockMethodCallHandler(
+            desktopPaths,
+            ask == null ? null : (call) => ask(call.method),
+          );
+        }
+      }
+
       Future<void> choose(String label, File file) async {
-        final messenger = tester.binding.defaultBinaryMessenger;
         final before = store.state.dialog;
         final button = tester.widget<ButtonStyleButton>(
           find.ancestor(
@@ -135,8 +196,8 @@ void main() {
           ),
         );
         final requests = <String>[];
-        messenger.setMockMethodCallHandler(desktopPaths, (call) async {
-          requests.add(call.method);
+        chooser((method) async {
+          requests.add(method);
           return file.path;
         });
         try {
@@ -157,7 +218,7 @@ void main() {
             }
           });
         } finally {
-          messenger.setMockMethodCallHandler(desktopPaths, null);
+          chooser(null);
         }
         await tester.pumpAndSettle();
         expect(requests, [file == original ? 'open' : 'save']);
@@ -171,11 +232,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Changes apply this session only.'), findsOneWidget);
       final before = store.state.dialog;
-      final messenger = tester.binding.defaultBinaryMessenger;
       final latePath = Completer<String?>();
       var asked = 0;
-      messenger.setMockMethodCallHandler(desktopPaths, (call) async {
-        expect(call.method, 'open');
+      chooser((method) async {
+        expect(method, 'open');
         return ++asked == 1 ? null : latePath.future;
       });
       try {
@@ -196,7 +256,7 @@ void main() {
         expect(store.state.dialog, same(reopened));
         expect(store.state.choosing, isFalse);
       } finally {
-        messenger.setMockMethodCallHandler(desktopPaths, null);
+        chooser(null);
       }
       await choose('Open a file', original);
       expect(find.text('Changes apply this session only.'), findsOneWidget);
@@ -217,7 +277,7 @@ void main() {
       await tester.pumpAndSettle();
       await click(tester, option(two));
       await tester.pumpAndSettle();
-      final copy = File('${root.path}/copy.lalia-layout');
+      final copy = File(_path(root, 'copy'));
       await choose('Save a copy', copy);
       expect(copy.readAsStringSync(), source);
       await choose('Save a copy', copy);
@@ -235,7 +295,7 @@ void main() {
       store.dispatch(const OpenSettings());
       store.dispatch(const OpenAppearance());
       await tester.pumpAndSettle();
-      final export = File('${root.path}/public.lalia-layout');
+      final export = File(_path(root, 'public'));
       await choose('Export my layout', export);
       expect(
         export.readAsBytesSync(),
@@ -249,15 +309,15 @@ void main() {
       expect(store.state.activeSpace.layout, isNull);
       expect(store.state.voice?.mine?.join, BigInt.from(7));
       expect(core.done, isEmpty);
-    },
+    }),
   );
 
   test(
     'a post preview keeps the bytes opened once and closes on access loss',
-    () async {
+    () => _onHost(() async {
       final root = Directory.systemTemp.createTempSync('layout-post-');
       addTearDown(() => root.deleteSync(recursive: true));
-      final path = File('${root.path}/window.lalia-layout');
+      final path = File(_path(root, 'window'));
       final bytes = layout([current, 'people']).file.bytes;
       path.writeAsBytesSync(bytes);
       final named = NamedFile(
@@ -306,7 +366,12 @@ void main() {
         Future<LayoutPreview> open() async {
           final ready = Completer<void>();
           void check() {
-            if (store.state.dialog case AppearanceDialog(preview: null)) return;
+            if (store.state.dialog case AppearanceDialog(
+              preview: null,
+              notice: null,
+            )) {
+              return;
+            }
             if (!ready.isCompleted) ready.complete();
           }
 
@@ -325,6 +390,9 @@ void main() {
             preview: final preview?,
           )) {
             return preview;
+          }
+          if (store.state.dialog case AppearanceDialog(notice: final notice?)) {
+            fail(notice);
           }
           fail('Missing attachment preview');
         }
@@ -349,15 +417,15 @@ void main() {
         await store.close();
         await core.close();
       }
-    },
+    }),
   );
 
   test(
     'save the source exactly; refuse links, replacement and large files',
-    () async {
+    () => _onHost(() async {
       final root = Directory.systemTemp.createTempSync('layout-files-');
       addTearDown(() => root.deleteSync(recursive: true));
-      final path = '${root.path}/local.lalia-layout';
+      final path = _path(root, 'local');
       final source = utf8.encode(
         ' { "arrangement": "strip", "future": 99 } \n',
       );
@@ -378,7 +446,7 @@ void main() {
       );
       expect(File(path).readAsBytesSync(), source);
       if (!Platform.isWindows) {
-        final link = Link('${root.path}/link.lalia-layout')..createSync(path);
+        final link = Link(_path(root, 'link'))..createSync(path);
         await expectLater(readAppearance(link.path), throwsFormatException);
       }
       File(path).writeAsBytesSync(Uint8List(AppearanceFile.limit + 1));
@@ -386,7 +454,7 @@ void main() {
         readAppearance(path),
         refused('This file is larger than 64 KB.'),
       );
-    },
+    }),
   );
 
   test(

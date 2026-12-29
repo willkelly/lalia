@@ -42,6 +42,7 @@ import 'path.dart';
 import 'path_io.dart' show downloadPath;
 import 'player.dart';
 import 'player_channel.dart' show LocalSound;
+import 'subtitle_choices.dart';
 import 'watch.dart';
 
 part 'store_drafts.dart';
@@ -487,6 +488,12 @@ class Store extends ChangeNotifier {
     } else if (event is SetFilmSound &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingLanguage = event.language;
+    } else if (event is SetFilmSubtitles &&
+        previous.channelPrefs != _state.channelPrefs) {
+      final history = _channelHistory;
+      history?.pendingSubtitles = history.pendingSubtitles.withChanges(
+        event.changes,
+      );
     } else if (event is SetSpeechMark &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingMark = (event.mark,);
@@ -564,6 +571,7 @@ class Store extends ChangeNotifier {
         if (result.choices?.window == null) history.restoreWindow = false;
         dispatch(result);
         _restoreWindow();
+        _film?.subtitles.preferencesLoaded();
       }
     });
   }
@@ -767,6 +775,9 @@ class Store extends ChangeNotifier {
   String? _filmLanguage() => _state.channelPrefs.filmSound;
   void _rememberLanguage(String code) =>
       dispatch(SetFilmSound(_state.channelScope, code));
+  SubtitleChoices _subtitles() => _state.channelPrefs.filmSubtitles;
+  void _rememberSubtitles(SubtitleChoices changes) =>
+      dispatch(SetFilmSubtitles(_state.channelScope, changes));
 
   /// Opens a film for me alone, instead of the one before. Nobody is told.
   void playFilm(
@@ -785,6 +796,8 @@ class Store extends ChangeNotifier {
         open: open,
         language: _filmLanguage,
         remember: _rememberLanguage,
+        subtitleChoices: _subtitles,
+        rememberSubtitles: _rememberSubtitles,
         now: now,
         startMs: startMs,
         speed: speed,
@@ -879,6 +892,8 @@ class Store extends ChangeNotifier {
         open: (closed) => store.film(chat, item, part, closed),
         language: _filmLanguage,
         remember: _rememberLanguage,
+        subtitleChoices: _subtitles,
+        rememberSubtitles: _rememberSubtitles,
         now: () => (core as VoiceCore).filmClock() ~/ 1000,
         log: filmLog,
         join: mine.join,
@@ -1898,6 +1913,7 @@ class _ChannelHistory {
   bool? pendingMedia;
   int? pendingVolume;
   String? pendingLanguage;
+  SubtitleChoices pendingSubtitles = const SubtitleChoices();
   bool? pendingSound;
   bool? pendingText;
   bool? pendingHideOffer;
@@ -1915,6 +1931,7 @@ class _ChannelHistory {
       pendingMedia != null ||
       pendingVolume != null ||
       pendingLanguage != null ||
+      !pendingSubtitles.isEmpty ||
       pendingSound != null ||
       pendingText != null ||
       pendingHideOffer != null ||
@@ -1962,6 +1979,8 @@ class _ChannelHistory {
     pendingVolume = null;
     final language = pendingLanguage;
     pendingLanguage = null;
+    final subtitles = pendingSubtitles;
+    pendingSubtitles = const SubtitleChoices();
     final sound = pendingSound;
     pendingSound = null;
     final text = pendingText;
@@ -1993,6 +2012,7 @@ class _ChannelHistory {
         media != null && media != loaded.externalMedia ||
         volume != null && volume != loaded.filmVolume ||
         language != null && language != loaded.filmSound ||
+        !subtitles.isEmpty ||
         sound != null && sound != loaded.messageSound ||
         text != null && text != loaded.messageText ||
         hideOffer != null && hideOffer != loaded.hideNotificationOffer ||
@@ -2015,6 +2035,7 @@ class _ChannelHistory {
             talk: talk,
             filmVolume: volume,
             filmSound: language,
+            filmSubtitles: loaded.filmSubtitles.withChanges(subtitles),
           );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);

@@ -212,7 +212,8 @@ fn command(
             &[],
             actor,
             now,
-            |event, bytes, seq| {
+            |event, bytes, seq, erase| {
+                assert!(!erase.present());
                 Ok(lalia_core::StagedEnvelopeWrite {
                     key_book: None,
                     wraps: vec![],
@@ -270,7 +271,8 @@ fn click(
             &[],
             &actor,
             1000,
-            |event, bytes, seq| {
+            |event, bytes, seq, erase| {
+                assert!(!erase.present());
                 assert!(sign, "signed a refused click");
                 Ok(lalia_core::StagedEnvelopeWrite {
                     key_book: None,
@@ -350,7 +352,7 @@ fn app_receipt_precedes_authority_and_even_start_needs_ready() {
                 &[1],
                 &app_actor(r),
                 1000,
-                |_, _, _| panic!("ordinary App write"),
+                |_, _, _, _| panic!("ordinary App write"),
             )
             .0
     };

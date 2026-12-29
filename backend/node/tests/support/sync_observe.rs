@@ -422,6 +422,9 @@ fn windows(
                             entry: Some((d, e)),
                             client_id,
                             delivered: saved.delivered,
+                            can_erase: preparing != Some(a)
+                                && profile::fixture_author(d)
+                                    == profile::fixture_author(seed_dev(1)),
                             recipients: None,
                             mentioned: None,
                         }

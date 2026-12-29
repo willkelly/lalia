@@ -419,8 +419,9 @@ final _delete = Gesture<Deed>(
   menu: AtMenu.also,
   saves: true,
   when: _canEdit,
-  window: (d, line) => menuChoice(d, line, find.text('Delete message')),
-  headless: (d, line) => d.store.dispatch(DeletePost(d.chat, sentId(d, line))),
+  window: (d, line) => menuChoice(d, line, find.text('Delete for good')),
+  headless: (d, line) =>
+      d.store.dispatch(DeletePost(d.chat, sentId(d, line), forGood: true)),
   deed: (w, d, press) async {
     final line = _pickOwn(w, d);
     final old = d.held.text(line)!;
@@ -439,7 +440,11 @@ final _doDelete = Gesture<void>(
   window: (d, _) => d.tap(
     find.descendant(of: byId('dialog'), matching: find.byType(FilledButton)),
   ),
-  headless: (d, _) => d.store.dispatch(const ConfirmDelete()),
+  headless: (d, _) {
+    if (d.store.state.dialog case final PostDialog question) {
+      d.store.dispatch(ConfirmDelete(question));
+    }
+  },
 );
 
 const _edit = 'edit';
@@ -760,10 +765,7 @@ final _tooLate = Gesture<String>(
     await changeAt(w.across(d), line, d.held.text(line)!, null);
     // Nothing is drawn while this waits.
     await w.until(
-      () =>
-          d.store.state.core.rows.any(
-            (r) => r.eventId == id && r.gap == 'deleted',
-          )
+      () => !d.store.state.core.rows.any((r) => r.eventId == id)
           ? null
           : 'the deletion on the screen of ${d.name}',
     );
@@ -772,7 +774,7 @@ final _tooLate = Gesture<String>(
       _emoji,
       if (line.by == d.held.person) ...[
         'Edit message',
-        'Delete message',
+        'Delete for good',
         if (d.held.menu!.closed case final closed?)
           closed ? 'Reopen poll' : 'Close poll',
       ],
@@ -784,7 +786,7 @@ final _tooLate = Gesture<String>(
     // To delete what is gone is done already.
     expect(
       d.says(_wasDeleted),
-      before || edited || choice != 'Delete message',
+      before || edited || choice != 'Delete for good',
       reason: '"$choice" for a deleted line',
     );
   },

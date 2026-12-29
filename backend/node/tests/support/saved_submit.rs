@@ -77,7 +77,10 @@ pub fn request(
         ChatPayload::Withdraw {
             target,
             posted_time_ms: _,
-        } => ChatCommand::Delete { target },
+        } => ChatCommand::Delete {
+            target,
+            for_good: false,
+        },
         ChatPayload::Reaction {
             target,
             emoji,

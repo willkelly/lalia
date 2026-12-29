@@ -89,13 +89,17 @@ GST = {
     r"libgst(?:allocators|app|audio|pbutils|riff|rtp|tag|video)-1\.0\.so\.0": [BASE],
     r"libgst(?:app|audioconvert|audioresample|videoconvertscale|volume)\.so": [BASE],
     r"libgst(?:audioparsers|autodetect|avi|isomp4|matroska|pulseaudio)\.so": [GOOD],
-    r"libgstlibav\.so": ["gst-libav-1.28.9", "ffmpeg-8.1.2"],
+    r"libgstlibav\.so": ["gst-libav-1.28.9"],
     r"libgstvpx\.so": [GOOD, "libvpx-1.17.0"],
     r"libgstogg\.so": [BASE, "libogg-1.3.6"],
     r"libgsttheora\.so": [BASE, "libtheora-1.2.0"],
     r"libgstvorbis\.so": [BASE, "libvorbis-1.3.7"],
     r"libgstopus\.so": [BASE, "opus-1.5.2"],
 }
+# Only the shared libraries actually reached from gst-libav go into the archive.
+FFMPEG = {f"lib{name}-lalia.so.{major}": f"LALIA_LIB{name.upper()}_{major}"
+          for name, major in (("avcodec", 62), ("avformat", 62), ("avutil", 60),
+                              ("avfilter", 11), ("swresample", 6), ("swscale", 9))}
 # Every program and library of the archives, where its licenses are, and the parts
 # whose text and source the archive must hold for it.
 PARTS = {
@@ -108,6 +112,7 @@ PARTS = {
     r"lalia-share\.exe": ("The program that shares a screen, with the Rust libraries below.", [LALIA, RUST]),
     **{pattern: ("GStreamer: " + ", with ".join(names), [f"Library {name}" for name in names])
        for pattern, names in GST.items()},
+    **{re.escape(name): ("FFmpeg 8.1.2", ["Library ffmpeg-8.1.2"]) for name in FFMPEG},
     r"lalia\.exe|Lalia|(?:lib)?app\.so|App": (
         "Lalia, with Dart packages. Their licenses are in the app too.", [LALIA]),
     r"libflutter_linux_gtk\.so|flutter_windows\.dll|FlutterMacOS": (f"The Flutter engine. {FLUTTER}", [ENGINE]),

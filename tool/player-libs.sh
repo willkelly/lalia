@@ -6,11 +6,11 @@
 #     export PKG_CONFIG_PATH=PREFIX/lib/pkgconfig
 #
 # PREFIX/bundle/lib is for the app: the libraries of GStreamer, and these
-# plug-ins in gstreamer-1.0. FFmpeg and the codecs are inside the plug-ins.
+# plug-ins in gstreamer-1.0. The plug-in and subtitles share FFmpeg.
 # For kept.sh, everything it reads:
-# Made of: tool/fetch.py app/linux/runner/gst-plugins.txt
+# Made of: tool/fetch.py tool/subtitle-libs.c app/linux/runner/gst-plugins.txt
 set -euo pipefail
-tool=$(dirname "$0")
+tool=$(realpath "$(dirname "$0")")
 plugins=$(realpath "$2")
 prefix=$(realpath -m "$1")
 # Always the same place, because its name ends up in the libraries.
@@ -18,8 +18,8 @@ work=$prefix/build
 [ ! -e "$work" ] || { echo "FAILED: $work is there already"; exit 1; }
 mkdir -p "$work" "$prefix/licenses"
 trap 'rm -rf "$work"' EXIT
-get() { # SHA-256 URL MIRROR
-    python3 "$tool/fetch.py" "$work/${2##*/}" "$1" "$2" "$3"
+get() { # SHA-256 URL [MIRROR]
+    python3 "$tool/fetch.py" "$work/${2##*/}" "$@"
     echo "$2 SHA-256 $1" >> "$work/sources"
 }
 gst=https://gstreamer.freedesktop.org/src
@@ -37,6 +37,11 @@ get 7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c \
     $gst/orc/orc-0.4.42.tar.xz $gentoo/a6/orc-0.4.42.tar.xz
 get 464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c \
     https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz $gentoo/5f/ffmpeg-8.1.2.tar.xz
+get 2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc \
+    https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz \
+    $buildroot/libass/libass-0.17.5.tar.xz
+get ac0dcc96c395bc86ff7f86f6b91d8b45bc8c39db775f3f1e73f947a11520737b \
+    https://github.com/adah1972/libunibreak/releases/download/libunibreak_8_0_1/libunibreak-8.0.1.tar.gz
 get 1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a \
     https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz \
     https://deb.debian.org/debian/pool/main/libv/libvpx/libvpx_1.17.0.orig.tar.gz
@@ -62,6 +67,7 @@ for archive in *.tar.*; do tar xf "$archive"; done
 export PKG_CONFIG_PATH=$prefix/lib/pkgconfig PYTHONPATH=$work/meson-1.7.2-py3-none-any.whl
 
 static=(--prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-static --with-pic)
+(cd libunibreak-8.0.1 && ./configure "${static[@]}" && make -j"$(nproc)" install)
 (cd libogg-1.3.6 && ./configure "${static[@]}" && make -j"$(nproc)" install)
 (cd libvorbis-1.3.7 && ./configure "${static[@]}" --disable-examples --disable-docs && make -j"$(nproc)" install)
 (cd libtheora-1.2.0 && ./configure "${static[@]}" --disable-examples --disable-doc --disable-spec && make -j"$(nproc)" install)
@@ -69,9 +75,16 @@ static=(--prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-stat
 (cd libvpx-1.17.0 && ./configure --prefix="$prefix" --target=x86_64-linux-gcc --enable-pic --disable-shared --enable-static \
     --disable-examples --disable-tools --disable-docs --disable-unit-tests && make -j"$(nproc)" install)
 # Only what the player uses, all of it FFmpeg's own code under the LGPL.
-(cd ffmpeg-8.1.2 && ./configure --prefix="$prefix" --enable-pic --disable-shared --enable-static --disable-programs --disable-doc \
+# Distinct SONAMEs and symbol versions even if the system loads its own
+# FFmpeg. gst-libav asks pkg-config for the ordinary module names.
+(cd ffmpeg-8.1.2 && ./configure --prefix="$prefix" --enable-pic --enable-shared --disable-static --build-suffix=-lalia \
+    --disable-programs --disable-doc --disable-avdevice \
     --disable-autodetect --disable-network --disable-everything \
-    --enable-decoder=h264,hevc,mpeg4,mpeg2video,aac,ac3,eac3,flac,mp2float,mp3,dca,truehd && make -j"$(nproc)" install)
+    --enable-decoder=h264,hevc,mpeg4,mpeg2video,aac,ac3,eac3,flac,mp2float,mp3,dca,truehd,subrip,ass,ssa,webvtt,movtext,pgssub,dvdsub \
+    && make -j"$(nproc)" VERSION_SCRIPT_POSTPROCESS_CMD='sed s/^LIB/LALIA_LIB/' install)
+for pc in "$prefix"/lib/pkgconfig/lib*-lalia.pc; do
+    ln -s "${pc##*/}" "${pc%-lalia.pc}.pc"
+done
 
 meson_install() { # SOURCE [OPTION...]
     python3 -m mesonbuild.mesonmain setup "$1-build" "$1" --prefix="$prefix" --libdir=lib --buildtype=release \
@@ -82,7 +95,8 @@ meson_install orc-0.4.42 --default-library=static -Dorc-test=disabled -Dtools=en
 # Its own Fourier transform and resampler, so it needs no other library. It goes into the app itself.
 meson_install rubberband-4.0.0 --default-library=static -Dfft=builtin -Dresampler=builtin \
     -D{cmdline,ladspa,lv2,vamp,jni,tests}=disabled
-# The codecs stay private to the plug-in that holds them. A static library
+meson_install libass-0.17.5 --default-library=static -Dfontconfig=enabled -Dasm=enabled -Dlibunibreak=enabled
+# The other codecs stay private to the plug-in that holds them. A static library
 # does not know what it needs, so pkg-config says that too.
 export PKG_CONFIG="pkg-config --static" LDFLAGS="-Wl,--exclude-libs,ALL"
 meson_install gstreamer-1.28.9 -Dregistry=true -Dtools=disabled
@@ -97,7 +111,7 @@ while read -r plugin || [ -n "$plugin" ]; do
     install -m 644 "$prefix/lib/gstreamer-1.0/$plugin" "$bundle/gstreamer-1.0/"
     patchelf --set-rpath '$ORIGIN/..' "$bundle/gstreamer-1.0/$plugin"
 done < "$plugins"
-# Each library of GStreamer that one of them or the player needs, and what that one needs.
+# Each library of GStreamer and FFmpeg that one of them or the player needs, and what that one needs.
 todo=(libgst{app,video,audio,pbutils,tag}-1.0.so.0)
 for plugin in "$bundle"/gstreamer-1.0/*.so; do todo+=($(patchelf --print-needed "$plugin")); done
 while [ ${#todo[@]} -gt 0 ]; do
@@ -106,7 +120,7 @@ while [ ${#todo[@]} -gt 0 ]; do
         # Every system with GTK 3 and sound has these.
         libc.so.6|libm.so.6|libmvec.so.1|libz.so.1) ;;
         libglib-2.0.so.0|libgobject-2.0.so.0|libgmodule-2.0.so.0|libpulse.so.0) ;;
-        libgst*)
+        libgst*|libav*-lalia.so.*|libsw*-lalia.so.*)
             [ ! -e "$bundle/$name" ] || continue
             install -m 644 "$prefix/lib/$name" "$bundle/"
             patchelf --set-rpath '$ORIGIN' "$bundle/$name"
@@ -115,12 +129,20 @@ while [ ${#todo[@]} -gt 0 ]; do
     esac
 done
 strip --strip-unneeded "$bundle"/*.so.* "$bundle"/gstreamer-1.0/*.so
+# Link every libass object against this desktop's four text libraries.
+# Resolve all imports now, using the stripped FFmpeg that will ship.
+text=$(pkg-config --libs fontconfig freetype2 fribidi harfbuzz)
+cc "$tool/subtitle-libs.c" -I"$prefix/include" -L"$prefix/lib" -Wl,-z,now \
+    -Wl,--whole-archive "$prefix/lib/libass.a" -Wl,--no-whole-archive \
+    -lunibreak -lavcodec-lalia -lavutil-lalia $text -lm \
+    -o subtitle-libs
+LD_LIBRARY_PATH="$bundle" LD_BIND_NOW=1 ./subtitle-libs
 # desktop_notices.py passes these texts and places on with the app.
 rm -f "$prefix/licenses/SOURCES.txt"
 for archive in *.tar.*; do
     library=$(tar tf "$archive" | sed -n '1s|/.*||p')
     mkdir -p "$prefix/licenses/$library"
-    (cd "$library" && find . -maxdepth 1 -type f \( -name 'LICENSE*' -o -name 'COPYING*' -o -name PATENTS -o -name 'AUTHORS*' \) \
+    (cd "$library" && find . -maxdepth 1 -type f \( -name 'LICENSE*' -o -name LICENCE -o -name 'COPYING*' -o -name PATENTS -o -name 'AUTHORS*' \) \
         -exec cp {} "$prefix/licenses/$library" \;)
     # Built without its GPL parts and without version 3, FFmpeg has only the LGPL 2.1.
     case $library in ffmpeg-*) rm "$prefix/licenses/$library"/COPYING.{GPLv2,GPLv3,LGPLv3} ;; esac

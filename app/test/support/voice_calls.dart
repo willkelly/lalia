@@ -137,9 +137,10 @@ class Calls {
     final line = films[place]!.line;
     if (c.held.damaged.contains(line)) return false;
     // While linked, what one device holds is on its way to the other.
+    // An erase travels too, even though it leaves no line on the screen.
     final there = [
       for (final d in linked ? callers : [c])
-        if (d.held.lines(line.chat).any((l) => l.first == line)) d.held,
+        if (d.held.knows(line)) d.held,
     ];
     return there.isNotEmpty && there.every((held) => held.text(line) != null);
   }

@@ -430,6 +430,7 @@ class Row {
     this.edited = false,
     this.newer = false,
     this.textNewer = false,
+    this.canErase = false,
     this.files = const [],
     this.outside,
     required this.status,
@@ -518,6 +519,9 @@ class Row {
   /// That part belongs to the text, so an edit here would drop it.
   final bool textNewer;
 
+  /// The local writer verified this member's signed, unprotected Chat post.
+  final bool canErase;
+
   /// Caller-supplied milliseconds since the epoch; display only.
   final int? ts;
 
@@ -599,6 +603,7 @@ class Row {
     replyUnavailable: _opt<bool>(j, 'reply_unavailable') ?? false,
     newer: _opt<bool>(j, 'newer') ?? false,
     textNewer: _opt<bool>(j, 'text_newer') ?? false,
+    canErase: _opt<bool>(j, 'can_erase') ?? false,
     outside: switch (_opt<Map<String, Object?>>(j, 'outside')) {
       final outside? => Outside.fromJson(outside),
       null => null,
@@ -647,6 +652,7 @@ class Row {
     'event_id': ?eventId,
     if (newer) 'newer': true,
     if (textNewer) 'text_newer': true,
+    if (canErase) 'can_erase': true,
     'outside': ?outside?.toJson(),
     if (disputed || discord != null) 'disputed': disputed,
     ...?discord?.toJson(),
@@ -3179,7 +3185,13 @@ class Command {
     required String chat,
     required String msg,
     required String opid,
-  }) : this('withdraw_post', {'chat': chat, 'msg': msg, 'opid': opid});
+    bool forGood = false,
+  }) : this('withdraw_post', {
+         'chat': chat,
+         'msg': msg,
+         'opid': opid,
+         if (forGood) 'for_good': true,
+       });
 
   Command.calendar(CalendarAction action)
     : this('calendar', {'action': action.toJson()});

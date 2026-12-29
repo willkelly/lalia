@@ -113,8 +113,10 @@ fn a_search_comes_in_answers() {
     let id = |hit: &SearchHitDto| hit.row.id.clone();
     let first = now("caf", false).hits;
     assert_eq!(first.len(), 50);
-    let [deleted, emptied, longer] = [60, 61, 63].map(|i| id(&hits[i]));
-    do_withdraw_post(sid, chat.clone(), "delete".into(), deleted.clone()).unwrap();
+    let [deleted, emptied, longer, erased] = [60, 61, 63, 64].map(|i| id(&hits[i]));
+    do_withdraw_post(sid, chat.clone(), "delete".into(), deleted.clone(), false).unwrap();
+    let gone = do_withdraw_post(sid, chat.clone(), "erase".into(), erased.clone(), true).unwrap();
+    assert!(gone.refusal.is_none(), "{gone:?}");
     for (item, text) in [(&emptied, "Nr"), (&longer, "Nr: caf\u{e9} open")] {
         do_edit_post(
             sid,
@@ -130,7 +132,7 @@ fn a_search_comes_in_answers() {
     rest.extend(now("caf", true).hits);
     let still = hits[50..].iter().map(id);
     let still: Vec<_> = still
-        .filter(|i| ![&deleted, &emptied].contains(&i))
+        .filter(|i| ![&deleted, &emptied, &erased].contains(&i))
         .collect();
     assert_eq!(rest.iter().map(id).collect::<Vec<_>>(), still);
     let changed = rest.iter().find(|hit| id(hit) == longer).unwrap();
@@ -526,7 +528,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ),
         (
             "do_withdraw_post",
-            said(do_withdraw_post(sid, c(), op(), item())),
+            said(do_withdraw_post(sid, c(), op(), item(), false)),
         ),
         (
             "do_set_reaction",
@@ -705,6 +707,9 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     };
     let other: Vec<_> = calls.iter().filter(other).collect();
     assert!(other.is_empty(), "{other:#?}");
+    // The native subtitle thread gets no data from an ended session.
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    assert!(files::film_subtitles(sid, 1, 0, 0).is_none());
     let elsewhere = [
         // Asked above, and closing at the end.
         "next_frame",

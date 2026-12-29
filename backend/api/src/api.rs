@@ -367,6 +367,7 @@ pub struct ItemRowDto {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatBodyDto {
+    pub can_erase: bool,
     pub text: String,
     /// Each sign that Discord has for a channel, such as `<#123>`, once.
     pub channels: Vec<ChannelSignDto>,
@@ -1546,6 +1547,7 @@ where
 {
     let (rt, chat) = session_and_aud(session_id, "chat_id", chat_id_hex)?;
     let target = F::command_target(&command);
+    let permanent = F::erase_post(&command).is_some();
     let request = CommandRequest {
         base_nr: base,
         ..request_of(chat, action_id, command)
@@ -1564,7 +1566,24 @@ where
             Some(message_id(MessageRef { device, event_id })),
             Some(nr),
         ),
-        CommandOutcome::Refused(refusal) => return Ok(refused(&rt, refusal)),
+        CommandOutcome::Refused(refusal) => {
+            let changed = permanent
+                && matches!(
+                    refusal,
+                    CommandRefusal::NotFound
+                        | CommandRefusal::Deleted
+                        | CommandRefusal::NoAccess
+                        | CommandRefusal::NotOpenYet { .. }
+                        | CommandRefusal::Feature(_)
+                );
+            let mut answer = refused(&rt, refusal);
+            if changed {
+                let (kind, reason) = refusal::changed_post();
+                answer.refusal = Some(kind);
+                answer.reason = reason;
+            }
+            return Ok(answer);
+        }
     };
     Ok(AnswerDto {
         state_rev: *rt.node.watch_state().borrow(),
@@ -1756,6 +1775,7 @@ pub fn do_withdraw_post(
     chat_id_hex: String,
     op_id: String,
     target_ui_id_hex: String,
+    for_good: bool,
 ) -> Result<AnswerDto, ApiError> {
     run::<ChatFeature>(
         session_id,
@@ -1763,6 +1783,7 @@ pub fn do_withdraw_post(
         op_id,
         ChatCommand::Delete {
             target: parse_message(&target_ui_id_hex)?,
+            for_good,
         },
     )
 }

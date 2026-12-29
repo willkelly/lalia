@@ -26,6 +26,9 @@
 #include "../linux/runner/media_sink.h"
 #include "sound_tracks.h"
 #include "stream_input.h"
+#ifdef LALIA_SUBTITLES
+#include "subtitles.h"
+#endif
 #include "tempo.h"
 #include "video_limits.h"
 
@@ -370,6 +373,9 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
 }
 
 struct Streams {
+#ifdef LALIA_SUBTITLES
+  subtitles::Layer layer;
+#endif
   SoundTracks sound;
   PlayerTrack* mixed = nullptr;
   std::vector<GstPad*> pads;
@@ -451,6 +457,9 @@ void found_streams(GstElement* demuxer, Streams* streams) {
           streams.picture = GST_PAD(gst_object_ref(pad));
         if (streams.pads.size() < 100 && g_str_has_prefix(type, "audio/"))
           streams.pads.push_back(GST_PAD(gst_object_ref(pad)));
+#ifdef LALIA_SUBTITLES
+        streams.layer.found(pad, caps);
+#endif
         return TRUE;
       },
       streams);
@@ -648,6 +657,9 @@ struct Player {
   // In the main loop of this thread, which keeps it.
   GSource* watch = nullptr;
   std::unique_ptr<PlayerScreen> screen;
+#ifdef LALIA_SUBTITLES
+  subtitles::Source source;
+#endif
   bool stalled = false;
   bool missing = false;
   // The sound is of a kind that we play, and its decoder gave up.
@@ -748,6 +760,9 @@ namespace {
 
 Player::~Player() {
   if (watch) g_source_destroy(watch);
+#ifdef LALIA_SUBTITLES
+  media->streams.layer.close();
+#endif
   if (screen) present(true);
   if (media->stream) {
     media->stream->interrupt();
@@ -833,6 +848,10 @@ const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
     return "unsupported";
   }
   auto* input = stream.get();
+#ifdef LALIA_SUBTITLES
+  source.session = session;
+  source.film = film;
+#endif
   media->stream = std::make_unique<StreamInput>(std::move(stream), size);
   watch = input->probe([this, input](bool ok) {
     watch = nullptr;
@@ -1113,6 +1132,10 @@ bool Player::present(bool clear) {
                                            GST_BUFFER_PTS(buffer));
   }
   const bool shown = screen->show(clear ? nullptr : sample);
+#ifdef LALIA_SUBTITLES
+  if (shown && media->streams.layer.any())
+    media->streams.layer.picture(picture, false, *screen);
+#endif
 #ifdef LALIA_WATCH_CHECK
   if (phase == Phase::Paused && !clear && shown) {
     // Reference RGBA for the paired check only. The sample accepted by
@@ -1229,6 +1252,10 @@ bool Player::advance() {
 }
 
 bool Player::seek() {
+#ifdef LALIA_SUBTITLES
+  if (media->streams.layer.any())
+    media->streams.layer.picture(GST_CLOCK_TIME_NONE, true, *screen);
+#endif
   // A flush discards queued markers. Ignore replies already on the bus,
   // even for another seek with the same target revision (a route change).
   marker = GST_SEQNUM_INVALID;
@@ -1363,6 +1390,12 @@ bool Player::handle(GstMessage* message) {
       }
       break;
     case GST_MESSAGE_APPLICATION:
+#ifdef LALIA_SUBTITLES
+      if (screen && gst_message_has_name(message, "lalia-subtitles")) {
+        media->streams.layer.deliver(*screen, owner->system, id);
+        return true;
+      }
+#endif
       if (sent) return settled();
       if (gst_message_has_name(message, "lalia-route")) return reroute();
       if (gst_message_has_name(message, "lalia-slow")) return emit("slow");
@@ -1421,6 +1454,9 @@ bool Player::handle(GstMessage* message) {
 #endif
         if (!present()) return false;
         metadata["texture"] = screen->id();
+#ifdef LALIA_SUBTITLES
+        if (media->streams.layer.any()) metadata["has_subtitles"] = true;
+#endif
         metadata["width"] = int64_t(width);
         metadata["height"] = int64_t(height);
         metadata["duration_ms"] = int64_t(duration);
@@ -1466,6 +1502,9 @@ bool Player::handle(GstMessage* message) {
 }  // namespace
 
 bool knows_method(const std::string& method) {
+#ifdef LALIA_SUBTITLES
+  if (method == "subtitleTracks" || method == "subtitle") return true;
+#endif
 #ifdef LALIA_PLAYER_CHECK
   if (method == "starve" || method == "refill") return true;
 #endif
@@ -1585,6 +1624,30 @@ void call_players(Players& players, const std::string& method,
     if (!active.count(id)) return reject("closed");
     auto* player = active.at(id).get();
     if (player->opening) return reject("busy");
+#ifdef LALIA_SUBTITLES
+    auto& layer = player->media->streams.layer;
+    if (method == "subtitleTracks") {
+      g_autoptr(GstBus) bus = gst_element_get_bus(player->media->pipeline);
+      players.system.subtitle_source(player->source);
+      return layer.start(bus, player->source, player->duration, std::move(reply));
+    }
+    if (method == "subtitle") {
+      const auto number = integer(args, "track");
+      const auto width = integer(args, "width");
+      const auto height = integer(args, "height");
+      const auto size = integer(args, "size");
+      const auto serial = integer(args, "serial");
+      const auto lift = args.count("lift") ? integer(args, "lift") : 0;
+      if (serial <= 0 || number < 0 || number > 100 || width < 0 ||
+          width > 4096 || height < 0 || height > 4096 ||
+          lift < 0 || lift > height ||
+          (width == 0) != (height == 0) || size < 75 || size > 200 ||
+          !layer.choose({int(number), int(width), int(height), int(size),
+                         serial, int(lift)}, *player->screen))
+        return reject("invalid");
+      return reply(nullptr, {});
+    }
+#endif
     if (method == "volume") {
       const auto level = integer(args, "level");
       auto* muted = field<bool>(args, "muted");

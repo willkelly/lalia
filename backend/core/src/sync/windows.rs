@@ -215,6 +215,7 @@ impl Snapshot<'_> {
             part,
             limit,
             self.of.local_author,
+            &self.of.sync,
             Some(WindowVerifyCtx {
                 network_id: self.of.network,
                 show_damaged: true,

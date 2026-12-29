@@ -38,7 +38,7 @@ skipped = 0
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 463
+passed = 464
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -50,7 +50,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 287
+passed = 295
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -119,7 +119,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 1886
+passed = 1898
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -141,7 +141,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py tools/test_structure_gate.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py", "tools/test_structure_gate.py"]
-passed = 68
+passed = 69
 skipped = 2
 
 # LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).
@@ -176,6 +176,25 @@ command = 'bash tool/gpu-software-check "${FLUTTER_ENGINE:?linux-x64-release fol
 files = ["app/linux/runner/video_frame_test.cc", "app/linux/runner/video_texture_test.cc",
          "app/linux/runner/video_limits_test.cc"]
 passed = 4
+skipped = 0
+
+# Public faces, no display, no film files. Run in the desktop.scm shell.
+[suite.subtitles]
+command = '''
+set -eu
+t=$(mktemp -d)
+trap 'rm -r "$t"' EXIT
+export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
+flags=$(pkg-config --cflags --libs gstreamer-video-1.0 gstreamer-pbutils-1.0 gstreamer-tag-1.0 libass libunibreak libavcodec libavutil fontconfig freetype2 fribidi harfbuzz)
+export GST_PLUGIN_SYSTEM_PATH_1_0= GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$t/registry"
+for name in subtitle_text subtitles; do
+    g++ -std=c++17 -O2 -Wall -Werror -pthread app/player/subtitle_text.cc app/player/subtitles.cc "app/player/${name}_test.cc" $flags -o "$t/$name"
+    "$t/$name" app/fonts
+    echo '# pass 1'
+done
+'''
+files = ["app/player/subtitle_text_test.cc", "app/player/subtitles_test.cc"]
+passed = 2
 skipped = 0
 
 # In `guix shell -m manifest.scm glib dbus pkg-config`. It starts a message bus of its own

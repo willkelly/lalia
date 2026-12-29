@@ -104,7 +104,7 @@ impl State {
             waiting,
             &actor,
             now,
-            |event_id, plaintext, author_seq| {
+            |event_id, plaintext, author_seq, erase| {
                 let stamp = F::aim(plaintext).1;
                 consulted = true;
                 let (readers, keys) = inputs
@@ -128,7 +128,7 @@ impl State {
                     erase: grant
                         .as_ref()
                         .map(app_writer::Budget::erase)
-                        .unwrap_or_default(),
+                        .unwrap_or_else(|| erase.clone()),
                     entropy: self
                         .entropy
                         .bytes()

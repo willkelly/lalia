@@ -22,6 +22,7 @@ import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
 import 'player.dart' show tracksApart;
 import 'player_channel.dart' show LocalSound;
 import 'store.dart';
+import 'subtitle_choices.dart';
 import 'theme.dart';
 import 'voice.dart' show MicButtons;
 import 'watch.dart' show rateLabel, time;
@@ -68,18 +69,40 @@ String refusedSound([String? format]) =>
     'This film’s sound${format == null ? '' : ' ($format)'} '
     'cannot be played here.';
 
-String _trackLabel(SoundTrack track, bool playable) {
+String _trackName(
+  int number,
+  String? nameOf,
+  String? languageOf,
+  String? titleOf,
+) {
   String clean(String? s) => String.fromCharCodes(
     (s ?? '').replaceAll(labelControls, '\uFFFD').trim().runes.take(80),
   );
-  final name = clean(track.name), code = clean(track.language);
-  final title = clean(track.title);
+  final name = clean(nameOf), code = clean(languageOf);
+  final title = clean(titleOf);
   final language = name.isEmpty ? code : name;
-  final label = [
+  return [
     if (name.isNotEmpty) name else if (code.isNotEmpty) isolated(code),
     if (title.isNotEmpty && title.toLowerCase() != language.toLowerCase())
       isolated(title),
-    if (language.isEmpty && title.isEmpty) 'Track ${track.number}',
+    if (language.isEmpty && title.isEmpty) 'Track $number',
+  ].join(' · ');
+}
+
+String _subtitleLabel(SubtitleTrack t) => [
+  _trackName(t.number, t.name, t.language, t.title),
+  if (t.forced) 'foreign parts only',
+  if (t.hearing) 'hard of hearing',
+  if (t.commentary) 'commentary',
+  if (t.large)
+    'too large'
+  else if (!t.playable)
+    'this computer cannot show this kind',
+].join(' · ');
+
+String _trackLabel(SoundTrack track, bool playable) {
+  final label = [
+    _trackName(track.number, track.name, track.language, track.title),
     if (track.channels case final int count when count > 0)
       switch (count) {
         6 => '5.1',
@@ -291,6 +314,8 @@ class _FilmViewState extends State<FilmView> {
       }
     }
     return switch (event.logicalKey) {
+      LogicalKeyboardKey.keyC when !HardwareKeyboard.instance.isShiftPressed =>
+        film.subtitles.toggle,
       LogicalKeyboardKey.keyF => _toggleFullscreen,
       LogicalKeyboardKey.keyJ => _byKey(-filmLeapMs, 'J'),
       LogicalKeyboardKey.keyL => _byKey(filmLeapMs, 'L'),
@@ -424,7 +449,18 @@ class _FilmViewState extends State<FilmView> {
                       aspectRatio: surface.width / surface.height,
                       child: !film.hasPicture || (room?.joining ?? false)
                           ? null
-                          : Texture(textureId: surface.texture),
+                          : Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Texture(textureId: surface.texture),
+                                if (film.subtitles.texture case final texture?)
+                                  _SubtitlePicture(
+                                    film.subtitles,
+                                    texture,
+                                    widget.fullscreen ? _top : null,
+                                  ),
+                              ],
+                            ),
                     ),
             ),
           ),
@@ -673,6 +709,11 @@ class _FilmViewState extends State<FilmView> {
         ),
       if (film.soundProblem case final reason?)
         Text(reason, style: const TextStyle(color: Lalia.soft)),
+      if (film.subtitles.manualFailure)
+        const Text(
+          'These subtitles cannot be shown.',
+          style: TextStyle(color: Lalia.soft),
+        ),
       if (surface.sound == null && surface.tracks.isNotEmpty)
         Text(
           refusedSound(surface.tracks.first.format),
@@ -713,7 +754,7 @@ class _FilmViewState extends State<FilmView> {
     final label = Theme.of(context).textTheme.labelLarge!;
     final length = _timeOf(surface.durationMs, surface.durationMs);
     final scale = lineScale(context);
-    final sound = width >= 600 * scale && surface.tracks.length > 1;
+    final sound = width >= 600 * scale && _hasMenu;
     final icons = (width >= 740 * scale ? 470 : 210) + (sound ? 48 : 0);
     return width >=
         icons * lineScale(context) +
@@ -721,9 +762,62 @@ class _FilmViewState extends State<FilmView> {
             textWidth(context, 'Watch together', label);
   }
 
+  bool get _hasSubtitles =>
+      film.subtitles.tracks.isNotEmpty || film.subtitles.failed;
+  bool get _hasMenu => (film.surface?.tracks.length ?? 0) > 1 || _hasSubtitles;
+  String get _menuName => _hasSubtitles ? 'Sound and subtitles' : 'Sound';
+
   void _soundMenu(BuildContext anchor) {
-    final current = film, tracks = current.surface?.tracks;
-    if (tracks == null || tracks.length < 2) return;
+    final current = film, surface = current.surface;
+    if (surface == null || !_hasMenu) return;
+    final tracks = surface.tracks;
+    final words = current.subtitles;
+    final offered = words.tracks;
+    final failed = words.failed;
+    bool valid() =>
+        identical(current.surface, surface) &&
+        identical(words.tracks, offered) &&
+        words.failed == failed;
+    PopupMenuItem<void> item(
+      String id,
+      String label,
+      bool Function() selected,
+      VoidCallback? choose,
+    ) => PopupMenuItem<void>(
+      enabled: choose != null,
+      onTap: () {
+        if (valid()) choose?.call();
+      },
+      child: ListenableBuilder(
+        listenable: current,
+        builder: (context, _) {
+          if (!valid()) return endFullscreen(context);
+          final checked = selected();
+          return Semantics(
+            container: true,
+            identifier: id,
+            label: label,
+            excludeSemantics: true,
+            checked: checked,
+            child: m.Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  child: checked ? const Glyph(Icons.check, size: 16) : null,
+                ),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
     final box = anchor.findRenderObject()! as RenderBox;
     final overlay = Overlay.of(anchor).context.findRenderObject()! as RenderBox;
     final edge = box.localToGlobal(Offset.zero, ancestor: overlay);
@@ -736,44 +830,77 @@ class _FilmViewState extends State<FilmView> {
           Offset.zero & overlay.size,
         ),
         items: [
-          const PopupMenuItem<void>(enabled: false, child: Text('Sound')),
-          for (final track in tracks)
-            PopupMenuItem<void>(
-              enabled: current.canChoose(track),
-              onTap: () => current.chooseSound(track.number),
-              child: ListenableBuilder(
-                listenable: current,
-                builder: (context, _) {
-                  if (current.surface == null) return endFullscreen(context);
-                  final heard = current.surface!.sound == track.number;
-                  final label = _trackLabel(track, current.canChoose(track));
-                  return Semantics(
-                    container: true,
-                    identifier: 'film-sound-${track.number}',
-                    label: label,
-                    excludeSemantics: true,
-                    checked: heard,
-                    child: m.Row(
-                      children: [
-                        SizedBox(
-                          width: 24,
-                          child: heard
-                              ? const Glyph(Icons.check, size: 16)
-                              : null,
-                        ),
-                        Expanded(
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+          if (tracks.length > 1) ...[
+            const PopupMenuItem<void>(enabled: false, child: Text('Sound')),
+            for (final t in tracks)
+              item(
+                'film-sound-${t.number}',
+                _trackLabel(t, current.canChoose(t)),
+                () => current.surface?.sound == t.number,
+                current.canChoose(t)
+                    ? () => current.chooseSound(t.number)
+                    : null,
+              ),
+          ],
+          if (_hasSubtitles) ...[
+            const PopupMenuItem<void>(enabled: false, child: Text('Subtitles')),
+            if (failed)
+              const PopupMenuItem<void>(
+                enabled: false,
+                child: Text('These subtitles cannot be shown.'),
+              ),
+            item(
+              'film-subtitle-0',
+              'Off',
+              () => words.number == 0,
+              () => words.choose(0),
+            ),
+            for (final t in offered)
+              item(
+                'film-subtitle-${t.number}',
+                _subtitleLabel(t),
+                () => words.number == t.number,
+                words.canChoose(t) ? () => words.choose(t.number) : null,
+              ),
+            if (words.number != 0)
+              PopupMenuItem<void>(
+                enabled: false,
+                child: ListenableBuilder(
+                  listenable: current,
+                  builder: (context, _) => Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Size'),
+                      for (final size in subtitleSizes)
+                        Semantics(
+                          container: true,
+                          identifier: 'film-subtitle-size-$size',
+                          selected: words.size == size,
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(56, 40),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                            ),
+                            onPressed: () {
+                              if (valid()) words.resize(size);
+                            },
+                            child: Text(
+                              '$size%',
+                              style: TextStyle(
+                                decoration: words.size == size
+                                    ? TextDecoration.underline
+                                    : null,
+                              ),
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  );
-                },
+                    ],
+                  ),
+                ),
               ),
-            ),
+          ],
         ],
       ),
     );
@@ -788,7 +915,7 @@ class _FilmViewState extends State<FilmView> {
     final of = _posted;
     final roomy = width >= (of == null ? 600 : 740) * scale;
     final separateSound = width >= 600 * scale;
-    final sounds = (film.surface?.tracks.length ?? 0) > 1;
+    final sounds = _hasMenu;
     final enter = widget.fullscreen ? null : _toggleFullscreen;
     final inMenu = of != null && (slider ? !roomy : !_wayFits(width));
     final costs = of == null
@@ -830,7 +957,9 @@ class _FilmViewState extends State<FilmView> {
           enabled: room?.canMove ?? true,
           volume: roomy ? null : VolumeControl(store.player, slider: true),
           menuHint: sounds && !separateSound && !inMenu
-              ? 'Speed, volume and sound'
+              ? _hasSubtitles
+                    ? 'Speed, volume, sound and subtitles'
+                    : 'Speed, volume and sound'
               : null,
           more: [
             if (sounds && !separateSound)
@@ -839,7 +968,7 @@ class _FilmViewState extends State<FilmView> {
                 child: Semantics(
                   identifier: 'film-sound',
                   container: true,
-                  child: const Text('Sound…'),
+                  child: Text('$_menuName…'),
                 ),
               ),
             if (inMenu)
@@ -867,8 +996,11 @@ class _FilmViewState extends State<FilmView> {
             identifier: 'film-sound',
             container: true,
             child: Hint.button(
-              'Sound',
-              const Glyph(Icons.audiotrack, size: 20),
+              _menuName,
+              Glyph(
+                _hasSubtitles ? Icons.subtitles : Icons.audiotrack,
+                size: 20,
+              ),
               () => _soundMenu(anchor),
             ),
           ),
@@ -1292,4 +1424,60 @@ class _FilmViewState extends State<FilmView> {
       },
     ),
   );
+}
+
+/// Measure after layout, when the controls and the displayed picture
+/// have their final positions. A letterbox may already clear the bar.
+class _SubtitlePicture extends StatefulWidget {
+  const _SubtitlePicture(this.subtitles, this.texture, this.bar);
+
+  final FilmSubtitles subtitles;
+  final int texture;
+  final GlobalKey? bar;
+
+  @override
+  State<_SubtitlePicture> createState() => _SubtitlePictureState();
+}
+
+class _SubtitlePictureState extends State<_SubtitlePicture> {
+  @override
+  void didUpdateWidget(_SubtitlePicture old) {
+    super.didUpdateWidget(old);
+    if (old.subtitles != widget.subtitles) old.subtitles.hide(this);
+  }
+
+  @override
+  void dispose() {
+    widget.subtitles.hide(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final picture = this.context.findRenderObject();
+          if (picture is! RenderBox || !picture.hasSize) return;
+          final controls = widget.bar?.currentContext?.findRenderObject();
+          final bottom = picture.localToGlobal(
+            picture.size.bottomLeft(Offset.zero),
+          );
+          final top = controls is RenderBox
+              ? controls.localToGlobal(Offset.zero).dy
+              : bottom.dy;
+          widget.subtitles.layout(
+            this,
+            fullscreen: widget.bar != null,
+            width: (picture.size.width * ratio).round(),
+            height: (picture.size.height * ratio).round(),
+            lift: ((bottom.dy - top) * ratio).round(),
+          );
+        });
+        return Texture(textureId: widget.texture);
+      },
+    );
+  }
 }

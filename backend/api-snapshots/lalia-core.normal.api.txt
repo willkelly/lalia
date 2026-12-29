@@ -1130,7 +1130,7 @@ pub lalia_core::CoreStore::fn drop_older_lists(self: &mut Self, chat: AudienceId
 pub lalia_core::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn entry_content(self: &Self, chat: AudienceId, label: FeatureLabel, entry: (DeviceId, EventId)) -> Result<Option<(i64, Vec<u8>)>>
 pub lalia_core::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
-pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, source: CommandSource, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, source: CommandSource, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64, &Erase) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
 pub lalia_core::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>
@@ -1361,7 +1361,7 @@ pub lalia_core::store::CoreStore::fn drop_older_lists(self: &mut Self, chat: Aud
 pub lalia_core::store::CoreStore::fn end_copy(self: &mut Self, path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn entry_content(self: &Self, chat: AudienceId, label: FeatureLabel, entry: (DeviceId, EventId)) -> Result<Option<(i64, Vec<u8>)>>
 pub lalia_core::store::CoreStore::fn exchange_draft_file(self: &mut Self, number: u32, old: BlobHash, file: &FileRef, place: PlaceData, at: Option<&OwnPath>) -> Result<bool>
-pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, source: CommandSource, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
+pub lalia_core::store::CoreStore::fn execute_command_tx<F: FeatureDef, R>(self: &mut Self, req: &CommandRequest<<F>::Command>, source: CommandSource, waiting: &[u32], actor: &CommandActor, now_ms: i64, stage_envelope: impl FnOnce(EventId, &[u8], u64, &Erase) -> Result<StagedEnvelopeWrite<R>, StageError>) -> (CommandOutcome<<F>::Refuse>, Option<R>, CommitPlanResult)
 pub lalia_core::store::CoreStore::fn file(self: &Self, key: &FileKey) -> Result<Option<FileRow>>
 pub lalia_core::store::CoreStore::fn file_arrived(self: &mut Self, chat: AudienceId, hash: BlobHash, size: u64) -> Result<()>
 pub lalia_core::store::CoreStore::fn file_found(self: &mut Self, hash: BlobHash, size: u64) -> Result<()>

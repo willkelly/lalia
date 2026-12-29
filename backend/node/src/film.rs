@@ -12,6 +12,9 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+pub mod matroska;
+pub use crate::sync::files::FilmIndex;
+
 /// The most that the player asks for at once.
 pub const MAX_READ: u32 = 1024 * 1024;
 
@@ -46,6 +49,11 @@ pub trait FilmSource: Send + 'static {
     fn size(&self) -> u64;
 
     fn loaded(&self) -> watch::Receiver<Loaded>;
+
+    /// For subtitle lookups while this player is open.
+    fn index(&self) -> Option<FilmIndex> {
+        None
+    }
 
     /// Exactly these bytes, once they are here. It can be dropped while it waits. They lie inside the film, and `len` is 1 to
     /// [`MAX_READ`]. After an error the player can read nothing more.

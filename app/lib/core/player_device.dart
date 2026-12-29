@@ -64,6 +64,44 @@ class SoundTrack {
   final int? channels;
 }
 
+class SubtitleTrack {
+  const SubtitleTrack(
+    this.number, {
+    this.playable = true,
+    this.format,
+    this.language,
+    this.name,
+    this.title,
+    this.isDefault = false,
+    this.commentary = false,
+    this.forced = false,
+    this.hearing = false,
+    this.large = false,
+  });
+
+  final int number;
+  final bool playable, isDefault, commentary, forced, hearing, large;
+  final String? format, language, name, title;
+}
+
+typedef SubtitleFailure = ({int player, int serial});
+typedef SubtitleList = ({int texture, List<SubtitleTrack> tracks});
+
+/// Optional. Neither a late list nor a drawing failure stops the film.
+abstract interface class SubtitleDevice {
+  Stream<SubtitleFailure> get subtitleFailures;
+  Future<SubtitleList> subtitleTracks(int player);
+  Future<void> subtitle(
+    int player, {
+    required int track,
+    required int width,
+    required int height,
+    required int lift,
+    required int size,
+    required int serial,
+  });
+}
+
 /// What `open` answers: where the picture is drawn and what it is.
 class PlayerSurface {
   const PlayerSurface({
@@ -74,6 +112,7 @@ class PlayerSurface {
     this.audio,
     this.tracks = const [],
     this.sound,
+    this.hasSubtitles = false,
   });
 
   final int texture;
@@ -89,6 +128,7 @@ class PlayerSurface {
 
   final List<SoundTrack> tracks;
   final int? sound;
+  final bool hasSubtitles;
 }
 
 /// Something a player said, about [player] while [revision] was the

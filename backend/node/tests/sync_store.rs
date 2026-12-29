@@ -400,6 +400,7 @@ fn check_windows(store: &CoreStore, chat: AudienceId, count: usize) {
         let WindowRow::Item {
             view: ItemRowView { stamp, text, .. },
             delivered,
+            can_erase,
             ..
         } = row
         else {
@@ -408,6 +409,7 @@ fn check_windows(store: &CoreStore, chat: AudienceId, count: usize) {
         assert_eq!(stamp, time(i));
         assert_eq!(text, Some(format!("post {i}")));
         assert!(!delivered);
+        assert!(!can_erase);
     }
     work.report("verified-window");
 }

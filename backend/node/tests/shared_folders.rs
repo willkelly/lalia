@@ -4165,6 +4165,67 @@ fn the_owner_hears_why_the_film_cannot_start() {
     });
 }
 
+/// Before and after hashing, a separate index reader has the same authority
+/// as the player, ending with that opening even with a second player.
+#[test]
+fn subtitle_lookups_end_with_the_opening_or_the_original_file() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let films = base.join("Films");
+    write(&films, "a.txt", 1);
+    // EBML DocType, an open-ended Segment, Tracks, one forced UTF-8 track.
+    let head = b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska\x18\x53\x80\x67\xff\
+                 \x16\x54\xae\x6b\x99\xae\x97\xd7\x81\x03\x83\x81\x11\
+                 \x86\x8bS_TEXT/UTF8\x55\xaa\x81\x01";
+    let path = films.join("sub.mkv");
+    let put = || {
+        fs::write(&path, head).unwrap();
+        let opened = fs::File::options().write(true).open(&path).unwrap();
+        opened
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+    };
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), None).await;
+        let node = &device.node;
+        let share = node.own_folders().unwrap().remove(0).share.share;
+        put();
+        node.folder_news("sub.mkv").await;
+        goes_on(&device);
+        node.looks_end().await.unwrap();
+        let key = unread_film(seed_aud(1), &share, "sub.mkv");
+        let one = node.film_when_here(&key, 1).await.unwrap().unwrap();
+        let two = node.film_when_here(&key, 2).await.unwrap().unwrap();
+        let first = one.index().unwrap();
+        let second = two.index().unwrap();
+        assert_eq!(first.tracks().await.unwrap()[0].number, 3);
+        drop(one);
+        assert!(first.tracks().await.is_none());
+        assert!(second.tracks().await.unwrap()[0].forced);
+        fs::rename(&path, base.join("original")).unwrap();
+        put();
+        assert!(second.tracks().await.is_none());
+        drop(two);
+
+        // The replacement must be in the published list and the reader's
+        // view of it before a click by hash can name it.
+        node.folder_news("sub.mkv").await;
+        settled(&device).await;
+        node.lists_read().await.unwrap();
+        let hash = BlobHash::from_bytes(on_disk(&path).2);
+        let key = folder_film(seed_aud(1), &share, hash);
+        let name = node.posted_name(&key).await.unwrap();
+        assert_eq!(name.as_deref(), Some("sub.mkv"));
+        let hashed = node.film_when_here(&key, 3).await.unwrap().unwrap();
+        let index = hashed.index().unwrap();
+        assert!(index.tracks().await.unwrap()[0].forced);
+        fs::remove_file(&path).unwrap();
+        assert!(index.tracks().await.is_none());
+        drop(hashed);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
 /// Of an own file that is not read yet nothing is played any more once this
 /// device may not read the chat, though its folder still lies there.
 #[test]

@@ -133,6 +133,7 @@ ItemRowDto _row(ItemRowDto r) {
       note: r.body.note,
       setting: r.body.setting,
       chat: ChatBodyDto(
+        canErase: false,
         text: c.text,
         channels: _Values(c.channels),
         postedMs: c.postedMs,

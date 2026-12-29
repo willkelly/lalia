@@ -175,6 +175,9 @@ fn bridge_records_keep_their_sequence_even_when_the_bridge_names_them() {
     let a = seed_aud(1);
     let core = CoreConfig::persistent(dir.path().join("bridge.sqlite"), builtin_features());
     let (mut store, writers) = writer_names::reader(1, core.clone());
+    // As on reopen, the sibling writes for the local member.
+    let me = AuthorId::Member(seed_member(1));
+    store.set_local_author(Some(me));
     let bridge = seed_dev(2);
     let old = Post::new(&writers, a, 1, 1, 100);
     let other = sibling(&writers, a, 3, 3, 1);
@@ -195,12 +198,288 @@ fn bridge_records_keep_their_sequence_even_when_the_bridge_names_them() {
     let store = open(core);
     let read = store.sync().unwrap();
     assert_eq!(read.last_without_hole(a, bridge).unwrap(), Some(2));
-    for p in [&old, &other, &signed, &claim] {
+    let page = store
+        .window_with_worker::<ChatFeature>(
+            a,
+            &RebuildWorker::default(),
+            None,
+            WindowPart::Newest,
+            20,
+            Some(WindowVerifyCtx {
+                network_id: network(),
+                show_damaged: false,
+            }),
+        )
+        .unwrap();
+    assert_eq!(page.rows.len(), 4);
+    let outside = AuthorId::Device(bridge);
+    for (p, author, eligible) in [
+        (&old, outside, false),
+        (&other, me, true),
+        (&signed, outside, false),
+        (&claim, me, false),
+    ] {
+        let key = (p.input.device, p.input.event_id);
+        assert!(page.rows.iter().any(
+            |row| matches!(row, WindowRow::Item {entry: Some(id), author: Some(by), can_erase, ..}
+            if *id == key && *by == author && *can_erase == eligible)
+        ));
         assert_eq!(
             read.verified(a, p.id()).unwrap().unwrap().as_bytes(),
             p.envelope.as_bytes()
         );
     }
+}
+
+#[test]
+fn permanent_delete_refuses_a_page_child_and_a_protected_winner_before_signing() {
+    use lalia_node::{
+        ChatCommand, CommandActor, CommandOutcome, CommandRefusal, CommandRequest, EventKey,
+    };
+    use lalia_proto::chat::MessageRef;
+    use lalia_proto::page::{Message, pack};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = seed_aud(1);
+    let d = seed_dev(3);
+    let mut store = open(CoreConfig::persistent(
+        dir.path().join("own.sqlite"),
+        builtin_features(),
+    ));
+    let (writers, _) = prepare(&mut store, &[a], true);
+    let own = |n| sibling(&writers, a, 3, n, n);
+    let ordinary = own(1);
+    let protected = erase(&writers, own(2), &[(d, seed_event(99))]);
+    let mut page = own(4);
+    page.input.payload = pack(&[Message {
+        event: seed_event(3),
+        sequence: 3,
+        feature: FeatureLabel::Chat,
+        payload: own(3).input.payload,
+    }])
+    .unwrap();
+    let writer = &writers[&d];
+    let entry = writer.entry(FeatureLabel::Page, &page.input, 4);
+    let mut body: EncryptedEntryBody = decode(&entry.envelope.payload).unwrap();
+    body.hour = Some(0);
+    page.envelope = sign_encrypted_entry(&writer.signer, &body).unwrap();
+    page.rank = (body.hour, *record_id(&page.envelope).as_bytes());
+    store
+        .commit_tx_plan(&batch(&[&ordinary, &protected, &page], true))
+        .unwrap();
+    let rows = store
+        .window_with_worker::<ChatFeature>(
+            a,
+            &RebuildWorker::default(),
+            None,
+            WindowPart::Newest,
+            20,
+            Some(WindowVerifyCtx {
+                network_id: network(),
+                show_damaged: false,
+            }),
+        )
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), 3);
+    for n in [2, 3, 1] {
+        let event_id = seed_event(n);
+        assert!(rows.iter().any(
+            |row| matches!(row, WindowRow::Item {entry: Some(key), can_erase, ..}
+            if *key == (d, event_id) && *can_erase == (n == 1))
+        ));
+        if n == 1 {
+            // The menu was right, but the original was damaged before T2.
+            store.commit_tx_plan(&ordinary.damage()).unwrap();
+        }
+        let actor = CommandActor {
+            author: AuthorId::Member(seed_member(1)),
+            device: seed_dev(1),
+            event_key: EventKey::of(seed_sk(1).as_bytes()),
+            action_id: format!("delete-{n}"),
+        };
+        let req = CommandRequest {
+            chat: a,
+            action_id: actor.action_id.clone(),
+            base_nr: None,
+            base_fingerprint: None,
+            explicit_event_id: None,
+            command: ChatCommand::Delete {
+                target: MessageRef {
+                    device: d,
+                    event_id,
+                },
+                for_good: true,
+            },
+        };
+        let (answer, staged, result) = store.execute_command_tx::<ChatFeature, ()>(
+            &req,
+            lalia_core::tx::CommandSource::Ordinary,
+            &[],
+            &actor,
+            101,
+            |_, _, _, _| panic!("signed an ineffective deletion"),
+        );
+        assert_eq!(answer, CommandOutcome::Refused(CommandRefusal::NotFound));
+        assert!(staged.is_none() && !result.applied);
+    }
+    assert!(small_snapshot(&store).sent.is_empty());
+}
+
+#[test]
+fn permanent_delete_answers_after_255_edits_and_finishes_after_restart() {
+    use lalia_core::{AcceptedEntryWrite, StagedEnvelopeWrite};
+    use lalia_node::{ChatCommand, CommandActor, CommandOutcome, CommandRequest, EventKey};
+    use lalia_proto::chat::MessageRef;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long-edit.sqlite");
+    let core = CoreConfig::persistent(&path, builtin_features());
+    let mut store = open(core.clone());
+    let a = seed_aud(1);
+    let (writers, _) = prepare(&mut store, &[a], true);
+    let target = MessageRef {
+        device: seed_dev(3),
+        event_id: seed_event(1),
+    };
+    let original = sibling(&writers, a, 3, 1, 1);
+    store.commit_tx_plan(&original.receive(true)).unwrap();
+    let edits: Vec<_> = (2..=258)
+        .map(|n| {
+            let mut input = sibling(&writers, a, 3, n, n).input;
+            input.payload = encode(&ChatPayload::Edit {
+                target,
+                text: format!("edit {n}"),
+                posted_time_ms: 100,
+                mentioned_member_ids: None,
+                link_preview: None,
+                origin: None,
+            })
+            .unwrap();
+            Post::signed(&writers, input, n)
+        })
+        .collect();
+    for chunk in edits.chunks(16) {
+        store
+            .commit_tx_plan(&batch(&chunk.iter().collect::<Vec<_>>(), true))
+            .unwrap();
+    }
+    let actor = CommandActor {
+        author: AuthorId::Member(seed_member(1)),
+        device: seed_dev(1),
+        event_key: EventKey::of(seed_sk(1).as_bytes()),
+        action_id: "erase".into(),
+    };
+    let req = CommandRequest {
+        chat: a,
+        action_id: actor.action_id.clone(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command: ChatCommand::Delete {
+            target,
+            for_good: true,
+        },
+    };
+    let remove = |event_id, payload: &[u8], seq, names: &Erase| {
+        let input = AcceptedInput {
+            chat: a,
+            device: actor.device,
+            author: actor.author,
+            event_id,
+            signed_time_ms: Some(101),
+            payload: payload.to_vec(),
+        };
+        erase(
+            &writers,
+            Post::signed(&writers, input, seq),
+            &names.names().unwrap(),
+        )
+    };
+    let names = |range: std::ops::RangeInclusive<u64>| {
+        let mut out = range
+            .map(|n| (target.device, seed_event(n)))
+            .collect::<Vec<_>>();
+        out.sort();
+        out
+    };
+    let (answer, first, result) = store.execute_command_tx::<ChatFeature, _>(
+        &req,
+        lalia_core::tx::CommandSource::Ordinary,
+        &[],
+        &actor,
+        101,
+        |event, payload, seq, erase| {
+            assert_eq!(erase.names().unwrap(), names(1..=256));
+            let post = remove(event, payload, seq, erase);
+            Ok(StagedEnvelopeWrite {
+                key_book: None,
+                wraps: vec![],
+                entry: AcceptedEntryWrite {
+                    envelope: post.envelope.clone(),
+                },
+                extra: post,
+            })
+        },
+    );
+    assert!(
+        matches!(
+            answer,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    assert!(result.applied);
+    let first = first.unwrap();
+    let read = store.sync().unwrap();
+    assert!(read.record(a, original.id()).unwrap().is_none());
+    for (i, post) in edits.iter().enumerate() {
+        assert_eq!(read.record(a, post.id()).unwrap().is_some(), i >= 255);
+    }
+    drop(store);
+    let mut store = open(core);
+    let read = store.sync().unwrap();
+    let position = read
+        .job(JobKind::Leftovers, Some(a), None)
+        .unwrap()
+        .unwrap()
+        .position;
+    let todo = read.work(&position).unwrap().leftover.unwrap();
+    assert_eq!(todo.target, target);
+    assert_eq!(todo.erase.names().unwrap(), names(257..=258));
+    let last = remove(
+        seed_event(300),
+        &first.input.payload,
+        todo.sequence,
+        &todo.erase,
+    );
+    let mut plan = action(Action::Page {
+        position,
+        opened: vec![],
+        seal: None,
+    });
+    plan.accepted.push((
+        FeatureLabel::Chat,
+        last.input,
+        AcceptedEntryWrite {
+            envelope: last.envelope,
+        },
+    ));
+    assert!(store.commit_tx_plan(&plan).unwrap().applied);
+    let read = store.sync().unwrap();
+    assert!(
+        read.job(JobKind::Leftovers, Some(a), None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(read.record(a, first.id()).unwrap().is_some());
+    for edit in edits {
+        assert!(read.record(a, edit.id()).unwrap().is_none());
+    }
+    lalia_test_fixtures::check_erased_bodies(&path).unwrap();
 }
 
 #[test]
@@ -274,7 +553,7 @@ fn an_erased_action_replays_only_with_its_own_receipt() {
         &[],
         &actor,
         101,
-        |_, _, _| panic!("signed an erased event"),
+        |_, _, _, _| panic!("signed an erased event"),
     );
     assert_eq!(answer, CommandOutcome::Refused(CommandRefusal::Deleted));
     assert!(staged.is_none() && !result.applied);

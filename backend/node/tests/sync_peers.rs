@@ -1713,6 +1713,9 @@ impl History {
                 }
             }
             let path = p.core.path.as_deref().unwrap();
+            if settled {
+                lalia_test_fixtures::check_erased_bodies(path).unwrap();
+            }
             let unsent =
                 lalia_test_fixtures::unconfirmed(path, ROOMS.map(Room::a), id(p.seed)).unwrap();
             for (r, (saved, unconfirmed)) in ROOMS.into_iter().zip(unsent) {

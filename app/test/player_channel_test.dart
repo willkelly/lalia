@@ -395,6 +395,172 @@ void main() {
     expect(choices, [null, 2, 2], reason: 'retry after the failed close');
   });
 
+  test(
+    'only the visible player draws and a failed layer leaves it playing',
+    () async {
+      final lists = <int, Completer<Object?>>{};
+      final draws = <Map<Object?, Object?>>[];
+      final players = <int>[];
+      runner((call) {
+        final int player = call.arguments['player'];
+        if (call.method == 'open') {
+          players.add(player);
+          return {
+            'texture': players.length,
+            'duration_ms': 3000,
+            'width': 640,
+            'height': 360,
+            'sound': call.arguments['sound'] ?? 1,
+            'tracks': 2,
+            'track_1_playable': true,
+            'track_2_playable': true,
+            'track_1_language': 'ja',
+            'track_2_language': 'en',
+            'has_subtitles': true,
+          };
+        }
+        if (call.method == 'subtitleTracks') {
+          return (lists[player] = Completer<Object?>()).future;
+        }
+        if (call.method == 'subtitle') draws.add(call.arguments);
+        return null;
+      });
+      final film = MyFilm(
+        name: 'Film',
+        device: ChannelPlayerDevice(),
+        now: () => 0,
+        open: (_) async => (
+          session: 10,
+          id: players.length + 1,
+          size: 99,
+          drop: () {},
+          gone: Completer<void>().future,
+          loads: const Stream<FilmLoad>.empty(),
+        ),
+      );
+      addTearDown(film.dispose);
+      Future<void> arrive(int player) async {
+        await emit({
+          'event': 'aligned',
+          'player': player,
+          'revision': 1,
+          'position_ms': 50,
+          'at_us': 0,
+          'rate_milli': 1000,
+          'playing': true,
+        });
+        await pumpEventQueue();
+      }
+
+      const answer = {
+        'subtitles': 1,
+        'subtitle_texture': 7,
+        'subtitle_1_playable': true,
+        'subtitle_1_language': 'fr',
+        'subtitle_1_title': 'SDH',
+        'subtitle_1_forced': true,
+      };
+      await pumpEventQueue();
+      final first = players.single;
+      await arrive(first);
+      expect(film.phase, FilmPhase.playing, reason: 'list has not answered');
+      final words = film.subtitles;
+      film.chooseSound(2);
+      await pumpEventQueue();
+      final second = players.last;
+      expect(lists.keys, [first]);
+      lists[first]!.complete(answer);
+      await pumpEventQueue();
+      expect(words.tracks.single.hearing, isTrue);
+      expect(words.tracks.single.forced, isTrue);
+      words.layout(1, fullscreen: false, width: 640, height: 360);
+      words.choose(1);
+      await pumpEventQueue();
+      expect(draws.single['player'], first);
+      expect(words.texture, 7);
+      words.resize(125);
+      await pumpEventQueue();
+      expect(draws.last['size'], 125);
+      await arrive(second);
+      expect(words.texture, isNull);
+      words.layout(1, fullscreen: false, width: 960, height: 540);
+      await pumpEventQueue();
+      expect(draws, hasLength(2), reason: 'the new player is listing tracks');
+      lists[second]!.complete({...answer, 'subtitle_texture': 8});
+      await pumpEventQueue();
+      expect(words.texture, 8);
+      expect(draws.last['width'], 960);
+      expect(draws.last['height'], 540);
+      expect(draws.last['size'], 125);
+      expect(words.number, 1, reason: 'manual choice across languages');
+      expect(words.failed, isFalse);
+      expect(draws.last['player'], second);
+      final old = draws.last['serial'];
+      words.layout(2, fullscreen: true, width: 8192, height: 4608, lift: 240);
+      words.layout(1, fullscreen: false, width: 320, height: 180);
+      await pumpEventQueue();
+      expect(draws.last['width'], 4096);
+      expect(draws.last['lift'], 120);
+      words.hide(2);
+      await pumpEventQueue();
+      expect(draws.last['width'], 320);
+      Future<void> fail(int player, Object? serial) async {
+        await emit({
+          'event': 'subtitle_failed',
+          'player': player,
+          'serial': serial,
+        });
+        await pumpEventQueue();
+      }
+
+      await fail(first, draws.last['serial']);
+      await fail(second, old);
+      expect(words.texture, 8);
+      await fail(second, draws.last['serial']);
+      expect(words.texture, isNull);
+      expect(words.failed, isTrue);
+      expect(film.phase, FilmPhase.playing);
+      expect(film.problem, isNull);
+      words.choose(0);
+      await pumpEventQueue();
+      expect(draws.last['track'], 0);
+      final before = draws.length;
+      film.chooseSound(1);
+      await pumpEventQueue();
+      await arrive(players.last);
+      lists[players.last]!.complete({...answer, 'subtitle_1_language': 'ja'});
+      await pumpEventQueue();
+      expect(words.tracks.single.forced, isTrue);
+      expect(words.number, 0, reason: 'Off includes foreign parts this film');
+      expect(words.failed, isFalse);
+      expect(draws, hasLength(before));
+      film.chooseSound(2);
+      await pumpEventQueue();
+      await arrive(players.last);
+      lists[players.last]!.complete({...answer, 'subtitle_texture': -1});
+      await pumpEventQueue();
+      expect(words.failed, isTrue);
+      expect(words.canChoose(words.tracks.single), isFalse);
+      words.toggle();
+      words.choose(0);
+      words.preferencesLoaded();
+      await pumpEventQueue();
+      expect(words.failed, isTrue, reason: 'the layer is unavailable');
+      expect(words.texture, isNull);
+      expect(draws, hasLength(before));
+      expect(film.phase, FilmPhase.playing);
+      expect(film.problem, isNull);
+      film.chooseSound(1);
+      await pumpEventQueue();
+      await arrive(players.last);
+      film.close();
+      lists[players.last]!.complete(answer);
+      await pumpEventQueue();
+      expect(words.tracks, isEmpty);
+      expect(words.texture, isNull);
+    },
+  );
+
   test('a silent player keeps mute for a later voice output', () async {
     const answer = {
       'texture': 7,

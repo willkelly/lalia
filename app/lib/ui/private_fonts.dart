@@ -40,6 +40,15 @@ Future<void> loadPrivateFonts({AssetBundle? bundle}) async {
     await loader.load();
   }
   Lalia.privateFonts = true;
+  try {
+    await const MethodChannel(
+      'lalia/player',
+    ).invokeMethod<void>('readingFaces', faces['Concourse']);
+  } on MissingPluginException {
+    // A runner without subtitle support.
+  } on PlatformException {
+    // The player has its own public fallback.
+  }
 }
 
 /// The faces of each family, or null unless every byte is as it was packed.

@@ -103,7 +103,11 @@ It also checks the entry for each program and shared library in the download.
 Rubber Band 4.0.0 permits version 2 or later of the GPL. We use version 3
 and include its text from Ubuntu alongside the upstream `COPYING`. The `dca`
 and `truehd` decoders are part of FFmpeg 8.1.2 (`libavcodec/dcadec.c` and
-`mlpdec.c`, LGPL-2.1-or-later), built into the gst-libav plug-in.
+`mlpdec.c`, LGPL-2.1-or-later). The gst-libav plug-in uses shared FFmpeg
+libraries. `tool/player-libs.sh` gives them the suffix `-lalia` and their
+exported symbols the version prefix `LALIA_`. Keep these names when
+rebuilding a replacement library. The same script builds libass 0.17.5
+and libunibreak 8.0.1 statically and includes their ISC and zlib notices.
 
 ## Starting on Linux
 

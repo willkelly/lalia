@@ -26,6 +26,7 @@ Take accessor(const LaliaFeed* feed) {
 struct Slot {
   std::mutex mutex;
   std::unique_ptr<video::Frame> pending;
+  std::function<void()> failed;
   std::shared_ptr<const LaliaFeed> feed;
   Take take = nullptr;
   bool clear = true;
@@ -39,6 +40,7 @@ struct Slot {
   bool populate() {
     std::unique_lock lock(mutex);
     auto frame = std::move(pending);
+    auto refused = std::move(failed);
     const bool reset = std::exchange(clear, false);
     auto source = feed;
     const auto current = generation;
@@ -64,6 +66,7 @@ struct Slot {
     const bool changed = frame || reset;
     if (changed && !draw.upload(frame.get())) {
       draw.upload(nullptr);
+      if (refused) refused();
       return false;
     }
     lock.lock();
@@ -140,18 +143,21 @@ void video_texture_clear(VideoTexture* texture) {
   std::unique_ptr<video::Frame> old;
   std::lock_guard lock(slot.mutex);
   old.swap(slot.pending);
+  slot.failed = {};
   ++slot.generation;
   slot.clear = true;
 }
 
 bool video_texture_push(VideoTexture* texture, GstSample* sample,
-                        const std::shared_ptr<video::FilmFrames>& film) {
+                        const std::shared_ptr<video::FilmFrames>& film,
+                        std::function<void()> failed) {
   auto frame = std::make_unique<video::Frame>();
   if (!texture || !frame->map(sample)) return false;
   frame->film = film;
   auto& slot = *texture->slot;
   std::lock_guard lock(slot.mutex);
   frame.swap(slot.pending);
+  slot.failed = std::move(failed);
   slot.clear = false;
   return true;
 }

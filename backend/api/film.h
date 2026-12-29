@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -24,6 +25,21 @@ typedef struct LaliaFilmStream {
 // Take once. A null state means unavailable or already taken.
 typedef LaliaFilmStream (*LaliaTakeFilmStream)(uint64_t session, uint32_t film);
 LaliaFilmStream lalia_take_film_stream(uint64_t session, uint32_t film);
+
+// Only on the subtitle thread. Track 0 asks for the subtitle tracks;
+// otherwise ask for lines active at place_ns. False means unavailable.
+// Supply both callbacks. The caller owns state. Rust lends bytes only
+// during the callback; copy them before returning. No callback outlives
+// the call. UINT64_MAX means the duration is unknown.
+typedef void (*LaliaSubtitleTrack)(void* state, uint64_t number, uint64_t uid,
+                                   bool forced, bool hearing_impaired,
+                                   bool commentary, bool webvtt);
+typedef void (*LaliaSubtitleLine)(void* state, uint64_t start_ns,
+                                  uint64_t duration_ns, const uint8_t* bytes,
+                                  size_t length);
+bool lalia_film_subtitles(uint64_t session, uint32_t film, uint64_t track,
+                          uint64_t place_ns, void* state,
+                          LaliaSubtitleTrack on_track, LaliaSubtitleLine on_line);
 
 #ifdef __cplusplus
 }

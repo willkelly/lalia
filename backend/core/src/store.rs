@@ -424,6 +424,7 @@ impl CoreStore {
             part,
             limit,
             self.local_author,
+            &self.sync,
             verify_ctx,
         ) {
             Ok(page) => Ok(page),

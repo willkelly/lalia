@@ -80,7 +80,7 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
     },
     deed: (w, d, press) async {
       final on = w.pick(_spoilers(d, open: !open));
-      final text = d.held.text(on.line)!, asked = [...d.core.asked];
+      final text = d.held.text(on.line)!, asked = d.core.asked.length;
       final frame = d.core.inner.adapterState;
       w.note(
         '${d.name}: ${open ? 'open' : 'hide'} spoiler ${on.which + 1} of '
@@ -93,22 +93,42 @@ Gesture<_Spoiler> _turn(LogicalKeyboardKey? key, {required bool open}) {
         which: open ? {...before, on.which} : before.difference({on.which}),
       );
       await w.quiet();
-      final changes = d.core.asked.length == asked.length
-          ? ''
-          : _changes(frame, d.core.inner.adapterState);
-      expect(
-        d.core.asked,
-        asked,
-        reason:
-            'nobody else hears that a spoiler is turned; '
-            'extra calls: ${d.core.asked.skip(asked.length).join(', ')}$changes',
-      );
+      final extra = d.core.asked.skip(asked);
+      final after = d.core.inner.adapterState;
+      if (!_onlyRecounts(
+        extra,
+        frame.lastSnapshot.mentionRevision,
+        after.lastSnapshot.mentionRevision,
+      )) {
+        fail(
+          'nobody else hears that a spoiler is turned; '
+          'extra calls: ${extra.join(', ')}${_changes(frame, after)}',
+        );
+      }
       expect(
         w.tester.getSemantics(button(d as Windowed, on)).label,
         open ? 'Hide spoiler' : 'Spoiler, hidden',
       );
     },
   );
+}
+
+/// A background commit can arrive during the press. CountMentions reads
+/// at most once per new store revision, even when the chat looks the same.
+bool _onlyRecounts(Iterable<(String, int?)> calls, int? before, int? after) {
+  var last = before;
+  for (final (name, revision) in calls) {
+    if (name != 'unreadMentions' ||
+        revision == null ||
+        last == null ||
+        after == null ||
+        revision <= last ||
+        revision > after) {
+      return false;
+    }
+    last = revision;
+  }
+  return true;
 }
 
 /// Compare only on failure. The wire form omits unread counts and file uses.

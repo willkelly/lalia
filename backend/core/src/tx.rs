@@ -13,11 +13,11 @@ use lalia_contract::{
     CommandRequest, CommandTarget, DecideResult, FeatureDef, FileRef, RawEntryRow, StageError,
     StampRule, StoreDamageRow, SummaryEffect, command_identity, default_item_key, fold_feature,
 };
-use lalia_proto::chat::{AuthorId, Count};
+use lalia_proto::chat::{AuthorId, ChatPayload, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId};
 use lalia_proto::seal::entry_envelope_hash;
 use lalia_proto::sender_keys::PersistedKeyBook;
-use lalia_proto::sync_gate::{EncryptedEntryBody, FeatureLabel};
+use lalia_proto::sync_gate::{EncryptedEntryBody, Erase, FeatureLabel};
 use lalia_proto::wire::{SignedEnvelope, WireError, decode, encode};
 use rusqlite::{OptionalExtension, params};
 
@@ -550,7 +550,12 @@ impl crate::CoreStore {
         waiting: &[u32],
         actor: &CommandActor,
         now_ms: i64,
-        stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
+        stage_envelope: impl FnOnce(
+            EventId,
+            &[u8],
+            u64,
+            &Erase,
+        ) -> Result<StagedEnvelopeWrite<R>, StageError>,
     ) -> (CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult) {
         match execute_command_tx_inner::<F, R>(
             self,
@@ -573,6 +578,7 @@ impl crate::CoreStore {
 
 /// A command that passed every check, before anything is signed.
 struct Ready {
+    erase: Erase,
     operation: &'static str,
     target: Vec<u8>,
     /// As in [`TxPlan`].
@@ -748,10 +754,12 @@ fn prepare_command<F: FeatureDef>(
             return refuse(CommandRefusal::NotFound);
         }
         let loaded = reader.load(registry, req.chat, F::LABEL, target_bytes, None)?;
-        ensure!(
-            crate::classify::readable(&loaded.rows),
-            "an entry of this item is damaged"
-        );
+        if !crate::classify::readable(&loaded.rows) {
+            if F::erase_post(&req.command).is_some() {
+                return refuse(CommandRefusal::NotFound);
+            }
+            anyhow::bail!("an entry of this item is damaged");
+        }
         let history = history.insert(loaded);
         fold_feature::<F>(target_bytes, &history.raw())
     };
@@ -853,7 +861,29 @@ fn prepare_command<F: FeatureDef>(
     if matches!(effect, Some(SummaryEffect::ReadUpTo(..))) && !crate::summary::marks_ready(tx)? {
         return refuse(CommandRefusal::NoAccess);
     }
+    let erase = if let Some(post) = F::erase_post(&req.command) {
+        if F::LABEL != FeatureLabel::Chat
+            || !matches!(decode(&payload_bytes), Ok(ChatPayload::Withdraw { target, .. }) if target == post)
+            || !history.as_ref().is_some_and(|h| {
+                h.rows.iter().any(|r| {
+                    !r.mark
+                        && r.number.is_none()
+                        && r.device == post.device
+                        && r.event_id == post.event_id
+                })
+            })
+        {
+            return refuse(CommandRefusal::NotFound);
+        }
+        let Some(names) = sync.post_erase(tx, req.chat, actor.author, post)? else {
+            return refuse(CommandRefusal::NotFound);
+        };
+        names
+    } else {
+        Erase::default()
+    };
     Ok(Ok(Ready {
+        erase,
         operation,
         target: target_bytes.to_vec(),
         written: match cmd_target {
@@ -946,7 +976,12 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     waiting: &[u32],
     actor: &CommandActor,
     now_ms: i64,
-    stage_envelope: impl FnOnce(EventId, &[u8], u64) -> Result<StagedEnvelopeWrite<R>, StageError>,
+    stage_envelope: impl FnOnce(
+        EventId,
+        &[u8],
+        u64,
+        &Erase,
+    ) -> Result<StagedEnvelopeWrite<R>, StageError>,
 ) -> Result<(CommandOutcome<F::Refuse>, Option<R>, CommitPlanResult)> {
     let answer = |outcome| Ok((outcome, None, CommitPlanResult::default()));
     let refuse = |r: CommandRefusal<F::Refuse>| answer(CommandOutcome::Refused(r));
@@ -971,6 +1006,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
         Err(Failed) => return refuse(CommandRefusal::Failed),
     };
     let Ready {
+        erase,
         operation,
         target,
         written,
@@ -986,7 +1022,7 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     // Stage crypto/envelope ONLY AFTER steps 1–6 pass (`structure-gate.md` §6), then commit ALL
     // through the ONE `commit_tx_plan_inner` inside this same SQLite transaction!
     let author_seq = next_own(&tx, req.chat, actor.device)?;
-    let staged = match stage_envelope(event_id, &payload_bytes, author_seq) {
+    let staged = match stage_envelope(event_id, &payload_bytes, author_seq, &erase) {
         Ok(staged) => staged,
         Err(error) => return refuse(error.into()),
     };
@@ -1035,6 +1071,10 @@ fn execute_command_tx_inner<F: FeatureDef, R>(
     ensure!(
         body.author_seq == Some(author_seq),
         "staged command sequence differs from assigned sequence"
+    );
+    ensure!(
+        F::LABEL != FeatureLabel::Chat || body.erase == erase,
+        "staged Chat erase differs from assigned names"
     );
     let res = commit_tx_plan_inner(
         tx,

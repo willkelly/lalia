@@ -6,6 +6,9 @@
 #include <utility>
 
 #include "../../player/player.h"
+#ifdef LALIA_SUBTITLES
+#include "../../player/subtitles.h"
+#endif
 #include "film_socket.h"
 #include "media_bus.h"
 #include "sleep_lock.h"
@@ -60,6 +63,7 @@ FlValue* write_map(const PlayerMap& map) {
 // shutdown has joined that thread.
 struct Slot {
   VideoTexture* texture = nullptr;
+  VideoTexture* layer = nullptr;
   bool busy = false;
 };
 
@@ -69,7 +73,10 @@ class Screen : public PlayerScreen {
       : registrar_(registrar), slot_(slot) {
     slot.busy = true;
   }
-  ~Screen() override { slot_.busy = false; }
+  ~Screen() override {
+    if (slot_.layer) video_texture_clear(slot_.layer);
+    slot_.busy = false;
+  }
   int64_t id() override {
     return fl_texture_get_id(FL_TEXTURE(slot_.texture));
   }
@@ -81,6 +88,25 @@ class Screen : public PlayerScreen {
     }
     return fl_texture_registrar_mark_texture_frame_available(
         registrar_, FL_TEXTURE(slot_.texture));
+  }
+  int64_t subtitle_id() override {
+    if (!slot_.layer) {
+      g_autoptr(VideoTexture) texture = video_texture_new();
+      if (!fl_texture_registrar_register_texture(registrar_, FL_TEXTURE(texture)))
+        return -1;
+      slot_.layer = static_cast<VideoTexture*>(g_object_ref(texture));
+    }
+    return fl_texture_get_id(FL_TEXTURE(slot_.layer));
+  }
+  bool subtitle(GstSample* sample, std::function<void()> failed) override {
+    if (!slot_.layer) return !sample;
+    if (!sample) {
+      video_texture_clear(slot_.layer);
+    } else if (!video_texture_push(slot_.layer, sample, {}, std::move(failed))) {
+      return false;
+    }
+    return fl_texture_registrar_mark_texture_frame_available(
+        registrar_, FL_TEXTURE(slot_.layer));
   }
 #if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
   void evidence(PlayerMap& map) override {
@@ -121,7 +147,10 @@ class Channel : public PlayerSystem {
                                               nullptr);
     fl_event_channel_set_stream_handlers(events_, nullptr, nullptr, nullptr,
                                          nullptr);
-    for (auto& slot : slots_) g_clear_object(&slot.texture);
+    for (auto& slot : slots_) {
+      g_clear_object(&slot.texture);
+      g_clear_object(&slot.layer);
+    }
     g_object_unref(events_);
     g_object_unref(methods_);
     g_object_unref(registrar_);
@@ -161,8 +190,63 @@ class Channel : public PlayerSystem {
   const std::shared_ptr<MediaBus> audio;
 
  private:
+#ifdef LALIA_SUBTITLES
+  std::shared_ptr<const subtitles::Fonts> fonts_;
+  bool reported_face_ = false;
+
+  // The app passes only its verified reading faces before opening a film.
+  // A public build needs just the same public asset already used by Flutter.
+  void reading_faces(FlValue* list) {
+    auto fonts = std::make_shared<subtitles::Fonts>();
+    g_autofree char* program = g_file_read_link("/proc/self/exe", nullptr);
+    if (program) {
+      g_autofree char* folder = g_path_get_dirname(program);
+      g_autofree char* asset = g_build_filename(
+          folder, "data", "flutter_assets", "fonts", "DejaVuSans.ttf", nullptr);
+      fonts->fallback = asset;
+    }
+    fonts_ = fonts;
+    if (!list || fl_value_get_type(list) != FL_VALUE_TYPE_LIST) return;
+    std::vector<std::string> faces;
+    size_t room = 16 << 20;
+    for (size_t i = 0; i < fl_value_get_length(list); ++i) {
+      auto* item = fl_value_get_list_value(list, i);
+      if (fl_value_get_type(item) != FL_VALUE_TYPE_UINT8_LIST) return;
+      const auto size = fl_value_get_length(item);
+      if (!size || size > room) return;
+      room -= size;
+      faces.emplace_back(
+          reinterpret_cast<const char*>(fl_value_get_uint8_list(item)), size);
+    }
+    fonts->reading(std::move(faces));
+  }
+
+  void subtitle_source(subtitles::Source& source) override {
+    if (!fonts_) reading_faces(nullptr);
+    if (!reported_face_) {
+      g_message("Subtitles: %s", fonts_->faces.empty() ? "public face" : "reading face");
+      reported_face_ = true;
+    }
+    source.fonts = fonts_;
+    static const auto lookup = [] {
+      auto* core = dlopen("liblalia_api.so", RTLD_NOW | RTLD_NOLOAD);
+      return core ? reinterpret_cast<decltype(&lalia_film_subtitles)>(
+                        dlsym(core, "lalia_film_subtitles"))
+                  : nullptr;
+    }();
+    if (source.session) source.lookup = lookup;
+  }
+#endif
+
   static void call(FlMethodChannel*, FlMethodCall* request, gpointer data) {
     const std::string method = fl_method_call_get_name(request);
+#ifdef LALIA_SUBTITLES
+    if (method == "readingFaces") {
+      static_cast<Channel*>(data)->reading_faces(fl_method_call_get_args(request));
+      fl_method_call_respond_success(request, nullptr, nullptr);
+      return;
+    }
+#endif
     if (!knows_method(method)) {
       fl_method_call_respond_not_implemented(request, nullptr);
       return;

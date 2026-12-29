@@ -927,7 +927,8 @@ mod trial {
         assert_eq!(fs::read(&installed).unwrap(), package.as_bytes());
         let chat = &channel_key.chat_id_hex;
         let action = w.action();
-        let withdrawn = do_withdraw_post(w.mira, chat.clone(), action, channel.id.clone()).unwrap();
+        let withdrawn =
+            do_withdraw_post(w.mira, chat.clone(), action, channel.id.clone(), false).unwrap();
         assert_eq!(withdrawn.refusal, None);
         w.until(id, &request(chat, FeatureDto::Chat), |rows| {
             rows.iter()
@@ -1608,7 +1609,7 @@ fn mentions_survive_a_read_elsewhere_but_not_a_withdrawal() {
     let again = page(&w, revision(), 3, None).unwrap();
     assert_eq!(ids(&again.hits), ids(&first.hits));
     let action = w.action();
-    do_withdraw_post(w.mira, w.chats[1].clone(), action, wanted[1].clone()).unwrap();
+    do_withdraw_post(w.mira, w.chats[1].clone(), action, wanted[1].clone(), false).unwrap();
     w.posts[8].deleted = true;
     w.settle();
     let changed = page(&w, revision(), 4, Some(3)).unwrap();
@@ -2248,7 +2249,7 @@ fn what_calls_is_announced_until_it_is_read(tc: TestCase) {
                     } else {
                         let (item, action) = (w.posts[n].id.clone(), w.action());
                         let chat_id = w.chats[w.posts[n].chat].clone();
-                        do_withdraw_post(w.mira, chat_id, action, item).unwrap();
+                        do_withdraw_post(w.mira, chat_id, action, item, false).unwrap();
                         w.posts[n].deleted = true;
                     }
                 }

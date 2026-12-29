@@ -203,31 +203,43 @@ sealed class Device {
     final n => '$n keys',
   };
 
-  /// The messages of which this disk has spoilt the record, until the other
-  /// device has given a whole one back.
-  final spoiltIds = <String>{};
+  /// The other device can repair the record or send its author's erase.
+  final spoiltIds = <String, Deed>{};
 
   String? get spoilt {
-    spoiltIds.removeWhere(
-      (id) =>
-          storeSql(
+    spoiltIds.removeWhere((id, line) {
+      if (world.across(this).held.text(line) == null) {
+        return storeSql(
+              dir,
+              'SELECT count(*) FROM sync_erased e JOIN names n ON n.short=e.device '
+              "WHERE hex(n.id)||hex(e.event)=upper('$id') AND NOT EXISTS "
+              '(SELECT 1 FROM sync_records r WHERE r.a=e.a AND r.signer=e.device '
+              'AND r.event=e.event AND r.kind=0)',
+            ) ==
+            1;
+      }
+      return storeSql(
             dir,
             'SELECT count(*) FROM entries JOIN names ON short=device '
             'JOIN sync_records ON record_no=record '
             "WHERE mark=0 AND raw IS NOT X'ff' "
             "AND hex(names.id)||hex(entries.event)=upper('$id')",
           ) >
-          0,
-    );
+          0;
+    });
     return spoiltIds.isEmpty ? null : 'a whole copy of $spoiltIds';
   }
 
-  /// The entries that the node holds for [chat].
-  int saved(String chat) => storeSql(
-    dir,
-    'SELECT count(*) FROM entries WHERE mark=0 AND chat='
-    "(SELECT short FROM names WHERE hex(id)=upper('${world.idOf(chat)}'))",
-  );
+  /// As in Held.saved, count people's deeds. Check automatic withdrawals
+  /// separately, including when a note may have crossed a closing link.
+  int saved(String chat) {
+    final count = storeSql(
+      dir,
+      'SELECT count(*) FROM entries WHERE mark=0 AND chat='
+      "(SELECT short FROM names WHERE hex(id)=upper('${world.idOf(chat)}'))",
+    );
+    return count - world.erases.leftovers(this, chat);
+  }
 
   /// In the order in which they were made. The ID of a new channel is another
   /// in every run, and what is picked from here must be the same in each.
@@ -359,11 +371,14 @@ class Headless extends Device {
   }
 
   @override
-  Future<void> send({bool control = false}) async => store.dispatch(
-    store.state.dialog == null
-        ? Submit(chat, nowMs: world.now)
-        : const ConfirmDelete(),
-  );
+  Future<void> send({bool control = false}) async {
+    if (store.state.dialog case final PostDialog question) {
+      store.dispatch(ConfirmDelete(question));
+    } else if (store.state.dialog == null) {
+      store.dispatch(Submit(chat, nowMs: world.now));
+    }
+  }
+
   @override
   Future<void> leave() async => store.dispatch(const Escape());
   @override

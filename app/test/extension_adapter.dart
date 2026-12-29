@@ -188,6 +188,7 @@ class ExtensionBridge extends QuietBridge {
       mine: false,
       body: BodyDto(
         chat: ChatBodyDto(
+          canErase: false,
           text: 'revision $revision',
           outside: outside,
           postedMs: 1,

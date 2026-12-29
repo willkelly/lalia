@@ -28,7 +28,8 @@ abstract interface class LocalSound {
 /// know is ignored, and so is an event it does not know; a value of the
 /// wrong type is refused.  A runner without a player answers nothing,
 /// which is [PlayerFailure.absent].
-class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
+class ChannelPlayerDevice
+    implements PlayerDevice, FilmDevice, LocalSound, SubtitleDevice {
   ChannelPlayerDevice({BinaryMessenger? messenger, void Function(String)? log})
     : _log = log,
       _messenger = messenger,
@@ -133,6 +134,15 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
     }
     try {
       final fields = _codec.decodeEnvelope(message);
+      if (fields case {'event': 'subtitle_failed'}) {
+        if (fields case {
+          'player': final int player,
+          'serial': final int serial,
+        }) {
+          _failures.add((player: player, serial: serial));
+        }
+        return null;
+      }
       final event = decodeEvent(fields);
       if (_log != null && event is PlayerReport && fields is Map) {
         final ms = fields['move_ms'];
@@ -258,6 +268,7 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
         audio: _need<String?>(answer, 'audio'),
         tracks: tracks,
         sound: selected,
+        hasSubtitles: answer?['has_subtitles'] == true,
       );
       if (_log != null) {
         // The channel can carry paths, tags and localized codec descriptions.
@@ -304,6 +315,67 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
       _opening.remove(player);
     }
   }
+
+  final _failures = StreamController<SubtitleFailure>.broadcast();
+
+  @override
+  Stream<SubtitleFailure> get subtitleFailures => _failures.stream;
+
+  @override
+  Future<SubtitleList> subtitleTracks(int player) async {
+    final answer = await _call<Map<Object?, Object?>>('subtitleTracks', {
+      'player': player,
+    });
+    final count = _need<int>(answer, 'subtitles');
+    if (count < 0 || count > 100) {
+      throw const FormatException('invalid subtitle count');
+    }
+    final tracks = <SubtitleTrack>[];
+    for (var number = 1; number <= count; number++) {
+      T field<T>(String key) => _need<T>(answer, 'subtitle_${number}_$key');
+      final title = field<String?>('title');
+      final lower = title?.toLowerCase() ?? '';
+      tracks.add(
+        SubtitleTrack(
+          number,
+          playable: field<bool>('playable'),
+          format: field<String?>('format'),
+          language: field<String?>('language'),
+          name: field<String?>('name'),
+          title: title,
+          isDefault: field<bool?>('default') ?? false,
+          commentary: field<bool?>('commentary') ?? false,
+          forced:
+              field<bool?>('forced') == true ||
+              RegExp(r'\b(forced|foreign parts only)\b').hasMatch(lower),
+          hearing:
+              field<bool?>('hearing') == true ||
+              RegExp(r'\b(sdh|cc|hard of hearing)\b').hasMatch(lower),
+          large: field<bool?>('large') ?? false,
+        ),
+      );
+    }
+    return (texture: _need<int>(answer, 'subtitle_texture'), tracks: tracks);
+  }
+
+  @override
+  Future<void> subtitle(
+    int player, {
+    required int track,
+    required int width,
+    required int height,
+    required int lift,
+    required int size,
+    required int serial,
+  }) => _call<void>('subtitle', {
+    'player': player,
+    'track': track,
+    'width': width,
+    'height': height,
+    'lift': lift,
+    'size': size,
+    'serial': serial,
+  });
 
   @override
   Future<void> target(int player, PlayerTarget target) =>

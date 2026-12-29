@@ -48,6 +48,7 @@ class Post {
     clientId: alias,
     body: BodyDto(
       chat: ChatBodyDto(
+        canErase: false,
         channels: const [],
         text: withdrawn ? '' : text,
         postedMs: signedClock ?? clock,

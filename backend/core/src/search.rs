@@ -617,6 +617,7 @@ impl Source {
             WindowPart::Newest,
             1,
             self.local_author,
+            &self.sync,
             Some(context),
         )
     }

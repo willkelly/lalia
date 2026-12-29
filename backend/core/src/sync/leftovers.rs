@@ -3,7 +3,7 @@
 use super::*;
 use crate::names;
 use lalia_contract::default_item_key;
-use lalia_proto::chat::{ChatPayload, MessageRef};
+use lalia_proto::chat::{AuthorId, ChatPayload, MessageRef};
 use lalia_proto::sync_gate::{EncryptedEntryBody, Erase};
 use lalia_proto::trust::VerifiedEntry;
 use lalia_proto::wire::decode;
@@ -22,6 +22,71 @@ pub(super) struct Page {
 }
 
 impl State {
+    /// For a verified Post only. Never use an origin in the text as authority.
+    pub(crate) fn can_erase_post(
+        &self,
+        a: AudienceId,
+        author: AuthorId,
+        device: DeviceId,
+        unprotected_chat: bool,
+    ) -> bool {
+        let AuthorId::Member(member) = author else {
+            return false;
+        };
+        let roster = self.trust.roster();
+        unprotected_chat
+            && self.can_write(a, self.local())
+            && !roster.is_bridge_device(self.local())
+            && roster.device_owner(self.local()) == Some(member)
+            && self.mine(device)
+    }
+
+    /// Recheck the exact winning original under the writer lock. A Page
+    /// child's event is never the event on its signed envelope.
+    pub(crate) fn post_erase(
+        &self,
+        db: &Connection,
+        a: AudienceId,
+        author: AuthorId,
+        target: MessageRef,
+    ) -> Result<Option<Erase>> {
+        let Some(n) = records::winner(db, a, target.device, target.event_id)? else {
+            return Ok(None);
+        };
+        let Some(row) = Record::read(db, n)? else {
+            return Ok(None);
+        };
+        if row.signer != target.device
+            || row.event != Some(target.event_id)
+            || row.damage.is_some()
+            || row.unavailable
+            || row.status != Status::Admitted
+        {
+            return Ok(None);
+        }
+        let (_, records::Facts::Entry(entry)) =
+            row.checked(&self.trust, a, row.id, self.trust.body(a))?
+        else {
+            return Ok(None);
+        };
+        if !self.can_erase_post(
+            a,
+            author,
+            row.signer,
+            entry.feature() == FeatureLabel::Chat && !entry.has_erase(),
+        ) || !matches!(
+            decode(&crate::original::open(db, &row.raw)?),
+            Ok(ChatPayload::Post { .. })
+        ) {
+            return Ok(None);
+        }
+        let mut names = vec![(target.device, target.event_id)];
+        // Bound the work even if every other entry is a reaction. The durable
+        // scan takes care of anything beyond this first page.
+        Read { db, state: self }.collect_edits(a, target, 0, Erase::LIMIT, &mut names)?;
+        Ok(Erase::new(names))
+    }
+
     fn mine(&self, device: DeviceId) -> bool {
         let roster = self.trust.roster();
         roster.device_owner(self.local()).is_some_and(|member| {
@@ -157,6 +222,26 @@ impl Read<'_> {
         {
             return Ok(Some(page));
         }
+        let mut names = Vec::new();
+        page.next = self.collect_edits(a, target, after, jobs::OPEN, &mut names)?;
+        if let Some(erase) = Erase::new(names) {
+            page.write = Some(Leftover {
+                target,
+                sequence: crate::tx::next_own(self.db, a, local)?,
+                erase,
+            });
+        }
+        Ok(Some(page))
+    }
+
+    fn collect_edits(
+        &self,
+        a: AudienceId,
+        target: MessageRef,
+        after: i64,
+        limit: usize,
+        names: &mut Vec<(DeviceId, EventId)>,
+    ) -> Result<Option<i64>> {
         let item = default_item_key(target.device, target.event_id);
         let mut query = self.db.prepare(
             "SELECT nr,record FROM entries INDEXED BY idx_entries_item
@@ -167,15 +252,14 @@ impl Read<'_> {
             FeatureLabel::Chat.to_tag(),
             names::find_item(self.db, &item)?,
             after,
-            i64::try_from(jobs::OPEN)?
+            i64::try_from(limit)?
         ])?;
-        let mut names = Vec::new();
-        for _ in 0..jobs::OPEN {
+        let mut next = None;
+        for _ in 0..limit {
             let Some(r) = rows.next()? else {
-                page.next = None;
-                break;
+                return Ok(None);
             };
-            page.next = Some(r.get(0)?);
+            next = Some(r.get(0)?);
             let Some(n) = r.get::<_, Option<i64>>(1)? else {
                 continue;
             };
@@ -203,15 +287,11 @@ impl Read<'_> {
                     Ok(ChatPayload::Edit {target: edited, ..}) if edited == target)
             {
                 names.push((row.signer, event));
+                if names.len() == Erase::LIMIT {
+                    break;
+                }
             }
         }
-        if let Some(erase) = Erase::new(names) {
-            page.write = Some(Leftover {
-                target,
-                sequence: crate::tx::next_own(self.db, a, local)?,
-                erase,
-            });
-        }
-        Ok(Some(page))
+        Ok(next)
     }
 }

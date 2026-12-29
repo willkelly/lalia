@@ -20,6 +20,9 @@ use super::{Aims, Files, Wait, blob, locked};
 use crate::film::{FilmSource, Loaded};
 use crate::sync::Node;
 
+mod index;
+pub use index::FilmIndex;
+
 #[cfg(test)]
 #[path = "film_tests.rs"]
 mod tests;
@@ -35,6 +38,8 @@ struct Posted {
     aims: watch::Sender<Aims>,
     /// Tells it from another player of the same film.
     player: Arc<()>,
+    /// The last index read ends even when another player has the same film.
+    open: watch::Sender<()>,
     /// It tells `loaded` what comes.
     _comes: AbortOnDropHandle<()>,
     hash: BlobHash,
@@ -54,7 +59,7 @@ struct Own {
 
 enum Playing {
     Posted(Posted),
-    Own(Own),
+    Own(Arc<Own>, watch::Sender<()>),
 }
 
 impl Files {
@@ -212,12 +217,13 @@ impl Node {
         let there = self.files.own_bytes(&at, share.root, None, 0..0).await;
         let (original, _) =
             there.context("This file has changed, or its disk is not there. Look again.")?;
-        Ok(Playing::Own(Own {
+        let source = Own {
             node: Arc::downgrade(self),
             key: key.clone(),
             at,
             original,
-        }))
+        };
+        Ok(Playing::Own(Arc::new(source), watch::Sender::new(())))
     }
 
     async fn watch_file(&self, key: &FileKey) -> anyhow::Result<Asked> {
@@ -328,6 +334,7 @@ impl Node {
             loaded,
             aims: self.files.aims.clone(),
             player: Arc::default(),
+            open: watch::Sender::new(()),
             _comes: AbortOnDropHandle::new(comes),
             hash,
             size,
@@ -412,11 +419,7 @@ impl Posted {
 
     /// Of what is still being fetched the person may read what has come.
     async fn may_be_read(&self, node: &Node) -> Result<bool> {
-        let row = node.film_row(&self.film.key).await.map_err(Error::other)?;
-        Ok(row.is_some_and(|row| {
-            let may = row.bytes.may_be_read() || row.bytes == Bytes::Wanted;
-            row.file.hash == self.hash && may
-        }))
+        may_read(node, &self.film.key, self.hash).await
     }
 
     /// Until these bytes are here, or the film goes. Nothing holds the node
@@ -480,25 +483,37 @@ impl Posted {
     }
 }
 
+async fn may_read(node: &Node, key: &FileKey, hash: BlobHash) -> Result<bool> {
+    let row = node.film_row(key).await.map_err(Error::other)?;
+    Ok(row.is_some_and(|row| {
+        let may = row.bytes.may_be_read() || row.bytes == Bytes::Wanted;
+        row.file.hash == hash && may
+    }))
+}
+
 impl FilmSource for Playing {
     fn size(&self) -> u64 {
         match self {
             Self::Posted(film) => film.size,
-            Self::Own(film) => film.at.size,
+            Self::Own(film, _) => film.at.size,
         }
     }
 
     fn loaded(&self) -> watch::Receiver<Loaded> {
         match self {
             Self::Posted(film) => film.loaded.subscribe(),
-            Self::Own(_) => watch::channel(Loaded::all()).1,
+            Self::Own(_, _) => watch::channel(Loaded::all()).1,
         }
+    }
+
+    fn index(&self) -> Option<FilmIndex> {
+        Some(FilmIndex::new(self))
     }
 
     async fn read(&mut self, offset: u64, len: u32) -> Result<impl AsRef<[u8]> + Send> {
         match self {
             Self::Posted(film) => film.piece(offset, len).await,
-            Self::Own(film) => film.piece(offset, len).await,
+            Self::Own(film, _) => film.piece(offset, len).await,
         }
     }
 }

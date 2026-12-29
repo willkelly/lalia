@@ -1021,7 +1021,10 @@ class _MessageLineState extends State<MessageLine> {
             if (s.canChange(row) && msg != null)
               for (final (event, name) in [
                 if (s.canEdit(row)) (EditPost(row.chat, msg), 'Edit message'),
-                (DeletePost(row.chat, msg), 'Delete message'),
+                (
+                  DeletePost(row.chat, msg, forGood: row.canErase),
+                  row.canErase ? 'Delete for good' : 'Delete message',
+                ),
               ])
                 PopupMenuItem<String>(
                   onTap: () => store.dispatch(event),

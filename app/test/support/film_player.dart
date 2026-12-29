@@ -291,10 +291,53 @@ class FilmDeck {
   bool get moves => there && target!.playing && !ended;
 }
 
-class FilmRunner implements PlayerDevice, FilmDevice, LocalSound {
+class FilmRunner
+    implements PlayerDevice, FilmDevice, LocalSound, SubtitleDevice {
   FilmRunner({this.lengthMs = filmMs});
   final int lengthMs;
   final wrong = Wrong();
+  List<SubtitleTrack> subtitles = const [];
+  final failures = StreamController<SubtitleFailure>.broadcast(sync: true);
+  @override
+  Stream<SubtitleFailure> get subtitleFailures => failures.stream;
+  @override
+  Future<SubtitleList> subtitleTracks(int player) async =>
+      (texture: player + 1000000, tracks: subtitles);
+  ({
+    int player,
+    int track,
+    int width,
+    int height,
+    int lift,
+    int size,
+    int serial,
+  })?
+  drawing;
+  @override
+  Future<void> subtitle(
+    int player, {
+    required int track,
+    required int width,
+    required int height,
+    required int lift,
+    required int size,
+    required int serial,
+  }) async {
+    wrong.unless(
+      decks.containsKey(player),
+      isTrue,
+      reason: 'live subtitle player',
+    );
+    drawing = (
+      player: player,
+      track: track,
+      width: width,
+      height: height,
+      lift: lift,
+      size: size,
+      serial: serial,
+    );
+  }
 
   /// The device's clock. It stands still unless the test moves it.
   int now = 0;
@@ -480,6 +523,7 @@ class GoodPlayer extends FilmRunner {
         audio: selected == null ? 'none' : 'available',
         tracks: tracks,
         sound: selected,
+        hasSubtitles: subtitles.isNotEmpty,
       ),
     );
     return opened;

@@ -548,7 +548,7 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
         private.push((dm, sent.item.unwrap()));
         members.push(reader.member_id_hex.clone());
     }
-    do_withdraw_post(sender, chat.into(), "take back".into(), first.into()).unwrap();
+    do_withdraw_post(sender, chat.into(), "take back".into(), first.into(), false).unwrap();
     let mut state = giver.watch_state();
     connect_sessions(sender, local).unwrap();
     let request = WindowRequestDto {

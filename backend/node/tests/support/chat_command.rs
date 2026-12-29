@@ -90,7 +90,10 @@ pub fn edit(target: MessageRef, text: String) -> ChatCommand {
 }
 
 pub fn withdraw(target: MessageRef) -> ChatCommand {
-    ChatCommand::Delete { target }
+    ChatCommand::Delete {
+        target,
+        for_good: false,
+    }
 }
 
 pub fn react(target: MessageRef, emoji: String, desired: ReactionState) -> ChatCommand {

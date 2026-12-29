@@ -96,6 +96,34 @@ void main() {
   });
 
   if (fontPack == null) {
+    test('only the checked reading faces reach the subtitle player', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('lalia/player');
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        Lalia.privateFonts = false;
+      });
+      final plain = File('fonts/Roboto-Regular.ttf').readAsBytesSync();
+      final bold = File('fonts/Roboto-Bold.ttf').readAsBytesSync();
+      final pack = _pack([
+        ('Concourse', plain),
+        ('Concourse', bold),
+        ('Heliotrope', plain),
+        ('Triplicate', plain),
+      ]);
+      await loadPrivateFonts(bundle: OnePack(Uint8List(10)));
+      expect(calls, isEmpty);
+      await loadPrivateFonts(bundle: OnePack(pack));
+      expect(calls.single.method, 'readingFaces');
+      expect(calls.single.arguments, [plain, bold]);
+    });
+
     test('no pack and a damaged pack leave the public fonts', () async {
       for (final pack in [null, Uint8List(0), Uint8List(4096)]) {
         await loadPrivateFonts(bundle: OnePack(pack));

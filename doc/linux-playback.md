@@ -168,6 +168,28 @@ encoded track, the decoded output and the mapped planes. These checks
 do not cap internal codec allocations: coded dimensions may differ from
 container metadata.
 
+### Embedded text
+
+Open **Sound and subtitles** beside the speed control, or in its menu in
+a narrow pane. Choose a track, then a size from 75% to 200%. **C** turns
+subtitles off and brings them back. This works for you alone, including
+in a room. Lalia remembers the subtitle language and kind for each sound
+language on this device. Off applies to the whole film. On the next film
+a track marked “foreign parts only” can appear again.
+
+The Linux player reads embedded SubRip, WebVTT, MP4 timed text and
+ASS/SSA. A worker draws into a second texture at the displayed picture's
+size. It uses the app's reading face or DejaVu Sans for plain text and
+respects named ASS styles. Only installed fonts and verified app assets
+are available. The first request for a track list logs
+`Subtitles: reading face` or `Subtitles: public face`. Missing characters
+can show as boxes.
+
+After a jump, a line already in progress can be missing if the file
+doesn't index it or those bytes haven't arrived. The picture and sound
+continue independently. See `design/subtitles.md` for the selection
+rules, memory limits and later work on picture subtitles and files.
+
 ### Drawing films and shared screens
 
 The film appsink receives the decoder's native picture. A watched screen

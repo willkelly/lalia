@@ -68,6 +68,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
     part: WindowPart<'_>,
     limit: usize,
     local_author: Option<AuthorId>,
+    sync: &crate::sync::State,
     verify_ctx: Option<WindowVerifyCtx>,
 ) -> std::result::Result<WindowPage, WindowReadError> {
     let map_db = |e: rusqlite::Error| WindowReadError::Store(e.to_string());
@@ -145,6 +146,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                     author: decode(&names::id(conn, r.get(13)?)?).ok(),
                     client_id: None,
                     delivered: false,
+                    can_erase: false,
                     recipients: None,
                     mentioned: None,
                 },
@@ -221,6 +223,7 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                         entry: Some((entry.device, entry.event_id)),
                         client_id: None,
                         delivered: false,
+                        can_erase: false,
                         recipients: None,
                         mentioned,
                     },
@@ -322,9 +325,30 @@ pub(crate) fn query_window_conn<F: FeatureDef>(
                 if let Some(failed) = checked {
                     let failed = failed.map_err(store)?;
                     match failed {
-                        Ok(flag) => {
-                            if let WindowRow::Item { delivered, .. } = &mut row {
-                                *delivered = flag;
+                        Ok(primary) => {
+                            if let WindowRow::Item {
+                                delivered,
+                                can_erase,
+                                author,
+                                entry: Some((device, _)),
+                                view,
+                                ..
+                            } = &mut row
+                            {
+                                *delivered = primary.delivered;
+                                // The verified Chat fold only takes a Post as its primary.
+                                *can_erase = ready
+                                    && F::LABEL == FeatureLabel::Chat
+                                    && view.status == ItemStatus::Shown
+                                    && *author == local_author
+                                    && local_author.is_some_and(|me| {
+                                        sync.can_erase_post(
+                                            chat,
+                                            me,
+                                            *device,
+                                            primary.unprotected_chat,
+                                        )
+                                    });
                             }
                         }
                         // The walk has given it other entries, or will report
@@ -408,6 +432,12 @@ const UNREADABLE: &str = "missing or invalid signed envelope";
 /// The entry to look at, and why.
 type Failure = (Option<(DeviceId, EventId)>, &'static str);
 
+#[derive(Default)]
+struct Checked {
+    delivered: bool,
+    unprotected_chat: bool,
+}
+
 /// Compare an item with its signed entries: every entry that shaped it must be
 /// the signed one, and their fold must give exactly the saved view. Returns
 /// whether the primary was delivered, or the entry to look at and the reason.
@@ -425,7 +455,7 @@ fn check_item(
     local_author: Option<AuthorId>,
     recipients: &mut Option<(i64, bool)>,
     mentioned: &mut Option<Vec<MemberId>>,
-) -> Result<std::result::Result<bool, Failure>> {
+) -> Result<std::result::Result<Checked, Failure>> {
     let differs = Ok(Err((primary, DIFFERS)));
     let history = match reader.load(registry, chat, label, item_key, None) {
         Ok(history) => history,
@@ -436,11 +466,11 @@ fn check_item(
             _ => return differs,
         },
     };
-    let mut delivered = false;
+    let mut checked = Checked::default();
     for row in history.rows.iter().filter(|row| !row.mark) {
         let id = (row.device, row.event_id);
         match check_entry(reader, ctx, chat, row)? {
-            Ok(flag) if Some(id) == primary => delivered = flag,
+            Ok(info) if Some(id) == primary => checked = info,
             Ok(_) => {}
             Err(reason) => return Ok(Err((Some(id), reason))),
         }
@@ -457,7 +487,7 @@ fn check_item(
         {
             *recipients = p.recipients.map(|r| (r.version, r.named));
             *mentioned = p.mentioned;
-            Ok(Ok(delivered))
+            Ok(Ok(checked))
         }
         _ => differs,
     }
@@ -471,12 +501,12 @@ fn check_ordinary(
     chat: AudienceId,
     entry: &OwnedEntryRow,
     now: bool,
-) -> Result<std::result::Result<bool, Failure>> {
+) -> Result<std::result::Result<Checked, Failure>> {
     let id = Some((entry.device, entry.event_id));
     let read = match ctx {
         Some(ctx) => check_entry(reader, ctx, chat, entry)?,
         None if entry.payload.is_none() => Err(UNREADABLE),
-        None => Ok(false),
+        None => Ok(Checked::default()),
     };
     Ok(match read {
         Ok(_) if !now => Err((id, DIFFERS)),
@@ -505,14 +535,17 @@ fn check_entry(
     ctx: &WindowVerifyCtx,
     chat: AudienceId,
     row: &OwnedEntryRow,
-) -> Result<std::result::Result<bool, &'static str>> {
+) -> Result<std::result::Result<Checked, &'static str>> {
     let (dev, ev) = (row.device, row.event_id);
     if let (Some(_), Some(record), Some(_)) = (row.number, row.record, &row.payload) {
         // The page was compared with its id before anything of it was read.
         let delivered = reader
             .prepare("SELECT delivered FROM sync_records WHERE record_no=?1")?
             .query_row([record], |r| r.get(0))?;
-        return Ok(Ok(delivered));
+        return Ok(Ok(Checked {
+            delivered,
+            unprotected_chat: false,
+        }));
     }
     let saved = row.record.map(|n| reader.record(n)).transpose()?.flatten();
     // What the item was folded from is what this original was made from.
@@ -523,12 +556,15 @@ fn check_entry(
         }
         read_stored_envelope(&env, ctx.network_id, chat, dev, ev)
             .ok()
-            .map(|_| record.delivered)
+            .map(|body| Checked {
+                delivered: record.delivered,
+                unprotected_chat: body.feature == Some(FeatureLabel::Chat) && !body.erase.present(),
+            })
     });
-    let Some(delivered) = signed else {
+    let Some(checked) = signed else {
         return Ok(Err(UNREADABLE));
     };
-    Ok(Ok(delivered))
+    Ok(Ok(checked))
 }
 
 impl crate::CoreStore {

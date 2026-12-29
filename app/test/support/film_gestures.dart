@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart' show booleans;
 import 'package:lalia/core/frb/api.dart' show FeatureDto, FileKeyDto;
 import 'package:lalia/core/frb/api/files.dart' show doWantFile;
-import 'package:lalia/core/player_device.dart' show SoundTrack;
+import 'package:lalia/core/player_device.dart' show SoundTrack, SubtitleTrack;
 import 'package:lalia/core/protocol.dart' show FileUseState, PlaceData, Row;
 import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/film.dart';
@@ -18,7 +18,7 @@ import 'package:lalia/ui/pane.dart' show ComposerBar;
 
 import 'app.dart';
 import 'chat_gestures.dart' show writable;
-import 'film_player.dart' show PictureKeeps, filmMs, hideFilm;
+import 'film_player.dart' show PictureKeeps, filmMs, hideFilm, pictureKeys;
 import 'profiles.dart' show storeSql;
 import 'screen_devices.dart';
 import 'screen_world.dart';
@@ -97,7 +97,13 @@ class FilmGestures extends ScreenFeature {
   Future<void> opened(World w) async {
     _language.clear();
     _choice.clear();
+    _subtitles.clear();
     _tracks.clear();
+    for (final d in [w.window, w.other]) {
+      d.player.subtitles = const [
+        SubtitleTrack(1, language: 'en', name: 'English'),
+      ];
+    }
     for (final d in [w.window, w.other]) {
       final plays = [_post, _watch, _pauseAll];
       for (final (row, by, before, last) in [
@@ -114,7 +120,7 @@ class FilmGestures extends ScreenFeature {
         if (d is Windowed && !d.held.narrow)
           (_input.name, d, [_post, _watch, _hide], _show),
         (_show.name, d, [_post, _watch, _hide], _show),
-        for (final one in [_sound, _decoder])
+        for (final one in [_sound, _decoder, _captions])
           if (w.wants(d, one.name))
             (
               one.name,
@@ -362,6 +368,7 @@ class FilmGestures extends ScreenFeature {
   static const _nearMs = 500;
   final _language = <Device, String>{};
   final _choice = <MyFilm, int>{};
+  final _subtitles = <MyFilm, int>{};
 
   @override
   Map<String, Object?> shown(Device d) {
@@ -393,6 +400,13 @@ class FilmGestures extends ScreenFeature {
           _choice[film] ??
           (preferred.firstOrNull ?? tracks.firstOrNull)?.number;
       expect(film.surface!.sound, number, reason: 'track playing on ${d.name}');
+      if (_subtitles[film] case final chosen?) {
+        expect(
+          film.subtitles.number,
+          chosen,
+          reason: 'my choice survives a new player',
+        );
+      }
     }
     if (d is Windowed && d.held.showsFilm) {
       if (film?.surface case final surface?) {
@@ -551,6 +565,7 @@ class FilmGestures extends ScreenFeature {
     _speed,
     _sound,
     _decoder,
+    _captions,
     _alone,
     _mineForAll,
     _on,
@@ -565,6 +580,7 @@ class FilmGestures extends ScreenFeature {
     'jump for everyone',
     'change the speed',
     'change my sound',
+    'toggle my subtitles',
     'the sound decoder breaks',
     'time goes by in the film',
     'join the film where the other is',
@@ -933,6 +949,36 @@ class FilmGestures extends ScreenFeature {
 
   bool _hasSound(World w, Device d) =>
       _open(w, d) && _seen(d) && _room(d).surface!.sound != null;
+
+  late final _captions = Gesture<void>(
+    'toggle my subtitles',
+    when: (w, d) =>
+        _open(w, d) && _seen(d) && _room(d).subtitles.tracks.isNotEmpty,
+    window: (d, _) async {
+      pictureKeys(d.tester).requestFocus();
+      await d.tester.pump();
+      await d.tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await d.tester.pumpAndSettle();
+      await d.select(d.chat, beside: false);
+    },
+    headless: (d, _) => _room(d).subtitles.toggle(),
+    deed: (w, d, press) async {
+      final film = _room(d);
+      final next = film.subtitles.number == 0 ? 1 : 0;
+      final other = w.across(d).store.film?.subtitles;
+      final theirs = other?.number;
+      final deck = d.player.decks.values.single;
+      final target = deck.target;
+      w.note('${d.name}: subtitles $next for me alone');
+      await press(null);
+      await w.quiet();
+      expect(film.subtitles.number, next);
+      expect(d.player.drawing?.track, next);
+      expect(deck.target, target);
+      expect(other?.number, theirs);
+      _subtitles[film] = next;
+    },
+  );
 
   late final _sound = Gesture<int>(
     'change my sound',

@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::os::fd::{IntoRawFd, RawFd};
 #[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
 pub(crate) use std::os::unix::net::UnixStream as Endpoint;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use lalia_node::FileKey;
-use lalia_node::film::{FilmSource, Loaded};
+use lalia_node::film::{FilmIndex, FilmSource, Loaded};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -17,12 +17,16 @@ use tokio::task::JoinHandle;
 mod stream;
 #[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]
 pub(crate) use stream::Endpoint;
+mod subtitles;
+pub(crate) use subtitles::Subtitles;
 
 struct Film {
     /// Until the player takes it.
     endpoint: Option<Endpoint>,
     /// Ends once nobody reads the film any more.
     read: Option<(FileKey, JoinHandle<()>)>,
+    /// Independent of the one caller waiting for the end of the film.
+    index: Option<watch::Sender<Arc<FilmIndex>>>,
     loaded: watch::Receiver<Loaded>,
     size: u64,
 }
@@ -134,6 +138,7 @@ impl Opening<'_> {
             return Ok(false);
         }
         let (loaded, size) = (source.loaded(), source.size());
+        let index = source.index().map(Arc::new).map(watch::Sender::new);
         #[cfg(all(target_os = "macos", feature = "mac-films"))]
         let (endpoint, read) = lalia_node::film::serve_in_memory(source);
         #[cfg(not(all(target_os = "macos", feature = "mac-films")))]
@@ -145,6 +150,7 @@ impl Opening<'_> {
             Film {
                 endpoint: Some(endpoint),
                 read: Some((key, read)),
+                index,
                 loaded,
                 size,
             },

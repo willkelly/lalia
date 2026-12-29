@@ -6,6 +6,7 @@
   lalia_node::LinkClock::fn woken(self: &Self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
   lalia_node::fido2::Fido2Provider::fn assert_resident_hmac_secrets(self: &Self, rp_id: &str, salt: &[u8; 32], pin: &str) -> std::result::Result<Vec<HmacSecretOutput>, ProviderError>
   lalia_node::fido2::Fido2Provider::fn enroll_resident_hmac_secret(self: &Self, rp_id: &str, user_id: &[u8; 32], salt: &[u8; 32], pin: &str) -> std::result::Result<HmacSecretOutput, ProviderError>
+  lalia_node::film::FilmSource::fn index(self: &Self) -> Option<FilmIndex>
   lalia_node::film::FilmSource::fn loaded(self: &Self) -> watch::Receiver<Loaded>
   lalia_node::film::FilmSource::fn read(self: &mut Self, offset: u64, len: u32) -> impl Future<Output = io::Result<impl AsRef<[u8]> + Send>> + Send
   lalia_node::film::FilmSource::fn size(self: &Self) -> u64
@@ -34,6 +35,15 @@
   lalia_node::link_io::Transport::fn files(self: &Self, _peer: DeviceId) -> IoFuture<'_, Connection>
   lalia_node::link_io::Transport::fn opener(self: &Self) -> Arc<dyn Opener>
   pub field lalia_node::film::Loaded.waits: bool
+  pub field lalia_node::film::matroska::Line.bytes: Vec<u8>
+  pub field lalia_node::film::matroska::Line.duration_ns: Option<u64>
+  pub field lalia_node::film::matroska::Line.start_ns: u64
+  pub field lalia_node::film::matroska::Track.commentary: bool
+  pub field lalia_node::film::matroska::Track.forced: bool
+  pub field lalia_node::film::matroska::Track.hearing_impaired: bool
+  pub field lalia_node::film::matroska::Track.number: u64
+  pub field lalia_node::film::matroska::Track.uid: u64
+  pub field lalia_node::film::matroska::Track.webvtt: bool
   pub field lalia_node::link_io::AudienceStream.recv: Box<dyn RecvHalf>
   pub field lalia_node::link_io::AudienceStream.send: Box<dyn SendHalf>
   pub field lalia_node::service_client::Reply.refused: Option<String>
@@ -584,6 +594,7 @@ impl Copy for lalia_node::voice::Sound
 impl Copy for lalia_node::voice::Source
 impl Debug for lalia_node::fido2::ProviderError
 impl Debug for lalia_node::film::Loaded
+impl Debug for lalia_node::film::matroska::Line
 impl Debug for lalia_node::link_io::Route
 impl Debug for lalia_node::service_client::AskError
 impl Debug for lalia_node::service_client::News
@@ -678,6 +689,7 @@ impl Display for lalia_node::sync::folders::walk::NoWalk
 impl Display for lalia_node::sync::profile::PortUnavailable
 impl Drop for lalia_node::sync::app_reader::View
 impl Eq for lalia_node::fido2::ProviderError
+impl Eq for lalia_node::film::matroska::Line
 impl Eq for lalia_node::link_io::Route
 impl Eq for lalia_node::service_client::News
 impl Eq for lalia_node::service_client::Unanswered
@@ -761,6 +773,7 @@ impl Ord for lalia_node::sync::WorkItem
 impl Ord for lalia_node::sync::folders::view::Kind
 impl Ord for lalia_node::sync::folders::walk::Found
 impl PartialEq for lalia_node::fido2::ProviderError
+impl PartialEq for lalia_node::film::matroska::Line
 impl PartialEq for lalia_node::link_io::Route
 impl PartialEq for lalia_node::service_client::News
 impl PartialEq for lalia_node::service_client::Unanswered
@@ -826,6 +839,7 @@ impl PartialOrd for lalia_node::sync::WorkItem
 impl PartialOrd for lalia_node::sync::folders::view::Kind
 impl PartialOrd for lalia_node::sync::folders::walk::Found
 impl StructuralPartialEq for lalia_node::fido2::ProviderError
+impl StructuralPartialEq for lalia_node::film::matroska::Line
 impl StructuralPartialEq for lalia_node::link_io::Route
 impl StructuralPartialEq for lalia_node::service_client::News
 impl StructuralPartialEq for lalia_node::service_client::Unanswered
@@ -944,6 +958,8 @@ pub fn lalia_node::sync::folders::walk::walk(root: &std::path::Path, own: &[std:
 pub fn lalia_node::sync::folders::walk::wide(root: &std::path::Path, home: Option<&std::path::Path>) -> std::io::Result<Option<Wide>>
 pub fn lalia_node::sync::profile::endpoint_builder(relays: Option<&Relays>) -> iroh::endpoint::Builder
 pub lalia_node::Entropy::fn system() -> Self
+pub lalia_node::film::FilmIndex::async fn lines_before(self: &Self, track: u64, place_ns: u64) -> Option<Vec<Line>>
+pub lalia_node::film::FilmIndex::async fn tracks(self: &Self) -> Option<Vec<Track>>
 pub lalia_node::film::Loaded::fn ahead(self: &Self, size: u64) -> std::ops::Range<u64>
 pub lalia_node::film::Loaded::fn all() -> Self
 pub lalia_node::service_client::ServiceClient::async fn post(self: &Self, what: &str, request: &[u8]) -> Result<Reply, Unanswered>
@@ -1115,6 +1131,8 @@ pub lalia_node::sync::app_writer::Grant::fn reading(self: &Arc<Self>) -> Option<
 pub lalia_node::sync::app_writer::Grant::fn revoke(self: &Arc<Self>) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn used_bytes(self: &Self) -> u64
 pub lalia_node::sync::app_writer::Limits::fn valid(self: Self) -> bool
+pub lalia_node::sync::files::FilmIndex::async fn lines_before(self: &Self, track: u64, place_ns: u64) -> Option<Vec<Line>>
+pub lalia_node::sync::files::FilmIndex::async fn tracks(self: &Self) -> Option<Vec<Track>>
 pub lalia_node::sync::files::SavedCopy::fn current(self: &Self) -> bool
 pub lalia_node::sync::folders::KnownShare::fn news(self: &Self) -> Vec<(&ListedFile, Change)>
 pub lalia_node::sync::folders::view::Listed::fn new_files(self: &Self) -> usize
@@ -1144,6 +1162,7 @@ pub lalia_node::voice::Voice::fn view(self: &Self) -> watch::Receiver<Arc<View>>
 pub mod lalia_node
 pub mod lalia_node::fido2
 pub mod lalia_node::film
+pub mod lalia_node::film::matroska
 pub mod lalia_node::link_io
 pub mod lalia_node::service_client
 pub mod lalia_node::sync
@@ -1163,7 +1182,10 @@ pub mod lalia_node::sync::search
 pub mod lalia_node::voice
 pub struct lalia_node::Entropy
 pub struct lalia_node::fido2::LibFido2Provider
+pub struct lalia_node::film::FilmIndex
 pub struct lalia_node::film::Loaded
+pub struct lalia_node::film::matroska::Line
+pub struct lalia_node::film::matroska::Track
 pub struct lalia_node::link_io::AudienceStream
 pub struct lalia_node::service_client::Reply
 pub struct lalia_node::service_client::ServiceClient
@@ -1202,6 +1224,7 @@ pub struct lalia_node::sync::app_writer::CleanupCommitted
 pub struct lalia_node::sync::app_writer::Grant
 pub struct lalia_node::sync::app_writer::Limits
 pub struct lalia_node::sync::app_writer::ListSave
+pub struct lalia_node::sync::files::FilmIndex
 pub struct lalia_node::sync::files::LeftFiles
 pub struct lalia_node::sync::files::NoRoom
 pub struct lalia_node::sync::files::ReadingFile
@@ -1400,6 +1423,7 @@ pub use lalia_node::derive_fido2_reader_secret (= lalia_proto::dm::derive_fido2_
 pub use lalia_node::derive_fido2_salt (= lalia_proto::dm::derive_fido2_salt)
 pub use lalia_node::derive_personal_replica_id (= lalia_proto::chat::derive_personal_replica_id)
 pub use lalia_node::encode_cbor (= api_support::encode_cbor)
+pub use lalia_node::film::FilmIndex (= crate::sync::files::FilmIndex)
 pub use lalia_node::film_of (= lalia_core::film_of)
 pub use lalia_node::flush (= lalia_core::flush)
 pub use lalia_node::folder_film (= lalia_core::folder_film)
@@ -1445,6 +1469,7 @@ pub use lalia_node::sync::app_writer::AppAction (= lalia_features::app::AppActio
 pub use lalia_node::sync::app_writer::AppRefuse (= lalia_features::app::AppRefuse)
 pub use lalia_node::sync::app_writer::AppValue (= lalia_features::app::AppValue)
 pub use lalia_node::sync::app_writer::EraseRefusal (= lalia_core::sync::EraseRefusal)
+pub use lalia_node::sync::files::FilmIndex (= film::FilmIndex)
 pub use lalia_node::sync::files::HouseProgress (= lalia_core::house::Progress)
 pub use lalia_node::sync::files::LeftFiles (= in_place::LeftFiles)
 pub use lalia_node::sync::files::NoRoom (= collect::NoRoom)

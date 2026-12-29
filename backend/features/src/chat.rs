@@ -196,6 +196,7 @@ pub enum ChatCommand {
     },
     Delete {
         target: MessageRef,
+        for_good: bool,
     },
     React {
         target: MessageRef,
@@ -619,6 +620,17 @@ impl FeatureDef for ChatFeature {
         }
     }
 
+    fn erase_post(cmd: &Self::Command) -> Option<MessageRef> {
+        let ChatCommand::Delete {
+            target,
+            for_good: true,
+        } = cmd
+        else {
+            return None;
+        };
+        Some(*target)
+    }
+
     fn command_target(cmd: &Self::Command) -> CommandTarget {
         match cmd {
             ChatCommand::Post {
@@ -631,7 +643,7 @@ impl FeatureDef for ChatFeature {
                 }
             }
             ChatCommand::Edit { target, .. }
-            | ChatCommand::Delete { target }
+            | ChatCommand::Delete { target, .. }
             | ChatCommand::React { target, .. }
             | ChatCommand::Vote { target, .. }
             | ChatCommand::Close { target, .. } => CommandTarget::Existing(chat_item_key(*target)),
@@ -690,7 +702,9 @@ impl FeatureDef for ChatFeature {
                 link_preview,
                 origin,
             }),
-            ChatCommand::Delete { target: _ } => Ok(Vec::new()),
+            ChatCommand::Delete { for_good, .. } => {
+                Ok(if *for_good { vec![1] } else { Vec::new() })
+            }
             ChatCommand::React {
                 target: _,
                 emoji,
@@ -810,12 +824,15 @@ impl FeatureDef for ChatFeature {
                     origin,
                 }
             }
-            ChatCommand::Delete { target } => {
+            ChatCommand::Delete { target, for_good } => {
                 let Some(st) = now else {
                     return DecideResult::Refuse(ChatRefuse::TargetMissing);
                 };
                 if st.creator != act.author {
                     return DecideResult::Refuse(ChatRefuse::NotCreator);
+                }
+                if *for_good && st.deleted {
+                    return DecideResult::Refuse(ChatRefuse::Deleted);
                 }
                 ChatPayload::Withdraw {
                     posted_time_ms: context.stamp_ms,

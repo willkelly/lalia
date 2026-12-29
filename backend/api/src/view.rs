@@ -73,6 +73,7 @@ impl View for ChatFeature {
         });
         Ok(BodyDto {
             chat: Some(ChatBodyDto {
+                can_erase: false,
                 channels: channel_signs(network, &text),
                 text,
                 posted_ms: item.time,
@@ -303,36 +304,39 @@ pub(crate) fn item_row<F: View>(
     open: bool,
 ) -> ItemRowDto {
     let at = hex::encode(at.to_bytes());
-    let (key, place, view, author, entry, client_id, delivered, recipients, mentioned) = match row {
-        WindowRow::NotShown {
-            nr,
-            entry,
-            place,
-            why,
-            reason,
-            item_key: _,
-        } => {
-            let (status, reason) = match why {
-                NotShown::Damaged => (RowStatusDto::Damaged, reason),
-                NotShown::Newer => (RowStatusDto::Unsupported, reason),
-                NotShown::Failed => (RowStatusDto::Damaged, CANNOT_SHOW.to_owned()),
-            };
-            return not_shown(status, nr, entry, place, at, reason);
-        }
-        WindowRow::Item {
-            item_key,
-            place,
-            view,
-            author,
-            entry,
-            client_id,
-            delivered,
-            recipients,
-            mentioned,
-        } => (
-            item_key, place, view, author, entry, client_id, delivered, recipients, mentioned,
-        ),
-    };
+    let (key, place, view, author, entry, client_id, delivered, can_erase, recipients, mentioned) =
+        match row {
+            WindowRow::NotShown {
+                nr,
+                entry,
+                place,
+                why,
+                reason,
+                item_key: _,
+            } => {
+                let (status, reason) = match why {
+                    NotShown::Damaged => (RowStatusDto::Damaged, reason),
+                    NotShown::Newer => (RowStatusDto::Unsupported, reason),
+                    NotShown::Failed => (RowStatusDto::Damaged, CANNOT_SHOW.to_owned()),
+                };
+                return not_shown(status, nr, entry, place, at, reason);
+            }
+            WindowRow::Item {
+                item_key,
+                place,
+                view,
+                author,
+                entry,
+                client_id,
+                delivered,
+                can_erase,
+                recipients,
+                mentioned,
+            } => (
+                item_key, place, view, author, entry, client_id, delivered, can_erase, recipients,
+                mentioned,
+            ),
+        };
     let (changed, unread) = (view.changed, view.unread);
     let damaged = |reason: &str| {
         not_shown(
@@ -362,6 +366,7 @@ pub(crate) fn item_row<F: View>(
     };
     let mine = author == AuthorId::Member(me);
     if let Some(chat) = &mut body.chat {
+        chat.can_erase = mine && can_erase;
         chat.mentioned_member_ids =
             mentioned.map(|ids| ids.iter().map(|id| hex::encode(id.as_bytes())).collect());
     }

@@ -2,6 +2,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include <functional>
 #include <memory>
 
 #include "../../../backend/screen/feed.h"
@@ -25,7 +26,8 @@ namespace video {
 struct FilmFrames;
 }
 bool video_texture_push(VideoTexture* texture, GstSample* sample,
-                        const std::shared_ptr<video::FilmFrames>& film);
+                        const std::shared_ptr<video::FilmFrames>& film,
+                        std::function<void()> failed = {});
 
 #if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
 // One snapshot under the texture lock. Both instants are monotonic.

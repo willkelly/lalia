@@ -122,6 +122,23 @@ fn count(db: &Connection, selection: &str, args: impl Params) -> Result<usize> {
     Ok(n.try_into()?)
 }
 
+/// Inspect the originals themselves, including displaced versions that
+/// wouldn't be visible through a window or the comparison set.
+pub fn check_erased_bodies(path: &Path) -> Result<()> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    ensure!(
+        !db.prepare(
+            "SELECT 1 FROM sync_erased e CROSS JOIN sync_records r
+         WHERE r.a=e.a AND r.signer=e.device AND r.event=e.event AND r.kind=0
+         AND (r.has_erase=0 OR r.raw IS NULL)
+         AND (r.body IS NOT NULL OR r.raw IS NOT NULL) LIMIT 1"
+        )?
+        .exists([])?,
+        "a settled store kept a body named by an applied erase"
+    );
+    Ok(())
+}
+
 /// Read the saved count of a device's unconfirmed entries, and count them, in
 /// one query for each chat. The store can be open and in use.
 pub fn unconfirmed<const N: usize>(

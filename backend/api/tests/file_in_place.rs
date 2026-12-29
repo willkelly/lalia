@@ -274,7 +274,7 @@ fn it_is_still_given_after_a_restart_and_forgotten_with_its_message() {
     two.got("a.bin", &key, &bytes);
     assert_eq!(two.checks(), 1);
 
-    do_withdraw_post(two.a, two.chat.clone(), "gone".into(), key.item).unwrap();
+    do_withdraw_post(two.a, two.chat.clone(), "gone".into(), key.item, false).unwrap();
     two.until(0, "without files", <[_]>::is_empty);
     let node = session_node(two.a).unwrap();
     two.run.block_on(async {
@@ -384,7 +384,7 @@ fn a_private_file_with_the_same_size_and_time_never_leaves() {
         // What is before a wrong piece may go out, with its check values.
         assert!(got.len() < at + (1 << 14), "{} bytes for {at}", got.len());
         two.state(0, &key, FileStateDto::Moved);
-        do_withdraw_post(two.a, two.chat.clone(), at.to_string(), key.item).unwrap();
+        do_withdraw_post(two.a, two.chat.clone(), at.to_string(), key.item, false).unwrap();
         two.until(0, "without files", <[_]>::is_empty);
         two.until(1, "without files", <[_]>::is_empty);
         fs::remove_dir_all(two.dir.path().join("got")).unwrap();

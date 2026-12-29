@@ -59,6 +59,7 @@
   pub field lalia_api::api::ChannelsViewDto.waiting: Vec<AudienceDeviceDto>
   pub field lalia_api::api::ChannelsViewDto.waiting_for_marks: bool
   pub field lalia_api::api::ChatBodyDto.answers_me: bool
+  pub field lalia_api::api::ChatBodyDto.can_erase: bool
   pub field lalia_api::api::ChatBodyDto.channels: Vec<ChannelSignDto>
   pub field lalia_api::api::ChatBodyDto.edited: bool
   pub field lalia_api::api::ChatBodyDto.files: Vec<FileRefDto>
@@ -2260,7 +2261,7 @@ pub fn lalia_api::api::do_set_dim(session_id: u64, personal_chat_id_hex: String,
 pub fn lalia_api::api::do_set_note_deleted(session_id: u64, chat_id_hex: String, op_id: String, note_hex: String, deleted: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_set_reaction(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, emoji: String, present: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::do_vote(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, choices: Vec<u32>) -> Result<AnswerDto, ApiError>
-pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String) -> Result<AnswerDto, ApiError>
+pub fn lalia_api::api::do_withdraw_post(session_id: u64, chat_id_hex: String, op_id: String, target_ui_id_hex: String, for_good: bool) -> Result<AnswerDto, ApiError>
 pub fn lalia_api::api::error_message(error: ApiError) -> String
 pub fn lalia_api::api::export_join(session_id: u64) -> Result<Join, ApiError>
 pub fn lalia_api::api::extension_window::activate_extension_calendar(session_id: u64, instance: u64, key: String, press: ExtensionCalendarPressDto) -> Result<(), ExtensionFailureDto>

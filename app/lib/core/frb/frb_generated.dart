@@ -590,6 +590,7 @@ abstract class RustLibApi extends BaseApi {
     required String chatIdHex,
     required String opId,
     required String targetUiIdHex,
+    required bool forGood,
   });
 
   void crateApiFilesDropFilm({required BigInt sessionId, required int id});
@@ -4055,6 +4056,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String chatIdHex,
     required String opId,
     required String targetUiIdHex,
+    required bool forGood,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4064,6 +4066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(chatIdHex, serializer);
           sse_encode_String(opId, serializer);
           sse_encode_String(targetUiIdHex, serializer);
+          sse_encode_bool(forGood, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4077,7 +4080,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
         ),
         constMeta: kCrateApiDoWithdrawPostConstMeta,
-        argValues: [sessionId, chatIdHex, opId, targetUiIdHex],
+        argValues: [sessionId, chatIdHex, opId, targetUiIdHex, forGood],
         apiImpl: this,
       ),
     );
@@ -4085,7 +4088,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiDoWithdrawPostConstMeta => const TaskConstMeta(
     debugName: "do_withdraw_post",
-    argNames: ["sessionId", "chatIdHex", "opId", "targetUiIdHex"],
+    argNames: ["sessionId", "chatIdHex", "opId", "targetUiIdHex", "forGood"],
   );
 
   @override
@@ -6363,24 +6366,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatBodyDto dco_decode_chat_body_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return ChatBodyDto(
-      text: dco_decode_String(arr[0]),
-      channels: dco_decode_list_channel_sign_dto(arr[1]),
-      postedMs: dco_decode_i_64(arr[2]),
-      edited: dco_decode_bool(arr[3]),
-      newer: dco_decode_bool(arr[4]),
-      textNewer: dco_decode_bool(arr[5]),
-      replyTo: dco_decode_opt_String(arr[6]),
-      namesMe: dco_decode_bool(arr[7]),
-      mentionedMemberIds: dco_decode_opt_list_String(arr[8]),
-      mentionVersion: dco_decode_opt_box_autoadd_i_64(arr[9]),
-      answersMe: dco_decode_bool(arr[10]),
-      reactions: dco_decode_list_reaction_view_dto(arr[11]),
-      files: dco_decode_list_file_ref_dto(arr[12]),
-      poll: dco_decode_opt_box_autoadd_poll_body_dto(arr[13]),
-      outside: dco_decode_opt_box_autoadd_outside_dto(arr[14]),
+      canErase: dco_decode_bool(arr[0]),
+      text: dco_decode_String(arr[1]),
+      channels: dco_decode_list_channel_sign_dto(arr[2]),
+      postedMs: dco_decode_i_64(arr[3]),
+      edited: dco_decode_bool(arr[4]),
+      newer: dco_decode_bool(arr[5]),
+      textNewer: dco_decode_bool(arr[6]),
+      replyTo: dco_decode_opt_String(arr[7]),
+      namesMe: dco_decode_bool(arr[8]),
+      mentionedMemberIds: dco_decode_opt_list_String(arr[9]),
+      mentionVersion: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      answersMe: dco_decode_bool(arr[11]),
+      reactions: dco_decode_list_reaction_view_dto(arr[12]),
+      files: dco_decode_list_file_ref_dto(arr[13]),
+      poll: dco_decode_opt_box_autoadd_poll_body_dto(arr[14]),
+      outside: dco_decode_opt_box_autoadd_outside_dto(arr[15]),
     );
   }
 
@@ -9853,6 +9857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   ChatBodyDto sse_decode_chat_body_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_canErase = sse_decode_bool(deserializer);
     var var_text = sse_decode_String(deserializer);
     var var_channels = sse_decode_list_channel_sign_dto(deserializer);
     var var_postedMs = sse_decode_i_64(deserializer);
@@ -9869,6 +9874,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_poll = sse_decode_opt_box_autoadd_poll_body_dto(deserializer);
     var var_outside = sse_decode_opt_box_autoadd_outside_dto(deserializer);
     return ChatBodyDto(
+      canErase: var_canErase,
       text: var_text,
       channels: var_channels,
       postedMs: var_postedMs,
@@ -14492,6 +14498,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_chat_body_dto(ChatBodyDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.canErase, serializer);
     sse_encode_String(self.text, serializer);
     sse_encode_list_channel_sign_dto(self.channels, serializer);
     sse_encode_i_64(self.postedMs, serializer);

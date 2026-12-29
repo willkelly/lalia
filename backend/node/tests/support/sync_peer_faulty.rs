@@ -78,6 +78,9 @@ impl<F: Planted, const READING: bool> FeatureDef for Faulty<F, READING> {
     fn command_originals(cmd: &Self::Command) -> Vec<lalia_proto::ids::EntryRef> {
         F::command_originals(cmd)
     }
+    fn erase_post(cmd: &Self::Command) -> Option<lalia_proto::chat::MessageRef> {
+        F::erase_post(cmd)
+    }
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded) {
         if READING {
             strike::<F>(payload);

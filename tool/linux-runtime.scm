@@ -14,7 +14,11 @@
              (gnu packages xiph)
              (gnu packages xml)
              (gnu packages xorg)
+             (guix base16)
+             (guix build-system gnu)
+             (guix build-system meson)
              (guix download)
+             ((guix licenses) #:prefix license:)
              (guix modules)
              (guix packages)
              (guix utils))
@@ -175,6 +179,51 @@
     (inputs (modify-inputs (package-inputs gst-base)
               (delete "cdparanoia" "libvisual")))))
 
+(define subtitle-breaks
+  (package
+    (name "libunibreak")
+    (version "8.0.1")
+    (home-page "https://github.com/adah1972/libunibreak")
+    (source (origin
+              (method url-fetch)
+              (uri (string-append home-page "/releases/download/libunibreak_8_0_1/"
+                                  "libunibreak-" version ".tar.gz"))
+              (sha256
+               (base16-string->bytevector
+                "ac0dcc96c395bc86ff7f86f6b91d8b45bc8c39db775f3f1e73f947a11520737b"))))
+    (build-system gnu-build-system)
+    (arguments
+     ;; check-am and its recursive make write the same test objects.
+     (list #:parallel-tests? #f
+           #:configure-flags #~(list "--disable-shared" "--enable-static" "--with-pic")))
+    (synopsis "Unicode line and word breaking")
+    (description "Libunibreak finds places where a line of text can wrap.")
+    (license license:zlib)))
+
+;; Only the player renders subtitles. Keep FFmpeg's filter from bringing
+;; another libass. Use the same static library and provider as player-libs.sh.
+(define subtitle-library
+  (package
+    (inherit libass)
+    (version "0.17.5")
+    (source (origin
+              (method url-fetch)
+              (uri (string-append "https://github.com/libass/libass/releases/download/"
+                                  version "/libass-" version ".tar.xz"))
+              (sha256
+               (base16-string->bytevector
+                "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc"))))
+    (build-system meson-build-system)
+    (inputs (modify-inputs (package-inputs libass)
+              (delete "libunibreak")
+              (prepend subtitle-breaks)))
+    (arguments
+     (list #:build-type "release"
+           #:configure-flags
+           #~(list "-Ddefault_library=static" "-Dauto_features=disabled"
+                   "-Dfontconfig=enabled" "-Dasm=enabled"
+                   "-Dlibunibreak=enabled")))))
+
 ;; FFmpeg's own H.264, HEVC, WebP and MPEG-4 Part 2 decoders do not need the
 ;; external encoders. Keep dav1d for AV1 and leave the encoder-equipped
 ;; fixture generator in the test shell. Neither optical input is used.
@@ -187,7 +236,7 @@
   (package
     (inherit ffmpeg-base)
     (inputs (modify-inputs (package-inputs ffmpeg-base)
-              (delete "libbluray" "libcdio-paranoia" "libx264" "x265" "xvid"
+              (delete "libass" "libbluray" "libcdio-paranoia" "libx264" "x265" "xvid"
                       "vidstab" "twolame" "rav1e" "svt-av1" "libaom"
                       "libcaca" "libgme" "libwebp" "openal" "sdl2" "gnutls" "srt")))
     (arguments
@@ -196,7 +245,7 @@
         #~((@ (srfi srfi-1) fold)
            delete (cons* "--enable-version3" "--disable-sdl2" "--disable-network"
                          "--disable-gnutls" "--disable-libsrt" #$flags)
-           '("--enable-libbluray" "--enable-libcdio" "--enable-libx264"
+           '("--enable-libass" "--enable-libbluray" "--enable-libcdio" "--enable-libx264"
              "--enable-libx265" "--enable-libxvid" "--enable-libvidstab"
              "--enable-libtwolame" "--enable-librav1e" "--enable-libsvtav1"
              "--enable-libaom" "--enable-libcaca" "--enable-libgme"
@@ -355,7 +404,9 @@
                     "--wildcards" "*.onnx"))))))
 (define voice-pulse (client-only pulseaudio))
 (define player-tempo (client-only tempo-library))
-(define desktop-gst (map client-only (list gstreamer gst-plugins-base gst-libav)))
+(define player-ffmpeg (client-only ffmpeg))
+(define desktop-gst
+  (map client-only (list gstreamer gst-plugins-base gst-libav subtitle-library)))
 
 ;; Keep only the gst-plugins-good modules used by app/linux/runner.
 ;; Use the grafted version for a same-length rewrite of share/locale

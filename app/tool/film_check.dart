@@ -173,6 +173,7 @@ Future<void> _friend(Store store, FrbCore core) async {
   await until(store, (s) => s.voice!.mine!.mic == VoiceMicDto.off);
   await say('friend is quiet');
   await doWithdrawPost(
+    forGood: false,
     sessionId: core.opened.sessionId,
     chatIdHex: core.opened.defaultChatIdHex,
     opId: 'gone',

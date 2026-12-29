@@ -116,7 +116,10 @@ fn every_command_keeps_its_event_id_across_releases() {
             "742af4fc0a86418a23f1dc9c3b3a306e",
         ),
         (
-            ChatCommand::Delete { target },
+            ChatCommand::Delete {
+                target,
+                for_good: false,
+            },
             "1a795a69efdacbebc1d79e9fb33ce20a",
         ),
         (

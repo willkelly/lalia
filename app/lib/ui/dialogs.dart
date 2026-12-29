@@ -200,7 +200,7 @@ class DialogLayer extends StatelessWidget {
         _ChannelForm(store: store, dialog: d),
       ),
       PostDialog d => (
-        'Delete message',
+        d.forGood ? 'Delete this message for good?' : 'Delete message',
         480.0,
         _DeleteForm(store: store, dialog: d),
       ),
@@ -916,15 +916,26 @@ class _DeleteForm extends StatelessWidget {
             identifier: 'delete-post',
             child: Text(d.text, maxLines: 6, overflow: TextOverflow.ellipsis),
           ),
-          const Text('It disappears for everyone in this chat.'),
+          Text(
+            d.forGood
+                ? 'Each computer removes it once the deletion arrives there. '
+                      'Older versions of Lalia only hide it. Copies people saved stay.'
+                : 'It disappears for everyone in this chat.',
+          ),
           if (d.error case final error?)
             Semantics(liveRegion: true, child: Text(error)),
           FilledButton(
             autofocus: true,
             onPressed: pending || store.state.coreStopped != null
                 ? null
-                : () => store.dispatch(const ConfirmDelete()),
-            child: Text(pending ? 'Deleting…' : 'Delete'),
+                : () => store.dispatch(ConfirmDelete(d)),
+            child: Text(
+              pending
+                  ? 'Deleting…'
+                  : d.forGood
+                  ? 'Delete for good'
+                  : 'Delete',
+            ),
           ),
         ],
       ),

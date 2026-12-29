@@ -64,7 +64,7 @@ fn a_window_has_the_rows_around_its_position(tc: TestCase) {
             1 => {
                 if let Some(row) = all().iter().find(|row| row.status == RowStatusDto::Shown) {
                     let gone = format!("delete {}", row.id);
-                    do_withdraw_post(id, chat.clone(), gone, row.id.clone()).unwrap();
+                    do_withdraw_post(id, chat.clone(), gone, row.id.clone(), false).unwrap();
                 }
             }
             2 => wish.limit = least + small(&tc, most) as u32,
@@ -111,6 +111,125 @@ fn a_window_has_the_rows_around_its_position(tc: TestCase) {
             (from > 0, to < all.len())
         );
     }
+}
+
+#[test]
+fn deleting_for_good_leaves_a_reply_and_a_receipt_without_a_line() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a").to_str().unwrap().to_owned();
+    let session = create_profile(path, "Ada".into(), true).unwrap();
+    let (id, chat) = (session.session_id, session.default_chat_id_hex);
+    let _open = Session(id);
+    let read = |at| {
+        read_window(
+            id,
+            &WindowRequestDto {
+                chat_id_hex: chat.clone(),
+                feature: FeatureDto::Chat,
+                item: None,
+                limit: 50,
+                at,
+            },
+        )
+        .unwrap()
+    };
+    let post = |text: &str, reply| {
+        do_send_post(id, chat.clone(), text.into(), text.into(), reply, vec![])
+            .unwrap()
+            .item
+            .unwrap()
+    };
+    let kept = post("kept", None);
+    let root = post("original", None);
+    let reply = post("reply", Some(root.clone()));
+    let edit = || {
+        do_edit_post(
+            id,
+            chat.clone(),
+            "edit".into(),
+            root.clone(),
+            "edited".into(),
+            None,
+        )
+        .unwrap()
+    };
+    let written = edit();
+    assert!(written.refusal.is_none());
+    let before = read(None);
+    let row = &rows(&before)[1];
+    assert_eq!(row.id, root);
+    assert!(row.body.chat.as_ref().unwrap().can_erase);
+    let delete = |op: &str, item: &str, permanent| {
+        do_withdraw_post(id, chat.clone(), op.into(), item.into(), permanent).unwrap()
+    };
+    let gone = delete("erase", &root, true);
+    assert!(gone.refusal.is_none(), "{gone:?}");
+    let repeat = delete("erase", &root, true);
+    assert_eq!((repeat.entry, repeat.nr), (gone.entry, gone.nr));
+    assert_eq!(
+        delete("erase", &root, false).refusal,
+        Some(RefusalKindDto::Conflict)
+    );
+    let changed = delete("other", &root, true);
+    assert_eq!(changed.refusal, Some(RefusalKindDto::Changed));
+    assert_eq!(changed.reason, "This changed just now. Look again.");
+    assert_eq!(edit().entry, written.entry);
+    for at in [None, Some(row.at.clone())] {
+        let after = read(at);
+        let [one, two] = rows(&after) else {
+            panic!("expected only the neighbours")
+        };
+        assert_eq!(one.id, kept);
+        assert_eq!(two.id, reply);
+        assert_eq!(
+            two.body.chat.as_ref().unwrap().reply_to.as_ref(),
+            Some(&root)
+        );
+    }
+    assert!(delete("hide", &kept, false).refusal.is_none());
+    assert_eq!(
+        delete("hide", &kept, true).refusal,
+        Some(RefusalKindDto::Conflict)
+    );
+    assert_eq!(
+        delete("stale", &kept, true).refusal,
+        Some(RefusalKindDto::Changed)
+    );
+    let after = read(None);
+    assert_eq!(rows(&after)[0].status, RowStatusDto::Deleted);
+    assert!(!rows(&after)[0].body.chat.as_ref().unwrap().can_erase);
+    let poll = do_send_poll(
+        id,
+        chat.clone(),
+        "poll".into(),
+        "Drink?".into(),
+        vec!["tea".into(), "coffee".into()],
+        false,
+    )
+    .unwrap()
+    .item
+    .unwrap();
+    let vote = || do_vote(id, chat.clone(), "vote".into(), poll.clone(), vec![1]).unwrap();
+    let react = || {
+        do_set_reaction(
+            id,
+            chat.clone(),
+            "react".into(),
+            poll.clone(),
+            "👍".into(),
+            true,
+        )
+        .unwrap()
+    };
+    let ballot = vote().entry.unwrap();
+    let reaction = react().entry.unwrap();
+    let before = read(None);
+    let body = rows(&before).last().unwrap().body.chat.as_ref().unwrap();
+    assert!(body.can_erase && body.poll.is_some() && !body.reactions.is_empty());
+    assert!(delete("erase poll", &poll, true).refusal.is_none());
+    assert_eq!(rows(&read(None)), rows(&after));
+    assert_eq!(vote().entry.unwrap(), ballot);
+    assert_eq!(react().entry.unwrap(), reaction);
 }
 
 /// Whatever is asked for, a window stays a part of a long chat, and says so.

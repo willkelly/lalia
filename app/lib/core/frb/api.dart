@@ -259,11 +259,13 @@ Future<AnswerDto> doWithdrawPost({
   required String chatIdHex,
   required String opId,
   required String targetUiIdHex,
+  required bool forGood,
 }) => RustLib.instance.api.crateApiDoWithdrawPost(
   sessionId: sessionId,
   chatIdHex: chatIdHex,
   opId: opId,
   targetUiIdHex: targetUiIdHex,
+  forGood: forGood,
 );
 
 Future<AnswerDto> doSetReaction({
@@ -1004,6 +1006,7 @@ class ChannelsViewDto {
 }
 
 class ChatBodyDto {
+  final bool canErase;
   final String text;
 
   /// Each sign that Discord has for a channel, such as `<#123>`, once.
@@ -1043,6 +1046,7 @@ class ChatBodyDto {
   final OutsideDto? outside;
 
   const ChatBodyDto({
+    required this.canErase,
     required this.text,
     required this.channels,
     required this.postedMs,
@@ -1062,6 +1066,7 @@ class ChatBodyDto {
 
   @override
   int get hashCode =>
+      canErase.hashCode ^
       text.hashCode ^
       channels.hashCode ^
       postedMs.hashCode ^
@@ -1083,6 +1088,7 @@ class ChatBodyDto {
       identical(this, other) ||
       other is ChatBodyDto &&
           runtimeType == other.runtimeType &&
+          canErase == other.canErase &&
           text == other.text &&
           channels == other.channels &&
           postedMs == other.postedMs &&

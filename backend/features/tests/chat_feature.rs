@@ -202,7 +202,10 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
         assert_eq!(refused(now, act, &cmd), why, "{cmd:?}");
     }
 
-    let del_cmd = ChatCommand::Delete { target };
+    let del_cmd = ChatCommand::Delete {
+        target,
+        for_good: false,
+    };
     assert!(matches!(
         ChatFeature::decide(Some(&live_mine), None, &act_alice, &del_cmd),
         DecideResult::Write(_)

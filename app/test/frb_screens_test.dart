@@ -144,6 +144,8 @@ void main() {
     await tester.tap(byId(ident('actions', _general, back.id)));
     await tester.pumpAndSettle();
     expect(find.text('Edit message'), findsNothing);
+    expect(find.text('Delete for good'), findsNothing);
+    expect(find.text('Delete message'), findsNothing);
     await tester.tapAt(const Offset(640, 600));
     await tester.pumpAndSettle();
     await menu('hello from the window', 'Edit message');
@@ -159,12 +161,27 @@ void main() {
     await type('a mistake');
     await until(other, (s) => _post(s, 'a mistake') != null);
     await tester.pumpAndSettle();
-    await menu('a mistake', 'Delete message');
-    await tester.tap(find.text('Delete'));
+    final removed = _post(mine.state, 'a mistake')!.eventId!;
+    await menu('a mistake', 'Delete for good');
+    expect(find.text('Delete this message for good?'), findsOneWidget);
+    expect(
+      find.text(
+        'Each computer removes it once the deletion arrives there. '
+        'Older versions of Lalia only hide it. Copies people saved stay.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Delete for good'));
     await until(other, (s) => _post(s, 'a mistake') == null);
     await until(mine, (s) => s.dialog == null);
     await tester.pumpAndSettle();
-    expect(find.text('Message deleted'), findsOneWidget);
+    for (final peer in [mine, other]) {
+      expect(
+        peer.state.rowsOf(_general).any((r) => r.eventId == removed),
+        isFalse,
+      );
+    }
+    expect(find.text('Message deleted'), findsNothing);
     await picture(tester, 'edited');
 
     // A private chat has the same actions.
@@ -313,7 +330,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('hello again'), findsOneWidget);
     expect(find.text('hello back'), findsOneWidget);
-    expect(find.text('Message deleted'), findsOneWidget);
+    expect(find.text('Message deleted'), findsNothing);
+    expect(
+      mine.state.rowsOf(_general).any((r) => r.eventId == removed),
+      isFalse,
+    );
     expect(mine.state.chat(tea)?.name, 'tea room');
     mine.dispatch(SelectChat(tea));
     await until(

@@ -46,6 +46,7 @@ ItemRowDto _row(
     chat: text == null
         ? null
         : ChatBodyDto(
+            canErase: false,
             text: text,
             postedMs: n,
             edited: edited,

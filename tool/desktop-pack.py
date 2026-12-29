@@ -30,7 +30,7 @@ PLUGINS = ROOT / "app/linux/runner/gst-plugins.txt"
 # What a Linux desktop with GTK 3 and sound has. Everything else must be in the bundle.
 SYSTEM = re.compile(r"(ld-linux-x86-64|lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|gtk-3|gdk-3|gdk_pixbuf-2\.0"
                     r"|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|cairo|cairo-gobject|pango-1\.0"
-                    r"|pangocairo-1\.0|harfbuzz|atk-1\.0|epoxy|fontconfig|wayland-client"
+                    r"|pangocairo-1\.0|harfbuzz|fribidi|freetype|atk-1\.0|epoxy|fontconfig|wayland-client"
                     r"|pulse|z|mvec))\.so[.0-9]*")
 # The app itself must start without PipeWire.
 SHARING = re.compile(r"libpipewire-0\.3\.so\.0")
@@ -43,7 +43,7 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    # GStreamer comes with the app, for the player and voice.
                    r"|_?gst_\w+|GST_\w+"
                    # What the runner takes from the Rust library, by these names.
-                   r"|lalia_take_(film|voice|app_sound|frame)")
+                   r"|lalia_take_(film|voice|app_sound|frame)|lalia_film_subtitles")
 GLIBC = (2, 35)
 MACOS = (14, 0)
 # Part of every Windows 10 and 11, also of Windows N, which has no Media
@@ -101,6 +101,14 @@ def check_linux(app):
     return check_linux_files(app, share)
 
 
+def allowed_export(library, symbol):
+    # FFmpeg's own version scripts, with our private prefix. No other
+    # library (including the plug-in) may export these names.
+    if version := desktop_notices.FFMPEG.get(library):
+        return symbol == version or bool(re.fullmatch(r"(?:av|sw)\w+@@" + version, symbol))
+    return bool(SHOWN.fullmatch(symbol.partition("@")[0]))
+
+
 def check_linux_files(app, helper):
     libraries = linux_libraries(app)
     shipped = {path.name for path in libraries}
@@ -119,13 +127,13 @@ def check_linux_files(app, helper):
         for version in re.findall(r"\bGLIBC_([0-9.]+)", about):
             newest = max(newest, tuple(map(int, version.split("."))))
         table = output("readelf", "--wide", "--dyn-syms", path)
-        names = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +([^@\s]+)", table)
+        symbols = re.findall(r"(?m)^ *\d+: .* (?:GLOBAL|WEAK|UNIQUE) +\w+ +(?!UND)\w+ +(\S+)", table)
         # A helper may use only the names of others.
-        if not names and (path != helper or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
+        if not symbols and (path != helper or not re.search(r"(?m)^ *\d+: .* UND +\w", table)):
             refuse(f"no names found in {path.name}, so readelf writes them in another form now")
         if path.name == "liblalia_api.so":
-            check_diagnostics("linux", names)
-        if foreign := sorted({name for name in names if not SHOWN.fullmatch(name)}):
+            check_diagnostics("linux", [s.partition("@")[0] for s in symbols])
+        if foreign := sorted({s for s in symbols if not allowed_export(path.name, s)}):
             refuse(f"{path.name} shows names to the system's libraries: {', '.join(foreign[:20])}\n"
                    "Hide them in the build (--exclude-libs for a static C library), or add them to SHOWN if they "
                    "are ours and meant for others")
@@ -197,7 +205,7 @@ def check_diagnostics(system, exports):
         refuse(f"{system}: cannot find lalia_take_voice in the core exports")
     expected = WINDOWS_LOGS if system == "windows" else set()
     ordinary = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_film", "lalia_take_film_stream",
-                "lalia_take_picked_sound", "lalia_take_frame", "lalia_private_profiles"}
+                "lalia_take_picked_sound", "lalia_take_frame", "lalia_private_profiles", "lalia_film_subtitles"}
     actual = {name for name in names if name.startswith("lalia_")} - ordinary
     if different := sorted(actual ^ expected):
         refuse(f"{system}: wrong diagnostic exports: {', '.join(different)}")

@@ -18,6 +18,7 @@ import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/sidebar.dart'
     show alertDefault, alertOptions, alertUseDefault;
 import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/subtitle_choices.dart';
 import 'package:lalia/ui/theme.dart';
 
 import 'scale_test.dart' show checkFit;
@@ -386,6 +387,10 @@ void main() {
       void chooseNoise(NoiseChoice choice) =>
           store.dispatch(SetNoiseChoice(store.state.channelScope, choice));
       chooseNoise(NoiseChoice.simple);
+      void subtitles(SubtitleChoices changes) =>
+          store.dispatch(SetFilmSubtitles(store.state.channelScope, changes));
+      const english = (language: 'en', forced: false, hearing: true);
+      subtitles(const SubtitleChoices(bySound: {'ja': english}, last: english));
       toggle(store, '#dev');
       toggle(store, '#music');
       // No await between the save and the next two profile changes.
@@ -398,6 +403,9 @@ void main() {
       }
       peer.push(a, 3);
       expect(store.voiceEffectsOff, contains(VoiceEffect.strong));
+      final size = tc.draw(sampled(subtitleSizes));
+      subtitles(SubtitleChoices(size: size));
+      subtitles(const SubtitleChoices(bySound: {'en': null}));
       // The picker hasn't seen A's choices yet. Choosing the same action
       // twice across openings should mean "on", not "off".
       expect(store.state.channelPrefs.enabled('#dev', option), isFalse);
@@ -407,9 +415,16 @@ void main() {
       expect(store.state.channelPrefs.enabled('#dev', option), isTrue);
       expect(store.state.channelPrefs.enabled('#music', option), isTrue);
       expect(store.state.channelPrefs.noise, NoiseChoice.simple);
+      expect(store.state.channelPrefs.filmSubtitles.bySound, {
+        'ja': english,
+        'en': null,
+      });
+      expect(store.state.channelPrefs.filmSubtitles.last, english);
+      expect(store.state.channelPrefs.filmSubtitles.size, size);
       expect(store.voiceEffectsOff, contains(VoiceEffect.strong));
       peer.push(b, 4);
       await store.flushChannelPreferences();
+      expect(store.state.channelPrefs.filmSubtitles.isEmpty, isTrue);
       expect(store.state.channelPrefs.noise, NoiseChoice.none);
       expect(store.voiceEffectsOff, isNot(contains(VoiceEffect.strong)));
       expect(store.voiceEffectsOff, contains(VoiceEffect.noise));
@@ -568,6 +583,12 @@ void main() {
         s.dispatch(SetExternalMedia(s.state.channelScope, false));
         s.dispatch(SetFilmVolume(s.state.channelScope, 35));
         s.dispatch(SetFilmSound(s.state.channelScope, 'ja'));
+        s.dispatch(
+          SetFilmSubtitles(
+            s.state.channelScope,
+            const SubtitleChoices(size: 150, bySound: {'ja': null}),
+          ),
+        );
         for (final effect in {...off, ...atFirst}) {
           final on = atFirst.contains(effect);
           s.dispatch(SetVoiceEffect(s.state.channelScope, effect, on));
@@ -583,6 +604,7 @@ void main() {
           expect(s.externalMedia, isTrue);
           expect(s.state.channelPrefs.filmVolume, 100);
           expect(s.state.channelPrefs.filmSound, isNull);
+          expect(s.state.channelPrefs.filmSubtitles.isEmpty, isTrue);
           expect(s.state.channelPrefs.effectsOff, atFirst);
           expect(s.state.channelPrefs.variableWidth, isTrue);
           expect(s.state.dimmed('#music'), isFalse);
@@ -592,6 +614,8 @@ void main() {
         expect(s.externalMedia, isFalse);
         expect(s.state.channelPrefs.filmVolume, 35);
         expect(s.state.channelPrefs.filmSound, 'ja');
+        expect(s.state.channelPrefs.filmSubtitles.size, 150);
+        expect(s.state.channelPrefs.filmSubtitles.bySound, {'ja': null});
         expect(s.state.channelPrefs.effectsOff, off);
         expect(s.state.channelPrefs.variableWidth, isFalse);
         expect(s.state.dimmed('#dev'), isFalse);

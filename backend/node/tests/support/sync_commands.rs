@@ -54,7 +54,8 @@ impl Request {
             &[],
             &actor,
             self.stamp + i64::from(prior.is_some()),
-            |event, payload, seq| {
+            |event, payload, seq, erase| {
+                assert!(!erase.present());
                 assert_eq!(event, event_id);
                 assert_eq!(seq, next);
                 assert!(prior.is_none());

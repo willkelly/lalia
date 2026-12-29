@@ -44,6 +44,8 @@ mod save;
 pub use collect::NoRoom;
 use collect::{AskKeep, Collection, KeepAsked};
 use fetch::{PIECE, len, pieces};
+#[cfg(any(unix, windows))]
+pub use film::FilmIndex;
 pub(super) use give::Give;
 pub use in_place::LeftFiles;
 pub use lalia_core::house::Progress as HouseProgress;

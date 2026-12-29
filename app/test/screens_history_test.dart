@@ -126,6 +126,19 @@ void main() {
     );
   }, variant: _desktop);
 
+  testWidgets('an offline edit meets a permanent deletion', (tester) async {
+    await tester.runAsync(loadFontsForPictures);
+    final red = _shortest();
+    await checkProperty(
+      (tc) => _saysWhatNobodyAwaits(() async {
+        final world = _Directed(tc, tester, const [ChatGestures()], Seen());
+        await _play(world, most: 0, red: red, first: world.offlineEdit);
+      }),
+      seed: _fixed,
+      testCases: 1,
+    );
+  }, variant: _desktop);
+
   final given = int.tryParse(Platform.environment['SCREEN_SEED'] ?? '');
   // Both runs are in one process, so what differs only between two machines is
   // not seen here. For that compare what SCREEN_TRACE prints on each.
@@ -271,6 +284,20 @@ class _Directed extends World {
     await perform(from, 'watch together');
     await perform(from, 'pause or play for everyone');
     await perform(d, 'take the film along that plays');
+  }
+
+  Future<void> offlineEdit() async {
+    final line = ownLines(window).single;
+    await changeAt(other, line, other.held.text(line)!, 'known');
+    await quiet();
+    compare();
+    await restart(window, dies: true);
+    await changeAt(other, line, 'known', 'offline');
+    await changeAt(other, line, 'offline', 'again');
+    await changeAt(window, line, 'known', null);
+    await quiet();
+    compare();
+    await link();
   }
 
   Future<void> leaveFilm({required bool keep}) async {

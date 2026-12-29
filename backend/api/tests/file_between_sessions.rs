@@ -137,7 +137,7 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     // The same file again, after its first message is gone. The bytes are
     // still here, and it is known that they came through this chat.
     let first = key.item.clone();
-    do_withdraw_post(a, chat.clone(), "y".into(), first).unwrap();
+    do_withdraw_post(a, chat.clone(), "y".into(), first, false).unwrap();
     let named = choose_file(a, chat.clone(), sub("a list.bin"), false)
         .unwrap()
         .unwrap();

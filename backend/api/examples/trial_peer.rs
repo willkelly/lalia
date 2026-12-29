@@ -67,7 +67,7 @@ kinds! {
         ChatCommand::Edit {
             target: _, text: _, link_preview: None, origin: None, base: _, mentioned_member_ids: _,
         } => Written("edit"),
-        ChatCommand::Delete { target: _ } => Written("delete"),
+        ChatCommand::Delete { .. } => Written("delete"),
         ChatCommand::React { target: _, emoji: _, desired: _ } => Written("react"),
         ChatCommand::Vote { target: _, choices: _ } => Written("vote"),
         ChatCommand::Close { target: _, closed: _ } => Written("close-poll"),
@@ -241,6 +241,7 @@ fn folders(f: &FoldersDto) -> String {
 /// A damaged row has only its place.
 fn row(r: &ItemRowDto) -> String {
     let damaged = ChatBodyDto {
+        can_erase: false,
         newer: false,
         text_newer: false,
         files: Vec::new(),
@@ -631,9 +632,13 @@ impl Peer {
                 own(body),
                 None,
             )),
-            ["delete", chat, op, target] => {
-                Self::committed(do_withdraw_post(id, own(chat), own(op), own(target)))
-            }
+            [kind @ ("delete" | "erase"), chat, op, target] => Self::committed(do_withdraw_post(
+                id,
+                own(chat),
+                own(op),
+                own(target),
+                *kind == "erase",
+            )),
             ["react", chat, op, target, emoji, present] => {
                 let [chat, op, target, emoji] = [chat, op, target, emoji].map(own);
                 let present = flag(present)?;

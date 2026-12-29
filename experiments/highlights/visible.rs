@@ -49,7 +49,7 @@ fn mira() {
         let answer = match text.as_str() {
             "edit" => do_edit_post(id, chat(), op, item.clone(), "Tea?".into(), None),
             "back" => do_edit_post(id, chat(), op, item.clone(), "Which film?".into(), None),
-            "delete" => do_withdraw_post(id, chat(), op, item.clone()),
+            "delete" => do_withdraw_post(id, chat(), op, item.clone(), false),
             "react" => do_set_reaction(id, chat(), op, item.clone(), "👍".into(), true),
             _ => {
                 let sent = do_send_post(id, chat(), op, text, None, vec![]).unwrap();

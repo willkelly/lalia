@@ -162,6 +162,7 @@ class _Node {
 
 ItemRowDto _line({
   required bool mine,
+  bool canErase = false,
   bool deleted = false,
   bool poll = false,
   bool newer = false,
@@ -178,6 +179,7 @@ ItemRowDto _line({
   mine: mine,
   body: BodyDto(
     chat: ChatBodyDto(
+      canErase: canErase,
       textNewer: textNewer,
       namesMe: false,
       answersMe: false,
@@ -202,6 +204,72 @@ ItemRowDto _line({
 );
 
 void main() {
+  testWidgets('a permanent deletion needs its own current confirmation', (
+    tester,
+  ) async {
+    final node = await _Node.open(tester);
+    final store = node.store;
+    final chat = generalChannel.id;
+    store.dispatch(SelectChat(chat));
+    store.dispatch(DraftChanged(chat, 'draft', 5, 5));
+    Future<void> show(bool eligible) async {
+      node.list(lines: [_line(mine: true, canErase: eligible)]);
+      await tester.pumpAndSettle();
+    }
+
+    Future<PostDialog> ask() async {
+      await tester.tap(find.byKey(const ValueKey('message-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete message'), findsNothing);
+      await tester.tap(find.text('Delete for good'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete this message for good?'), findsOneWidget);
+      expect(find.text('Delete'), findsNothing);
+      return switch (store.state.dialog) {
+        final PostDialog d => d,
+        _ => fail('no question'),
+      };
+    }
+
+    await show(true);
+    final cancelled = await ask();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await ask();
+    store.dispatch(ConfirmDelete(cancelled));
+    expect(node.wire.ops('withdraw_post'), isEmpty);
+    await show(false);
+    await tester.tap(find.text('Delete for good'));
+    await tester.pumpAndSettle();
+    expect(store.state.dialog, isNull);
+    expect(store.state.lastError, 'This changed just now. Look again.');
+    expect(node.wire.ops('withdraw_post'), isEmpty);
+    await show(true);
+    final confirmed = await ask();
+    store.dispatch(ConfirmDelete(confirmed));
+    store.dispatch(ConfirmDelete(confirmed));
+    expect(node.wire.ops('withdraw_post').single['for_good'], isTrue);
+    const changed = 'This changed just now. Look again.';
+    node.refuse('withdraw_post', RefusalKindDto.changed, changed);
+    await tester.pumpAndSettle();
+    expect(find.text(changed), findsOneWidget);
+    expect(node.wire.ops('withdraw_post'), hasLength(1));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await show(false);
+    await tester.tap(find.byKey(const ValueKey('message-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete for good'), findsNothing);
+    await tester.tap(find.text('Delete message'));
+    await tester.pumpAndSettle();
+    await show(true);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(store.state.dialog, isNull);
+    expect(store.state.lastError, changed);
+    expect(node.wire.ops('withdraw_post'), hasLength(1));
+    expect(store.state.conv(chat).draft, 'draft');
+  });
+
   // Something can be chosen just before the menu goes with its message.
   for (final (choice, mine) in [
     ('Reply', false),

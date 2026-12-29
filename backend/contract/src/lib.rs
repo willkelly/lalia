@@ -387,6 +387,8 @@ pub enum WindowRow {
         client_id: Option<String>,
         /// Only a verified primary read can confirm delivery of a local entry.
         delivered: bool,
+        /// A verified, unprotected Chat post of this member.
+        can_erase: bool,
         /// Winning entry and whether it names me, if it replaces the original recipients.
         recipients: Option<(i64, bool)>,
         /// Signed names of the text on display, including on my own messages.
@@ -748,6 +750,11 @@ pub trait FeatureDef: 'static {
     /// Exact winning entries in this chat and feature required for `decide`.
     fn command_originals(_: &Self::Command) -> Vec<EntryRef> {
         Vec::new()
+    }
+
+    /// Ask the writer to name the verified post and its edits on a withdrawal.
+    fn erase_post(_: &Self::Command) -> Option<lalia_proto::chat::MessageRef> {
+        None
     }
 
     fn aim(payload: &[u8]) -> (ItemAim, i64, Self::Decoded);

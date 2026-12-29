@@ -83,7 +83,7 @@ impl Post {
             &[],
             &actor,
             self.now,
-            |event_id, payload, seq| {
+            |event_id, payload, seq, erase| {
                 assert_eq!((event_id, seq), (self.event, self.seq));
                 let nonce = Nonce::from_bytes([91; 12]);
                 let (key_id, ciphertext) = keys
@@ -102,7 +102,7 @@ impl Post {
                     author_seq: Some(seq),
                     stream_id: Some(stream_id),
                     hour: Some(self.stamp.div_euclid(3_600_000)),
-                    erase: Default::default(),
+                    erase: erase.clone(),
                 };
                 let envelope = sign_encrypted_entry(&seed_sk(self.seed), &body).unwrap();
                 Ok(StagedEnvelopeWrite {
@@ -583,6 +583,8 @@ fn signed_erase_converges_with_an_offline_reader_and_an_unrelated_post() {
             h.connect().await;
             stream::settle(&h, |_| true).await;
             for peer in &h.peers {
+                lalia_test_fixtures::check_erased_bodies(peer.core.path.as_deref().unwrap())
+                    .unwrap();
                 let n = &peer.node;
                 assert!(n.record(a, gone).unwrap().is_none());
                 assert_eq!(n.unconfirmed(a).unwrap(), 0);
@@ -642,7 +644,7 @@ fn offline_sibling_edit_is_erased_only_by_its_author() {
             };
             let (target, original) = post(0, "tea").await;
             let (other, foreign) = post(1, "coffee").await;
-            let (_, keep) = post(0, "milk").await;
+            let (milk, keep) = post(0, "milk").await;
             h.drain(first).await;
             h.disconnect(t).await;
             let event = h.next_event();
@@ -672,6 +674,7 @@ fn offline_sibling_edit_is_erased_only_by_its_author() {
             })
             .await;
             for p in &h.peers {
+                lalia_test_fixtures::check_erased_bodies(p.core.path.as_deref().unwrap()).unwrap();
                 let n = &p.node;
                 for missing in [original, edited] {
                     assert!(n.record(a, missing).unwrap().is_none());
@@ -709,6 +712,103 @@ fn offline_sibling_edit_is_erased_only_by_its_author() {
                 }
                 assert_eq!(n.window::<ChatFeature>(a, None, 50).unwrap().rows.len(), 2);
                 assert_eq!(n.unconfirmed(a).unwrap(), 0);
+            }
+            // The sibling can also initiate a real Delete for good. This
+            // time the author has seen both edits before asking.
+            let request = |op: &str, command| CommandRequest {
+                chat: a,
+                action_id: op.into(),
+                base_nr: None,
+                base_fingerprint: None,
+                explicit_event_id: None,
+                command,
+            };
+            let remove = |for_good| {
+                request(
+                    "remove",
+                    ChatCommand::Delete {
+                        target: milk,
+                        for_good,
+                    },
+                )
+            };
+            for (i, peer) in h.peers.iter().enumerate() {
+                let rows = peer.node.window::<ChatFeature>(a, None, 50).unwrap().rows;
+                assert!(rows.iter().any(|row| matches!(row,
+                    WindowRow::Item {entry: Some(key), can_erase, ..}
+                    if *key == (milk.device, milk.event_id) && *can_erase == (i != 1))));
+            }
+            let reader = &h.peers[1].node;
+            let prior = stream::ids(reader, room);
+            assert!(matches!(
+                reader.command::<ChatFeature>(remove(true)).await.unwrap(),
+                CommandOutcome::Refused(CommandRefusal::Feature(
+                    lalia_node::ChatRefuse::NotCreator
+                ))
+            ));
+            assert_eq!(stream::ids(reader, room), prior);
+            let writer = &h.peers[2].node;
+            let mut names = vec![(milk.device, milk.event_id)];
+            for word in ["one", "two"] {
+                let ask = request(word, chat_command::edit(milk, word.into()));
+                let CommandOutcome::Done {
+                    device, event_id, ..
+                } = writer.command::<ChatFeature>(ask).await.unwrap()
+                else {
+                    panic!("own edit")
+                };
+                names.push((device, event_id));
+            }
+            stream::settle(&h, |_| true).await;
+            let CommandOutcome::Done {
+                event_id,
+                nr,
+                replayed: false,
+                ..
+            } = writer.command::<ChatFeature>(remove(true)).await.unwrap()
+            else {
+                panic!("own deletion")
+            };
+            assert!(
+                matches!(writer.command::<ChatFeature>(remove(true)).await.unwrap(),
+                CommandOutcome::Done { event_id: same, nr: saved, replayed: true, .. }
+                    if same == event_id && saved == nr)
+            );
+            assert!(matches!(
+                writer.command::<ChatFeature>(remove(false)).await.unwrap(),
+                CommandOutcome::Refused(CommandRefusal::Conflict(_))
+            ));
+            stream::settle(&h, |_| true).await;
+            names.sort();
+            for peer in &h.peers {
+                let node = &peer.node;
+                let entries = node.inclusion_page(a, 0, 1000).unwrap().2;
+                let mut seen = false;
+                for row in entries {
+                    let ComparisonKey::Entry(_, hash) = row.key else {
+                        continue;
+                    };
+                    let record = node.record(a, hash).unwrap().unwrap();
+                    let env = SignedEnvelope::from_bytes(&record.raw).unwrap();
+                    let body: EncryptedEntryBody = env
+                        .verify_and_decode(lalia_proto::sync_gate::DOMAIN_ENTRY)
+                        .unwrap();
+                    assert!(!names.contains(&(env.signer, body.event_id)));
+                    if env.signer == writer.device_id() && body.event_id == event_id {
+                        assert!(!seen);
+                        assert_eq!(body.erase.names().unwrap(), names);
+                        seen = true;
+                    }
+                }
+                assert!(seen);
+                assert!(node.record(a, keep).unwrap().is_none());
+                assert!(node.record(a, foreign).unwrap().is_some());
+                assert_eq!(
+                    node.window::<ChatFeature>(a, None, 50).unwrap().rows.len(),
+                    1
+                );
+                lalia_test_fixtures::check_erased_bodies(peer.core.path.as_deref().unwrap())
+                    .unwrap();
             }
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();

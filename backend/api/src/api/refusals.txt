@@ -11,6 +11,7 @@ channel Feature: This network has no room for another channel.
 channel Feature: This network was changed by a newer Lalia. Update Lalia first.
 channel Feature: Use one line of up to 400 bytes for the name of the channel.
 message BaseChanged: The text that you changed is not here any more.
+message Changed: This changed just now. Look again.
 message Changed: This message was edited in the meantime.
 message Conflict: This was already saved with other content.
 message Feature: A deleted message cannot be changed.

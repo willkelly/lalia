@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../core/core.dart' show DraftStore;
 import '../core/voice.dart' show VoiceEffect;
 import 'model.dart';
+import 'subtitle_choices.dart';
 
 /// Where the person's own choices on this device are kept.
 abstract interface class ChoiceStore {
@@ -130,6 +131,7 @@ SavedChoices readChoices(String? saved) {
         final String code when code.isNotEmpty && code.length <= 35 => code,
         _ => null,
       },
+      filmSubtitles: SubtitleChoices.read(json['filmSubtitles']),
       messageSound: json['messageSound'] != false,
       messageText: json['messageText'] != false,
       hideNotificationOffer: json['hideNotificationOffer'] == true,
@@ -170,6 +172,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     'speechMark' => value is int?,
     'talk' => _talk(value) != null,
     'filmVolume' => _level(value),
+    'filmSubtitles' => value is Map<String, Object?>,
     'variableWidth' ||
     'externalMedia' ||
     'messageSound' ||
@@ -211,6 +214,16 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
       if (fields.containsKey(effect.key))
         effect.key: !choices.effectsOff.contains(effect),
   };
+  if (fields['filmSubtitles'] case final Map<String, Object?> previous) {
+    final updated = choices.filmSubtitles.toJson();
+    final known = SubtitleChoices.read(previous).toJson();
+    all['filmSubtitles'] = {
+      ...previous,
+      for (final entry in updated.entries)
+        if (!previous.containsKey(entry.key) || known.containsKey(entry.key))
+          entry.key: entry.value,
+    };
+  }
   return jsonEncode({
     ...fields,
     for (final MapEntry(:key, :value) in all.entries)

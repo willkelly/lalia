@@ -68,8 +68,8 @@ class SeenCore
   final _open = <int, String>{};
   var _calls = 0;
 
-  /// Commands and direct calls, in the order the app made them.
-  final asked = <String>[];
+  /// Commands and direct calls, with the revision of each mention count.
+  final asked = <(String, int?)>[];
 
   /// Just the commands sent through [send].
   final commands = <String>[];
@@ -258,7 +258,7 @@ class SeenCore
   void send(Command command, int seq) {
     if (command.op == 'submit') _posts[seq] = command;
     _open[seq] = command.op;
-    asked.add(command.op);
+    asked.add((command.op, null));
     commands.add(command.op);
     // Older and newer pages of a chat are asked for with more than its name.
     if (command case Command(
@@ -270,9 +270,9 @@ class SeenCore
     real.run(() => inner.send(command, seq));
   }
 
-  Future<T> _call<T>(String name, Future<T> Function() run) {
+  Future<T> _call<T>(String name, Future<T> Function() run, {int? revision}) {
     _calls++;
-    asked.add(name);
+    asked.add((name, revision));
     return real.run(
       () => run().whenComplete(() {
         _calls--;
@@ -291,8 +291,11 @@ class SeenCore
   }) => _call('findMessages', () => inner.findMessages(question, more: more));
 
   @override
-  Future<int?> unreadMentions(int revision) =>
-      _call('unreadMentions', () => inner.unreadMentions(revision));
+  Future<int?> unreadMentions(int revision) => _call(
+    'unreadMentions',
+    () => inner.unreadMentions(revision),
+    revision: revision,
+  );
 
   @override
   Future<void> markEditsSeen(List<Row> rows) =>

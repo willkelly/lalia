@@ -7,6 +7,7 @@ class PostDialog extends Dialog {
     this.chat,
     this.msg, {
     required this.text,
+    required this.forGood,
     this.action,
     this.sent,
     this.error,
@@ -15,6 +16,7 @@ class PostDialog extends Dialog {
 
   /// [UiState.messageId] of the post the person saw.
   final String msg;
+  final bool forGood;
 
   /// What the message said when the person last saw it here.
   final String text;
@@ -28,6 +30,7 @@ class PostDialog extends Dialog {
     chat,
     msg,
     text: text ?? this.text,
+    forGood: forGood,
     action: action,
     error: error,
   );
@@ -35,6 +38,7 @@ class PostDialog extends Dialog {
   @override
   Map<String, Object?> toJson() => {
     'dialog': 'delete-post',
+    if (forGood) 'for_good': true,
     'chat': chat,
     'msg': msg,
     'text': text,
@@ -127,7 +131,21 @@ extension SavedEdits on UiState {
     return (text: row.text, deleted: row.gap == 'deleted');
   }
 
-  bool _deleted(String chat, String msg) => _says(chat, msg)?.deleted ?? false;
+  // The menu or question was opened on a real line. Only a complete window
+  // proves that the line has gone: scrolling it off the page does not.
+  bool _deleted(String chat, String msg) {
+    if (_says(chat, msg) case final now?) return now.deleted;
+    final part = core.loadedPart(chat);
+    return part != null &&
+        !part.hasOlder &&
+        !part.hasNewer &&
+        !part.badPlace &&
+        part.failure == null &&
+        part.prepared == null &&
+        listed(chat) &&
+        !loading(chat) &&
+        !core.rows.any((r) => r.chat == chat && r.id == msg);
+  }
 
   /// Why a choice for a message can do nothing now. A menu stays open while
   /// its message changes, so the person can choose what was possible before.
@@ -234,14 +252,18 @@ class CancelEdit extends PostEvent {
 
 /// Asks whether the message shall be deleted.
 class DeletePost extends PostEvent {
-  const DeletePost(this.chat, this.msg);
+  const DeletePost(this.chat, this.msg, {required this.forGood});
   final String chat;
   final String msg;
+  final bool forGood;
 }
 
 class ConfirmDelete extends PostEvent {
-  const ConfirmDelete();
+  const ConfirmDelete(this.question);
+  final PostDialog question;
 }
+
+const _deleteChanged = 'This changed just now. Look again.';
 
 void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
   final d = s.dialog;
@@ -269,15 +291,20 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
     case CancelEdit(:final chat):
       final c = s.convs[chat];
       if (c?.editing?.sent == null) c?._endEdit();
-    case DeletePost(:final chat, :final msg):
+    case DeletePost(:final chat, :final msg, :final forGood):
       if (d != null || s._deleted(chat, msg)) return;
       if (s._refuses(chat, msg, s.canChange) case final reason?) {
         s.lastError = reason;
         return;
       }
-      s.dialog = PostDialog(chat, msg, text: s._message(chat, msg)!.text);
-    case ConfirmDelete():
-      if (d is! PostDialog || d.sent != null) return;
+      final row = s._message(chat, msg)!;
+      if (row.canErase != forGood) {
+        s.lastError = _deleteChanged;
+        return;
+      }
+      s.dialog = PostDialog(chat, msg, text: row.text, forGood: forGood);
+    case ConfirmDelete(:final question):
+      if (d is! PostDialog || d != question || d.sent != null) return;
       if (s._deleted(d.chat, d.msg)) {
         // Done before, for example by a request whose answer was lost.
         s.dialog = null;
@@ -287,7 +314,13 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
         s.dialog = d._refused(reason);
         return;
       }
-      final text = s._message(d.chat, d.msg)!.text;
+      final row = s._message(d.chat, d.msg)!;
+      if (row.canErase != d.forGood) {
+        s.dialog = null;
+        s.lastError = _deleteChanged;
+        return;
+      }
+      final text = row.text;
       if (text != d.text) {
         s.dialog = d._refused(
           'This message was edited in the meantime. Delete it anyway?',
@@ -303,13 +336,19 @@ void _postEvent(UiState s, PostEvent event, List<Effect> effects) {
         d.chat,
         d.msg,
         text: d.text,
+        forGood: d.forGood,
         action: action,
         sent: s.nextSeq,
       );
       _send(
         s,
         effects,
-        Command.withdrawPost(chat: d.chat, msg: d.msg, opid: action),
+        Command.withdrawPost(
+          chat: d.chat,
+          msg: d.msg,
+          opid: action,
+          forGood: d.forGood,
+        ),
       );
   }
 }

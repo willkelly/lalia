@@ -39,6 +39,7 @@ import 'desktop_media.dart';
 import 'file_card.dart';
 import 'general_watch.dart';
 import 'path.dart';
+import 'subtitle_choices.dart';
 
 part 'block_model.dart';
 part 'appearance_model.dart';
@@ -106,6 +107,7 @@ class ChannelPreferences {
     this.externalMedia = true,
     this.filmVolume = 100,
     this.filmSound,
+    this.filmSubtitles = const SubtitleChoices(),
     this.messageSound = true,
     this.messageText = true,
     this.hideNotificationOffer = false,
@@ -146,6 +148,7 @@ class ChannelPreferences {
   /// Of the films that I watch, from 1 to 100.
   final int filmVolume;
   final String? filmSound;
+  final SubtitleChoices filmSubtitles;
 
   ChannelPreferences copyWith({
     (SavedWindow?,)? window,
@@ -155,6 +158,7 @@ class ChannelPreferences {
     bool? externalMedia,
     int? filmVolume,
     String? filmSound,
+    SubtitleChoices? filmSubtitles,
     bool? messageSound,
     bool? messageText,
     bool? hideNotificationOffer,
@@ -170,6 +174,7 @@ class ChannelPreferences {
     externalMedia: externalMedia ?? this.externalMedia,
     filmVolume: filmVolume ?? this.filmVolume,
     filmSound: filmSound ?? this.filmSound,
+    filmSubtitles: filmSubtitles ?? this.filmSubtitles,
     messageSound: messageSound ?? this.messageSound,
     messageText: messageText ?? this.messageText,
     hideNotificationOffer: hideNotificationOffer ?? this.hideNotificationOffer,
@@ -209,6 +214,7 @@ class ChannelPreferences {
     if (!externalMedia) 'externalMedia': false,
     if (filmVolume != 100) 'filmVolume': filmVolume,
     'filmSound': ?filmSound,
+    if (!filmSubtitles.isEmpty) 'filmSubtitles': filmSubtitles.toJson(),
     if (!messageSound) 'messageSound': false,
     if (!messageText) 'messageText': false,
     if (hideNotificationOffer) 'hideNotificationOffer': true,
@@ -3250,6 +3256,11 @@ class SetFilmSound extends ChannelInput {
   final String language;
 }
 
+class SetFilmSubtitles extends ChannelInput {
+  const SetFilmSubtitles(super.scope, this.changes);
+  final SubtitleChoices changes;
+}
+
 class SetSpeechMark extends ChannelInput {
   const SetSpeechMark(super.scope, this.mark);
 
@@ -5138,6 +5149,12 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case SetFilmSound(:final scope, :final language):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.copyWith(filmSound: language);
+      }
+    case SetFilmSubtitles(:final scope, :final changes):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.copyWith(
+          filmSubtitles: s.channelPrefs.filmSubtitles.withChanges(changes),
+        );
       }
     case SetChatFont(:final scope, :final variableWidth):
       if (scope == s.channelScope &&

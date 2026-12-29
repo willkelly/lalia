@@ -881,7 +881,7 @@ impl History {
             &[],
             &actor,
             1,
-            |_, _, _| unreachable!("signed after leaving"),
+            |_, _, _, _| unreachable!("signed after leaving"),
         );
         assert_eq!(answer, CommandOutcome::Refused(CommandRefusal::NoAccess));
         assert!(sent.is_none());

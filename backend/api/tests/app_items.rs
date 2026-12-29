@@ -460,7 +460,7 @@ impl World {
         move || match ask {
             Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, Vec::new()),
             Ask::Edit(item, text, seen) => do_edit_post(id, chat, action, item, text, Some(seen)),
-            Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item),
+            Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item, false),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
             Ask::Poll(text, several) => {
                 let choices = ["a", "b", "c"].map(String::from).into();

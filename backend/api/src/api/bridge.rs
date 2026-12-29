@@ -824,7 +824,14 @@ impl Mirror {
         let target = self.message(chat, m.message);
         let Some((post, odd)) = self.posts(m, now_ms)? else {
             let gone = self.event(chat, "gone", m.message, 0);
-            return match self.command(chat, gone, ChatCommand::Delete { target })? {
+            return match self.command(
+                chat,
+                gone,
+                ChatCommand::Delete {
+                    target,
+                    for_good: false,
+                },
+            )? {
                 // It was deleted on Discord before Lalia had it.
                 Written::Now | Written::Before | Written::Missing => Ok(false),
                 Written::Odd => Err("Lalia refuses to delete a message".into()),

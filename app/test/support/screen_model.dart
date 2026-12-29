@@ -44,6 +44,7 @@ abstract class Feature<S extends Object> {
   Line? line(Deed first, Iterable<Deed> held, String person) =>
       switch (state(first, held)) {
         null => null,
+        final Message m when m.text == null => null,
         final s => (first: first, words: row(s), below: below(s, person)),
       };
 }
@@ -592,9 +593,11 @@ class Held {
     }
   }
 
+  /// Whether this device has heard of [line], even after its deletion.
+  bool knows(Deed line) => _deeds.contains(line);
+
   /// What [line] says now, or null if it is deleted.
-  String? text(Deed line) =>
-      lines(line.chat).firstWhere((l) => l.first == line).words.firstOrNull;
+  String? text(Deed line) => const ChatFeature().state(line, _deeds)?.text;
 
   /// The lines that have every one of [words], newest first. What a spoiler
   /// hides counts too, and the names in [files], but not for a deleted line.
@@ -617,16 +620,23 @@ class Held {
     line,
   )!.replaceAll(_atAll, '(spoiler)').replaceAll(RegExp(r'\s+'), ' ');
 
-  /// Each deed in a chat is saved exactly once.
-  int saved(String chat) => _in(chat)
-      .where(
-        (d) =>
-            d.on != null ||
-            d.what is Wrote ||
-            d.what is Asked ||
-            d.what is Noted,
-      )
-      .length;
+  /// An erase keeps the withdrawal and removes the post and its edits.
+  /// Votes and reactions remain signed entries even without their parent.
+  int saved(String chat) {
+    final erased = {
+      for (final d in _in(chat))
+        if (d.what == Took.back) d.on!,
+    };
+    return _in(chat).where((d) {
+      if (erased.contains(d) || d.what is Edited && erased.contains(d.on)) {
+        return false;
+      }
+      return d.on != null ||
+          d.what is Wrote ||
+          d.what is Asked ||
+          d.what is Noted;
+    }).length;
+  }
 
   /// Lines whose first entry the disk of this device has spoiled, until the
   /// other device gives them back. They keep their place.
@@ -725,8 +735,8 @@ class Held {
 
   /// What an answer repeats of the line that it answers.
   String _quote(Deed to, {required bool painted}) {
-    final line = lines(to.chat).firstWhere((l) => l.first == to);
-    return line.words.isEmpty || damaged.contains(to)
+    final line = lines(to.chat).where((l) => l.first == to).firstOrNull;
+    return line == null || damaged.contains(to)
         ? '↳ Original message unavailable'
         : '↳ ${to.by == person ? 'You' : to.by}: '
               '${short(painted ? line.words.first.replaceAll(_atAll, '(spoiler)') : line.words.first)}';
@@ -744,8 +754,6 @@ class Held {
       page.add(
         damaged.contains(first)
             ? 'Damaged message'
-            : words.isEmpty
-            ? 'Message deleted'
             : [
                 '<${first.by}>',
                 if (first.what case Wrote(:final to?))

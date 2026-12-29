@@ -17,6 +17,8 @@ use tokio::runtime::Runtime;
 #[path = "support/player.rs"]
 mod player;
 use player::{read, take};
+#[path = "support/subtitles.rs"]
+mod subtitles;
 
 fn waits<T>(future: Pin<&mut impl Future<Output = T>>) -> bool {
     let mut now = Context::from_waker(Waker::noop());
@@ -51,9 +53,10 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let founder = create_profile(sub("a"), "one".into(), true).unwrap();
     let (chat, mut a) = (founder.default_chat_id_hex, founder.session_id);
     // More than the store keeps in its table.
-    let bytes: Vec<u8> = (0..1_u32 << 18).flat_map(u32::to_le_bytes).collect();
-    fs::write(sub("film.mp4"), &bytes).unwrap();
-    let file = choose_file(a, chat.clone(), sub("film.mp4"), true);
+    let mut bytes: Vec<u8> = (0..1_u32 << 18).flat_map(u32::to_le_bytes).collect();
+    bytes[..subtitles::HEAD.len()].copy_from_slice(subtitles::HEAD);
+    fs::write(sub("film.mkv"), &bytes).unwrap();
+    let file = choose_file(a, chat.clone(), sub("film.mkv"), true);
     let file = file.unwrap().unwrap();
     let post = |a, op: &str, files| {
         let sent = do_send_post(
@@ -92,6 +95,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     ends(&run, "late open", do_film(a, abandoned)).unwrap_err();
     ends(&run, "unknown open", do_film(a, 0)).unwrap_err();
     assert!(take(a, abandoned).is_none());
+    assert!(subtitles::lookup(a, abandoned, 0).is_none());
     ends(&run, "duplicate open", do_film(a, first.id)).unwrap_err();
     assert_eq!(first.size, bytes.len() as u64);
     let mut player = take(a, first.id).unwrap();
@@ -102,6 +106,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         drop_film(a, second.id);
     }
     assert!(take(a, second.id).is_none());
+    assert!(subtitles::lookup(a, second.id, 0).is_none());
     assert_eq!(
         read(&mut player, 1 << 19, 9).unwrap(),
         bytes[1 << 19..][..9]
@@ -119,6 +124,10 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         assert!(waits(gone.as_mut()), "the player still has it");
         let mut more = pin!(do_film_load(a, first.id, known));
         assert!(waits(more.as_mut()), "unchanged load reported twice");
+        // The watcher took the task. Subtitle reads must still work, and
+        // must not report a new loading position to the app.
+        subtitles::check(a, first.id);
+        assert!(waits(more.as_mut()), "a subtitle moved the player's aim");
         drop(player);
         assert_eq!(ends(&run, "the last load", more).unwrap(), None);
         assert!(
@@ -126,6 +135,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
             "only the player closed"
         );
     }
+    assert!(subtitles::lookup(a, first.id, 0).is_none());
 
     // One that plays at the end of the session.
     let third = open(a);
@@ -133,7 +143,9 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     {
         let mut gone = pin!(do_film_gone(a, third.id));
         assert!(waits(gone.as_mut()));
+        subtitles::check(a, third.id);
         close_session(a).unwrap();
+        assert!(subtitles::lookup(a, third.id, 3).is_none());
         assert!(
             !ends(&run, "a closed film", gone).unwrap(),
             "only the session closed"
@@ -221,13 +233,34 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let room = |frame: &VoiceFrameDto| Some(frame.mine.as_ref()?.film.as_ref()?.id.clone());
     voice(&|frame| room(frame) == Some(film.clone()));
     post(a, "more words", vec![]);
-    do_withdraw_post(a, chat.clone(), "gone".into(), item.clone()).unwrap();
+    do_withdraw_post(a, chat.clone(), "gone".into(), item.clone(), false).unwrap();
     let left = voice(&|frame| frame.mine.is_none());
     assert_eq!(left.notice.unwrap().kind, VoiceNoticeKindDto::FilmDeleted);
     assert_eq!(
         ends(&run, "a click on Play", play(a, key(&item))).unwrap(),
         None
     );
+
+    // A permanent deletion ends the room even though no deleted row remains.
+    let file = choose_file(a, chat.clone(), sub("film.mkv"), true)
+        .unwrap()
+        .unwrap();
+    let item = post(a, "another film", vec![file]);
+    let film = FilmIdDto {
+        item: item.clone(),
+        ..film
+    };
+    do_join_film(a, chat.clone(), film.clone()).unwrap();
+    voice(&|frame| room(frame) == Some(film.clone()));
+    let answer = do_withdraw_post(a, chat.clone(), "erase".into(), item.clone(), true).unwrap();
+    assert!(answer.refusal.is_none(), "{answer:?}");
+    let left = voice(&|frame| frame.mine.is_none());
+    assert_eq!(left.notice.unwrap().kind, VoiceNoticeKindDto::FilmDeleted);
+    assert_eq!(
+        ends(&run, "deleted film", play(a, key(&item))).unwrap(),
+        None
+    );
+    assert_eq!(fs::read(sub("film.mkv")).unwrap(), bytes);
 
     // The same with a film that only lies in a shared folder.
     fs::create_dir(dir.path().join("Films")).unwrap();

@@ -32,12 +32,17 @@ ROOT = Path(__file__).resolve().parent.parent
 # Our own shell has every library. The download is built without it: who brings each one there?
 UBUNTU, PLAYER, VOICE = ".github/workflows/native.yml", "tool/player-libs.sh", "tool/voice-libs.sh"
 BROUGHT = {
-    **dict.fromkeys(["gtk+-3.0", "glib-2.0", "gio-2.0", "epoxy", "wayland-client", "wayland-protocols"],
+    **dict.fromkeys(["gtk+-3.0", "glib-2.0", "gio-2.0", "epoxy", "wayland-client", "wayland-protocols",
+                     "fontconfig", "freetype2", "fribidi", "harfbuzz"],
                     (UBUNTU, " libgtk-3-dev ")),
     "libpulse": (UBUNTU, " libpulse-dev "),
     **{f"gstreamer-{part}-1.0": (PLAYER, "\nmeson_install gst-plugins-base-")
        for part in ("app", "video", "audio", "pbutils", "tag")},
     "rubberband": (PLAYER, "\nmeson_install rubberband-"),
+    "libass": (PLAYER, "\nmeson_install libass-"),
+    "libunibreak": (PLAYER, "\n(cd libunibreak-"),
+    "libavcodec": (PLAYER, "-lavcodec-lalia"),
+    "libavutil": (PLAYER, "-lavutil-lalia"),
     "webrtc-audio-processing-2": (VOICE, " setup webrtc webrtc-audio-processing-2"),
     "absl_base": (VOICE, "\nlibrary abseil-cpp-"),
     "rnnoise": (VOICE, "\nlibrary rnnoise-"),
@@ -45,6 +50,8 @@ BROUGHT = {
 }
 # What Ubuntu brings to the build stays out of the app. So every desktop must have it.
 LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.0": "libgio-2.0.so.0",
+            "fontconfig": "libfontconfig.so.1", "freetype2": "libfreetype.so.6",
+            "fribidi": "libfribidi.so.0", "harfbuzz": "libharfbuzz.so.0",
             "libpulse": "libpulse.so.0", "epoxy": "libepoxy.so.0", "wayland-client": "libwayland-client.so.0",
             "wayland-protocols": None}  # only descriptions, no library
 
@@ -245,8 +252,13 @@ class Libraries(unittest.TestCase):
                 _, parts = notices.about(Path(plugin))
                 self.assertTrue(parts)
                 self.assertLessEqual(set(parts), packages.keys())
-        self.assertEqual(notices.about(Path("libgstlibav.so"))[1],
-                         ["Library gst-libav-1.28.9", "Library ffmpeg-8.1.2"])
+        self.assertEqual(notices.about(Path("libgstlibav.so"))[1], ["Library gst-libav-1.28.9"])
+        self.assertEqual(packages["Library libass-0.17.5"][1], "ISC")
+        self.assertEqual(packages["Library libunibreak-8.0.1"][1], "Zlib")
+        for name in notices.FFMPEG:
+            self.assertEqual(notices.about(Path(name))[1], ["Library ffmpeg-8.1.2"])
+        with self.assertRaisesRegex(SystemExit, "libavcodec.so.62.*not in PARTS"):
+            notices.about(Path("libavcodec.so.62"))
         with self.assertRaisesRegex(SystemExit, "libgstnew.so.*not in PARTS"):
             notices.about(Path("libgstnew.so"))
         decoders, = re.findall(r"--enable-decoder=(\S+)", (ROOT / PLAYER).read_text())
@@ -381,6 +393,17 @@ class Libraries(unittest.TestCase):
 
 
 class Names(unittest.TestCase):
+    def test_only_private_ffmpeg_exports_its_own_versioned_symbols(self):
+        codec = "libavcodec-lalia.so.62"
+        symbol = "avcodec_find_decoder_by_name"
+        private = symbol + "@@LALIA_LIBAVCODEC_62"
+        self.assertTrue(packing.allowed_export(codec, private))
+        self.assertTrue(packing.allowed_export(codec, "LALIA_LIBAVCODEC_62"))
+        for other in ("libavcodec.so.62", "libavutil-lalia.so.60", "libgstlibav.so"):
+            self.assertFalse(packing.allowed_export(other, private))
+        for other in (symbol, symbol + "@@LIBAVCODEC_62", "other@@LALIA_LIBAVCODEC_62"):
+            self.assertFalse(packing.allowed_export(codec, other))
+
     def test_mac_exports_do_not_replace_the_list_of_programs(self):
         with tempfile.TemporaryDirectory() as folder:
             app = Path(folder) / "Lalia.app"
@@ -450,7 +473,7 @@ class Names(unittest.TestCase):
     def test_only_windows_exports_all_four_diagnostics(self):
         logs = {"lalia_log_microphone", "lalia_log_voice", "lalia_log_other_notification",
                 "lalia_log_notification_setup"}
-        common = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_frame"}
+        common = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_frame", "lalia_film_subtitles"}
         self.assertIsNotNone(packing.SHOWN.fullmatch("lalia_take_frame"))
         with tempfile.TemporaryDirectory() as folder:
             dll = Path(folder) / "lalia_api.dll"

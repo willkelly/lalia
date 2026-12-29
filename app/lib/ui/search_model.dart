@@ -180,6 +180,12 @@ extension _Searching on UiState {
     // Only a deletion in a chat that is on the screen is known here. Any
     // other one shows when the hit is opened.
     if (before.core != core) {
+      final present = {for (final r in core.rows) (r.chat, r.eventId)};
+      final gone = {
+        for (final r in before.core.rows)
+          if (r.eventId != null && !present.contains((r.chat, r.eventId)))
+            (r.chat, r.eventId),
+      };
       final deleted = {
         for (final r in core.rows)
           if (r.gap == 'deleted') (r.chat, r.eventId),
@@ -187,9 +193,15 @@ extension _Searching on UiState {
       final hits = [
         for (final hit in next.hits)
           if (listed(hit.row.chat) &&
+              !gone.contains((hit.row.chat, hit.row.eventId)) &&
               !deleted.contains((hit.row.chat, hit.row.eventId)))
             hit,
       ];
+      // A vanished line could have been erased or have scrolled beyond a
+      // page boundary. Ask again, expiring any older answer in flight.
+      if (gone.isNotEmpty && (next.asking || hits.length != next.hits.length)) {
+        return _askAnew(effects, question, hits: hits, wanted: next._wanted);
+      }
       final ready = before.core.preparingChats.any(
         (chat) => !core.preparingChats.contains(chat),
       );

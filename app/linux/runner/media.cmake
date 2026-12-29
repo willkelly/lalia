@@ -1,11 +1,13 @@
 # The local player and the voice engine, with their checks.
-target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_MEDIA)
+target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_MEDIA LALIA_SUBTITLES)
 target_sources(${BINARY_NAME} PRIVATE
   "voice_channel.cc"
   "talk_portal.cc"
   "talk_portal_channel.cc"
   "app_sound_channel.cc"
   "../../player/player.cc"
+  "../../player/subtitles.cc"
+  "../../player/subtitle_text.cc"
   "player_channel.cc"
   "video_frame.cc"
   "video_draw.cc"
@@ -35,6 +37,21 @@ add_dependencies(${BINARY_NAME} idle_inhibit)
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-audio-1.0
   gstreamer-pbutils-1.0 gstreamer-tag-1.0)
 pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+pkg_check_modules(TEXT REQUIRED IMPORTED_TARGET libass=0.17.5 libunibreak=8.0.1 libavcodec libavutil
+  fontconfig freetype2 fribidi harfbuzz)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::TEXT)
+add_executable(subtitle_text_check EXCLUDE_FROM_ALL
+  ../../player/subtitle_text_test.cc ../../player/subtitle_text.cc)
+apply_standard_settings(subtitle_text_check)
+target_link_libraries(subtitle_text_check PRIVATE PkgConfig::GST PkgConfig::TEXT)
+add_executable(subtitle_layer_check EXCLUDE_FROM_ALL
+  ../../player/subtitles_test.cc ../../player/subtitles.cc ../../player/subtitle_text.cc)
+apply_standard_settings(subtitle_layer_check)
+target_link_libraries(subtitle_layer_check PRIVATE PkgConfig::GST PkgConfig::TEXT)
+add_custom_target(check_subtitle_text
+  COMMAND subtitle_text_check "${CMAKE_CURRENT_SOURCE_DIR}/../../fonts"
+  COMMAND subtitle_layer_check "${CMAKE_CURRENT_SOURCE_DIR}/../../fonts"
+  DEPENDS subtitle_text_check subtitle_layer_check)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GST PkgConfig::EPOXY)
 add_executable(video_frame_check EXCLUDE_FROM_ALL video_frame_test.cc video_frame.cc)
 apply_standard_settings(video_frame_check)
@@ -185,7 +202,7 @@ if(DEFINED ENV{GUIX_ENVIRONMENT})
   set_property(TARGET ${BINARY_NAME} APPEND PROPERTY INSTALL_RPATH
                ${GST_LIBRARY_DIRS} ${EPOXY_LIBRARY_DIRS} ${APM_LIBRARY_DIRS} ${RNNOISE_LIBRARY_DIRS}
                ${OPUS_LIBRARY_DIRS} ${PULSE_LIBRARY_DIRS}
-               ${WAYLAND_LIBRARY_DIRS} ${BAND_LIBRARY_DIRS})
+               ${WAYLAND_LIBRARY_DIRS} ${BAND_LIBRARY_DIRS} ${TEXT_LIBRARY_DIRS})
   if(NOT plugin_files)
     foreach(plugin IN LISTS plugins)
       set(module "$ENV{GUIX_ENVIRONMENT}/lib/gstreamer-1.0/${plugin}")
