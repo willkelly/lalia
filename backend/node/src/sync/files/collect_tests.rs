@@ -296,7 +296,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
         .unwrap()
         .key;
     let mut film = node
-        .film_when_here(&key)
+        .film_when_here(&key, 1)
         .await
         .unwrap()
         .expect("film opens");
@@ -398,7 +398,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
     .await
     .unwrap();
     let mut film = node
-        .film_when_here(&key)
+        .film_when_here(&key, 1)
         .await
         .unwrap()
         .expect("film opens");

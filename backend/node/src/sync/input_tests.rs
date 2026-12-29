@@ -282,8 +282,8 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
             "signed {id}"
         );
     }
-    // Queue a rebuild before a counted press in the same turn. A moved
-    // history takes precedence over the rate limit and does not sign.
+    // Queue a rebuild before a counted press in the same turn. An
+    // incomplete history takes precedence over the rate limit.
     let caller = node.clone();
     let queued = current.clone();
     let answer = node
@@ -311,6 +311,317 @@ async fn queued_clicks_survive_the_caller_but_not_revocation() {
     assert_eq!(
         current.click("31".into(), Start).await.unwrap(),
         Refused(CommandRefusal::NoAccess)
+    );
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn list_cleanup_and_save_need_two_places_in_the_minute() {
+    use super::app_writer::{AppAction, AppRefuse, Limits};
+    use crate::CommandOutcome::{Done, Refused};
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(&dir.path().join("store.db")).await;
+    node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+        .await
+        .unwrap();
+    let chat = node
+        .trust()
+        .unwrap()
+        .roster()
+        .audience_ids()
+        .into_iter()
+        .find(|a| a.is_channel_id())
+        .unwrap();
+    let package = [[7; 32].as_slice(), b"list"].concat();
+    let install = |limits| {
+        node.watch_access()
+            .unwrap()
+            .grant_limited(chat, package.clone(), 1, limits)
+            .unwrap()
+    };
+    let initial = install(Limits::DEFAULT);
+    let (_, root) = initial
+        .click_at(initial.reading().unwrap(), "start".into(), AppAction::Start)
+        .await
+        .unwrap();
+    let root = root.unwrap();
+    let first = initial.used_bytes();
+    assert!(matches!(
+        initial
+            .click("sample".into(), AppAction::Start)
+            .await
+            .unwrap(),
+        Done {
+            replayed: false,
+            ..
+        }
+    ));
+    let unit = initial.used_bytes() - first;
+    for title in ["first", "second"] {
+        let rename = AppAction::rename(root, title.repeat(40)).unwrap();
+        assert!(matches!(
+            initial.click(title.into(), rename).await.unwrap(),
+            Done {
+                replayed: false,
+                ..
+            }
+        ));
+    }
+    initial.revoke().unwrap();
+    let used = || node.app_space(chat, &package, false).unwrap().0;
+    let ids = || {
+        node.observe_snapshot()
+            .unwrap()
+            .accepted_ids(chat, 300)
+            .unwrap()
+    };
+    let limited = Refused(CommandRefusal::Feature(AppRefuse::Limited));
+    for filled in [119, 118] {
+        // Enter the cleanup band with room in bytes for both commands.
+        let limit = used() + 130 * unit;
+        let grant = install(Limits { bytes: limit });
+        for i in 0..filled {
+            let result = grant
+                .click(format!("start-{filled}-{i}"), AppAction::Start)
+                .await
+                .unwrap();
+            assert!(matches!(
+                result,
+                Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+        }
+        let before = ids();
+        let bytes = used();
+        assert!(bytes >= limit - limit / 5 && bytes < limit);
+        let reading = grant.reading().unwrap();
+        let action = AppAction::rename(root, "Sunday".into()).unwrap();
+        let save = || grant.save_list(reading, format!("save-{filled}"), action.clone());
+        let (answer, _) = save().await.unwrap();
+        assert!(matches!(
+            answer.outcome,
+            Done {
+                replayed: false,
+                ..
+            }
+        ));
+        let after = ids();
+        let removed = before.iter().filter(|id| !after.contains(id)).count();
+        if filled == 119 {
+            assert!(!answer.cleaned);
+            assert_eq!(removed, 0);
+            assert_eq!(after.len(), before.len() + 1);
+            assert!(used() > bytes);
+        } else {
+            // The first press made another title disposable.
+            assert!(answer.cleaned);
+            assert_eq!(removed, 2);
+            assert_eq!(after.len(), before.len());
+        }
+        let (replay, _) = save().await.unwrap();
+        assert!(!replay.cleaned);
+        assert!(matches!(replay.outcome, Done { replayed: true, .. }));
+        assert_eq!(ids(), after);
+        assert_eq!(
+            grant.click("over".into(), AppAction::Start).await.unwrap(),
+            limited
+        );
+        assert_eq!(grant.used_bytes(), used());
+        grant.revoke().unwrap();
+    }
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_list_cleanup_requires_the_same_history_and_permission() {
+    use super::app_writer::{AppAction, AppRefuse, AppValue, Limits};
+    use crate::CommandOutcome::{Done, Refused};
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = open(&dir.path().join("store.db")).await;
+    node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+        .await
+        .unwrap();
+    let chat = node
+        .trust()
+        .unwrap()
+        .roster()
+        .audience_ids()
+        .into_iter()
+        .find(|a| a.is_channel_id())
+        .unwrap();
+    let package = [[7; 32].as_slice(), b"list"].concat();
+    let install = |limits| {
+        node.watch_access()
+            .unwrap()
+            .grant_limited(chat, package.clone(), 1, limits)
+            .unwrap()
+    };
+    let grant = install(Limits::DEFAULT);
+    let (_, start) = grant
+        .click_at(
+            grant.reading().unwrap(),
+            "start".into(),
+            AppAction::NamedStart("Picnic".into()),
+        )
+        .await
+        .unwrap();
+    let root = start.unwrap();
+    let rename = move |s: &str| AppAction::rename(root, s.into()).unwrap();
+    for id in ["first", "second"] {
+        assert!(matches!(
+            grant.click(id.into(), rename(id)).await.unwrap(),
+            Done {
+                replayed: false,
+                ..
+            }
+        ));
+    }
+    // Leave room for four saves while inside the 80% band.
+    for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        let add = AppAction::Apply {
+            root,
+            target: None,
+            kind: 1,
+            value: AppValue::Text(id.repeat(900)),
+        };
+        assert!(matches!(
+            grant.click(id.into(), add).await.unwrap(),
+            Done {
+                replayed: false,
+                ..
+            }
+        ));
+    }
+    let used = grant.used_bytes();
+    grant.revoke().unwrap();
+    let grant = install(Limits {
+        bytes: used + used / 4,
+    });
+    let reading = grant.reading().unwrap();
+    let ids = || {
+        node.observe_snapshot()
+            .unwrap()
+            .accepted_ids(chat, 32)
+            .unwrap()
+    };
+    let originals = ids();
+    // One short losing title costs more to erase than it frees.
+    let (small, _) = grant
+        .save_list(reading, "small".into(), rename("Friday"))
+        .await
+        .unwrap();
+    assert!(!small.cleaned);
+    assert!(matches!(
+        small.outcome,
+        Done {
+            replayed: false,
+            ..
+        }
+    ));
+    let first = ids();
+    assert_eq!(first.len(), originals.len() + 1);
+    assert!(originals.iter().all(|id| first.contains(id)));
+    // Two losing titles would free space, but even the first root is
+    // over this scan's evidence bound. Keep both and save normally.
+    let (bounded, _) = grant
+        .save_list_with(reading, "bound".into(), rename("Thursday"), 0)
+        .await
+        .unwrap();
+    assert!(!bounded.cleaned);
+    assert!(matches!(
+        bounded.outcome,
+        Done {
+            replayed: false,
+            ..
+        }
+    ));
+    let prior = ids();
+    assert_eq!(prior.len(), first.len() + 1);
+    assert!(first.iter().all(|id| prior.contains(id)));
+    let queued = grant.clone();
+    node.tasks
+        .node(async move {
+            // Both requests enter the queue in the same turn on the node
+            // thread. The first changes the winner after the second's scan.
+            let (winner, stale) = tokio::join!(
+                biased;
+                queued.click("winner".into(), rename("Sunday")),
+                queued.save_list(reading, "stale".into(), rename("Saturday")),
+            );
+            assert!(matches!(
+                winner.unwrap(),
+                Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+            let (save, _) = stale.unwrap();
+            assert!(!save.cleaned);
+            assert!(matches!(
+                save.outcome,
+                Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+
+            let mut late = pin!(queued.save_list(reading, "late".into(), rename("Monday")));
+            assert!(
+                poll_fn(|cx| Poll::Ready(late.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            queued.cancel_pending().unwrap();
+            let (save, _) = late.await.unwrap();
+            assert!(!save.cleaned);
+            assert_eq!(save.outcome, Refused(CommandRefusal::NoAccess));
+        })
+        .await
+        .unwrap();
+    let before = ids();
+    assert_eq!(before.len(), prior.len() + 2);
+    assert!(prior.iter().all(|id| before.contains(id)));
+    assert_eq!(
+        node.app_space(chat, &package, false).unwrap().0,
+        grant.used_bytes()
+    );
+    grant.revoke().unwrap();
+    let grant = install(Limits { bytes: 1 });
+    let (partial, _) = grant
+        .save_list(grant.reading().unwrap(), "fresh".into(), rename("July"))
+        .await
+        .unwrap();
+    assert!(partial.cleaned);
+    assert_eq!(
+        partial.outcome,
+        Refused(CommandRefusal::Feature(AppRefuse::Full))
+    );
+    let after = ids();
+    assert_eq!(after.len(), before.len() - 4);
+    assert_eq!(before.iter().filter(|id| !after.contains(id)).count(), 5);
+    let view = node.app_lists(chat);
+    let lists = view
+        .select(
+            view.revision().unwrap(),
+            app_reader::Selection {
+                package: package.clone(),
+                format: 1,
+                named: true,
+                open: Some(root),
+                after: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lists.title.as_deref(), Some("Saturday"));
+    assert_eq!(
+        node.app_space(chat, &package, false).unwrap().0,
+        grant.used_bytes()
     );
     node.shutdown().await.unwrap();
 }

@@ -25,6 +25,7 @@ pub struct AppCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAction {
     Start,
+    NamedStart(String),
     Erase(Vec<Root>),
     Apply {
         root: Root,
@@ -32,6 +33,32 @@ pub enum AppAction {
         target: Option<Box<Root>>,
         value: AppValue,
     },
+}
+
+impl AppAction {
+    /// Reserved only by a package using the named interface.
+    pub const RENAME: u32 = u32::MAX;
+
+    pub fn starts(&self) -> bool {
+        matches!(self, Self::Start | Self::NamedStart(_))
+    }
+
+    pub fn valid_title(name: &str) -> bool {
+        name.len() <= 256
+            && !name.trim().is_empty()
+            && !name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    }
+
+    pub fn rename(root: Root, name: String) -> Option<Self> {
+        Self::valid_title(&name).then_some(Self::Apply {
+            root,
+            kind: Self::RENAME,
+            target: None,
+            value: AppValue::Text(name),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +124,12 @@ impl AppCommand {
     /// Check the final encoding before accepting text. A reference, the
     /// array around it and the text header all share the same byte budget.
     pub fn body(&self) -> Result<Vec<u8>, AppRefuse> {
+        if let AppAction::NamedStart(name) = &self.action {
+            if !AppAction::valid_title(name) {
+                return Err(AppRefuse::Invalid);
+            }
+            return encode(name).map_err(|_| AppRefuse::Invalid);
+        }
         if let AppAction::Erase(ids) = &self.action {
             return lalia_proto::sync_gate::Erase::new(ids.iter().map(|r| (r.device, r.event)))
                 .map(|_| Vec::new())
@@ -130,7 +163,7 @@ impl AppCommand {
 
     fn payload(&self, stamp_ms: i64) -> Result<Vec<u8>, AppRefuse> {
         let (root, kind) = match self.action {
-            AppAction::Start => (None, 0),
+            AppAction::Start | AppAction::NamedStart(_) => (None, 0),
             AppAction::Erase(ref ids) => (Some(*ids.first().ok_or(AppRefuse::Invalid)?), 0),
             AppAction::Apply { root, kind, .. } => (Some(root), kind),
         };
@@ -249,9 +282,11 @@ impl FeatureDef for AppFeature {
 
     fn command_target(cmd: &AppCommand) -> CommandTarget {
         match cmd.action {
-            AppAction::Start | AppAction::Erase(_) => CommandTarget::New {
-                draft_scope: vec![],
-            },
+            AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_) => {
+                CommandTarget::New {
+                    draft_scope: vec![],
+                }
+            }
             AppAction::Apply { root, .. } => {
                 CommandTarget::NewOn(default_item_key(root.device, root.event))
             }
@@ -271,7 +306,7 @@ impl FeatureDef for AppFeature {
 
     fn command_originals(cmd: &AppCommand) -> Vec<Root> {
         match &cmd.action {
-            AppAction::Start | AppAction::Erase(_) => vec![],
+            AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_) => vec![],
             AppAction::Apply { root, target, .. } => std::iter::once(*root)
                 .chain(target.as_deref().copied())
                 .collect(),
@@ -294,7 +329,7 @@ impl FeatureDef for AppFeature {
                     && op.format == cmd.format && op.body.len() <= BODY_LIMIT)
         };
         match (&cmd.action, now, context.originals.as_slice()) {
-            (AppAction::Start | AppAction::Erase(_), None, []) => {}
+            (AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_), None, []) => {}
             (AppAction::Apply { root, target, .. }, Some(_), [first, rest @ ..])
                 if belongs(first, None)
                     && match (target, rest) {

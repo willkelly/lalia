@@ -247,8 +247,8 @@ PACKAGE = Path("package.rs")
 BAD_HEADER = "open(&signed(&key, &bad, BODY)).is_err()"
 PACKAGES = [
     ("comment", PACKAGE, "publisher.matches(' ').count() != 1", "false", BAD_HEADER),
-    ("another-interface", PACKAGE, "line()? != interface", "line()? == \"\"", BAD_HEADER),
-    ("more-rights", PACKAGE, "line()? != rights", "line()? == \"\"", BAD_HEADER),
+    ("another-interface", PACKAGE, "name == interface && request == rights", "request == rights", BAD_HEADER),
+    ("more-rights", PACKAGE, "name == interface && request == rights", "name == interface", BAD_HEADER),
     ("unsafe-name", PACKAGE, " || b == b'-'", " || b == b'-' || b == b'/'", "header(&publisher, name, BODY)"),
     ("over-limit", PACKAGE, "if size > COMPONENT", "if size > MAX_LEN", "open(&signed(&key, &text, &body))"),
     ("oversized-armor", PACKAGE, "text.len() + length > METADATA", "length > METADATA", "open(&object).unwrap_err()"),

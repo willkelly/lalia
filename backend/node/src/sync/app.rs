@@ -39,6 +39,12 @@ pub struct Directory {
 }
 
 impl Directory {
+    /// Ordinary posts and progress updates leave the frame's authority
+    /// intact. A replacement roster or audience body invalidates it.
+    pub fn current_for(&self, access: &AccessWatch) -> bool {
+        Arc::ptr_eq(&self.trust, &access.trust.borrow())
+    }
+
     pub fn devices(&self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_ {
         let roster = self.trust.roster();
         roster
@@ -78,6 +84,12 @@ impl Directory {
 
     pub fn roster(&self) -> &RosterState {
         self.trust.roster()
+    }
+
+    /// Use the authority captured with this frame, including for channels
+    /// whose unread count is not available yet.
+    pub fn extension_can_read(&self, channel: Option<AudienceId>) -> bool {
+        super::app_writer::can_read(&self.trust, self.local, channel)
     }
 
     fn person(&self, a: AudienceId) -> Option<MemberId> {

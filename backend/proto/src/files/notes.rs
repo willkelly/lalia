@@ -82,9 +82,8 @@ impl Note {
     }
 }
 
-/// What the other side of one Link still has to hear: for each file the last
-/// thing said by each role, in the order of the files' first
-/// note. So it never holds more than the open questions of both sides.
+/// What the other side of one Link still has to hear: for each file the
+/// last note from each role, in the order those notes were queued.
 #[derive(Clone, Debug, Default)]
 pub struct Outbox {
     next: u64,
@@ -111,12 +110,21 @@ impl Outbox {
         old
     }
 
+    /// Withdraw a question before the writer takes it.
+    pub(super) fn drop_question(&mut self, file: FileId) {
+        self.drop_role(file, Role::Asks);
+    }
+
     /// Take back what is unsent of an answer.
     pub fn drop_answer(&mut self, file: FileId) {
         for role in [Role::Answers, Role::Disk] {
-            if let Some(place) = self.places.remove(&(file, role)) {
-                self.order.remove(&place);
-            }
+            self.drop_role(file, role);
+        }
+    }
+
+    fn drop_role(&mut self, file: FileId, role: Role) {
+        if let Some(place) = self.places.remove(&(file, role)) {
+            self.order.remove(&place);
         }
     }
 

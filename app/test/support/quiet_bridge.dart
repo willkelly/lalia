@@ -83,6 +83,8 @@ class QuietBridge extends Fake implements RustLibApi {
   /// Channels beside General, by their IDs.
   final channels = <String, String>{};
   final direct = <String>{};
+  final people = <NetworkNameDto>[];
+  final privatePartners = <String, String>{};
   final archived = <String>{};
   final _windows = StreamController<(BigInt, List<WindowRequestDto>)>();
   late final _shown = StreamIterator(_windows.stream);
@@ -165,6 +167,7 @@ class QuietBridge extends Fake implements RustLibApi {
               idHex: id,
               name: name,
               kind: direct.contains(id) ? 'dm' : 'channel',
+              personHex: privatePartners[id],
               archived: archived.contains(id),
               unreadCount: 0,
               status: _ready,
@@ -192,6 +195,7 @@ class QuietBridge extends Fake implements RustLibApi {
             memberIdHex: '03' * 32,
             active: true,
           ),
+          ...people,
         ],
         routes: const [],
       ),

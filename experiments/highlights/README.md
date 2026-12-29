@@ -9,6 +9,9 @@ The session table and
 `tests/session.rs` cover whole-message marks, including edits, scrolling,
 revocation and a worker stopping while a result is pending.
 
+For a first Rust extension, start with the [shared list](kit/README.md).
+The handwritten components here also serve as compatibility fixtures.
+
 From the repository root use Rust 1.98.1, Python 3.11+ and on Linux the
 libraries in `manifest.scm`. Windows needs Visual Studio with C++; macOS
 needs Xcode. Use `python` for `python3` on Windows. The script selects

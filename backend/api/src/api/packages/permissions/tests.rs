@@ -1,0 +1,231 @@
+use super::*;
+use crate::api::extension_window::ExtensionSourcesDto as Grant;
+use lalia_release::package::{Interface, Sources};
+
+fn directory(request: Sources) -> Details {
+    Details {
+        interface: Interface::Directory(request),
+        name: "directory".into(),
+        publisher: "Mina".into(),
+        package: [b"publisher".as_slice(), b"directory"].concat(),
+        component_bytes: 7,
+        pane: Some("home".into()),
+        pin: [7; 32],
+    }
+}
+
+fn choices(grant: Grant) -> Choices {
+    Choices {
+        chat: None,
+        rights: Rights {
+            sources: Some(grant),
+            ..Rights::default()
+        },
+        space_bytes: 0,
+        on: true,
+    }
+}
+
+#[test]
+fn directory_grants_require_their_own_names_and_signed_request() {
+    for request in [
+        Sources::People { presence: true },
+        Sources::Channels { unread: true },
+        Sources::Both {
+            presence: false,
+            unread: true,
+        },
+        Sources::Both {
+            presence: true,
+            unread: false,
+        },
+        Sources::Both {
+            presence: true,
+            unread: true,
+        },
+    ] {
+        let copy = directory(request);
+        for mask in 0..16 {
+            let grant = Grant {
+                people: mask & 1 != 0,
+                presence: mask & 2 != 0,
+                channels: mask & 4 != 0,
+                unread: mask & 8 != 0,
+            };
+            let allowed = match request {
+                Sources::People { .. } => matches!(mask, 1 | 3),
+                Sources::Channels { .. } => matches!(mask, 4 | 12),
+                Sources::Both {
+                    presence: false, ..
+                } => matches!(mask, 1 | 4 | 5 | 12 | 13),
+                Sources::Both { unread: false, .. } => matches!(mask, 1 | 3 | 4 | 5 | 7),
+                Sources::Both { .. } => matches!(mask, 1 | 3 | 4 | 5 | 7 | 12 | 13 | 15),
+            };
+            let mut selected = choices(grant);
+            assert_eq!(selected.check(&copy).is_ok(), allowed, "{request:?} {mask}");
+            selected.on = false;
+            assert_eq!(selected.check(&copy).is_ok(), allowed || mask == 0);
+        }
+        let selected = choices(request.into());
+        for interface in [
+            Interface::Drawing,
+            Interface::Reducing,
+            Interface::Named { clean_list: true },
+            Interface::Highlight,
+        ] {
+            assert!(
+                selected
+                    .check(&Details {
+                        interface,
+                        ..copy.clone()
+                    })
+                    .is_err()
+            );
+        }
+        for rights in [
+            Rights {
+                read: true,
+                ..selected.rights
+            },
+            Rights {
+                mark: true,
+                ..selected.rights
+            },
+            Rights {
+                pane: true,
+                ..selected.rights
+            },
+        ] {
+            assert!(Choices { rights, ..selected }.check(&copy).is_err());
+        }
+        assert!(
+            Choices {
+                space_bytes: MB,
+                ..selected
+            }
+            .check(&copy)
+            .is_err()
+        );
+        assert!(
+            Choices {
+                chat: Some(AudienceId::from_bytes([0; 32])),
+                ..selected
+            }
+            .check(&copy)
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn directory_permissions_are_local_and_loss_clears_both_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(&dir.path().join("library")).unwrap();
+    let network = NetworkId::from_bytes([1; 32]);
+    let device = DeviceId::from_bytes([2; 32]);
+    let request = Sources::Both {
+        presence: true,
+        unread: true,
+    };
+    let copy = directory(request);
+    let mut selected = choices(request.into());
+    selected.rights.sources.as_mut().unwrap().unread = false;
+    let record = Saved::new(network, device, &copy, selected).unwrap();
+    library.save(&copy, &record).unwrap();
+    let saved = || library.saved(network, device, &copy).unwrap();
+    assert_eq!(saved().choices, selected);
+    assert!(
+        library
+            .saved(NetworkId::from_bytes([3; 32]), device, &copy)
+            .is_none()
+    );
+    assert!(
+        library
+            .saved(network, DeviceId::from_bytes([4; 32]), &copy)
+            .is_none()
+    );
+    let other = Details {
+        pin: [9; 32],
+        ..copy.clone()
+    };
+    assert!(library.saved(network, device, &other).is_none());
+    record.switch(&library, &copy, false, None).unwrap();
+    assert_eq!(
+        saved().choices,
+        Choices {
+            on: false,
+            ..selected
+        }
+    );
+    record.switch(&library, &copy, true, None).unwrap();
+    record
+        .switch(&library, &copy, false, Some(Reason::AccessLost))
+        .unwrap();
+    let lost = saved();
+    assert_eq!(lost.reason, Some(Reason::AccessLost));
+    assert!(!lost.choices.on);
+    assert_eq!(lost.choices.rights.sources, Some(Grant::default()));
+    assert!(record.switch(&library, &copy, true, None).is_err());
+}
+
+#[test]
+fn shorter_source_grants_default_to_denied_and_keep_their_bytes() {
+    for (bytes, expected) in [
+        (vec![0x80], Grant::default()),
+        (
+            vec![0x81, 0xf5],
+            Grant {
+                people: true,
+                ..Default::default()
+            },
+        ),
+        (
+            vec![0x83, 0xf4, 0xf4, 0xf5],
+            Grant {
+                channels: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let grant: Grant = decode_cbor(&bytes).unwrap();
+        assert_eq!(grant, expected);
+        assert_eq!(encode_cbor(&grant).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn existing_channel_grants_keep_their_exact_encoding() {
+    #[derive(Encode)]
+    struct Original {
+        #[n(0)]
+        chat: AudienceId,
+        #[n(1)]
+        rights: (bool, bool, bool),
+        #[n(4)]
+        on: bool,
+        #[n(5)]
+        space_bytes: u64,
+    }
+    let chat = AudienceId::from_bytes([0; 32]);
+    for (read, mark, pane) in [(true, true, false), (false, false, true)] {
+        let old = encode_cbor(&Original {
+            chat,
+            rights: (read, mark, pane),
+            on: true,
+            space_bytes: MB,
+        })
+        .unwrap();
+        let current: Choices = decode_cbor(&old).unwrap();
+        assert_eq!(current.chat, Some(chat));
+        assert_eq!(
+            current.rights,
+            Rights {
+                read,
+                mark,
+                pane,
+                sources: None
+            }
+        );
+        assert_eq!(encode_cbor(&current).unwrap(), old);
+    }
+}

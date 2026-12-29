@@ -100,7 +100,14 @@ class Libraries(unittest.TestCase):
             self.assertEqual(packing.mac_entitlements(library, "arm64"), {})
 
     def test_mac_runner_needs_frameworks_in_each_slice_with_rpath_loads(self):
-        check = self.mac_player().check_runner_rpaths
+        player = self.mac_player()
+        check = player.check_runner_rpaths
+        tag = "libgsttag-1.0.0.dylib"
+        for prefix in ("@rpath/", player.FROM_RUNNER, "/sdk/lib/"):
+            self.assertEqual(player.dependency(prefix + tag, "Lalia", player.FROM_RUNNER, {"/sdk/lib"}), tag)
+        for name in ("libgsttag-1x0.0.dylib", "libgsttag-1.1.0.dylib", "libgstriff-1.0.0.dylib"):
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "unexpected load path"):
+                player.dependency("@rpath/" + name, "Lalia", player.FROM_RUNNER, set())
         core = ("LC_LOAD_DYLIB", "@rpath/liblalia_api.dylib")
         frameworks = ("LC_RPATH", "@executable_path/../Frameworks")
         swift = ("LC_RPATH", "/usr/lib/swift")
@@ -361,6 +368,11 @@ class Libraries(unittest.TestCase):
                 words = [w for w in words.split() if w not in ("REQUIRED", "IMPORTED_TARGET", "QUIET", "STATIC", "GLOBAL")]
                 asked |= {re.split("[<>=]", w)[0] for w in (words[1:2] if call == "pkg_get_variable" else words[1:])}
         self.assertEqual(asked, set(BROUGHT), "say in BROUGHT who brings it, and let that one build it")
+        # The plug-ins can bring some of the runner's own links transitively.
+        # Check the initial list too, before following their dependencies.
+        libs, = re.findall(r"todo=\(libgst\{([^}]+)\}-1\.0\.so\.0\)", (ROOT / PLAYER).read_text())
+        self.assertEqual({f"gstreamer-{name}-1.0" for name in libs.split(",")},
+                         {name for name in asked if name.startswith("gstreamer-")})
         for name, (file, text) in BROUGHT.items():
             self.assertIn(text, (ROOT / file).read_text(), name)
         self.assertEqual({name for name, (file, _) in BROUGHT.items() if file == UBUNTU}, set(LEFT_OUT))

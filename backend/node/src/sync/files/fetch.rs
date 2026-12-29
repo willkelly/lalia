@@ -320,8 +320,7 @@ impl Files {
                 }
                 missing = pieces(&(size.saturating_sub(1)..size));
             }
-            let aim = |aims: &Aims| Some(aims.get(&fetch.file.hash)?.last()?.0);
-            let place = aim(&aims.borrow_and_update()).unwrap_or(0);
+            let place = aims.borrow_and_update().place(fetch.file.hash).unwrap_or(0);
             let run = next_run(&missing, place).unwrap_or(0..u64::MAX);
             let rest = &missing - &ChunkRanges::bytes(run.clone());
             // The giver is done with a request long before its bytes are here. So
@@ -334,7 +333,7 @@ impl Files {
             });
             let request = request.build(hash);
             let mut stream = store.remote().execute_get(conn.clone(), request).stream();
-            self.requested(fetch.link.peer, run.start);
+            self.requested(fetch.link.peer, fetch.file.hash, run.start);
             let mut at = run.start;
             let mut permitted = at;
             loop {
@@ -342,7 +341,7 @@ impl Files {
                     biased;
                     // The sender lives in `self`.
                     _ = aims.changed() => {
-                        let place = aim(&aims.borrow_and_update());
+                        let place = aims.borrow_and_update().place(fetch.file.hash);
                         missing = &missing - &pieces(&(run.start..at));
                         if place.is_some_and(|place| is_elsewhere(&missing, place, at)) {
                             break;

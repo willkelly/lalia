@@ -406,7 +406,7 @@ impl State {
         let trust = read.trust();
         self.app_grant.observe(trust, self.local);
         self.extension_read
-            .take_if(|(chat, _)| !trust.rights(self.local, *chat).reads);
+            .take_if(|(chat, _)| !app_writer::can_read(trust, self.local, *chat));
         let roster = trust.roster();
         if roster_changed {
             self.meetings.retain(roster, self.local);

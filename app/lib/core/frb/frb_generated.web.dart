@@ -83,6 +83,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionCopyDto dco_decode_box_autoadd_extension_copy_dto(dynamic raw);
 
   @protected
+  ExtensionDestinationDto dco_decode_box_autoadd_extension_destination_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionDirectoryDto dco_decode_box_autoadd_extension_directory_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionDirectoryPressDto
+  dco_decode_box_autoadd_extension_directory_press_dto(dynamic raw);
+
+  @protected
   ExtensionDrawingDto dco_decode_box_autoadd_extension_drawing_dto(dynamic raw);
 
   @protected
@@ -107,7 +121,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionSourcesDto dco_decode_box_autoadd_extension_sources_dto(dynamic raw);
+
+  @protected
   ExtensionSpaceDto dco_decode_box_autoadd_extension_space_dto(dynamic raw);
+
+  @protected
+  ExtensionStartDto dco_decode_box_autoadd_extension_start_dto(dynamic raw);
 
   @protected
   ExtensionStopDto dco_decode_box_autoadd_extension_stop_dto(dynamic raw);
@@ -317,6 +337,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionDamageDto dco_decode_extension_damage_dto(dynamic raw);
 
   @protected
+  ExtensionDestinationDto dco_decode_extension_destination_dto(dynamic raw);
+
+  @protected
+  ExtensionDirectoryActionDto dco_decode_extension_directory_action_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionDirectoryDto dco_decode_extension_directory_dto(dynamic raw);
+
+  @protected
+  ExtensionDirectoryPressDto dco_decode_extension_directory_press_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionDiscardDto dco_decode_extension_discard_dto(dynamic raw);
 
   @protected
@@ -354,6 +390,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionSettingsDto dco_decode_extension_settings_dto(dynamic raw);
+
+  @protected
+  ExtensionSourcesDto dco_decode_extension_sources_dto(dynamic raw);
 
   @protected
   ExtensionSpaceDto dco_decode_extension_space_dto(dynamic raw);
@@ -516,6 +555,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DraftFileDto> dco_decode_list_draft_file_dto(dynamic raw);
+
+  @protected
+  List<ExtensionDestinationDto> dco_decode_list_extension_destination_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ExtensionLeafDto> dco_decode_list_extension_leaf_dto(dynamic raw);
@@ -714,6 +758,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionCopyDto? dco_decode_opt_box_autoadd_extension_copy_dto(dynamic raw);
 
   @protected
+  ExtensionDestinationDto? dco_decode_opt_box_autoadd_extension_destination_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionDirectoryDto? dco_decode_opt_box_autoadd_extension_directory_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionDrawingDto? dco_decode_opt_box_autoadd_extension_drawing_dto(
     dynamic raw,
   );
@@ -739,7 +793,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionSourcesDto? dco_decode_opt_box_autoadd_extension_sources_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionSpaceDto? dco_decode_opt_box_autoadd_extension_space_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionStartDto? dco_decode_opt_box_autoadd_extension_start_dto(
     dynamic raw,
   );
 
@@ -1135,6 +1199,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionDestinationDto sse_decode_box_autoadd_extension_destination_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryDto sse_decode_box_autoadd_extension_directory_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryPressDto
+  sse_decode_box_autoadd_extension_directory_press_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionDrawingDto sse_decode_box_autoadd_extension_drawing_dto(
     SseDeserializer deserializer,
   );
@@ -1165,7 +1245,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionSourcesDto sse_decode_box_autoadd_extension_sources_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionSpaceDto sse_decode_box_autoadd_extension_space_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionStartDto sse_decode_box_autoadd_extension_start_dto(
     SseDeserializer deserializer,
   );
 
@@ -1443,6 +1533,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionDestinationDto sse_decode_extension_destination_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryActionDto sse_decode_extension_directory_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryDto sse_decode_extension_directory_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryPressDto sse_decode_extension_directory_press_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionDiscardDto sse_decode_extension_discard_dto(
     SseDeserializer deserializer,
   );
@@ -1496,6 +1606,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionSettingsDto sse_decode_extension_settings_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionSourcesDto sse_decode_extension_sources_dto(
     SseDeserializer deserializer,
   );
 
@@ -1674,6 +1789,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<DraftFileDto> sse_decode_list_draft_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ExtensionDestinationDto> sse_decode_list_extension_destination_dto(
     SseDeserializer deserializer,
   );
 
@@ -1934,6 +2054,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionDestinationDto? sse_decode_opt_box_autoadd_extension_destination_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDirectoryDto? sse_decode_opt_box_autoadd_extension_directory_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionDrawingDto? sse_decode_opt_box_autoadd_extension_drawing_dto(
     SseDeserializer deserializer,
   );
@@ -1965,7 +2095,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionSourcesDto? sse_decode_opt_box_autoadd_extension_sources_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionSpaceDto? sse_decode_opt_box_autoadd_extension_space_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionStartDto? sse_decode_opt_box_autoadd_extension_start_dto(
     SseDeserializer deserializer,
   );
 
@@ -2456,6 +2596,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_extension_destination_dto(
+    ExtensionDestinationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_directory_dto(
+    ExtensionDirectoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_directory_press_dto(
+    ExtensionDirectoryPressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_extension_drawing_dto(
     ExtensionDrawingDto self,
     SseSerializer serializer,
@@ -2492,8 +2650,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_extension_sources_dto(
+    ExtensionSourcesDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_extension_space_dto(
     ExtensionSpaceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_start_dto(
+    ExtensionStartDto self,
     SseSerializer serializer,
   );
 
@@ -2870,6 +3040,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_destination_dto(
+    ExtensionDestinationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_directory_action_dto(
+    ExtensionDirectoryActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_directory_dto(
+    ExtensionDirectoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_directory_press_dto(
+    ExtensionDirectoryPressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_discard_dto(
     ExtensionDiscardDto self,
     SseSerializer serializer,
@@ -2944,6 +3138,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_settings_dto(
     ExtensionSettingsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_sources_dto(
+    ExtensionSourcesDto self,
     SseSerializer serializer,
   );
 
@@ -3157,6 +3357,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_draft_file_dto(
     List<DraftFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_extension_destination_dto(
+    List<ExtensionDestinationDto> self,
     SseSerializer serializer,
   );
 
@@ -3494,6 +3700,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_destination_dto(
+    ExtensionDestinationDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_directory_dto(
+    ExtensionDirectoryDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_drawing_dto(
     ExtensionDrawingDto? self,
     SseSerializer serializer,
@@ -3530,8 +3748,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_sources_dto(
+    ExtensionSourcesDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_space_dto(
     ExtensionSpaceDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_start_dto(
+    ExtensionStartDto? self,
     SseSerializer serializer,
   );
 

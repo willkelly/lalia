@@ -12,6 +12,7 @@ const BOTH: Rights = Rights {
     read: true,
     mark: true,
     pane: false,
+    sources: None,
 };
 
 fn profile(name: &str) -> String {

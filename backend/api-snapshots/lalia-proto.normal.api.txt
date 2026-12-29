@@ -433,6 +433,7 @@
   variant lalia_proto::files::Turn::First
   variant lalia_proto::files::Turn::Followed
   variant lalia_proto::files::Turn::House
+  variant lalia_proto::files::Turn::Waiting(std::cmp::Reverse<u32>)
   variant lalia_proto::files::Turn::Watched
   variant lalia_proto::folders::FoldersPayload::List { stamp_ms: i64, share: crate::chat::MessageRef, hash: crate::ids::BlobHash, size: u64, files: u64, bytes: u64, device: crate::ids::DeviceId }
   variant lalia_proto::folders::FoldersPayload::Share { stamp_ms: i64, name: String }

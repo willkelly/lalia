@@ -227,6 +227,7 @@ fn on_poll(wrong: bool) -> &'static [u8] {
 // before their targets or after another version has displaced them.
 #[derive(Clone, Copy)]
 pub enum ListWrite {
+    Title(&'static str),
     Add,
     Set(lalia_proto::app::Root),
     Remove(lalia_proto::app::Root),
@@ -244,19 +245,25 @@ pub struct AppWrite {
 impl AppWrite {
     pub(crate) fn payload(self) -> Payload {
         if let Some(list) = self.list {
-            let (kind, body) = match list {
-                ListWrite::Add => (1, encode(&"milk").unwrap()),
-                ListWrite::Set(add) => (2, encode(&(add, true)).unwrap()),
-                ListWrite::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap()),
+            let click = Some(lalia_proto::app::Cause::Click);
+            let (kind, body, cause) = match list {
+                ListWrite::Title(name) => {
+                    let kind = if self.root.is_some() { u32::MAX } else { 0 };
+                    (kind, encode(&name).unwrap(), None)
+                }
+                ListWrite::Add => (1, encode(&"milk").unwrap(), click),
+                ListWrite::Set(add) => (2, encode(&(add, true)).unwrap(), click),
+                ListWrite::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap(), click),
             };
+            assert!(kind == 0 || self.root.is_some());
             return encode(&lalia_proto::app::Operation {
                 stamp_ms: self.stamp,
                 package: &[[7; 32].as_slice(), b"a-1"].concat(),
                 format: 1,
                 kind,
                 body: &body,
-                root: Some(self.root.unwrap()),
-                cause: Some(lalia_proto::app::Cause::Click),
+                root: self.root,
+                cause,
             })
             .unwrap();
         }

@@ -25,6 +25,7 @@ const _incoming = IncomingExtension(
   poster: (name: 'Mira', device: '00a3cc9267001ee9023512fea31346ad'),
   allowed: true,
 );
+const _cleanup = 'It can also delete what it saved itself.';
 final _older = ExtensionCopy(
   name: _copy.name,
   publisher: _copy.publisher,
@@ -46,6 +47,81 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('directory permissions start off and follow their names', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(900, 800));
+    const request = ExtensionSources(
+      people: true,
+      presence: true,
+      channels: true,
+      unread: true,
+    );
+    final copy = ExtensionCopy(
+      name: 'directory',
+      publisher: _copy.publisher,
+      digest: _copy.digest,
+      bytes: _copy.bytes,
+      pane: 'extension:${'a' * 64}:directory:home',
+      sources: request,
+    );
+    store.dispatch(const OpenExtension());
+    store.dispatch(
+      ExtensionInspected(
+        _dialog(store).request,
+        IncomingExtension(copy, choices: request.review(null), allowed: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    ExtensionChoices selected() =>
+        (_dialog(store).page as IncomingExtension).choices!;
+    const people = 'Read people’s names in this network';
+    const presence = 'Also show who is online';
+    const channels = 'Read channel names in this network';
+    const unread = 'Also show unread counts';
+    expect(selected().sources, noSources);
+    expect(selected().valid, isTrue);
+    expect(selected().channel, isEmpty);
+    expect(selected().spaceMb, 0);
+    expect(find.textContaining(_cleanup), findsNothing);
+    expect(find.byType(DropdownButton<String>), findsNothing);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Install and turn on'),
+          )
+          .onPressed,
+      isNull,
+    );
+    for (final label in [presence, unread]) {
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.widgetWithText(CheckboxListTile, label),
+            )
+            .onChanged,
+        isNull,
+      );
+    }
+    for (final label in [people, presence, channels, unread]) {
+      await _press(tester, label);
+    }
+    expect(selected().sources, request);
+    expect(selected().pane || selected().read || selected().mark, isFalse);
+    await _press(tester, people);
+    expect(selected().sources, noSources.change(channels: true, unread: true));
+    await _press(tester, people);
+    expect(selected().sources!.presence, isFalse);
+    final old = selected().edit(on: true);
+    final replacement = request.change(unread: false).review(old);
+    expect(replacement.sources, noSources.change(people: true, channels: true));
+    expect(replacement.on_, isTrue);
+    await _press(tester, channels);
+    expect(selected().sources, noSources.change(people: true));
+    await _press(tester, 'Install and turn on');
+    expect(_dialog(store).page, isA<CheckingExtension>());
+  });
+
   testWidgets(
     'review, check and remove with the keyboard and a screen reader',
     (tester) async {
@@ -94,6 +170,7 @@ void main() {
       await see('looking', 'Reading the extension');
       inspect(_incoming);
       await see('reviewed', 'shared the extension');
+      expect(find.textContaining(_cleanup), findsNothing);
       expect(find.text('Show installed copy'), findsNothing);
       answer(ExtensionAction.showInstalled);
       expect(_dialog(store).page, same(_incoming));
@@ -222,6 +299,12 @@ void main() {
       );
       await _press(tester, 'Look again');
       expectLookup(null);
+      answer(ExtensionAction.newer);
+      await tester.pumpAndSettle();
+      expect(find.text('This extension needs a newer Lalia.'), findsOneWidget);
+      expect(find.text('Install and turn on'), findsNothing);
+      await _press(tester, 'Look again');
+      expectLookup(null);
       for (final (action, message) in [
         (
           ExtensionAction.workerMissing,
@@ -322,6 +405,26 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tapAt(const Offset(3, 3));
       await tester.pumpAndSettle();
+      expect(store.state.dialog, isNull);
+
+      // Before granting list access, the same review must explain cleanup
+      // without requiring a trip to Details or an initial save.
+      final list = ExtensionCopy(
+        name: 'picnic',
+        publisher: _copy.publisher,
+        digest: 'c' * 64,
+        bytes: 8405,
+        pane: 'extension:${'a' * 64}:picnic:home',
+      );
+      store.dispatch(const OpenExtension());
+      inspect(IncomingExtension(list, choices: noAccess, allowed: true));
+      await tester.pumpAndSettle();
+      final disclosure = find.textContaining(_cleanup);
+      expect(disclosure, findsOneWidget);
+      await tester.ensureVisible(disclosure);
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(disclosure).label, contains(_cleanup));
+      await _press(tester, 'Cancel');
       expect(store.state.dialog, isNull);
     },
   );

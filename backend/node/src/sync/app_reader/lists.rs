@@ -1,7 +1,9 @@
 //! The installed package's roots and one exact selection. A cursor here
 //! orders the choices by signed time, independently of SQLite's page ties.
 use super::*;
+use lalia_features::app::{AppAction, AppValue};
 use lalia_proto::chat::AuthorId;
+use lalia_proto::ids::EntryHash;
 
 const CHOICES: usize = 8;
 pub type Order = (i64, DeviceId, EventId);
@@ -9,6 +11,7 @@ pub type Order = (i64, DeviceId, EventId);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     pub id: Root,
+    pub title: Option<String>,
     pub author: AuthorId,
     pub stamp_ms: i64,
 }
@@ -16,6 +19,7 @@ pub struct Start {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Lists {
     pub selected: Preview,
+    pub title: Option<String>,
     pub choices: Vec<Start>,
     pub more: Option<Order>,
     /// A chosen Start, or the Start of the only changes here, is absent.
@@ -29,6 +33,8 @@ pub struct Lists {
 pub struct Selection {
     pub package: Vec<u8>,
     pub format: u32,
+    /// Only the named interface reserves Rename and interprets Start text.
+    pub named: bool,
     pub open: Option<Root>,
     pub after: Option<Order>,
 }
@@ -79,7 +85,7 @@ impl Read {
 
 impl Applied {
     fn update(self) -> Update {
-        let lists = self.found.clone().finish(self.want.open);
+        let lists = self.found.clone().finish(&self.want);
         (lists, Some(Arc::new(self)))
     }
 }
@@ -88,6 +94,7 @@ impl Lists {
     fn unavailable(selected: Preview) -> Self {
         Self {
             selected,
+            title: None,
             choices: vec![],
             waiting: false,
             more: None,
@@ -258,7 +265,14 @@ impl<T: Send + 'static> View<T> {
                                     scan.extend(chat, active, want, found, nr, pending.at.through)?
                                 }
                                 Walk::Signed(from) => {
-                                    scan.pages(chat, active, from, true, |op| found.add(want, op))?
+                                    scan.pages(chat, active, from, true, |op| {
+                                        if found.titles_only {
+                                            found.rename(want, &op);
+                                            true
+                                        } else {
+                                            found.add(want, op)
+                                        }
+                                    })?
                                 }
                             };
                             if !matches!(batch, Batch::Incomplete)
@@ -280,7 +294,22 @@ impl<T: Send + 'static> View<T> {
                     check()?;
                     let changes = std::mem::take(&mut found.chunk);
                     let result = match batch {
-                        Some(Batch::Complete) => Ok(pending.update()),
+                        Some(Batch::Complete) if found.new_choices => {
+                            // A rename may have arrived before its Start, even
+                            // before this incremental read. Revisit just the
+                            // names, retaining at most one per visible root.
+                            found.new_choices = false;
+                            found.titles_only = true;
+                            walk = Walk::Signed(None);
+                            if changes.is_empty() {
+                                continue;
+                            }
+                            Err(Box::new(Resume { pending, walk }))
+                        }
+                        Some(Batch::Complete) => {
+                            found.titles_only = false;
+                            Ok(pending.update())
+                        }
                         Some(Batch::Next(next)) if changes.is_empty() => {
                             walk = next;
                             continue;
@@ -333,6 +362,8 @@ impl Scan<'_> {
                 && op.id == id
                 && op.item.root == want.open
                 && want.accepts(&op)
+                // A reference cannot turn a native title into a guest item.
+                && !(want.named && op.item.kind == AppAction::RENAME)
             {
                 targets.push(op);
             }
@@ -412,6 +443,9 @@ struct Found {
     target: Option<Target>,
     chunk: Vec<Operation>,
     starts: BTreeMap<Order, Start>,
+    renames: BTreeMap<(DeviceId, EventId, EntryHash), (Order, String)>,
+    new_choices: bool,
+    titles_only: bool,
     more: bool,
     root: Option<Box<Operation>>,
     children: Children,
@@ -426,7 +460,31 @@ impl Selection {
     }
 }
 
+fn title(op: &Operation) -> Option<String> {
+    let (None, AppValue::Text(text)) = AppValue::read(op.item.body.as_ref()?.as_slice())? else {
+        return None;
+    };
+    AppAction::valid_title(&text).then_some(text)
+}
+
 impl Found {
+    fn rename(&mut self, want: &Selection, op: &Operation) {
+        if op.item.kind != AppAction::RENAME || !want.accepts(op) {
+            return;
+        }
+        let Some(root) = op.item.root else { return };
+        if Some(root) != want.open && !self.starts.values().any(|s| s.id == root) {
+            return;
+        }
+        let key = (root.device, root.event, root.hash);
+        let order = (op.item.stamp_ms, op.id.device, op.id.event);
+        if self.renames.get(&key).is_none_or(|(old, _)| *old < order)
+            && let Some(name) = title(op)
+        {
+            self.renames.insert(key, (order, name));
+        }
+    }
+
     fn add(&mut self, want: &Selection, op: Operation) -> bool {
         let item = &op.item;
         if !want.accepts(&op) {
@@ -434,6 +492,10 @@ impl Found {
         }
         if let Some(root) = item.root {
             self.changes = true;
+            if want.named && item.kind == AppAction::RENAME {
+                self.rename(want, &op);
+                return true;
+            }
             if Some(root) == want.open {
                 if self.target.is_some() {
                     self.chunk.push(op);
@@ -449,24 +511,46 @@ impl Found {
             if want.after.is_none_or(|after| order > after) {
                 let start = Start {
                     id: op.id,
+                    title: if want.named { title(&op) } else { None },
                     author: item.author,
                     stamp_ms: item.stamp_ms,
                 };
                 if self.starts.insert(order, start).is_some() {
                     return false;
                 }
+                let mut visible = true;
                 if self.starts.len() > CHOICES {
                     self.more = true;
-                    self.starts.pop_last();
+                    let (_, last) = self.starts.pop_last().unwrap();
+                    let id = last.id;
+                    visible = id != op.id;
+                    self.renames.remove(&(id.device, id.event, id.hash));
                 }
+                self.new_choices |= want.named && visible;
             }
         }
         true
     }
 
-    fn finish(self, open: Option<Root>) -> Lists {
+    fn finish(mut self, want: &Selection) -> Lists {
+        let open = want.open;
+        let rename = |id: Root| {
+            self.renames
+                .get(&(id.device, id.event, id.hash))
+                .map(|(_, s)| s.clone())
+        };
+        for start in self.starts.values_mut() {
+            if let Some(name) = rename(start.id) {
+                start.title = Some(name);
+            }
+        }
         let more = self.more.then(|| *self.starts.last_key_value().unwrap().0);
         Lists {
+            title: self
+                .root
+                .as_ref()
+                .filter(|_| want.named)
+                .and_then(|op| rename(op.id).or_else(|| title(op))),
             waiting: !self.erased
                 && self.root.is_none()
                 && (open.is_some() || !self.has_start && self.changes),

@@ -16,9 +16,13 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::collect::OpenFilm;
 use super::fetch::PIECE;
-use super::{Aims, Files, blob, locked};
+use super::{Aims, Files, Wait, blob, locked};
 use crate::film::{FilmSource, Loaded};
 use crate::sync::Node;
+
+#[cfg(test)]
+#[path = "film_tests.rs"]
+mod tests;
 
 struct Posted {
     /// Weak: a player must not keep the node open.
@@ -26,6 +30,7 @@ struct Posted {
     /// Keeps this file in `Files::films` while it plays, so collection keeps
     /// its bytes as long as the item stays and this device may read the chat.
     film: Arc<OpenFilm>,
+    click: u32,
     loaded: Arc<watch::Sender<Loaded>>,
     aims: watch::Sender<Aims>,
     /// Tells it from another player of the same film.
@@ -68,7 +73,12 @@ impl Files {
 
     /// Ends once the store has these bytes. A store that nobody has opened yet,
     /// or that closes, never says so.
-    async fn has_come(&self, hash: BlobHash, bytes: Range<u64>) -> ChunkRanges {
+    async fn has_come(
+        &self,
+        hash: BlobHash,
+        bytes: Range<u64>,
+        mut missing: impl FnMut(),
+    ) -> ChunkRanges {
         let wanted = ChunkRanges::bytes(bytes);
         let mut here = ChunkRanges::empty();
         if let Some(store) = self.store.get()
@@ -79,8 +89,10 @@ impl Files {
                 if here.is_superset(&wanted) {
                     return here;
                 }
+                missing();
             }
         }
+        missing();
         std::future::pending().await
     }
 }
@@ -89,9 +101,12 @@ impl Node {
     /// Fetches a film and gives it once its first bytes are here, however long
     /// that takes. The others come while it plays. None if its item is not in
     /// the chat, or goes meanwhile, or the person stops the download.
+    /// `click` is the order of the opening in this session, assigned before
+    /// any asynchronous work. The newest waiting player goes first.
     pub async fn film_when_here(
         self: &Arc<Self>,
         key: &FileKey,
+        click: u32,
     ) -> anyhow::Result<Option<impl FilmSource + use<>>> {
         if let Some(own) = self.own_film(key).await? {
             return self.own_from_disk(key, own).await.map(Some);
@@ -122,6 +137,9 @@ impl Node {
         // From now on the row keeps what had come before.
         locked(&self.files.view).collection.closed = None;
         let mut was_here = false;
+        // Other changes wake this loop too. Keep one place in line across
+        // them, and take none if the first piece is already here.
+        let mut waiting: Option<Waiting> = None;
         loop {
             changed.borrow_and_update();
             let Some(row) = self.film_row(key).await? else {
@@ -131,6 +149,9 @@ impl Node {
                 return Ok(None);
             };
             let (hash, size) = (row.file.hash, row.file.size);
+            if waiting.as_ref().is_some_and(|w| w.place.hash != hash) {
+                waiting = None;
+            }
             let mut may_begin = false;
             match row.bytes {
                 // Only the first read has found out that the person's own file
@@ -151,17 +172,20 @@ impl Node {
                 Bytes::Here | Bytes::Local => {
                     was_here = true;
                     if self.is_whole(&row).await? {
-                        return Ok(Some(self.film(open, hash, size, ChunkRanges::all())));
+                        return Ok(Some(self.film(open, click, hash, size, ChunkRanges::all())));
                     }
                     if let Some(fault) = self.files.store_fault() {
                         anyhow::bail!("{fault}");
                     }
                 }
             }
+            let missing = || {
+                waiting.get_or_insert_with(|| self.files.wait_for(key, click, hash, 0));
+            };
             tokio::select! {
                 next = changed.changed() => next?,
-                here = self.files.has_come(hash, 0..size.min(PIECE)), if may_begin => {
-                    return Ok(Some(self.film(open, hash, size, here)));
+                here = self.files.has_come(hash, 0..size.min(PIECE), missing), if may_begin => {
+                    return Ok(Some(self.film(open, click, hash, size, here)));
                 }
             }
         }
@@ -277,6 +301,7 @@ impl Node {
     fn film(
         self: &Arc<Self>,
         film: Arc<OpenFilm>,
+        click: u32,
         hash: BlobHash,
         size: u64,
         here: ChunkRanges,
@@ -301,6 +326,7 @@ impl Node {
         Playing::Posted(Posted {
             node: Arc::downgrade(self),
             film,
+            click,
             loaded,
             aims: self.files.aims.clone(),
             player: Arc::default(),
@@ -309,6 +335,48 @@ impl Node {
             size,
             part: None,
         })
+    }
+}
+
+/// Dropping the future, including on a replacement seek, ends just this
+/// wait. The player's watch can live much longer.
+struct Waiting {
+    files: Weak<Files>,
+    place: Arc<Wait>,
+}
+
+impl Files {
+    fn wait_for(
+        self: &Arc<Self>,
+        key: &FileKey,
+        click: u32,
+        hash: BlobHash,
+        offset: u64,
+    ) -> Waiting {
+        let place = Arc::new(Wait {
+            key: key.clone(),
+            hash,
+            offset,
+            click,
+        });
+        self.aims
+            .send_modify(|aims| aims.waiting.push(place.clone()));
+        self.turns.send_replace(());
+        Waiting {
+            files: Arc::downgrade(self),
+            place,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(files) = self.files.upgrade() {
+            files.aims.send_modify(|aims| {
+                aims.waiting.retain(|w| !Arc::ptr_eq(w, &self.place));
+            });
+            files.turns.send_replace(());
+        }
     }
 }
 
@@ -331,17 +399,16 @@ impl Posted {
     /// A second player may read briefly while the first waits for a seek.
     fn aim(&self, offset: Option<u64>) {
         self.aims.send_if_modified(|aims| {
-            let players = aims.entry(self.hash).or_default();
-            let before = players.last().map(|p| p.0);
+            let before = aims.place(self.hash);
+            let players = aims.reading.entry(self.hash).or_default();
             players.retain(|(_, player)| !Arc::ptr_eq(player, &self.player));
             if let Some(at) = offset {
                 players.push((at, self.player.clone()));
             }
-            let after = players.last().map(|p| p.0);
             if players.is_empty() {
-                aims.remove(&self.hash);
+                aims.reading.remove(&self.hash);
             }
-            before != after
+            before != aims.place(self.hash)
         });
     }
 
@@ -363,7 +430,12 @@ impl Posted {
             return Ok(());
         }
         let gone = || Error::other("this device is closed");
-        let mut changed = self.node.upgrade().ok_or_else(gone)?.watch_files();
+        let node = self.node.upgrade().ok_or_else(gone)?;
+        let mut changed = node.watch_files();
+        let _waiting = node
+            .files
+            .wait_for(&self.film.key, self.click, self.hash, range.start);
+        drop(node);
         let mut loaded = self.loaded.subscribe();
         self.loaded.send_modify(|loaded| loaded.waits = true);
         let _waits = Waits(&self.loaded);

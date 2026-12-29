@@ -1314,7 +1314,7 @@ impl SessionRuntime {
         #[cfg(feature = "installed-extensions")]
         let extension_run = {
             reader.extension_revision = show.extension_revision;
-            extensions::observe(self, reader, show.number, &show.looking_at)
+            extensions::observe(self, reader, show.number, &show.looking_at, &channels)
         };
         #[cfg(not(feature = "installed-extensions"))]
         let extension_run = None;

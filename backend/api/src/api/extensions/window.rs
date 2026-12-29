@@ -9,6 +9,7 @@ use super::{
 };
 use super::{Phase, RunStatus};
 use lalia_highlight_desktop::Preparation;
+use lalia_release::package::Interface;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +23,13 @@ impl From<Details> for ExtensionCopyDto {
     fn from(copy: Details) -> Self {
         Self {
             pane: copy.pane,
+            sources: match copy.interface {
+                Interface::Directory(sources) => Some(sources.into()),
+                Interface::Highlight
+                | Interface::Drawing
+                | Interface::Reducing
+                | Interface::Named { .. } => None,
+            },
             name: copy.name,
             publisher: copy.publisher,
             digest: hex::encode(copy.pin),
@@ -86,7 +94,13 @@ pub(in crate::api) fn inspect(
     let mut failure = Failure::Changed;
     let proposal = panel
         .read_saved(index, file, changed, |path| {
-            Review::read(path).inspect_err(|_| failure = Failure::Invalid)
+            Review::read(path).inspect_err(|error| {
+                use lalia_release::package::Invalid;
+                failure = match error.get_ref().and_then(|e| e.downcast_ref::<Invalid>()) {
+                    Some(Invalid::Newer) => Failure::Newer,
+                    _ => Failure::Invalid,
+                };
+            })
         })
         .map_err(|_| failure)?;
     let decision = proposal
@@ -226,6 +240,7 @@ impl From<RunStatus<String>> for ExtensionRunDto {
                 read: run.rights.read,
                 mark: run.rights.mark,
                 pane: run.rights.pane,
+                sources: run.rights.sources,
                 space_mb: u32::try_from(run.limits.bytes / lalia_node::sync::app_writer::MB)
                     .unwrap(),
                 on: matches!(run.phase, Phase::Starting | Phase::On),

@@ -3,6 +3,7 @@
 //! iroh-blobs deletes nothing when told. At an interval it asks what to keep,
 //! and deletes the rest. It says nothing when it is done, but it asks again
 //! only after that.
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use iroh_blobs::Hash;
@@ -47,10 +48,33 @@ impl NoRoom {
     }
 }
 
+/// A change of turn changes none of these. Each file has its own proof
+/// through its chat, even when another chat wants the same bytes.
+#[derive(Default)]
+pub(super) struct Space {
+    come: BTreeMap<FileId, u64>,
+    downloads: Option<BTreeMap<FileId, u64>>,
+    free: u64,
+    may_go: u64,
+    no_limit: bool,
+}
+
+impl Space {
+    fn eligible(&self, row: &FileRow) -> bool {
+        if let Some(allowed) = &self.downloads
+            && row.key.feature == FeatureLabel::Chat
+        {
+            matches!(row.bytes, Bytes::Wanted | Bytes::Local)
+                && allowed.get(&id(row)) == Some(&row.file.size)
+        } else {
+            row.bytes == Bytes::Wanted
+        }
+    }
+}
+
 /// What of the wanted files has room.
 struct Room {
     fit: Vec<(FileId, u64, Turn)>,
-    queue: Option<BTreeMap<FileId, u64>>,
     /// So much is to be given up for others of them.
     missing: u64,
     no_room: BTreeMap<FileId, Option<NoRoom>>,
@@ -507,7 +531,8 @@ impl Files {
         let mut missing = 0;
         if waits {
             let rows = self.read_table(node).await?;
-            missing = self.room(node, &rows).await?.missing;
+            let space = self.measure(node, &rows).await?;
+            missing = self.room(&rows, &space).missing;
         }
         if chosen > 0 {
             missing = missing.max(lacks(chosen, self.free_room(node).await));
@@ -515,25 +540,28 @@ impl Files {
         Ok(missing)
     }
 
+    /// Only the order changed. Even if the writer is stopped, the next
+    /// transfer must be chosen for the player that waits now.
+    pub(super) fn reorder(&self) {
+        let (rows, space) = {
+            let view = locked(&self.view);
+            (view.rows.clone(), view.space.clone())
+        };
+        let wanted = self.that_fit(&rows, &space);
+        if self.exchange().set_wanted(wanted) {
+            self.exchange_changed();
+        }
+    }
+
     /// The wanted files, less those that do not fit or may just be deleted.
-    pub(super) async fn that_fit(
-        &self,
-        node: &Arc<Node>,
-        rows: &[FileRow],
-    ) -> Result<Vec<(FileId, u64, Turn)>, Fault> {
-        let Room {
-            fit,
-            no_room,
-            queue,
-            ..
-        } = self.room(node, rows).await?;
-        let lacks = !no_room.is_empty();
+    pub(super) fn that_fit(&self, rows: &[FileRow], space: &Space) -> Vec<(FileId, u64, Turn)> {
+        let Room { fit, no_room, .. } = self.room(rows, space);
         {
             let mut view = locked(&self.view);
-            if let Some(queue) = queue
-                && view.queue != queue
+            if let Some(queue) = &space.downloads
+                && &view.queue != queue
             {
-                view.queue = queue;
+                view.queue.clone_from(queue);
                 view.queue_change = view.queue_change.wrapping_add(1);
                 self.view_changed();
             }
@@ -545,10 +573,7 @@ impl Files {
             }
         }
         self.count_making_room(rows);
-        if lacks {
-            node.folder_failed().await;
-        }
-        Ok(fit)
+        fit
     }
 
     /// How many bytes of these files need no room any more.
@@ -567,10 +592,7 @@ impl Files {
         Ok(come)
     }
 
-    async fn room(&self, node: &Arc<Node>, rows: &[FileRow]) -> Result<Room, Fault> {
-        let mut wanted: Vec<(FileId, u64, Turn)> = Vec::new();
-        let mut known = BTreeMap::new();
-        let open = self.open_films();
+    pub(super) async fn measure(&self, node: &Arc<Node>, rows: &[FileRow]) -> Result<Space, Fault> {
         let downloads = if let Some(house) = &self.house {
             Some(if house.downloads.load(Ordering::Acquire) {
                 node.file_input(|s| s.store.house_downloads())
@@ -584,23 +606,53 @@ impl Files {
         } else {
             None
         };
-        let mut stored = BTreeSet::new();
+        let mut space = Space {
+            downloads,
+            ..Space::default()
+        };
+        let mut files = BTreeSet::new();
         for row in rows {
-            let turn = if let Some(allowed) = &downloads
-                && row.key.feature == FeatureLabel::Chat
-            {
-                if !matches!(row.bytes, Bytes::Wanted | Bytes::Local)
-                    || allowed.get(&id(row)) != Some(&row.file.size)
-                {
-                    continue;
-                }
+            if space.eligible(row) && !locked(&self.view).collection.holds_back(&row.file.hash) {
+                files.insert(id(row));
+            }
+        }
+        if !files.is_empty() {
+            let come = self.come(node, files.iter().copied().collect()).await?;
+            space.come = files.into_iter().zip(come).collect();
+            (space.may_go, space.no_limit) = node
+                .file_input(|s| {
+                    let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
+                    Ok((may_go, s.store.file_limit()?.is_none()))
+                })
+                .await?;
+            space.free = self.free_room(node).await;
+        }
+        Ok(space)
+    }
+
+    fn room(&self, rows: &[FileRow], space: &Space) -> Room {
+        let mut wanted: Vec<(FileId, u64, Turn)> = Vec::new();
+        let mut known = BTreeMap::new();
+        let open = self.open_films();
+        let mut stored = BTreeSet::new();
+        let waiting = self.aims.borrow().waiting.clone();
+        let mut by_hash = BTreeMap::new();
+        for row in rows {
+            if !space.eligible(row) || !space.come.contains_key(&id(row)) {
+                continue;
+            }
+            let turn = if space.downloads.is_some() && row.key.feature == FeatureLabel::Chat {
                 if row.stored {
                     stored.insert(row.file.hash);
                 }
                 Turn::House
-            } else if row.bytes != Bytes::Wanted {
-                continue;
             } else if open.contains(&row.key) {
+                for w in &waiting {
+                    if w.key == row.key && w.hash == row.file.hash {
+                        let newest = by_hash.entry(w.hash).or_insert(w.click);
+                        *newest = (*newest).max(w.click);
+                    }
+                }
                 Turn::Watched
             } else {
                 turn(&row.key)
@@ -611,25 +663,24 @@ impl Files {
                 None => wanted.push((id(row), row.file.size, turn)),
             }
         }
+        // One writer serves all players of the same bytes, including one
+        // already fetching through a different chat. Keep the proofs separate.
+        for (file, _, turn) in &mut wanted {
+            if let Some(&click) = by_hash.get(&file.hash) {
+                *turn = Turn::Waiting(Reverse(click));
+            }
+        }
         // The first ones get the room.
         wanted.sort_by_key(|&(_, size, turn)| turn.priority(size));
         let mut no_room = BTreeMap::new();
         let mut missing = 0;
         if !wanted.is_empty() {
             wanted.retain(|(file, ..)| !locked(&self.view).collection.holds_back(&file.hash));
-            let files = wanted.iter().map(|w| w.0).collect();
-            let come = self.come(node, files).await?;
-            let (mut may_go, no_limit) = node
-                .file_input(|s| {
-                    let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
-                    Ok((may_go, s.store.file_limit()?.is_none()))
-                })
-                .await?;
-            let mut free = self.free_room(node).await;
-            let mut come = come.into_iter();
+            let mut may_go = space.may_go;
+            let mut free = space.free;
             let mut charged = BTreeMap::new();
             wanted.retain(|&(file, size, turn)| {
-                let mut needed = size.saturating_sub(come.next().unwrap_or_default());
+                let mut needed = size.saturating_sub(space.come[&file]);
                 if turn == Turn::House && stored.contains(&file.hash) {
                     needed = 0;
                 }
@@ -659,19 +710,18 @@ impl Files {
                 } else {
                     let why = NoRoom {
                         missing: lacks - may_go,
-                        no_limit,
+                        no_limit: space.no_limit,
                     };
                     no_room.insert(file, Some(why));
                 }
                 false
             });
         }
-        Ok(Room {
+        Room {
             fit: wanted,
-            queue: downloads,
             missing,
             no_room,
-        })
+        }
     }
 
     /// Whether a chosen file of this size can be taken. If not, room for the

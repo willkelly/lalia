@@ -286,8 +286,10 @@ impl Node {
         self.files.let_come(pieces);
     }
 
-    /// The giver and first byte of the latest range requested from a peer.
-    pub fn file_requests(&self) -> watch::Receiver<Option<(DeviceId, u64)>> {
+    /// The giver, file and first byte of the latest range requested from a peer.
+    pub fn file_requests(
+        &self,
+    ) -> watch::Receiver<Option<(DeviceId, lalia_proto::ids::BlobHash, u64)>> {
         self.files.requests()
     }
 

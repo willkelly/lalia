@@ -14,6 +14,8 @@ pub enum ExtensionFailureDto {
     Uncertain,
     /// The selected attachment could not be read as a signed package.
     Invalid,
+    /// Verified, but requests an unknown source.
+    Newer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +26,30 @@ pub struct ExtensionCopyDto {
     pub bytes: u32,
     /// Stable place declared by the signed package, independent of its run.
     pub pane: Option<String>,
+    /// Exactly what the verified package requests, before review.
+    pub sources: Option<ExtensionSourcesDto>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+#[cfg_attr(
+    any(feature = "installed-extensions", feature = "highlight-trial"),
+    derive(Default)
+)]
+pub struct ExtensionSourcesDto {
+    // Omit trailing denials too: permissions verify the exact re-encoding
+    // of a shorter record when another source is added.
+    #[n(0)]
+    #[cbor(default, skip_if = "std::ops::Not::not")]
+    pub people: bool,
+    #[n(1)]
+    #[cbor(default, skip_if = "std::ops::Not::not")]
+    pub presence: bool,
+    #[n(2)]
+    #[cbor(default, skip_if = "std::ops::Not::not")]
+    pub channels: bool,
+    #[n(3)]
+    #[cbor(default, skip_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 #[derive(Debug)]
@@ -72,10 +98,12 @@ pub struct ExtensionSettingsDto {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionChoicesDto {
+    /// Empty for a network directory. A directory has no space allowance.
     pub channel: String,
     pub read: bool,
     pub mark: bool,
     pub pane: bool,
+    pub sources: Option<ExtensionSourcesDto>,
     pub space_mb: u32,
     pub on: bool,
 }
@@ -120,6 +148,37 @@ pub struct ExtensionDrawingDto {
     pub rows: Vec<Vec<ExtensionLeafDto>>,
     pub error: Option<ExtensionDrawingErrorDto>,
     pub list: Option<ExtensionListDto>,
+    pub directory: Option<ExtensionDirectoryDto>,
+}
+
+/// Only Lalia sees the native destinations. The worker can return an
+/// ordered subset of the references it just received, without captions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionDirectoryDto {
+    pub entries: Vec<ExtensionDestinationDto>,
+    pub more: bool,
+    pub back: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionDestinationDto {
+    pub person: bool,
+    pub id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionDirectoryActionDto {
+    Open,
+    More,
+    First,
+}
+
+pub struct ExtensionDirectoryPressDto {
+    pub exposure: u64,
+    pub revision: u64,
+    pub action: ExtensionDirectoryActionDto,
+    /// Zero-based position in the displayed order, or zero for paging.
+    pub index: u32,
 }
 
 /// Native choices belong to the current drawing. The guest never supplies
@@ -127,6 +186,8 @@ pub struct ExtensionDrawingDto {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionListDto {
     pub readers: Option<ReaderWarningDto>,
+    pub named: bool,
+    pub opened: Option<ExtensionStartDto>,
     pub selected: bool,
     pub waiting: bool,
     pub missing: u32,
@@ -174,6 +235,7 @@ impl ReaderWarningDto {
 pub struct ExtensionStartDto {
     pub author: String,
     pub stamp_ms: i64,
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +245,7 @@ pub enum ExtensionListActionDto {
     More,
     First,
     StartAnyway,
+    Rename,
 }
 
 /// The host recovers the operation from the displayed control.
@@ -280,6 +343,21 @@ pub fn show_extension_pane(
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, instance, key, exposure, view);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+pub fn select_extension_destination(
+    session_id: u64,
+    instance: u64,
+    key: String,
+    press: ExtensionDirectoryPressDto,
+) -> Result<Option<ExtensionDestinationDto>, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::pane(session_id, &key)?.select_directory(instance, press);
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, instance, key, press);
         Err(ExtensionFailureDto::Unavailable)
     }
 }

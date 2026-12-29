@@ -5,6 +5,13 @@ part of 'model.dart';
 typedef ExtensionCopy = ExtensionCopyDto;
 typedef ExtensionPoster = ({String name, String device});
 typedef ExtensionChoices = ExtensionChoicesDto;
+typedef ExtensionSources = ExtensionSourcesDto;
+const noSources = ExtensionSources(
+  people: false,
+  presence: false,
+  channels: false,
+  unread: false,
+);
 const noAccess = ExtensionChoices(
   channel: '',
   read: false,
@@ -23,10 +30,55 @@ extension ExtensionWaiting on ExtensionPhaseDto {
   };
 }
 
+extension DirectoryAccess on ExtensionSources {
+  ExtensionSources change({
+    bool? people,
+    bool? presence,
+    bool? channels,
+    bool? unread,
+  }) => ExtensionSources(
+    people: people ?? this.people,
+    presence: (people ?? this.people) && (presence ?? this.presence),
+    channels: channels ?? this.channels,
+    unread: (channels ?? this.channels) && (unread ?? this.unread),
+  );
+
+  // On replacement keep only rights that were granted and are still
+  // requested. A new request always starts unchecked.
+  ExtensionChoices review(ExtensionChoices? saved) {
+    final old = saved?.sources ?? noSources;
+    return noAccess.edit(
+      spaceMb: 0,
+      sources: old.change(
+        people: people && old.people,
+        presence: presence && old.presence,
+        channels: channels && old.channels,
+        unread: unread && old.unread,
+      ),
+      on: saved?.on_ == true && saved?.sources != null,
+    );
+  }
+}
+
 extension ExtensionLimits on ExtensionChoices {
-  bool get enabled => pane || read && mark;
+  bool get enabled =>
+      pane ||
+      read && mark ||
+      sources?.people == true ||
+      sources?.channels == true;
   bool get validSpace => spaceMb > 0 && spaceMb <= 0xffffffff;
-  bool get valid => channel.isNotEmpty && validSpace;
+  bool get valid {
+    final s = sources;
+    if (s == null) return channel.isNotEmpty && validSpace;
+    return channel.isEmpty &&
+        spaceMb == 0 &&
+        !pane &&
+        !read &&
+        !mark &&
+        (!s.presence || s.people) &&
+        (!s.unread || s.channels);
+  }
+
   bool increasesSpaceOnly(ExtensionChoices? old) =>
       old != null &&
       old.on_ &&
@@ -38,6 +90,7 @@ extension ExtensionLimits on ExtensionChoices {
     bool? read,
     bool? mark,
     bool? pane,
+    ExtensionSources? sources,
     int? spaceMb,
     bool? on,
   }) => ExtensionChoices(
@@ -45,6 +98,7 @@ extension ExtensionLimits on ExtensionChoices {
     read: read ?? this.read,
     mark: mark ?? this.mark,
     pane: pane ?? this.pane,
+    sources: sources ?? this.sources,
     spaceMb: spaceMb ?? this.spaceMb,
     on_: on ?? on_,
   );
@@ -192,6 +246,7 @@ enum ExtensionFailure {
   workerMissing,
   unavailable,
   invalid,
+  newer,
   chooseAgain,
 }
 
@@ -250,6 +305,7 @@ enum ExtensionAction {
   workerMissing,
   unavailable,
   invalid,
+  newer,
   chooseAgain,
   refused,
   done,
@@ -341,6 +397,8 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
           show(const ExtensionProblem(.changed));
         case (.invalid, LookingForExtension()):
           show(const ExtensionProblem(.invalid));
+        case (.newer, LookingForExtension()):
+          show(const ExtensionProblem(.newer));
         case (.chooseAgain, LookingForExtension()):
           show(const ExtensionProblem(.chooseAgain));
         case (.workerMissing, LookingForExtension() || CheckingExtension()):

@@ -399,7 +399,9 @@ impl World {
         self.close().await;
         self.let_come(Some(pieces), Some(chat));
         let (node, key) = (self.watcher.node.clone(), self.film_key(chat));
-        let film = self.during("a film opens", node.film_when_here(&key)).await;
+        let film = self
+            .during("a film opens", node.film_when_here(&key, 1))
+            .await;
         let film = film.unwrap().unwrap();
         assert_eq!(film.size(), size());
         if self.is_wanted(chat) {
@@ -601,9 +603,10 @@ impl World {
         // Observe the new request before allowing its first piece through.
         let giver = self.givers[1 - first].id;
         let mut requests = self.watcher.node.file_requests();
-        let next = requests.wait_for(|r| r.is_some_and(|(peer, _)| peer == giver));
+        let next = requests.wait_for(|r| r.is_some_and(|(peer, ..)| peer == giver));
         let request = *self.during("the new giver was asked", next).await.unwrap();
-        assert_eq!(request, Some((giver, at / PIECE * PIECE)), "aim lost");
+        let hash = BlobHash::from_bytes(*blake3::hash(&FILM).as_bytes());
+        assert_eq!(request, Some((giver, hash, at / PIECE * PIECE)), "aim lost");
         let kept = self.watcher.node.files_counted().await.unwrap();
         assert!(kept[0].1 >= done, "lost the first giver's pieces");
         self.let_come(Some(SLACK), None);
@@ -637,7 +640,7 @@ impl World {
                     .await
                     .unwrap();
                 let node = self.watcher.node.clone();
-                let open = node.film_when_here(&key);
+                let open = node.film_when_here(&key, 2);
                 let mut other = self
                     .during("another player opens", open)
                     .await

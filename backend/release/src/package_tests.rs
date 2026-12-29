@@ -77,6 +77,25 @@ fn the_signed_interface_selects_exactly_one_request() {
     assert!(header_text.contains("\nlalia:panes/reducing\ndraw:home\n"));
     let reducing = signed(&key, &header_text, BODY);
     assert_eq!(reduce.open(&reducing).unwrap().component, BODY);
+    let named = Interface::Named { clean_list: false };
+    let package = signed(
+        &key,
+        &named.header(&publisher, "tasks", BODY).unwrap(),
+        BODY,
+    );
+    let clean = Interface::Named { clean_list: true };
+    let request = clean.header(&publisher, "tasks", BODY).unwrap();
+    let cleaning = signed(&key, &request, BODY);
+    assert_eq!(clean.open(&cleaning).unwrap().interface, clean);
+    assert_eq!(named.open(&cleaning).unwrap_err(), Invalid::Header);
+    assert_eq!(clean.open(&package).unwrap_err(), Invalid::Header);
+    let mut stripped = cleaning;
+    let start = request.find("+clean-list").unwrap();
+    stripped.drain(start..start + "+clean-list".len());
+    assert!(matches!(named.open(&stripped), Err(Invalid::Signature(_))));
+    assert_eq!(named.open(&package).unwrap().component, BODY);
+    assert_eq!(named.open(&reducing).unwrap_err(), Invalid::Header);
+    assert_eq!(reduce.open(&package).unwrap_err(), Invalid::Header);
     assert_eq!(draw.open(&reducing).unwrap_err(), Invalid::Header);
     assert_eq!(open(&reducing).unwrap_err(), Invalid::Header);
     assert_eq!(open(&object).unwrap_err(), Invalid::Header);
@@ -94,6 +113,81 @@ fn the_signed_interface_selects_exactly_one_request() {
         let object = signed(&key, &wrong, BODY);
         assert!(draw.open(&object).is_err(), "drawing request");
         assert!(open(&object).is_err(), "highlight request");
+    }
+}
+
+#[test]
+fn directory_sources_are_signed_together_and_cannot_grant_writes() {
+    use super::package::{Sources, inspect};
+    let key = author();
+    let publisher = key.publisher();
+    let mut requests = Vec::new();
+    for flag in [false, true] {
+        requests.push(Sources::People { presence: flag });
+        requests.push(Sources::Channels { unread: flag });
+        for unread in [false, true] {
+            requests.push(Sources::Both {
+                presence: flag,
+                unread,
+            });
+        }
+    }
+    for &source in &requests {
+        let kind = Interface::Directory(source);
+        let text = kind.header(&publisher, "directory", BODY).unwrap();
+        let object = signed(&key, &text, BODY);
+        assert_eq!(inspect(&object).unwrap().interface, kind);
+        for &other in &requests {
+            assert_eq!(
+                Interface::Directory(other).open(&object).is_ok(),
+                source == other
+            );
+        }
+        for other in [
+            Interface::Highlight,
+            Interface::Drawing,
+            Interface::Reducing,
+            Interface::Named { clean_list: true },
+            Interface::Named { clean_list: false },
+        ] {
+            assert_eq!(other.open(&object).unwrap_err(), Invalid::Header);
+        }
+    }
+    let full = Interface::Directory(Sources::Both {
+        presence: true,
+        unread: true,
+    });
+    let text = full.header(&publisher, "directory", BODY).unwrap();
+    let request = "draw:home+people+presence+channels+unread";
+    assert!(text.contains(&format!("\nlalia:panes/directory\n{request}\n")));
+    for bad in [
+        "draw:home",
+        "draw:home+unread",
+        "draw:home+channels+presence",
+        "draw:home+people+unread",
+        "draw:home+people+people",
+        "draw:home+channels+people",
+        "draw:home+people+",
+        "read+mark",
+    ] {
+        assert_eq!(
+            inspect(&signed(&key, &text.replace(request, bad), BODY)).unwrap_err(),
+            Invalid::Header
+        );
+    }
+    let newer = text.replace(request, "draw:home+people+future");
+    let mut unknown = signed(&key, &newer, BODY);
+    assert_eq!(inspect(&unknown).unwrap_err(), Invalid::Newer);
+    *unknown.last_mut().unwrap() ^= 1;
+    assert_eq!(inspect(&unknown).unwrap_err(), Invalid::Digest);
+    let object = signed(&key, &text, BODY);
+    for change in [
+        newer,
+        text.replace("+presence", ""),
+        text.replace("+channels+unread", ""),
+    ] {
+        let altered = [change.as_bytes(), &object[text.len()..]].concat();
+        assert!(matches!(inspect(&altered), Err(Invalid::Signature(_))));
     }
 }
 

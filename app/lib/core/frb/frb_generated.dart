@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1306883270;
+  int get rustContentHash => -1894081558;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -748,6 +748,14 @@ abstract class RustLibApi extends BaseApi {
   Future<SearchPageDto?> crateApiSearchSearchMessages({
     required BigInt sessionId,
     required SearchDto search,
+  });
+
+  Future<ExtensionDestinationDto?>
+  crateApiExtensionWindowSelectExtensionDestination({
+    required BigInt sessionId,
+    required BigInt instance,
+    required String key,
+    required ExtensionDirectoryPressDto press,
   });
 
   Future<void> crateApiExtensionWindowShowExtensionPane({
@@ -5240,6 +5248,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<ExtensionDestinationDto?>
+  crateApiExtensionWindowSelectExtensionDestination({
+    required BigInt sessionId,
+    required BigInt instance,
+    required String key,
+    required ExtensionDirectoryPressDto press,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(sessionId, serializer);
+          sse_encode_u_64(instance, serializer);
+          sse_encode_String(key, serializer);
+          sse_encode_box_autoadd_extension_directory_press_dto(
+            press,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 126,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_opt_box_autoadd_extension_destination_dto,
+          decodeErrorData: sse_decode_extension_failure_dto,
+        ),
+        constMeta: kCrateApiExtensionWindowSelectExtensionDestinationConstMeta,
+        argValues: [sessionId, instance, key, press],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiExtensionWindowSelectExtensionDestinationConstMeta =>
+      const TaskConstMeta(
+        debugName: "select_extension_destination",
+        argNames: ["sessionId", "instance", "key", "press"],
+      );
+
+  @override
   Future<void> crateApiExtensionWindowShowExtensionPane({
     required BigInt sessionId,
     required BigInt instance,
@@ -5259,7 +5312,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 126,
+            funcId: 127,
             port: port_,
           );
         },
@@ -5298,7 +5351,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 127,
+            funcId: 128,
             port: port_,
           );
         },
@@ -5334,7 +5387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 128,
+            funcId: 129,
             port: port_,
           );
         },
@@ -5364,7 +5417,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 129,
+            funcId: 130,
           )!;
         },
         codec: SseCodec(
@@ -5395,7 +5448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 130,
+            funcId: 131,
             port: port_,
           );
         },
@@ -5426,7 +5479,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 131,
+            funcId: 132,
             port: port_,
           );
         },
@@ -5460,7 +5513,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 132,
+            funcId: 133,
           )!;
         },
         codec: SseCodec(
@@ -5497,7 +5550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 133,
+            funcId: 134,
             port: port_,
           );
         },
@@ -5532,7 +5585,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 134,
+            funcId: 135,
             port: port_,
           );
         },
@@ -5563,7 +5616,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 135,
+            funcId: 136,
             port: port_,
           );
         },
@@ -5744,6 +5797,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionDestinationDto dco_decode_box_autoadd_extension_destination_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_extension_destination_dto(raw);
+  }
+
+  @protected
+  ExtensionDirectoryDto dco_decode_box_autoadd_extension_directory_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_extension_directory_dto(raw);
+  }
+
+  @protected
+  ExtensionDirectoryPressDto
+  dco_decode_box_autoadd_extension_directory_press_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_extension_directory_press_dto(raw);
+  }
+
+  @protected
   ExtensionDrawingDto dco_decode_box_autoadd_extension_drawing_dto(
     dynamic raw,
   ) {
@@ -5788,9 +5864,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto dco_decode_box_autoadd_extension_sources_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_extension_sources_dto(raw);
+  }
+
+  @protected
   ExtensionSpaceDto dco_decode_box_autoadd_extension_space_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_extension_space_dto(raw);
+  }
+
+  @protected
+  ExtensionStartDto dco_decode_box_autoadd_extension_start_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_extension_start_dto(raw);
   }
 
   @protected
@@ -6326,15 +6416,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionChoicesDto dco_decode_extension_choices_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return ExtensionChoicesDto(
       channel: dco_decode_String(arr[0]),
       read: dco_decode_bool(arr[1]),
       mark: dco_decode_bool(arr[2]),
       pane: dco_decode_bool(arr[3]),
-      spaceMb: dco_decode_u_32(arr[4]),
-      on_: dco_decode_bool(arr[5]),
+      sources: dco_decode_opt_box_autoadd_extension_sources_dto(arr[4]),
+      spaceMb: dco_decode_u_32(arr[5]),
+      on_: dco_decode_bool(arr[6]),
     );
   }
 
@@ -6342,14 +6433,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionCopyDto dco_decode_extension_copy_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return ExtensionCopyDto(
       name: dco_decode_String(arr[0]),
       publisher: dco_decode_String(arr[1]),
       digest: dco_decode_String(arr[2]),
       bytes: dco_decode_u_32(arr[3]),
       pane: dco_decode_opt_String(arr[4]),
+      sources: dco_decode_opt_box_autoadd_extension_sources_dto(arr[5]),
     );
   }
 
@@ -6357,6 +6449,55 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionDamageDto dco_decode_extension_damage_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ExtensionDamageDto.values[raw as int];
+  }
+
+  @protected
+  ExtensionDestinationDto dco_decode_extension_destination_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ExtensionDestinationDto(
+      person: dco_decode_bool(arr[0]),
+      id: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  ExtensionDirectoryActionDto dco_decode_extension_directory_action_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ExtensionDirectoryActionDto.values[raw as int];
+  }
+
+  @protected
+  ExtensionDirectoryDto dco_decode_extension_directory_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return ExtensionDirectoryDto(
+      entries: dco_decode_list_extension_destination_dto(arr[0]),
+      more: dco_decode_bool(arr[1]),
+      back: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
+  ExtensionDirectoryPressDto dco_decode_extension_directory_press_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ExtensionDirectoryPressDto(
+      exposure: dco_decode_u_64(arr[0]),
+      revision: dco_decode_u_64(arr[1]),
+      action: dco_decode_extension_directory_action_dto(arr[2]),
+      index: dco_decode_u_32(arr[3]),
+    );
   }
 
   @protected
@@ -6376,14 +6517,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionDrawingDto dco_decode_extension_drawing_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return ExtensionDrawingDto(
       exposure: dco_decode_u_64(arr[0]),
       revision: dco_decode_u_64(arr[1]),
       rows: dco_decode_list_list_extension_leaf_dto(arr[2]),
       error: dco_decode_opt_box_autoadd_extension_drawing_error_dto(arr[3]),
       list: dco_decode_opt_box_autoadd_extension_list_dto(arr[4]),
+      directory: dco_decode_opt_box_autoadd_extension_directory_dto(arr[5]),
     );
   }
 
@@ -6424,17 +6566,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionListDto dco_decode_extension_list_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return ExtensionListDto(
       readers: dco_decode_opt_box_autoadd_reader_warning_dto(arr[0]),
-      selected: dco_decode_bool(arr[1]),
-      waiting: dco_decode_bool(arr[2]),
-      missing: dco_decode_u_32(arr[3]),
-      choices: dco_decode_list_extension_start_dto(arr[4]),
-      more: dco_decode_bool(arr[5]),
-      back: dco_decode_bool(arr[6]),
-      notice: dco_decode_opt_String(arr[7]),
+      named: dco_decode_bool(arr[1]),
+      opened: dco_decode_opt_box_autoadd_extension_start_dto(arr[2]),
+      selected: dco_decode_bool(arr[3]),
+      waiting: dco_decode_bool(arr[4]),
+      missing: dco_decode_u_32(arr[5]),
+      choices: dco_decode_list_extension_start_dto(arr[6]),
+      more: dco_decode_bool(arr[7]),
+      back: dco_decode_bool(arr[8]),
+      notice: dco_decode_opt_String(arr[9]),
     );
   }
 
@@ -6513,6 +6657,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto dco_decode_extension_sources_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ExtensionSourcesDto(
+      people: dco_decode_bool(arr[0]),
+      presence: dco_decode_bool(arr[1]),
+      channels: dco_decode_bool(arr[2]),
+      unread: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
   ExtensionSpaceDto dco_decode_extension_space_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ExtensionSpaceDto.values[raw as int];
@@ -6522,11 +6680,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ExtensionStartDto dco_decode_extension_start_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return ExtensionStartDto(
       author: dco_decode_String(arr[0]),
       stampMs: dco_decode_i_64(arr[1]),
+      title: dco_decode_opt_String(arr[2]),
     );
   }
 
@@ -7106,6 +7265,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ExtensionDestinationDto> dco_decode_list_extension_destination_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_extension_destination_dto)
+        .toList();
+  }
+
+  @protected
   List<ExtensionLeafDto> dco_decode_list_extension_leaf_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_extension_leaf_dto).toList();
@@ -7610,6 +7779,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionDestinationDto? dco_decode_opt_box_autoadd_extension_destination_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_extension_destination_dto(raw);
+  }
+
+  @protected
+  ExtensionDirectoryDto? dco_decode_opt_box_autoadd_extension_directory_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_extension_directory_dto(raw);
+  }
+
+  @protected
   ExtensionDrawingDto? dco_decode_opt_box_autoadd_extension_drawing_dto(
     dynamic raw,
   ) {
@@ -7661,11 +7850,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto? dco_decode_opt_box_autoadd_extension_sources_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_extension_sources_dto(raw);
+  }
+
+  @protected
   ExtensionSpaceDto? dco_decode_opt_box_autoadd_extension_space_dto(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_extension_space_dto(raw);
+  }
+
+  @protected
+  ExtensionStartDto? dco_decode_opt_box_autoadd_extension_start_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_extension_start_dto(raw);
   }
 
   @protected
@@ -8776,6 +8983,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionDestinationDto sse_decode_box_autoadd_extension_destination_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_extension_destination_dto(deserializer));
+  }
+
+  @protected
+  ExtensionDirectoryDto sse_decode_box_autoadd_extension_directory_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_extension_directory_dto(deserializer));
+  }
+
+  @protected
+  ExtensionDirectoryPressDto
+  sse_decode_box_autoadd_extension_directory_press_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_extension_directory_press_dto(deserializer));
+  }
+
+  @protected
   ExtensionDrawingDto sse_decode_box_autoadd_extension_drawing_dto(
     SseDeserializer deserializer,
   ) {
@@ -8824,11 +9056,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto sse_decode_box_autoadd_extension_sources_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_extension_sources_dto(deserializer));
+  }
+
+  @protected
   ExtensionSpaceDto sse_decode_box_autoadd_extension_space_dto(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_extension_space_dto(deserializer));
+  }
+
+  @protected
+  ExtensionStartDto sse_decode_box_autoadd_extension_start_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_extension_start_dto(deserializer));
   }
 
   @protected
@@ -9480,6 +9728,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_read = sse_decode_bool(deserializer);
     var var_mark = sse_decode_bool(deserializer);
     var var_pane = sse_decode_bool(deserializer);
+    var var_sources = sse_decode_opt_box_autoadd_extension_sources_dto(
+      deserializer,
+    );
     var var_spaceMb = sse_decode_u_32(deserializer);
     var var_on_ = sse_decode_bool(deserializer);
     return ExtensionChoicesDto(
@@ -9487,6 +9738,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       read: var_read,
       mark: var_mark,
       pane: var_pane,
+      sources: var_sources,
       spaceMb: var_spaceMb,
       on_: var_on_,
     );
@@ -9500,12 +9752,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_digest = sse_decode_String(deserializer);
     var var_bytes = sse_decode_u_32(deserializer);
     var var_pane = sse_decode_opt_String(deserializer);
+    var var_sources = sse_decode_opt_box_autoadd_extension_sources_dto(
+      deserializer,
+    );
     return ExtensionCopyDto(
       name: var_name,
       publisher: var_publisher,
       digest: var_digest,
       bytes: var_bytes,
       pane: var_pane,
+      sources: var_sources,
     );
   }
 
@@ -9516,6 +9772,57 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return ExtensionDamageDto.values[inner];
+  }
+
+  @protected
+  ExtensionDestinationDto sse_decode_extension_destination_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_person = sse_decode_bool(deserializer);
+    var var_id = sse_decode_String(deserializer);
+    return ExtensionDestinationDto(person: var_person, id: var_id);
+  }
+
+  @protected
+  ExtensionDirectoryActionDto sse_decode_extension_directory_action_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ExtensionDirectoryActionDto.values[inner];
+  }
+
+  @protected
+  ExtensionDirectoryDto sse_decode_extension_directory_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_entries = sse_decode_list_extension_destination_dto(deserializer);
+    var var_more = sse_decode_bool(deserializer);
+    var var_back = sse_decode_bool(deserializer);
+    return ExtensionDirectoryDto(
+      entries: var_entries,
+      more: var_more,
+      back: var_back,
+    );
+  }
+
+  @protected
+  ExtensionDirectoryPressDto sse_decode_extension_directory_press_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_exposure = sse_decode_u_64(deserializer);
+    var var_revision = sse_decode_u_64(deserializer);
+    var var_action = sse_decode_extension_directory_action_dto(deserializer);
+    var var_index = sse_decode_u_32(deserializer);
+    return ExtensionDirectoryPressDto(
+      exposure: var_exposure,
+      revision: var_revision,
+      action: var_action,
+      index: var_index,
+    );
   }
 
   @protected
@@ -9545,12 +9852,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_list = sse_decode_opt_box_autoadd_extension_list_dto(deserializer);
+    var var_directory = sse_decode_opt_box_autoadd_extension_directory_dto(
+      deserializer,
+    );
     return ExtensionDrawingDto(
       exposure: var_exposure,
       revision: var_revision,
       rows: var_rows,
       error: var_error,
       list: var_list,
+      directory: var_directory,
     );
   }
 
@@ -9604,6 +9915,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_readers = sse_decode_opt_box_autoadd_reader_warning_dto(
       deserializer,
     );
+    var var_named = sse_decode_bool(deserializer);
+    var var_opened = sse_decode_opt_box_autoadd_extension_start_dto(
+      deserializer,
+    );
     var var_selected = sse_decode_bool(deserializer);
     var var_waiting = sse_decode_bool(deserializer);
     var var_missing = sse_decode_u_32(deserializer);
@@ -9613,6 +9928,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_notice = sse_decode_opt_String(deserializer);
     return ExtensionListDto(
       readers: var_readers,
+      named: var_named,
+      opened: var_opened,
       selected: var_selected,
       waiting: var_waiting,
       missing: var_missing,
@@ -9732,6 +10049,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto sse_decode_extension_sources_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_people = sse_decode_bool(deserializer);
+    var var_presence = sse_decode_bool(deserializer);
+    var var_channels = sse_decode_bool(deserializer);
+    var var_unread = sse_decode_bool(deserializer);
+    return ExtensionSourcesDto(
+      people: var_people,
+      presence: var_presence,
+      channels: var_channels,
+      unread: var_unread,
+    );
+  }
+
+  @protected
   ExtensionSpaceDto sse_decode_extension_space_dto(
     SseDeserializer deserializer,
   ) {
@@ -9747,7 +10081,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_author = sse_decode_String(deserializer);
     var var_stampMs = sse_decode_i_64(deserializer);
-    return ExtensionStartDto(author: var_author, stampMs: var_stampMs);
+    var var_title = sse_decode_opt_String(deserializer);
+    return ExtensionStartDto(
+      author: var_author,
+      stampMs: var_stampMs,
+      title: var_title,
+    );
   }
 
   @protected
@@ -10430,6 +10769,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <DraftFileDto>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_draft_file_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ExtensionDestinationDto> sse_decode_list_extension_destination_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ExtensionDestinationDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_extension_destination_dto(deserializer));
     }
     return ans_;
   }
@@ -11274,6 +11627,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionDestinationDto? sse_decode_opt_box_autoadd_extension_destination_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_extension_destination_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ExtensionDirectoryDto? sse_decode_opt_box_autoadd_extension_directory_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_extension_directory_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ExtensionDrawingDto? sse_decode_opt_box_autoadd_extension_drawing_dto(
     SseDeserializer deserializer,
   ) {
@@ -11353,6 +11732,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ExtensionSourcesDto? sse_decode_opt_box_autoadd_extension_sources_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_extension_sources_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ExtensionSpaceDto? sse_decode_opt_box_autoadd_extension_space_dto(
     SseDeserializer deserializer,
   ) {
@@ -11360,6 +11752,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_extension_space_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ExtensionStartDto? sse_decode_opt_box_autoadd_extension_start_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_extension_start_dto(deserializer));
     } else {
       return null;
     }
@@ -12871,6 +13276,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_extension_destination_dto(
+    ExtensionDestinationDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_extension_destination_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_extension_directory_dto(
+    ExtensionDirectoryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_extension_directory_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_extension_directory_press_dto(
+    ExtensionDirectoryPressDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_extension_directory_press_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_extension_drawing_dto(
     ExtensionDrawingDto self,
     SseSerializer serializer,
@@ -12925,12 +13357,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_extension_sources_dto(
+    ExtensionSourcesDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_extension_sources_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_extension_space_dto(
     ExtensionSpaceDto self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_extension_space_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_extension_start_dto(
+    ExtensionStartDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_extension_start_dto(self, serializer);
   }
 
   @protected
@@ -13571,6 +14021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.read, serializer);
     sse_encode_bool(self.mark, serializer);
     sse_encode_bool(self.pane, serializer);
+    sse_encode_opt_box_autoadd_extension_sources_dto(self.sources, serializer);
     sse_encode_u_32(self.spaceMb, serializer);
     sse_encode_bool(self.on_, serializer);
   }
@@ -13586,6 +14037,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.digest, serializer);
     sse_encode_u_32(self.bytes, serializer);
     sse_encode_opt_String(self.pane, serializer);
+    sse_encode_opt_box_autoadd_extension_sources_dto(self.sources, serializer);
   }
 
   @protected
@@ -13595,6 +14047,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_extension_destination_dto(
+    ExtensionDestinationDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.person, serializer);
+    sse_encode_String(self.id, serializer);
+  }
+
+  @protected
+  void sse_encode_extension_directory_action_dto(
+    ExtensionDirectoryActionDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_extension_directory_dto(
+    ExtensionDirectoryDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_extension_destination_dto(self.entries, serializer);
+    sse_encode_bool(self.more, serializer);
+    sse_encode_bool(self.back, serializer);
+  }
+
+  @protected
+  void sse_encode_extension_directory_press_dto(
+    ExtensionDirectoryPressDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.exposure, serializer);
+    sse_encode_u_64(self.revision, serializer);
+    sse_encode_extension_directory_action_dto(self.action, serializer);
+    sse_encode_u_32(self.index, serializer);
   }
 
   @protected
@@ -13622,6 +14116,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_opt_box_autoadd_extension_list_dto(self.list, serializer);
+    sse_encode_opt_box_autoadd_extension_directory_dto(
+      self.directory,
+      serializer,
+    );
   }
 
   @protected
@@ -13671,6 +14169,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_opt_box_autoadd_reader_warning_dto(self.readers, serializer);
+    sse_encode_bool(self.named, serializer);
+    sse_encode_opt_box_autoadd_extension_start_dto(self.opened, serializer);
     sse_encode_bool(self.selected, serializer);
     sse_encode_bool(self.waiting, serializer);
     sse_encode_u_32(self.missing, serializer);
@@ -13753,6 +14253,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_extension_sources_dto(
+    ExtensionSourcesDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.people, serializer);
+    sse_encode_bool(self.presence, serializer);
+    sse_encode_bool(self.channels, serializer);
+    sse_encode_bool(self.unread, serializer);
+  }
+
+  @protected
   void sse_encode_extension_space_dto(
     ExtensionSpaceDto self,
     SseSerializer serializer,
@@ -13769,6 +14281,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.author, serializer);
     sse_encode_i_64(self.stampMs, serializer);
+    sse_encode_opt_String(self.title, serializer);
   }
 
   @protected
@@ -14297,6 +14810,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_draft_file_dto(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_extension_destination_dto(
+    List<ExtensionDestinationDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_extension_destination_dto(item, serializer);
     }
   }
 
@@ -15033,6 +15558,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_destination_dto(
+    ExtensionDestinationDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_extension_destination_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_directory_dto(
+    ExtensionDirectoryDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_extension_directory_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_drawing_dto(
     ExtensionDrawingDto? self,
     SseSerializer serializer,
@@ -15111,6 +15662,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_sources_dto(
+    ExtensionSourcesDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_extension_sources_dto(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_space_dto(
     ExtensionSpaceDto? self,
     SseSerializer serializer,
@@ -15120,6 +15684,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_extension_space_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_start_dto(
+    ExtensionStartDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_extension_start_dto(self, serializer);
     }
   }
 

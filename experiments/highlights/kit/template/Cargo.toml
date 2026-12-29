@@ -1,0 +1,21 @@
+[package]
+name = "pane"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["guest"]
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lalia-pane = { path = "guest" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true

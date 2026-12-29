@@ -38,6 +38,8 @@ class ExtensionWindow {
   }
 
   ChannelsViewDto? _channels;
+  Map<String, String> _directoryChannels = const {};
+  String? directoryChannel(String id) => _directoryChannels[id];
   Map<String, String> get channels => Map.unmodifiable({
     for (final c in _channels?.channels ?? const <ChannelViewDto>[])
       if (c.kind == 'channel' && c.status.state == StateDto.ready)
@@ -92,12 +94,32 @@ class ExtensionWindow {
     action: action,
   );
 
+  Future<ExtensionDestinationDto?> select(
+    String key,
+    BigInt instance,
+    ExtensionDirectoryPressDto press,
+  ) => selectExtensionDestination(
+    sessionId: session,
+    instance: instance,
+    key: key,
+    press: press,
+  );
+
   /// Only called for accepted frames, after the adapter fills omitted rows.
   /// A status is complete even when the message page is a delta.
   void accept(SessionFrameDto frame, String Function(String) chat) {
     final next = frame.extensionRun;
     _channels = frame.channels;
     _run = next;
+    _directoryChannels =
+        next?.choices.sources?.channels == true &&
+            next?.phase == ExtensionPhaseDto.on_
+        ? {
+            for (final c in frame.channels.channels)
+              if (c.kind == 'channel' && c.status.state != StateDto.noAccess)
+                c.idHex: chat(c.idHex),
+          }
+        : const {};
     _marks = const {};
     if (next == null ||
         next.phase != ExtensionPhaseDto.on_ ||

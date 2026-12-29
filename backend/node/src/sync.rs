@@ -174,7 +174,7 @@ pub(crate) struct State {
     recovery_run: std::sync::Weak<recovery::Run>,
     // The installed extension can read one channel. A loss, even between
     // two observations of a readable channel, ends that permission.
-    extension_read: Option<(AudienceId, watch::Sender<()>)>,
+    extension_read: Option<(Option<AudienceId>, watch::Sender<()>)>,
     app_grant: app_writer::Permission,
     stream_id: [u8; 16],
     pub(crate) worker: RebuildWorker,

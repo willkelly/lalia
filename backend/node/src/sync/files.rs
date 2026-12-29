@@ -204,6 +204,8 @@ struct View {
     /// change without a change to any FileRow.
     revision: u64,
     rows: Arc<Vec<FileRow>>,
+    /// Disk and per-chat measurements for the last admission decision.
+    space: Arc<collect::Space>,
     /// All that lies outside the store, sent or in an own shared folder.
     lying: BTreeMap<BlobHash, Lying>,
     /// The store has what the rows say. Before that nothing is offered,
@@ -244,8 +246,31 @@ struct View {
     due: u64,
 }
 
-/// One place per player, most recent last.
-type Aims = BTreeMap<BlobHash, Vec<(u64, Arc<()>)>>;
+/// A wait lasts for one missing read or for the first piece of an opening.
+struct Wait {
+    key: FileKey,
+    hash: BlobHash,
+    offset: u64,
+    click: u32,
+}
+
+#[derive(Default)]
+struct Aims {
+    /// One place per player, most recent last.
+    reading: BTreeMap<BlobHash, Vec<(u64, Arc<()>)>>,
+    waiting: Vec<Arc<Wait>>,
+}
+
+impl Aims {
+    fn place(&self, hash: BlobHash) -> Option<u64> {
+        self.waiting
+            .iter()
+            .filter(|w| w.hash == hash)
+            .max_by_key(|w| w.click)
+            .map(|w| w.offset)
+            .or_else(|| Some(self.reading.get(&hash)?.last()?.0))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct House {
@@ -279,8 +304,10 @@ pub(crate) struct Files {
     /// The store asks here what to keep. The driver takes the other end.
     asks: (AskKeep, Mutex<Option<KeepAsked>>),
     films: collect::Films,
-    /// Where the player that read last reads each film.
+    /// Which bytes should come next for each film.
     aims: watch::Sender<Aims>,
+    /// Only a change in waits can give another file the next turn.
+    turns: watch::Sender<()>,
     /// Each may hold a large picture in memory, so one at a time for all that
     /// lies on the same disks. One that hangs holds up only its disk.
     decoding: in_place::Lanes<BTreeSet<String>>,
@@ -349,6 +376,7 @@ impl Files {
             asks: (asks, Mutex::new(Some(asked))),
             films: Default::default(),
             aims: Default::default(),
+            turns: Default::default(),
             decoding: Default::default(),
             choosing: Default::default(),
             exchanging: Default::default(),
@@ -1047,6 +1075,7 @@ impl Node {
         let mut wake = files.wake.subscribe();
         let mut stopped = files.stopped.subscribe();
         let mut closed = files.films.closed.subscribe();
+        let mut turns = files.turns.subscribe();
         // The last end of Lalia closed every film.
         let mut stops_watching = true;
         let mut starting = true;
@@ -1070,7 +1099,18 @@ impl Node {
                         Err(fault) => tracing::error!(error = ?fault.error(), "close a film"),
                     }
                 }
-                files.step(&node, revision, check).await;
+                {
+                    // Keep taking turns while a refresh waits for the writer.
+                    // Only this driver publishes orders, and a refresh uses
+                    // the current waits after its last read.
+                    let mut step = std::pin::pin!(files.step(&node, revision, check));
+                    loop {
+                        tokio::select! {
+                            () = &mut step => break,
+                            _ = turns.changed() => files.reorder(),
+                        }
+                    }
+                }
                 files.has_dealt(&node, seen);
                 drop(node);
                 check = false;
@@ -1082,6 +1122,7 @@ impl Node {
                     _ = stopped.changed() => {}
                     // The sender lives in `files`.
                     _ = closed.changed() => stops_watching = true,
+                    _ = turns.changed() => files.reorder(),
                     Some(answer) = asked.recv() => {
                         let Some(node) = weak.upgrade() else { return };
                         let keep = files.collect(&node).await;
@@ -1335,7 +1376,8 @@ impl Files {
             }));
             view.parts.retain(|file, _| needed.contains(file));
         }
-        let wanted = self.that_fit(node, &rows).await?;
+        let space = self.measure(node, &rows).await?;
+        let wanted = self.that_fit(&rows, &space);
         let lying = lying(&rows, &shared);
         let here = rows.iter().filter(|r| r.bytes == Bytes::Here).map(id);
         let shared = shared.iter().filter(|content| {
@@ -1348,17 +1390,24 @@ impl Files {
             chat: content.chat,
             hash: content.hash,
         }));
-        let mut exchange = self.exchange();
-        let mut view = locked(&self.view);
-        let here = here.filter(|f| !view.faults.is_doubted(f.hash)).collect();
-        news |= view.lying != lying || view.faults.unread != unread;
-        view.lying = lying;
-        drop(view);
-        news |= exchange.set_here(here);
-        news |= exchange.set_wanted(wanted);
-        drop(exchange);
+        let lacks = {
+            let mut exchange = self.exchange();
+            let mut view = locked(&self.view);
+            let here = here.filter(|f| !view.faults.is_doubted(f.hash)).collect();
+            news |= view.lying != lying || view.faults.unread != unread;
+            view.lying = lying;
+            view.space = Arc::new(space);
+            let lacks = !view.faults.no_room.is_empty();
+            drop(view);
+            news |= exchange.set_here(here);
+            news |= exchange.set_wanted(wanted);
+            lacks
+        };
         // Each run of the collection leads here, mostly for nothing.
         self.show(rows, news, revision);
+        if lacks {
+            node.folder_failed().await;
+        }
         Ok(())
     }
 
@@ -1459,6 +1508,7 @@ impl Files {
     }
 
     async fn read_table(&self, node: &Node) -> Result<Vec<FileRow>, Fault> {
+        self.before_table().await;
         node.file_input(|s| s.store.files()).await
     }
 }

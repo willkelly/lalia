@@ -1,4 +1,5 @@
 //! Names of files, the notes about them, and who gives them to whom.
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hegel::generators as gs;
@@ -167,7 +168,9 @@ fn turn(tc: &TestCase) -> Turn {
         Turn::Followed,
         Turn::Watched,
         Turn::House,
-    ][below(tc, 5)]
+        Turn::Waiting(Reverse(1)),
+        Turn::Waiting(Reverse(2)),
+    ][below(tc, 7)]
 }
 
 /// The first file of each chat is a film, the others are pictures.
@@ -322,6 +325,103 @@ fn a_peer_cannot_make_us_hold_more_than_its_open_questions() {
     .run();
 }
 
+#[test]
+fn a_question_reopened_before_its_close_was_sent_gets_another_answer() {
+    let (mut world, film) = pair();
+    world.connect(0, 1);
+    let link = world.links[&(0, 1)].0;
+    let back = world.links[&(1, 0)].0;
+    let (viewer, giver) = world.devices.split_at_mut(1);
+    let state = &mut viewer[0].state;
+    let giver = &mut giver[0].state;
+    let play = || vec![(film, SMALL + 1, Turn::Waiting(Reverse(1)))];
+    // The peer hears the first Want. Its answer arrives during the gap.
+    assert!(giver.note(back, state.outgoing(link).unwrap()));
+    state.set_wanted(vec![]);
+    assert!(state.note(link, giver.outgoing(back).unwrap()));
+    state.set_wanted(play());
+    assert_eq!(state.next_fetch(), None);
+    let again = state.outgoing(link).unwrap();
+    assert_eq!(again, Note::Want(film));
+    assert!(giver.note(back, again));
+    assert_eq!(state.outgoing(link), None);
+    assert!(state.note(link, giver.outgoing(back).unwrap()));
+    assert_eq!(state.next_fetch().unwrap().file, film);
+    state.finished(link.peer, Outcome::Cancelled);
+
+    // This time the second Want never goes out. The first still needs
+    // its close. None of the other clicks reached the wire.
+    state.set_wanted(vec![]);
+    state.set_wanted(play());
+    for click in 1_u8..=100 {
+        let next = file(0, usize::from(click));
+        let turn = Turn::Waiting(Reverse(u32::from(click)));
+        state.set_wanted(vec![(next, SMALL + 1, turn)]);
+        assert_eq!(state.unsent(link), 2);
+    }
+    state.set_wanted(vec![]);
+    assert_eq!(state.outgoing(link), Some(Note::Enough(film)));
+    assert_eq!(state.outgoing(link), None);
+}
+
+/// Keep an independent account of what the writer actually sent. Both
+/// ends can change their minds any number of times between two sends.
+#[test]
+fn only_questions_the_peer_heard_need_a_close() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let (mut world, first) = pair();
+        let link = world.links[&(0, 1)].0;
+        let state = &mut world.devices[0].state;
+        let mut heard = BTreeSet::from([first]);
+        let mut wanted = heard.clone();
+        let mut theirs = BTreeSet::new();
+        let send = |note, heard: &mut BTreeSet<_>, wanted: &BTreeSet<_>, theirs: &BTreeSet<_>| {
+            match note {
+                Note::Want(f) => {
+                    assert!(wanted.contains(&f));
+                    assert!(heard.is_subset(wanted), "a close was due first");
+                    heard.insert(f);
+                }
+                Note::Enough(f) => assert!(!wanted.contains(&f) && heard.remove(&f)),
+                Note::Answer(f, false) => assert!(theirs.contains(&f)),
+                Note::Answer(_, true) | Note::Disk(..) => panic!("unexpected {note:?}"),
+            }
+        };
+        for _ in 0..100 {
+            let f = file(0, below(&tc, 8));
+            match below(&tc, 6) {
+                0 | 1 => {
+                    if !wanted.remove(&f) {
+                        wanted.insert(f);
+                    }
+                    state.set_wanted(wanted.iter().map(|&f| (f, 1, Turn::First)).collect());
+                }
+                2 => {
+                    theirs.insert(f);
+                    assert!(state.note(link, Note::Want(f)));
+                }
+                3 => {
+                    theirs.remove(&f);
+                    assert!(state.note(link, Note::Enough(f)));
+                }
+                _ => {
+                    if let Some(note) = state.outgoing(link) {
+                        send(note, &mut heard, &wanted, &theirs);
+                    }
+                }
+            }
+            let closes = heard.difference(&wanted).count();
+            assert!(state.unsent(link) <= wanted.len() + theirs.len() + closes);
+        }
+        while let Some(note) = state.outgoing(link) {
+            send(note, &mut heard, &wanted, &theirs);
+        }
+        assert_eq!(state.unsent(link), 0);
+        assert_eq!(heard, wanted);
+    })
+    .run();
+}
+
 /// Neither side ever has more open than the other allows, in any order of
 /// clicks and with any delay on the way.
 #[test]
@@ -359,6 +459,50 @@ fn many_wanted_files_stay_within_the_limit() {
             while world.carry(0, 1) | world.carry(1, 0) {}
         }
     }
+}
+
+#[test]
+fn a_player_can_ask_even_when_every_question_is_taken() {
+    let (mut world, first) = pair();
+    let link = world.links[&(0, 1)].0;
+    let state = &mut world.devices[0].state;
+    let running = state.next_fetch().unwrap();
+    let mut wanted = vec![(first, 1, Turn::Followed)];
+    for n in 1..MAX_OPEN {
+        let hash = BlobHash::from_bytes(*blake3::hash(&n.to_be_bytes()).as_bytes());
+        wanted.push((
+            FileId {
+                chat: first.chat,
+                hash,
+            },
+            1,
+            Turn::First,
+        ));
+    }
+    state.set_wanted(wanted.clone());
+    for &(file, ..) in &wanted[1..] {
+        assert_eq!(state.outgoing(link), Some(Note::Want(file)));
+    }
+    let film = file(0, 4);
+    wanted.push((film, SMALL + 1, Turn::Waiting(Reverse(2))));
+    state.set_wanted(wanted.clone());
+    let displaced = wanted[MAX_OPEN - 1].0;
+    assert_eq!(state.outgoing(link), Some(Note::Enough(displaced)));
+    assert_eq!(state.outgoing(link), Some(Note::Want(film)));
+    assert_eq!(state.outgoing(link), None);
+    assert!(state.goes_on(running, true), "no answer yet");
+    assert!(state.note(link, Note::Answer(film, true)));
+    assert!(!state.goes_on(running, true));
+    state.finished(link.peer, Outcome::Cancelled);
+    assert_eq!(state.next_fetch().unwrap().file, film);
+    state.finished(link.peer, Outcome::Wrong);
+    assert_eq!(state.outgoing(link), Some(Note::Enough(film)));
+    state.set_wanted(wanted);
+    assert_eq!(state.outgoing(link), Some(Note::Want(displaced)));
+    assert_eq!(state.outgoing(link), None);
+    assert!(state.note(link, Note::Answer(film, true)));
+    assert_eq!(state.moment(film), Moment::Mismatch);
+    assert_eq!(state.next_fetch().unwrap().file, first);
 }
 
 const DEVICES: usize = 3;
@@ -579,12 +723,13 @@ impl World {
         }
         // It stops while it has a reason only for one that goes before it.
         let place = |w: &(FileId, u64, Turn)| match (w.2, w.1 > SMALL) {
-            (Turn::First, false) => 0,
-            (Turn::Watched, _) => 1,
-            (Turn::First, true) => 2,
-            (Turn::Chosen, large) => 3 + u8::from(large),
-            (Turn::House, _) => 5,
-            (Turn::Followed, large) => 6 + u8::from(large),
+            (Turn::Waiting(Reverse(n)), _) => (0, u32::MAX - n),
+            (Turn::First, false) => (1, 0),
+            (Turn::Watched, _) => (2, 0),
+            (Turn::First, true) => (3, 0),
+            (Turn::Chosen, large) => (4, u32::from(large)),
+            (Turn::House, _) => (5, 0),
+            (Turn::Followed, large) => (6, u32::from(large)),
         };
         let wanted = &self.devices[at].wanted;
         let mine = wanted.iter().find(|w| w.0 == fetch.file).map(place);
@@ -957,6 +1102,94 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     assert_eq!(next.file, second);
     state.finished(next.link.peer, Outcome::Done);
     assert_eq!(state.next_fetch().unwrap().file, film);
+}
+
+#[test]
+fn only_a_newer_wait_interrupts_a_waiting_player() {
+    let (mut world, older) = pair();
+    let (newer, picture) = (file(0, 1), file(0, 2));
+    let link = world.links[&(0, 1)].0;
+    let state = &mut world.devices[0].state;
+    let waiting = |click| Turn::Waiting(Reverse(click));
+    let set = |state: &mut Exchange<Rights>, a, b| {
+        state.set_wanted(vec![
+            (older, SMALL + 1, a),
+            (picture, SMALL, Turn::First),
+            (newer, SMALL + 1, b),
+        ]);
+    };
+    set(state, Turn::Watched, Turn::Watched);
+    assert!(state.note(link, Note::Answer(picture, true)));
+    let small = state.next_fetch().unwrap();
+    assert_eq!(small.file, picture);
+    set(state, waiting(1), waiting(2));
+    assert!(!state.goes_on(small, true));
+    state.finished(link.peer, Outcome::Cancelled);
+    let a = state.next_fetch().unwrap();
+    assert_eq!(a.file, older, "no source yet for the newer film");
+    assert!(state.note(link, Note::Answer(newer, true)));
+    assert!(state.goes_on(a, false));
+    assert!(!state.goes_on(a, true));
+    assert_eq!(state.next_fetch(), None, "still saving the first transfer");
+    state.finished(link.peer, Outcome::Cancelled);
+    let b = state.next_fetch().unwrap();
+    assert_eq!(b.file, newer);
+    set(state, Turn::Watched, waiting(2));
+    set(state, waiting(1), waiting(2));
+    assert!(state.goes_on(b, true), "the older player waits again");
+    set(state, waiting(1), Turn::Watched);
+    assert!(!state.goes_on(b, true));
+    state.finished(link.peer, Outcome::Cancelled);
+    let again = state.next_fetch().unwrap();
+    assert_eq!(again.file, older);
+    set(state, Turn::Watched, Turn::Watched);
+    assert!(!state.goes_on(again, true));
+    state.finished(link.peer, Outcome::Cancelled);
+    assert_eq!(state.next_fetch().unwrap().file, picture);
+}
+
+#[test]
+fn a_wait_only_interrupts_a_giver_that_can_help() {
+    let (mut world, older) = pair();
+    let (newer, alias) = (file(1, 1), file(0, 1));
+    let mut rights = world.rights.clone();
+    rights.0.extend((0..3).map(|n| (device(n), newer.chat)));
+    let link = world.links[&(0, 1)].0;
+    let state = &mut world.devices[0].state;
+    let a = state.next_fetch().unwrap();
+    let other = state.link_up(device(2));
+    state.set_access(rights.clone());
+    state.set_wanted(vec![
+        (older, a.size, Turn::Waiting(Reverse(1))),
+        (newer, SMALL + 1, Turn::Waiting(Reverse(2))),
+        (alias, SMALL + 1, Turn::Chosen),
+    ]);
+    assert!(state.note(link, Note::Answer(newer, false)));
+    assert!(state.goes_on(a, true));
+    assert!(state.note(other, Note::Answer(newer, true)));
+    let b = state.next_fetch().unwrap();
+    assert_eq!((b.link, b.file), (other, newer));
+    assert!(state.note(link, Note::Answer(newer, true)));
+    assert!(state.note(link, Note::Answer(alias, true)));
+    assert!(state.goes_on(a, true), "the other giver is feeding B");
+    state.finished(link.peer, Outcome::Cancelled);
+    assert_eq!(
+        state.next_fetch(),
+        Some(a),
+        "only one writer for both chats"
+    );
+    rights.0.remove(&(link.peer, newer.chat));
+    state.set_access(rights.clone());
+    state.finished(other.peer, Outcome::Cancelled);
+    assert!(state.goes_on(a, true), "the giver lost the right");
+    state.set_access(world.rights.clone());
+    assert!(state.note(link, Note::Answer(newer, true)));
+    assert!(state.goes_on(a, true), "a late answer after losing access");
+    state.set_access(rights);
+    assert!(state.note(other, Note::Answer(newer, true)));
+    assert_eq!(state.next_fetch(), Some(b));
+    state.set_access(world.rights.clone());
+    assert!(!state.goes_on(b, false), "access lost during the wait");
 }
 
 #[test]

@@ -166,6 +166,7 @@ extension SavedExtensions on Store {
         final choices = expected is IncomingExtension ? expected.choices : null;
         if (decision == null ||
             expected is IncomingExtension &&
+                choices?.sources == null &&
                 !window.channels.containsKey(choices?.channel)) {
           return scheduleMicrotask(() => say(.refused));
         }
@@ -200,21 +201,28 @@ extension SavedExtensions on Store {
         if (!current()) return;
         review.decision = result.decision;
         final previous = review.saved = result.previous;
-        final channel = previous?.channel ?? card.file.key.chatIdHex;
+        final prior = previous?.sources == null
+            ? previous ?? noAccess
+            : noAccess;
+        final channel = prior.channel.isEmpty
+            ? card.file.key.chatIdHex
+            : prior.channel;
         final pane = result.incoming.pane != null;
-        final requested = old == null || (old.pane != null) != pane;
-        final prior = previous ?? noAccess;
+        final requested =
+            old == null || old.sources == null && (old.pane != null) != pane;
         answer = IncomingExtension(
           result.incoming,
           poster: (name: result.author, device: result.device),
           installed: old,
           allowed: result.decision != null,
-          choices: prior.edit(
-            channel: window.channels.containsKey(channel) ? channel : '',
-            read: !pane && (requested || prior.read),
-            mark: !pane && (requested || prior.mark),
-            pane: pane && (requested || prior.pane),
-          ),
+          choices:
+              result.incoming.sources?.review(previous) ??
+              prior.edit(
+                channel: window.channels.containsKey(channel) ? channel : '',
+                read: !pane && (requested || prior.read),
+                mark: !pane && (requested || prior.mark),
+                pane: pane && (requested || prior.pane),
+              ),
         );
       }
       if (!current()) return;
@@ -224,6 +232,7 @@ extension SavedExtensions on Store {
       say(switch (failure) {
         .workerMissing => .workerMissing,
         .invalid => .invalid,
+        .newer => .newer,
         .unavailable => .unavailable,
         .changed => dialog.page is CheckingExtension ? .refused : .changed,
         .uncertain => .failed,

@@ -1,5 +1,6 @@
 //! One live grant for the exact signed example. The worker thread owns
 //! the pipes. The frame reader replaces a bounded set of questions.
+pub use super::super::permissions::Rights;
 use super::super::permissions::{Choices, FORMAT, Saved};
 use super::{Details, Dialog, Library};
 use crate::api::extension_window::{
@@ -12,6 +13,7 @@ use crate::api::runtime;
 use lalia_highlight_desktop::{Filters, Preparation, Running, Startup, cleanup};
 use lalia_node::AudienceId;
 use lalia_node::sync::{AccessWatch, Node};
+pub(super) mod directory;
 mod lists;
 use lalia_release::package::Interface;
 use lists::{Pane, Shared};
@@ -44,29 +46,6 @@ pub struct Message {
     pub text: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
-pub struct Rights {
-    #[n(0)]
-    pub read: bool,
-    #[n(1)]
-    pub mark: bool,
-    #[n(2)]
-    pub pane: bool,
-}
-
-impl Rights {
-    pub(crate) fn enabled(self) -> bool {
-        self.pane || self.read && self.mark
-    }
-
-    pub(crate) fn compatible(self, copy: &Details) -> bool {
-        match copy.interface {
-            Interface::Highlight => !self.pane,
-            Interface::Drawing | Interface::Reducing => !self.read && !self.mark,
-        }
-    }
-}
-
 pub struct Status<T = Message> {
     /// Monotone across grants and restarts. Never persist across processes.
     pub instance: u64,
@@ -86,12 +65,14 @@ pub struct Status<T = Message> {
 enum Question {
     Highlight(Message),
     Draw(Request),
+    Directory(directory::Request),
     Reduce(Vec<u8>, usize),
 }
 
 enum Reply {
     Mark(bool),
     Drawing(Result<Tree, ExtensionDrawingErrorDto>),
+    Directory(Result<Vec<usize>, ExtensionDrawingErrorDto>),
     Reduced(Indices),
 }
 
@@ -107,6 +88,7 @@ impl Question {
                 let bytes = worker.draw(request.bytes, deadline)?;
                 Ok(Reply::Drawing(Tree::read(&bytes, &request.ids)))
             }
+            Self::Directory(request) => Ok(Reply::Directory(request.ask(worker, deadline)?)),
             Self::Reduce(request, sent) => {
                 let bytes = worker.reduce(request, deadline)?;
                 reduction::check(&bytes, sent)
@@ -134,14 +116,16 @@ struct Page {
     dispatched: u64,
     questions: Vec<(Question, State)>,
     pane: Pane,
+    directory: directory::Pane,
 }
 
 pub(crate) struct Runner {
     pub(crate) copy: Details,
-    pub(crate) chat: AudienceId,
+    pub(crate) chat: Option<AudienceId>,
     saved: Saved,
     library: Arc<Library>,
     access: tokio::sync::watch::Receiver<()>,
+    authority: AccessWatch,
     shared: Option<Shared>,
     page: Mutex<Page>,
     next: Condvar,
@@ -231,7 +215,8 @@ impl Owner {
         } else {
             None
         };
-        let mut access = access
+        let authority = access;
+        let mut access = authority
             .extension_read(choices.chat)
             .map_err(io::Error::other)?;
         let runner = Arc::new(Runner {
@@ -239,6 +224,7 @@ impl Owner {
             saved,
             copy,
             access: access.clone(),
+            authority,
             shared,
             library: dialog.library.clone(),
             page: Mutex::new(Page {
@@ -251,6 +237,7 @@ impl Owner {
                 dispatched: 0,
                 questions: vec![],
                 pane: Pane::default(),
+                directory: directory::Pane::default(),
             }),
             next: Condvar::new(),
             wake: Box::new(wake),
@@ -403,7 +390,10 @@ impl Runner {
         let mut answer = Status {
             instance: page.instance,
             copy: self.copy.clone(),
-            channel: hex::encode(self.chat.as_bytes()),
+            channel: self
+                .chat
+                .map(|id| hex::encode(id.as_bytes()))
+                .unwrap_or_default(),
             rights: self.saved.choices.rights,
             limits,
             space: self.shared.as_ref().and_then(|shared| {
@@ -439,6 +429,9 @@ impl Runner {
             && drawing.error.is_none()
         {
             page.pane.last.clone_from(&drawing.rows);
+        }
+        if page.phase == Phase::On && answer.rights.sources.is_some() {
+            answer.drawing = page.directory.status(&self.authority);
         }
         Ok(answer)
     }
@@ -496,6 +489,7 @@ impl Runner {
         };
         page.questions.clear();
         page.pane = Pane::default();
+        page.directory = directory::Pane::default();
         (self.wake)();
         self.next.notify_one();
     }
@@ -641,8 +635,8 @@ impl Runner {
         }
         let worker = match package.interface {
             Interface::Highlight => image.start(package.component),
-            Interface::Drawing => image.drawing(package.component),
-            Interface::Reducing => image.reducing(package.component),
+            Interface::Drawing | Interface::Directory(_) => image.drawing(package.component),
+            Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
         }
         .map_err(|_| Reason::Crashed)?;
         if !self.current(&self.page.lock().unwrap())
@@ -723,6 +717,10 @@ impl Runner {
                     } else if let Ok(Reply::Reduced(indices)) = reply {
                         page.questions.clear();
                         page.pane.reduced(indices);
+                    } else if let Ok(Reply::Directory(order)) = reply {
+                        page.questions.clear();
+                        page.directory.drawn(order);
+                        (self.wake)();
                     } else {
                         *state = State::Judged(reply.unwrap_or(Reply::Mark(false)));
                         page.pane.drawn();
@@ -748,7 +746,8 @@ impl Runner {
         while page.phase == Phase::On && self.current(&page) {
             let visible = match self.copy.interface {
                 Interface::Highlight => page.looking.is_some_and(&self.looking),
-                Interface::Drawing | Interface::Reducing => {
+                Interface::Directory(_) => self.directory_current(&page),
+                Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
                     self.saved.choices.rights.pane && !page.revoked
                 }
             };

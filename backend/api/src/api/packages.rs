@@ -14,7 +14,12 @@ use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
 pub mod dialog;
-#[cfg(feature = "installed-extensions")]
+// Saved grants need the full API. The isolated package tests link neither
+// test-support nor the host.
+#[cfg(any(
+    feature = "installed-extensions",
+    all(test, feature = "highlight-trial", feature = "test-support")
+))]
 pub(crate) mod permissions;
 pub mod recovery;
 
@@ -54,15 +59,11 @@ pub fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 fn verify(bytes: &[u8]) -> io::Result<Package<'_>> {
+    #[cfg(not(feature = "installed-extensions"))]
     let result = package::open(bytes);
     #[cfg(feature = "installed-extensions")]
-    let result = [package::Interface::Drawing, package::Interface::Reducing]
-        .into_iter()
-        .fold(result, |result, interface| match result {
-            Err(package::Invalid::Header) => interface.open(bytes),
-            other => other,
-        });
-    result.map_err(|why| io::Error::other(format!("invalid package: {why:?}")))
+    let result = package::inspect(bytes);
+    result.map_err(io::Error::other)
 }
 
 /// The reviewed bytes are private and move into the install operation.

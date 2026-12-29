@@ -22,9 +22,9 @@ PLUGINS = "plugins"
 FRAMEWORKS = "@executable_path/../Frameworks"
 FROM_RUNNER = f"{FRAMEWORKS}/{PLAYER}/"
 DYLIB = re.compile(r"lib[A-Za-z0-9_.+-]+\.dylib")
-# Only the direct links in Films.cmake belong to us in the runner.
-DIRECT = re.compile(r"lib((gst(app|pbutils|audio|video|base)|gstreamer)-1\.0"
-                    r"|(gobject|glib)-2\.0)(\.\d+)*\.dylib")
+# Use the linker's list both here and when verifying without the SDK.
+LINKS = (Path(__file__).resolve().parents[1] / "film-libs.txt").read_text().splitlines()
+DIRECT = re.compile(r"lib(?:" + "|".join(map(re.escape, LINKS)) + r")(?:\.\d+)*\.dylib")
 
 
 def refuse(message):

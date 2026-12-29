@@ -20,6 +20,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionChoicesDto,
         ExtensionCopyDto,
         ExtensionDamageDto,
+        ExtensionSourcesDto,
         ExtensionPhaseDto;
 import '../core/frb/api/folders.dart';
 import '../core/links.dart';

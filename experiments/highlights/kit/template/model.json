@@ -1,0 +1,28 @@
+[
+  {
+    "history": [],
+    "controls": [[3, "Add item", 1, null, null]]
+  },
+  {
+    "history": [[1, "milk"]],
+    "controls": [
+      [3, "Add item", 1, null, null],
+      [2, "milk", 2, 0, false],
+      [3, "Edit milk", 4, 0, null],
+      [1, "Remove milk", 3, 0, null]
+    ]
+  },
+  {
+    "history": [[1, "milk"], [2, true], [4, "oat milk"]],
+    "controls": [
+      [3, "Add item", 1, null, null],
+      [2, "oat milk", 2, 0, true],
+      [3, "Edit oat milk", 4, 0, null],
+      [1, "Remove oat milk", 3, 0, null]
+    ]
+  },
+  {
+    "history": [[1, "milk"], [3, null], [4, "bread"], [2, false]],
+    "controls": [[3, "Add item", 1, null, null]]
+  }
+]

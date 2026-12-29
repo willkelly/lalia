@@ -11,7 +11,7 @@ use super::{SessionRuntime, WindowPart, get_session, live};
 use lalia_node::{
     AudienceId,
     sync::AccessWatch,
-    sync::app_writer::{Limits, MB},
+    sync::app_writer::{Limits, MB, can_read},
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -28,10 +28,25 @@ fn unavailable() -> io::Error {
     io::Error::other("extension unavailable")
 }
 
-fn readable(rt: &SessionRuntime, chat: AudienceId) -> io::Result<AccessWatch> {
+fn lost(rt: &SessionRuntime, chat: Option<AudienceId>) -> bool {
+    rt.node
+        .trust()
+        .is_ok_and(|t| !can_read(&t, rt.node.device_id(), chat))
+}
+
+fn readable(rt: &SessionRuntime, chat: Option<AudienceId>) -> io::Result<AccessWatch> {
     live(rt)?;
     let access = rt.node.watch_access().map_err(io::Error::other)?;
-    if !chat.is_channel_id() || rt.extensions.as_ref().unwrap().recovering() {
+    if rt.extensions.as_ref().unwrap().recovering() {
+        return Err(unavailable());
+    }
+    let Some(chat) = chat else {
+        let trust = rt.node.trust().map_err(io::Error::other)?;
+        return can_read(&trust, rt.node.device_id(), None)
+            .then_some(access)
+            .ok_or_else(unavailable);
+    };
+    if !chat.is_channel_id() {
         return Err(unavailable());
     }
     let window = rt
@@ -51,7 +66,12 @@ impl ExtensionChoicesDto {
             read: rights.read,
             mark: rights.mark,
             pane: rights.pane,
-            space_mb: u32::try_from(Limits::DEFAULT.bytes / MB).unwrap(),
+            sources: rights.sources,
+            space_mb: if rights.sources.is_some() {
+                0
+            } else {
+                u32::try_from(Limits::DEFAULT.bytes / MB).unwrap()
+            },
             on: false,
         }
     }
@@ -63,13 +83,18 @@ impl ExtensionChoicesDto {
     ) -> io::Result<(Saved, AccessWatch)> {
         let copy = copy.ok_or_else(unavailable)?;
         let choices = Choices {
-            chat: AudienceId::from_bytes(
-                parse_hex32("chat", &self.channel).map_err(io::Error::other)?,
-            ),
+            chat: if self.channel.is_empty() {
+                None
+            } else {
+                Some(AudienceId::from_bytes(
+                    parse_hex32("chat", &self.channel).map_err(io::Error::other)?,
+                ))
+            },
             rights: Rights {
                 read: self.read,
                 mark: self.mark,
                 pane: self.pane,
+                sources: self.sources,
             },
             space_bytes: u64::from(self.space_mb) * MB,
             on: self.on,
@@ -84,7 +109,12 @@ impl From<Choices> for ExtensionChoicesDto {
         Self {
             space_mb: u32::try_from(c.space_bytes / MB).unwrap(),
             on: c.on,
-            ..Self::off(&hex::encode(c.chat.as_bytes()), c.rights)
+            ..Self::off(
+                &c.chat
+                    .map(|id| hex::encode(id.as_bytes()))
+                    .unwrap_or_default(),
+                c.rights,
+            )
         }
     }
 }
@@ -119,7 +149,9 @@ fn activate(
         move || show.send_modify(|spec| spec.extension_revision += 1),
         move |number| {
             let spec = current.borrow();
-            spec.number == number && spec.looking_at.contains(&chat) && !*closed.borrow()
+            spec.number == number
+                && chat.is_some_and(|id| spec.looking_at.contains(&id))
+                && !*closed.borrow()
         },
     )?;
     if on && resume {
@@ -139,11 +171,11 @@ fn ready(rt: &SessionRuntime, choices: Choices) -> Option<(u64, u64)> {
     if rt.extensions.as_ref().unwrap().recovering() {
         return None;
     }
-    rt.node
-        .watch_access()
-        .ok()?
-        .extension_ready(choices.chat, choices.rights.pane)
-        .ok()?
+    let access = rt.node.watch_access().ok()?;
+    match choices.chat {
+        Some(chat) => access.extension_ready(chat, choices.rights.pane).ok()?,
+        None => access.current().then_some((0, 0)),
+    }
 }
 
 fn wake(rt: &SessionRuntime) {
@@ -200,7 +232,7 @@ pub(in crate::api) fn resume_on_show(rt: &Arc<SessionRuntime>) {
                 let on = saved.choices.on;
                 let visible = {
                     let spec = rt.show_tx.borrow();
-                    spec.looking_at.contains(&chat)
+                    chat.is_some_and(|id| spec.looking_at.contains(&id))
                         || pane.is_some() && spec.extension_pane == pane
                 };
                 if watch.is_none() {
@@ -216,7 +248,7 @@ pub(in crate::api) fn resume_on_show(rt: &Arc<SessionRuntime>) {
                 // A loss and restoration between the two cannot renew consent.
                 let access = retry.then(|| readable(&rt, chat).ok()).flatten();
                 if watch.as_ref().is_some_and(|w| w.has_changed().is_err())
-                    || rt.node.trust().is_ok_and(|t| !t.rights(rt.node.device_id(), chat).reads)
+                    || lost(&rt, chat)
                 {
                     if controls.runner.clear_waiting() {
                         wake(&rt);
@@ -261,7 +293,7 @@ pub(in crate::api) fn resume_on_show(rt: &Arc<SessionRuntime>) {
                 _ = async { target.watch.as_mut().unwrap().changed().await }, if target.watch.is_some() => {},
                 changed = state.changed(), if target.watch.is_none() || on && visible => if changed.is_err() { return },
                 shown = show.wait_for(|s| {
-                    let exposed = s.looking_at.contains(&chat) || pane.is_some() && s.extension_pane == pane;
+                    let exposed = chat.is_some_and(|id| s.looking_at.contains(&id)) || pane.is_some() && s.extension_pane == pane;
                     exposed != visible
                 }), if on => if shown.is_err() { return },
             }
@@ -346,11 +378,7 @@ impl Panel {
             Ok(run) => run,
             Err(error) => {
                 if saved.choices.on && rt.extensions.as_ref().unwrap().runner.current().is_none() {
-                    let reason = if rt
-                        .node
-                        .trust()
-                        .is_ok_and(|t| !t.rights(rt.node.device_id(), saved.choices.chat).reads)
-                    {
+                    let reason = if lost(rt, saved.choices.chat) {
                         Reason::AccessLost
                     } else {
                         Reason::Unavailable
@@ -450,7 +478,7 @@ impl Panel {
                     let access = rt.node.watch_access().ok()?;
                     let sums = rt
                         .node
-                        .app_space(s.choices.chat, &copy.package, true)
+                        .app_space(s.choices.chat?, &copy.package, true)
                         .ok()?;
                     access.current().then_some(sums)
                 });
@@ -600,12 +628,17 @@ pub(in crate::api) fn observe(
     reader: &Reader,
     number: u64,
     looking: &BTreeSet<AudienceId>,
+    channels: &lalia_node::sync::app::Channels,
 ) -> Option<super::super::extension_window::ExtensionRunDto> {
     let owner = &rt.extensions.as_ref()?.runner;
     let Some(run) = owner.current() else {
         return owner.waiting();
     };
-    let address = (hex::encode(run.chat.as_bytes()), FeatureDto::Chat, None);
+    let Some(chat) = run.chat else {
+        run.offer_directory(channels);
+        return run.status(|row| row.item.clone()).ok().map(Into::into);
+    };
+    let address = (hex::encode(chat.as_bytes()), FeatureDto::Chat, None);
     let page = reader
         .windows
         .get(&address)
@@ -629,12 +662,12 @@ pub(in crate::api) fn observe(
                 text: body.text.clone(),
             })
         });
-    run.offer(looking.contains(&run.chat).then_some(number), rows);
+    run.offer(looking.contains(&chat).then_some(number), rows);
     let mut status = run.status(|row| row.item.clone()).ok()?;
     if let Some(list) = status.drawing.as_mut().and_then(|d| d.list.as_mut()) {
         list.readers = super::super::extension_window::ReaderWarningDto::for_channel(
             &rt.node,
-            run.chat,
+            chat,
             lalia_node::sync::readers::ReaderKind::Lists,
         );
     }

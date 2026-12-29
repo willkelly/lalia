@@ -260,7 +260,7 @@ impl Film {
 
     async fn open_key(device: &Device, key: FileKey, file: File) -> Self {
         assert!(device.node.posted_name(&key).await.unwrap().is_some());
-        let film = device.node.film_when_here(&key).await.unwrap().unwrap();
+        let film = device.node.film_when_here(&key, 1).await.unwrap().unwrap();
         assert_eq!(film.size(), file.0);
         let player = film_stream::open(film);
         let mut film = Self { key, file, player };
@@ -1576,11 +1576,12 @@ fn every_start_gets_to_know_the_folders() {
     });
 }
 
-async fn post_with_files(peer: &Device) -> Vec<AttachmentRef> {
+async fn post_with_files(peer: &Device, frames: usize) -> Vec<AttachmentRef> {
     let chat = seed_aud(1);
-    let pixel =
-        hex::decode("47494638396101000100800000000000ffffff2c00000000010001000002024401003b")
-            .unwrap();
+    let mut pixel = hex::decode("47494638396101000100800000000000ffffff").unwrap();
+    let frame = hex::decode("2c0000000001000100000202440100").unwrap();
+    pixel.extend(frame.repeat(frames));
+    pixel.push(0x3b);
     let mut files = Vec::new();
     let mut waiting = Vec::new();
     for (name, bytes, shape) in [
@@ -1636,7 +1637,7 @@ fn house_receives_messages_and_lists_and_serves_its_files() {
     worker::run(async {
         let mut world = World::new(&base, profiles.path(), 3).await;
         world.sharer.knows(&world.viewer);
-        let files = post_with_files(&world.viewer).await;
+        let files = post_with_files(&world.viewer, 1).await;
         world.meet().await;
         world.get("a.txt").await;
         world.meet().await;
@@ -3009,7 +3010,7 @@ fn each_screen_gets_the_film_name_from_its_own_list() {
         assert_eq!(viewer.posted_name(&key).await.unwrap(), name);
         assert_eq!(owner.posted_name(&key).await.unwrap(), None);
         assert!(owner.may_play(&key).await.unwrap(), "the old list lacks it");
-        assert!(owner.film_when_here(&key).await.is_err());
+        assert!(owner.film_when_here(&key, 1).await.is_err());
         release.send(()).unwrap();
         owner.lists_read().await.unwrap();
         assert_eq!(owner.posted_name(&key).await.unwrap(), name);
@@ -3263,6 +3264,260 @@ fn marking_the_first_list_wakes_its_readers() {
     });
 }
 
+/// The older opening reaches the node last. The picture gets its turn
+/// back when both films are fed, the folder download when both close.
+#[test]
+fn a_picture_and_a_folder_download_keep_their_pieces_across_two_clicks() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 4 << 20).await;
+        world.write("b.txt", (4 << 20) + 1);
+        world.write("c.txt", (4 << 20) + 2);
+        world.step(Op::Show).await;
+        let chat = seed_aud(1);
+        let files = post_with_files(&world.sharer, 1 << 17).await;
+        let picture = &files[1];
+        assert!((1 << 20..2 << 20).contains(&picture.size));
+        passes(&mut world, |w| w.viewer.shown(chat) == ["two files"]).await;
+        let rows = world.sharer.node.file_table().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.file.hash == picture.blob_hash)
+            .unwrap();
+        let node = world.viewer.node.clone();
+        node.files_rest().await.unwrap();
+        node.let_come(Some(8));
+        assert_eq!(world.get("a.txt").await, Some(PickState::Good));
+        let hash = |path: &str| BlobHash::from_bytes(world.listed[path].2);
+        let progress = |hash| {
+            node.files(&[chat]).into_iter().find_map(|(row, state)| {
+                if row.file.hash == hash
+                    && let FileState::Fetching { done, .. } = state
+                {
+                    return Some(done);
+                }
+                None
+            })
+        };
+        let a = hash("a.txt");
+        let started = until(&world.viewer, |_| progress(a).is_some_and(|n| n > 0));
+        worker::waits("a prefix of the download", started).await;
+        node.let_come(Some(0));
+        let prefix = progress(a).unwrap();
+        let asked = node.want_file(row.key.clone(), None).await.unwrap();
+        assert_eq!(asked, lalia_node::Asked::Done);
+        let pixels = || progress(picture.blob_hash);
+        until(&world.viewer, |_| pixels().is_some()).await;
+        node.let_come(Some(8));
+        until(&world.viewer, |_| pixels().is_some_and(|n| n > 0)).await;
+        node.let_come(Some(0));
+        let first = pixels().unwrap();
+        let b = folder_film(chat, &world.share, hash("b.txt"));
+        let c = folder_film(chat, &world.share, hash("c.txt"));
+        let mut older = Box::pin(node.film_when_here(&b, 1));
+        let mut newer = Box::pin(node.film_when_here(&c, 2));
+        tokio::select! {
+            _ = &mut newer => panic!("C opened before a piece came"),
+            _ = until(&world.viewer, |_| progress(hash("c.txt")).is_some()) => {}
+        }
+        tokio::select! {
+            _ = &mut older => panic!("B opened before a piece came"),
+            _ = &mut newer => panic!("C opened before a piece came"),
+            _ = until(&world.viewer, |_| node.waiting_films().len() == 2) => {}
+        }
+        assert_eq!(node.waiting_films(), [hash("c.txt"), hash("b.txt")]);
+        node.let_come(Some(3));
+        let c = tokio::select! {
+            biased;
+            _ = &mut older => panic!("B took C's turn"),
+            result = newer => result.unwrap().unwrap(),
+        };
+        // Leave B's opening pending until we see its turn. It could
+        // otherwise take the last permit of C and finish before we look.
+        until(&world.viewer, |_| progress(hash("b.txt")).is_some()).await;
+        node.let_come(Some(3));
+        let b = older.await.unwrap().unwrap();
+        node.let_come(Some(0));
+        let mut requests = node.file_requests();
+        let resumes = requests.wait_for(|r| r.is_some_and(|(_, h, _)| h == picture.blob_hash));
+        let request = *worker::waits("the rest of the picture", resumes)
+            .await
+            .unwrap();
+        assert!(request.unwrap().2 >= first, "lost the picture prefix");
+        assert!(pixels().is_some_and(|n| n >= first));
+        // Enough for the picture (under 128 pieces), too few to finish
+        // even one of the films before the players close.
+        node.let_come(Some(160));
+        let ready = || {
+            node.files(&[chat])
+                .iter()
+                .any(|(r, _)| r.file.hash == picture.blob_hash && r.bytes == Bytes::Here)
+        };
+        until(&world.viewer, |_| ready()).await;
+        let decoded = node
+            .picture(picture.blob_hash, picture.size, 1)
+            .await
+            .unwrap();
+        assert_eq!(decoded.unwrap().rgba.len(), 4);
+        node.let_come(Some(0));
+        drop((b, c));
+        until(&world.viewer, |_| progress(a).is_some()).await;
+        let resumes = requests.wait_for(|r| r.is_some_and(|(_, h, _)| h == a));
+        let request = *worker::waits("the rest of the download", resumes)
+            .await
+            .unwrap();
+        assert!(request.unwrap().2 >= prefix, "lost the folder prefix");
+        assert!(progress(a).is_some_and(|n| n >= prefix));
+        node.let_come(None);
+        world.meet().await;
+        assert_eq!(
+            on_disk(&world.loaded().join("a.txt")).2,
+            world.listed["a.txt"].2
+        );
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&node, "viewer").await;
+    });
+}
+
+/// The giver stops before the first piece of A. B can open anyway. Both
+/// stay open when the older player asks last for a place neither has.
+#[test]
+fn the_newest_waiting_film_goes_first_until_it_can_read() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 8 << 20).await;
+        world.write("b.txt", (8 << 20) + 1);
+        world.step(Op::Show).await;
+        let node = &world.viewer.node;
+        node.files_rest().await.unwrap();
+        let film = |path: &str| {
+            let hash = BlobHash::from_bytes(world.listed[path].2);
+            folder_film(seed_aud(1), &world.share, hash)
+        };
+        let (a, b) = (film("a.txt"), film("b.txt"));
+        let one = BlobHash::from_bytes(world.listed["a.txt"].2);
+        let two = BlobHash::from_bytes(world.listed["b.txt"].2);
+        let fetching = |key: &FileKey| {
+            node.files(&[key.chat])
+                .iter()
+                .any(|(row, state)| row.key == *key && matches!(state, FileState::Fetching { .. }))
+        };
+        node.let_come(Some(0));
+        let mut first = Box::pin(node.film_when_here(&a, 1));
+        let mut second = Box::pin(node.film_when_here(&b, 2));
+        let mut requests = node.file_requests();
+        tokio::select! {
+            _ = &mut first => panic!("A opened without a byte"),
+            _ = until(&world.viewer, |_| node.waiting_films() == [one]) => {}
+        }
+        requests.changed().await.unwrap();
+        assert_eq!(
+            *requests.borrow_and_update(),
+            Some((world.sharer.id, one, 0))
+        );
+        assert!(fetching(&a));
+        tokio::select! {
+            _ = &mut first => panic!("A opened without a byte"),
+            _ = &mut second => panic!("B opened without a byte"),
+            _ = until(&world.viewer, |_| fetching(&b) && node.waiting_films() == [two, one]) => {}
+        }
+        node.let_come(Some(3));
+        let mut newer = worker::waits("B opens before A", second)
+            .await
+            .unwrap()
+            .unwrap();
+        until(&world.viewer, |_| fetching(&a)).await;
+        node.let_come(Some(3));
+        let mut older = worker::waits("A resumes while B stays open", first)
+            .await
+            .unwrap()
+            .unwrap();
+        node.let_come(Some(0));
+        let mut b_load = newer.loaded();
+        let mut a_load = older.loaded();
+        let mut b_read = Box::pin(newer.read(3 << 20, 1));
+        let mut a_read = Box::pin(older.read(4 << 20, 1));
+        tokio::select! {
+            _ = &mut b_read => panic!("B's jump was already here"),
+            r = b_load.wait_for(|load| load.waits) => drop(r.unwrap()),
+        }
+        tokio::select! {
+            _ = &mut a_read => panic!("A's jump was already here"),
+            r = a_load.wait_for(|load| load.waits) => drop(r.unwrap()),
+        }
+        until(&world.viewer, |_| node.waiting_films() == [two, one]).await;
+        drop(
+            requests
+                .wait_for(|r| *r == Some((world.sharer.id, two, 3 << 20)))
+                .await
+                .unwrap(),
+        );
+        assert!(fetching(&b));
+        node.let_come(Some(3));
+        assert_eq!(
+            worker::waits("B's jump", b_read).await.unwrap().as_ref(),
+            &[0]
+        );
+        drop(
+            requests
+                .wait_for(|r| *r == Some((world.sharer.id, one, 4 << 20)))
+                .await
+                .unwrap(),
+        );
+        assert!(fetching(&a));
+        assert_eq!(newer.read(0, 1).await.unwrap().as_ref(), &[0]);
+        node.let_come(Some(3));
+        assert_eq!(
+            worker::waits("A's jump", a_read).await.unwrap().as_ref(),
+            &[0]
+        );
+        // A second player of A waits further ahead. The older player
+        // asks last. Cancelling just the newer read restores the old aim.
+        node.let_come(Some(0));
+        let mut third = node.film_when_here(&a, 3).await.unwrap().unwrap();
+        let mut c_load = third.loaded();
+        let mut c_read = Box::pin(third.read(7 << 20, 1));
+        tokio::select! {
+            _ = &mut c_read => panic!("the second player's jump was already here"),
+            r = c_load.wait_for(|load| load.waits) => drop(r.unwrap()),
+        }
+        let mut back = Box::pin(older.read(2 << 20, 1));
+        tokio::select! {
+            _ = &mut back => panic!("the older player's jump was already here"),
+            r = a_load.wait_for(|load| load.waits) => drop(r.unwrap()),
+        }
+        drop(
+            requests
+                .wait_for(|r| *r == Some((world.sharer.id, one, 7 << 20)))
+                .await
+                .unwrap(),
+        );
+        drop(c_read);
+        assert!(!c_load.borrow().waits);
+        drop(
+            requests
+                .wait_for(|r| *r == Some((world.sharer.id, one, 2 << 20)))
+                .await
+                .unwrap(),
+        );
+        node.let_come(Some(3));
+        assert_eq!(
+            worker::waits("A's old aim", back).await.unwrap().as_ref(),
+            &[0]
+        );
+        drop(third);
+        drop((older, newer));
+        node.let_come(None);
+        node.files_rest().await.unwrap();
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(node, "viewer").await;
+    });
+}
+
 /// A failed player can close its connection before the app asks why.
 #[test]
 fn closing_an_unfinished_film_does_not_remove_it_from_its_folder() {
@@ -3298,7 +3553,7 @@ fn closing_an_unfinished_film_does_not_remove_it_from_its_folder() {
         let hash = BlobHash::from_bytes(world.listed["a.txt"].2);
         let key = folder_film(seed_aud(1), &world.share, hash);
         node.let_come(Some(3));
-        let player = worker::waits("the first pieces", node.film_when_here(&key)).await;
+        let player = worker::waits("the first pieces", node.film_when_here(&key, 1)).await;
         let mut player = Some(player.unwrap().unwrap());
         let mut again = None;
         let row = || {
@@ -3320,7 +3575,7 @@ fn closing_an_unfinished_film_does_not_remove_it_from_its_folder() {
                 }
                 StopWatching => assert!(row().is_some(), "the second player is open"),
                 Reopen => {
-                    let open = worker::waits("open the same film", node.film_when_here(&key));
+                    let open = worker::waits("open the same film", node.film_when_here(&key, 2));
                     again = Some(open.await.unwrap().unwrap());
                 }
                 NewList => {
@@ -3360,8 +3615,8 @@ fn closing_the_last_player_releases_an_unlisted_film() {
         let node = world.viewer.node.clone();
         let hash = BlobHash::from_bytes(world.listed["a.txt"].2);
         let key = folder_film(seed_aud(1), &world.share, hash);
-        let one = node.film_when_here(&key).await.unwrap().unwrap();
-        let two = node.film_when_here(&key).await.unwrap().unwrap();
+        let one = node.film_when_here(&key, 1).await.unwrap().unwrap();
+        let two = node.film_when_here(&key, 2).await.unwrap().unwrap();
         world.write("a.txt", 3);
         world.step(Op::Show).await;
         node.files_rest().await.unwrap();
@@ -3704,7 +3959,12 @@ fn an_unread_film_ends_with_the_right_to_read() {
         write(&films, "b.mp4", 40_000);
         node.folder_news("b.mp4").await;
         assert_eq!(node.posted_name(&film("b.mp4")).await.unwrap(), None);
-        assert!(node.film_when_here(&film("b.mp4")).await.unwrap().is_none());
+        assert!(
+            node.film_when_here(&film("b.mp4"), 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
         // The look finds it, and the minute after it does not end.
         goes_on(&device);
         node.looks_end().await.unwrap();
@@ -3726,7 +3986,7 @@ fn an_unread_film_ends_with_the_right_to_read() {
         let elsewhere = unread_film(seed_aud(2), &share, "b.mp4");
         assert_eq!(node.posted_name(&elsewhere).await.unwrap(), None);
         assert!(!node.may_play(&elsewhere).await.unwrap(), "wrong chat");
-        assert!(node.film_when_here(&elsewhere).await.unwrap().is_none());
+        assert!(node.film_when_here(&elsewhere, 2).await.unwrap().is_none());
         both.version = 3;
         both.devices[0].active = false;
         device.apply(&both.sign()).await;

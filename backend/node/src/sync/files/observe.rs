@@ -41,7 +41,9 @@ impl Files {
 
     pub(super) async fn before_piece(&self) {}
 
-    pub(super) fn requested(&self, _: DeviceId, _: u64) {}
+    pub(super) async fn before_table(&self) {}
+
+    pub(super) fn requested(&self, _: DeviceId, _: BlobHash, _: u64) {}
 
     pub(super) fn stays(&self) -> bool {
         false
@@ -119,11 +121,14 @@ mod drawn {
         after_copy: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         /// So many more pieces come from other devices. None: all of them.
         pieces: watch::Sender<Option<u64>>,
-        requested: watch::Sender<Option<(DeviceId, u64)>>,
+        requested: watch::Sender<Option<(DeviceId, BlobHash, u64)>>,
         /// No read of a disk begins while a test holds this.
         disk_holds: Arc<Mutex<()>>,
         /// No step of the driver begins while a test holds this.
         driver_holds: Arc<tokio::sync::Mutex<()>>,
+        /// The driver reports each full read before waiting at the gate.
+        pub(in crate::sync::files) table_reads: watch::Sender<usize>,
+        pub(in crate::sync::files) table_gate: tokio::sync::Mutex<()>,
         /// Only reads under this path, after so many of them. Each says when
         /// it begins to hang.
         hung: Mutex<Option<Hung>>,
@@ -154,6 +159,18 @@ mod drawn {
     }
 
     impl Node {
+        /// The films whose players the file driver knows are waiting, in
+        /// the order in which it would ask a giver for them.
+        pub fn waiting_films(&self) -> Vec<BlobHash> {
+            self.files
+                .exchange()
+                .wanted()
+                .iter()
+                .filter(|w| matches!(w.2, Turn::Waiting(_)))
+                .map(|w| w.0.hash)
+                .collect()
+        }
+
         /// Keep an existing player’s watch alive without opening a new one.
         pub fn hold_open_film(&self, key: &FileKey) -> impl Sized + use<> {
             locked(&self.files.films.open)
@@ -188,6 +205,11 @@ mod drawn {
             }
         }
 
+        pub async fn before_table(&self) {
+            self.probe.table_reads.send_modify(|count| *count += 1);
+            drop(self.probe.table_gate.lock().await);
+        }
+
         /// Whoever is slow to give is slow to be read here.
         pub async fn before_piece(&self) {
             let mut left = self.probe.pieces.subscribe();
@@ -199,11 +221,13 @@ mod drawn {
             });
         }
 
-        pub fn requested(&self, peer: DeviceId, at: u64) {
-            self.probe.requested.send_replace(Some((peer, at)));
+        pub fn requested(&self, peer: DeviceId, hash: BlobHash, at: u64) {
+            self.probe.requested.send_replace(Some((peer, hash, at)));
         }
 
-        pub(in crate::sync) fn requests(&self) -> watch::Receiver<Option<(DeviceId, u64)>> {
+        pub(in crate::sync) fn requests(
+            &self,
+        ) -> watch::Receiver<Option<(DeviceId, BlobHash, u64)>> {
             self.probe.requested.subscribe()
         }
 

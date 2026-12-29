@@ -1,18 +1,75 @@
 //! The signed file is published first. Only the matching record can
 //! authorize it; a temporary file is never a candidate for recovery.
-use super::dialog::{
-    Details,
-    runner::{Reason, Rights},
-};
-use super::{Library, NamedTempFile, Write, fs, io, read_file};
+use super::dialog::Details;
+#[cfg(feature = "installed-extensions")]
+use super::fs;
+use super::{Library, NamedTempFile, Write, io, read_file};
+use crate::api::extension_window::{ExtensionSourcesDto, ExtensionStopDto as Reason};
 use lalia_node::sync::app_writer::{Limits, MB};
 use lalia_node::{AudienceId, DeviceId, NetworkId, blake3_hash, decode_cbor, encode_cbor};
+use lalia_release::package::{Interface, Sources};
 use minicbor::{Decode, Encode, bytes::ByteVec};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+pub struct Rights {
+    #[n(0)]
+    pub read: bool,
+    #[n(1)]
+    pub mark: bool,
+    #[n(2)]
+    pub pane: bool,
+    #[n(3)]
+    pub sources: Option<ExtensionSourcesDto>,
+}
+
+impl From<Sources> for ExtensionSourcesDto {
+    fn from(sources: Sources) -> Self {
+        Self {
+            people: sources.people().is_some(),
+            presence: sources.people() == Some(true),
+            channels: sources.channels().is_some(),
+            unread: sources.channels() == Some(true),
+        }
+    }
+}
+
+impl ExtensionSourcesDto {
+    fn permitted(self, request: Self) -> bool {
+        (!self.people || request.people)
+            && (!self.presence || self.people && request.presence)
+            && (!self.channels || request.channels)
+            && (!self.unread || self.channels && request.unread)
+    }
+}
+
+impl Rights {
+    pub(crate) fn enabled(self) -> bool {
+        self.pane || self.read && self.mark || self.sources.is_some_and(|s| s.people || s.channels)
+    }
+
+    fn compatible(self, copy: &Details) -> bool {
+        match copy.interface {
+            Interface::Highlight => !self.pane && self.sources.is_none(),
+            Interface::Directory(request) => {
+                !self.pane
+                    && !self.read
+                    && !self.mark
+                    && self.sources.is_some_and(|s| s.permitted(request.into()))
+            }
+            Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
+                !self.read && !self.mark && self.sources.is_none()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub(crate) struct Choices {
     #[n(0)]
-    pub chat: AudienceId,
+    pub chat: Option<AudienceId>,
     #[n(1)]
     pub rights: Rights,
     // The old trial fields 2 and 3 must never grant space on upgrade.
@@ -30,13 +87,17 @@ impl Choices {
     }
 
     pub fn check(self, copy: &Details) -> io::Result<()> {
-        if self.chat.is_channel_id()
-            && self.limits().valid()
-            && self.space_bytes.is_multiple_of(MB)
-            && u32::try_from(self.space_bytes / MB).is_ok()
-            && self.rights.compatible(copy)
-            && (!self.on || self.rights.enabled())
-        {
+        let scoped = match self.chat {
+            Some(chat) => {
+                chat.is_channel_id()
+                    && self.rights.sources.is_none()
+                    && self.limits().valid()
+                    && self.space_bytes.is_multiple_of(MB)
+                    && u32::try_from(self.space_bytes / MB).is_ok()
+            }
+            None => self.rights.sources.is_some() && self.space_bytes == 0,
+        };
+        if scoped && self.rights.compatible(copy) && (!self.on || self.rights.enabled()) {
             Ok(())
         } else {
             Err(io::ErrorKind::InvalidInput.into())
@@ -112,12 +173,16 @@ impl Saved {
         current.choices.on = on;
         current.reason = reason;
         if reason == Some(Reason::AccessLost) {
-            current.choices.rights = Rights::default();
+            current.choices.rights = Rights {
+                sources: current.choices.rights.sources.map(|_| Default::default()),
+                ..Rights::default()
+            };
         }
         library.save(copy, &current)
     }
 }
 
+#[cfg(feature = "installed-extensions")]
 pub(super) fn record_name(name: &str) -> Option<&str> {
     name.strip_prefix("filter-")?
         .strip_suffix(".permissions")
@@ -129,15 +194,18 @@ impl Library {
         read_file(&self.dir.join(format!("filter-{name}.permissions")), 4096).ok()
     }
 
+    #[cfg(feature = "installed-extensions")]
     pub(crate) fn record_id(&self, name: &str) -> Option<[u8; 32]> {
         self.record(name).map(|raw| blake3_hash(&raw))
     }
 
+    #[cfg(feature = "installed-extensions")]
     pub(crate) fn matches(&self, copy: &Details) -> bool {
         self.installed(&copy.name)
             .is_ok_and(|r| Details::from(&r) == *copy)
     }
 
+    #[cfg(feature = "installed-extensions")]
     pub(crate) fn revoke_all(&self) -> io::Result<()> {
         let mut entries = fs::read_dir(&self.dir)?;
         for entry in entries.by_ref().take(super::recovery::LIMIT * 2 + 1) {
@@ -181,6 +249,7 @@ impl Library {
         self.flush("permissions saved")
     }
 
+    #[cfg(feature = "installed-extensions")]
     pub(crate) fn forget(&self, name: &str) -> io::Result<()> {
         match fs::remove_file(self.dir.join(format!("filter-{name}.permissions"))) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

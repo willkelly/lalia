@@ -10,6 +10,7 @@ use lalia_proto::wire::decode;
 use std::sync::{Mutex, Weak};
 
 mod lists;
+pub(super) mod pool;
 pub use lists::{Applied, Chunk, Lists, Order, Resume, Selection, Start, Update};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -394,6 +395,12 @@ struct Scan<'a> {
     last_parent: Option<(Root, bool)>,
 }
 
+struct Signed {
+    op: Operation,
+    protected: bool,
+    bytes: usize,
+}
+
 enum Batch {
     Complete,
     Next(Walk),
@@ -501,6 +508,10 @@ impl Scan<'_> {
     }
 
     fn operation(&self, chat: AudienceId, row: WindowRow) -> Result<Option<Operation>> {
+        Ok(self.signed(chat, row)?.map(|s| s.op))
+    }
+
+    fn signed(&self, chat: AudienceId, row: WindowRow) -> Result<Option<Signed>> {
         let WindowRow::Item {
             item_key,
             view,
@@ -539,7 +550,11 @@ impl Scan<'_> {
             event,
             hash,
         };
-        Ok(Some(Operation { id, item }))
+        Ok(Some(Signed {
+            op: Operation { id, item },
+            protected: body.erase.present(),
+            bytes: lalia_proto::seal::signed_content_len(&env),
+        }))
     }
 
     fn preview(
@@ -601,6 +616,19 @@ impl Scan<'_> {
         live: bool,
         mut take: impl FnMut(Operation) -> bool,
     ) -> Result<Batch> {
+        self.walk(chat, active, from, live, |scan, signed| {
+            Ok(scan.obsolete(chat, &signed.op)? || take(signed.op))
+        })
+    }
+
+    fn walk(
+        &mut self,
+        chat: AudienceId,
+        active: &dyn Fn(Step) -> bool,
+        from: Option<WindowCursor>,
+        live: bool,
+        mut take: impl FnMut(&mut Self, Signed) -> Result<bool>,
+    ) -> Result<Batch> {
         let mut incomplete = false;
         let continuing = from.is_some();
         let mut cursor = from.unwrap_or(WindowCursor {
@@ -628,14 +656,14 @@ impl Scan<'_> {
                 return Ok(Batch::Incomplete);
             }
             for row in page.rows {
-                let Some(op) = self.operation(chat, row)? else {
+                let Some(op) = self.signed(chat, row)? else {
                     // The passive preview is strict. In a live view, skip
                     // unknown or withdrawn rows. A reference to one stays
                     // unresolved. Only fresh damage requires a writer check.
                     incomplete |= !live || self.suspect.is_some();
                     continue;
                 };
-                if !self.obsolete(chat, &op)? && !take(op) {
+                if !take(self, op)? {
                     return Ok(Batch::Incomplete);
                 }
             }

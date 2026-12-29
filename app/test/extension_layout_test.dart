@@ -8,6 +8,7 @@ import 'package:lalia/core/frb/api.dart';
 import 'package:lalia/core/frb/api/extension_window.dart';
 import 'package:lalia/core/frb/frb_generated.dart';
 import 'package:lalia/core/frb_core.dart';
+import 'package:lalia/core/protocol.dart' show nativeChannelId;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/key_fence.dart' show focusedController;
 import 'package:lalia/ui/model.dart';
@@ -20,6 +21,173 @@ import 'support/fonts.dart';
 import 'support/quiet_bridge.dart';
 
 void main() {
+  for (final people in [false, true]) {
+    testWidgets(
+      'directory opens only the checked ${people ? 'person' : 'channel'}',
+      (tester) async {
+        await tester.runAsync(loadFontsForPictures);
+        final archive = '00${'02' * 31}';
+        final private = '04' * 32;
+        final bridge = ExtensionBridge()..installed = _directory;
+        bridge.channels.addAll({archive: 'Outings', private: 'Private chat'});
+        bridge.archived.add(archive);
+        bridge.direct.add(private);
+        final jo = '11' * 32, other = '12' * 32;
+        final person = ExtensionDestinationDto(person: true, id: jo);
+        bridge.privatePartners[private] = jo;
+        for (final account in [jo, other]) {
+          bridge.people.add(
+            NetworkNameDto(
+              memberIdHex: account,
+              deviceHex: account == jo ? '21' * 32 : '22' * 32,
+              displayName: 'Jo',
+              keepsFiles: false,
+              code: 'code',
+              confirmed: true,
+              memberActive: true,
+              founder: false,
+              manages: false,
+              admin: false,
+              canRemove: false,
+              canSetAdmin: false,
+              active: true,
+            ),
+          );
+        }
+        RustLib.initMock(api: bridge);
+        final core = await FrbCore.openLocal(dataDir: 'unused');
+        final store = await pumpApp(tester, core: core, disposeAtEnd: false);
+        try {
+          final channel = ExtensionDestinationDto(person: false, id: archive);
+          final general = ExtensionDestinationDto(person: false, id: quietChat);
+          var revision = 0;
+          Future<void> publish({bool details = false}) async {
+            bridge.extensionRun = ExtensionRunDto(
+              instance: BigInt.one,
+              copy: _directory,
+              phase: ExtensionPhaseDto.on_,
+              choices: noAccess.edit(
+                spaceMb: 0,
+                on: true,
+                sources: noSources.change(
+                  channels: !people,
+                  unread: details,
+                  people: people,
+                  presence: details,
+                ),
+              ),
+              marked: const [],
+              drawing: bridge.views.lastOrNull?.$2 == null
+                  ? null
+                  : ExtensionDrawingDto(
+                      exposure: bridge.views.last.$1,
+                      revision: BigInt.from(++revision),
+                      rows: const [],
+                      directory: ExtensionDirectoryDto(
+                        entries: [
+                          general,
+                          // Even a bad native frame cannot expose a DM as a channel.
+                          ExtensionDestinationDto(person: false, id: private),
+                          channel,
+                          person,
+                          ExtensionDestinationDto(person: true, id: other),
+                        ],
+                        more: true,
+                        back: false,
+                      ),
+                    ),
+            );
+            bridge.news();
+            await tester.pumpAndSettle();
+          }
+
+          await tester.pumpAndSettle();
+          await publish();
+          final key = _directory.pane!;
+          store.dispatch(ShowPage(key));
+          await tester.pumpAndSettle();
+          expect(bridge.views.last.$2!.focused, isTrue);
+          await publish();
+          Finder inPane(String label) => find.descendant(
+            of: byId(ident('pane', key)),
+            matching: find.textContaining(label),
+          );
+          expect(inPane('Private chat'), findsNothing);
+          expect(inPane('unread'), findsNothing);
+          expect(inPane('Not connected'), findsNothing);
+          expect(bridge.selections, isEmpty);
+          if (people) {
+            expect(inPane('Outings'), findsNothing);
+            final name = store.state.networkAccountName(jo);
+            expect(name, contains('Jo'));
+            expect(name, endsWith('#1'));
+            expect(inPane(name), findsOneWidget);
+            expect(
+              inPane(store.state.networkAccountName(other)),
+              findsOneWidget,
+            );
+            bridge.selected = person;
+            await tester.tap(inPane(name));
+            await tester.pumpAndSettle();
+            expect(bridge.selections.single.index, 3);
+            expect(
+              store.state.dialog,
+              isA<MembersDialog>().having((d) => d.query, 'person', jo).having(
+                (d) => d.expanded,
+                'expanded',
+                {ident('member', jo)},
+              ),
+            );
+            store.dispatch(const Escape());
+            await tester.pumpAndSettle();
+            await publish(details: true);
+            expect(inPane('Not connected'), findsNWidgets(2));
+            await tester.tap(
+              find.descendant(
+                of: byId(ident('pane', key)),
+                matching: byHint('Message $name'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(store.state.activeChat, private);
+            expect(bridge.selections.map((p) => p.index), [3, 3]);
+            expect(bridge.actions, isEmpty);
+            return;
+          }
+          expect(inPane('Jo'), findsNothing);
+          expect(inPane('Outings'), findsOneWidget);
+          expect(inPane('Archived'), findsOneWidget);
+          await tester.tap(inPane('More'));
+          await tester.pumpAndSettle();
+          expect(
+            bridge.selections.single.action,
+            ExtensionDirectoryActionDto.more,
+          );
+          await publish(details: true);
+          expect(inPane('Archived · 0 unread'), findsOneWidget);
+          bridge.selected = general;
+          await tester.tap(inPane('Outings'));
+          await tester.pumpAndSettle();
+          expect(inPane('This changed just now. Look again.'), findsOneWidget);
+          expect(store.state.activeChat, key);
+          expect(bridge.selections.last.index, 2);
+          bridge.selected = channel;
+          await publish(details: true);
+          await tester.tap(inPane('Outings'));
+          await tester.pumpAndSettle();
+          expect(store.state.activeChat, nativeChannelId(archive));
+          expect(bridge.selections, hasLength(3));
+          expect(bridge.actions, isEmpty);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await store.close();
+          await core.close();
+          RustLib.dispose();
+        }
+      },
+    );
+  }
+
   testWidgets('restart restores the On pane without a click or an old draft', (
     tester,
   ) async {
@@ -127,6 +295,20 @@ void main() {
 
 const _key =
     'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:list:home';
+const _directory = ExtensionCopyDto(
+  name: 'directory',
+  pane:
+      'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:directory:home',
+  publisher: 'Ada',
+  digest: 'checked',
+  bytes: 8405,
+  sources: ExtensionSourcesDto(
+    people: true,
+    presence: true,
+    channels: true,
+    unread: true,
+  ),
+);
 const _list = ExtensionCopyDto(
   name: 'list',
   pane: _key,
@@ -522,6 +704,7 @@ Future<void> _pane(
     "until the next update. We don't know if Mia's Lalia can show groups.",
   );
   const warned = ExtensionListDto(
+    named: false,
     selected: false,
     waiting: true,
     missing: 0,
@@ -559,6 +742,7 @@ Future<void> _pane(
     exposure: current,
     sameRevision: true,
     list: const ExtensionListDto(
+      named: false,
       selected: false,
       waiting: true,
       missing: 0,
@@ -578,6 +762,7 @@ Future<void> _pane(
   await publish(
     exposure: current,
     list: const ExtensionListDto(
+      named: false,
       selected: false,
       waiting: true,
       missing: 0,
@@ -596,6 +781,7 @@ Future<void> _pane(
       items: true,
       error: back ? ExtensionDrawingErrorDto.tooMuch : null,
       list: ExtensionListDto(
+        named: false,
         selected: true,
         waiting: false,
         missing: back ? 0 : 1,
@@ -628,6 +814,7 @@ Future<void> _pane(
   }
   expect(bridge.actions, hasLength(8));
   const selected = ExtensionListDto(
+    named: false,
     selected: true,
     waiting: false,
     missing: 0,
@@ -653,6 +840,100 @@ Future<void> _pane(
   await tester.pumpAndSettle();
   expect(find.text('This changed just now. Look again.'), findsNothing);
   expect(find.text('Milk'), findsNothing);
+  expect(bridge.actions, hasLength(10));
+  await publish(
+    exposure: current,
+    list: const ExtensionListDto(
+      named: true,
+      selected: false,
+      waiting: false,
+      missing: 0,
+      choices: [],
+      more: false,
+      back: false,
+      readers: warning,
+    ),
+  );
+  Future<void> tap(Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  await type('   ');
+  await tap(byHint('Start'));
+  expect(find.textContaining('Enter a name'), findsOneWidget);
+  expect(find.text('Start anyway'), findsNothing);
+  await type('Picnic');
+  await tap(byHint('Start'));
+  await tap(find.text('Cancel'));
+  expect(find.text('Picnic'), findsOneWidget);
+  expect(bridge.actions, hasLength(10));
+  await tap(byHint('Start'));
+  await tap(find.text('Start anyway'));
+  expect(bridge.actions, hasLength(11));
+  expect(bridge.actions.last.list, ExtensionListActionDto.startAnyway);
+  expect(bridge.actions.last.text, 'Picnic');
+  expect(bridge.actions.last.control, 0);
+  ExtensionListDto named({String? notice}) => ExtensionListDto(
+    notice: notice,
+    named: true,
+    selected: true,
+    opened: const ExtensionStartDto(
+      author: 'Sam',
+      title: 'Picnic',
+      stampMs: 1700000000000,
+    ),
+    waiting: false,
+    missing: 0,
+    choices: const [
+      ExtensionStartDto(author: 'Jo', title: 'Picnic', stampMs: 1700000000000),
+    ],
+    more: false,
+    back: false,
+  );
+  await publish(exposure: current, list: named());
+  expect(find.textContaining('Picnic · by Sam'), findsOneWidget);
+  expect(find.textContaining('Picnic · by Jo'), findsOneWidget);
+  await type('Milk');
+  await tap(find.text('Rename'));
+  final rename = find.widgetWithText(TextField, 'Rename list');
+  await tester.enterText(rename, 'Saturday');
+  await tester.pumpAndSettle();
+  expect(bridge.actions, hasLength(11));
+  bridge.actionFailure = ExtensionFailureDto.changed;
+  await tap(byHint('Rename list'));
+  await publish(exposure: current, list: named());
+  expect(find.text('Saturday'), findsOneWidget);
+  expect(find.text('Milk'), findsOneWidget);
+  expect(bridge.actions, hasLength(12));
+  bridge.actionFailure = ExtensionFailureDto.uncertain;
+  await tap(byHint('Rename list'));
+  const notice =
+      'Cleaned up old entries. Check the list to see whether your change was saved.';
+  await publish(
+    exposure: current,
+    list: named(notice: notice),
+    error: ExtensionDrawingErrorDto.tooMuch,
+    items: true,
+  );
+  expect(find.text(notice), findsOneWidget);
+  expect(find.text('This list is full'), findsOneWidget);
+  await publish(
+    exposure: current,
+    list: named(notice: notice),
+  );
+  expect(find.text(notice), findsOneWidget);
+  expect(find.text('This list is full'), findsNothing);
+  expect(find.text('Saturday'), findsOneWidget);
+  expect(find.text('Milk'), findsOneWidget);
+  expect(bridge.actions, hasLength(13), reason: 'no automatic retry');
+  bridge.actionFailure = null;
+  await tap(byHint('Rename list'));
+  expect(bridge.actions.last.list, ExtensionListActionDto.rename);
+  expect(bridge.actions.last.text, 'Saturday');
+  expect(find.text('Milk'), findsOneWidget);
   final other = _key.replaceFirst('93b6c2cd', '12345678');
   store.dispatch(ShowPage(other));
   expect(store.state.name(_key), 'list · 93b6c2cd');
@@ -662,7 +943,7 @@ Future<void> _pane(
   store.dispatch(const CloseItem(_key));
   await tester.pumpAndSettle();
   await tester.pump();
-  expect(bridge.actions, hasLength(10));
+  expect(bridge.actions, hasLength(14));
 }
 
 Future<void> _check(

@@ -308,10 +308,18 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   }
   if (video && !video::accept_dimensions(pipeline, caps)) return;
   std::string description = decoder;
-  // Automatic frame threading can queue a machine's worth of frames
-  // before the first picture, including after every accurate seek.
-  if (video && g_str_has_prefix(decoder, "avdec_"))
-    description += " max-threads=2";
+  // Frame threads hold back the first picture after a seek. At UHD it
+  // costs more to decode the preceding pictures from the last key frame.
+  // HEVC, 120 Mbit/s, 8 cores: median 2.35 s with 2 threads, 0.96 s with 8.
+  if (video && g_str_has_prefix(decoder, "avdec_")) {
+    guint threads = 2;
+    gint width, height;
+    if (gst_structure_get_int(format, "width", &width) &&
+        gst_structure_get_int(format, "height", &height) &&
+        width * height > 1920 * 1080)
+      threads = std::clamp(g_get_num_processors(), 2u, 8u);
+    description += " max-threads=" + std::to_string(threads);
+  }
   if (video) {
     description += video::limits(
         g_object_get_data(G_OBJECT(demuxer), "lalia-vt") != nullptr);

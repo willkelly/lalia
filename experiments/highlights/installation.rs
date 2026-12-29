@@ -177,6 +177,7 @@ fn main() {
                 read: true,
                 mark: true,
                 pane: false,
+                sources: None,
             };
             let path = slot.with_extension("permissions");
             let old = panel
@@ -341,6 +342,7 @@ fn drawing(
     };
     let choices = ExtensionChoicesDto {
         channel: file.key.chat_id_hex.clone(),
+        sources: None,
         read: false,
         mark: false,
         pane: false,
@@ -590,6 +592,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     assert_eq!(same.installed.as_ref(), Some(&copy));
     let choices = ExtensionChoicesDto {
         channel: files[0].key.chat_id_hex.clone(),
+        sources: None,
         read: true,
         mark: false,
         pane: false,

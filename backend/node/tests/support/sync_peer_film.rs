@@ -82,9 +82,17 @@ pub(super) const CASES: [&str; 7] = [OPENED, CANCELLED, BARRED, DELETED, WAITS, 
 #[derive(Default)]
 pub struct Films {
     open: Vec<Film>,
+    clicks: u32,
 }
 
 impl Films {
+    /// Count the click before the task can run.
+    fn click(&mut self, p: &Peer, key: &FileKey) -> Task<Answer> {
+        self.clicks += 1;
+        let (node, key, click) = (p.node.clone(), key.clone(), self.clicks);
+        spawn(async move { open(&node, &key, click).await })
+    }
+
     pub(super) fn moved(&mut self, seed: u8, content: Content) {
         for film in &mut self.open {
             if film.seed == seed
@@ -207,8 +215,11 @@ async fn read(player: &mut Player, len: usize) -> Option<(Vec<u8>, bool)> {
     Some((all, whole))
 }
 
-async fn open(node: &Arc<Node>, key: &FileKey) -> Answer {
-    let film = node.film_when_here(key).await.map_err(|e| e.to_string())?;
+async fn open(node: &Arc<Node>, key: &FileKey, click: u32) -> Answer {
+    let film = node
+        .film_when_here(key, click)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(film.map(|film| {
         let loaded = film.loaded();
         Player {
@@ -217,12 +228,6 @@ async fn open(node: &Arc<Node>, key: &FileKey) -> Answer {
             moved: false,
         }
     }))
-}
-
-/// One click on Play, in a task: the history goes on meanwhile.
-fn click(p: &Peer, key: &FileKey) -> Task<Answer> {
-    let (node, key) = (p.node.clone(), key.clone());
-    spawn(async move { open(&node, &key).await })
 }
 
 fn spawn<T: Send + 'static>(run: impl Future<Output = T> + Send + 'static) -> Task<T> {
@@ -637,7 +642,7 @@ impl History {
         let mut changed = node.watch_files();
         let mut refused = p.failures();
         let content = (file.blob_hash, file.size);
-        let mut film = click(p, &key);
+        let mut film = self.features.films.click(p, &key);
         // The click has done its work once the table has the row.
         loop {
             // Keep a wake that arrives between the read and the wait.
@@ -650,7 +655,7 @@ impl History {
                 if by_disk(p, refused, &answer) {
                     self.features.seen.count(REFUSED);
                     refused = p.failures();
-                    film = click(p, &key);
+                    film = self.features.films.click(p, &key);
                     continue;
                 }
                 film = spawn(async move { answer });
@@ -706,7 +711,7 @@ impl History {
                 film.waits = None;
                 if by_disk(p, film.refused, &answer) {
                     film.refused = p.failures();
-                    film.waits = Some(click(p, &film.key));
+                    film.waits = Some(self.features.films.click(p, &film.key));
                     seen.count(REFUSED);
                     self.features.films.open.push(film);
                     continue;
@@ -806,7 +811,7 @@ impl History {
                 // The person tries again, and the device can read it then.
                 film.player = None;
                 film.refused = p.failures();
-                film.waits = Some(click(p, &film.key));
+                film.waits = Some(self.features.films.click(p, &film.key));
                 film.gone = None;
                 film.lost = lost(p, &film.key);
                 seen.count(UNREAD);

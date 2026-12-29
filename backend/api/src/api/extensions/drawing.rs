@@ -11,6 +11,10 @@ use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
 
 #[cfg(any(feature = "installed-extensions", feature = "highlight-trial"))]
+mod cleanup;
+#[cfg(feature = "installed-extensions")]
+pub(in crate::api) use cleanup::uncertain_notice;
+#[cfg(any(feature = "installed-extensions", feature = "highlight-trial"))]
 pub(crate) mod reduction;
 
 const TEXT: usize = 1024;
@@ -225,6 +229,7 @@ impl Preview {
             exposure: self.exposure,
             revision: self.revision,
             list: None,
+            directory: None,
             rows: result
                 .as_ref()
                 .map(|tree| tree.rows.clone())
@@ -692,6 +697,13 @@ mod tests {
 pub(crate) struct Tree {
     rows: Vec<Vec<Leaf>>,
     enabled: BTreeMap<u32, (Role, u32, u32)>,
+}
+
+#[cfg(feature = "installed-extensions")]
+impl Tree {
+    pub(crate) fn reserved_action(&self, key: u32) -> bool {
+        matches!(self.enabled.get(&key), Some((_, 0 | AppAction::RENAME, _)))
+    }
 }
 
 impl From<minicbor::decode::Error> for Error {

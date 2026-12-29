@@ -1,0 +1,8 @@
+[package]
+name = "lalia-pane"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+minicbor = { version = "2.3.1", features = ["std"] }

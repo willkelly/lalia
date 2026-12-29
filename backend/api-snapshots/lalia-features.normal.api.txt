@@ -167,6 +167,7 @@
   variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
   variant lalia_features::app::AppAction::Apply { root: lalia_proto::app::Root, kind: u32, target: Option<Box<lalia_proto::app::Root>>, value: AppValue }
   variant lalia_features::app::AppAction::Erase(Vec<lalia_proto::app::Root>)
+  variant lalia_features::app::AppAction::NamedStart(String)
   variant lalia_features::app::AppAction::Start
   variant lalia_features::app::AppRefuse::Full
   variant lalia_features::app::AppRefuse::Invalid
@@ -487,6 +488,7 @@ impl StructuralPartialEq for lalia_features::poll::PollPart
 impl StructuralPartialEq for lalia_features::poll::PollView
 pub const lalia_features::ChatFeature::EDIT: usize
 pub const lalia_features::MENTION_LIMIT: usize
+pub const lalia_features::app::AppAction::RENAME: u32
 pub const lalia_features::chat::ChatFeature::EDIT: usize
 pub const lalia_features::chat::MAX_REACTION_BYTES: usize
 pub const lalia_features::chat::MENTION_LIMIT: usize
@@ -521,6 +523,9 @@ pub fn lalia_features::feature(label: lalia_proto::sync_gate::FeatureLabel) -> O
 pub lalia_features::ChatFeature::fn edit_names(payload: &[u8], me: MemberId) -> Result<Option<bool>, WireError>
 pub lalia_features::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
 pub lalia_features::PollView::fn tally(self: &Self) -> Vec<u32>
+pub lalia_features::app::AppAction::fn rename(root: Root, name: String) -> Option<Self>
+pub lalia_features::app::AppAction::fn starts(self: &Self) -> bool
+pub lalia_features::app::AppAction::fn valid_title(name: &str) -> bool
 pub lalia_features::app::AppCommand::fn body(self: &Self) -> Result<Vec<u8>, AppRefuse>
 pub lalia_features::app::AppValue::fn read(bytes: &[u8]) -> Option<(Option<Root>, Self)>
 pub lalia_features::chat::ChatFeature::fn edit_names(payload: &[u8], me: MemberId) -> Result<Option<bool>, WireError>

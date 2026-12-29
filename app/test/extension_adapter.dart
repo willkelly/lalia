@@ -73,6 +73,8 @@ class ExtensionBridge extends QuietBridge {
   ExtensionCopyDto incoming = _copy;
   final views = <(BigInt, ExtensionViewDto?)>[];
   final actions = <ExtensionActionDto>[];
+  final selections = <ExtensionDirectoryPressDto>[];
+  ExtensionDestinationDto? selected;
   ExtensionFailureDto? actionFailure;
 
   @override
@@ -97,6 +99,21 @@ class ExtensionBridge extends QuietBridge {
     expect(key, installed!.pane);
     if (view != null) expect(instance, extensionRun!.instance);
     views.add((exposure, view));
+  }
+
+  @override
+  Future<ExtensionDestinationDto?>
+  crateApiExtensionWindowSelectExtensionDestination({
+    required BigInt sessionId,
+    required BigInt instance,
+    required String key,
+    required ExtensionDirectoryPressDto press,
+  }) async {
+    expect(key, installed!.pane);
+    expect(instance, extensionRun!.instance);
+    selections.add(press);
+    if (actionFailure case final failure?) throw failure;
+    return selected;
   }
 
   @override

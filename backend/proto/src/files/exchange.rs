@@ -4,6 +4,7 @@
 //! A question stays open until the asker closes it or the Link ends. The
 //! giver keeps the answer up to date, so nobody ever asks twice and there is
 //! nothing to wait for by the clock.
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::notes::{FileId, Note, Outbox};
@@ -61,10 +62,47 @@ enum Source {
 #[derive(Debug, Default)]
 struct Linked {
     out: Outbox,
-    /// My open questions.
+    questions: Questions,
+    /// My open questions and the wrong answers, which are final on this Link.
     sources: BTreeMap<FileId, Source>,
     /// The open questions of the peer, with my last answer.
     asked: BTreeMap<FileId, bool>,
+}
+
+/// A question can be closed, reopened and closed again while the writer
+/// is busy. Only what it has actually taken tells us if a close is due.
+#[derive(Debug, Default)]
+struct Questions {
+    sent: BTreeSet<FileId>,
+    closing: BTreeSet<FileId>,
+}
+
+impl Questions {
+    fn want(&mut self, out: &mut Outbox, file: FileId) {
+        self.closing.remove(&file);
+        // Ask again on reopening: the previous answer may have been ignored.
+        out.push(Note::Want(file));
+    }
+
+    fn close(&mut self, out: &mut Outbox, file: FileId) {
+        out.drop_question(file);
+        if self.sent.contains(&file) {
+            self.closing.insert(file);
+        }
+    }
+
+    fn outgoing(&mut self, out: &mut Outbox) -> Option<Note> {
+        // Make room at the peer before handing out any new question.
+        if let Some(file) = self.closing.pop_first() {
+            self.sent.remove(&file);
+            return Some(Note::Enough(file));
+        }
+        let note = out.pop()?;
+        if let Note::Want(file) = note {
+            self.sent.insert(file);
+        }
+        Some(note)
+    }
 }
 
 /// This many questions of mine are open on one Link. Later ones wait until
@@ -107,7 +145,7 @@ pub enum Outcome {
     Wrong,
     /// This device could not store the bytes. No source is to blame.
     OwnFault,
-    /// Nobody wants it any more, a small file goes first, or the Link ended.
+    /// Nobody wants it any more, another file goes first, or the Link ended.
     Cancelled,
 }
 
@@ -129,6 +167,9 @@ pub enum Moment {
 /// Why a file is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Turn {
+    /// A player needs bytes now. Newer clicks go first, even if their
+    /// openings or reads reach the giver in the opposite order.
+    Waiting(Reverse<u32>),
     /// A film that somebody watches. Only small files of the next kind go
     /// before it.
     Watched,
@@ -152,7 +193,7 @@ impl Turn {
     pub fn priority(self, size: u64) -> (Self, u8) {
         match self {
             Self::Watched => (Self::First, 1),
-            Self::House => (self, 0),
+            Self::Waiting(_) | Self::House => (self, 0),
             Self::First | Self::Chosen | Self::Followed => (self, if size > SMALL { 2 } else { 0 }),
         }
     }
@@ -333,32 +374,62 @@ impl<A: Access> Exchange<A> {
         self.links = links;
     }
 
-    /// Open and close questions, so that they are the wanted files and what this
-    /// peer is asked to have ready. Those few come first, or thousands of files
-    /// could hold them up.
+    /// Keep the question for a running fetch. A waiting player gets a
+    /// question even when thousands are already open. Only an answer
+    /// from an eligible source can actually interrupt the fetch.
     fn ask(&mut self) {
         let wanted: BTreeSet<_> = self.wanted.iter().map(|w| w.0).collect();
+        let first = self
+            .wanted
+            .partition_point(|w| matches!(w.2, Turn::Waiting(_)));
+        let (waiting, rest) = self.wanted.split_at(first);
         let mut links = std::mem::take(&mut self.links);
         for (link, linked) in &mut links {
-            let Linked { out, sources, .. } = linked;
-            sources.retain(|&file, _| {
-                let wished = self.wished.contains(&(link.peer, file));
-                let open = (wished || wanted.contains(&file)) && self.shares(link.peer, file.chat);
-                if !open {
-                    out.push(Note::Enough(file));
-                }
-                open
-            });
+            let Linked {
+                out,
+                sources,
+                questions,
+                ..
+            } = linked;
+            let running = self.fetching.get(&link.peer).map(|r| r.file);
+            let running = running.filter(|file| wanted.contains(file));
             let wished = self.wished.iter().filter(|(peer, _)| *peer == link.peer);
-            let wished = wished.map(|(_, file)| *file);
-            for file in wished.chain(self.wanted.iter().map(|w| w.0)) {
-                if sources.len() < MAX_OPEN
-                    && !sources.contains_key(&file)
+            // Displacement of a transfer must not lose its good answer.
+            let kept = rest.iter().filter(|w| sources.contains_key(&w.0));
+            let order = running
+                .into_iter()
+                .chain(waiting.iter().map(|w| w.0))
+                .chain(wished.map(|(_, file)| *file))
+                .chain(kept.map(|w| w.0))
+                .chain(rest.iter().map(|w| w.0));
+            let mut open = BTreeSet::new();
+            let mut new = Vec::new();
+            for file in order {
+                if sources.get(&file) != Some(&Source::Wrong)
                     && self.shares(link.peer, file.chat)
+                    && open.insert(file)
                 {
-                    sources.insert(file, Source::Asked);
-                    out.push(Note::Want(file));
+                    if !sources.contains_key(&file) {
+                        new.push(file);
+                    }
+                    if open.len() == MAX_OPEN {
+                        break;
+                    }
                 }
+            }
+            sources.retain(|&file, source| {
+                if *source == Source::Wrong {
+                    return wanted.contains(&file) || self.wished.contains(&(link.peer, file));
+                }
+                if !open.contains(&file) {
+                    questions.close(out, file);
+                    return false;
+                }
+                true
+            });
+            for file in new {
+                sources.insert(file, Source::Asked);
+                questions.want(out, file);
             }
         }
         self.links = links;
@@ -418,12 +489,15 @@ impl<A: Access> Exchange<A> {
 
     /// The next note for this Link.
     pub fn outgoing(&mut self, link: LinkId) -> Option<Note> {
-        self.links.get_mut(&link)?.out.pop()
+        let linked = self.links.get_mut(&link)?;
+        linked.questions.outgoing(&mut linked.out)
     }
 
     /// How many notes wait for this Link.
     pub fn unsent(&self, link: LinkId) -> usize {
-        self.links.get(&link).map_or(0, |linked| linked.out.len())
+        self.links.get(&link).map_or(0, |linked| {
+            linked.out.len() + linked.questions.closing.len()
+        })
     }
 
     /// Start one more fetch: one device at a time for a file, and one file
@@ -491,8 +565,7 @@ impl<A: Access> Exchange<A> {
     }
 
     /// A file makes room for one of the same device that goes before it, and
-    /// goes on after it. So pictures never wait for a film, and nothing waits
-    /// for a file that came by itself.
+    /// goes on after it. Nothing waits for a file that came by itself.
     fn steps_aside(&self, fetch: Fetch) -> bool {
         let can_give = |file: FileId| {
             self.lacks(file, fetch.link.peer)
@@ -543,7 +616,12 @@ impl<A: Access> Exchange<A> {
                 continue;
             };
             *source = match (outcome, *source) {
-                (Outcome::Wrong, _) => Source::Wrong,
+                (Outcome::Wrong, _) => {
+                    // A wrong answer cannot change. Remember it without
+                    // spending an open question on it.
+                    linked.questions.close(&mut linked.out, file);
+                    Source::Wrong
+                }
                 (_, source) if renewed => source,
                 // The answer that says so is on its way.
                 (Outcome::Refused, Source::Yes | Source::Failed) => Source::No,
@@ -551,6 +629,13 @@ impl<A: Access> Exchange<A> {
                 (Outcome::Lost { progress: false }, Source::Failed) => Source::Silent,
                 (_, source) => source,
             };
+        }
+        // Neither a cancellation nor a wrong answer has to change a row.
+        // Refill the place the running question may have held.
+        if self.wanted.len() + self.wished.len() >= MAX_OPEN
+            && matches!(outcome, Outcome::Wrong | Outcome::Cancelled)
+        {
+            self.ask();
         }
     }
 

@@ -48,16 +48,60 @@ class ExtensionScreen extends StatelessWidget {
     bool hasPane,
     Map<String, String> channels,
   ) {
-    final selected = channels.containsKey(c.channel);
+    final selected = c.sources != null || channels.containsKey(c.channel);
     void change(ExtensionChoices next) =>
         store.dispatch(ChooseExtensionRights(dialog.request, next));
-    Widget right(String title, bool value, ExtensionChoices toggled) =>
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          value: value,
-          title: Text(title),
-          onChanged: selected ? (_) => change(toggled) : null,
-        );
+    Widget right(
+      String title,
+      bool value,
+      ExtensionChoices toggled, {
+      bool enabled = true,
+    }) => CheckboxListTile(
+      contentPadding: EdgeInsets.zero,
+      value: value,
+      title: Text(title),
+      onChanged: selected && enabled ? (_) => change(toggled) : null,
+    );
+    if (dialog.copy?.sources case final request?) {
+      final s = c.sources ?? noSources;
+      final network = store.state.core.networkId;
+      return [
+        const Text(
+          'Only this extension can use these permissions on this device. It can’t read messages, see private chats or save shared changes.',
+        ),
+        if (network != null) ..._field('Network', network),
+        if (request.people)
+          right(
+            'Read people’s names in this network',
+            s.people,
+            c.edit(sources: s.change(people: !s.people)),
+          ),
+        if (request.presence)
+          right(
+            'Also show who is online',
+            s.presence,
+            c.edit(sources: s.change(presence: !s.presence)),
+            enabled: s.people,
+          ),
+        if (request.channels) ...[
+          right(
+            'Read channel names in this network',
+            s.channels,
+            c.edit(sources: s.change(channels: !s.channels)),
+          ),
+          const Text('Includes archived channels and channels you join later.'),
+        ],
+        if (request.unread)
+          right(
+            'Also show unread counts',
+            s.unread,
+            c.edit(sources: s.change(unread: !s.unread)),
+            enabled: s.channels,
+          ),
+        if (!c.enabled)
+          const Text('Choose at least one set of names to turn it on.'),
+      ];
+    }
     return [
       DropdownButton<String>(
         isExpanded: true,
@@ -205,6 +249,15 @@ class ExtensionScreen extends StatelessWidget {
           summary +=
               ' It can: read messages shown to you in this channel and mark them on this device.';
         }
+        if (copy.sources case final sources? when choices == null) {
+          final requested = [
+            if (sources.people) 'people’s names',
+            if (sources.presence) 'online status',
+            if (sources.channels) 'channel names',
+            if (sources.unread) 'unread counts',
+          ];
+          summary += ' It requests: ${requested.join(', ')}.';
+        }
         summary += pane == null
             ? ' It cannot: read other channels, send anything, or change your notifications.'
             : ' It cannot read chat, send messages or change notifications.';
@@ -258,10 +311,13 @@ class ExtensionScreen extends StatelessWidget {
       case InstalledExtension(:final copy):
         summary = '${_quoted(copy.name)} is installed on this device.';
         if (store.hasExtensionControls) {
-          choices = page.edit ?? saved ?? noAccess;
+          choices =
+              page.edit ?? saved ?? copy.sources?.review(null) ?? noAccess;
           note =
               waiting ??
               switch (run == null ? store.savedStop : run.reason) {
+                .accessLost when copy.sources != null =>
+                  'Access to this network was lost. Choose permissions again.',
                 .accessLost =>
                   'Access to this channel was lost. Choose permissions again.',
                 .saveFailed => 'Couldn’t save. Previous settings may return.',
@@ -276,8 +332,12 @@ class ExtensionScreen extends StatelessWidget {
                 .crashed =>
                   'The extension worker stopped unexpectedly. ${copy.name} is off.',
                 .tooSlow => '${copy.name} was too slow and is off.',
+                null when saved == null && copy.sources != null =>
+                  'No matching permissions. Choose permissions again.',
                 null when saved == null =>
                   'No matching permissions. Check the copy and channel, then choose permissions again.',
+                null when copy.sources != null =>
+                  running ? 'Changing access turns it off.' : null,
                 null =>
                   running && !raising
                       ? 'Changing access or lowering the limit turns it off.'
@@ -301,6 +361,7 @@ class ExtensionScreen extends StatelessWidget {
           .unavailable =>
             'Lalia couldn’t check the extension. Review it again.',
           .invalid => 'This file is not an extension Lalia can read.',
+          .newer => 'This extension needs a newer Lalia.',
           .chooseAgain =>
             'The saved file changed or is no longer shown. '
                 'Close this window and choose a saved file again.',
@@ -309,7 +370,7 @@ class ExtensionScreen extends StatelessWidget {
     final valid =
         choices != null &&
         choices.valid &&
-        channels.containsKey(choices.channel);
+        (choices.sources != null || channels.containsKey(choices.channel));
     final canStart = valid && choices.enabled;
     final install =
         page is IncomingExtension && page.installed == null && choices != null;
@@ -416,17 +477,25 @@ List<Widget> _changes(
   Map<String, String> channels,
 ) {
   String describe(ExtensionChoices c) => [
-    _quoted(channels[c.channel] ?? 'Unavailable'),
+    if (c.sources == null) _quoted(channels[c.channel] ?? 'Unavailable'),
     if (c.read) 'Read',
     if (c.mark) 'Mark',
     if (c.pane) 'Lists · ${c.spaceMb} MB',
-    if (!c.read && !c.mark && !c.pane) 'No access',
+    if (c.sources?.people == true) 'People',
+    if (c.sources?.presence == true) 'Online status',
+    if (c.sources?.channels == true) 'Channels',
+    if (c.sources?.unread == true) 'Unread counts',
+    if (!c.read && !c.mark && !c.pane && !c.enabled) 'No access',
   ].join(' · ');
   final more =
       next.channel != old.channel ||
       next.read && !old.read ||
       next.mark && !old.mark ||
       next.pane && !old.pane ||
+      next.sources?.people == true && old.sources?.people != true ||
+      next.sources?.presence == true && old.sources?.presence != true ||
+      next.sources?.channels == true && old.sources?.channels != true ||
+      next.sources?.unread == true && old.sources?.unread != true ||
       next.spaceMb > old.spaceMb;
   return [
     if (more)

@@ -19,6 +19,13 @@ mod installation;
 pub(crate) use installation::ChangeError;
 #[cfg(feature = "installed-extensions")]
 pub(crate) mod runner;
+// Exercise the same page and press logic in the trial test binary.
+// The installed launcher cannot link the API's test dependencies.
+#[cfg(test)]
+mod runner {
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod directory;
+}
 
 pub(crate) struct Controls {
     pub(crate) dir: PathBuf,
@@ -70,11 +77,11 @@ impl Drop for Recovery<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Details {
-    #[cfg(feature = "installed-extensions")]
+    #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
     pub interface: lalia_release::package::Interface,
-    #[cfg(feature = "installed-extensions")]
+    #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
     pub pane: Option<String>,
-    #[cfg(feature = "installed-extensions")]
+    #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
     pub package: Vec<u8>,
     pub name: String,
     pub publisher: String,
@@ -91,15 +98,17 @@ impl From<&Review> for Details {
 impl From<Package<'_>> for Details {
     fn from(package: Package<'_>) -> Self {
         Self {
-            #[cfg(feature = "installed-extensions")]
+            #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
             interface: package.interface,
-            #[cfg(feature = "installed-extensions")]
+            #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
             package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
-            #[cfg(feature = "installed-extensions")]
+            #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
             pane: match package.interface {
                 lalia_release::package::Interface::Highlight => None,
                 lalia_release::package::Interface::Drawing
-                | lalia_release::package::Interface::Reducing => Some(format!(
+                | lalia_release::package::Interface::Reducing
+                | lalia_release::package::Interface::Directory(_)
+                | lalia_release::package::Interface::Named { .. } => Some(format!(
                     "extension:{}:{}:home",
                     hex::encode(package.publisher_key),
                     package.name

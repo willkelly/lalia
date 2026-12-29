@@ -633,7 +633,8 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
         };
         let check = async {
             requests.changed().await.unwrap();
-            assert_eq!(requests.borrow_and_update().unwrap().1, 0);
+            let (_, hash, at) = requests.borrow_and_update().unwrap();
+            assert_eq!((hash, at), (row().file.hash, 0));
             assert_eq!(row().bytes, lalia_node::Bytes::Local);
             assert!(row().stored);
             let mut changed = giver.watch_files();
@@ -1040,7 +1041,8 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
                         let mut requests = local.file_requests();
                         connect_sessions(session, peer.session_id).unwrap();
                         requests.changed().await.unwrap();
-                        assert_eq!(*requests.borrow_and_update(), Some((node.device_id(), 0)));
+                        let (peer, _, at) = requests.borrow_and_update().unwrap();
+                        assert_eq!((peer, at), (node.device_id(), 0));
                         assert!(matches!(state(), FileState::Fetching { .. }));
                         local.set_free_room(Some(70000)).await.unwrap();
                         local.files_rest().await.unwrap();

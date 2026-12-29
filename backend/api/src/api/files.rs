@@ -287,7 +287,7 @@ pub async fn do_film(session_id: u64, id: u32) -> Result<FilmOpenDto, ApiError> 
         let answer = tokio::select! {
             biased;
             _ = &mut opening.dropped => return Ok(dropped),
-            film = rt.node.film_when_here(&key) => film,
+            film = rt.node.film_when_here(&key, id) => film,
         };
         let film = match answer {
             Ok(Some(film)) => film,

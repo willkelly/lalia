@@ -5,10 +5,11 @@ use crate::api::extension_window::{
     ExtensionDrawingErrorDto as Error, ExtensionListActionDto as Button, ExtensionListDto,
     ExtensionStartDto,
 };
+use crate::api::extensions::drawing::uncertain_notice;
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Order, Preview as Read, Root, Selection, Update, View,
 };
-use lalia_node::sync::app_writer::{AppAction, AppRefuse, Grant};
+use lalia_node::sync::app_writer::{AppAction, AppRefuse, CleanupCommitted, Grant, ListSave};
 use lalia_node::{ChatAuthorId, CommandOutcome, CommandRefusal};
 use reduction::Fold;
 use std::sync::Weak;
@@ -16,6 +17,7 @@ use tokio::sync::oneshot;
 
 pub(super) struct Shared {
     pub(super) grant: Arc<Grant>,
+    named: bool,
     node: Weak<Node>,
     view: View<Chunk>,
 }
@@ -27,8 +29,9 @@ impl Shared {
         choices: Choices,
         copy: &Details,
     ) -> io::Result<Self> {
-        let chat = choices.chat;
+        let chat = choices.chat.ok_or_else(expired)?;
         Ok(Self {
+            named: matches!(copy.interface, Interface::Named { .. }),
             grant: access
                 .grant_limited(chat, copy.package.clone(), FORMAT, choices.limits())
                 .map_err(io::Error::other)?,
@@ -128,24 +131,34 @@ impl Pane {
             .map_err(|_| Error::Invalid)?;
         self.more = lists.more;
         self.choices = lists.choices.iter().map(|start| start.id).collect();
+        let caption = |author, stamp_ms, title| {
+            let author = match author {
+                ChatAuthorId::Member(id) => {
+                    directory.member_name(id).unwrap_or("Unknown").to_owned()
+                }
+                ChatAuthorId::Device(id) => directory.device_name(id),
+            };
+            ExtensionStartDto {
+                author,
+                stamp_ms,
+                title,
+            }
+        };
+        let opened = match &lists.selected {
+            Read::Read { root, .. } => shared
+                .named
+                .then(|| caption(root.item.author, root.item.stamp_ms, lists.title)),
+            Read::Pending | Read::Erased | Read::Preparing | Read::Incomplete => None,
+        };
         let choices = lists
             .choices
             .into_iter()
-            .map(|start| {
-                let author = match start.author {
-                    ChatAuthorId::Member(id) => {
-                        directory.member_name(id).unwrap_or("Unknown").to_owned()
-                    }
-                    ChatAuthorId::Device(id) => directory.device_name(id),
-                };
-                ExtensionStartDto {
-                    author,
-                    stamp_ms: start.stamp_ms,
-                }
-            })
+            .map(|start| caption(start.author, start.stamp_ms, start.title))
             .collect();
         let shown = self.shown.insert(ExtensionListDto {
             readers: None,
+            opened,
+            named: shared.named,
             selected: matches!(lists.selected, Read::Read { .. }),
             waiting: lists.waiting,
             missing: 0,
@@ -325,10 +338,14 @@ impl Runner {
         let want = Selection {
             package: self.copy.package.clone(),
             format: FORMAT,
+            named: shared.named,
             open: pane.open,
             after: pane.after,
         };
-        let reducing = self.copy.interface == Interface::Reducing;
+        let reducing = matches!(
+            self.copy.interface,
+            Interface::Reducing | Interface::Named { .. }
+        );
         let fold = reducing.then(|| pane.fold.clone().unwrap_or_default());
         let answer = shared.view.begin(
             at,
@@ -425,6 +442,9 @@ impl Runner {
         exposure: u64,
         view: Option<ExtensionViewDto>,
     ) -> Result<(), Failure> {
+        if self.saved.choices.rights.sources.is_some() {
+            return self.expose_directory(instance, exposure, view);
+        }
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
         if !page.pane.preview.expose(exposure, view) {
@@ -463,8 +483,9 @@ impl Runner {
                 let (send, receive) = oneshot::channel();
                 page.pane.pressing = Some(send);
                 drop(page);
-                // At most one local history read, two draws and one
-                // worker start. No further press or bridge call is needed.
+                // Join one redraw. Its history scan can ask several
+                // reduction questions. Each worker question keeps its
+                // own deadline and restart bound. Never repeat a press.
                 receive.blocking_recv().map_err(|_| Failure::Changed)?;
                 page = self.page.lock().unwrap();
                 self.check_pane(&page, instance)?;
@@ -493,14 +514,32 @@ impl Runner {
         let action_id = std::mem::take(&mut action.action_id);
         let confirmed = action.list == Some(Button::StartAnyway);
         let command = if let Some(button) = action.list {
-            if action.text.is_some()
+            let title = shared.named
+                && matches!(button, Button::Start | Button::StartAnyway | Button::Rename);
+            if action.text.is_some() != title
+                || action
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !AppAction::valid_title(text))
                 || action.checked.is_some()
                 || button != Button::Open && action.control != 0
             {
                 return Err(Failure::Changed);
             }
             match button {
-                Button::Start | Button::StartAnyway => Some(AppAction::Start),
+                Button::Start | Button::StartAnyway => {
+                    Some(action.text.map_or(AppAction::Start, AppAction::NamedStart))
+                }
+                Button::Rename => {
+                    let root = pane.open.ok_or(Failure::Changed)?;
+                    if !pane.shown.as_ref().is_some_and(|list| list.selected) {
+                        return Err(Failure::Changed);
+                    }
+                    Some(
+                        AppAction::rename(root, action.text.ok_or(Failure::Changed)?)
+                            .ok_or(Failure::Changed)?,
+                    )
+                }
                 Button::Open => {
                     let index = usize::try_from(action.control).map_err(|_| Failure::Changed)?;
                     pane.choose(Some(*pane.choices.get(index).ok_or(Failure::Changed)?));
@@ -517,6 +556,9 @@ impl Runner {
             }
         } else {
             let tree = result.as_ref().map_err(|_| Failure::Changed)?;
+            if shared.named && tree.reserved_action(action.control) {
+                return Err(Failure::Changed);
+            }
             let root = pane.open.ok_or(Failure::Changed)?;
             let command = pane
                 .preview
@@ -548,11 +590,20 @@ impl Runner {
         pane.saving = true;
         drop(page);
         (self.wake)();
-        let start = matches!(command, AppAction::Start);
+        let start = command.starts();
         let answer = runtime().block_on(async {
+            let plain = |outcome, root| {
+                (
+                    ListSave {
+                        outcome,
+                        cleaned: false,
+                    },
+                    root,
+                )
+            };
             if confirmed {
                 let changed = || {
-                    Ok((
+                    Ok(plain(
                         CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
                         None,
                     ))
@@ -560,27 +611,50 @@ impl Runner {
                 let Some(node) = shared.node.upgrade() else {
                     return changed();
                 };
+                let Some(chat) = self.chat else {
+                    return changed();
+                };
                 if node
-                    .acknowledge_readers(self.chat, lalia_node::sync::readers::ReaderKind::Lists)
+                    .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Lists)
                     .await
                     .is_err()
                 {
                     return changed();
                 }
             }
-            shared.grant.click_at(reading, action_id, command).await
+            if matches!(self.copy.interface, Interface::Named { clean_list: true }) {
+                shared.grant.save_list(reading, action_id, command).await
+            } else {
+                shared
+                    .grant
+                    .click_at(reading, action_id, command)
+                    .await
+                    .map(|(outcome, root)| plain(outcome, root))
+            }
         });
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
         page.pane.saving = false;
         let result = match answer {
-            Ok((CommandOutcome::Done { .. }, chosen)) => {
+            Ok((
+                ListSave {
+                    outcome: CommandOutcome::Done { .. },
+                    ..
+                },
+                chosen,
+            )) => {
                 if start {
                     page.pane.choose(chosen);
                 }
                 Ok(())
             }
-            Ok((CommandOutcome::Refused(reason), _)) => {
+            Ok((
+                ListSave {
+                    outcome: CommandOutcome::Refused(reason),
+                    cleaned,
+                },
+                _,
+            )) => {
                 page.pane.notice = if matches!(
                     reason,
                     CommandRefusal::NotFound
@@ -592,16 +666,21 @@ impl Runner {
                 } else if reason == CommandRefusal::Feature(AppRefuse::Full) {
                     page.pane.full = true;
                     None
-                } else if reason == CommandRefusal::Feature(AppRefuse::Limited) {
-                    Some(AppRefuse::Limited.to_string())
                 } else {
                     Some(crate::api::refusal::command(&reason).1)
                 };
+                if cleaned {
+                    let reason = page.pane.notice.take().unwrap_or_default();
+                    page.pane.notice = Some(
+                        format!("Cleaned up old entries. Your change wasn’t saved. {reason}")
+                            .trim_end()
+                            .to_owned(),
+                    );
+                }
                 Err(Failure::Changed)
             }
-            Err(_) => {
-                page.pane.notice =
-                    Some("Check the list to see whether your change was saved.".into());
+            Err(error) => {
+                page.pane.notice = Some(uncertain_notice(error.is::<CleanupCommitted>()));
                 Err(Failure::Uncertain)
             }
         };

@@ -116,19 +116,24 @@
   pub field lalia_node::sync::app_reader::Lists.choices: Vec<Start>
   pub field lalia_node::sync::app_reader::Lists.more: Option<Order>
   pub field lalia_node::sync::app_reader::Lists.selected: Preview
+  pub field lalia_node::sync::app_reader::Lists.title: Option<String>
   pub field lalia_node::sync::app_reader::Lists.waiting: bool
   pub field lalia_node::sync::app_reader::Operation.id: Root
   pub field lalia_node::sync::app_reader::Operation.item: crate::AppItem
   pub field lalia_node::sync::app_reader::Selection.after: Option<Order>
   pub field lalia_node::sync::app_reader::Selection.format: u32
+  pub field lalia_node::sync::app_reader::Selection.named: bool
   pub field lalia_node::sync::app_reader::Selection.open: Option<Root>
   pub field lalia_node::sync::app_reader::Selection.package: Vec<u8>
   pub field lalia_node::sync::app_reader::Start.author: lalia_proto::chat::AuthorId
   pub field lalia_node::sync::app_reader::Start.id: Root
   pub field lalia_node::sync::app_reader::Start.stamp_ms: i64
+  pub field lalia_node::sync::app_reader::Start.title: Option<String>
   pub field lalia_node::sync::app_writer::Cleanup.outcome: crate::CommandOutcome<AppRefuse>
   pub field lalia_node::sync::app_writer::Cleanup.refused: Vec<(lalia_proto::app::Root, EraseRefusal)>
   pub field lalia_node::sync::app_writer::Limits.bytes: u64
+  pub field lalia_node::sync::app_writer::ListSave.cleaned: bool
+  pub field lalia_node::sync::app_writer::ListSave.outcome: crate::CommandOutcome<AppRefuse>
   pub field lalia_node::sync::files::LeftFiles.files: Vec<Option<lalia_contract::FileRef>>
   pub field lalia_node::sync::files::NoRoom.missing: u64
   pub field lalia_node::sync::files::NoRoom.no_limit: bool
@@ -625,6 +630,7 @@ impl Debug for lalia_node::sync::app_reader::Operation
 impl Debug for lalia_node::sync::app_reader::Preview
 impl Debug for lalia_node::sync::app_reader::Start
 impl Debug for lalia_node::sync::app_reader::observe::Step
+impl Debug for lalia_node::sync::app_writer::CleanupCommitted
 impl Debug for lalia_node::sync::app_writer::Limits
 impl Debug for lalia_node::sync::files::FileState
 impl Debug for lalia_node::sync::files::NoRoom
@@ -693,6 +699,7 @@ impl Default for lalia_node::voice::View
 impl Display for lalia_node::fido2::ProviderError
 impl Display for lalia_node::service_client::Unanswered
 impl Display for lalia_node::sync::Ended
+impl Display for lalia_node::sync::app_writer::CleanupCommitted
 impl Display for lalia_node::sync::files::NoRoom
 impl Display for lalia_node::sync::folders::walk::NoWalk
 impl Display for lalia_node::sync::profile::PortUnavailable
@@ -760,6 +767,7 @@ impl Eq for lalia_node::voice::Source
 impl Eq for lalia_node::voice::View
 impl Error for lalia_node::fido2::ProviderError
 impl Error for lalia_node::sync::Ended
+impl Error for lalia_node::sync::app_writer::CleanupCommitted
 impl Error for lalia_node::sync::folders::walk::NoWalk
 impl Error for lalia_node::sync::profile::PortUnavailable
 impl Fido2Provider for lalia_node::fido2::LibFido2Provider
@@ -954,6 +962,7 @@ pub fn lalia_node::encode_cbor<T: minicbor::Encode<()>>(val: &T) -> anyhow::Resu
 pub fn lalia_node::film::serve(source: impl FilmSource) -> io::Result<(std::os::unix::net::UnixStream, tokio::task::JoinHandle<()>)>
 pub fn lalia_node::os_bytes<const N: usize>() -> anyhow::Result<[u8; N]>
 pub fn lalia_node::sync::app::leave_request(a: lalia_proto::ids::AudienceId, member: lalia_proto::ids::MemberId) -> lalia_core::sync::Leave
+pub fn lalia_node::sync::app_writer::can_read(trust: &lalia_proto::trust::Trust, local: lalia_proto::ids::DeviceId, chat: Option<lalia_proto::ids::AudienceId>) -> bool
 pub fn lalia_node::sync::folders::is_saved(row: &lalia_core::FileRow) -> bool
 pub fn lalia_node::sync::folders::observe::silence::drive(drive: std::path::PathBuf) -> Silent
 pub fn lalia_node::sync::folders::observe::try_view(text: &str) -> String
@@ -974,7 +983,7 @@ pub lalia_node::service_client::ServiceClient::fn host(self: &Self) -> &str
 pub lalia_node::service_client::ServiceClient::fn new(address: &str, patience: Duration) -> anyhow::Result<Self>
 pub lalia_node::sync::AccessWatch::async fn invalidated(self: &Self)
 pub lalia_node::sync::AccessWatch::fn current(self: &Self) -> bool
-pub lalia_node::sync::AccessWatch::fn extension_read(self: &Self, chat: AudienceId) -> Result<watch::Receiver<()>>
+pub lalia_node::sync::AccessWatch::fn extension_read(self: &Self, chat: Option<AudienceId>) -> Result<watch::Receiver<()>>
 pub lalia_node::sync::AccessWatch::fn extension_ready(self: &Self, chat: AudienceId, writing: bool) -> Result<Option<(u64, u64)>>
 pub lalia_node::sync::AccessWatch::fn grant_app(self: &Self, chat: AudienceId, package: Vec<u8>, format: u32) -> Result<Arc<Grant>>
 pub lalia_node::sync::AccessWatch::fn grant_limited(self: &Self, chat: AudienceId, package: Vec<u8>, format: u32, limits: Limits) -> Result<Arc<Grant>>
@@ -1005,7 +1014,7 @@ pub lalia_node::sync::Node::async fn files_loaded(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn files_ready(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn files_rest(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn film_gone(self: &Self, key: &FileKey) -> anyhow::Result<()>
-pub lalia_node::sync::Node::async fn film_when_here(self: &Arc<Self>, key: &FileKey) -> anyhow::Result<Option<impl FilmSource + use<>>>
+pub lalia_node::sync::Node::async fn film_when_here(self: &Arc<Self>, key: &FileKey, click: u32) -> anyhow::Result<Option<impl FilmSource + use<>>>
 pub lalia_node::sync::Node::async fn finish_list_read(self: &Self, __arg1: ShareKey, hash: BlobHash) -> Result<()>
 pub lalia_node::sync::Node::async fn folder_news(self: &Self, last: &str) -> BTreeSet<String>
 pub lalia_node::sync::Node::async fn folder_noticed(self: &Self)
@@ -1103,7 +1112,7 @@ pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Ref
 pub lalia_node::sync::Node::fn fail_next_file_read(self: &Self)
 pub lalia_node::sync::Node::fn fail_next_file_write(self: &Self, reason: String)
 pub lalia_node::sync::Node::fn file_proofs(self: &Self) -> Vec<&'static std::panic::Location<'static>>
-pub lalia_node::sync::Node::fn file_requests(self: &Self) -> watch::Receiver<Option<(DeviceId, u64)>>
+pub lalia_node::sync::Node::fn file_requests(self: &Self) -> watch::Receiver<Option<(DeviceId, lalia_proto::ids::BlobHash, u64)>>
 pub lalia_node::sync::Node::fn file_table(self: &Self) -> Result<Vec<lalia_core::FileRow>>
 pub lalia_node::sync::Node::fn files(self: &Self, chats: &[AudienceId]) -> Vec<(FileRow, FileState)>
 pub lalia_node::sync::Node::fn files_asked_for(self: &Self) -> [BTreeSet<(ShareKey, String)>; 2]
@@ -1177,6 +1186,7 @@ pub lalia_node::sync::Node::fn trust(self: &Self) -> Result<Trust>
 pub lalia_node::sync::Node::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
 pub lalia_node::sync::Node::fn voice(self: &Self) -> &Voice
 pub lalia_node::sync::Node::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
+pub lalia_node::sync::Node::fn waiting_films(self: &Self) -> Vec<BlobHash>
 pub lalia_node::sync::Node::fn waits(self: &Self) -> String
 pub lalia_node::sync::Node::fn watch_access(self: &Arc<Self>) -> Result<AccessWatch>
 pub lalia_node::sync::Node::fn watch_ended(self: &Self) -> watch::Receiver<()>
@@ -1193,9 +1203,11 @@ pub lalia_node::sync::Node::fn written_elsewhere(self: &Self) -> Result<bool, En
 pub lalia_node::sync::Pulse::fn ask(self: &Self) -> SignOfLife
 pub lalia_node::sync::RecoveryRun::async fn recover(self: Self, assertions: Vec<HmacSecretOutput>) -> Result<ReaderReport, DmRecoveryError>
 pub lalia_node::sync::SignOfLife::fn open_at(self: &Self) -> Option<&'static str>
+pub lalia_node::sync::app::Directory::fn current_for(self: &Self, access: &AccessWatch) -> bool
 pub lalia_node::sync::app::Directory::fn default_channel(self: &Self, preferred: Option<AudienceId>) -> Option<AudienceId>
 pub lalia_node::sync::app::Directory::fn device_name(self: &Self, device: DeviceId) -> String
 pub lalia_node::sync::app::Directory::fn devices(self: &Self) -> impl Iterator<Item = (DeviceId, MemberId, bool)> + '_
+pub lalia_node::sync::app::Directory::fn extension_can_read(self: &Self, channel: Option<AudienceId>) -> bool
 pub lalia_node::sync::app::Directory::fn member_name(self: &Self, member: MemberId) -> Option<&str>
 pub lalia_node::sync::app::Directory::fn roster(self: &Self) -> &RosterState
 pub lalia_node::sync::app::Window::fn facts(self: &Self, me: MemberId, data: &ChatItemData, view: &lalia_contract::ItemRowView) -> Facts
@@ -1214,6 +1226,7 @@ pub lalia_node::sync::app_reader::View::fn select_observed(self: &Self, revision
 pub lalia_node::sync::app_writer::Grant::async fn click(self: &Arc<Self>, action_id: String, action: AppAction) -> Result<CommandOutcome<AppRefuse>>
 pub lalia_node::sync::app_writer::Grant::async fn click_at(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::async fn erase_at(self: &Arc<Self>, reading: u64, action_id: String, targets: Vec<Root>) -> Result<Cleanup>
+pub lalia_node::sync::app_writer::Grant::async fn save_list(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(ListSave, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::fn allow_more(self: &Self, limits: Limits) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn cancel_pending(self: &Arc<Self>) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn limits(self: &Self) -> Limits
@@ -1305,8 +1318,10 @@ pub struct lalia_node::sync::app_reader::Selection
 pub struct lalia_node::sync::app_reader::Start
 pub struct lalia_node::sync::app_reader::View<T>
 pub struct lalia_node::sync::app_writer::Cleanup
+pub struct lalia_node::sync::app_writer::CleanupCommitted
 pub struct lalia_node::sync::app_writer::Grant
 pub struct lalia_node::sync::app_writer::Limits
+pub struct lalia_node::sync::app_writer::ListSave
 pub struct lalia_node::sync::files::LeftFiles
 pub struct lalia_node::sync::files::NoRoom
 pub struct lalia_node::sync::files::ReadingFile

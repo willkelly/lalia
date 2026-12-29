@@ -72,7 +72,7 @@ DOCUMENTS = set("""
     doc/vectors/removal.py doc/vectors/safe-event.json doc/vectors/safe-event.py doc/vectors/text.json
     doc/vectors/text.py doc/vectors/watch-retry.json doc/voice.md doc/watch.md
     experiments/highlights/README.md experiments/highlights/demo/README.md experiments/highlights/marks.md
-    experiments/highlights/review.md
+    experiments/highlights/kit/README.md experiments/highlights/review.md
 """.split())
 # License texts must keep the addresses of their authors.
 NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")

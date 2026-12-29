@@ -10,12 +10,16 @@ import '../core/outside.dart' show labelControls;
 import '../core/protocol.dart' show newActionId;
 import 'calendar_time.dart';
 import 'hint.dart';
+import 'ident.dart';
 import 'key_fence.dart';
 import 'model.dart';
 import 'pane.dart' show listRowHeight;
+import 'person_row.dart';
 import 'reader_warning.dart';
 import 'store.dart';
 import 'theme.dart';
+
+part 'extension_directory.dart';
 
 /// Owned by the window alongside the chat controllers. Pane input only
 /// lives in memory; it never enters chat draft storage or a guest request.
@@ -93,7 +97,10 @@ class ExtensionPane extends StatelessWidget {
         ExtensionStopDto.crashed => 'Off · The extension stopped unexpectedly.',
         _ => 'Off · Check the extension in Settings.',
       },
-      ExtensionPhaseDto.on_ => run!.choices.pane ? null : 'Permission needed',
+      ExtensionPhaseDto.on_ =>
+        run!.choices.pane || run.choices.sources != null && run.choices.enabled
+            ? null
+            : 'Permission needed',
     };
     void settings() {
       store.dispatch(const OpenSettings());
@@ -127,8 +134,10 @@ class ExtensionPane extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        store.extensionChannels[run?.choices.channel] ??
-                            'Shared list',
+                        run?.copy.sources != null
+                            ? run!.copy.name
+                            : store.extensionChannels[run?.choices.channel] ??
+                                  'Shared list',
                         style: const TextStyle(color: Lalia.dim),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -201,12 +210,21 @@ class _Drawing extends StatefulWidget {
   State<_Drawing> createState() => _DrawingState();
 }
 
-class _DrawingState extends State<_Drawing> {
+abstract class _PaneState extends State<_Drawing> {
   late BigInt _exposure;
   BigInt? _sent;
   ExtensionDrawingDto? _held;
-  ExtensionDrawingDto? _confirm;
   String? _error;
+  bool _withdrawn = false;
+}
+
+class _DrawingState extends _PaneState with _Directory {
+  ExtensionDrawingDto? _confirm;
+  // Guest keys are unsigned. Keep native drafts out of that namespace.
+  static const _newName = -1;
+  static const _rename = -2;
+  bool _naming = false;
+  bool _renaming = false;
 
   // Controls can move between rows when an earlier change arrives.
   // Keep their native focus with the control, even across parents.
@@ -225,7 +243,6 @@ class _DrawingState extends State<_Drawing> {
     if (!widget.pane.visible) _withdraw();
   }
 
-  bool _withdrawn = false;
   void _withdraw() {
     if (_withdrawn) return;
     _withdrawn = true;
@@ -250,6 +267,10 @@ class _DrawingState extends State<_Drawing> {
       _show();
     }
     final drawing = widget.run.drawing;
+    if (widget.run.choices.sources != null &&
+        (drawing == null || drawing.exposure != _exposure)) {
+      _held = null;
+    }
     // The bridge decodes fresh lists even for an unrelated Chat frame.
     // Keep the question only while the control and its audience agree.
     final confirmed = _confirm;
@@ -278,11 +299,15 @@ class _DrawingState extends State<_Drawing> {
         for (final leaf in row)
           if (leaf.role != ExtensionRoleDto.text) leaf.key: leaf.role,
     };
-    _controls.removeWhere((key, _) => !shown.containsKey(key));
+    bool native(int key) =>
+        drawing.list?.named == true &&
+        (key == _newName || key == _rename && drawing.list?.opened != null);
+    _controls.removeWhere((key, _) => !native(key) && !shown.containsKey(key));
     widget.pane.drafts._retain(
       (pane, run, key) =>
           pane != widget.pane.id ||
           run != widget.run.instance ||
+          native(key) ||
           shown[key] == ExtensionRoleDto.field,
     );
   }
@@ -355,6 +380,18 @@ class _DrawingState extends State<_Drawing> {
         field?.value.composing.isValid == true) {
       return;
     }
+    final text = field?.text;
+    if (key < 0 &&
+        (text == null ||
+            text.trim().isEmpty ||
+            RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(text) ||
+            text.length > 256 ||
+            utf8.encode(text).length > 256)) {
+      setState(
+        () => _error = 'Enter a name on one line, up to 256 UTF-8 bytes.',
+      );
+      return;
+    }
     if (list == ExtensionListActionDto.start &&
         drawing.list?.readers?.ask == true) {
       setState(() => _confirm = drawing);
@@ -363,7 +400,6 @@ class _DrawingState extends State<_Drawing> {
     if (list == ExtensionListActionDto.startAnyway && _confirm != drawing) {
       return;
     }
-    final text = field?.text;
     final fields = widget.pane.drafts._fields;
     final id = (widget.pane.id, widget.run.instance, key);
     if (text != null &&
@@ -386,7 +422,7 @@ class _DrawingState extends State<_Drawing> {
           actionId: newActionId(),
           exposure: _exposure,
           revision: drawing.revision,
-          control: key,
+          control: key < 0 ? 0 : key,
           list: list,
           text: text,
           checked: checked,
@@ -395,10 +431,19 @@ class _DrawingState extends State<_Drawing> {
       if (field != null && fields[id] == field && field.text == text) {
         field.clear();
       }
-      if (mounted && _error != null) setState(() => _error = null);
+      if (list == ExtensionListActionDto.open || key == _newName) {
+        fields[(id.$1, id.$2, _rename)]?.clear();
+      }
+      if (mounted) {
+        setState(() {
+          _error = null;
+          if (key == _newName) _naming = false;
+          if (key < 0 || list == ExtensionListActionDto.open) _renaming = false;
+        });
+      }
     } on ExtensionFailureDto catch (reason) {
       if (!mounted || _withdrawn || _exposure != drawing.exposure) return;
-      if (sharedControl && reason == ExtensionFailureDto.changed) {
+      if ((sharedControl || key < 0) && reason == ExtensionFailureDto.changed) {
         setState(() => _error = 'This changed just now. Look again.');
       } else if (drawing.list == null ||
           reason == ExtensionFailureDto.unavailable) {
@@ -407,14 +452,18 @@ class _DrawingState extends State<_Drawing> {
     }
   }
 
-  String _start(ExtensionStartDto start) {
+  String _start(ExtensionStartDto start, {bool opened = false}) {
     final author = start.author.replaceAll(labelControls, '�');
     final time = transcriptTime(
       start.stampMs.toInt(),
       widget.pane.store.calendarOffset,
     );
     final when = time == null ? '' : ', ${eventDate(time)} ${shortClock(time)}';
-    return 'There is another list here, by $author$when';
+    final title = start.title?.replaceAll(labelControls, '�');
+    if (title != null) return '$title · by $author$when';
+    return opened
+        ? 'List by $author$when'
+        : 'There is another list here, by $author$when';
   }
 
   @override
@@ -424,14 +473,16 @@ class _DrawingState extends State<_Drawing> {
       return Text(_error ?? 'Opening…');
     }
     final list = drawing.list;
+    final notice = list?.notice;
     final error = switch (drawing.error) {
       ExtensionDrawingErrorDto.newer => 'This pane needs a newer Lalia.',
       ExtensionDrawingErrorDto.invalid => 'Lalia couldn’t display this pane.',
       ExtensionDrawingErrorDto.tooMuch =>
         list == null ? 'Too much to show here' : 'This list is full',
       null =>
-        list?.notice ??
-            (widget.run.space == ExtensionSpaceDto.full ? null : _error),
+        notice != null || widget.run.space == ExtensionSpaceDto.full
+            ? null
+            : _error,
     };
     Widget button(
       String label,
@@ -451,7 +502,10 @@ class _DrawingState extends State<_Drawing> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (notice != null) Semantics(liveRegion: true, child: Text(notice)),
           if (error != null) Semantics(liveRegion: true, child: Text(error)),
+          if (drawing.directory case final directory?)
+            ..._directory(drawing, directory),
           if (list != null &&
               (list.selected || list.waiting || list.choices.isNotEmpty) &&
               list.readers != null)
@@ -466,6 +520,31 @@ class _DrawingState extends State<_Drawing> {
                   ? "1 change can't be shown yet."
                   : "${list.missing} changes can't be shown yet.",
             ),
+          if (list?.opened case final start?) ...[
+            Semantics(
+              header: true,
+              child: Text(
+                _start(start, opened: true),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            if (_renaming)
+              _input(
+                drawing,
+                _rename,
+                'Rename list',
+                true,
+                list: ExtensionListActionDto.rename,
+              )
+            else
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: () => setState(() => _renaming = true),
+                  child: const Text('Rename'),
+                ),
+              ),
+          ],
           for (final row in drawing.rows)
             if (row.length * MediaQuery.textScalerOf(context).scale(118) >
                 widget.view.width)
@@ -491,6 +570,14 @@ class _DrawingState extends State<_Drawing> {
                   button('Open', ExtensionListActionDto.open, index),
                 ],
               ),
+            if (list.named && (_naming || !list.selected))
+              _input(
+                drawing,
+                _newName,
+                'List name',
+                _confirm == null,
+                list: ExtensionListActionDto.start,
+              ),
             Wrap(
               children: [
                 if (list.back)
@@ -510,14 +597,20 @@ class _DrawingState extends State<_Drawing> {
                     cancel: () => setState(() => _confirm = null),
                     start: () => _activate(
                       drawing,
-                      0,
+                      list.named ? _newName : 0,
+                      field: list.named ? _field(_newName) : null,
                       list: ExtensionListActionDto.startAnyway,
                     ),
                   )
-                else
+                else if (!list.named)
                   button(
                     list.selected || list.waiting ? 'New list' : 'Start',
                     ExtensionListActionDto.start,
+                  )
+                else if (list.selected && !_naming)
+                  TextButton(
+                    onPressed: () => setState(() => _naming = true),
+                    child: const Text('New list'),
                   ),
               ],
             ),
@@ -553,38 +646,53 @@ class _DrawingState extends State<_Drawing> {
               : null,
         );
       case ExtensionRoleDto.field:
-        final field = widget.pane.drafts._fields.putIfAbsent((
-          widget.pane.id,
-          widget.run.instance,
-          key,
-        ), DraftController.new);
-        void submit() => unawaited(_activate(drawing, key, field: field));
-        return Focus(
-          key: _controls.putIfAbsent(key, GlobalKey.new),
-          canRequestFocus: false,
-          onKeyEvent: (_, event) {
-            if (editsPreedit(field, event)) {
-              return KeyEventResult.skipRemainingHandlers;
-            }
-            if (!isEnter(field, event)) return KeyEventResult.ignored;
-            return enterSends(event, submit);
-          },
-          child: TextField(
-            controller: field,
-            enabled: enabled,
-            textInputAction: TextInputAction.done,
-            onEditingComplete: () {},
-            onSubmitted: (_) => submit(),
-            decoration: InputDecoration(
-              labelText: label,
-              suffixIcon: Hint.button(
-                label,
-                const Icon(Icons.arrow_forward),
-                enabled ? submit : null,
-              ),
-            ),
-          ),
-        );
+        return _input(drawing, key, label, enabled);
     }
+  }
+
+  DraftController _field(int key) => widget.pane.drafts._fields.putIfAbsent((
+    widget.pane.id,
+    widget.run.instance,
+    key,
+  ), DraftController.new);
+
+  Widget _input(
+    ExtensionDrawingDto drawing,
+    int key,
+    String label,
+    bool enabled, {
+    ExtensionListActionDto? list,
+  }) {
+    final field = _field(key);
+    void submit() {
+      if (enabled) unawaited(_activate(drawing, key, field: field, list: list));
+    }
+
+    return Focus(
+      key: _controls.putIfAbsent(key, GlobalKey.new),
+      canRequestFocus: false,
+      onKeyEvent: (_, event) {
+        if (editsPreedit(field, event)) {
+          return KeyEventResult.skipRemainingHandlers;
+        }
+        if (!isEnter(field, event)) return KeyEventResult.ignored;
+        return enterSends(event, submit);
+      },
+      child: TextField(
+        controller: field,
+        enabled: enabled,
+        textInputAction: TextInputAction.done,
+        onEditingComplete: () {},
+        onSubmitted: (_) => submit(),
+        decoration: InputDecoration(
+          labelText: label,
+          suffixIcon: Hint.button(
+            list == ExtensionListActionDto.start ? 'Start' : label,
+            const Icon(Icons.arrow_forward),
+            enabled ? submit : null,
+          ),
+        ),
+      ),
+    );
   }
 }

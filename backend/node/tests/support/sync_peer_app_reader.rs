@@ -240,6 +240,7 @@ fn selection(open: Option<Root>) -> Selection {
     Selection {
         package: [[7; 32].as_slice(), b"a-1"].concat(),
         format: 1,
+        named: false,
         open,
         after: None,
     }
@@ -376,6 +377,15 @@ fn fixed_writer(test: impl Future<Output = ()>) {
     evidence::fixed(|| worker::run(test));
 }
 
+fn count_history(node: &Arc<Node>) -> u64 {
+    node.watch_access()
+        .unwrap()
+        .extension_ready(Channel.a(), true)
+        .unwrap()
+        .unwrap()
+        .0
+}
+
 // Pause after the read transaction closes, before publication. The
 // writer must be able to advance while this answer is outstanding.
 fn counting(
@@ -395,6 +405,520 @@ fn counting(
         resume.send(()).unwrap();
         task.join().unwrap()
     }
+}
+
+#[test]
+fn list_cleanup_runs_once_on_a_saving_press_and_keeps_the_winning_title() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue, Limits};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let node = &h.peers[0].node;
+        let chat = Channel.a();
+        let package = selection(None).package;
+        let install = |bytes| {
+            node.watch_access()
+                .unwrap()
+                .grant_limited(chat, package.clone(), 1, Limits { bytes })
+                .unwrap()
+        };
+        let grant = install(1_000_000);
+        node.acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        let (_, chosen) = grant
+            .click_at(
+                grant.reading().unwrap(),
+                "start".into(),
+                AppAction::NamedStart("Picnic".into()),
+            )
+            .await
+            .unwrap();
+        let root = chosen.unwrap();
+        let add = |text: String| AppAction::Apply {
+            root,
+            target: None,
+            kind: 1,
+            value: AppValue::Text(text),
+        };
+        let original = |outcome| {
+            let CommandOutcome::Done {
+                device,
+                event_id,
+                replayed: false,
+                ..
+            } = outcome
+            else {
+                panic!("expected a fresh write: {outcome:?}");
+            };
+            let raw = node
+                .observe_snapshot()
+                .unwrap()
+                .accepted_envelope(chat, device, event_id)
+                .unwrap()
+                .unwrap();
+            Root {
+                audience: chat,
+                device,
+                event: event_id,
+                hash: entry_envelope_hash(&SignedEnvelope::from_bytes(&raw).unwrap()),
+            }
+        };
+        let mut adds = Vec::new();
+        let mut removes = Vec::new();
+        let mut titles = Vec::new();
+        for i in 0..25 {
+            // Put the two losing names after the first eight Add/Remove
+            // pairs, so the third cleanup has to choose them both.
+            if i == 8 {
+                for title in ["First", "Second", "Saturday"] {
+                    let rename = AppAction::rename(root, title.into()).unwrap();
+                    titles.push(original(grant.click(title.into(), rename).await.unwrap()));
+                }
+            }
+            let id = original(
+                grant
+                    .click(format!("add{i}"), add("x".repeat(900)))
+                    .await
+                    .unwrap(),
+            );
+            adds.push(id);
+            let remove = AppAction::Apply {
+                root,
+                target: Some(Box::new(id)),
+                kind: 3,
+                value: AppValue::None,
+            };
+            removes.push(original(
+                grant.click(format!("remove{i}"), remove).await.unwrap(),
+            ));
+        }
+        let cold = node.app_lists(chat);
+        let want = Selection {
+            named: true,
+            ..selection(Some(root))
+        };
+        let present = |id: Root| node.record(chat, id.hash).unwrap().is_some();
+        let used = grant.used_bytes();
+        grant.revoke().unwrap();
+        // At 80%, reading may not sign. Of 27 candidates the first
+        // eight are Adds. Their Removes have to wait.
+        let grant = install(used + used / 4);
+        let reading = grant.reading().unwrap();
+        assert_eq!(
+            lists(&cold, want.clone()).await.title.as_deref(),
+            Some("Saturday")
+        );
+        assert_eq!(grant.used_bytes(), used);
+        assert!(adds.iter().chain(&removes).copied().all(present));
+        let action = add("bread".into());
+        let (saved, _) = grant
+            .save_list(reading, "press".into(), action.clone())
+            .await
+            .unwrap();
+        assert!(saved.cleaned);
+        let bread = original(saved.outcome);
+        assert!(present(bread));
+        assert!(adds[..8].iter().all(|&id| !present(id)));
+        assert!(
+            adds[8..]
+                .iter()
+                .chain(&removes)
+                .chain(&titles)
+                .copied()
+                .all(present)
+        );
+        let after = grant.used_bytes();
+        assert_eq!(node.app_space(chat, &package, false).unwrap().0, after);
+        assert!(after < used);
+        grant.revoke().unwrap();
+        // A recovered press at a full allowance cannot clean a second batch.
+        let grant = install(1);
+        let save = |id: &str, action| grant.save_list(grant.reading().unwrap(), id.into(), action);
+        let (replay, _) = save("press", action).await.unwrap();
+        assert!(matches!(
+            replay.outcome,
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        assert!(!replay.cleaned);
+        assert_eq!(grant.used_bytes(), after);
+        assert!(removes.iter().copied().all(present));
+        let (partial, _) = save("more", add("tea".into())).await.unwrap();
+        assert!(partial.cleaned);
+        assert_eq!(
+            partial.outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+        );
+        assert!(removes[..8].iter().all(|&id| !present(id)));
+        assert!(removes[8..].iter().chain(&adds[8..]).copied().all(present));
+        assert!(grant.used_bytes() < after);
+        assert_eq!(
+            grant.used_bytes(),
+            node.app_space(chat, &package, false).unwrap().0
+        );
+        assert_eq!(
+            lists(&cold, want.clone()).await.title.as_deref(),
+            Some("Saturday")
+        );
+        assert!(titles.iter().copied().all(present));
+        let choices = Selection {
+            open: None,
+            ..want.clone()
+        };
+        let mut picker = Following::new(node);
+        let mut pane = Following::new(node);
+        picker.compare(choices.clone()).await;
+        pane.compare(want.clone()).await;
+        let before_titles = grant.used_bytes();
+        let (partial, _) = save("next", add("milk".into())).await.unwrap();
+        assert!(partial.cleaned);
+        assert_eq!(
+            partial.outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+        );
+        assert!(!present(titles[0]) && !present(titles[1]));
+        assert!(present(titles[2]) && present(root) && present(bread));
+        assert!(adds[8..14].iter().all(|&id| !present(id)));
+        assert!(adds[14..].iter().chain(&removes[8..]).copied().all(present));
+        assert!(grant.used_bytes() < before_titles);
+        assert_eq!(
+            grant.used_bytes(),
+            node.app_space(chat, &package, false).unwrap().0
+        );
+        picker.compare(choices.clone()).await;
+        pane.compare(want.clone()).await;
+        let starts = lists(&cold, choices).await.choices;
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].id, root);
+        assert_eq!(starts[0].title.as_deref(), Some("Saturday"));
+        assert_eq!(lists(&cold, want).await.title, starts[0].title);
+        // With room for both, a disk refusal on the first commit must
+        // stop the press. A refusal on the second leaves the first intact.
+        let before = grant.used_bytes();
+        grant.revoke().unwrap();
+        let grant = install(before + before / 4);
+        for index in [0, 1] {
+            let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            node.set_store_fault(lalia_node::StoreFault::CommitHook {
+                fail_at: Some(index),
+                counter: commits.clone(),
+            });
+            let rename = AppAction::rename(root, "Sunday".into()).unwrap();
+            let (failed, _) = grant
+                .save_list(grant.reading().unwrap(), format!("disk{index}"), rename)
+                .await
+                .unwrap();
+            node.set_store_fault(lalia_node::StoreFault::None);
+            assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), index + 1);
+            assert_eq!(failed.cleaned, index == 1);
+            assert!(matches!(
+                failed.outcome,
+                CommandOutcome::Refused(CommandRefusal::StoreError(_))
+            ));
+            if index == 0 {
+                assert_eq!(grant.used_bytes(), before);
+                assert!(adds[14..].iter().chain(&removes[8..]).copied().all(present));
+            }
+        }
+        assert!(
+            removes[8..14]
+                .iter()
+                .chain(&adds[14..16])
+                .all(|&id| !present(id))
+        );
+        assert!(
+            adds[16..]
+                .iter()
+                .chain(&removes[14..])
+                .copied()
+                .all(present)
+        );
+        assert!(grant.used_bytes() < before);
+        assert_eq!(
+            grant.used_bytes(),
+            node.app_space(chat, &package, false).unwrap().0
+        );
+        let check = Selection {
+            named: true,
+            ..selection(Some(root))
+        };
+        assert_eq!(
+            lists(&cold, check.clone()).await.title.as_deref(),
+            Some("Saturday")
+        );
+        pane.compare(check).await;
+        grant.revoke().unwrap();
+        for peer in h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn named_start_and_renames_agree_in_the_picker_and_open_list() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let chat = Channel.a();
+        let named = |open| Selection {
+            named: true,
+            ..selection(open)
+        };
+        let author = h.peers[0].node.clone();
+        let friend = h.peers[1].node.clone();
+        let grant = |node: &Arc<Node>| {
+            node.watch_access()
+                .unwrap()
+                .grant_app(chat, named(None).package, 1)
+                .unwrap()
+        };
+        let owner = grant(&author);
+        let start = |name: &str| AppAction::NamedStart(name.into());
+        assert_eq!(
+            owner.click("one".into(), start("Picnic")).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers))
+        );
+        author
+            .acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        for bad in ["", "   ", "one\ntwo", "one\u{2028}two", &"é".repeat(129)] {
+            assert_eq!(
+                owner.click("one".into(), start(bad)).await.unwrap(),
+                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Invalid))
+            );
+        }
+        let reading = owner.reading().unwrap();
+        let (_, chosen) = owner
+            .click_at(reading, "one".into(), start("Picnic"))
+            .await
+            .unwrap();
+        let root = chosen.unwrap();
+        let mut picker = Following::new(&author);
+        let mut pane = Following::new(&author);
+        picker.compare(named(None)).await;
+        pane.compare(named(Some(root))).await;
+        assert_eq!(
+            lists(&picker.cold, named(None)).await.choices[0]
+                .title
+                .as_deref(),
+            Some("Picnic")
+        );
+        assert_eq!(
+            lists(&pane.cold, named(Some(root))).await.title.as_deref(),
+            Some("Picnic")
+        );
+        assert!(AppAction::rename(root, " ".into()).is_none());
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        let other = grant(&friend);
+        // Both members rename offline. Signed order on both readers
+        // determines the winner, irrespective of the order of delivery.
+        for (writer, name) in [(&other, "Tuesday"), (&owner, "Saturday")] {
+            let action = AppAction::rename(root, name.into()).unwrap();
+            assert!(matches!(
+                writer.click("title".into(), action).await.unwrap(),
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+        }
+        picker.compare(named(None)).await;
+        pane.compare(named(Some(root))).await;
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        let Preview::Read { children, .. } = author.app_preview(chat, root).unwrap() else {
+            panic!("missing raw list")
+        };
+        assert_eq!(children.len(), 2);
+        let name = |op: &Operation| {
+            if op.id.device == root.device {
+                "Saturday"
+            } else {
+                "Tuesday"
+            }
+        };
+        for winner in [1, 0] {
+            picker.compare(named(None)).await;
+            pane.compare(named(Some(root))).await;
+            for node in [&author, &friend] {
+                let cold = node.app_lists(chat);
+                let choices = lists(&cold, named(None)).await.choices;
+                assert_eq!(choices.len(), 1);
+                assert_eq!(choices[0].id, root);
+                assert_eq!(choices[0].title.as_deref(), Some(name(&children[winner])));
+                let open = lists(&cold, named(Some(root))).await;
+                assert_eq!(open.title, choices[0].title);
+                assert!(
+                    matches!(open.selected,Preview::Read { children, .. } if children.is_empty())
+                );
+                assert_eq!(lists(&cold, selection(None)).await.choices[0].title, None);
+            }
+            let target = children[winner].id;
+            let writer = if target.device == root.device {
+                &owner
+            } else {
+                &other
+            };
+            let answer = writer
+                .erase_at(writer.reading().unwrap(), "erase".into(), vec![target])
+                .await
+                .unwrap();
+            assert!(matches!(
+                answer.outcome,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+            stream::settle(&h, |_| true).await;
+        }
+        picker.compare(named(None)).await;
+        pane.compare(named(Some(root))).await;
+        assert_eq!(
+            lists(&pane.cold, named(Some(root))).await.title.as_deref(),
+            Some("Picnic")
+        );
+        owner.revoke().unwrap();
+        other.revoke().unwrap();
+        author.shutdown().await.unwrap();
+        friend.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn named_renames_stay_out_of_reduction_even_when_targeted() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let root = h.send_app(0, Channel, START, totals).await;
+        let rename = AppWrite {
+            list: Some(ListWrite::Title("Saturday")),
+            root: Some(root),
+            ..START
+        };
+        let title = h.send_app(0, Channel, rename, totals).await;
+        let change = h.send_app(0, Channel, set(root, title), totals).await;
+        for named in [false, true] {
+            let stream = h.peers[0].node.app_chunks(Channel.a());
+            let want = Selection {
+                named,
+                ..selection(Some(root))
+            };
+            let chunk = stream
+                .begin(stream.revision().unwrap(), want, None, Some(set_target))
+                .await
+                .unwrap()
+                .unwrap();
+            let (lists, _) = chunk.result.ok().unwrap();
+            let changes: Vec<_> = chunk.changes.iter().map(|op| op.id).collect();
+            let targets: Vec<_> = chunk.targets.iter().map(|op| op.id).collect();
+            if named {
+                assert_eq!(lists.title.as_deref(), Some("Saturday"));
+                assert_eq!(changes, [change]);
+                assert!(targets.is_empty());
+            } else {
+                assert_eq!(lists.title, None);
+                assert_eq!(changes, [change, title]);
+                assert_eq!(targets, [title]);
+            }
+        }
+        for peer in h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn named_picker_finds_backdated_titles_on_each_page() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let mut picker = Following::new(&h.peers[0].node);
+        let mut want = Selection {
+            named: true,
+            ..selection(None)
+        };
+        picker.compare(want.clone()).await;
+        let mut roots = Vec::new();
+        for n in 0..10 {
+            let start = AppWrite {
+                list: Some(ListWrite::Title("Picnic")),
+                stamp: START.stamp + n,
+                ..START
+            };
+            roots.push(h.send_app(0, Channel, start, totals).await);
+        }
+        let rename = |id, name, offset| AppWrite {
+            root: Some(id),
+            list: Some(ListWrite::Title(name)),
+            stamp: START.stamp - offset,
+            ..START
+        };
+        // All renames precede every Start in signed order. The two rows
+        // on either side of the page boundary have different names.
+        for op in [
+            rename(roots[7], "Saturday", 2),
+            rename(roots[8], "Sunday", 2),
+            rename(roots[8], "Older", 3),
+            rename(roots[7], "\n", 1),
+            rename(
+                Root {
+                    hash: roots[8].hash,
+                    ..roots[7]
+                },
+                "Wrong version",
+                1,
+            ),
+        ] {
+            h.send_app(0, Channel, op, totals).await;
+        }
+        picker.compare(want.clone()).await;
+        let first = lists(&picker.cold, want.clone()).await;
+        assert_eq!(
+            first.choices.iter().map(|s| s.id).collect::<Vec<_>>(),
+            roots[..8]
+        );
+        assert!(
+            first.choices[..7]
+                .iter()
+                .all(|s| s.title.as_deref() == Some("Picnic"))
+        );
+        assert_eq!(first.choices[7].title.as_deref(), Some("Saturday"));
+        want.after = Some(first.more.unwrap());
+        picker.compare(want.clone()).await;
+        let last = lists(&picker.cold, want.clone()).await;
+        assert_eq!(
+            last.choices.iter().map(|s| s.id).collect::<Vec<_>>(),
+            roots[8..]
+        );
+        assert!(last.more.is_none());
+        assert_eq!(last.choices[0].title.as_deref(), Some("Sunday"));
+        assert_eq!(last.choices[1].title.as_deref(), Some("Picnic"));
+        // A new arrival changes the title on the visible page in place.
+        h.send_app(0, Channel, rename(roots[8], "Monday", 1), totals)
+            .await;
+        picker.compare(want.clone()).await;
+        assert_eq!(
+            lists(&picker.cold, want.clone()).await.choices[0]
+                .title
+                .as_deref(),
+            Some("Monday")
+        );
+        want.open = Some(roots[7]);
+        assert_eq!(
+            lists(&picker.cold, want).await.title.as_deref(),
+            Some("Saturday")
+        );
+        for p in h.peers {
+            p.node.shutdown().await.unwrap();
+        }
+    });
 }
 
 #[test]
@@ -728,7 +1252,12 @@ fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
         ));
         assert_eq!(grant.used_bytes(), first);
         let before = grant.reading().unwrap();
-        let access = p.node.watch_access().unwrap().extension_read(chat).unwrap();
+        let access = p
+            .node
+            .watch_access()
+            .unwrap()
+            .extension_read(Some(chat))
+            .unwrap();
         let joined = h.head.next().with(4, Member(2));
         p.node.apply_roster(joined.signed()).await.unwrap();
         assert!(!access.has_changed().unwrap());
@@ -783,6 +1312,38 @@ fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
 }
 
 #[test]
+fn directory_follows_membership_and_checks_each_channel_separately() {
+    use lalia_node::sync::app_writer::can_read;
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let p = &h.peers[1];
+        let local = p.node.device_id();
+        let observe = || p.node.watch_access().unwrap().extension_read(None);
+        let current = observe().unwrap();
+        let mut barred = h.head.next();
+        barred.barred = Some((Channel, 2));
+        p.node.apply_roster(barred.signed()).await.unwrap();
+        let trust = p.node.trust().unwrap();
+        assert!(!can_read(&trust, local, Some(Channel.a())));
+        assert!(can_read(&trust, local, None));
+        assert!(!current.has_changed().unwrap());
+        let removed = barred.next().revoke(2);
+        p.node.apply_roster(removed.signed()).await.unwrap();
+        assert!(observe().is_err());
+        p.node
+            .apply_roster(removed.next().with(2, Member(2)).signed())
+            .await
+            .unwrap();
+        assert!(current.has_changed().is_err());
+        assert!(!observe().unwrap().has_changed().unwrap());
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn restored_own_original_spends_space_before_the_next_click() {
     use lalia_node::sync::app_writer::{AppAction, AppRefuse, Limits};
     use restore::Step::{Copy, PutBack};
@@ -814,7 +1375,8 @@ fn restored_own_original_spends_space_before_the_next_click() {
         h.drain(1).await;
         h.disconnect(trace).await;
         check(&node, root, &[]);
-        assert_eq!(publish().unwrap_err().to_string(), "App history changed");
+        publish().unwrap();
+        assert_eq!(grant.used_bytes(), size, "missed the restored original");
         node.acknowledge_readers(chat, ReaderKind::Lists)
             .await
             .unwrap();
@@ -940,7 +1502,7 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
         else {
             panic!("cleanup refused: {:?}", answer.outcome);
         };
-        assert_eq!(publish().unwrap_err().to_string(), "App history changed");
+        publish().unwrap();
         let raw = node
             .observe_snapshot()
             .unwrap()
@@ -1215,6 +1777,7 @@ fn erase_reaches_a_reader_before_either_missing_parent() {
 #[test]
 fn protected_parents_bring_back_earlier_changes_on_live_readers() {
     use lalia_core::sync::{Action, Config, Incoming, Plaintext};
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue, Limits as Allowance};
     use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody, Erase, sign_encrypted_entry};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -1260,7 +1823,6 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         };
         let change = set(open, target);
         let early = h.send_app(1, Channel, child, totals).await;
-        let tick = h.send_app(1, Channel, change, totals).await;
         let remove = AppWrite {
             list: Some(ListWrite::Remove(target)),
             stamp: change.stamp - 1,
@@ -1270,6 +1832,39 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         let reader = &h.peers[1].node;
         assert!(reader.record(chat, removed.hash).unwrap().is_some());
         assert!(reader.record(chat, target.hash).unwrap().is_none());
+        // A full allowance makes the second write impossible. The first
+        // must leave the Remove alone while the Add is merely missing.
+        let cleaner = reader
+            .watch_access()
+            .unwrap()
+            .grant_limited(chat, selection(None).package, 1, Allowance { bytes: 1 })
+            .unwrap();
+        let try_save = |name: &str| {
+            cleaner.save_list(
+                cleaner.reading().unwrap(),
+                name.into(),
+                AppAction::Apply {
+                    root: open,
+                    target: None,
+                    kind: 1,
+                    value: AppValue::Text("bread".into()),
+                },
+            )
+        };
+        let full = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full));
+        let (before, _) = try_save("before").await.unwrap();
+        assert_eq!(before.outcome, full);
+        assert!(!before.cleaned);
+        assert!(reader.record(chat, removed.hash).unwrap().is_some());
+        // Both Sets precede the protected parent. Only the cleaner's
+        // own Set can be discarded with its Remove.
+        let before_set = cleaner.used_bytes();
+        let local = h.send_app(1, Channel, change, totals).await;
+        // The target is still missing, so this synthetic Set bypassed
+        // the grant. Include its signed bytes before offering any credit.
+        cleaner.recount_observed(|| {}).unwrap();
+        assert!(cleaner.used_bytes() > before_set);
+        let tick = h.send_app(0, Channel, change, totals).await;
         let grant = h.peers[0]
             .node
             .watch_access()
@@ -1301,28 +1896,17 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         check(reader, open, &[]);
         // The effective erase has arrived before the Add. Only now may
         // the other author discard the Remove for that exact reference.
-        let grant = reader
-            .watch_access()
-            .unwrap()
-            .grant_app(chat, selection(None).package, 1)
-            .unwrap();
-        let result = grant
-            .erase_at(grant.reading().unwrap(), "discard".into(), vec![removed])
-            .await
-            .unwrap();
-        assert!(matches!(
-            result.outcome,
-            CommandOutcome::Done {
-                replayed: false,
-                ..
-            }
-        ));
-        grant.revoke().unwrap();
+        let (after, _) = try_save("after").await.unwrap();
+        assert_eq!(after.outcome, full);
+        assert!(after.cleaned);
+        cleaner.revoke().unwrap();
         h.connect().await;
         stream::settle(&h, |_| true).await;
         h.disconnect(&mut Trace::default()).await;
         for peer in &h.peers {
             assert!(peer.node.record(chat, removed.hash).unwrap().is_none());
+            assert!(peer.node.record(chat, local.hash).unwrap().is_none());
+            assert!(peer.node.record(chat, tick.hash).unwrap().is_some());
             check(&peer.node, open, &[]);
         }
         stream.check(&following.cold, open).await;
@@ -1668,7 +2252,15 @@ fn independent_app_entries() {
             );
             let state = node.watch_state();
             h.finish(&[i]).await;
-            assert_eq!(counted().unwrap_err().to_string(), "App history changed");
+            counted().unwrap();
+            assert_eq!(
+                grant.used_bytes(),
+                h.peers[i]
+                    .node
+                    .app_space(chat, &selection(None).package, false)
+                    .unwrap()
+                    .0
+            );
             grant.revoke().unwrap();
             follow.check(root).await;
             assert!(state.has_changed().unwrap(), "no wake after rebuild");
@@ -1759,9 +2351,15 @@ fn independent_app_entries() {
                 .unwrap();
             let before = node.app_space(chat, &package, true).unwrap();
             assert_eq!(before.0, grant.used_bytes());
+            let token = count_history(&node);
             let publish = counting(&grant);
             h.connect().await;
             h.drain(i).await;
+            assert_eq!(
+                count_history(&node),
+                token,
+                "foreign arrivals invalidated our count"
+            );
             publish().unwrap();
             let after = node.app_space(chat, &package, true).unwrap();
             assert!(after.1 > before.1);
@@ -2478,6 +3076,7 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                     .unwrap()
                     .grant_app(chat, package.clone(), 1)
                     .unwrap();
+                let token = count_history(&h.peers[j].node);
                 let publish = counting(&grant);
                 let live = h.peers[j].node.app_view(chat);
                 let before = live.revision().unwrap();
@@ -2509,6 +3108,11 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 h.drain(i).await;
                 h.disconnect(trace).await;
                 assert_ne!(live.revision().unwrap(), before, "missed replacement");
+                assert_eq!(
+                    count_history(&h.peers[j].node),
+                    token,
+                    "foreign displacement invalidated our count"
+                );
                 publish().unwrap();
                 assert_eq!(grant.used_bytes(), local, "foreign displacement");
                 grant.revoke().unwrap();
