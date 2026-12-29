@@ -223,27 +223,39 @@ fn on_poll(wrong: bool) -> &'static [u8] {
     }
 }
 
+// These format-1 operations name signed originals. They can arrive
+// before their targets or after another version has displaced them.
+#[derive(Clone, Copy)]
+pub enum ListWrite {
+    Add,
+    Set(lalia_proto::app::Root),
+    Remove(lalia_proto::app::Root),
+}
+
 #[derive(Clone, Copy)]
 pub struct AppWrite {
     pub root: Option<lalia_proto::app::Root>,
-    pub target: Option<lalia_proto::app::Root>,
+    pub list: Option<ListWrite>,
     pub stamp: i64,
     pub size: usize,
     pub shape: Shape,
 }
 
 impl AppWrite {
-    fn payload(self) -> Payload {
-        if let Some(target) = self.target {
-            // A format-1 Set from another program. Unlike a local click,
-            // it may name a missing or displaced operation.
+    pub(crate) fn payload(self) -> Payload {
+        if let Some(list) = self.list {
+            let (kind, body) = match list {
+                ListWrite::Add => (1, encode(&"milk").unwrap()),
+                ListWrite::Set(add) => (2, encode(&(add, true)).unwrap()),
+                ListWrite::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap()),
+            };
             return encode(&lalia_proto::app::Operation {
                 stamp_ms: self.stamp,
                 package: &[[7; 32].as_slice(), b"a-1"].concat(),
                 format: 1,
-                kind: 2,
-                body: &encode(&(target, true)).unwrap(),
-                root: self.root,
+                kind,
+                body: &body,
+                root: Some(self.root.unwrap()),
                 cause: Some(lalia_proto::app::Cause::Click),
             })
             .unwrap();

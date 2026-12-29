@@ -1,0 +1,63 @@
+#!/bin/bash
+# In the pinned runner shell, with the same target directory for both steps:
+#   bash tool/gpu-quiet --prepare ENGINE DESKTOP
+#   bash tool/gpu-quiet --quiet-slot-confirmed NODE CASE [ENERGY_UJ]
+# ENGINE: Flutter linux-x64-release folder. DESKTOP: Guix desktop profile.
+# Run one CASE per assigned quiet slot (14 minutes plus fixture setup).
+# Requires bwrap and fixture ffmpeg with x264/x265. Only JSON lines go to stdout.
+set -eu
+build=${CARGO_TARGET_DIR:?}/gpu-check
+replay=$CARGO_TARGET_DIR/release/examples/libgpu_replay.so
+if [[ $# == 3 && $1 == --prepare ]]; then
+    engine=$(readlink -e "$2")
+    desktop=$(readlink -e "$3")
+    bash tool/gpu-check "$engine" "$desktop" "$build"
+    cargo build --frozen --release -p lalia-screen --features drawn --example gpu_replay
+    nm -D --defined-only "$replay" > "$build/exports"
+    grep -q ' T lalia_replay$' "$build/exports"
+    grep -q ' T lalia_take_frame$' "$build/exports"
+    ln -sfn "$engine" "$build/engine"
+    ln -sfn "$desktop" "$build/desktop"
+    exit 0
+fi
+[[ $# -ge 3 && $# -le 4 && $1 == --quiet-slot-confirmed ]] || exit 64
+node=$2 case_name=$3
+[[ $node =~ ^/dev/dri/renderD[0-9]+$ && -c $node && -r $node && -w $node ]] || exit 64
+case $case_name in avc|avc4k|hevc10|uhd10|share) ;; *) exit 64 ;; esac
+test -x "$build/video_probe"
+test -f "$replay"
+engine=$(readlink -e "$build/engine")
+desktop=$(readlink -e "$build/desktop")
+test -f "$engine/libflutter_linux_gtk.so"
+tmp=$(mktemp -d "${TMPDIR:?}/gpu-XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/plugins"
+for name in coreelements app videoconvertscale isomp4 libav; do
+    plugin=$desktop/lib/gstreamer-1.0/libgst$name.so
+    test -f "$plugin"
+    ln -s "$(readlink -f "$plugin")" "$tmp/plugins/"
+done
+mounts=()
+for dir in /gnu/store /usr /bin /lib /lib64 /etc/ld.so.cache /etc/alternatives /etc/glvnd /sys/dev /sys/devices /sys/class/drm; do
+    if [[ -e $dir ]]; then mounts+=(--ro-bind "$dir" "$dir"); fi
+done
+extra=()
+if [[ $# == 4 ]]; then
+    [[ $4 == /sys/*/energy_uj ]] || exit 64
+    if [[ -r $4 ]]; then
+        mounts+=(--ro-bind "$4" /energy_uj)
+        extra+=(--energy-uj /energy_uj)
+    fi
+fi
+# Omit the user's home, session sockets, other render nodes and card nodes.
+# Expose the engine at its link-time path and the probe at a fixed path.
+bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc \
+    "${mounts[@]}" --proc /proc --dev /dev --dev-bind "$node" "$node" \
+    --ro-bind "$engine" "$engine" --ro-bind "$build/video_probe" /probe \
+    --ro-bind "$replay" /replay.so --ro-bind tool/gpu-baseline.py /baseline.py \
+    --bind "$tmp" /work --chdir /work --dir /tmp --setenv HOME /work --setenv TMPDIR /work \
+    --setenv XDG_CACHE_HOME /work --unsetenv XDG_RUNTIME_DIR \
+    --setenv GST_PLUGIN_SYSTEM_PATH_1_0 /work/plugins --setenv GST_PLUGIN_PATH_1_0 '' \
+    --setenv GST_REGISTRY_FORK no --setenv GST_REGISTRY_1_0 /work/gst \
+    -- python3 -B /baseline.py --quiet-slot-confirmed --render-node "$node" \
+    --case "$case_name" "${extra[@]}" /probe /replay.so /work/fixtures

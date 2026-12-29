@@ -29,7 +29,7 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn saved_roster(tx: &Transaction<'_>, config: Config) -> Result<Trust> {
+    pub(crate) fn saved_roster(tx: &Connection, config: Config) -> Result<Trust> {
         let mut trust = Trust::new(config.network, config.service, config.local);
         if let Some(raw) = meta::read::<Vec<u8>>(tx, "latest_roster_env")? {
             SignedEnvelope::from_bytes(&raw)

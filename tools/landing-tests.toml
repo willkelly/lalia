@@ -31,7 +31,7 @@ skipped = 0
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 449
+passed = 453
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -43,7 +43,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 268
+passed = 272
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -56,7 +56,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 300
+passed = 312
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO
@@ -103,14 +103,16 @@ skipped = 0
 # LALIA_API_LIB names the library of lalia-api with test-support. liblalia_service.so
 # and libdevices.so (its example `devices`) stand next to it.
 # Run flutter pub get first: the formatter reads the package language version.
+# The expanded log can repeat another concurrent test's name. Keep the
+# individual names and results from the same run in app/build/landing-tests.json.
 [suite.app]
 command = """
 cd app && test -s .dart_tool/package_config.json &&
     dart format --output=none --set-exit-if-changed lib test tool &&
-    flutter test --no-pub --concurrency=4 --reporter expanded test
+    flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 1833
+passed = 1852
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -157,7 +159,16 @@ skipped = 0
 # tool/linux-runner/Dockerfile. It counts the files that the compiler of the download reads.
 [suite.runner]
 command = "tool/linux-runner/check.sh"
-passed = 23
+passed = 22
+skipped = 0
+
+# In the desktop.scm shell with bwrap, FFmpeg, Mesa and the release engine.
+# The probe draws synthetic bars with llvmpipe, without a display or GPU.
+[suite.drawing]
+command = 'bash tool/gpu-software-check "${FLUTTER_ENGINE:?linux-x64-release folder}" "${GUIX_ENVIRONMENT:?desktop profile}"'
+files = ["app/linux/runner/video_frame_test.cc", "app/linux/runner/video_texture_test.cc",
+         "app/linux/runner/video_limits_test.cc"]
+passed = 4
 skipped = 0
 
 # In `guix shell -m manifest.scm glib dbus pkg-config`. It starts a message bus of its own
@@ -239,7 +250,7 @@ skipped = 0
 "file tool/linux-player-test.py" = "OPEN: needs a shell with GStreamer and a matching clang"
 "file tool/linux-loopback-test.py" = "OPEN: needs Xvfb, which no landing shell has"
 "file tool/test-member-relay.py" = "OPEN: needs a built relay and tool/linux-loopback"
-"file app/integration_test/*" = "OPEN: needs the built desktop app, see tool/linux-test. Nothing else runs the watching side of sharing there: the decoder, picture_channel.cc, picture_texture.cc and the tile"
+"file app/integration_test/*" = "OPEN: needs the built desktop app, see tool/linux-test. Nothing else runs the watching side of sharing there: the decoder, picture_channel.cc, video_texture.cc and the tile"
 
 [never_a_row]
 "SELECT 1 FROM (SELECT * FROM *) WHERE (*) > (*) ORDER BY * LIMIT 1" = "the page of a test's own look at the store ended exactly at the last row; no: the look is complete"

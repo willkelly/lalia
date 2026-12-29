@@ -26,16 +26,19 @@ class TalkPortal {
 
   // Empty preferred means this key cannot safely be requested. An empty
   // restore means explicit setup; otherwise require the saved description.
+  // Only an explicit change opens the desktop's configuration window.
   void bind(int64_t generation, int key, Preferred preferred, std::string restore,
-            Answer answer);
+            Answer answer, bool configure = false);
   void keymap_changed();
   void unbind(int64_t generation);
   void lose(const char* reason);
 
  private:
   struct Session;
+  struct Handoff;
   Event event_;
   int64_t last_ = 0;
+  std::shared_ptr<Handoff> handoff_;
   std::shared_ptr<Session> session_;
 };
 

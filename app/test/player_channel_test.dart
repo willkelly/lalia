@@ -1,9 +1,13 @@
 // The player over its channels (`lib/ui/player_channel.dart`), with the
 // test's messenger standing for the runner.
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/player_device.dart';
+import 'package:lalia/ui/film.dart';
+import 'package:lalia/ui/film_view.dart' show filmProblem;
 import 'package:lalia/ui/player.dart';
 import 'package:lalia/ui/player_channel.dart';
 
@@ -174,6 +178,7 @@ void main() {
     final words = <String>{};
     for (final code in const [
       'unreadable', 'unsupported', 'invalid', 'busy', 'closed', 'playback', //
+      'apart',
     ]) {
       runner(
         (call) => throw PlatformException(
@@ -203,7 +208,12 @@ void main() {
       expect(text.contains('/store'), isFalse);
       words.add(text);
     }
-    expect(words.length, 6);
+    expect(words.length, 7);
+    expect(
+      filmProblem('apart'),
+      'The picture and sound of this video are too far apart to play here.',
+    );
+    expect(failureText('apart'), filmProblem('apart'));
   });
 
   test('a code this version does not know is a failure all the same', () async {
@@ -221,6 +231,14 @@ void main() {
       {'texture': '12', 'duration_ms': 1, 'width': 1},
       {...good, 'audio': 3},
       {...good, 'audio': 'refused', 'audio_format': 3},
+      {...good, 'tracks': '3'},
+      {...good, 'tracks': -1},
+      {...good, 'tracks': 101},
+      {...good, 'tracks': 3},
+      {...good, 'tracks': 1, 'track_1_playable': false, 'track_1_format': 3},
+      {...good, 'sound': 1, 'tracks': 0},
+      {...good, 'sound': 1, 'tracks': 1, 'track_1_playable': false},
+      {...good, 'tracks': 1, 'track_2_playable': true},
     ]) {
       runner((call) => answer);
       expect(
@@ -232,14 +250,185 @@ void main() {
     for (final answer in const [
       good,
       {...good, 'audio': 'surround'},
-      {...good, 'audio': 'refused'},
-      {...good, 'audio': 'refused', 'audio_format': 'DTS'},
     ]) {
       runner((call) => answer);
       final surface = await ChannelPlayerDevice().open(1, '/store/abc', 1);
       expect(surface.audio, answer['audio']);
-      expect(surface.audioFormat, answer['audio_format']);
+      expect(surface.tracks, isEmpty);
     }
+    runner((_) => {...good, 'audio': 'refused', 'audio_format': 'DTS'});
+    final old = await ChannelPlayerDevice().open(1, '/store/abc', 1);
+    expect(old.tracks.single.format, 'DTS');
+    expect(old.tracks.single.playable, isFalse);
+  });
+
+  test('a sound failure before preroll identifies the track to skip', () async {
+    runner((call) => throw PlatformException(code: 'sound', details: 2));
+    await expectLater(
+      ChannelPlayerDevice().open(1, '/store/abc', 0),
+      throwsA(
+        isA<PlayerFailure>().having((e) => (e.kind, e.sound), 'track', (
+          'sound',
+          2,
+        )),
+      ),
+    );
+  });
+
+  test(
+    'both players get my volume, also after cancelling the change',
+    () async {
+      runner(
+        (call) => call.method == 'open'
+            ? {
+                'texture': 7,
+                'width': 1,
+                'height': 1,
+                'duration_ms': 3000,
+                'audio': 'available',
+                'sound': 1,
+                'tracks': 2,
+                'track_1_playable': true,
+                'track_1_format': 'AAC',
+                'track_1_language': 'ja',
+                'track_1_name': 'Japanese',
+                'track_1_channels': 2,
+                'track_1_default': true,
+                'track_1_commentary': false,
+                'track_1_title': 'Main',
+                'track_2_playable': false,
+                'track_2_format': 'DTS',
+              }
+            : null,
+      );
+      final device = ChannelPlayerDevice()..beginAt(33);
+      for (final id in [1, 2]) {
+        final answer = await device.openFilm(
+          id,
+          (
+            session: 10,
+            id: id,
+            size: 99,
+            drop: () {},
+            gone: Future<void>.value(),
+            loads: const Stream<FilmLoad>.empty(),
+          ),
+          0,
+          language: 'ja',
+          sound: id == 2 ? 1 : null,
+          skip: {2},
+        );
+        expect(calls[calls.length - 2].$3, {
+          'session': 10,
+          'film': id,
+          'size': 99,
+          'player': id,
+          'revision': 0,
+          'language': 'ja',
+          if (id == 2) 'sound': 1,
+          'skip_2': true,
+        });
+        expect(calls.last.$3, {'player': id, 'level': 33, 'muted': false});
+        expect(answer.sound, 1);
+        final main = answer.tracks.first;
+        expect(
+          (main.language, main.name, main.title, main.channels, main.isDefault),
+          ('ja', 'Japanese', 'Main', 2, true),
+        );
+        expect(answer.tracks.last.playable, isFalse);
+      }
+      calls.clear();
+      await device.volume(12, muted: true);
+      expect(calls.map((e) => e.$3), [
+        for (final id in [1, 2]) {'player': id, 'level': 12, 'muted': true},
+      ]);
+      final free = device.nextClose;
+      await device.close(2);
+      await free;
+      await device.volume(20, muted: false);
+      expect(calls.last.$3, {'player': 1, 'level': 20, 'muted': false});
+    },
+  );
+
+  test('a failed close wakes a sound change waiting for a player', () async {
+    final choices = <int?>[];
+    runner((call) {
+      if (call.method == 'close' && call.arguments['player'] == 1) {
+        throw PlatformException(code: 'closed');
+      }
+      if (call.method != 'open') return null;
+      final int? sound = call.arguments['sound'];
+      choices.add(sound);
+      if (choices.length == 2) throw PlatformException(code: 'busy');
+      return {
+        'texture': choices.length,
+        'duration_ms': 3000,
+        'width': 1,
+        'height': 1,
+        'sound': sound ?? 1,
+        'tracks': 2,
+        for (final number in [1, 2]) 'track_${number}_playable': true,
+      };
+    });
+    final device = ChannelPlayerDevice();
+    final film = MyFilm(
+      name: 'Film',
+      device: device,
+      now: () => 0,
+      open: (_) async => (
+        session: 10,
+        id: choices.length + 1,
+        size: 99,
+        drop: () {},
+        gone: Completer<void>().future,
+        loads: const Stream<FilmLoad>.empty(),
+      ),
+    );
+    addTearDown(film.dispose);
+    await pumpEventQueue();
+    film.chooseSound(2);
+    await pumpEventQueue();
+    expect(choices, [null, 2]);
+    expect(film.surface!.sound, 1);
+    expect(await kindOf(device.close(1)), 'closed');
+    await pumpEventQueue();
+    expect(choices, [null, 2, 2], reason: 'retry after the failed close');
+  });
+
+  test('a silent player keeps mute for a later voice output', () async {
+    const answer = {
+      'texture': 7,
+      'width': 1,
+      'height': 1,
+      'duration_ms': 3000,
+      'audio': 'silent',
+      'sound': 1,
+      'tracks': 1,
+      'track_1_playable': true,
+    };
+    final late = Completer<Object?>();
+    runner(
+      (call) => switch ((call.method, call.arguments)) {
+        ('open', {'player': 1}) => answer,
+        ('open', _) => late.future,
+        _ => null,
+      },
+    );
+    final device = ChannelPlayerDevice();
+    await device.open(1, '/store/first', 0);
+    final pending = device.open(2, '/store/second', 0);
+    await device.volume(25, muted: true);
+    expect(calls.last.$3, {'player': 1, 'level': 25, 'muted': true});
+    await device.close(2);
+    late.complete(answer);
+    await pending;
+    expect(
+      calls.last.$2,
+      'close',
+      reason: 'a late reply cannot restore volume',
+    );
+    await device.close(1);
+    expect(device.sound, isNull);
   });
 
   test('a runner without a player is "No player on this device yet", for '
@@ -307,11 +496,12 @@ void main() {
       await emit({'event': 'subtitles', 'tracks': 2});
       // And one it says of a player: heard as that and no more.
       await emit({...base, 'event': 'buffering', 'percent': 40});
+      await emit({...base, 'event': 'error', 'kind': 'sound', 'sound': 2});
       await pumpEventQueue();
       expect(errors, isEmpty);
       expect(heard.map((e) => e.runtimeType), [
         PlayerAligned, PlayerPosition, PlayerStalled, PlayerResumed, //
-        PlayerEnded, PlayerBroke, PlayerOther,
+        PlayerEnded, PlayerBroke, PlayerOther, PlayerBroke,
       ]);
       for (final event in heard) {
         expect((event.player, event.revision), (3, 8));
@@ -338,6 +528,8 @@ void main() {
       );
       final broke = heard[5];
       expect(broke is PlayerBroke && broke.kind == 'playback', isTrue);
+      final decoder = heard.last;
+      expect(decoder is PlayerBroke && decoder.sound == 2, isTrue);
 
       // One that is not what it says is refused, loudly.
       await emit({...where, 'event': 'aligned', 'position_ms': '1500'});
@@ -353,7 +545,7 @@ void main() {
       expect(calls.last.$2, 'cancel');
       await emit({...where, 'event': 'ended'});
       await pumpEventQueue();
-      expect(heard.length, 7);
+      expect(heard.length, 8);
     },
   );
 }

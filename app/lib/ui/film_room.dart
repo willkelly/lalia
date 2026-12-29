@@ -18,6 +18,8 @@ class RoomFilm extends MyFilm {
     required super.device,
     required super.open,
     required super.now,
+    super.language,
+    super.remember,
     required this.join,
     required MyFilmDto film,
     required void Function(VoiceDeed) tell,
@@ -263,13 +265,12 @@ class RoomFilm extends MyFilm {
   bool get catchingUp => _lagsSince != null && _saysLagIn <= 0;
 
   void _follow() {
-    _start?.cancel();
-    _start = null;
+    _cancelStart();
     _starting = false;
     _nearSince = _tooMuch = null;
     _corrections = 0;
     _plays = !pausedForMe && runs;
-    if (!_isOpen) return notifyListeners();
+    if (_surface == null) return notifyListeners();
     if (!_plays) {
       _starved = false;
       return _stand(_pausedAt ?? roomMs);
@@ -467,10 +468,9 @@ class RoomFilm extends MyFilm {
   }
 
   @override
-  void _release() {
+  void _cancelStart() {
     _start?.cancel();
     _start = null;
-    super._release();
   }
 
   /// The person stopped the download. They stay with the others. That the

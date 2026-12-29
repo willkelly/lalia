@@ -41,6 +41,7 @@ Future<void> say(String what) async {
 }
 
 typedef Report = ({
+  int player,
   int revision,
   int ms,
   int us,
@@ -83,12 +84,14 @@ class _Tap implements BinaryMessenger {
     if (event case {
       'event': 'position',
       'playing': true,
+      'player': final int player,
       'revision': final int revision,
       'position_ms': final int ms,
       'at_us': final int us,
       'mixed': final bool mixed,
     }) {
       reports.add((
+        player: player,
         revision: revision,
         ms: ms,
         us: us,
@@ -180,6 +183,7 @@ Future<void> _friend(Store store, FrbCore core) async {
 
 Future<void> _watch(Store store, _Tap tap) async {
   var last = (
+    player: 0,
     revision: 0,
     ms: 0,
     us: 0,
@@ -189,7 +193,7 @@ Future<void> _watch(Store store, _Tap tap) async {
   );
   // Within one wish the film never goes back, whatever happens to the sound.
   tap.reports.stream.listen((report) {
-    if (report.revision == last.revision) {
+    if (report.player == last.player && report.revision == last.revision) {
       check(report.ms >= last.ms, 'the film went back: $last, then $report');
       if (report.mixed != last.mixed) {
         stdout.writeln(
@@ -301,13 +305,19 @@ Future<void> _watch(Store store, _Tap tap) async {
   await _wait(film, () => film.phase == FilmPhase.standing, 'jump');
   check(film.positionMs == 12000, 'jumped to ${film.positionMs}');
   await say('jumped');
-  film.play();
+  check(film.surface!.sound == 1, 'expected the first sound');
   final sound = store.player! as ChannelPlayerDevice;
   await sound.volume(100, muted: true);
+  film.chooseSound(2);
+  await _wait(film, () => film.phase == FilmPhase.standing, 'change sound');
+  check(film.surface!.sound == 2, 'the new player has the wrong sound');
+  check(film.positionMs == 12000, 'sound change moved to ${film.positionMs}');
+  film.play();
   await plays(film, mixed: true, ms: 2000);
   await say('muted');
   await sound.volume(100, muted: false);
-  await plays(film, mixed: true, ms: 500);
+  await plays(film, mixed: true);
+  await say('changed sound');
   final end = film.surface!.durationMs;
   film.jump(end - 1000);
   await _wait(film, () => film.phase == FilmPhase.end, 'the end');

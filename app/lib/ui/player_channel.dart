@@ -51,10 +51,18 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
   final MethodChannel _stream;
   final void Function(String)? _log;
 
-  // The room and the host preview share one player at a time. Keep this
-  // preference on the device, separate from any room or playback target.
-  int? _opening;
-  int? _audible;
+  // During a sound change either of the two players may have to resume.
+  final _opening = <int>{};
+  final _audible = <int>{};
+  var _free = Completer<void>();
+  @override
+  Future<void> get nextClose => _free.future;
+
+  void _freed() {
+    _free.complete();
+    _free = Completer();
+  }
+
   final _sound = ValueNotifier((level: 100, muted: false, failed: false));
   @override
   ValueListenable<SoundLevel> get chosen => _sound;
@@ -64,24 +72,27 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
       _sound.value = (level: level, muted: false, failed: false);
 
   @override
-  ValueListenable<SoundLevel>? get sound => _audible == null ? null : _sound;
+  ValueListenable<SoundLevel>? get sound => _audible.isEmpty ? null : _sound;
 
   @override
   Future<void> volume(int level, {required bool muted}) async {
-    final player = _audible;
-    if (player == null) return;
+    if (_audible.isEmpty) return;
     final next = (level: level.clamp(0, 100), muted: muted, failed: false);
     _sound.value = next;
+    await Future.wait([for (final player in _audible) _volume(player, next)]);
+  }
+
+  Future<void> _volume(int player, SoundLevel next) async {
     try {
       await _call<void>('volume', {
         'player': player,
         'level': next.level,
-        'muted': muted,
+        'muted': next.muted,
       });
     } on PlayerFailure {
       // A late refusal must not undo a later drag or a new player.
-      if (player == _audible && _sound.value == next) {
-        _sound.value = (level: next.level, muted: muted, failed: true);
+      if (_audible.contains(player) && _sound.value == next) {
+        _sound.value = (level: next.level, muted: next.muted, failed: true);
       }
     }
   }
@@ -141,6 +152,11 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
           _log('rendered=$rendered dropped=$dropped worst_ms=$late');
         }
       }
+      if (event is PlayerBroke) {
+        _opening.remove(event.player);
+        _audible.remove(event.player);
+        _freed();
+      }
       if (event != null) _events.add(event);
     } on PlatformException catch (e) {
       _events.addError(PlayerFailure(_kind(e.code)));
@@ -161,6 +177,12 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
     } on PlatformException catch (e) {
       throw PlayerFailure(
         _kind(e.code),
+        sound: switch (e.details) {
+          final int number
+              when e.code == 'sound' && number >= 1 && number <= 100 =>
+            number,
+          _ => null,
+        },
         format: switch (e.details) {
           final String name when name.isNotEmpty => name,
           _ => null,
@@ -198,29 +220,44 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
   }
 
   @override
-  Future<PlayerSurface> openFilm(int player, Film film, int revision) =>
-      _open(player, {
-        'session': film.session,
-        'film': film.id,
-        'size': film.size,
-        'revision': revision,
-      });
+  Future<PlayerSurface> openFilm(
+    int player,
+    Film film,
+    int revision, {
+    int? sound,
+    String? language,
+    Set<int> skip = const {},
+  }) => _open(player, {
+    'session': film.session,
+    'film': film.id,
+    'size': film.size,
+    'revision': revision,
+    'sound': ?sound,
+    'language': ?language,
+    for (final number in skip) 'skip_$number': true,
+  });
 
   Future<PlayerSurface> _open(int player, Map<String, Object> film) async {
-    _opening = player;
-    _audible = null;
-    final answer = await _call<Map<Object?, Object?>>('open', {
-      'player': player,
-      ...film,
-    });
+    _opening.add(player);
     try {
+      final answer = await _call<Map<Object?, Object?>>('open', {
+        'player': player,
+        ...film,
+      });
+      final tracks = _tracks(answer);
+      final selected = _need<int?>(answer, 'sound');
+      if (selected != null &&
+          !tracks.any((t) => t.number == selected && t.playable)) {
+        throw const FormatException('invalid sound');
+      }
       final surface = PlayerSurface(
         texture: _need<int>(answer, 'texture'),
         durationMs: _need<int>(answer, 'duration_ms'),
         width: _need<int>(answer, 'width'),
         height: _need<int>(answer, 'height'),
         audio: _need<String?>(answer, 'audio'),
-        audioFormat: _need<String?>(answer, 'audio_format'),
+        tracks: tracks,
+        sound: selected,
       );
       if (_log != null) {
         // The channel can carry paths, tags and localized codec descriptions.
@@ -246,17 +283,25 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
           'height=${surface.height} fps=$fps',
         );
       }
-      if (_opening == player && surface.audio == 'available') {
-        _audible = player;
+      // Even a silent output can be replaced by the call's mix. The gain
+      // belongs to the selected track and must survive that change.
+      if (_opening.contains(player) &&
+          (selected != null || surface.audio == 'available')) {
+        _audible.add(player);
         // Restore before the first target can start playback.
         final sound = _sound.value;
         if (sound.level != 100 || sound.muted || sound.failed) {
-          await volume(sound.level, muted: sound.muted);
+          await _volume(player, sound);
         }
       }
       return surface;
     } on FormatException {
       throw const PlayerFailure('unknown');
+    } on PlayerFailure catch (e) {
+      if (e.kind != 'busy') _freed();
+      rethrow;
+    } finally {
+      _opening.remove(player);
     }
   }
 
@@ -265,11 +310,52 @@ class ChannelPlayerDevice implements PlayerDevice, FilmDevice, LocalSound {
       _call<void>('target', {'player': player, ...target.toJson()});
 
   @override
-  Future<void> close(int player) {
-    if (_opening == player) _opening = null;
-    if (_audible == player) _audible = null;
-    return _call<void>('close', {'player': player});
+  Future<void> close(int player) async {
+    _opening.remove(player);
+    _audible.remove(player);
+    try {
+      await _call<void>('close', {'player': player});
+    } finally {
+      // Even a failed close may have freed a slot for a waiting film.
+      _freed();
+    }
   }
+}
+
+// The same flat map crosses the Windows library boundary.
+List<SoundTrack> _tracks(Map<Object?, Object?>? answer) {
+  final count = _need<int?>(answer, 'tracks');
+  if (count == null) {
+    if (answer?['audio'] != 'refused') return const [];
+    return [
+      SoundTrack(
+        1,
+        playable: false,
+        format: _need<String?>(answer, 'audio_format'),
+      ),
+    ];
+  }
+  if (count < 0 || count > 100) {
+    throw const FormatException('invalid track count');
+  }
+  final tracks = <SoundTrack>[];
+  for (var number = 1; number <= count; number++) {
+    T field<T>(String key) => _need<T>(answer, 'track_${number}_$key');
+    tracks.add(
+      SoundTrack(
+        number,
+        playable: field<bool>('playable'),
+        format: field<String?>('format'),
+        language: field<String?>('language'),
+        name: field<String?>('name'),
+        title: field<String?>('title'),
+        channels: field<int?>('channels'),
+        isDefault: field<bool?>('default') ?? false,
+        commentary: field<bool?>('commentary') ?? false,
+      ),
+    );
+  }
+  return tracks;
 }
 
 /// A failure's code as a kind: the device's own word, never empty.
@@ -302,7 +388,12 @@ PlayerEvent? decodeEvent(Object? message) {
   final player = _need<int>(message, 'player');
   final revision = _need<int>(message, 'revision');
   if (name == 'error') {
-    return PlayerBroke(player, revision, _kind(_need<String>(message, 'kind')));
+    return PlayerBroke(
+      player,
+      revision,
+      _kind(_need<String>(message, 'kind')),
+      sound: _need<int?>(message, 'sound'),
+    );
   }
   // Every other event says where the player is, and when: `at_us` is
   // microseconds of the monotonic clock, kept here as milliseconds.

@@ -23,7 +23,7 @@ import tempfile
 
 child = import_module("linux-player").child
 RATE = 48000
-FILM, FRIEND, MINE = 310, 230, 170
+FILM, OTHER, FRIEND, MINE = 310, 410, 230, 170
 SECONDS = 60
 
 
@@ -54,16 +54,21 @@ def speech(pitch, seconds):
 
 
 def film(path, scratch, env):
-    raw = scratch / "film.raw"
-    raw.write_bytes(tone(FILM, SECONDS))
+    def track(pitch):
+        raw = scratch / f"film-{pitch}.raw"
+        raw.write_bytes(tone(pitch, SECONDS))
+        return [
+            "filesrc", f"location={raw}", "!",
+            "rawaudioparse", "format=pcm", "pcm-format=s16le", f"sample-rate={RATE}",
+            "num-channels=1", "!", "audioconvert", "!", "vorbisenc", "!", "queue", "!", "mux.",
+        ]
+
     subprocess.run([
         "gst-launch-1.0", "-q", "webmmux", "name=mux", "!", "filesink", f"location={path}",
         "videotestsrc", f"num-buffers={SECONDS * 25}", "pattern=ball", "!",
         "video/x-raw,framerate=25/1,width=320,height=180", "!",
         "vp8enc", "deadline=1", "keyframe-max-dist=50", "!", "queue", "!", "mux.",
-        "filesrc", f"location={raw}", "!",
-        "rawaudioparse", "format=pcm", "pcm-format=s16le", f"sample-rate={RATE}",
-        "num-channels=1", "!", "audioconvert", "!", "vorbisenc", "!", "queue", "!", "mux.",
+        *track(FILM), *track(OTHER),
     ], check=True, env=env)
 
 
@@ -241,11 +246,11 @@ def call(stack, bundle, scratch, env, picture):
     def levels(name, since):
         now = heard[name].now()
         found = {who: round(heard[name].level(pitch, since, now))
-                 for who, pitch in (("film", FILM), ("friend", FRIEND), ("me", MINE))}
+                 for who, pitch in (("film", FILM), ("other", OTHER), ("friend", FRIEND), ("me", MINE))}
         print(f"{name}: {found}", flush=True)
         return found
 
-    def step(what, streams, *, sound=True):
+    def step(what, streams, *, sound=True, other=False):
         start = mine.now()
         ada.reaches(what)
         found = outputs(env, ada)
@@ -253,7 +258,8 @@ def call(stack, bundle, scratch, env, picture):
         # The last second only: before that the wish was under way.
         level = levels("ada", max(start, mine.now() - RATE))
         if sound is not None:
-            expect((level["film"] > 300) == sound, f"{what}: the film is {'' if sound else 'not '}heard")
+            for name, wanted in (("film", sound and not other), ("other", sound and other)):
+                expect((level[name] > 300) == wanted, f"{what}: {name} is {'' if wanted else 'not '}heard")
         if picture:
             subprocess.run(["import", "-window", "root", f"{picture}/{what.replace(' ', '-')}.png"],
                            env=env, check=True)
@@ -304,9 +310,11 @@ def call(stack, bundle, scratch, env, picture):
     ada.on()
     step("muted", 1, sound=False)
     ada.on()
+    step("changed sound", 1, other=True)
+    ada.on()
     ada.reaches("end")
     ada.on()
-    step("left", 1)
+    step("left", 1, other=True)
     bob.on()
     bob.reaches("deleted")
     ada.on()

@@ -118,9 +118,9 @@ abstract interface class PictureStore implements Core {
 
 /// A core that gives the player films that were posted.
 abstract interface class FilmStore implements Core {
-  /// The file [part] of [item], once all of it is here. It is fetched if need
-  /// be. Fails with `PlayerFailure.gone` if it is not in [chat], or goes first.
-  Future<Film> film(String chat, String item, int part);
+  /// The file [part] of [item], once its first bytes are here. [closed] ends
+  /// only this opening. Null if it or the session closed while waiting.
+  Future<Film?> film(String chat, String item, int part, Future<void> closed);
 }
 
 /// A core whose files of others take only so much room on this device.

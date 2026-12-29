@@ -125,7 +125,10 @@ impl State {
                     author_seq,
                     stream_id: self.stream_id,
                     plaintext,
-                    erase: Default::default(),
+                    erase: grant
+                        .as_ref()
+                        .map(app_writer::Budget::erase)
+                        .unwrap_or_default(),
                     entropy: self
                         .entropy
                         .bytes()

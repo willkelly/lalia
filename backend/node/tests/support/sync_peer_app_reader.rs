@@ -1,7 +1,7 @@
 //! A later writer sends ordinary signed entries. The expected references
 //! come from the records at signing, before either reader opens a window.
 use super::*;
-use features::{AppWrite, Shape};
+use features::{AppWrite, ListWrite, Shape};
 use lalia_node::search::{Place, Words};
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Operation, Preview, Selection, Update, View, observe::Step,
@@ -215,7 +215,7 @@ fn check_root(node: &Node, root: Root, start: AppWrite, expected: &[(Root, AppWr
 const START: AppWrite = AppWrite {
     stamp: 3_600_000,
     root: None,
-    target: None,
+    list: None,
     // A complete UTF-8 word catches accidental indexing of text bodies.
     size: b"appsecretword".len(),
     shape: Shape::Plain,
@@ -230,7 +230,7 @@ fn set_target(op: &Operation) -> Option<Root> {
 fn set(root: Root, target: Root) -> AppWrite {
     AppWrite {
         root: Some(root),
-        target: Some(target),
+        list: Some(ListWrite::Set(target)),
         stamp: START.stamp - 1,
         ..START
     }
@@ -830,6 +830,565 @@ fn restored_own_original_spends_space_before_the_next_click() {
 }
 
 #[test]
+fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
+    use lalia_node::sync::app_writer::{AppRefuse, EraseRefusal::*, Limits};
+    use lalia_proto::seal::signed_content_len;
+    use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let chat = Channel.a();
+        let package = selection(None).package;
+        let root = h.send_app(0, Channel, START, totals).await;
+        let item = AppWrite {
+            root: Some(root),
+            size: 970,
+            ..START
+        };
+        let add = h.send_app(0, Channel, item, totals).await;
+        let change = h.send_app(0, Channel, set(root, add), totals).await;
+        let later = h
+            .send_app(
+                0,
+                Channel,
+                AppWrite {
+                    shape: Shape::OtherFormat,
+                    ..START
+                },
+                totals,
+            )
+            .await;
+        let other = h
+            .send_app(
+                0,
+                Channel,
+                AppWrite {
+                    shape: Shape::OtherPublisher,
+                    ..START
+                },
+                totals,
+            )
+            .await;
+        let foreign = h.send_app(1, Channel, START, totals).await;
+        h.connect().await;
+        h.drain(1).await;
+        h.disconnect(&mut Trace::default()).await;
+        let node = &h.peers[0].node;
+        let envelope = |id: Root| {
+            SignedEnvelope::from_bytes(&node.record(chat, id.hash).unwrap().unwrap().raw).unwrap()
+        };
+        let size = |id| u64::try_from(signed_content_len(&envelope(id))).unwrap();
+        let before = size(root) + size(add) + size(change) + size(later);
+        let retained = size(root) + size(change);
+        let install = |bytes| {
+            node.watch_access()
+                .unwrap()
+                .grant_limited(chat, package.clone(), 1, Limits { bytes })
+                .unwrap()
+        };
+        let grant = install(before);
+        let reading = grant.reading().unwrap();
+        let erase = |ids| grant.erase_at(reading, "one cleanup".into(), ids);
+        assert_eq!(grant.used_bytes(), before);
+        let wrong_hash = Root {
+            hash: add.hash,
+            ..root
+        };
+        let wrong_chat = Root {
+            audience: Bridged.a(),
+            ..change
+        };
+        let mixed = erase(vec![add, other, foreign, wrong_hash, wrong_chat])
+            .await
+            .unwrap();
+        assert!(matches!(mixed.outcome, CommandOutcome::Refused(_)));
+        assert_eq!(
+            mixed.refused,
+            [
+                (other, NotYours),
+                (foreign, NotYours),
+                (wrong_hash, Changed),
+                (wrong_chat, NotYours)
+            ]
+        );
+        for batch in [vec![], vec![add, add], vec![root; 257]] {
+            assert_eq!(
+                erase(batch).await.unwrap().outcome,
+                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Invalid))
+            );
+        }
+        // A lone small Start buys less than the signed cleanup costs.
+        assert_eq!(
+            erase(vec![root]).await.unwrap().outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+        );
+        assert_eq!(grant.used_bytes(), before);
+        let cold = node.app_lists(chat);
+        let mut streaming = Keeping::new(node);
+        streaming.check(&cold, root).await;
+        assert_eq!(streaming.kept.len(), 2);
+        let publish = counting(&grant);
+        let answer = erase(vec![add, later]).await.unwrap();
+        assert!(answer.refused.is_empty());
+        let CommandOutcome::Done {
+            device,
+            event_id,
+            replayed: false,
+            ..
+        } = answer.outcome
+        else {
+            panic!("cleanup refused: {:?}", answer.outcome);
+        };
+        assert_eq!(publish().unwrap_err().to_string(), "App history changed");
+        let raw = node
+            .observe_snapshot()
+            .unwrap()
+            .accepted_envelope(chat, device, event_id)
+            .unwrap()
+            .unwrap();
+        let env = SignedEnvelope::from_bytes(&raw).unwrap();
+        let body: EncryptedEntryBody = env.verify_and_decode(DOMAIN_ENTRY).unwrap();
+        let marker = Root {
+            audience: chat,
+            device,
+            event: event_id,
+            hash: entry_envelope_hash(&env),
+        };
+        let mut names = [(add.device, add.event), (later.device, later.event)];
+        names.sort();
+        assert_eq!(body.erase.names().unwrap(), names);
+        let after = retained + size(marker);
+        assert!(after < before);
+        assert_eq!(grant.used_bytes(), after);
+        assert_eq!(
+            node.app_space(chat, &package, true).unwrap(),
+            (after, after + size(foreign))
+        );
+        assert!(node.record(chat, add.hash).unwrap().is_none());
+        assert!(node.record(chat, later.hash).unwrap().is_none());
+        for id in [root, change, other, foreign, marker] {
+            assert!(node.record(chat, id.hash).unwrap().is_some());
+        }
+        streaming.check(&cold, root).await;
+        assert!(streaming.kept.is_empty(), "waiting for an erased Add");
+        let replay = erase(vec![add, later]).await.unwrap();
+        assert!(matches!(
+            replay.outcome,
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        assert!(replay.refused.is_empty());
+        assert!(matches!(
+            erase(vec![add, root]).await.unwrap().outcome,
+            CommandOutcome::Refused(CommandRefusal::Conflict(_))
+        ));
+        let refused = grant
+            .erase_at(reading, "second".into(), vec![root, add, marker])
+            .await
+            .unwrap();
+        assert_eq!(refused.refused, [(add, Gone), (marker, NotYours)]);
+        assert_eq!(grant.used_bytes(), after);
+        grant.revoke().unwrap();
+        let resumed = install(1);
+        assert_eq!(resumed.used_bytes(), after);
+        assert_eq!(
+            grant
+                .erase_at(reading, "late".into(), vec![root, change])
+                .await
+                .unwrap()
+                .outcome,
+            CommandOutcome::Refused(CommandRefusal::NoAccess)
+        );
+        let result = resumed
+            .erase_at(
+                resumed.reading().unwrap(),
+                "erase root".into(),
+                vec![root, change],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        assert!(resumed.used_bytes() < after);
+        assert_eq!(
+            node.app_space(chat, &package, false).unwrap().0,
+            resumed.used_bytes()
+        );
+        let open = lists(&cold, selection(Some(root))).await;
+        assert_eq!(open.selected, Preview::Erased);
+        assert!(!open.waiting);
+        assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Erased);
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn damaged_cleanup_target_refuses_the_whole_press_without_hiding_a_receipt() {
+    use lalia_node::sync::app_writer::EraseRefusal;
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let chat = Channel.a();
+        let first = h.send_app(0, Channel, START, totals).await;
+        let damaged = h.send_app(0, Channel, START, totals).await;
+        let intact = h.send_app(0, Channel, START, totals).await;
+        let p = &h.peers[0];
+        let node = &p.node;
+        let grant = node
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, selection(None).package, 1)
+            .unwrap();
+        let reading = grant.reading().unwrap();
+        let erase = |name: &str, ids| grant.erase_at(reading, name.into(), ids);
+        let saved = erase("first", vec![first]).await.unwrap();
+        assert!(matches!(
+            saved.outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        let before = grant.used_bytes();
+        let fault = DiskCorruption::CorruptSyncRecord {
+            audience_id: chat,
+            id: damaged.hash,
+            bytes: vec![0xff],
+        };
+        assert_eq!(
+            corrupt_open_store(p.core.path.as_deref().unwrap(), fault).unwrap(),
+            1
+        );
+        let conflict = erase("first", vec![damaged]).await.unwrap();
+        assert!(matches!(
+            conflict.outcome,
+            CommandOutcome::Refused(CommandRefusal::Conflict(_))
+        ));
+        assert!(conflict.refused.is_empty());
+        let denied = erase("second", vec![intact, damaged, first]).await.unwrap();
+        assert!(matches!(denied.outcome, CommandOutcome::Refused(_)));
+        assert_eq!(
+            denied.refused,
+            [
+                (damaged, EraseRefusal::Changed),
+                (first, EraseRefusal::Gone)
+            ]
+        );
+        assert_eq!(grant.used_bytes(), before);
+        assert!(
+            node.record(chat, damaged.hash)
+                .unwrap()
+                .unwrap()
+                .damage
+                .is_some()
+        );
+        assert!(node.record(chat, intact.hash).unwrap().is_some());
+        let replay = erase("first", vec![first]).await.unwrap();
+        assert!(matches!(
+            replay.outcome,
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        assert!(replay.refused.is_empty());
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn erase_reaches_a_reader_before_either_missing_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let chat = Channel.a();
+        let open = h.send_app(0, Channel, START, totals).await;
+        h.connect().await;
+        h.drain(0).await;
+        h.disconnect(&mut Trace::default()).await;
+
+        let root = h.send_app(0, Channel, START, totals).await;
+        let add = h
+            .send_app(
+                0,
+                Channel,
+                AppWrite {
+                    root: Some(open),
+                    ..START
+                },
+                totals,
+            )
+            .await;
+        // The offline reader already has two changes but neither parent.
+        // Another writer sends changes for those same parents after reunion.
+        let mut children = Vec::new();
+        for writer in [1, 0] {
+            let child = AppWrite {
+                root: Some(root),
+                ..START
+            };
+            children.push(h.send_app(writer, Channel, child, totals).await);
+            children.push(h.send_app(writer, Channel, set(open, add), totals).await);
+        }
+        let reader = &h.peers[1].node;
+        let mut following = Following::new(reader);
+        let mut streaming = Keeping::new(reader);
+        following.check(root).await;
+        let missing = lists(&following.cold, selection(Some(root))).await;
+        assert!(missing.waiting);
+        assert_eq!(missing.selected, Preview::Pending);
+        streaming.check(&following.cold, open).await;
+        assert_eq!(streaming.kept.len(), 1);
+        assert_eq!(streaming.kept[0].id, children[1]);
+        let at = following.live.revision().unwrap();
+
+        let clean = async |node: &Arc<Node>| {
+            let package = selection(None).package;
+            let grant = node
+                .watch_access()
+                .unwrap()
+                .grant_app(chat, package.clone(), 1)
+                .unwrap();
+            let answer = grant
+                .erase_at(grant.reading().unwrap(), "clean".into(), vec![root, add])
+                .await
+                .unwrap();
+            assert!(answer.refused.is_empty());
+            assert_eq!(
+                grant.used_bytes(),
+                node.app_space(chat, &package, false).unwrap().0
+            );
+            (answer.outcome, grant.used_bytes())
+        };
+        let (first, bytes) = clean(&h.peers[0].node).await;
+        let CommandOutcome::Done {
+            event_id,
+            replayed: false,
+            ..
+        } = first
+        else {
+            panic!("cleanup refused: {first:?}");
+        };
+        h.peers[0].node.shutdown().await.unwrap();
+        h.reopen(0, None).await;
+        let (again, counted) = clean(&h.peers[0].node).await;
+        assert!(
+            matches!(again, CommandOutcome::Done {event_id: e, replayed: true, ..} if e == event_id)
+        );
+        assert_eq!(counted, bytes);
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        assert_ne!(at, following.live.revision().unwrap());
+        following.check(root).await;
+        streaming.check(&following.cold, open).await;
+        assert!(streaming.kept.is_empty());
+        for peer in &h.peers {
+            let node = &peer.node;
+            let result = lists(&node.app_lists(chat), selection(Some(root))).await;
+            assert!(!result.waiting);
+            assert_eq!(result.selected, Preview::Erased);
+            assert_eq!(result.choices.len(), 1);
+            assert_eq!(result.choices[0].id, open);
+            assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Erased);
+            check(node, open, &[]);
+            for id in [root, add] {
+                assert!(node.record(chat, id.hash).unwrap().is_none());
+            }
+            for id in &children {
+                assert!(node.record(chat, id.hash).unwrap().is_some());
+            }
+        }
+        for peer in &h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn protected_parents_bring_back_earlier_changes_on_live_readers() {
+    use lalia_core::sync::{Action, Config, Incoming, Plaintext};
+    use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody, Erase, sign_encrypted_entry};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let chat = Channel.a();
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let open = h.send_app(0, Channel, START, totals).await;
+        let start = h.send_app(0, Channel, START, totals).await;
+        let item = AppWrite {
+            root: Some(open),
+            list: Some(ListWrite::Add),
+            ..START
+        };
+        let add = h.send_app(0, Channel, item, totals).await;
+        // Another version of each parent is protected. Both repeat names
+        // already erased by the first delivery, so neither adds a new name.
+        let delayed = |original: Root, op: AppWrite| {
+            let peer = &h.peers[0];
+            let raw = peer.node.record(chat, original.hash).unwrap().unwrap().raw;
+            let env = SignedEnvelope::from_bytes(&raw).unwrap();
+            let mut body: EncryptedEntryBody = env.verify_and_decode(DOMAIN_ENTRY).unwrap();
+            body.erase =
+                Erase::new([(start.device, start.event), (add.device, add.event)]).unwrap();
+            let envelope = sign_encrypted_entry(&seed_sk(peer.seed), &body).unwrap();
+            let id = Root {
+                hash: entry_envelope_hash(&envelope),
+                ..original
+            };
+            assert_ne!(id, original);
+            (
+                id,
+                Incoming {
+                    envelope,
+                    plaintext: Some(Plaintext::Opened(op.payload())),
+                },
+            )
+        };
+        let (root, first) = delayed(start, START);
+        let (target, second) = delayed(add, item);
+        let child = AppWrite {
+            root: Some(root),
+            ..START
+        };
+        let change = set(open, target);
+        let early = h.send_app(1, Channel, child, totals).await;
+        let tick = h.send_app(1, Channel, change, totals).await;
+        let remove = AppWrite {
+            list: Some(ListWrite::Remove(target)),
+            stamp: change.stamp - 1,
+            ..change
+        };
+        let removed = h.send_app(1, Channel, remove, totals).await;
+        let reader = &h.peers[1].node;
+        assert!(reader.record(chat, removed.hash).unwrap().is_some());
+        assert!(reader.record(chat, target.hash).unwrap().is_none());
+        let grant = h.peers[0]
+            .node
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, selection(None).package, 1)
+            .unwrap();
+        let answer = grant
+            .erase_at(grant.reading().unwrap(), "clean".into(), vec![start, add])
+            .await
+            .unwrap();
+        assert!(matches!(
+            answer.outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        grant.revoke().unwrap();
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        let reader = &h.peers[1].node;
+        let mut following = Following::new(reader);
+        let mut stream = Keeping::new(reader);
+        following.check(root).await;
+        assert_eq!(reader.app_preview(chat, root).unwrap(), Preview::Erased);
+        stream.check(&following.cold, open).await;
+        assert!(stream.kept.is_empty());
+        check(reader, open, &[]);
+        // The effective erase has arrived before the Add. Only now may
+        // the other author discard the Remove for that exact reference.
+        let grant = reader
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, selection(None).package, 1)
+            .unwrap();
+        let result = grant
+            .erase_at(grant.reading().unwrap(), "discard".into(), vec![removed])
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        grant.revoke().unwrap();
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        for peer in &h.peers {
+            assert!(peer.node.record(chat, removed.hash).unwrap().is_none());
+            check(&peer.node, open, &[]);
+        }
+        stream.check(&following.cold, open).await;
+        assert!(stream.kept.is_empty());
+
+        let Peer {
+            seed,
+            core,
+            model,
+            node,
+            now,
+            ..
+        } = h.peers.remove(0);
+        node.shutdown().await.unwrap();
+        drop(node);
+        let mut store = lalia_core::CoreStore::open(
+            core.clone(),
+            Config {
+                network: network(),
+                service: seed_dev(SERVICE),
+                local: id(seed),
+                limits: Limits::default(),
+            },
+        )
+        .unwrap();
+        let committed = store
+            .commit_tx_plan(&lalia_core::TxPlan {
+                sync: Some(Action::Record {
+                    audience: chat,
+                    origin: None,
+                    records: vec![first, second],
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            committed.sync.outcomes,
+            [lalia_proto::sync::Outcome::Stored; 2]
+        );
+        store.release_writer().unwrap();
+        drop(store);
+        let mut peer = Peer::open(seed, core, now).await;
+        peer.model = model;
+        h.peers.insert(0, peer);
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        following.check(root).await;
+        stream.check(&following.cold, open).await;
+        assert_eq!(stream.kept.len(), 2);
+        assert!(
+            stream.kept.iter().any(|op| op.id == target),
+            "protected Add did not reappear"
+        );
+        for peer in &h.peers {
+            check(&peer.node, root, &[(early, child)]);
+            check(&peer.node, open, &[(target, item), (tick, change)]);
+            let mut live = Keeping::new(&peer.node);
+            live.check(&peer.node.app_lists(chat), open).await;
+            assert_eq!(live.kept, stream.kept);
+            assert!(peer.node.record(chat, removed.hash).unwrap().is_none());
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn signed_space_survives_replacement_restart_and_reinstall() {
     use lalia_node::sync::app_writer::{AppAction::Start, AppRefuse, Limits};
     let dir = tempfile::tempdir().unwrap();
@@ -1120,7 +1679,7 @@ fn independent_app_entries() {
             let opened = live.revision().unwrap();
             let mut child = AppWrite {
                 root: Some(root),
-                target: None,
+                list: None,
                 stamp: START.stamp - time,
                 size: 1023,
                 shape: Shape::Ignorable,

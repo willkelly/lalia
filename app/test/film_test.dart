@@ -173,8 +173,8 @@ class _History {
     return deck.moves ? FilmPhase.playing : FilmPhase.standing;
   }
 
-  Future<Film> _source() {
-    expect(source, isNull, reason: 'asked twice for one opening');
+  Future<Film> _source(Future<void> closed) {
+    expectSync(source, isNull, reason: 'asked twice for one opening');
     return (source = Completer()).future;
   }
 
@@ -522,16 +522,21 @@ class _History {
       if (deck != null && !isOpen)
         'opened': () {
           _mark(_Event.inPlace);
+          final audio = tc.draw(
+            sampled(['available', 'silent', 'refused', 'none']),
+          );
+          final format = tc.draw(sampled([null, 'DTS']));
           deck.opening.complete(
             PlayerSurface(
               texture: 7,
               durationMs: filmMs,
               width: tc.draw(sampled([640, 100, 3000])),
               height: 480,
-              audio: tc.draw(
-                sampled(['available', 'silent', 'refused', 'none']),
-              ),
-              audioFormat: tc.draw(sampled([null, 'DTS'])),
+              audio: audio == 'refused' ? 'none' : audio,
+              tracks: [
+                if (audio == 'refused')
+                  SoundTrack(1, playable: false, format: format),
+              ],
             ),
           );
           place = place.clamp(0, filmMs);
@@ -542,6 +547,7 @@ class _History {
           final kind = tc.draw(
             sampled([
               'playback',
+              'apart',
               'unsupported',
               'sound',
               'decoder',
@@ -926,9 +932,9 @@ class _History {
         );
       }
       final surface = film.surface!, shape = surface.width / surface.height;
-      final sound = surface.audio == 'refused';
+      final sound = surface.tracks.isNotEmpty;
       expect(
-        find.text(refusedSound(surface.audioFormat)),
+        find.text(refusedSound(surface.tracks.firstOrNull?.format)),
         sound && !hidden ? findsOneWidget : findsNothing,
         reason: after,
       );
@@ -1007,21 +1013,23 @@ class _History {
 /// A core whose chat has one message with a film and a document.
 class _Posted extends StagedVoice implements FilmStore {
   int _rev = 0;
-  final films = <((String, String, int), Completer<Film>)>[];
+  final films = <((String, String, int), Completer<Film?>)>[];
+  final abandoned = <Completer<Film?>>[];
 
   @override
-  Future<Film> film(String chat, String item, int part) {
-    final answer = Completer<Film>();
+  Future<Film?> film(String chat, String item, int part, Future<void> closed) {
+    final answer = Completer<Film?>();
+    unawaited(closed.then((_) => abandoned.add(answer)));
     films.add(((chat, item, part), answer));
     return answer.future;
   }
 
-  void showUse(FileUseState? state, {int done = 0}) => out.add(
+  void showUse(FileUseState? state, {int done = 0, Row? message}) => out.add(
     Snapshot(
       rev: ++_rev,
       online: true,
       chats: const [generalChannel],
-      rows: [_message],
+      rows: [message ?? _message],
       defaultChat: generalChannel.id,
       localEndpoint: '1' * 64,
       networkId: '0' * 64,
@@ -1055,6 +1063,483 @@ final _message = Row(
 );
 
 void main() {
+  testWidgets('changing sound keeps only the live players’ reads', (
+    tester,
+  ) async {
+    final runner = FilmRunner();
+    final closed = <int>{};
+    final sources = <Completer<Film?>>[];
+    final film = MyFilm(
+      name: 'Film',
+      device: runner,
+      now: () => runner.now,
+      open: (over) {
+        final id = sources.length;
+        unawaited(over.then((_) => closed.add(id)));
+        final source = Completer<Film?>();
+        sources.add(source);
+        return source.future;
+      },
+    );
+    addTearDown(film.dispose);
+    Future<StreamController<FilmLoad>> give() async {
+      final loads = StreamController<FilmLoad>();
+      sources.last.complete((
+        session: 1,
+        id: sources.length,
+        size: 1000,
+        drop: () {},
+        gone: Completer<void>().future,
+        loads: loads.stream,
+      ));
+      await tester.pump();
+      return loads;
+    }
+
+    final first = await give();
+    final old = runner.decks.values.single;
+    old.opening.complete(
+      const PlayerSurface(
+        texture: 7,
+        durationMs: filmMs,
+        width: 640,
+        height: 360,
+        tracks: [SoundTrack(1), SoundTrack(2)],
+        sound: 1,
+      ),
+    );
+    await tester.pump();
+    runner.say(old, PlayerAligned.new);
+    film.chooseSound(2);
+    film.chooseSound(1);
+    await tester.pump();
+    expect(closed, {1}, reason: 'abandon the pending replacement only');
+    sources[1].complete(null);
+    film.chooseSound(2);
+    final second = await give();
+    first.add((waits: true, at: 30, to: 30));
+    await tester.pump();
+    expect(film.reads, isFalse, reason: 'held player cannot stall the new one');
+    second.add((waits: true, at: 10, to: 10));
+    await tester.pump();
+    expect(film.reads, isTrue);
+    second.add((waits: false, at: 10, to: 1000));
+    await tester.pump();
+    runner.breaks(runner.decks.values.last, 'playback');
+    await tester.pump();
+    expect(film.reads, isTrue, reason: 'old read restored on failure');
+    expect(second.hasListener, isFalse);
+    expect(first.hasListener, isTrue);
+    expect(closed, {1, 2});
+    film.close();
+    await tester.pump();
+    expect(first.hasListener, isFalse);
+    expect(closed, {0, 1, 2});
+    expect(runner.wrong.all, isEmpty);
+  });
+
+  // The screens runner answers at once. Only this history can hold the
+  // change between the new player's opening and its first picture.
+  testWidgets(
+    'changing sound keeps the picture and follows the newest wish',
+    (tester) async {
+      await loadFontsForPictures();
+      var run = 0;
+      await checkProperty(testCases: 32, (tc) async {
+        final core = StagedVoice(), runner = FilmRunner();
+        final store = await pumpApp(
+          tester,
+          core: core,
+          player: runner,
+          key: 'change ${run++}',
+          size: tc.draw(sampled([const Size(370, 600), const Size(1280, 800)])),
+          clock: () => runner.now,
+          disposeAtEnd: false,
+        );
+        core.out.add(network({generalChannel.id: 'General'}));
+        await tester.pump();
+        final h = _History(tc, tester, store, runner);
+        final badTitle = 'A\n\u202eB${'c' * 100}';
+        final tracks = [
+          const SoundTrack(1, language: 'en', name: 'English', channels: 6),
+          SoundTrack(2, language: 'ja', name: 'Japanese', title: badTitle),
+          const SoundTrack(
+            3,
+            title: 'Commentary',
+            language: 'fr',
+            commentary: true,
+          ),
+          const SoundTrack(4, format: 'ALAC', playable: false),
+        ];
+        Future<FilmDeck> give(int? request, {String? language}) async {
+          expect(h.source, isNotNull, reason: 'reopen for the chosen sound');
+          final answer = h.source!;
+          h.source = null;
+          answer.complete(h._film());
+          await tester.pump();
+          final deck = runner.decks.values.last;
+          expect(deck.sound, request, reason: 'requested track');
+          expect(deck.language, language, reason: 'language at open');
+          return deck;
+        }
+
+        Future<void> open(FilmDeck deck, int? sound) async {
+          deck.opening.complete(
+            PlayerSurface(
+              texture: deck.id,
+              durationMs: filmMs,
+              width: 640,
+              height: 360,
+              audio: sound == null ? 'none' : 'available',
+              tracks: tracks,
+              sound: sound,
+            ),
+          );
+          await tester.pump();
+        }
+
+        Future<void> arrive(FilmDeck deck) async {
+          deck
+            ..there = true
+            ..positionMs = deck.target!.positionMs;
+          runner.say(deck, PlayerAligned.new);
+          await h._settle();
+        }
+
+        Future<void> menu(int tick, int choose) async {
+          final focus = pictureKeys(tester)..requestFocus();
+          await tester.pump();
+          expect(focus.hasPrimaryFocus, isTrue);
+          if (byId('film-sound').evaluate().isEmpty) {
+            await tester.tap(byId('film-speed'));
+            await tester.pumpAndSettle();
+          } else {
+            expectButtonName(tester, byId('film-sound'), 'Sound');
+          }
+          await tester.tap(byId('film-sound'));
+          await tester.pumpAndSettle();
+          for (final t in tracks) {
+            final row = byId('film-sound-${t.number}');
+            expect(
+              tester.getSemantics(row).getSemanticsData().label,
+              isNotEmpty,
+              reason: 'screen reader',
+            );
+            expect(
+              find.descendant(of: row, matching: find.byIcon(Icons.check)),
+              t.number == tick ? findsOneWidget : findsNothing,
+              reason: 'menu tick',
+            );
+            expect(
+              tester.getRect(row).right,
+              lessThanOrEqualTo(tester.view.physicalSize.width),
+            );
+            expect(tester.getRect(row).width, lessThanOrEqualTo(320));
+          }
+          expect(find.textContaining('English · 5.1'), findsOneWidget);
+          expect(
+            find.textContaining('\u2068A\uFFFd\uFFFdB${'c' * 76}\u2069'),
+            findsOneWidget,
+            reason: 'one isolated line of at most 80 characters',
+          );
+          await tester.tap(byId('film-sound-4'));
+          await tester.pump();
+          expect(h.source, isNull, reason: 'grey track cannot be chosen');
+          await tester.tap(byId('film-sound-$choose'));
+          await tester.pumpAndSettle();
+          expect(
+            focus.hasPrimaryFocus,
+            isTrue,
+            reason: 'keyboard back on picture',
+          );
+        }
+
+        try {
+          h._start();
+          final first = await give(null);
+          await open(first, 1);
+          final film = store.film!;
+          final at = tc.draw(integers(min: 100, max: 30000));
+          film.jump(at);
+          await arrive(first);
+          final full = tc.draw(booleans());
+          if (full) {
+            await tester.tap(byId('watch-fullscreen'));
+            await h._settle();
+          }
+          await menu(1, 2);
+          final busy = await give(2);
+          // The other slot can close while the busy answer is in flight.
+          final raced = tc.draw(booleans());
+          if (raced) runner.freed();
+          runner.breaks(busy, 'busy');
+          await tester.pump();
+          expect(
+            film.canChoose(tracks[1]),
+            isTrue,
+            reason: 'busy is not refusal',
+          );
+          if (!raced) {
+            expect(
+              first.target!.playing,
+              isTrue,
+              reason: 'busy resumes old sound',
+            );
+            expect(h.source, isNull, reason: 'waits for a close');
+            runner.freed();
+            await tester.pump();
+          }
+          final second = await give(2);
+          await open(second, 2);
+          expect(second.target!.positionMs, at, reason: 'same place');
+          expect(
+            film.surface!.texture,
+            first.id,
+            reason: 'wait for the picture',
+          );
+          await menu(1, 3);
+          final third = await give(3);
+          expect(runner.decks.keys, [first.id, third.id]);
+          film.pause();
+          final jump = tc.draw(integers(min: 1, max: filmMs - 1));
+          final speed = tc.draw(sampled(filmSpeeds));
+          film.jump(jump);
+          film.setSpeed(speed);
+          await open(third, 3);
+          runner.say(
+            second,
+            PlayerAligned.new,
+            revision: third.target!.revision,
+          );
+          expect(
+            film.surface!.sound,
+            1,
+            reason: 'late answer to earlier choice',
+          );
+          expect(third.target!.playing, isFalse, reason: 'pause during change');
+          expect(third.target!.positionMs, jump, reason: 'latest jump');
+          expect(third.target!.rateMilli, speed);
+          await arrive(third);
+          expect(film.surface!.sound, 3, reason: 'latest choice');
+          expect(runner.decks.keys, [third.id], reason: 'old player closed');
+          expect(
+            store.state.channelPrefs.filmSound,
+            isNull,
+            reason: 'commentary',
+          );
+          expect(
+            find.byWidgetPredicate((w) => w is FilmView && w.fullscreen),
+            full ? findsOneWidget : findsNothing,
+            reason: 'same full screen',
+          );
+          await menu(3, 1);
+          final failed = await give(1);
+          runner.breaks(failed, 'playback');
+          await tester.pump();
+          expect(film.surface?.sound, 3, reason: 'old sound on failure');
+          expect(
+            film.canChoose(tracks.first),
+            isFalse,
+            reason: 'failed track grey',
+          );
+          expect(film.soundProblem, isNotNull);
+          await tester.pump();
+          expect(find.text(film.soundProblem!), findsOneWidget);
+          expect(store.state.channelPrefs.filmSound, isNull);
+          film.chooseSound(2);
+          expect(film.soundProblem, isNull);
+          final chosen = await give(2);
+          await open(chosen, 2);
+          await arrive(chosen);
+          expect(store.state.channelPrefs.filmSound, 'ja', reason: 'by hand');
+          runner.breaks(chosen, 'sound');
+          final fallback = await give(null, language: 'ja');
+          expect(
+            find.byType(Texture),
+            findsNothing,
+            reason: 'the runner can reuse the failed player’s texture',
+          );
+          expect(fallback.skip, {1, 2}, reason: 'failed decoders excluded');
+          await open(fallback, 3);
+          await arrive(fallback);
+          expect(film.positionMs, jump);
+          runner.breaks(fallback, 'sound');
+          final silent = await give(null, language: 'ja');
+          expect(silent.skip, {1, 2, 3});
+          await open(silent, null);
+          await arrive(silent);
+          expect(
+            film.phase,
+            FilmPhase.standing,
+            reason: 'picture without sound',
+          );
+          expect(
+            store.state.channelPrefs.filmSound,
+            'ja',
+            reason: 'automatic fallback',
+          );
+          h._start();
+          final prerollFails = tc.draw(booleans());
+          if (prerollFails) {
+            final bad = await give(null, language: 'ja');
+            runner.decks.remove(bad.id);
+            if (tc.draw(booleans())) {
+              bad.opening.completeError(const PlayerFailure('sound', sound: 1));
+            } else {
+              // The event can get here while the channel restores volume.
+              runner.said.add(PlayerBroke(bad.id, 0, 'sound', sound: 1));
+              await open(bad, 1);
+            }
+            await tester.pump();
+            expect(
+              store.film!.problem,
+              isNull,
+              reason: 'failure during preroll',
+            );
+          }
+          final next = await give(null, language: 'ja');
+          expect(next.skip, {
+            if (prerollFails) 1,
+          }, reason: 'failures belong to this film');
+          await open(next, 2);
+          await arrive(next);
+          store.film!.chooseSound(3);
+          final cancelled = await give(3, language: 'ja');
+          store.film!.chooseSound(2);
+          await tester.pump();
+          expect(runner.decks.keys, [
+            next.id,
+          ], reason: 'cancel by choosing current');
+          expect(store.film!.surface?.sound, 2);
+          expect(cancelled.opening.isCompleted, isTrue);
+          // The core can take longer than the player. A cancelled request
+          // still owns the socket that arrives after the next choice.
+          store.film!.chooseSound(3);
+          final late = h.source!;
+          h.source = null;
+          store.film!.chooseSound(2);
+          store.film!.chooseSound(3);
+          late.complete(h._film());
+          await tester.pump();
+          expect(runner.decks.keys, [next.id], reason: 'cancelled source');
+          final pending = await give(3, language: 'ja');
+          if (tc.draw(booleans())) await open(pending, 3);
+          switch (tc.draw(sampled(['gone', 'sleep', 'close', 'stop', 'old']))) {
+            case 'gone':
+              h.inChat!.complete();
+            case 'sleep':
+              runner.breaks(next, PlayerFailure.asleep);
+            case 'stop':
+              await core.out.close();
+            case 'old':
+              runner.breaks(next, 'sound');
+              expect(store.film!.problem, isNull, reason: 'old decoder failed');
+              await tester.pump();
+              expect(find.byType(Texture), findsNothing);
+              if (!pending.opening.isCompleted) await open(pending, 3);
+              await arrive(pending);
+              expect(
+                store.film!.surface?.sound,
+                3,
+                reason: 'old decoder failed',
+              );
+              expect(store.film!.canChoose(tracks[1]), isFalse);
+              store.closeFilm();
+            default:
+              store.closeFilm();
+          }
+          await h._settle();
+          expect(runner.decks, isEmpty, reason: 'both players closed');
+          expect(runner.wrong.all, isEmpty);
+          expect(h.taken, h.films, reason: 'all sockets dropped');
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          store.dispose();
+          await tester.pump();
+        }
+      });
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('only the last of three quick film clicks plays', (tester) async {
+    await loadFontsForPictures();
+    final core = _Posted(), runner = FilmRunner();
+    final store = await pumpApp(
+      tester,
+      core: core,
+      player: runner,
+      clock: () => runner.now,
+    );
+    final films = Row(
+      chat: generalChannel.id,
+      id: 'm',
+      eventId: 'e1',
+      author: 'mira',
+      text: 'look',
+      status: 'received',
+      files: [
+        for (final name in ['A', 'B', 'C'])
+          NamedFile(hash: 'a$name', size: 2048, name: '$name.mkv'),
+      ],
+    );
+    core.showUse(null, message: films);
+    await tester.pumpAndSettle();
+    for (final file in films.files) {
+      await tester.tap(byHint('Play ${file.name}'));
+      await tester.pump();
+    }
+    final [a, b, c] = core.films;
+    expect([a.$1.$3, b.$1.$3, c.$1.$3], [0, 1, 2]);
+    expect(core.abandoned, [a.$2, b.$2]);
+    final dropped = <int>[];
+    Film answer(int id) => (
+      session: 1,
+      id: id,
+      size: 2048,
+      drop: () => dropped.add(id),
+      gone: Completer<void>().future,
+      loads: const Stream<FilmLoad>.empty(),
+    );
+    c.$2.complete(answer(3));
+    await tester.pump();
+    final deck = runner.decks.values.single;
+    expect(deck.film.id, 3);
+    deck.opening.complete(
+      const PlayerSurface(
+        texture: 7,
+        durationMs: filmMs,
+        width: 640,
+        height: 360,
+        audio: 'available',
+      ),
+    );
+    await tester.pump();
+    deck.there = true;
+    runner.say(deck, PlayerAligned.new);
+    deck.runs(1900);
+    runner.now += 1900;
+    await tester.pump(const Duration(milliseconds: 1900));
+    store.film!.jump(30000);
+    b.$2.completeError(const PlayerFailure(PlayerFailure.gone));
+    a.$2.complete(answer(1));
+    await tester.pump();
+    expect(deck.target!.positionMs, 30000);
+    deck
+      ..positionMs = 30000
+      ..there = true;
+    runner.say(deck, PlayerAligned.new);
+    await tester.pump();
+    expect(store.film!.name, 'C.mkv');
+    expect(store.film!.phase, FilmPhase.playing);
+    expect(runner.used, hasLength(1));
+    expect(core.abandoned, [a.$2, b.$2]);
+    expect(dropped, [3, 1]);
+    expect(find.textContaining('no longer'), findsNothing);
+    expect(find.textContaining('Waiting'), findsNothing);
+    expect(runner.wrong.all, isEmpty);
+  }, variant: filmPlatforms);
+
   testWidgets(
     'a posted film offers only the players in this build',
     (tester) async {
@@ -1146,7 +1631,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(core.films, isEmpty, reason: 'nothing is read before the click');
     expect(byHint('Play notes.pdf'), findsNothing);
-    Future<Completer<Film>> play() async {
+    Future<Completer<Film?>> play() async {
       await tester.tap(byHint('Play Trip.MP4'));
       await tester.pump();
       final (key, answer) = core.films.last;
@@ -1154,7 +1639,7 @@ void main() {
       return answer;
     }
 
-    await play();
+    final first = await play();
     expect(find.text('Waiting for the file'), findsOneWidget);
     core.showUse(FileUseState.fetching, done: 1024);
     await tester.pump();
@@ -1167,12 +1652,29 @@ void main() {
     await tester.tap(byHint('Cancel'));
     await tester.pumpAndSettle();
     expect(store.film, isNull);
+    expect(core.abandoned, [first]);
 
     core.showUse(null);
     await tester.pumpAndSettle();
+    // The pane's cross leaves the film playing in the bar. The bar's
+    // cross ends its wait, without Cancel on the file.
+    final second = await play();
+    await hideFilm(tester, store.film!.name);
+    await tester.pumpAndSettle();
+    expect(core.abandoned, [first]);
+    expect(byId('film-show'), findsOneWidget);
+    await tester.tap(byHint('Close the video'));
+    await tester.pumpAndSettle();
+    expect(store.film, isNull);
+    expect(core.abandoned, [first, second]);
     final gone = Completer<void>();
     var dropped = 0;
     final answer = await play();
+    first.complete(null);
+    second.completeError(const PlayerFailure(PlayerFailure.stopped));
+    await tester.pump();
+    expect(find.text('Waiting for the file'), findsOneWidget);
+    expect(core.abandoned, [first, second]);
     var deleted = false;
     unawaited(waitForDeletion(store.film!).then((_) => deleted = true));
     answer.complete((

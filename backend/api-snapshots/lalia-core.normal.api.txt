@@ -452,6 +452,10 @@
   variant lalia_core::sync::Confirmation::AlreadyReached
   variant lalia_core::sync::Confirmation::Refused
   variant lalia_core::sync::Confirmation::Saved
+  variant lalia_core::sync::EraseRefusal::Changed
+  variant lalia_core::sync::EraseRefusal::Gone
+  variant lalia_core::sync::EraseRefusal::NotYours
+  variant lalia_core::sync::EraseRefusal::OtherVersion
   variant lalia_core::sync::IncompatibleStore::Form(i64)
   variant lalia_core::sync::IncompatibleStore::ModeOrIdentity
   variant lalia_core::sync::JobKind::Enumerate
@@ -559,6 +563,7 @@ impl Clone for lalia_core::sync::Chunk
 impl Clone for lalia_core::sync::Config
 impl Clone for lalia_core::sync::Confirmation
 impl Clone for lalia_core::sync::Damaged
+impl Clone for lalia_core::sync::EraseRefusal
 impl Clone for lalia_core::sync::Inclusion
 impl Clone for lalia_core::sync::IncompatibleStore
 impl Clone for lalia_core::sync::Job
@@ -610,6 +615,7 @@ impl Copy for lalia_core::sync::Charge
 impl Copy for lalia_core::sync::Config
 impl Copy for lalia_core::sync::Confirmation
 impl Copy for lalia_core::sync::Damaged
+impl Copy for lalia_core::sync::EraseRefusal
 impl Copy for lalia_core::sync::Inclusion
 impl Copy for lalia_core::sync::IncompatibleStore
 impl Copy for lalia_core::sync::JobKind
@@ -695,6 +701,7 @@ impl Debug for lalia_core::sync::Config
 impl Debug for lalia_core::sync::Confirmation
 impl Debug for lalia_core::sync::Damaged
 impl Debug for lalia_core::sync::Effects
+impl Debug for lalia_core::sync::EraseRefusal
 impl Debug for lalia_core::sync::Inclusion
 impl Debug for lalia_core::sync::Incoming
 impl Debug for lalia_core::sync::IncompatibleStore
@@ -762,6 +769,7 @@ impl Display for lalia_core::StoreInUse
 impl Display for lalia_core::Unreadable
 impl Display for lalia_core::store::CommitError
 impl Display for lalia_core::sync::Damaged
+impl Display for lalia_core::sync::EraseRefusal
 impl Display for lalia_core::sync::IncompatibleStore
 impl Drop for lalia_core::Writer
 impl Encode<Ctx> for lalia_core::sync::Proof
@@ -819,6 +827,7 @@ impl Eq for lalia_core::sync::Charge
 impl Eq for lalia_core::sync::Chunk
 impl Eq for lalia_core::sync::Confirmation
 impl Eq for lalia_core::sync::Damaged
+impl Eq for lalia_core::sync::EraseRefusal
 impl Eq for lalia_core::sync::Inclusion
 impl Eq for lalia_core::sync::IncompatibleStore
 impl Eq for lalia_core::sync::Job
@@ -913,6 +922,7 @@ impl PartialEq for lalia_core::sync::Charge
 impl PartialEq for lalia_core::sync::Chunk
 impl PartialEq for lalia_core::sync::Confirmation
 impl PartialEq for lalia_core::sync::Damaged
+impl PartialEq for lalia_core::sync::EraseRefusal
 impl PartialEq for lalia_core::sync::Inclusion
 impl PartialEq for lalia_core::sync::IncompatibleStore
 impl PartialEq for lalia_core::sync::Job
@@ -992,6 +1002,7 @@ impl StructuralPartialEq for lalia_core::sync::Charge
 impl StructuralPartialEq for lalia_core::sync::Chunk
 impl StructuralPartialEq for lalia_core::sync::Confirmation
 impl StructuralPartialEq for lalia_core::sync::Damaged
+impl StructuralPartialEq for lalia_core::sync::EraseRefusal
 impl StructuralPartialEq for lalia_core::sync::Inclusion
 impl StructuralPartialEq for lalia_core::sync::IncompatibleStore
 impl StructuralPartialEq for lalia_core::sync::Job
@@ -1051,6 +1062,7 @@ pub enum lalia_core::search::Place
 pub enum lalia_core::store::CommitError
 pub enum lalia_core::sync::Action
 pub enum lalia_core::sync::Confirmation
+pub enum lalia_core::sync::EraseRefusal
 pub enum lalia_core::sync::IncompatibleStore
 pub enum lalia_core::sync::JobKind
 pub enum lalia_core::sync::Kind
@@ -1478,6 +1490,7 @@ pub lalia_core::store::CoreStore::fn wish_folder_file(self: &mut Self, chat: Aud
 pub lalia_core::store::CoreStore::fn withdraw_list(self: &mut Self, chat: AudienceId, share: &[u8], hash: BlobHash) -> Result<()>
 pub lalia_core::store::CoreStore::fn write_page<R>(self: &mut Self, (chat, device, author): (AudienceId, DeviceId, AuthorId), event: EventId, draft: &[(lalia_proto::ids::EventId, Vec<u8>)], sign: impl FnOnce(&Ready) -> Result<StagedEnvelopeWrite<R>, StageError>) -> Result<(Vec<EventId>, Option<R>, CommitPlanResult)>
 pub lalia_core::store::CoreStore::fn writer_names(self: &mut Self, writers: &[u64]) -> Vec<WriterName>
+pub lalia_core::sync::Read::fn app_erase_target(self: &Self, chat: AudienceId, package: &[u8], id: Root) -> Result<Result<u64, EraseRefusal>>
 pub lalia_core::sync::Read::fn channels_to_fetch(self: &Self) -> Result<BTreeSet<AudienceId>>
 pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
 pub lalia_core::sync::Read::fn damaged_chats(self: &Self) -> Result<u64>
@@ -1516,6 +1529,7 @@ pub lalia_core::sync::Staged::fn change(self: &Self) -> &trust::Change
 pub lalia_core::sync::Staged::fn trust(self: &Self) -> &Trust
 pub lalia_core::sync::windows::Snapshot::fn app_space(self: &Self, local: DeviceId, package: &[u8], everyone: bool, active: impl Fn() -> bool) -> Result<(u64, u64)>
 pub lalia_core::sync::windows::Snapshot::fn arrivals<F: FeatureDef>(self: &Self, after: i64, through: i64, limit: usize) -> Result<Arrivals>
+pub lalia_core::sync::windows::Snapshot::fn erased(self: &mut Self, id: lalia_proto::app::Root) -> Result<bool>
 pub lalia_core::sync::windows::Snapshot::fn page<F: FeatureDef>(self: &Self, item: Option<&[u8]>, part: WindowPart<'_>, limit: usize) -> Result<WindowPage>
 pub lalia_core::sync::windows::Snapshot::fn verified_entry(self: &Self, id: EntryHash) -> Result<Option<SignedEnvelope>>
 pub lalia_core::sync::windows::Snapshot::fn winner(self: &Self, device: DeviceId, event: EventId) -> Result<Option<EntryHash>>
@@ -1735,6 +1749,7 @@ pub use lalia_core::search::Tally (= unread::Tally)
 pub use lalia_core::search::Words (= words::Words)
 pub use lalia_core::sync::Chunk (= directory::Chunk)
 pub use lalia_core::sync::Confirmation (= share::Confirmation)
+pub use lalia_core::sync::EraseRefusal (= app_erase::EraseRefusal)
 pub use lalia_core::sync::Leftover (= leftovers::Leftover)
 pub use lalia_core::sync::Marked (= records::Marked)
 pub use lalia_core::sync::Need (= share::Need)

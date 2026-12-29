@@ -182,6 +182,22 @@ pub struct FilmDto {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilmOutcomeDto {
+    Ready,
+    /// The player left or the session ended before this opening was ready.
+    Dropped,
+    /// The person cancelled the download or the source went away.
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmOpenDto {
+    pub outcome: FilmOutcomeDto,
+    /// Only for Ready.
+    pub film: Option<FilmDto>,
+}
+
 /// How far the player of a film can read on. Its places count bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilmLoadDto {
@@ -235,27 +251,70 @@ pub async fn do_film_load(
     }
 }
 
-/// Fetches a film if it is not here, and ends with its first bytes. None if the
-/// item is not in the chat, or goes meanwhile, or the session closes.
-pub async fn do_film(session_id: u64, key: FileKeyDto) -> Result<Option<FilmDto>, ApiError> {
+/// Reserve a number for one click, before any wait for the file.
+#[frb(sync)]
+pub fn do_prepare_film(session_id: u64, key: FileKeyDto) -> Result<u32, ApiError> {
+    let (rt, key) = file_key(session_id, key)?;
+    if let Some(ended) = rt.node.ended() {
+        return Err(ended.to_string().into());
+    }
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
-        use lalia_node::film::FilmSource;
-        let (rt, key) = file_key(session_id, key)?;
-        let mut closed = rt.closed_tx.subscribe();
-        let film = tokio::select! {
-            film = rt.node.film_when_here(&key) => film.map_err(|e| e.to_string())?,
-            _ = closed.wait_for(|&closed| closed) => None,
-        };
-        let Some(film) = film else { return Ok(None) };
-        let size = film.size();
-        let _inside = runtime().enter();
-        let id = rt.films.add(key, film).map_err(|e| e.to_string())?;
-        Ok(Some(FilmDto { id, size }))
+        Ok(rt.films.prepare(key)?)
     }
     #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {
-        let _ = file_key(session_id, key)?;
+        let _ = key;
+        Err(String::from("films cannot be played on this system yet").into())
+    }
+}
+
+/// Claim the number once. Fetch the film if need be, until its first bytes
+/// are here or this player drops it.
+pub async fn do_film(session_id: u64, id: u32) -> Result<FilmOpenDto, ApiError> {
+    let rt = get_session(session_id)?;
+    if let Some(ended) = rt.node.ended() {
+        return Err(ended.to_string().into());
+    }
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    {
+        use lalia_node::film::FilmSource;
+        let (key, mut opening) = rt.films.claim(id)?;
+        let dropped = FilmOpenDto {
+            outcome: FilmOutcomeDto::Dropped,
+            film: None,
+        };
+        let answer = tokio::select! {
+            biased;
+            _ = &mut opening.dropped => return Ok(dropped),
+            film = rt.node.film_when_here(&key) => film,
+        };
+        let film = match answer {
+            Ok(Some(film)) => film,
+            other => {
+                if !opening.stopped() {
+                    return Ok(dropped);
+                }
+                other.map_err(|e| e.to_string())?;
+                return Ok(FilmOpenDto {
+                    outcome: FilmOutcomeDto::Stopped,
+                    film: None,
+                });
+            }
+        };
+        let size = film.size();
+        let _inside = runtime().enter();
+        if !opening.ready(key, film).map_err(|e| e.to_string())? {
+            return Ok(dropped);
+        }
+        Ok(FilmOpenDto {
+            outcome: FilmOutcomeDto::Ready,
+            film: Some(FilmDto { id, size }),
+        })
+    }
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
+    {
+        let _ = id;
         Err(String::from("films cannot be played on this system yet").into())
     }
 }
@@ -288,10 +347,14 @@ pub async fn do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError> {
     }
 }
 
-/// Closes a film, unless a player took it. Any number of times.
+/// Drops a pending opening or closes a film, unless a player took it.
+/// Any number of times.
+#[frb(sync)]
 pub fn drop_film(session_id: u64, id: u32) {
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
-    drop(take_film(session_id, id));
+    if let Ok(rt) = get_session(session_id) {
+        rt.films.release(id);
+    }
     #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     let _ = (session_id, id);
 }

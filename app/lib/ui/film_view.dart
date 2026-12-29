@@ -6,6 +6,7 @@ import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
+import '../core/outside.dart' show isolated, labelControls;
 import '../core/player_device.dart';
 import '../core/protocol.dart' show FileUseState;
 import '../core/shared_folders.dart' show fileAskedFor, folderFilmGone;
@@ -18,6 +19,7 @@ import 'model.dart'
     show FilmRooms, FocusItem, ShowPage, filmPane, filmSignWords;
 import 'message_file.dart' show FileName, fileUseText;
 import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
+import 'player.dart' show tracksApart;
 import 'player_channel.dart' show LocalSound;
 import 'store.dart';
 import 'theme.dart';
@@ -53,6 +55,7 @@ String filmProblem(String kind, [String? format]) => switch (kind) {
   'unreadable' => 'This video cannot be read.',
   PlayerFailure.stopped => 'You stopped the download.',
   PlayerFailure.gone => 'This video is no longer in the chat.',
+  'apart' => tracksApart,
   'playback' => 'This video cannot be played. It may be damaged.',
   PlayerFailure.absent => 'Lalia cannot play videos on this computer yet.',
   _ => 'This video cannot be played ($kind).',
@@ -64,6 +67,29 @@ String _of(String? format) => format == null ? '' : ': $format';
 String refusedSound([String? format]) =>
     'This film’s sound${format == null ? '' : ' ($format)'} '
     'cannot be played here.';
+
+String _trackLabel(SoundTrack track, bool playable) {
+  String clean(String? s) => String.fromCharCodes(
+    (s ?? '').replaceAll(labelControls, '\uFFFD').trim().runes.take(80),
+  );
+  final name = clean(track.name), code = clean(track.language);
+  final title = clean(track.title);
+  final language = name.isEmpty ? code : name;
+  final label = [
+    if (name.isNotEmpty) name else if (code.isNotEmpty) isolated(code),
+    if (title.isNotEmpty && title.toLowerCase() != language.toLowerCase())
+      isolated(title),
+    if (language.isEmpty && title.isEmpty) 'Track ${track.number}',
+    if (track.channels case final int count when count > 0)
+      switch (count) {
+        6 => '5.1',
+        8 => '7.1',
+        _ => '$count.0',
+      },
+  ].join(' · ');
+  if (playable) return label;
+  return '$label (this computer cannot play ${track.format ?? 'this track'})';
+}
 
 String tooMuchText(int speed) =>
     'This computer is too slow for ${rateLabel(speed)}';
@@ -396,7 +422,7 @@ class _FilmViewState extends State<FilmView> {
                   : AspectRatio(
                       key: const ValueKey('film-frame'),
                       aspectRatio: surface.width / surface.height,
-                      child: room?.joining ?? false
+                      child: !film.hasPicture || (room?.joining ?? false)
                           ? null
                           : Texture(textureId: surface.texture),
                     ),
@@ -645,9 +671,11 @@ class _FilmViewState extends State<FilmView> {
           'No sound on this device',
           style: TextStyle(color: Lalia.soft),
         ),
-      if (surface.audio == 'refused')
+      if (film.soundProblem case final reason?)
+        Text(reason, style: const TextStyle(color: Lalia.soft)),
+      if (surface.sound == null && surface.tracks.isNotEmpty)
         Text(
-          refusedSound(surface.audioFormat),
+          refusedSound(surface.tracks.first.format),
           style: const TextStyle(color: Lalia.soft),
         ),
     ];
@@ -684,11 +712,71 @@ class _FilmViewState extends State<FilmView> {
   bool _onOneLine(PlayerSurface surface, double width) {
     final label = Theme.of(context).textTheme.labelLarge!;
     final length = _timeOf(surface.durationMs, surface.durationMs);
-    final icons = width >= 740 * lineScale(context) ? 470 : 210;
+    final scale = lineScale(context);
+    final sound = width >= 600 * scale && surface.tracks.length > 1;
+    final icons = (width >= 740 * scale ? 470 : 210) + (sound ? 48 : 0);
     return width >=
         icons * lineScale(context) +
             textWidth(context, length, Lalia.time) +
             textWidth(context, 'Watch together', label);
+  }
+
+  void _soundMenu(BuildContext anchor) {
+    final current = film, tracks = current.surface?.tracks;
+    if (tracks == null || tracks.length < 2) return;
+    final box = anchor.findRenderObject()! as RenderBox;
+    final overlay = Overlay.of(anchor).context.findRenderObject()! as RenderBox;
+    final edge = box.localToGlobal(Offset.zero, ancestor: overlay);
+    unawaited(
+      showMenu<void>(
+        context: anchor,
+        constraints: const BoxConstraints(maxWidth: 320),
+        position: RelativeRect.fromRect(
+          edge & box.size,
+          Offset.zero & overlay.size,
+        ),
+        items: [
+          const PopupMenuItem<void>(enabled: false, child: Text('Sound')),
+          for (final track in tracks)
+            PopupMenuItem<void>(
+              enabled: current.canChoose(track),
+              onTap: () => current.chooseSound(track.number),
+              child: ListenableBuilder(
+                listenable: current,
+                builder: (context, _) {
+                  if (current.surface == null) return endFullscreen(context);
+                  final heard = current.surface!.sound == track.number;
+                  final label = _trackLabel(track, current.canChoose(track));
+                  return Semantics(
+                    container: true,
+                    identifier: 'film-sound-${track.number}',
+                    label: label,
+                    excludeSemantics: true,
+                    checked: heard,
+                    child: m.Row(
+                      children: [
+                        SizedBox(
+                          width: 24,
+                          child: heard
+                              ? const Glyph(Icons.check, size: 16)
+                              : null,
+                        ),
+                        Expanded(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   /// Where [width] is too small, the speed and the volume are in a menu, and
@@ -699,6 +787,8 @@ class _FilmViewState extends State<FilmView> {
     final scale = lineScale(context);
     final of = _posted;
     final roomy = width >= (of == null ? 600 : 740) * scale;
+    final separateSound = width >= 600 * scale;
+    final sounds = (film.surface?.tracks.length ?? 0) > 1;
     final enter = widget.fullscreen ? null : _toggleFullscreen;
     final inMenu = of != null && (slider ? !roomy : !_wayFits(width));
     final costs = of == null
@@ -739,7 +829,19 @@ class _FilmViewState extends State<FilmView> {
           choose: film.setSpeed,
           enabled: room?.canMove ?? true,
           volume: roomy ? null : VolumeControl(store.player, slider: true),
+          menuHint: sounds && !separateSound && !inMenu
+              ? 'Speed, volume and sound'
+              : null,
           more: [
+            if (sounds && !separateSound)
+              PopupMenuItem<void>(
+                onTap: () => _soundMenu(context),
+                child: Semantics(
+                  identifier: 'film-sound',
+                  container: true,
+                  child: const Text('Sound…'),
+                ),
+              ),
             if (inMenu)
               PopupMenuItem<void>(
                 height: 64,
@@ -759,6 +861,18 @@ class _FilmViewState extends State<FilmView> {
           ],
         ),
       ),
+      if (sounds && separateSound)
+        Builder(
+          builder: (anchor) => Semantics(
+            identifier: 'film-sound',
+            container: true,
+            child: Hint.button(
+              'Sound',
+              const Glyph(Icons.audiotrack, size: 20),
+              () => _soundMenu(anchor),
+            ),
+          ),
+        ),
       // The window has them in the bar of voice.
       if (widget.fullscreen) MicButtons(store),
       if (roomy)

@@ -19,7 +19,7 @@ add_library(film_sdk INTERFACE)
 target_include_directories(film_sdk SYSTEM INTERFACE
   "${LIBS}/include/gstreamer-1.0" "${LIBS}/include/glib-2.0"
   "${LIBS}/lib/glib-2.0/include")
-foreach(name gstapp-1.0 gstpbutils-1.0 gstaudio-1.0 gstvideo-1.0 gstbase-1.0
+foreach(name gstapp-1.0 gstpbutils-1.0 gsttag-1.0 gstaudio-1.0 gstvideo-1.0 gstbase-1.0
              gstreamer-1.0 gobject-2.0 glib-2.0)
   set(dylib "${LIBS}/lib/lib${name}.dylib")
   if(NOT EXISTS "${dylib}")

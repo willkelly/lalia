@@ -1976,18 +1976,52 @@ class FrbCore
   }
 
   @override
-  Future<Film> film(String chat, String item, int part) async {
+  Future<Film?> film(
+    String chat,
+    String item,
+    int part,
+    Future<void> closed,
+  ) async {
     final key = _fileKey((chat, item, part));
-    final found = await doFilm(sessionId: opened.sessionId, key: key);
-    if (found == null) throw const PlayerFailure(PlayerFailure.gone);
+    final sessionId = opened.sessionId;
+    final id = doPrepareFilm(sessionId: sessionId, key: key);
+    void drop() => dropFilm(sessionId: sessionId, id: id);
+    var waiting = true;
+    unawaited(
+      closed.then((_) {
+        if (!waiting) return;
+        waiting = false;
+        drop();
+      }),
+    );
+    final FilmOpenDto answer;
+    try {
+      answer = await doFilm(sessionId: sessionId, id: id);
+      if (!waiting || _state.phase == FrbAdapterPhase.closed) return null;
+    } catch (_) {
+      // Closing can remove the number before the node even claims it.
+      if (!waiting || _state.phase == FrbAdapterPhase.closed) return null;
+      drop();
+      rethrow;
+    } finally {
+      waiting = false;
+    }
+    switch (answer.outcome) {
+      case FilmOutcomeDto.dropped:
+        return null;
+      case FilmOutcomeDto.stopped:
+        // Cancel has already closed this player or stopped it in its room.
+        throw const PlayerFailure(PlayerFailure.gone);
+      case FilmOutcomeDto.ready:
+        break;
+    }
     return (
-      session: opened.sessionId.toInt(),
-      id: found.id,
-      size: found.size.toInt(),
-      drop: () =>
-          unawaited(dropFilm(sessionId: opened.sessionId, id: found.id)),
-      gone: _filmGone(found.id),
-      loads: _filmLoads(found.id),
+      session: sessionId.toInt(),
+      id: id,
+      size: answer.film!.size.toInt(),
+      drop: drop,
+      gone: _filmGone(id),
+      loads: _filmLoads(id),
     );
   }
 

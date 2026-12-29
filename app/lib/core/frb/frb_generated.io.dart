@@ -402,6 +402,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilmLoadDto dco_decode_film_load_dto(dynamic raw);
 
   @protected
+  FilmOpenDto dco_decode_film_open_dto(dynamic raw);
+
+  @protected
+  FilmOutcomeDto dco_decode_film_outcome_dto(dynamic raw);
+
+  @protected
   FilmSignDto dco_decode_film_sign_dto(dynamic raw);
 
   @protected
@@ -1542,6 +1548,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilmLoadDto sse_decode_film_load_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmOpenDto sse_decode_film_open_dto(SseDeserializer deserializer);
+
+  @protected
+  FilmOutcomeDto sse_decode_film_outcome_dto(SseDeserializer deserializer);
 
   @protected
   FilmSignDto sse_decode_film_sign_dto(SseDeserializer deserializer);
@@ -2995,6 +3007,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_film_load_dto(FilmLoadDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_open_dto(FilmOpenDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_film_outcome_dto(
+    FilmOutcomeDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_film_sign_dto(FilmSignDto self, SseSerializer serializer);

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart' show booleans;
 import 'package:lalia/core/frb/api.dart' show FeatureDto, FileKeyDto;
 import 'package:lalia/core/frb/api/files.dart' show doWantFile;
+import 'package:lalia/core/player_device.dart' show SoundTrack;
 import 'package:lalia/core/protocol.dart' show FileUseState, PlaceData, Row;
 import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/film.dart';
@@ -55,20 +56,72 @@ class FilmGestures extends ScreenFeature {
   @override
   List<String> get ends => const [broughtPlaying];
 
+  final _tracks = <String, List<SoundTrack>>{};
+
+  List<SoundTrack> _drawTracks(World w) {
+    final wantsSound = [
+      w.window,
+      w.other,
+    ].any((d) => w.wants(d, _sound.name) || w.wants(d, _decoder.name));
+    final languages = [('en', 'English'), ('ja', 'Japanese'), ('de', 'German')];
+    final (first, one) = w.pick(languages);
+    final (second, two) = w.pick(
+      languages.where((l) => l.$1 != first).toList(),
+    );
+    final count = w.pick([
+      if (!wantsSound) ...[0, 1],
+      2,
+      3,
+      4,
+    ]);
+    return [
+      if (count > 0) SoundTrack(1, language: first, name: one, isDefault: true),
+      if (count > 1)
+        SoundTrack(
+          2,
+          language: second,
+          name: two,
+          title: w.pick([null, '', 'A\n\u202E${"b" * 100}']),
+        ),
+      if (count > 2)
+        SoundTrack(3, title: 'Commentary', language: second, commentary: true),
+      if (count > 3) const SoundTrack(4, playable: false, format: 'ALAC'),
+    ];
+  }
+
   /// What the draws alone can miss for a whole run, because it needs so many
   /// deeds in this order. A history that wants it can begin with them. That
   /// only makes sure the row is reached, by the one shortest way; the other
   /// ways in are for the draws.
   @override
   Future<void> opened(World w) async {
+    _language.clear();
+    _choice.clear();
+    _tracks.clear();
     for (final d in [w.window, w.other]) {
       final plays = [_post, _watch, _pauseAll];
       for (final (row, by, before, last) in [
-        if (!w.two) (broughtPlaying, w.across(d), plays, _bring),
+        if (!w.two)
+          // Joining from the message can have brought the playing film
+          // already, without anyone using Join in the side list.
+          (
+            w.wants(d, _bring.name) ? _bring.name : broughtPlaying,
+            w.across(d),
+            plays,
+            _bring,
+          ),
         (_away.name, d, [_post, _watch], _away),
         if (d is Windowed && !d.held.narrow)
           (_input.name, d, [_post, _watch, _hide], _show),
         (_show.name, d, [_post, _watch, _hide], _show),
+        for (final one in [_sound, _decoder])
+          if (w.wants(d, one.name))
+            (
+              one.name,
+              d,
+              [...plays, if (w.tc.draw(booleans())) _pauseMine],
+              one,
+            ),
         for (final one in [_alone, _mineForAll])
           (one.name, d, [...plays, _pauseMine], one),
       ]) {
@@ -307,6 +360,8 @@ class FilmGestures extends ScreenFeature {
 
   /// A player that is no further from the others is left alone.
   static const _nearMs = 500;
+  final _language = <Device, String>{};
+  final _choice = <MyFilm, int>{};
 
   @override
   Map<String, Object?> shown(Device d) {
@@ -321,6 +376,24 @@ class FilmGestures extends ScreenFeature {
             description: id,
           );
 
+    expect(
+      d.store.state.channelPrefs.filmSound,
+      _language[d],
+      reason: 'local language',
+    );
+    if (film != null && film.surface != null) {
+      final deck = d.player.decks.values.single;
+      final tracks = d.player.tracks.where(
+        (t) => t.playable && !deck.skip.contains(t.number),
+      );
+      final preferred = tracks.where(
+        (t) => !t.commentary && t.language == _language[d],
+      );
+      final number =
+          _choice[film] ??
+          (preferred.firstOrNull ?? tracks.firstOrNull)?.number;
+      expect(film.surface!.sound, number, reason: 'track playing on ${d.name}');
+    }
     if (d is Windowed && d.held.showsFilm) {
       if (film?.surface case final surface?) {
         // The people of a room stand above the picture.
@@ -476,6 +549,8 @@ class FilmGestures extends ScreenFeature {
     _pauseAll,
     _jump,
     _speed,
+    _sound,
+    _decoder,
     _alone,
     _mineForAll,
     _on,
@@ -489,6 +564,8 @@ class FilmGestures extends ScreenFeature {
     'pause or play for everyone',
     'jump for everyone',
     'change the speed',
+    'change my sound',
+    'the sound decoder breaks',
     'time goes by in the film',
     'join the film where the other is',
     'take the film along that plays',
@@ -571,6 +648,7 @@ class FilmGestures extends ScreenFeature {
       final place = filmPlace(d.chat, d.row(line).eventId!);
       w.fileNames[line] = name;
       _films(w)[place] = Posted(line, name, filmMs);
+      _tracks[place] = _drawTracks(w);
       _poster[place] = d;
       await w.quiet();
     },
@@ -754,6 +832,7 @@ class FilmGestures extends ScreenFeature {
           if (place != voice.caller(d).place) place,
       ]);
       w.note('${d.name}: watch ${_films(w)[place]!.name} together');
+      d.player.tracks = _tracks[place]!;
       await press(place);
       await _enter(w, d, place);
     },
@@ -805,6 +884,7 @@ class FilmGestures extends ScreenFeature {
     deed: (w, d, press) async {
       final there = voice.caller(w.across(d)).place!;
       w.note('${d.name}: $name');
+      d.player.tracks = _tracks[there]!;
       await press(there);
       await _enter(w, d, there);
     },
@@ -850,6 +930,83 @@ class FilmGestures extends ScreenFeature {
       _watches(w, d) && d.store.film!.surface != null;
   bool _canMove(World w, Device d) =>
       _open(w, d) && voice.caller(d).pausedAt == null;
+
+  bool _hasSound(World w, Device d) =>
+      _open(w, d) && _seen(d) && _room(d).surface!.sound != null;
+
+  late final _sound = Gesture<int>(
+    'change my sound',
+    when: (w, d) =>
+        _hasSound(w, d) &&
+        _room(d).surface!.tracks.any(
+          (t) => t.number != _room(d).surface!.sound && _room(d).canChoose(t),
+        ),
+    window: (d, number) async {
+      if (byId('film-sound').evaluate().isEmpty) {
+        await d.tap(byId('film-speed'));
+      }
+      await d.tap(byId('film-sound'));
+      await d.tap(byId('film-sound-$number'));
+      await d.select(d.chat, beside: false);
+    },
+    headless: (d, number) => _room(d).chooseSound(number),
+    deed: (w, d, press) async {
+      final film = _room(d), before = film.surface!;
+      final choice = w.pick([
+        for (final t in d.player.tracks)
+          if (t.number != before.sound && film.canChoose(t)) t,
+      ]);
+      final kept = d.store.state.channelPrefs.filmSound;
+      w.note('${d.name}: sound ${choice.number}');
+      await press(choice.number);
+      await _changed(w, d, before.texture);
+      _choice[film] = choice.number;
+      if (!choice.commentary) _language[d] = choice.language!;
+      expect(d.player.decks.values.single.sound, choice.number);
+      expect(film.surface!.sound, choice.number);
+      expect(
+        d.store.state.channelPrefs.filmSound,
+        choice.commentary ? kept : choice.language,
+      );
+    },
+  );
+
+  late final _decoder = Gesture<void>(
+    'the sound decoder breaks',
+    when: _hasSound,
+    window: (d, _) async => _breakSound(d),
+    headless: (d, _) => _breakSound(d),
+    deed: (w, d, press) async {
+      final film = _room(d), before = film.surface!;
+      final kept = d.store.state.channelPrefs.filmSound;
+      final skip = {...d.player.decks.values.single.skip, before.sound!};
+      w.note('${d.name}: sound ${before.sound} failed');
+      await press(null);
+      await _changed(w, d, before.texture);
+      _choice.remove(film);
+      expect(d.player.decks.values.single.skip, skip);
+      expect(film.surface!.sound, isNot(before.sound));
+      expect(d.store.state.channelPrefs.filmSound, kept);
+    },
+  );
+
+  static void _breakSound(Device d) =>
+      d.player.breaks(d.player.decks.values.single, 'sound');
+
+  Future<void> _changed(World w, Device d, int before) async {
+    await w.until(
+      () =>
+          d.player.decks.values.any(
+            (deck) => deck.id != before && deck.target != null,
+          )
+          ? null
+          : 'the second player',
+    );
+    await w.tester.pump(const Duration(seconds: 1));
+    await w.quiet();
+    expect(_room(d).surface!.texture, isNot(before));
+    expect(d.player.decks, hasLength(1));
+  }
 
   /// A step that others play begins so much later.
   static const _soonMs = 300;
@@ -1086,6 +1243,7 @@ class FilmGestures extends ScreenFeature {
     headless: (d, _) => _break(d),
     deed: (w, d, press) async {
       w.note('${d.name}: the player breaks');
+      _choice.remove(_room(d));
       await press(null);
       voice.caller(d).broken = true;
       voice.calls(w).settle();

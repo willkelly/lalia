@@ -44,6 +44,26 @@ class PlayerTarget {
   String toString() => 'PlayerTarget(${toJson()})';
 }
 
+/// Numbered from one, in the order the demuxer found them.
+class SoundTrack {
+  const SoundTrack(
+    this.number, {
+    this.playable = true,
+    this.format,
+    this.language,
+    this.name,
+    this.title,
+    this.channels,
+    this.isDefault = false,
+    this.commentary = false,
+  });
+
+  final int number;
+  final bool playable, isDefault, commentary;
+  final String? format, language, name, title;
+  final int? channels;
+}
+
 /// What `open` answers: where the picture is drawn and what it is.
 class PlayerSurface {
   const PlayerSurface({
@@ -52,7 +72,8 @@ class PlayerSurface {
     required this.width,
     required this.height,
     this.audio,
-    this.audioFormat,
+    this.tracks = const [],
+    this.sound,
   });
 
   final int texture;
@@ -61,14 +82,13 @@ class PlayerSurface {
   final int height;
 
   /// What became of the file's sound: `available`, `silent` (it has
-  /// sound and this device has nothing to play it on), `refused` (it has
-  /// sound, and no track of it in a format that plays), `none`, or null
+  /// sound and this device has nothing to play it on), `none`, or null
   /// from a device that does not say; another value is kept as it came
   /// and means as little as null.
   final String? audio;
 
-  /// The device's name for the format of a `refused` sound.
-  final String? audioFormat;
+  final List<SoundTrack> tracks;
+  final int? sound;
 }
 
 /// Something a player said, about [player] while [revision] was the
@@ -173,7 +193,8 @@ class PlayerEnded extends PlayerReport {
 
 /// The player failed and is gone; [kind] is one of [PlayerFailure]'s.
 class PlayerBroke extends PlayerEvent {
-  const PlayerBroke(super.player, super.revision, this.kind);
+  const PlayerBroke(super.player, super.revision, this.kind, {this.sound});
+  final int? sound;
   final String kind;
 }
 
@@ -187,15 +208,19 @@ class PlayerOther extends PlayerEvent {
 /// code (`unreadable`, `unsupported`, `sound` if its decoder failed at the
 /// sound, `decoder` if the system lacks one for the picture,
 /// `package` if a package that brings its own lacks one, `invalid`, `busy`,
+/// `apart` if picture and sound are too far apart for the player's queues,
 /// `closed`, `playback`, [asleep]), [absent] where there is no player on this
 /// device, or one this version does not know, kept as it came.  Of the rest
-/// only [format] is kept, to show it on this device.
+/// only [format] for display and [sound] for recovery are kept.
 class PlayerFailure implements Exception {
-  const PlayerFailure(this.kind, {this.format});
+  const PlayerFailure(this.kind, {this.format, this.sound});
   final String kind;
 
   /// The device's name for the format that it cannot play, such as "AV1".
   final String? format;
+
+  /// On a sound decoder failure before `open` could answer.
+  final int? sound;
 
   static const String absent = 'absent';
 
@@ -235,7 +260,17 @@ abstract interface class FilmDevice {
   Stream<PlayerEvent> get events;
 
   /// Opens [film], paused, as [player]: a positive number never used before.
-  Future<PlayerSurface> openFilm(int player, Film film, int revision);
+  Future<PlayerSurface> openFilm(
+    int player,
+    Film film,
+    int revision, {
+    int? sound,
+    String? language,
+    Set<int> skip = const {},
+  });
+
+  /// Capture before opening so a close racing a busy reply also counts.
+  Future<void> get nextClose;
   Future<void> target(int player, PlayerTarget target);
   Future<void> close(int player);
 

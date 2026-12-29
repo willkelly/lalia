@@ -58,14 +58,25 @@ int TalkPortal::key_for(const std::string& actual, const Preferred& resolve) {
   return 0;
 }
 
+// A replacement uses a private connection of its own. The old connection's
+// bus reply releases only the newest request, even across a separate unbind.
+struct TalkPortal::Handoff {
+  bool closing = false;
+  std::weak_ptr<Session> next;
+};
+
 struct TalkPortal::Session : std::enable_shared_from_this<Session> {
-  enum class Stage { connecting, registering, creating, binding, ready, ended };
+  enum class Stage {
+    connecting, registering, creating, binding, version, configuring, ready, ended
+  };
   Stage stage = Stage::connecting;
   const int64_t generation;
   const Preferred resolve;
   int key;
   std::string preferred;
   const std::string restore;
+  const bool configure;
+  const std::shared_ptr<Handoff> handoff;
   Answer answer;
   Event event;
   GCancellable* cancel = g_cancellable_new();
@@ -77,16 +88,20 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
   std::string owner, sender, session, request;
   bool accepted = false;
   GVariant* response = nullptr;
-  std::string initial;
+  std::string initial, candidate;
+  bool announced = false;
   bool held = false, reported = false;
 
   Session(int64_t generation, int key, Preferred lookup, std::string restore,
-          Answer answer, Event event)
+          Answer answer, Event event, bool configure,
+          std::shared_ptr<Handoff> handoff)
       : generation(generation),
         resolve(std::move(lookup)),
         key(key),
         preferred(resolve(key)),
         restore(std::move(restore)),
+        configure(configure),
+        handoff(std::move(handoff)),
         answer(std::move(answer)),
         event(std::move(event)) {}
 
@@ -100,7 +115,13 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
   }
 
   void start() {
-    if (preferred.empty()) return end("unavailable");
+    if (stage == Stage::ended) return;
+    if (handoff->closing) {
+      handoff->next = weak_from_this();
+      return;
+    }
+    if (preferred.empty() || (configure && !restore.empty()))
+      return end("unavailable");
     // Never inherit the shared connection's portal identity or start a
     // replacement bus. Both supported desktops publish the session address.
     const char* address = g_getenv("DBUS_SESSION_BUS_ADDRESS");
@@ -299,7 +320,10 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
     guint code;
     g_autoptr(GVariant) fields = nullptr;
     g_variant_get(result, "(u@a{sv})", &code, &fields);
-    if (code) return end(code == 1 ? "denied" : "unavailable");
+    if (code) {
+      if (stage == Stage::binding && code == 2) return end("bindFailed");
+      return end(code == 1 ? "denied" : "unavailable");
+    }
     if (stage == Stage::creating) {
       const char* handle;
       // The portal returns a string for historical reasons.
@@ -311,10 +335,65 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
     g_autoptr(GVariant) actions = g_variant_lookup_value(
         fields, "shortcuts", G_VARIANT_TYPE("a(sa{sv})"));
     const auto actual = assignment(actions);
-    if (actual.empty()) return end("denied");
-    if ((!initial.empty() && initial != actual) ||
+    if (!configure && actual.empty()) return end("unassigned");
+    if ((announced && initial != actual) ||
         (!restore.empty() && restore != actual))
       return end("changed", actual.c_str());
+    if (configure) {
+      // BindShortcuts returns the remembered key, even if it is a chord
+      // we cannot use. Let the person replace it in the desktop's window.
+      initial = actual;
+      stage = Stage::version;
+      return configure_call(kProperties, "Get",
+                            g_variant_new("(ss)", kShortcuts, "version"),
+                            G_VARIANT_TYPE("(v)"));
+    }
+    grant(actual);
+  }
+
+  void configure_call(const char* interface, const char* method, GVariant* args,
+                      const GVariantType* type) {
+    g_dbus_connection_call(
+        bus, owner.c_str(), kPath, interface, method, args, type,
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, -1, cancel,
+        [](GObject* source, GAsyncResult* result, gpointer data) {
+          g_autoptr(GError) error = nullptr;
+          g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
+              G_DBUS_CONNECTION(source), result, &error);
+          auto self = take(data);
+          if (!self) return;
+          if (!reply) {
+            const bool missing =
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_PROPERTY) ||
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_INTERFACE);
+            return self->end(missing ? "unsupported" : "configureFailed");
+          }
+          if (self->stage == Stage::version) {
+            g_autoptr(GVariant) value = nullptr;
+            g_variant_get(reply, "(v)", &value);
+            if (!g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) ||
+                g_variant_get_uint32(value) < 2)
+              return self->end("unsupported");
+            self->stage = Stage::configuring;
+            self->accepted = false;
+            self->configure_call(
+                kShortcuts, "ConfigureShortcuts",
+                g_variant_new("(osa{sv})", self->session.c_str(), "", nullptr),
+                G_VARIANT_TYPE_UNIT);
+            self->event(self->generation, "choosing", g_get_monotonic_time(),
+                        nullptr, self->initial.c_str());
+            return;
+          }
+          // Success alone says nothing about the choice. Cancellation can
+          // be silent. ShortcutsChanged can also precede this reply.
+          self->accepted = true;
+          if (!self->candidate.empty()) self->grant(self->candidate);
+        },
+        new Weak(weak_from_this()));
+  }
+
+  void grant(const std::string& actual) {
     if (!matches(actual, preferred)) {
       // A desktop can remember its first grant. Only an explicit silent
       // test may try it. Watch the layout of the granted key from now on.
@@ -345,11 +424,18 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
       g_autoptr(GVariant) actions = nullptr;
       g_variant_get(args, "(&o@a(sa{sv}))", &handle, &actions);
       if (session != handle) return;
+      const auto actual = assignment(actions);
+      if (stage == Stage::configuring && candidate.empty()) {
+        if (actual.empty()) return end("unassigned");
+        candidate = actual;
+        if (accepted) grant(candidate);
+        return;
+      }
       // GNOME announces the initial grab before answering BindShortcuts.
-      if (stage != Stage::binding || !initial.empty())
-        return end("changed", assignment(actions).c_str());
-      initial = assignment(actions);
-      if (initial.empty()) end("denied");
+      if (stage != Stage::binding || announced)
+        return end("changed", actual.c_str());
+      announced = true;
+      initial = actual;
       return;
     }
     const bool down = g_str_equal(name, "Activated");
@@ -397,18 +483,26 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
         close(session, kSession);
         // A local flush can finish before the daemon has read either
         // Close. Let the bus itself acknowledge everything ahead of GetId
-        // before disconnecting. Neither we nor the UI wait for the portal.
+        // before disconnecting or registering another session.
+        handoff->closing = true;
         g_dbus_connection_call(
             bus, "org.freedesktop.DBus", "/", "org.freedesktop.DBus", "GetId",
             nullptr, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
-            [](GObject* source, GAsyncResult* result, gpointer) {
+            [](GObject* source, GAsyncResult* result, gpointer data) {
+              std::unique_ptr<std::shared_ptr<Handoff>> pending(
+                  static_cast<std::shared_ptr<Handoff>*>(data));
               auto* bus = G_DBUS_CONNECTION(source);
               if (auto* reply =
                       g_dbus_connection_call_finish(bus, result, nullptr))
                 g_variant_unref(reply);
               g_dbus_connection_close(bus, nullptr, nullptr, nullptr);
+              auto& handoff = **pending;
+              handoff.closing = false;
+              auto next = handoff.next.lock();
+              handoff.next.reset();
+              if (next) next->start();
             },
-            nullptr);
+            new std::shared_ptr<Handoff>(handoff));
       }
       g_clear_object(&bus);
     }
@@ -421,18 +515,19 @@ struct TalkPortal::Session : std::enable_shared_from_this<Session> {
   }
 };
 
-TalkPortal::TalkPortal(Event event) : event_(std::move(event)) {}
+TalkPortal::TalkPortal(Event event)
+    : event_(std::move(event)), handoff_(std::make_shared<Handoff>()) {}
 
 TalkPortal::~TalkPortal() { lose("cancelled"); }
 
 void TalkPortal::bind(int64_t generation, int key, Preferred preferred,
-                      std::string restore, Answer answer) {
+                      std::string restore, Answer answer, bool configure) {
   if (generation <= last_) return answer("stale", nullptr);
   last_ = generation;
   lose("cancelled");
   session_ = std::make_shared<Session>(generation, key, std::move(preferred),
                                        std::move(restore), std::move(answer),
-                                       event_);
+                                       event_, configure, handoff_);
   session_->start();
 }
 

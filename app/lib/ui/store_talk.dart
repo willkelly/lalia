@@ -26,9 +26,16 @@ class TalkControls extends ChangeNotifier {
 
   ChannelScope? _scope;
   bool get choosing => _scope != null;
+
+  /// The local choice. The desktop may grant a different [assignment].
   int key = 9;
   bool saving = false;
   TalkAssignment? assignment;
+  bool _configure = false;
+  bool get configuring => choosing && _configure;
+  bool desktopWindow = false;
+  int? desktopKey;
+  bool canReopen = false;
   Object? _adding;
   bool _waiting = false;
   bool get requesting =>
@@ -107,6 +114,10 @@ class TalkControls extends ChangeNotifier {
   }
 
   void _retire() {
+    _configure = false;
+    desktopWindow = false;
+    desktopKey = null;
+    canReopen = false;
     _adding = null;
     _waiting = false;
     final generation = _generation;
@@ -144,6 +155,7 @@ class TalkControls extends ChangeNotifier {
         generation: generation,
         functionKey: choice.key,
         restoreTrigger: choice.trigger,
+        configure: _configure,
       );
       if (_generation != generation) return;
       if (actual.trigger.isEmpty ||
@@ -153,6 +165,7 @@ class TalkControls extends ChangeNotifier {
         return;
       }
       assignment = actual;
+      desktopWindow = false;
       _ready = true;
       if (_call case final call?) {
         _store.dispatch(TalkShortcut(call.join, generation));
@@ -170,7 +183,9 @@ class TalkControls extends ChangeNotifier {
       'changed' when changedKey == 1 || changedKey == 10 =>
         'Lalia uses F$changedKey itself. Choose another key.',
       'changed' when changedKey != null && availableTalkKey(changedKey) =>
-        'Your desktop now uses F$changedKey. Test it in Voice settings.',
+        choosing
+            ? 'Your desktop now uses F$changedKey. Press Change key to test it.'
+            : 'Your desktop now uses F$changedKey. Test it in Voice settings.',
       'changed' when choosing =>
         'Choose a single function key without modifiers.',
       'changed' ||
@@ -178,14 +193,41 @@ class TalkControls extends ChangeNotifier {
       'register' =>
         'Lalia could not register with the desktop. Check the app menu entry.',
       'denied' => 'The desktop did not allow that shortcut.',
+      'unassigned' => 'Your desktop didn’t assign a key. Choose another one.',
+      'bindFailed' => 'Your desktop couldn’t set the shortcut.',
+      'configureFailed' => 'Your desktop couldn’t open the shortcut window.',
+      'unsupported' => 'This desktop can’t change the shortcut here.',
+      'unsupportedGnome' =>
+        'This desktop can’t change the shortcut here. Open GNOME Settings → '
+            'Apps → Lalia → Global Shortcuts.',
       'locked' || 'sleep' =>
         'The desktop shortcut stopped when the computer locked or slept.',
       'lost' ||
       'closed' => 'The desktop shortcut ended. Your key still works in Lalia.',
-      _ =>
-        'Desktop shortcuts need the GNOME portal and either GNOME Settings or DMS. Your key still works in Lalia.',
+      _ => 'Desktop shortcuts are unavailable. Your key still works in Lalia.',
     };
     if (call == null) {
+      // A saved shortcut may outlive the portal or the app menu entry.
+      // Keep the local choice reachable even if setup cannot start.
+      final cannotStart =
+          configuring &&
+          const {'register', 'unavailable', 'denied'}.contains(reason);
+      if (cannotStart ||
+          const {
+            'changed',
+            'unassigned',
+            'bindFailed',
+            'configureFailed',
+            'unsupported',
+            'unsupportedGnome',
+          }.contains(reason)) {
+        _retire();
+        _configure = true;
+        canReopen = !cannotStart && !reason.startsWith('unsupported');
+        setupProblem = message;
+        notifyListeners();
+        return;
+      }
       _failedTest(message);
       return;
     }
@@ -195,7 +237,10 @@ class TalkControls extends ChangeNotifier {
     // Only a changed or refused assignment needs another silent test.
     _offForJoin = call.join;
     _store.dispatch(TalkShortcut(call.join, null));
-    if (reason == 'changed' || reason == 'layout' || reason == 'denied') {
+    if (reason == 'changed' ||
+        reason == 'layout' ||
+        reason == 'denied' ||
+        reason == 'unassigned') {
       unawaited(useInLaliaOnly(keepProblem: true));
     }
     notifyListeners();
@@ -213,6 +258,14 @@ class TalkControls extends ChangeNotifier {
 
   void _event(TalkPortalEvent event) {
     if (event.generation != _generation) return;
+    if (event.kind == TalkPortalKind.choosing) {
+      if (configuring && !_ready) {
+        desktopWindow = true;
+        desktopKey = event.changedKey;
+        notifyListeners();
+      }
+      return;
+    }
     if (event.kind == TalkPortalKind.lost) {
       _lost(event.generation, event.reason ?? 'lost', event.changedKey);
       return;
@@ -305,11 +358,25 @@ class TalkControls extends ChangeNotifier {
     problem = null;
     setupProblem = null;
     _store.dispatch(const ChoosingTalk(true));
+    if (_s.channelPrefs.talk.trigger != null) {
+      changeDesktopKey();
+      return;
+    }
+    notifyListeners();
+  }
+
+  void changeDesktopKey() {
+    if (!choosing || saving) return;
+    _retire();
+    _configure = true;
+    setupProblem = null;
+    _waiting = true;
+    if (_s.mic == MicShown.off) _startTest();
     notifyListeners();
   }
 
   void select(int number) {
-    if (saving || !choosing || !availableTalkKey(number)) return;
+    if (saving || !choosing || configuring || !availableTalkKey(number)) return;
     _retire();
     key = number;
     setupProblem = null;
@@ -318,7 +385,13 @@ class TalkControls extends ChangeNotifier {
 
   Future<void> testKey({bool addToMenu = false}) async {
     if (!choosing) choose();
-    if (!choosing || saving || requesting || _generation != null) return;
+    if (!choosing ||
+        configuring ||
+        saving ||
+        requesting ||
+        _generation != null) {
+      return;
+    }
     setupProblem = null;
     if (addToMenu) {
       final attempt = _adding = Object();
@@ -357,7 +430,7 @@ class TalkControls extends ChangeNotifier {
   }
 
   void saveLocal() {
-    if (requesting || assignment != null) return;
+    if (requesting && !configuring) return;
     unawaited(_save((key: key, trigger: null)));
   }
 

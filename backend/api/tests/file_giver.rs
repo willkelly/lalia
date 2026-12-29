@@ -118,6 +118,27 @@ impl Peer {
     async fn dialled(&self) -> Connection {
         accept(&self.endpoint, iroh_blobs::ALPN).await
     }
+
+    /// Say yes, then hold the connection without answering even the size.
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    async fn hold(
+        &mut self,
+        hash: BlobHash,
+        opening: impl Future<Output = Result<FilmOpenDto, ApiError>>,
+    ) -> Connection {
+        let hold = async {
+            let Note::Want(file) = self.hear().await else {
+                panic!("no request")
+            };
+            assert_eq!(file.hash, hash);
+            self.say(Note::Answer(file, true)).await;
+            self.dialled().await
+        };
+        tokio::select! {
+            answer = opening => panic!("before the first byte: {answer:?}"),
+            conn = hold => conn,
+        }
+    }
 }
 
 async fn accept(endpoint: &Endpoint, alpn: &[u8]) -> Connection {
@@ -212,10 +233,14 @@ async fn files(session: u64, from: &mut u64, done: impl Fn(&[FileDto]) -> bool) 
     assert!(found.is_ok(), "the files stay like this: {last:?}");
 }
 
-#[test]
-fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
-    let dir = tempfile::tempdir().unwrap();
-    let sub = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+/// Give the post to the other device before replacing the sender with a
+/// peer that can hold a transfer before the first byte.
+fn post(
+    run: &Runtime,
+    dir: &Path,
+    other: Option<Vec<u8>>,
+) -> (Peer, u64, FileKeyDto, BlobHash, u64) {
+    let sub = |name: &str| dir.join(name).to_str().unwrap().to_owned();
     let founder = create_profile(sub("a"), "one".into(), true).unwrap();
     let a = founder.session_id;
     let chat = founder.default_chat_id_hex;
@@ -237,13 +262,22 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
             .unwrap()
             .as_bytes(),
     );
+    let mut files = vec![file];
+    if let Some(bytes) = other {
+        std::fs::write(sub("other.bin"), bytes).unwrap();
+        files.push(
+            choose_file(a, chat.clone(), sub("other.bin"), false)
+                .unwrap()
+                .unwrap(),
+        );
+    }
     let sent = do_send_post(
         a,
         chat.clone(),
         "x".into(),
         String::new(),
         None,
-        looked(a, vec![file]).unwrap(),
+        looked(a, files).unwrap(),
     );
     let key = FileKeyDto {
         chat_id_hex: chat.clone(),
@@ -252,7 +286,6 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         part: 0,
     };
     show_windows(b, 1, window(&chat), vec![]).unwrap();
-    let run = Runtime::new().unwrap();
     let mut seen = 0;
     run.block_on(async {
         loop {
@@ -267,7 +300,122 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
     let as_member = session_node(a).unwrap().endpoint().secret_key().clone();
     close_session(a).unwrap();
 
-    let mut peer = run.block_on(Peer::start(as_member, b));
+    (run.block_on(Peer::start(as_member, b)), b, key, hash, seen)
+}
+
+#[test]
+#[cfg(any(unix, all(windows, feature = "windows-films")))]
+fn closing_before_the_first_byte_frees_the_giver_for_the_next_film() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = Runtime::new().unwrap();
+    let bytes = vec![9; 1 << 18];
+    let (mut peer, b, first, hash, _) = post(&run, dir.path(), Some(bytes.clone()));
+    let second = FileKeyDto {
+        part: 1,
+        ..first.clone()
+    };
+    run.block_on(async {
+        let store = MemStore::new();
+        store.blobs().add_bytes(bytes.clone()).await.unwrap();
+        let a = do_prepare_film(b, first).unwrap();
+        let mut opening = std::pin::pin!(do_film(b, a));
+        let held = peer.hold(hash, &mut opening).await;
+        drop_film(b, a);
+        let next = do_prepare_film(b, second).unwrap();
+        let serve = async {
+            let mut stopped = false;
+            let mut wanted = false;
+            while !stopped || !wanted {
+                match peer.hear().await {
+                    Note::Enough(file) if file.hash == hash => stopped = true,
+                    Note::Want(file) if file.hash != hash => {
+                        peer.say(Note::Answer(file, true)).await;
+                        wanted = true;
+                    }
+                    note
+                    @ (Note::Want(_) | Note::Answer(..) | Note::Enough(_) | Note::Disk(..)) => {
+                        panic!("unexpected note {note:?}")
+                    }
+                }
+            }
+            assert!(matches!(
+                held.closed().await,
+                ConnectionError::ApplicationClosed(_)
+            ));
+            let conn = peer.dialled().await;
+            assert_eq!(give(&store, conn, u64::MAX).await, 0);
+        };
+        let (old, ready, ()) = in_time("the next film without answering the first", async {
+            tokio::join!(opening, do_film(b, next), serve)
+        })
+        .await;
+        assert_eq!(
+            old.unwrap(),
+            FilmOpenDto {
+                outcome: FilmOutcomeDto::Dropped,
+                film: None
+            }
+        );
+        assert_eq!(
+            ready.unwrap(),
+            FilmOpenDto {
+                outcome: FilmOutcomeDto::Ready,
+                film: Some(FilmDto {
+                    id: next,
+                    size: bytes.len() as u64
+                })
+            }
+        );
+        drop_film(b, next);
+        assert!(!do_film_gone(b, next).await.unwrap());
+    });
+    close_session(b).unwrap();
+}
+
+#[test]
+#[cfg(any(unix, all(windows, feature = "windows-films")))]
+fn closing_one_opening_keeps_another_watch_or_a_download() {
+    for download in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = Runtime::new().unwrap();
+        let (mut peer, b, key, hash, mut seen) = post(&run, dir.path(), None);
+        let node = session_node(b).unwrap();
+        run.block_on(async {
+            let id = do_prepare_film(b, key.clone()).unwrap();
+            let mut opening = std::pin::pin!(do_film(b, id));
+            let held = peer.hold(hash, &mut opening).await;
+            let row = node.file_table().unwrap().pop().unwrap();
+            let other = if download {
+                assert!(do_want_file(b, key.clone(), None).await.unwrap());
+                None
+            } else {
+                Some(node.hold_open_film(&row.key))
+            };
+            drop_film(b, id);
+            let dropped = in_time("one player closing", opening).await.unwrap();
+            assert_eq!(dropped.outcome, FilmOutcomeDto::Dropped);
+            // The very same connection must carry the other person's bytes.
+            let store = MemStore::new();
+            store.blobs().add_bytes(vec![7; 1 << 20]).await.unwrap();
+            let give = give(&store, held, u64::MAX);
+            let received = files(b, &mut seen, |f| first_is(f, FileStateDto::Here));
+            let (from, ()) = in_time("the original transfer", async {
+                tokio::join!(give, received)
+            })
+            .await;
+            assert_eq!(from, 0);
+            drop(other);
+        });
+        drop(node);
+        close_session(b).unwrap();
+    }
+}
+
+#[test]
+fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = Runtime::new().unwrap();
+    let (mut peer, b, key, hash, mut seen) = post(&run, dir.path(), None);
     assert!(wait(do_want_file(b, key.clone(), None)).unwrap());
     let held = run.block_on(async {
         let Note::Want(wanted) = peer.hear().await else {
@@ -302,9 +450,22 @@ fn a_silent_giver_is_dialled_twice_and_cancel_ends_the_connection() {
         assert!(peer.link.close_reason().is_none());
     });
     // Another click is another question.
-    assert!(wait(do_want_file(b, key, None)).unwrap());
+    assert!(wait(do_want_file(b, key.clone(), None)).unwrap());
     let again = run.block_on(peer.hear());
     assert!(matches!(again, Note::Want(file) if file.hash == hash));
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    {
+        let id = do_prepare_film(b, key).unwrap();
+        let mut opening = std::pin::pin!(do_film(b, id));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(opening.as_mut().poll(cx)));
+        assert!(run.block_on(first).is_pending());
+        close_session(b).unwrap();
+        let closed = run
+            .block_on(in_time("the session closing", opening))
+            .unwrap();
+        assert_eq!(closed.outcome, FilmOutcomeDto::Dropped);
+    }
+    #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     close_session(b).unwrap();
 }
 
@@ -374,7 +535,8 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
     // Whoever presses Play is told too, and does not wait for the timer.
     #[cfg(unix)]
     {
-        let refused = run.block_on(do_film(session, key.clone())).unwrap_err();
+        let id = do_prepare_film(session, key.clone()).unwrap();
+        let refused = run.block_on(do_film(session, id)).unwrap_err();
         assert!(format!("{refused:?}").contains("cannot be opened"));
     }
 

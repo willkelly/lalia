@@ -28,7 +28,7 @@ class _Core extends StagedVoice with StagedFolders implements FilmStore {
   final films = <(PostedFilm, Completer<Film>)>[];
 
   @override
-  Future<Film> film(String chat, String item, int part) {
+  Future<Film> film(String chat, String item, int part, Future<void> closed) {
     final answer = Completer<Film>();
     films.add(((chat, item, part), answer));
     return answer.future;
@@ -49,6 +49,60 @@ VoicePersonDto _person(String name) => VoicePersonDto(
 );
 
 void main() {
+  testWidgets(
+    'changing sound after a wait keeps the first hash',
+    (tester) async {
+      final file = StagedFile('In/a.mkv', ready: false);
+      final folder = StagedFolder('s0', files: [file]);
+      final core = _Core()..shares.add(folder);
+      final runner = FilmRunner();
+      final store = await pumpApp(tester, core: core, player: runner);
+      core.out.add(network({generalChannel.id: 'General'}));
+      core.change(() {});
+      await tester.pump();
+      const key = 'files:s0/In';
+      store.dispatch(OpenFiles(key));
+      await tester.pumpAndSettle();
+      FolderFileDto row() => store.state.files.views[key]!.answer!.rows.single;
+      store.playIn(row());
+      expect(core.waited, hasLength(1));
+      core.newList(folder, () => file.ready = true);
+      await tester.pump();
+      final (first, answer) = core.films.single;
+      answer.complete((
+        session: 1,
+        id: 1,
+        size: file.size,
+        drop: () {},
+        gone: Completer<void>().future,
+        loads: const Stream<FilmLoad>.empty(),
+      ));
+      await tester.pump();
+      runner.decks.values.single.opening.complete(
+        const PlayerSurface(
+          texture: 1,
+          durationMs: filmMs,
+          width: 640,
+          height: 360,
+          tracks: [SoundTrack(1), SoundTrack(2)],
+          sound: 1,
+        ),
+      );
+      await tester.pump();
+      core.newList(folder, () => file.content = 'replacement');
+      await tester.pump();
+      expect(core.filmOf(row()), isNot(first));
+      store.film!.chooseSound(2);
+      await tester.pump();
+      expect(core.films.map((f) => f.$1), [first, first]);
+      expect(core.calls.where((c) => c.startsWith('wait ')), hasLength(1));
+      store.closeFilm();
+      await tester.pumpAndSettle();
+      expect(runner.wrong.all, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
   testWidgets(
     'the owner hears why Watch together ended',
     (tester) async {
@@ -388,7 +442,17 @@ void main() {
             seen.add('joined');
           } else {
             await press('Play');
-            if (film == null) await finishReading();
+            if (film == null) {
+              // The hash is on its way back as this player closes. An
+              // answer for it must not start a second fetch on reopen.
+              final old = core.waited.single;
+              core.change(() => core.waited.remove(old));
+              store.closeFilm();
+              store.playIn(row);
+              old.$2.complete((generalChannel.id, 'old', 0));
+              await tester.pump();
+              await finishReading();
+            }
             expect(
               core.films.single.$1,
               film ??

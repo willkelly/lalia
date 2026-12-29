@@ -37,8 +37,19 @@ fn replacement_seeks_drain_whole_answers_and_keep_the_film() {
         item: vec![1],
         part: 0,
     };
-    let source = Source(watch::channel(Loaded::all()).0);
-    let id = films.add(key.clone(), source).unwrap();
+    let source = || Source(watch::channel(Loaded::all()).0);
+    // A close can win even when the last read needed to open the film
+    // has already answered, before the endpoint is published.
+    let cancelled = films.prepare(key.clone()).unwrap();
+    let (asked, pending) = films.claim(cancelled).unwrap();
+    assert!(films.claim(cancelled).is_err());
+    films.release(cancelled);
+    assert!(!pending.ready(asked, source()).unwrap());
+    assert!(films.take(cancelled).is_none());
+    assert!(films.loaded(cancelled).is_none());
+    let id = films.prepare(key.clone()).unwrap();
+    let (asked, pending) = films.claim(id).unwrap();
+    assert!(pending.ready(asked, source()).unwrap());
     let (loaded, size) = films.loaded(id).unwrap();
     assert_eq!(loaded.borrow().ahead(size), 0..(1 << 40));
     let (opened, read) = films.read(id).unwrap();

@@ -1,4 +1,5 @@
 //! Durable audience state. All changes go through the ordinary TxPlan commit.
+mod app_erase;
 mod authority;
 mod catch_up;
 mod charges;
@@ -42,6 +43,7 @@ fn invalid(e: trust::TrustError) -> anyhow::Error {
     CommitError::Record(wire).into()
 }
 
+pub use app_erase::EraseRefusal;
 pub use directory::Chunk;
 pub use jobs::Work;
 pub use leftovers::Leftover;
@@ -495,6 +497,7 @@ pub(crate) struct Pending {
     pub entries: Vec<Projection>,
     pub removed: BTreeSet<(AudienceId, DeviceId, EventId)>,
     names: BTreeMap<AudienceId, BTreeSet<(DeviceId, EventId)>>,
+    protected_arrivals: BTreeSet<AudienceId>,
     // True when an edit itself has arrived and has yet to be placed.
     check_edits: BTreeMap<(AudienceId, DeviceId, EventId), bool>,
     erased_versions: usize,
@@ -571,6 +574,9 @@ impl State {
             batch.withdraw_erased(changes)?;
             batch.queue_leftovers()?;
             batch.restore_singles()?;
+            for &chat in &batch.pending.protected_arrivals {
+                changes.replaced(chat);
+            }
             batch.finish_sharing(self, plan.key_book.as_ref())?;
             if let Some(action) = &plan.sync
                 && (matches!(batch.effects.authority, Some(trust::Change::Roster { .. }))

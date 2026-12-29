@@ -76,7 +76,7 @@ class Screen : public PlayerScreen {
   bool show(GstSample* sample) override {
     if (!sample) {
       video_texture_clear(slot_.texture);
-    } else if (!video_texture_push(slot_.texture, sample)) {
+    } else if (!video_texture_push(slot_.texture, sample, frames)) {
       return false;
     }
     return fl_texture_registrar_mark_texture_frame_available(
@@ -174,11 +174,12 @@ class Channel : public PlayerSystem {
         read_map(fl_method_call_get_args(request)),
         [asked](const char* refused, PlayerMap answer) {
           if (refused) {
-            const auto format = answer.find("format");
-            g_autoptr(FlValue) name =
-                format == answer.end() ? nullptr
-                                       : std::visit(Written{}, format->second);
-            fl_method_call_respond_error(asked.get(), refused, nullptr, name,
+            const auto detail =
+                answer.find(answer.count("sound") ? "sound" : "format");
+            g_autoptr(FlValue) value =
+                detail == answer.end() ? nullptr
+                                       : std::visit(Written{}, detail->second);
+            fl_method_call_respond_error(asked.get(), refused, nullptr, value,
                                          nullptr);
           } else {
             g_autoptr(FlValue) value =

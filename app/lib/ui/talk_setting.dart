@@ -17,6 +17,7 @@ class TalkSetting extends StatefulWidget {
 
 class _TalkSettingState extends State<TalkSetting> {
   AppMenuState? _menu;
+  (String?, bool, bool)? _feedback;
 
   @override
   void initState() {
@@ -45,11 +46,30 @@ class _TalkSettingState extends State<TalkSetting> {
         final s = store.state;
         final key = talk.choosing ? 'F${talk.key}' : s.talkLabel;
         final outside = s.globalTalk || talk.restoring;
-        final testing =
-            talk.requesting || talk.choosing && talk.assignment != null;
-        final change = talk.choosing && !testing && !talk.saving;
+        final testing = talk.choosing && talk.assignment != null;
+        // A button at the bottom of a short menu can have scrolled the
+        // answer above its top. Show each new instruction or failure once.
+        final feedback = (talk.setupProblem, talk.desktopWindow, testing);
+        if (_feedback != feedback &&
+            (talk.setupProblem != null || talk.desktopWindow || testing)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted || _feedback != feedback) return;
+            final menu = Scrollable.of(context).position;
+            menu.ensureVisible(
+              context.findRenderObject()!,
+              alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+            );
+          });
+        }
+        _feedback = feedback;
+        final desktop = talk.configuring || testing || talk.requesting;
+        final change = talk.choosing && !desktop && !talk.saving;
         final offer =
-            _menu == AppMenuState.installed || _menu == AppMenuState.absent;
+            !outside &&
+            !desktop &&
+            !talk.saving &&
+            s.channelPrefs.talk.trigger == null &&
+            (_menu == AppMenuState.installed || _menu == AppMenuState.absent);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: Lalia.gap,
@@ -61,18 +81,32 @@ class _TalkSettingState extends State<TalkSetting> {
               ),
             if (talk.saving)
               const Text('Saving…')
-            else if (testing) ...[
+            else if (talk.configuring && !testing) ...[
+              if (talk.desktopKey case final actual?)
+                Text('Desktop key: F$actual.')
+              else
+                Text('Saved key: ${s.talkLabel}.'),
+              if (talk.desktopWindow)
+                Semantics(
+                  liveRegion: true,
+                  child: const Text('Choose the key in your desktop’s window.'),
+                ),
+            ] else if (testing || talk.requesting) ...[
               Semantics(
                 liveRegion: true,
                 child: Text(switch (talk.assignment) {
                   null => 'Waiting for the desktop…',
                   _ when talk.held => 'Good, let go.',
-                  final actual when actual.key != talk.key =>
+                  final actual
+                      when !talk.configuring && actual.key != talk.key =>
                     'Your desktop keeps F${actual.key} for Lalia. Hold it for a moment.',
-                  _ => 'Now hold $key for a moment.',
+                  final actual => 'Now hold F${actual.key} for a moment.',
                 }, style: const TextStyle(fontWeight: FontWeight.bold)),
               ),
-              if (!talk.requesting) const Text('Nobody hears this.'),
+              if (testing) ...[
+                const Text('Nobody hears this.'),
+                const Text('If the key doesn’t work, choose another one.'),
+              ],
             ] else if (outside) ...[
               if (s.globalTalk)
                 Semantics(
@@ -82,11 +116,6 @@ class _TalkSettingState extends State<TalkSetting> {
             ] else if (!change)
               const Text('Works only while Lalia is in front.'),
             if (change) ...[
-              if (s.channelPrefs.talk.trigger != null)
-                TextButton(
-                  onPressed: talk.saveLocal,
-                  child: const Text('Use in Lalia only'),
-                ),
               DropdownButton<int>(
                 isExpanded: true,
                 value: talk.key,
@@ -103,7 +132,7 @@ class _TalkSettingState extends State<TalkSetting> {
                 'For a mouse button, map it to F19 in your mouse settings.',
               ),
             ],
-            if (!outside && !testing && !talk.saving && offer) ...[
+            if (offer) ...[
               Text(
                 '$key can open your microphone in other apps too, for up to '
                 'two minutes. They no longer get $key.',
@@ -112,12 +141,12 @@ class _TalkSettingState extends State<TalkSetting> {
               if (_menu == AppMenuState.absent)
                 const Text('This also adds Lalia to your app menu.'),
             ],
-            if (!testing &&
+            if (!desktop &&
                 !outside &&
                 talk.setupProblem == null &&
                 _menu == AppMenuState.conflict)
               const Text('Another file is in the way. Lalia left it alone.'),
-            if (!testing &&
+            if (!desktop &&
                 !outside &&
                 talk.setupProblem == null &&
                 _menu == AppMenuState.failed)
@@ -127,17 +156,29 @@ class _TalkSettingState extends State<TalkSetting> {
                 spacing: Lalia.gap,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (!outside && !testing && offer)
+                  if (offer)
                     FilledButton(
                       onPressed: _test,
                       child: const Text('Use in other apps'),
                     ),
-                  if (!talk.choosing)
+                  if (!talk.choosing || testing || talk.canReopen)
                     TextButton(
-                      onPressed: talk.choose,
+                      onPressed: talk.choosing
+                          ? talk.changeDesktopKey
+                          : talk.choose,
                       child: const Text('Change key'),
                     ),
-                  if (change && s.channelPrefs.talk.trigger == null)
+                  if (talk.desktopWindow)
+                    TextButton(
+                      onPressed: talk.changeDesktopKey,
+                      child: const Text('Open again'),
+                    ),
+                  if (talk.configuring || testing)
+                    TextButton(
+                      onPressed: talk.saveLocal,
+                      child: const Text('Use in Lalia only'),
+                    ),
+                  if (change)
                     TextButton(
                       onPressed: talk.saveLocal,
                       child: const Text('Only in Lalia'),
@@ -148,11 +189,6 @@ class _TalkSettingState extends State<TalkSetting> {
                       child: const Text('Cancel'),
                     ),
                 ],
-              ),
-            if (change && _menu == AppMenuState.installed)
-              const Text(
-                'To change a shortcut GNOME remembers, open GNOME Settings → '
-                'Apps → Lalia → Global Shortcuts.',
               ),
           ],
         );

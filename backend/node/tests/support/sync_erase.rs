@@ -564,7 +564,93 @@ fn a_siblings_erase_frees_unconfirmed_once_and_preserves_the_next_number() {
 }
 
 #[test]
+fn cleanup_checks_every_version_and_credits_only_the_local_winner() {
+    use lalia_core::sync::EraseRefusal::{Changed, NotYours, OtherVersion};
+    use lalia_proto::app::{Cause, Operation, Root};
+    use lalia_proto::seal::signed_content_len;
+    let dir = tempfile::tempdir().unwrap();
+    let a = seed_aud(1);
+    let core = CoreConfig::persistent(dir.path().join("cleanup.sqlite"), builtin_features());
+    let package = [[7; 32].as_slice(), b"notes"].concat();
+    let other = [[7; 32].as_slice(), b"list"].concat();
+    let mut store = open(core.clone());
+    let (writers, _) = prepare(&mut store, &[a], true);
+    let app = |device, event, sequence, package: &[u8]| {
+        let mut post = sibling(&writers, a, device, event, sequence);
+        let writer = &writers[&post.input.device];
+        post.input.payload = encode(&Operation {
+            stamp_ms: 100,
+            package,
+            format: 7,
+            kind: 1,
+            body: b"contents",
+            root: None,
+            cause: Some(Cause::Trigger),
+        })
+        .unwrap();
+        let entry = writer.entry(FeatureLabel::App, &post.input, sequence);
+        let mut body: EncryptedEntryBody = decode(&entry.envelope.payload).unwrap();
+        body.hour = Some(0);
+        post.envelope = sign_encrypted_entry(&writer.signer, &body).unwrap();
+        post.rank = (body.hour, *record_id(&post.envelope).as_bytes());
+        post
+    };
+    let reference = |p: &Post| Root {
+        audience: a,
+        device: p.input.device,
+        event: p.input.event_id,
+        hash: p.id(),
+    };
+    let target = |s: &CoreStore, p: &Post| {
+        s.sync()
+            .unwrap()
+            .app_erase_target(a, &package, reference(p))
+            .unwrap()
+    };
+    let local = app(1, 1, 5, &package);
+    let old = app(1, 1, 4, &package);
+    let sister = app(3, 2, 1, &package);
+    let chat = sibling(&writers, a, 1, 3, 6);
+    let another = app(1, 4, 7, &other);
+    let protected = erase(
+        &writers,
+        app(1, 5, 8, &package),
+        &[(seed_dev(1), seed_event(90))],
+    );
+    let mine = [
+        app(1, 3, 9, &package),
+        app(1, 4, 10, &package),
+        app(1, 5, 11, &package),
+    ];
+    for post in [&old, &local, &sister, &chat, &another, &protected] {
+        store.commit_tx_plan(&post.receive(true)).unwrap();
+    }
+    let size = u64::try_from(signed_content_len(&local.envelope)).unwrap();
+    assert_eq!(target(&store, &local), Ok(size));
+    assert_eq!(target(&store, &old), Err(Changed));
+    assert_eq!(target(&store, &sister), Ok(0));
+    for p in [&chat, &another, &protected] {
+        assert_eq!(target(&store, p), Err(NotYours));
+    }
+    for p in &mine {
+        store.commit_tx_plan(&p.receive(true)).unwrap();
+    }
+    store.commit_tx_plan(&old.damage()).unwrap();
+    drop(store);
+    let mut store = open(core);
+    for p in mine.iter().chain([&local]) {
+        assert_eq!(target(&store, p), Err(OtherVersion));
+    }
+    store.commit_tx_plan(&old.receive(true)).unwrap();
+    assert_eq!(target(&store, &local), Ok(size));
+    assert_eq!(target(&store, &sister), Ok(0));
+    store.commit_tx_plan(&local.damage()).unwrap();
+    assert!(target(&store, &local).is_err());
+}
+
+#[test]
 fn two_people_name_an_unlisted_device_only_its_owner_counts() {
+    use lalia_core::sync::windows::{WindowSource, Windows};
     use lalia_proto::roster::{AudienceKind, Role};
     let dir = tempfile::tempdir().unwrap();
     let a = seed_aud(1);
@@ -596,9 +682,34 @@ fn two_people_name_an_unlisted_device_only_its_owner_counts() {
         .unwrap();
     drop(store);
     let mut store = open(core);
+    let check = |source: WindowSource, known| {
+        source
+            .read(a, |window| {
+                let Windows::Ready(mut snapshot) = window else {
+                    panic!("channel not ready")
+                };
+                for event in 1..=4 {
+                    let (device, event_id) = name(event);
+                    let id = lalia_proto::app::Root {
+                        audience: a,
+                        device,
+                        event: event_id,
+                        hash: own.id(),
+                    };
+                    assert_eq!(snapshot.erased(id)?, known && matches!(event, 1 | 3));
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+    check(store.window_source().unwrap(), false);
+    let before = store.window_source().unwrap();
+    let revision = store.history_token(a);
     store
         .commit_tx_plan(&trust(&store, roster(&[a], 2, |_| false)))
         .unwrap();
+    assert_ne!(store.history_token(a), revision);
+    check(before, true);
     for event in 1..=4 {
         let post = sibling(&writers, a, 3, event, event);
         assert_eq!(

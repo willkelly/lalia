@@ -153,7 +153,8 @@ void PlayerChannel::Deliver(PlayerInbox::Message message) {
   if (const auto it = fields.find(Value("refused")); it != fields.end()) {
     if (opening) Remove(id);
     const auto* code = std::get_if<std::string>(&it->second);
-    return result->Error(code ? *code : "unknown", "", fields[Value("format")]);
+    const auto detail = fields.count(Value("sound")) ? "sound" : "format";
+    return result->Error(code ? *code : "unknown", "", fields[Value(detail)]);
   }
   if (!opening) return result->Success();
   const bool valid = message.feed && Number(fields, "width") > 0 &&

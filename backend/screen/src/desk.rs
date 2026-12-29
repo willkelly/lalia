@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
 use crate::{Captured, Codec, Decoded, Decoder, Demand, Encoder, Feed, Image, Picture, Screen};
-use crate::{IoFuture, PickedSound, Setting, Shown};
+use crate::{IoFuture, PickedSound, Setting};
 
 pub enum Refused {
     /// The person closed the picker.
@@ -263,16 +263,12 @@ fn show(mut pictures: mpsc::Receiver<Picture>, feed: &Feed, out: &mpsc::Sender<D
     while let Some(picture) = pictures.blocking_recv() {
         // After a refusal only a whole picture can go on.
         let shown = if decoder.is_some() || picture.starts_group {
-            decode(&mut decoder, &picture)
+            decode(&mut decoder, &picture, feed)
         } else {
             Err(None)
         };
         let answers = match shown {
-            Ok(shown) => {
-                let count = shown.len();
-                shown.into_iter().for_each(|shown| feed.put(shown));
-                vec![Decoded::Shown; count]
-            }
+            Ok(count) => vec![Decoded::Shown; count],
             Err(error) => {
                 if let Some(error) = error {
                     tracing::warn!(%error, "a picture was not decoded");
@@ -292,12 +288,20 @@ fn show(mut pictures: mpsc::Receiver<Picture>, feed: &Feed, out: &mpsc::Sender<D
 fn decode(
     decoder: &mut Option<Decoder>,
     picture: &Picture,
-) -> Result<Vec<Shown>, Option<crate::Error>> {
+    feed: &Feed,
+) -> Result<usize, Option<crate::Error>> {
     let decoder = match decoder {
         Some(decoder) => decoder,
         // The processor decodes our settings in a few milliseconds, and the
         // picture has to end in its memory anyway.
         none => none.insert(Decoder::new(Codec::Software).map_err(Some)?),
     };
-    decoder.decode(picture).map_err(Some)
+    if cfg!(target_os = "linux") {
+        return decoder.decode_into(picture, feed).map_err(Some);
+    }
+    // Keep conversion on the decoder thread for the RGBA runners.
+    let shown = decoder.decode(picture).map_err(Some)?;
+    let count = shown.len();
+    shown.into_iter().for_each(|shown| feed.put(shown));
+    Ok(count)
 }

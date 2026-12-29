@@ -31,6 +31,7 @@ for source in runner/*.cc; do
   case "$file" in
     *_test.cc) continue ;;
     media_sink.cc|player_channel.cc|video_texture.cc) continue ;; # GStreamer
+    video_draw.cc|video_frame.cc|video_probe.cc) continue ;; # GStreamer, checked by tool/gpu-check
     app_sound.cc|pulse_sound.cc) continue ;; # PulseAudio
     screen_awake.cc) continue ;; # generated Wayland idle-inhibit-client.h
   esac

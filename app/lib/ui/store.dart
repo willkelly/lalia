@@ -483,6 +483,9 @@ class Store extends ChangeNotifier {
     } else if (event is SetFilmVolume &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingVolume = event.level;
+    } else if (event is SetFilmSound &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingLanguage = event.language;
     } else if (event is SetSpeechMark &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingMark = (event.mark,);
@@ -740,10 +743,14 @@ class Store extends ChangeNotifier {
 
   bool get canPlayFilms => DesktopMedia.current.films && player is FilmDevice;
 
+  String? _filmLanguage() => _state.channelPrefs.filmSound;
+  void _rememberLanguage(String code) =>
+      dispatch(SetFilmSound(_state.channelScope, code));
+
   /// Opens a film for me alone, instead of the one before. Nobody is told.
   void playFilm(
     String name,
-    Future<Film> Function() open, {
+    Future<Film?> Function(Future<void> closed) open, {
     PostedFilm? of,
     int startMs = 0,
     int speed = 1000,
@@ -755,6 +762,8 @@ class Store extends ChangeNotifier {
         name: name,
         device: device,
         open: open,
+        language: _filmLanguage,
+        remember: _rememberLanguage,
         now: now,
         startMs: startMs,
         speed: speed,
@@ -846,7 +855,9 @@ class Store extends ChangeNotifier {
       (device) => RoomFilm(
         name: voice.filmNames[film] ?? 'Video',
         device: device,
-        open: () => store.film(chat, item, part),
+        open: (closed) => store.film(chat, item, part, closed),
+        language: _filmLanguage,
+        remember: _rememberLanguage,
         now: () => (core as VoiceCore).filmClock() ~/ 1000,
         log: filmLog,
         join: mine.join,
@@ -911,7 +922,7 @@ class Store extends ChangeNotifier {
     if (film is! RoomFilm || of == null || store is! FilmStore) return;
     playFilm(
       film.name,
-      () => store.film(of.$1, of.$2, of.$3),
+      (closed) => store.film(of.$1, of.$2, of.$3, closed),
       of: of,
       startMs: film.positionMs,
       speed: film.speed,
@@ -955,21 +966,25 @@ class Store extends ChangeNotifier {
     if (film != null) {
       return playFilm(
         name,
-        () => store.film(film.$1, film.$2, film.$3),
+        (closed) => store.film(film.$1, film.$2, film.$3, closed),
         of: film,
       );
     }
     if (!isFilmToRead(file)) return;
     late final MyFilm? mine;
-    playFilm(name, () async {
-      final film = await folders.filmWhenRead(file);
-      if (film == null) throw const PlayerFailure(PlayerFailure.gone);
-      if (_film == mine) {
-        _filmOf = film;
-        _filmWaits = null;
-        notifyListeners();
+    // A sound change reopens this film, even if the path now names another.
+    PostedFilm? resolved;
+    playFilm(name, (closed) async {
+      if (resolved case final key?) {
+        return store.film(key.$1, key.$2, key.$3, closed);
       }
-      return store.film(film.$1, film.$2, film.$3);
+      final film = await folders.filmWhenRead(file);
+      if (_film != mine) return null;
+      if (film == null) throw const PlayerFailure(PlayerFailure.gone);
+      _filmOf = resolved = film;
+      _filmWaits = null;
+      notifyListeners();
+      return store.film(film.$1, film.$2, film.$3, closed);
     });
     mine = _film;
     _filmWaits = (share: file.share, path: file.path);
@@ -1015,7 +1030,7 @@ class Store extends ChangeNotifier {
     if (!canPlayPosted(row, file)) return;
     playFilm(
       file.name,
-      () => store.film(row.chat, item, part),
+      (closed) => store.film(row.chat, item, part, closed),
       of: (row.chat, item, part),
     );
   }
@@ -1348,6 +1363,7 @@ class Store extends ChangeNotifier {
   }
 
   void _stopped() {
+    _film?.close();
     _registrations.clear();
     _watching.clear();
     _locating.clear();
@@ -1828,6 +1844,7 @@ class _ChannelHistory {
   bool? pendingFont;
   bool? pendingMedia;
   int? pendingVolume;
+  String? pendingLanguage;
   bool? pendingSound;
   bool? pendingText;
   bool? pendingHideOffer;
@@ -1843,6 +1860,7 @@ class _ChannelHistory {
       pendingFont != null ||
       pendingMedia != null ||
       pendingVolume != null ||
+      pendingLanguage != null ||
       pendingSound != null ||
       pendingText != null ||
       pendingHideOffer != null ||
@@ -1884,6 +1902,8 @@ class _ChannelHistory {
     pendingMedia = null;
     final volume = pendingVolume;
     pendingVolume = null;
+    final language = pendingLanguage;
+    pendingLanguage = null;
     final sound = pendingSound;
     pendingSound = null;
     final text = pendingText;
@@ -1913,6 +1933,7 @@ class _ChannelHistory {
         font != null && font != loaded.variableWidth ||
         media != null && media != loaded.externalMedia ||
         volume != null && volume != loaded.filmVolume ||
+        language != null && language != loaded.filmSound ||
         sound != null && sound != loaded.messageSound ||
         text != null && text != loaded.messageText ||
         hideOffer != null && hideOffer != loaded.hideNotificationOffer ||
@@ -1933,6 +1954,7 @@ class _ChannelHistory {
             speechMark: mark,
             talk: talk,
             filmVolume: volume,
+            filmSound: language,
           );
       for (final MapEntry(key: (id, option), :value) in pending.entries) {
         choices = choices.toggle(id, option, target: value);

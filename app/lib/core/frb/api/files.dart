@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `attachments`, `draft`, `file_key`, `new`, `of`, `take_film`, `until_closed`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Take a copy of a file, to be sent with the next message of this chat. It
 /// answers once the copy is complete and safe. Place and camera data of a
@@ -130,18 +130,26 @@ Future<FilmLoadDto?> doFilmLoad({
   known: known,
 );
 
-/// Fetches a film if it is not here, and ends with its first bytes. None if the
-/// item is not in the chat, or goes meanwhile, or the session closes.
-Future<FilmDto?> doFilm({required BigInt sessionId, required FileKeyDto key}) =>
-    RustLib.instance.api.crateApiFilesDoFilm(sessionId: sessionId, key: key);
+/// Reserve a number for one click, before any wait for the file.
+int doPrepareFilm({required BigInt sessionId, required FileKeyDto key}) =>
+    RustLib.instance.api.crateApiFilesDoPrepareFilm(
+      sessionId: sessionId,
+      key: key,
+    );
+
+/// Claim the number once. Fetch the film if need be, until its first bytes
+/// are here or this player drops it.
+Future<FilmOpenDto> doFilm({required BigInt sessionId, required int id}) =>
+    RustLib.instance.api.crateApiFilesDoFilm(sessionId: sessionId, id: id);
 
 /// Ends with the film. True if its item is gone from the chat, or this device
 /// may no longer read it. False if the player or the session closed.
 Future<bool> doFilmGone({required BigInt sessionId, required int id}) =>
     RustLib.instance.api.crateApiFilesDoFilmGone(sessionId: sessionId, id: id);
 
-/// Closes a film, unless a player took it. Any number of times.
-Future<void> dropFilm({required BigInt sessionId, required int id}) =>
+/// Drops a pending opening or closes a film, unless a player took it.
+/// Any number of times.
+void dropFilm({required BigInt sessionId, required int id}) =>
     RustLib.instance.api.crateApiFilesDropFilm(sessionId: sessionId, id: id);
 
 Future<FileRoomDto> doFileRoom({required BigInt sessionId}) =>
@@ -225,6 +233,36 @@ class FilmLoadDto {
           waits == other.waits &&
           at == other.at &&
           to == other.to;
+}
+
+class FilmOpenDto {
+  final FilmOutcomeDto outcome;
+
+  /// Only for Ready.
+  final FilmDto? film;
+
+  const FilmOpenDto({required this.outcome, this.film});
+
+  @override
+  int get hashCode => outcome.hashCode ^ film.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FilmOpenDto &&
+          runtimeType == other.runtimeType &&
+          outcome == other.outcome &&
+          film == other.film;
+}
+
+enum FilmOutcomeDto {
+  ready,
+
+  /// The player left or the session ended before this opening was ready.
+  dropped,
+
+  /// The person cancelled the download or the source went away.
+  stopped,
 }
 
 /// A file that is as it was chosen, as `do_look_before_send` says. Nobody else

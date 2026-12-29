@@ -33,7 +33,15 @@ const _off = 'Turn off for this call';
 class _Desktop implements TalkPortal {
   final _events = StreamController<TalkPortalEvent>.broadcast(sync: true);
   final requests =
-      <({int key, int id, String? saved, Completer<TalkAssignment> reply})>[];
+      <
+        ({
+          int key,
+          int id,
+          String? saved,
+          bool configure,
+          Completer<TalkAssignment> reply,
+        })
+      >[];
   final released = <int>[];
   int get id => requests.last.id;
 
@@ -45,12 +53,14 @@ class _Desktop implements TalkPortal {
     required int generation,
     required int functionKey,
     String? restoreTrigger,
+    bool configure = false,
   }) {
     final reply = Completer<TalkAssignment>();
     requests.add((
       key: functionKey,
       id: generation,
       saved: restoreTrigger,
+      configure: configure,
       reply: reply,
     ));
     return reply.future;
@@ -170,6 +180,231 @@ void main() {
 
   const menu = MethodChannel('lalia/app_menu');
 
+  testWidgets('the Linux channel reserves configuration for explicit changes', (
+    tester,
+  ) async {
+    const channel = MethodChannel('org.lalia.lalia/talk_portal');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    final grant = Completer<List<Object>>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'configure' ? grant.future : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final portal = LinuxTalkPortal.instance;
+    final events = <TalkPortalEvent>[];
+    final subscription = portal.events.listen(events.add);
+    addTearDown(subscription.cancel);
+    final choice = portal.bind(generation: 1, functionKey: 9, configure: true);
+    await tester.pump();
+    expect(calls.single.method, 'configure');
+    expect(calls.single.arguments, [1, 9, null]);
+    for (final id in [0, 1]) {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          MethodCall('choosing', [id, 1, null, 9]),
+        ),
+        (_) {},
+      );
+    }
+    expect(events.single.kind, TalkPortalKind.choosing);
+    expect(events.single.changedKey, 9);
+    grant.complete([19, 'Press F19']);
+    expect(await choice, _choice);
+    await portal.unbind(1);
+    expect(calls.last.method, 'unbind');
+    await expectLater(
+      portal.bind(
+        generation: 2,
+        functionKey: 19,
+        restoreTrigger: _choice.trigger,
+        configure: true,
+      ),
+      throwsA(isA<TalkPortalException>()),
+    );
+    expect(calls, hasLength(2));
+  });
+
+  desktopTest('a desktop change needs its own silent hold, save and restore', (
+    tester,
+  ) async {
+    await join(tester);
+    final before = core.writes;
+    final call = desktop.id;
+    store.talk.choose();
+    expect(desktop.released, [call]);
+    expect(desktop.requests.last.configure, isTrue);
+    expect(desktop.requests.last.saved, isNull);
+    desktop.say(TalkPortalKind.choosing, changedKey: 19);
+    desktop.say(TalkPortalKind.down);
+    const changed = (key: 9, trigger: 'Press F9');
+    desktop.requests.last.reply.complete(changed);
+    await tester.pump(const Duration(seconds: 1));
+    desktop.say(TalkPortalKind.up, us: 1000000);
+    expect(core.writes, before);
+    expect(store.state.globalTalk, isFalse);
+    desktop.say(TalkPortalKind.down);
+    await tester.pump(const Duration(milliseconds: 600));
+    desktop.say(TalkPortalKind.up, us: 599999);
+    expect(core.writes, before);
+    desktop.say(TalkPortalKind.down);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(store.talk.held, isTrue);
+    desktop.say(TalkPortalKind.up, us: 600000);
+    await store.flushChannelPreferences();
+    await tester.pump();
+    expect(core.done, isEmpty);
+    expect(core.writes, before + 1);
+    expect(store.state.channelPrefs.talk, changed);
+    expect(desktop.requests.last.configure, isFalse);
+    expect(desktop.requests.last.saved, changed.trigger);
+    expect(store.state.globalTalk, isFalse);
+    desktop.requests.last.reply.complete(changed);
+    await tester.pump();
+    expect(store.state.globalTalk, isTrue);
+    store.dispatch(const VoiceEnded());
+    core.told.add(inVoice(chat, join: 2));
+    expect(desktop.requests.last.saved, changed.trigger);
+    expect(desktop.requests.last.configure, isFalse);
+  });
+
+  for (final saved in [false, true]) {
+    desktopTest('local choice survives a different grant (saved: $saved)', (
+      tester,
+    ) async {
+      if (saved) {
+        await join(tester);
+        store.talk.choose();
+      } else {
+        core.told.add(inVoice(chat));
+        expect(store.state.talkLabel, 'F9');
+        store.talk
+          ..choose()
+          ..select(19)
+          ..testKey();
+      }
+      final request = desktop.requests.last;
+      expect(request.configure, saved);
+      expect(request.key, 19);
+      request.reply.complete((key: 9, trigger: 'Press F9'));
+      await tester.pump();
+      expect(store.talk.assignment?.key, 9);
+      store.talk.saveLocal();
+      await store.flushChannelPreferences();
+      await tester.pump();
+      expect(store.state.channelPrefs.talk, (key: 19, trigger: null));
+      expect(desktop.released.last, request.id);
+      expect(store.state.globalTalk, isFalse);
+      expect(core.done, isEmpty);
+    });
+  }
+
+  desktopTest('local choice stays available after a second change', (
+    tester,
+  ) async {
+    await join(tester);
+    store.talk.choose();
+    desktop.requests.last.reply.complete(_choice);
+    await tester.pump();
+    desktop.say(TalkPortalKind.lost, reason: 'changed', changedKey: 9);
+    expect(store.talk.canReopen, isTrue);
+    expect(
+      store.talk.setupProblem,
+      'Your desktop now uses F9. Press Change key to test it.',
+    );
+    expect(store.state.globalTalk, isFalse);
+    expect(core.done, isEmpty);
+  });
+
+  desktopTest('cancel and desktop errors preserve the saved shortcut', (
+    tester,
+  ) async {
+    await join(tester);
+    final saved = core.saved;
+    for (final reason in [
+      'silent',
+      'register',
+      'unavailable',
+      'denied',
+      'unsupported',
+      'unsupportedGnome',
+      'configureFailed',
+      'unassigned',
+      'bindFailed',
+      'changed',
+    ]) {
+      store.talk.choose();
+      final request = desktop.requests.last;
+      expect(request.configure, isTrue);
+      if (reason == 'silent') {
+        desktop.say(TalkPortalKind.choosing, changedKey: 19);
+      } else {
+        request.reply.completeError(TalkPortalException(reason));
+        await tester.pump();
+        expect(
+          store.talk.canReopen,
+          const {
+            'configureFailed',
+            'unassigned',
+            'bindFailed',
+            'changed',
+          }.contains(reason),
+        );
+        expect(store.talk.setupProblem, isNotEmpty);
+        expect(
+          store.talk.setupProblem!.contains('GNOME Settings'),
+          reason == 'unsupportedGnome',
+        );
+        if (reason == 'unassigned') {
+          expect(
+            store.talk.setupProblem,
+            'Your desktop didn’t assign a key. Choose another one.',
+          );
+        }
+      }
+      expect(store.state.choosingTalk, isTrue);
+      store.talk.cancel();
+      expect(desktop.requests.last.saved, _choice.trigger);
+      expect(desktop.requests.last.configure, isFalse);
+      if (reason == 'silent') request.reply.complete(_choice);
+      desktop.requests.last.reply.complete(_choice);
+      await tester.pump();
+      expect(core.saved, saved);
+      expect(store.state.globalTalk, isTrue);
+      expect(core.done, isEmpty);
+    }
+  });
+
+  desktopTest('losing the shortcut or a failed save ends a silent change', (
+    tester,
+  ) async {
+    await join(tester);
+    final saved = core.saved;
+    for (final reason in ['locked', 'sleep', 'full']) {
+      store.talk.choose();
+      desktop.requests.last.reply.complete((key: 9, trigger: 'Press F9'));
+      await tester.pump();
+      desktop.say(TalkPortalKind.down);
+      await tester.pump(const Duration(seconds: 1));
+      if (reason == 'full') {
+        core.full = true;
+      } else {
+        desktop.say(TalkPortalKind.lost, reason: reason);
+      }
+      desktop.say(TalkPortalKind.up, us: 1000000);
+      await store.flushChannelPreferences();
+      await tester.pump();
+      expect(store.state.choosingTalk, isFalse);
+      expect(store.state.globalTalk, isFalse);
+      expect(store.talk.setupProblem, isNotEmpty);
+      expect(store.state.channelPrefs.talk, _choice);
+      expect(core.saved, saved);
+      expect(core.done, isEmpty);
+    }
+  });
+
   for (final width in [1100, 320]) {
     desktopTest('talk setup in Voice settings at $width', (tester) async {
       await tester.runAsync(loadBundledFonts);
@@ -212,6 +447,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(added, 1);
       expect(desktop.requests.single.key, 9);
+      expect(desktop.requests.single.configure, isFalse);
       const grant = (key: 9, trigger: 'Press F9');
       desktop.requests.single.reply.complete(grant);
       await show('ready', 'Now hold F9 for a moment.');
@@ -232,7 +468,62 @@ void main() {
       expect(find.text('Use in Lalia only'), findsNothing);
       await tester.tap(find.text('Change key'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Apps → Lalia → Global Shortcuts'), findsOne);
+      final first = desktop.requests.last;
+      expect(first.configure, isTrue);
+      expect(first.saved, isNull);
+      expect(first.key, 9);
+      expect(find.text('Saved key: F9.'), findsOne);
+      expect(find.byType(DropdownButton<int>), findsNothing);
+      void window(AppLifecycleState state) =>
+          tester.binding.handleAppLifecycleStateChanged(state);
+      addTearDown(() => window(AppLifecycleState.resumed));
+      window(AppLifecycleState.inactive);
+      desktop.say(TalkPortalKind.choosing, changedKey: 9);
+      await tester.pumpAndSettle();
+      expect(store.state.windowFocused, isFalse);
+      expect(find.text('Desktop key: F9.'), findsOne);
+      expect(
+        find.text('Choose the key in your desktop’s window.').hitTestable(),
+        findsOne,
+      );
+      expect(find.textContaining('GNOME Settings'), findsNothing);
+      expect(store.state.choosingTalk, isTrue);
+      expect(store.state.globalTalk, isFalse);
+      window(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(store.state.windowFocused, isTrue);
+      await tester.ensureVisible(find.text('Open again'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open again'));
+      await tester.pumpAndSettle();
+      expect(desktop.released.last, first.id);
+      expect(desktop.requests.last.configure, isTrue);
+      expect(desktop.id, greaterThan(first.id));
+      first.reply.complete(_choice);
+      desktop.say(
+        TalkPortalKind.choosing,
+        generation: first.id,
+        changedKey: 19,
+      );
+      await tester.pump();
+      expect(store.talk.assignment, isNull);
+      expect(store.talk.desktopKey, isNull);
+      desktop.say(TalkPortalKind.choosing, changedKey: 9);
+      desktop.requests.last.reply.complete(_choice);
+      await tester.pumpAndSettle();
+      expect(find.text('Now hold F19 for a moment.').hitTestable(), findsOne);
+      expect(
+        find.text('If the key doesn’t work, choose another one.'),
+        findsOne,
+      );
+      expect(store.state.channelPrefs.talk, grant);
+      await tester.ensureVisible(find.text('Change key'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change key'));
+      await tester.pumpAndSettle();
+      expect(desktop.requests.last.configure, isTrue);
+      await tester.ensureVisible(find.text('Use in Lalia only'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Use in Lalia only'));
       await store.flushChannelPreferences();
       await tester.pumpAndSettle();
@@ -325,6 +616,8 @@ void main() {
     final saved = core.saved;
     await tester.tap(find.text('Change key'));
     await tester.pumpAndSettle();
+    expect(desktop.requests, hasLength(3));
+    expect(desktop.requests.last.configure, isTrue);
     await tester.tap(find.text('Use in Lalia only'));
     await store.flushChannelPreferences();
     await tester.pumpAndSettle();
@@ -333,7 +626,7 @@ void main() {
     expect(core.saved, isNot(equals(saved)));
     store.dispatch(const VoiceEnded());
     core.told.add(inVoice(chat));
-    expect(desktop.requests, hasLength(2));
+    expect(desktop.requests, hasLength(3));
     expect(store.state.globalTalk, isFalse);
   });
 
@@ -427,10 +720,8 @@ void main() {
 
   desktopTest('a late save cannot arm a call that has ended', (tester) async {
     await join(tester);
-    store.talk
-      ..choose()
-      ..select(8)
-      ..testKey();
+    store.talk.choose();
+    expect(desktop.requests.last.configure, isTrue);
     desktop.requests.last.reply.complete((key: 8, trigger: 'Press F8'));
     await tester.pumpAndSettle();
     expect(store.talk.assignment, (key: 8, trigger: 'Press F8'));
@@ -502,13 +793,21 @@ void main() {
     'locked',
     'sleep',
     'denied',
+    'unassigned',
+    'bindFailed',
     'layout',
     'changed',
   ]) {
     desktopTest('restoring the saved key after $reason', (tester) async {
-      const retest = {'denied', 'layout', 'changed'};
+      const retest = {'denied', 'layout', 'changed', 'unassigned'};
       final keep = !retest.contains(reason);
-      final refused = {'register', 'unavailable', 'denied'}.contains(reason);
+      final refused = const {
+        'register',
+        'unavailable',
+        'denied',
+        'unassigned',
+        'bindFailed',
+      }.contains(reason);
       await join(tester, grant: !refused);
       final saved = core.saved;
       if (refused) {
@@ -664,7 +963,7 @@ void main() {
     await join(tester);
     store.playFilm(
       'Test',
-      () async => (
+      (_) async => (
         session: 1,
         id: 1,
         size: 2048,

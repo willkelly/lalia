@@ -49,7 +49,7 @@ pub use adapters::app::Shape;
 pub use adapters::chat::{FILES, attachment, content, own_file};
 use adapters::*;
 pub use adapters::{Fact, Id, Key, Payload, Pick};
-pub use later::{AppWrite, HALF_EDIT};
+pub use later::{AppWrite, HALF_EDIT, ListWrite};
 pub use model::reading as app_stamp;
 use submit::profile::fixture_author;
 

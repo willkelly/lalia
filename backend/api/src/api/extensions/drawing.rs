@@ -7,7 +7,7 @@ use super::super::extension_window::{
 use lalia_node::EntryHash;
 use lalia_node::sync::app_reader::{Operation, Root};
 use lalia_node::sync::app_writer::{AppAction, AppValue as Value};
-use minicbor::{Decoder, Encoder, data::Type};
+use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
 
 #[cfg(any(feature = "installed-extensions", feature = "highlight-trial"))]
@@ -25,31 +25,8 @@ struct Change {
     value: Value,
 }
 
-// Format 1. A target, if present, is the exact first element of a pair.
-// Do not allow a longer tuple to silently become a reference to this entry.
 fn body(bytes: &[u8]) -> Result<(Option<Root>, Value), Error> {
-    let mut d = Decoder::new(bytes);
-    let target = if d.datatype()? == Type::Array {
-        if array(&mut d)? != 2 || array(&mut d.probe())? != 4 {
-            return Err(Error::Invalid);
-        }
-        Some(d.decode()?)
-    } else {
-        None
-    };
-    let kind = d.datatype()?;
-    let value = if kind == Type::Null {
-        d.null()?;
-        Value::None
-    } else if kind == Type::Bool {
-        Value::Checked(d.bool()?)
-    } else {
-        Value::Text(d.str()?.to_owned())
-    };
-    if d.position() != bytes.len() {
-        return Err(Error::Invalid);
-    }
-    Ok((target, value))
+    Value::read(bytes).ok_or(Error::Invalid)
 }
 
 #[derive(Default)]

@@ -5,20 +5,21 @@
 namespace {
 constexpr char kData[] = "lalia-talk-portal";
 
-bool supported() {
+bool desktop_is(const char* wanted) {
   const char* desktop = g_getenv("XDG_CURRENT_DESKTOP");
   if (!desktop) return false;
   g_auto(GStrv) names = g_strsplit(desktop, ":", -1);
   for (auto p = names; *p; ++p)
-    if (!g_ascii_strcasecmp(*p, "GNOME") || !g_ascii_strcasecmp(*p, "niri"))
-      return true;
+    if (!g_ascii_strcasecmp(*p, wanted)) return true;
   return false;
 }
 
 // Linux evdev + 8. Do not grab a system action (in particular mic mute
 // on F20), a symbol shared with another key or one that varies by group.
 std::string preferred(GdkKeymap* map, int64_t number) {
-  if (!supported() || number < 2 || number > 24 || number == 10) return {};
+  if ((!desktop_is("GNOME") && !desktop_is("niri")) || number < 2 ||
+      number > 24 || number == 10)
+    return {};
   const guint code = number <= 10 ? 66 + number
                      : number <= 12 ? 84 + number
                                     : 178 + number;
@@ -109,7 +110,8 @@ struct Channel {
       fl_method_call_respond_success(call, nullptr, nullptr);
       return;
     }
-    if (!g_str_equal(method, "bind")) {
+    const bool configure = g_str_equal(method, "configure");
+    if (!configure && !g_str_equal(method, "bind")) {
       fl_method_call_respond_not_implemented(call, nullptr);
       return;
     }
@@ -124,7 +126,7 @@ struct Channel {
     const bool setup = fl_value_get_type(saved) == FL_VALUE_TYPE_NULL;
     if (fl_value_get_type(generation) != FL_VALUE_TYPE_INT ||
         fl_value_get_type(key) != FL_VALUE_TYPE_INT ||
-        (!setup && fl_value_get_type(saved) != FL_VALUE_TYPE_STRING)) {
+        (!setup && (configure || fl_value_get_type(saved) != FL_VALUE_TYPE_STRING))) {
       fl_method_call_respond_error(call, "invalid", nullptr, nullptr, nullptr);
       return;
     }
@@ -139,6 +141,8 @@ struct Channel {
         [this](int n) { return preferred(map, n); }, restore,
         [this, call](const char* error, const char* trigger) {
           if (error) {
+            if (g_str_equal(error, "unsupported") && desktop_is("GNOME"))
+              error = "unsupportedGnome";
             g_autoptr(FlValue) actual = changed_key(map, trigger);
             fl_method_call_respond_error(call, error, nullptr, actual, nullptr);
           } else {
@@ -148,7 +152,8 @@ struct Channel {
             fl_method_call_respond_success(call, actual, nullptr);
           }
           g_object_unref(call);
-        });
+        },
+        configure);
   }
 };
 }  // namespace

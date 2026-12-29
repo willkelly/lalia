@@ -52,12 +52,15 @@ class _Core extends StagedVoice implements FilmStore {
   _Core(this.wrong);
   final Wrong wrong;
   final films = <Completer<Film>>[];
+  final closedFilms = <Completer<Film>>[];
 
   @override
-  Future<Film> film(String chat, String item, int part) {
+  Future<Film> film(String chat, String item, int part, Future<void> closed) {
     wrong.unless((chat, item, part), _film);
-    films.add(Completer());
-    return films.last.future;
+    final answer = Completer<Film>();
+    films.add(answer);
+    unawaited(closed.then((_) => closedFilms.add(answer)));
+    return answer.future;
   }
 
   late void Function() onJoin;
@@ -879,7 +882,7 @@ class _History {
             final may = moves, speed = tc.draw(sampled(filmSpeeds));
             // The volume in it is always mine.
             final opens =
-                may || byHint('Speed and volume').evaluate().isNotEmpty;
+                may || byHint('Speed, volume and sound').evaluate().isNotEmpty;
             await tester.tap(byId('film-speed'), warnIfMissed: false);
             await tester.pump();
             await pass(400);
@@ -1065,6 +1068,8 @@ class _History {
         width: 640,
         height: 360,
         audio: 'available',
+        tracks: const [SoundTrack(1), SoundTrack(2)],
+        sound: 1,
       ),
     );
   }
@@ -1392,7 +1397,7 @@ RoomFilm _watch(
 }) => RoomFilm(
   name: 'Trip.mp4',
   device: runner,
-  open: () async => (
+  open: (_) async => (
     session: 1,
     id: 1,
     size: 1000,
@@ -1958,12 +1963,14 @@ void main() {
 
     store.closeFilm();
     await tester.pumpAndSettle();
+    expect(core.closedFilms, [core.films.single]);
     core.onJoin = () {};
     store.watchPosted(_film);
     await tester.enterText(field, 'draft edited before the answer');
     joined();
     await tester.pumpAndSettle();
     expect(store.film, isA<RoomFilm>());
+    expect(core.closedFilms, [core.films.first]);
     expect(typingGoesTo(tester, chat), isTrue);
     expect(store.state.conv(chat).draft, 'draft edited before the answer');
 
@@ -1977,6 +1984,134 @@ void main() {
     expect(typingGoesTo(tester, chat), isTrue);
     expect(runner.wrong.all, isEmpty);
   }, variant: filmPlatforms);
+
+  // Hold the second player open across somebody else's step. GoodPlayer
+  // in the screens history reaches every target immediately.
+  testWidgets(
+    'changing sound follows the room without pressing for all',
+    (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await loadFontsForPictures();
+      var run = 0;
+      await checkProperty(testCases: 16, (tc) async {
+        final h = await _join(
+          tester,
+          tc,
+          {},
+          key: 'sound ${run++}',
+          lengthMs: filmMs,
+          size: const Size(1280, 800),
+          scale: 1,
+        );
+        final runner = h.runner, core = h.core;
+        final film = h.store.film! as RoomFilm;
+        Future<FilmDeck> open(int number) async {
+          core.films.last.complete(h._given());
+          await tester.pump();
+          final deck = runner.decks.values.last;
+          deck.opening.complete(
+            PlayerSurface(
+              texture: deck.id,
+              durationMs: filmMs,
+              width: 640,
+              height: 360,
+              sound: number,
+              tracks: const [SoundTrack(1), SoundTrack(2)],
+            ),
+          );
+          await tester.pump();
+          return deck;
+        }
+
+        void arrive(FilmDeck deck) {
+          deck
+            ..there = true
+            ..positionMs = deck.target!.positionMs;
+          runner.say(deck, PlayerAligned.new);
+        }
+
+        try {
+          core
+            ..waits = null
+            ..step = (
+              count: core.step.count + 1,
+              by: 'Ada',
+              playing: true,
+              positionMs: 1000,
+              atMs: runner.now,
+              speed: 1000,
+            )
+            ..tell();
+          await tester.pump();
+          final old = await open(1);
+          arrive(old);
+          await h.pass(500);
+          arrive(old);
+          expect(old.moves, isTrue);
+          final mine = tc.draw(booleans());
+          if (mine) film.pause();
+          final at = film.positionMs;
+          core.presses.clear();
+          film.chooseSound(2);
+          await h.pass(1100);
+          expect(core.sign?.$1, mine ? FilmSignDto.paused : FilmSignDto.loads);
+          final next = await open(2);
+          expect(core.presses, isEmpty, reason: 'sound stays local');
+          final speed = tc.draw(sampled([500, 1000, 2000]));
+          final jump = tc.draw(integers(min: 10000, max: 30000));
+          final runs = tc.draw(booleans());
+          core
+            ..step = (
+              count: core.step.count + 1,
+              by: 'Bo',
+              playing: runs,
+              positionMs: jump,
+              atMs: runner.now,
+              speed: speed,
+            )
+            ..tell();
+          await tester.pump();
+          final expected = mine
+              ? at
+              : runs
+              ? jump + speed ~/ 2
+              : jump;
+          expect(
+            next.target!.positionMs,
+            expected,
+            reason: 'local pause or newest room target',
+          );
+          final rollback = tc.draw(booleans());
+          if (rollback) {
+            // Even the first alignment hasn't handed over the picture if
+            // the room starts later. Throw away that pending start, too.
+            if (!mine && runs) arrive(next);
+            runner.breaks(next, 'sound');
+            expect(old.target!.positionMs, expected, reason: 'resume in step');
+            expect(film.soundProblem, isNotNull);
+          }
+          final kept = rollback ? old : next;
+          arrive(kept);
+          if (!mine && runs) {
+            await h.pass(500);
+            arrive(kept);
+          }
+          expect(
+            (film.surface!.sound, film.positionMs, kept.moves),
+            (rollback ? 1 : 2, expected, !mine && runs),
+          );
+          expect(core.presses, isEmpty, reason: 'sound stays local');
+          expect(runner.decks.keys, [kept.id]);
+          expect(runner.wrong.all, isEmpty);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          h.store.dispose();
+          await h.end();
+        }
+      });
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets(
     'the film of a room follows the others',

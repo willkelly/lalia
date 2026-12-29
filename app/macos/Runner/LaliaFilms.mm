@@ -236,7 +236,7 @@ class Control final : public PlayerSystem {
         id value = answer;
         if (code) value = [FlutterError errorWithCode:@(code)
                                               message:nil
-                                              details:answer[@"format"]];
+                                              details:answer[@"sound"] ?: answer[@"format"]];
         dispatch_async(dispatch_get_main_queue(), ^{
           if (window.registry) result(value);
         });

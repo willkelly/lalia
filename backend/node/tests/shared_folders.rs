@@ -1002,6 +1002,7 @@ impl World {
         }
         let rows = node.file_table().unwrap();
         let is_kept = rows.iter().any(|row| row.key == *film);
+        assert_eq!(node.may_play(film).await.unwrap(), is_listed);
         if !is_listed {
             // As after a click on Cancel: nothing of it is left, and I stay.
             assert!(!is_kept, "a film nobody has");
@@ -1567,6 +1568,9 @@ fn every_start_gets_to_know_the_folders() {
         world.start_viewer().await;
         let shares = known(&world.viewer).await;
         assert_eq!((shares.len(), shares[0].1.list), (1, ListState::NotHere));
+        let hash = BlobHash::from_bytes(world.listed["a.txt"].2);
+        let key = folder_film(seed_aud(1), &world.share, hash);
+        assert!(world.viewer.node.may_play(&key).await.unwrap());
         worker::shutdown(&world.sharer.node, "sharer").await;
         worker::shutdown(&world.viewer.node, "viewer").await;
     });
@@ -3004,6 +3008,8 @@ fn each_screen_gets_the_film_name_from_its_own_list() {
         let name = Some("film.mkv".to_owned());
         assert_eq!(viewer.posted_name(&key).await.unwrap(), name);
         assert_eq!(owner.posted_name(&key).await.unwrap(), None);
+        assert!(owner.may_play(&key).await.unwrap(), "the old list lacks it");
+        assert!(owner.film_when_here(&key).await.is_err());
         release.send(()).unwrap();
         owner.lists_read().await.unwrap();
         assert_eq!(owner.posted_name(&key).await.unwrap(), name);
@@ -3257,6 +3263,90 @@ fn marking_the_first_list_wakes_its_readers() {
     });
 }
 
+/// A failed player can close its connection before the app asks why.
+#[test]
+fn closing_an_unfinished_film_does_not_remove_it_from_its_folder() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Close,
+        StopWatching,
+        Reopen,
+        NewList,
+    }
+    use Step::*;
+
+    // The read task releases its player before the driver can retire that
+    // watch. A new player and a new list can each arrive on either side
+    // of both. Check the reason for failure at every cut in every order.
+    for reopen in 0..=2 {
+        for list in 0..=3 {
+            let mut steps = vec![Close, StopWatching];
+            steps.insert(reopen, Reopen);
+            steps.insert(list, NewList);
+            eprintln!("{steps:?}");
+            worker::run_history(history(steps));
+        }
+    }
+
+    async fn history(steps: Vec<Step>) {
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        let mut world = World::new(&base, profiles.path(), 1 << 20).await;
+        world.meet().await;
+        let node = world.viewer.node.clone();
+        let hash = BlobHash::from_bytes(world.listed["a.txt"].2);
+        let key = folder_film(seed_aud(1), &world.share, hash);
+        node.let_come(Some(3));
+        let player = worker::waits("the first pieces", node.film_when_here(&key)).await;
+        let mut player = Some(player.unwrap().unwrap());
+        let mut again = None;
+        let row = || {
+            node.file_table()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.key == key)
+        };
+        assert_eq!(row().unwrap().bytes, Bytes::Wanted);
+        assert!(node.may_play(&key).await.unwrap());
+        for step in steps {
+            match step {
+                Close => drop(player.take()),
+                StopWatching if again.is_none() => {
+                    let closed = until(&world.viewer, |_| {
+                        row().is_none_or(|r| r.bytes != Bytes::Wanted)
+                    });
+                    worker::waits("the temporary watch ends", closed).await;
+                }
+                StopWatching => assert!(row().is_some(), "the second player is open"),
+                Reopen => {
+                    let open = worker::waits("open the same film", node.film_when_here(&key));
+                    again = Some(open.await.unwrap().unwrap());
+                }
+                NewList => {
+                    node.let_come(None);
+                    world.write("other.txt", 3);
+                    world.step(Op::Show).await;
+                }
+            }
+            assert_eq!(
+                node.posted_name(&key).await.unwrap().as_deref(),
+                Some("a.txt")
+            );
+            assert!(node.may_play(&key).await.unwrap(), "after {step:?}");
+        }
+        drop(again);
+        node.files_rest().await.unwrap();
+        assert!(node.may_play(&key).await.unwrap());
+        world.write("a.txt", 3);
+        world.step(Op::Show).await;
+        node.lists_read().await.unwrap();
+        assert!(!node.may_play(&key).await.unwrap());
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&node, "viewer").await;
+    }
+}
+
 /// The list that replaced the film has already been read. Nothing more
 /// happens to the folder when the last player closes.
 #[test]
@@ -3403,7 +3493,7 @@ fn what_somebody_asks_for_is_read_first() {
                 .unwrap();
             // What each of them knows of these three.
             let ready = |device: &Device| {
-                let known = device.node.known_shares().unwrap_or_default();
+                let known = device.node.known_shares().unwrap();
                 let known = known
                     .into_iter()
                     .flat_map(|(_, known, ..)| known.files.to_vec());
@@ -3439,6 +3529,11 @@ fn what_somebody_asks_for_is_read_first() {
                 get.await.unwrap();
                 world.viewer.restart().await;
                 world.start_viewer().await;
+                // The wish can reach the sharer before the restart. Its
+                // progress says nothing about the viewer's own list read.
+                let read = world.viewer.node.lists_read();
+                worker::waits("the saved list", read).await.unwrap();
+                assert_eq!(ready(&world.viewer), nothing);
                 world.viewer.knows(&world.sharer);
             }
             let first = [Some(false), Some(false), Some(true)];

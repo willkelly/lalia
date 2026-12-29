@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1886297145;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1306883270;
 
 // Section: executor
 
@@ -1100,12 +1100,12 @@ fn wire__crate__api__files__do_film_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_session_id = <u64>::sse_decode(&mut deserializer);
-            let api_key = <crate::api::FileKeyDto>::sse_decode(&mut deserializer);
+            let api_id = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, ApiError>(
                     (move || async move {
-                        let output_ok = crate::api::files::do_film(api_session_id, api_key).await?;
+                        let output_ok = crate::api::files::do_film(api_session_id, api_id).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2025,6 +2025,37 @@ fn wire__crate__api__voice__do_place_person_impl(
                     api_member_id_hex,
                     api_degrees,
                 )?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__files__do_prepare_film_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "do_prepare_film",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session_id = <u64>::sse_decode(&mut deserializer);
+            let api_key = <crate::api::FileKeyDto>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ApiError>((move || {
+                let output_ok = crate::api::files::do_prepare_film(api_session_id, api_key)?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -3364,16 +3395,15 @@ fn wire__crate__api__do_withdraw_post_impl(
     )
 }
 fn wire__crate__api__files__drop_film_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
     data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
             debug_name: "drop_film",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
         },
         move || {
             let message = unsafe {
@@ -3388,14 +3418,12 @@ fn wire__crate__api__files__drop_film_impl(
             let api_session_id = <u64>::sse_decode(&mut deserializer);
             let api_id = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
-            move |context| {
-                transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>({
-                        crate::api::files::drop_film(api_session_id, api_id);
-                    })?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::files::drop_film(api_session_id, api_id);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
         },
     )
 }
@@ -6013,6 +6041,31 @@ impl SseDecode for crate::api::files::FilmLoadDto {
             waits: var_waits,
             at: var_at,
             to: var_to,
+        };
+    }
+}
+
+impl SseDecode for crate::api::files::FilmOpenDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_outcome = <crate::api::files::FilmOutcomeDto>::sse_decode(deserializer);
+        let mut var_film = <Option<crate::api::files::FilmDto>>::sse_decode(deserializer);
+        return crate::api::files::FilmOpenDto {
+            outcome: var_outcome,
+            film: var_film,
+        };
+    }
+}
+
+impl SseDecode for crate::api::files::FilmOutcomeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::files::FilmOutcomeDto::Ready,
+            1 => crate::api::files::FilmOutcomeDto::Dropped,
+            2 => crate::api::files::FilmOutcomeDto::Stopped,
+            _ => unreachable!("Invalid variant for FilmOutcomeDto: {}", inner),
         };
     }
 }
@@ -9086,138 +9139,137 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__api__folders__do_pick_folder_files_impl(port, ptr, rust_vec_len, data_len)
         }
         52 => wire__crate__api__files__do_picture_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
-        75 => {
+        56 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
+        76 => {
             wire__crate__api__folders__do_show_folder_views_impl(port, ptr, rust_vec_len, data_len)
         }
-        77 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__files__drop_film_impl(port, ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__extension_window__extension_settings_impl(
+        78 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__extension_window__extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        92 => wire__crate__api__extension_window__extension_status_impl(
+        93 => wire__crate__api__extension_window__extension_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        93 => wire__crate__api__extension_window__extensions_available_impl(
+        94 => wire__crate__api__extension_window__extensions_available_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        96 => wire__crate__api__folders__folders_can_dto_default_impl(
+        97 => wire__crate__api__folders__folders_can_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        97 => {
+        98 => {
             wire__crate__api__folders__folders_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        98 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__extension_window__inspect_extension_impl(
+        99 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__extension_window__inspect_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        101 => wire__crate__api__extension_window__install_extension_impl(
+        102 => wire__crate__api__extension_window__install_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => {
+        103 => {
             wire__crate__api__folders__is_in_shared_folder_impl(port, ptr, rust_vec_len, data_len)
         }
-        105 => {
+        106 => {
             wire__crate__api__folders__left_out_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        106 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__extension_window__open_extension_impl(
+        107 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__extension_window__open_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        113 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__extension_window__resume_extension_impl(
+        114 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__extension_window__resume_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        121 => wire__crate__api__extension_window__review_damaged_extension_impl(
+        122 => wire__crate__api__extension_window__review_damaged_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        122 => wire__crate__api__extension_window__review_extension_removal_impl(
+        123 => wire__crate__api__extension_window__review_extension_removal_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        123 => wire__crate__api__extension_window__review_extension_settings_impl(
+        124 => wire__crate__api__extension_window__review_extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        124 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__extension_window__show_extension_pane_impl(
+        125 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__extension_window__show_extension_pane_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        126 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__extension_window__switch_extension_impl(
+        127 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__extension_window__switch_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        133 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -9238,28 +9290,30 @@ fn pde_ffi_dispatcher_sync_impl(
         39 => wire__crate__api__voice__do_leave_voice_impl(ptr, rust_vec_len, data_len),
         48 => wire__crate__api__voice__do_mute_mic_impl(ptr, rust_vec_len, data_len),
         53 => wire__crate__api__voice__do_place_person_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
-        103 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
-        128 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__files__do_prepare_film_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__files__drop_film_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10429,6 +10483,49 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::files::FilmLoadDto>
     for crate::api::files::FilmLoadDto
 {
     fn into_into_dart(self) -> crate::api::files::FilmLoadDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::files::FilmOpenDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.outcome.into_into_dart().into_dart(),
+            self.film.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::files::FilmOpenDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::files::FilmOpenDto>
+    for crate::api::files::FilmOpenDto
+{
+    fn into_into_dart(self) -> crate::api::files::FilmOpenDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::files::FilmOutcomeDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Ready => 0.into_dart(),
+            Self::Dropped => 1.into_dart(),
+            Self::Stopped => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::files::FilmOutcomeDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::files::FilmOutcomeDto>
+    for crate::api::files::FilmOutcomeDto
+{
+    fn into_into_dart(self) -> crate::api::files::FilmOutcomeDto {
         self
     }
 }
@@ -13157,6 +13254,31 @@ impl SseEncode for crate::api::files::FilmLoadDto {
         <bool>::sse_encode(self.waits, serializer);
         <u64>::sse_encode(self.at, serializer);
         <u64>::sse_encode(self.to, serializer);
+    }
+}
+
+impl SseEncode for crate::api::files::FilmOpenDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::files::FilmOutcomeDto>::sse_encode(self.outcome, serializer);
+        <Option<crate::api::files::FilmDto>>::sse_encode(self.film, serializer);
+    }
+}
+
+impl SseEncode for crate::api::files::FilmOutcomeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::files::FilmOutcomeDto::Ready => 0,
+                crate::api::files::FilmOutcomeDto::Dropped => 1,
+                crate::api::files::FilmOutcomeDto::Stopped => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

@@ -25,6 +25,7 @@ pub struct AppCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAction {
     Start,
+    Erase(Vec<Root>),
     Apply {
         root: Root,
         kind: u32,
@@ -38,6 +39,35 @@ pub enum AppValue {
     None,
     Checked(bool),
     Text(String),
+}
+
+impl AppValue {
+    /// Format 1 shares the same reference rule between display and
+    /// cleanup. A longer tuple must never be taken for a target.
+    pub fn read(bytes: &[u8]) -> Option<(Option<Root>, Self)> {
+        use minicbor::{Decoder, data::Type};
+        let mut d = Decoder::new(bytes);
+        let target = if d.datatype().ok()? == Type::Array {
+            if d.array().ok()? != Some(2) || d.probe().array().ok()? != Some(4) {
+                return None;
+            }
+            Some(d.decode().ok()?)
+        } else {
+            None
+        };
+        let kind = d.datatype().ok()?;
+        let value = if kind == Type::Null {
+            d.null().ok()?;
+            Self::None
+        } else if kind == Type::Bool {
+            Self::Checked(d.bool().ok()?)
+        } else if kind == Type::String {
+            Self::Text(d.str().ok()?.to_owned())
+        } else {
+            return None;
+        };
+        (d.position() == bytes.len()).then_some((target, value))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +97,11 @@ impl AppCommand {
     /// Check the final encoding before accepting text. A reference, the
     /// array around it and the text header all share the same byte budget.
     pub fn body(&self) -> Result<Vec<u8>, AppRefuse> {
+        if let AppAction::Erase(ids) = &self.action {
+            return lalia_proto::sync_gate::Erase::new(ids.iter().map(|r| (r.device, r.event)))
+                .map(|_| Vec::new())
+                .ok_or(AppRefuse::Invalid);
+        }
         let AppAction::Apply { target, value, .. } = &self.action else {
             return Ok(Vec::new());
         };
@@ -96,6 +131,7 @@ impl AppCommand {
     fn payload(&self, stamp_ms: i64) -> Result<Vec<u8>, AppRefuse> {
         let (root, kind) = match self.action {
             AppAction::Start => (None, 0),
+            AppAction::Erase(ref ids) => (Some(*ids.first().ok_or(AppRefuse::Invalid)?), 0),
             AppAction::Apply { root, kind, .. } => (Some(root), kind),
         };
         if self.package.len() > 64 {
@@ -105,7 +141,11 @@ impl AppCommand {
         let op = Operation {
             stamp_ms,
             package: &self.package,
-            format: self.format,
+            format: if matches!(self.action, AppAction::Erase(_)) {
+                0
+            } else {
+                self.format
+            },
             kind,
             body: &body,
             root,
@@ -209,7 +249,7 @@ impl FeatureDef for AppFeature {
 
     fn command_target(cmd: &AppCommand) -> CommandTarget {
         match cmd.action {
-            AppAction::Start => CommandTarget::New {
+            AppAction::Start | AppAction::Erase(_) => CommandTarget::New {
                 draft_scope: vec![],
             },
             AppAction::Apply { root, .. } => {
@@ -220,12 +260,18 @@ impl FeatureDef for AppFeature {
 
     fn command_fingerprint(cmd: &AppCommand) -> Result<Vec<u8>, AppRefuse> {
         // The exact fields that will be signed, independent of the clock.
-        cmd.payload(0)
+        let payload = cmd.payload(0)?;
+        if let AppAction::Erase(ids) = &cmd.action {
+            // The encrypted operation names only the first target. Bind
+            // the receipt to every requested hash and its channel.
+            return encode(&(payload, ids)).map_err(|_| AppRefuse::Invalid);
+        }
+        Ok(payload)
     }
 
     fn command_originals(cmd: &AppCommand) -> Vec<Root> {
         match &cmd.action {
-            AppAction::Start => vec![],
+            AppAction::Start | AppAction::Erase(_) => vec![],
             AppAction::Apply { root, target, .. } => std::iter::once(*root)
                 .chain(target.as_deref().copied())
                 .collect(),
@@ -248,7 +294,7 @@ impl FeatureDef for AppFeature {
                     && op.format == cmd.format && op.body.len() <= BODY_LIMIT)
         };
         match (&cmd.action, now, context.originals.as_slice()) {
-            (AppAction::Start, None, []) => {}
+            (AppAction::Start | AppAction::Erase(_), None, []) => {}
             (AppAction::Apply { root, target, .. }, Some(_), [first, rest @ ..])
                 if belongs(first, None)
                     && match (target, rest) {

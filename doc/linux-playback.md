@@ -145,15 +145,59 @@ Audio-only files are not supported.
 The first twelve bytes select an explicit demuxer (EBML, `OggS`, MP4
 with a leading `ftyp` box, or `RIFF` with form type `AVI `).
 No generic container probing or recursive
-decoding is used. Only the first video and first audio track get decoders.
+decoding is used. Only the first video and the chosen sound track get
+decoders. `open` takes an optional `sound` (one-based number), `language`
+and `skip_N: true` for each failed track N. It returns the tracks in
+file order, `sound` if one was linked, and `audio` for the output device.
+If a decoder fails, the `sound` error gives the failed number, both in
+an `open` refusal and in a later event. In either case the app can
+open a fresh stream without that track. See `design/subtitles.md` 4.2.
 They share a multiqueue so one can grow while the other waits for data.
-If a compressed track fills the 10 MiB queue during preroll, opening
-fails with `unsupported` or a seek fails with `playback`. The log reports
-this condition and GStreamer error domains and codes without file names.
+Normally each queue takes five buffers. Its byte limit is 64 MiB, enough
+for four seconds at 120 Mbit/s with room for key frames. The last packet
+can take the queue past the limit. During an accurate seek the decoder
+may still be working from an earlier key frame. Let it drain the queue.
+
+Opening or seeking fails with `apart` only if the full track's sink has
+prerolled and the other track has run out of input without prerolling.
+A serialized event after the other track's last packet distinguishes
+that case from a packet still being decoded. The log reports this
+condition and GStreamer error domains and codes without file names.
 Video dimensions must be present and within bounds on the
-encoded track, the decoded output and the RGBA texture. These checks
+encoded track, the decoded output and the mapped planes. These checks
 do not cap internal codec allocations: coded dimensions may differ from
 container metadata.
+
+### Drawing films and shared screens
+
+The film appsink receives the decoder's native picture. A watched screen
+can supply packed I420 through `lalia_take_frame`; the original feed
+accessor supplies RGBA to older runners. The Linux texture keeps the
+latest picture and uploads it only when Flutter asks for a draw. Clearing
+or replacing the source invalidates a draw already in progress.
+
+The shader converts I420, NV12, I420 10-bit and P010 using the picture's
+colour matrix, range and chroma location. For PQ and HLG it preserves the
+transfer function and primaries, as `videoconvert` does by default. HDR
+tone mapping is a separate, future step.
+
+The streaming thread passes these samples through unchanged. It converts
+other formats, unsupported colour matrices and interlaced pictures to
+RGBA before handing them to the window. The appsink has already waited
+for the clock, so this conversion can make the picture late relative to
+the sound. On the Linux builder a 3840 × 2160 frame took up to 29.7 ms
+in the synthetic 4:2:2, 4:4:4 and 12-bit checks (one frame at 24 fps is
+41.7 ms). This is a measurement of conversion alone, not a timing bound.
+
+If GL cannot draw planes, the raster thread converts the current picture
+so that even a paused film can be seen. The film's streaming thread then
+converts subsequent pictures, including after seeks. A new film tries
+planes again. Losing the GL context itself can leave the picture dark
+until it is reopened.
+
+The `drawing` suite runs the texture and dimension checks and reads
+back synthetic bars under llvmpipe. It needs no physical GPU or display.
+Hardware measurements with `tool/gpu-baseline.py` are separate.
 
 ### Speed without a change of pitch
 
@@ -203,8 +247,7 @@ peer's video now also reaches the selected FFmpeg parsers. A decoder
 bug could crash the app or run code with access to the user's files and
 keys. The fixed module and track lists, dimension checks and two-thread
 limit for FFmpeg video reduce resource use but do not isolate the player.
-The current path hands a mapped frame to the
-texture and copies rows only when the stride requires packing.
+The texture holds a read mapping until the frame is uploaded or replaced.
 
 An isolated decoder would need the verified descriptor, restricted
 access to audio and plugins, and a channel for targets, events and
@@ -233,9 +276,14 @@ channels use the standard method codec and maps. Use positive, unique
 integer `player` IDs and nonnegative integer `revision`s. Unknown fields
 are ignored and unknown methods return not implemented.
 
-* `open {player, revision, path, stamp?}` returns `{texture, width, height,
-  duration_ms, audio}` after the first decoded frame, paused. `audio` is
-  `available`, `silent` (no output device), `none` (no track), or unknown
+* `open {player, revision, path, stamp?, sound?, language?, skip_N?}` (or
+  `session, film, size` in place of `path, stamp`) returns `{texture, width,
+  height, duration_ms, audio, tracks, sound?}` after the first decoded frame,
+  paused. `tracks` is the count (0 to 100). For each number N starting at
+  one the answer also has fields prefixed by `track_N_`: `playable`, `default`,
+  `commentary` and, where known, `format`, `language`, `name`, `title` and
+  `channels`. `audio` is `available`, `silent` (no output device),
+  `none` (no playable track), or unknown
   if absent or unrecognized. At most two players
   can be open or opening. Remove the `Texture` when its player closes:
   texture slots are reusable, not player identities.
@@ -257,9 +305,11 @@ are ignored and unknown methods return not implemented.
   closes all players. An open without a listener fails with `closed`.
 
 Method errors use `PlatformException.code`: `invalid`, `busy`, `closed`,
-`unreadable`, `unsupported`, `decoder`, `package` or `playback`. If the format of a
-track is the reason, `details` names it. Events carry `player`,
-`revision` and `event`. A terminal `error` carries `kind: playback`.
+`unreadable`, `unsupported`, `decoder`, `package`, `sound`, `apart`, `asleep` or
+`playback`. For `sound`, `details` is the track number. For an unsupported
+format it names the format. Events carry `player`, `revision` and `event`.
+A terminal `error` carries `kind`: `playback`, `sound`, `apart` or `asleep`.
+For `sound` it also carries the failed track number in `sound`.
 `aligned`, `position`, `stalled`, `resumed`, `slow` and `ended` carry
 `position_ms`, `at_us`, `rate_milli` and `playing`. `slow` says that this
 computer cannot keep up with the sound at this speed; the player goes on,
@@ -324,7 +374,9 @@ the feature `test-support`. Two apps in one network run on a private
 display and sound server; the film, the friend and I have tones of their
 own. It checks that the film has one output before and after the handover to the
 call, with less than a second of silence between, that its clock never goes
-back there, that with echo removal switched on (it is off at first) the
+back there, that a change of sound keeps the place and mute setting and
+only the new tone is heard after unmuting and leaving the call,
+that with echo removal switched on (it is off at first) the
 friend does not hear it from my microphone, and that the signal for sleep
 ends the film. The call goes on then, as it looks at the clocks instead,
 and the computer of the check does not sleep. It does not show how well a

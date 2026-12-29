@@ -9,6 +9,7 @@ use lalia_contract::{ChatStatus, FeatureDef, WindowPage, WindowPart};
 pub struct WindowSource {
     source: Source,
     trust: Arc<Trust>,
+    config: Config,
 }
 
 pub enum Windows<'a> {
@@ -23,6 +24,8 @@ pub struct Snapshot<'a> {
     db: &'a Connection,
     of: &'a Source,
     trust: &'a Trust,
+    config: Config,
+    saved_roster: Option<Box<Trust>>,
     chat: AudienceId,
     version: u32,
 }
@@ -32,6 +35,7 @@ impl CoreStore {
         Ok(WindowSource {
             source: self.read_source(self.sync.config.network)?,
             trust: self.sync()?.shared_trust(),
+            config: self.sync.config,
         })
     }
 }
@@ -55,6 +59,8 @@ impl WindowSource {
                     db: &tx,
                     of,
                     trust: &self.trust,
+                    config: self.config,
+                    saved_roster: None,
                     chat,
                     version,
                 }),
@@ -223,6 +229,37 @@ impl Snapshot<'_> {
 
     pub fn winner(&self, device: DeviceId, event: EventId) -> Result<Option<EntryHash>> {
         records::winner_id(self.db, self.chat, device, event)
+    }
+
+    /// Use the writer's decision in this transaction. The roster when the
+    /// window was requested may predate the first listing of the device.
+    /// A protected winner with this exact hash remains readable.
+    pub fn erased(&mut self, id: lalia_proto::app::Root) -> Result<bool> {
+        if id.audience != self.chat
+            || !self
+                .db
+                .prepare(
+                    "SELECT 1 FROM sync_erased WHERE a=(SELECT short FROM names WHERE id=?)
+                 AND device=(SELECT short FROM names WHERE id=?) AND event=?",
+                )?
+                .exists(params![
+                    self.chat.as_bytes(),
+                    id.device.as_bytes(),
+                    id.event.as_bytes()
+                ])?
+        {
+            return Ok(false);
+        }
+        let trust = match &self.saved_roster {
+            Some(trust) => trust,
+            None => self
+                .saved_roster
+                .insert(Box::new(State::saved_roster(self.db, self.config)?)),
+        };
+        Ok(
+            erase::erased_by_owner(self.db, trust, self.chat, id.device, id.event)?
+                && self.winner(id.device, id.event)? != Some(id.hash),
+        )
     }
 
     /// As in `Read::verified`, check the saved commitment and metadata.

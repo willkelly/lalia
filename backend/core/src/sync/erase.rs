@@ -42,26 +42,36 @@ impl State {
         d: DeviceId,
         e: EventId,
     ) -> Result<bool> {
-        let roster = self.trust.roster();
-        let Some(owner) = roster
-            .device_owner(d)
-            .filter(|_| !roster.is_bridge_device(d))
-        else {
-            return Ok(false);
-        };
-        Ok(db
-            .prepare(
-                "SELECT 1 FROM sync_erased WHERE a=(SELECT short FROM names WHERE id=?)
+        erased_by_owner(db, &self.trust, a, d, e)
+    }
+}
+
+pub(super) fn erased_by_owner(
+    db: &Connection,
+    trust: &Trust,
+    a: AudienceId,
+    d: DeviceId,
+    e: EventId,
+) -> Result<bool> {
+    let roster = trust.roster();
+    let Some(owner) = roster
+        .device_owner(d)
+        .filter(|_| !roster.is_bridge_device(d))
+    else {
+        return Ok(false);
+    };
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM sync_erased WHERE a=(SELECT short FROM names WHERE id=?)
             AND device=(SELECT short FROM names WHERE id=?) AND event=?
             AND member=(SELECT short FROM names WHERE id=?)",
-            )?
-            .exists(params![
-                a.as_bytes(),
-                d.as_bytes(),
-                e.as_bytes(),
-                owner.as_bytes()
-            ])?)
-    }
+        )?
+        .exists(params![
+            a.as_bytes(),
+            d.as_bytes(),
+            e.as_bytes(),
+            owner.as_bytes()
+        ])?)
 }
 
 impl Batch<'_, '_> {
@@ -204,6 +214,10 @@ impl Batch<'_, '_> {
 
     pub(super) fn withdraw_erased(&mut self, changes: &mut Changes) -> Result<()> {
         for (a, mut names) in std::mem::take(&mut self.pending.names) {
+            // A reference can arrive before the original. Even with no
+            // row to remove, a reader must stop waiting for that original.
+            changes.capture(self.tx, a)?;
+            changes.removed_row(a);
             let upgrading = self
                 .read()
                 .job(JobKind::InspectErases, None, None)?

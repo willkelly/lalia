@@ -1,169 +1,167 @@
 #include "video_texture.h"
 
-#include <gst/video/video.h>
+#include <dlfcn.h>
+#include <epoxy/gl.h>
 
-#include <cstring>
+#include <mutex>
 #include <utility>
 
-struct _VideoTexture {
-  FlPixelBufferTexture parent_instance;
-  GMutex mutex;
-  GstVideoFrame pending;
-  bool clear;
+#include "video_draw.h"
+
+namespace {
+using Take = decltype(&lalia_take_frame);
+
+// Do not extend the fixed-size LaliaFeed table. Ask the library which
+// supplied it for the optional plane accessor; old cores give us RGBA.
+Take accessor(const LaliaFeed* feed) {
+  Dl_info info{};
+  if (!dladdr(reinterpret_cast<void*>(feed->take), &info)) return nullptr;
+  void* core = dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD);
+  if (!core) return nullptr;
+  auto take = reinterpret_cast<Take>(dlsym(core, "lalia_take_frame"));
+  dlclose(core);
+  return take;
+}
+
+struct Slot {
+  std::mutex mutex;
+  std::unique_ptr<video::Frame> pending;
+  std::shared_ptr<const LaliaFeed> feed;
+  Take take = nullptr;
+  bool clear = true;
+  uint64_t generation = 0;
+  uint64_t drawn_generation = 0;  // raster thread only
+  video::Draw draw;  // raster thread only
 #if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-  GstClockTime pending_pts;
-  GstClockTime displayed_pts;
-  gint64 copied_at_us;
+  DisplayedFrame displayed{GST_CLOCK_TIME_NONE, 0, 0};
 #endif
 
-  // Only the render thread replaces the pixels returned to Flutter.
-  GstVideoFrame displayed;
-  uint8_t* packed;
-  gsize capacity;
+  bool populate() {
+    std::unique_lock lock(mutex);
+    auto frame = std::move(pending);
+    const bool reset = std::exchange(clear, false);
+    auto source = feed;
+    const auto current = generation;
+    const auto planes = take;
+    lock.unlock();
+    if (current != drawn_generation) {
+      draw.new_source();
+      drawn_generation = current;
+    }
+    if (source) {
+      LaliaFrame next{};
+      if (planes ? planes(source.get(), &next)
+                 : source->take(source.get(), &next.picture)) {
+        if (!planes)
+          next.length = size_t(next.picture.width) * next.picture.height * 4;
+        frame = std::make_unique<video::Frame>();
+        if (!frame->take(next, source->drop)) {
+          draw.upload(nullptr);
+          return false;
+        }
+      }
+    }
+    const bool changed = frame || reset;
+    if (changed && !draw.upload(frame.get())) {
+      draw.upload(nullptr);
+      return false;
+    }
+    lock.lock();
+    // Clear or reuse raced a draw. Never return the previous source's
+    // pixels for a newly opened slot, even when the next sample is pending.
+    if (current != generation) {
+      lock.unlock();
+      return draw.upload(nullptr);
+    }
+    if (!changed) return draw.available();
+#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
+    displayed.pts = frame ? frame->pts : GST_CLOCK_TIME_NONE;
+    displayed.copied_at_us = frame ? g_get_monotonic_time() : 0;
+    if (frame) ++displayed.uploads;
+    if (draw.used_planes) ++displayed.plane_draws;
+#endif
+    return true;
+  }
+};
+}  // namespace
+
+struct _VideoTexture {
+  FlTextureGL parent_instance;
+  Slot* slot;
 };
 
-G_DEFINE_TYPE(VideoTexture, video_texture, fl_pixel_buffer_texture_get_type())
+G_DEFINE_TYPE(VideoTexture, video_texture, fl_texture_gl_get_type())
 
-static gboolean copy_pixels(FlPixelBufferTexture* base, const uint8_t** buffer,
-                            uint32_t* width, uint32_t* height, GError**) {
-  auto* self = LALIA_VIDEO_TEXTURE(base);
-  g_mutex_lock(&self->mutex);
-  GstVideoFrame next = std::exchange(self->pending, GstVideoFrame{});
-  const bool clear = std::exchange(self->clear, false);
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-  const auto pts = self->pending_pts;
-  if (clear) {
-    self->displayed_pts = GST_CLOCK_TIME_NONE;
-    self->copied_at_us = 0;
+static gboolean populate(FlTextureGL* base, uint32_t* target, uint32_t* name,
+                         uint32_t* width, uint32_t* height, GError** error) {
+  auto& slot = *LALIA_VIDEO_TEXTURE(base)->slot;
+  if (!slot.populate()) {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "Could not upload the video frame");
+    return FALSE;
   }
-#endif
-  g_mutex_unlock(&self->mutex);
-
-  auto& frame = self->displayed;
-  if (next.buffer || clear) {
-    if (frame.buffer) gst_video_frame_unmap(&frame);
-    frame = next;
-  }
-  if (!frame.buffer) {
-    static constexpr uint8_t transparent[4] = {};
-    *buffer = transparent;
-    *width = *height = 1;
-    return TRUE;
-  }
-
-  *width = GST_VIDEO_FRAME_WIDTH(&frame);
-  *height = GST_VIDEO_FRAME_HEIGHT(&frame);
-  const auto* data = static_cast<const uint8_t*>(frame.data[0]);
-  const gsize stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-  const gsize row = *width * 4;
-  if (stride != row && next.buffer) {
-    const gsize size = row * *height;
-    if (size > self->capacity) {
-      self->packed = static_cast<uint8_t*>(g_realloc(self->packed, size));
-      self->capacity = size;
-    }
-    for (gsize y = 0; y < *height; ++y)
-      std::memcpy(self->packed + y * row, data + y * stride, row);
-  }
-  *buffer = stride == row ? data : self->packed;
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-  if (next.buffer) {
-    g_mutex_lock(&self->mutex);
-    self->displayed_pts = pts;
-    self->copied_at_us = g_get_monotonic_time();
-    g_mutex_unlock(&self->mutex);
-  }
-#endif
+  *target = GL_TEXTURE_2D;
+  *name = slot.draw.output;
+  *width = slot.draw.width;
+  *height = slot.draw.height;
   return TRUE;
 }
 
 static void video_texture_finalize(GObject* object) {
-  auto* self = LALIA_VIDEO_TEXTURE(object);
-  if (self->pending.buffer) gst_video_frame_unmap(&self->pending);
-  if (self->displayed.buffer) gst_video_frame_unmap(&self->displayed);
-  g_free(self->packed);
-  g_mutex_clear(&self->mutex);
+  delete LALIA_VIDEO_TEXTURE(object)->slot;
   G_OBJECT_CLASS(video_texture_parent_class)->finalize(object);
 }
 
 static void video_texture_class_init(VideoTextureClass* klass) {
-  FL_PIXEL_BUFFER_TEXTURE_CLASS(klass)->copy_pixels = copy_pixels;
+  FL_TEXTURE_GL_CLASS(klass)->populate = populate;
   G_OBJECT_CLASS(klass)->finalize = video_texture_finalize;
 }
 
-static void video_texture_init(VideoTexture* self) {
-  g_mutex_init(&self->mutex);
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-  self->displayed_pts = GST_CLOCK_TIME_NONE;
-#endif
-}
-
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-DisplayedFrame video_texture_displayed(VideoTexture* texture) {
-  g_mutex_lock(&texture->mutex);
-  const DisplayedFrame frame{texture->displayed_pts, texture->copied_at_us,
-                             g_get_monotonic_time()};
-  g_mutex_unlock(&texture->mutex);
-  return frame;
-}
-#endif
+static void video_texture_init(VideoTexture* self) { self->slot = new Slot; }
 
 VideoTexture* video_texture_new() {
   return LALIA_VIDEO_TEXTURE(g_object_new(video_texture_get_type(), nullptr));
 }
 
-void video_texture_clear(VideoTexture* texture) {
-  g_mutex_lock(&texture->mutex);
-  auto old = std::exchange(texture->pending, GstVideoFrame{});
-  texture->clear = true;
-  g_mutex_unlock(&texture->mutex);
-  if (old.buffer) gst_video_frame_unmap(&old);
+void video_texture_feed(VideoTexture* texture, const LaliaFeed* feed) {
+  auto& slot = *texture->slot;
+  std::shared_ptr<const LaliaFeed> next;
+  if (feed) next.reset(feed, feed->release);
+  const auto take = feed ? accessor(feed) : nullptr;
+  std::lock_guard lock(slot.mutex);
+  next.swap(slot.feed);
+  ++slot.generation;
+  slot.take = take;
+  slot.clear = true;
 }
 
-bool video_texture_push(VideoTexture* texture, GstSample* sample) {
-  if (!texture || !sample) return false;
-  GstCaps* caps = gst_sample_get_caps(sample);
-  GstBuffer* buffer = gst_sample_get_buffer(sample);
-  GstVideoInfo info;
-  if (!buffer || !caps || !gst_caps_is_fixed(caps) ||
-      !gst_video_info_from_caps(&info, caps) ||
-      GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_RGBA || info.width < 1 ||
-      info.width > 4096 || info.height < 1 || info.height > 4096)
-    return false;
-  const auto* meta = gst_buffer_get_video_meta(buffer);
-  if (meta && (meta->format != GST_VIDEO_FORMAT_RGBA || meta->n_planes != 1 ||
-               meta->width != static_cast<guint>(info.width) ||
-               meta->height != static_cast<guint>(info.height)))
-    return false;
+void video_texture_clear(VideoTexture* texture) {
+  auto& slot = *texture->slot;
+  std::unique_ptr<video::Frame> old;
+  std::lock_guard lock(slot.mutex);
+  old.swap(slot.pending);
+  ++slot.generation;
+  slot.clear = true;
+}
 
-  // A read mapping owns a buffer reference and respects per-buffer video meta.
-  GstVideoFrame frame{};
-  if (!gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ)) return false;
-  const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-  const int row = info.width * 4;
-  const auto& map = frame.map[0];
-  const auto offset = reinterpret_cast<uintptr_t>(frame.data[0]) -
-                      reinterpret_cast<uintptr_t>(map.data);
-  if (stride < row || !map.data || offset > map.size ||
-      static_cast<uint64_t>(stride) * (info.height - 1) + row >
-          map.size - offset) {
-    gst_video_frame_unmap(&frame);
-    return false;
-  }
-
-  g_mutex_lock(&texture->mutex);
-  texture->clear = false;
-  std::swap(texture->pending, frame);
-#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
-  // Position queries use stream time, not the container's timestamp origin.
-  const auto* segment = gst_sample_get_segment(sample);
-  texture->pending_pts =
-      segment && segment->format == GST_FORMAT_TIME
-          ? gst_segment_to_stream_time(segment, GST_FORMAT_TIME,
-                                       GST_BUFFER_PTS(buffer))
-          : GST_CLOCK_TIME_NONE;
-#endif
-  g_mutex_unlock(&texture->mutex);
-  if (frame.buffer) gst_video_frame_unmap(&frame);
+bool video_texture_push(VideoTexture* texture, GstSample* sample,
+                        const std::shared_ptr<video::FilmFrames>& film) {
+  auto frame = std::make_unique<video::Frame>();
+  if (!texture || !frame->map(sample)) return false;
+  frame->film = film;
+  auto& slot = *texture->slot;
+  std::lock_guard lock(slot.mutex);
+  frame.swap(slot.pending);
+  slot.clear = false;
   return true;
 }
+
+#if defined(LALIA_WATCH_CHECK) || defined(LALIA_PLAYER_CHECK)
+DisplayedFrame video_texture_displayed(VideoTexture* texture) {
+  auto& slot = *texture->slot;
+  std::lock_guard lock(slot.mutex);
+  auto frame = slot.displayed;
+  frame.read_at_us = g_get_monotonic_time();
+  return frame;
+}
+#endif

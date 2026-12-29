@@ -144,6 +144,7 @@ impl Batch<'_, '_> {
         self.waiters(
             a,
             signer,
+            None,
             "SELECT peer FROM sync_wait WHERE a=? AND signer=? AND peer>? ORDER BY peer LIMIT 1000",
             |peer| {
                 let n = match generation {
@@ -174,22 +175,27 @@ impl Batch<'_, '_> {
         through: i64,
         clean: bool,
     ) -> Result<()> {
-        let sql = if clean {
-            "DELETE FROM sync_wait WHERE a=?1 AND signer=?2 AND peer=?3 AND observed<=?4 AND (restart IS NULL OR restart<=?4)"
+        // A walk can finish after more room was announced. Filter those
+        // waits before taking the write lock, even if none can be cleared.
+        let (select, sql) = if clean {
+            (
+                "SELECT signer FROM sync_wait WHERE a=? AND peer=? AND signer>?
+                 AND observed<=?4 AND (restart IS NULL OR restart<=?4) ORDER BY signer LIMIT 1000",
+                "DELETE FROM sync_wait WHERE a=?1 AND signer=?2 AND peer=?3 AND observed<=?4 AND (restart IS NULL OR restart<=?4)",
+            )
         } else {
-            "UPDATE sync_wait SET restart=NULL WHERE a=?1 AND signer=?2 AND peer=?3 AND restart<=?4"
+            (
+                "SELECT signer FROM sync_wait WHERE a=? AND peer=? AND signer>?
+                 AND restart<=?4 ORDER BY signer LIMIT 1000",
+                "UPDATE sync_wait SET restart=NULL WHERE a=?1 AND signer=?2 AND peer=?3 AND restart<=?4",
+            )
         };
         let mut change = self.tx.prepare(sql)?;
         let mut removed = false;
-        self.waiters(
-            a,
-            peer,
-            "SELECT signer FROM sync_wait WHERE a=? AND peer=? AND signer>? ORDER BY signer LIMIT 1000",
-            |signer| {
-                removed |= change.execute(params![a.as_bytes(), signer, peer.as_bytes(), through])? > 0;
-                Ok(())
-            },
-        )?;
+        self.waiters(a, peer, Some(through), select, |signer| {
+            removed |= change.execute(params![a.as_bytes(), signer, peer.as_bytes(), through])? > 0;
+            Ok(())
+        })?;
         if clean && removed {
             self.pending.channels_changed |= !self.read().waiting_from(a, peer)?;
         }
@@ -200,17 +206,20 @@ impl Batch<'_, '_> {
         &self,
         a: AudienceId,
         device: DeviceId,
+        through: Option<i64>,
         sql: &'static str,
         mut change: impl FnMut(&[u8; 32]) -> Result<()>,
     ) -> Result<()> {
         let mut stmt = self.tx.prepare(sql)?;
         let mut after = Vec::new();
         loop {
-            let rows = stmt
-                .query_map(params![a.as_bytes(), device.as_bytes(), after], |r| {
-                    r.get::<_, [u8; 32]>(0)
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let id = |r: &rusqlite::Row<'_>| r.get::<_, [u8; 32]>(0);
+            let rows = if let Some(n) = through {
+                stmt.query_map(params![a.as_bytes(), device.as_bytes(), after, n], id)?
+            } else {
+                stmt.query_map(params![a.as_bytes(), device.as_bytes(), after], id)?
+            }
+            .collect::<rusqlite::Result<Vec<_>>>()?;
             let Some(last) = rows.last() else {
                 return Ok(());
             };

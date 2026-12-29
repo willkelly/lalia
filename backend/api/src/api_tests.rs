@@ -609,7 +609,8 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_want_file", said(wait(do_want_file(sid, key(), None)))),
         ("do_cancel_file", said(do_cancel_file(sid, key()))),
         ("do_file_name", said(rt.block_on(do_file_name(sid, key())))),
-        ("do_film", said(rt.block_on(do_film(sid, key())))),
+        ("do_prepare_film", said(do_prepare_film(sid, key()))),
+        ("do_film", said(rt.block_on(do_film(sid, 1)))),
         ("do_file_room", said(do_file_room(sid))),
         ("do_set_file_limit", said(do_set_file_limit(sid, None))),
         (

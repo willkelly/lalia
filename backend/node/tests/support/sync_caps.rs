@@ -205,6 +205,9 @@ impl Boundary {
 }
 
 fn fill(t: &mut Trace, limits: Limits, n: u64, count: bool) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     let dir = tempfile::tempdir().unwrap();
     let mut s = Boundary::start(&dir, limits);
     let a = s.peer.audience;
@@ -227,10 +230,38 @@ fn fill(t: &mut Trace, limits: Limits, n: u64, count: bool) {
     assert!(s.history.seen.rows[&posts[0].id()].damaged);
     s = s.receive(t, &posts[0], true);
     assert!(!s.history.seen.rows[&posts[0].id()].damaged);
+    let peer = s.peer;
+    let cut = s.history.seen.high[&a];
+    let through = s.history.seen.generation;
     s = s.release(t, &posts[..1]);
     assert_eq!(s.state(slot), "below");
     s = s.receive(t, &next, true);
-    s.apply(t, Step::Reopen).finish();
+    s = s.apply(t, Step::Reopen);
+
+    // Room opened after the walk started. Once its proof is queued,
+    // repeating the completion must leave the later restart alone and
+    // must not report a commit to a writer waiting for disk space.
+    let key = (a, seed_dev(2), peer.peer);
+    let wait = s.history.seen.waiting[&key];
+    assert!(wait.observed <= through && wait.restart.unwrap() > through);
+    s = s.apply(t, Step::Complete(peer, cut, Some(through)));
+    let counter = Arc::new(AtomicUsize::new(0));
+    s.store.set_fault(StoreFault::CommitHook {
+        fail_at: None,
+        counter: counter.clone(),
+    });
+    s = s.apply(t, Step::Complete(peer, cut, Some(through)));
+    assert_eq!(s.history.seen.waiting[&key], wait);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+    s = s.apply(t, Step::Restart(a, peer.peer));
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    s = s.apply(t, Step::Restart(a, peer.peer));
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    let now = s.history.seen.generation;
+    s = s.apply(t, Step::Complete(peer, cut, Some(now)));
+    assert!(!s.history.seen.waiting.contains_key(&key));
+    assert_eq!(counter.load(Ordering::SeqCst), 2);
+    s.finish();
 }
 
 fn reclassify(t: &mut Trace, at_limit: bool) {

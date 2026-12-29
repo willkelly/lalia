@@ -1,0 +1,36 @@
+#!/bin/bash
+# CPU-only checks in the runner's pinned shell. The offscreen probe runs
+# separately, with llvmpipe for correctness or on hardware in a quiet slot.
+set -eu
+engine=${1:?Flutter linux-x64-release engine folder}
+desktop=${2:?desktop Guix profile}
+out=${3:?private build folder}
+mkdir -p "$out/plugins"
+export PKG_CONFIG_PATH="$desktop/lib/pkgconfig:$desktop/share/pkgconfig"
+base=$(pkg-config --cflags --libs gstreamer-video-1.0 gstreamer-app-1.0)
+desktop_flags=$(pkg-config --cflags --libs gtk+-3.0 epoxy fontconfig gstreamer-pbutils-1.0 gstreamer-tag-1.0)
+flags=(-std=c++17 -Wall -Werror -O3 -DNDEBUG -I"$engine" -Ibackend/voice)
+flutter=(-L"$engine" -Wl,-rpath,"$engine" -lflutter_linux_gtk -ldl)
+runner=app/linux/runner
+for mode in LALIA_MEDIA LALIA_WATCH_CHECK LALIA_PLAYER_CHECK; do
+    g++ "${flags[@]}" -D"$mode" -fsyntax-only app/player/player.cc \
+        "$runner"/{player_channel,picture_channel,video_texture}.cc \
+        $base $desktop_flags
+done
+g++ "${flags[@]}" "$runner"/video_frame{,_test}.cc $base -o "$out/video_frame_check"
+g++ "${flags[@]}" -DLALIA_PLAYER_CHECK "$runner"/video_{texture_test,texture,frame}.cc \
+    "${flutter[@]}" $base $desktop_flags -o "$out/video_texture_check"
+g++ "${flags[@]}" -DLALIA_PLAYER_CHECK "$runner"/video_{probe,texture,draw,frame}.cc \
+    "${flutter[@]}" $base $desktop_flags -o "$out/video_probe"
+for name in coreelements app videoconvertscale; do
+    plugin="$desktop/lib/gstreamer-1.0/libgst$name.so"
+    test -f "$plugin"
+    ln -sfn "$plugin" "$out/plugins/"
+done
+export GST_PLUGIN_SYSTEM_PATH_1_0="$out/plugins" GST_PLUGIN_PATH_1_0=
+export GST_REGISTRY_1_0="$out/check.registry" GST_REGISTRY_FORK=no G_DEBUG=fatal-warnings
+"$out/video_frame_check"
+echo '# pass 1'
+"$out/video_texture_check"
+echo '# pass 1'
+python3 -B tool/gpu-baseline.py --help >/dev/null

@@ -331,14 +331,14 @@ def fixture(path, audio, frames, *, black_intro=False, wave="silence"):
     generate(path, pipeline)
 
 
-def skewed_fixture(path):
-    # More than 10 MiB of compressed video before the first audio sample.
-    # A paused video sink cannot drain the queue to let audio preroll.
+def skewed_fixture(path, fps):
+    # Matroska fills a gap longer than three seconds. Keep it at 2.5 s
+    # and vary the bytes before the first sound: over 10 and over 64 MiB.
     generate(path, [
         "gst-launch-1.0", "-q", "webmmux", "name=mux", "!", "filesink", f"location={path}",
-        "videotestsrc", "num-buffers=75", "pattern=snow", "!",
-        "video/x-raw,framerate=25/1,width=1280,height=720",
-        "!", "vp8enc", "deadline=1", "target-bitrate=90000000", "threads=2",
+        "videotestsrc", f"num-buffers={fps * 3}", "pattern=snow", "!",
+        f"video/x-raw,framerate={fps}/1,width=1280,height=720",
+        "!", "vp8enc", "deadline=1", f"target-bitrate={fps * 3600000}", "threads=2",
         "!", "queue", "!", "mux.",
         "audiotestsrc", "timestamp-offset=2500000000", "wave=silence", "samplesperbuffer=480",
         "num-buffers=50", "!", "audio/x-raw,rate=48000", "!", "vorbisenc", "!", "queue", "!", "mux.",
@@ -365,6 +365,42 @@ def sound_fixture(root, *codecs):
         "-map", "0", *(["-map", "1"] * len(codecs)), "-c:v", "libx264", "-threads", "2",
         *(part for track, codec in enumerate(codecs) for part in (f"-c:a:{track}", codec)), str(path),
     ])
+    return path.name
+
+
+def track_fixture(root, extension, *, uhd=False):
+    path = root / ("uhd.mp4" if uhd else f"tracks.{extension}")
+    seconds = 2 if uhd else 4
+    video = f"smptebars=size=160x90:rate=25:duration={seconds}"
+    options = []
+    if uhd:
+        # Put a large key frame before all three sound tracks. Only the
+        # first picture needs noise; B frames give it an earlier DTS.
+        video = (f"color=blue:size=3840x2160:rate=8:duration={seconds},"
+                 "noise=c0s=100:c0f=t+u:all_seed=67:enable='eq(n,0)'")
+        options = ["-preset", "ultrafast", "-bf", "2", "-sc_threshold", "0", "-qp", "16"]
+    generate(path, [
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-filter_threads", "1",
+        "-f", "lavfi", "-i", video,
+        *(arg for hz in (440, 660, 880) for arg in
+          ("-f", "lavfi", "-i", f"sine=frequency={hz}:sample_rate=48000:duration={seconds}")),
+        "-map", "0", "-map", "1", "-map", "2", "-map", "3",
+        "-c:v", "libx264", "-threads", "2", *options,
+        "-c:a:0", "aac", "-c:a:1", "ac3", "-c:a:2", "eac3",
+        "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=Commentary",
+        "-metadata:s:a:1", "language=fra", "-metadata:s:a:2", "language=jpn",
+        "-disposition:a:0", "0", "-disposition:a:1", "default",
+        "-disposition:a:2", "0", str(path),
+    ])
+    if uhd:
+        probe = subprocess.check_output([
+            "ffprobe", "-v", "error", "-show_entries", "packet=stream_index,size,flags",
+            "-read_intervals", "%+#1", "-of", "json", str(path),
+        ])
+        first, = json.loads(probe)["packets"]
+        if (first["stream_index"] != 0 or "K" not in first["flags"] or
+                not 2 * 1024**2 < int(first["size"]) < 16 * 1024**2):
+            raise RuntimeError(f"expected a large video key frame first: {first}")
     return path.name
 
 
@@ -851,8 +887,13 @@ def main(bundle, watch, *, media=(), stream=False):
                                  *(p.name for p in codec_fixtures(Path(scratch))),
                                  sound_fixture(Path(scratch), "alac", "aac")]),
                              LALIA_REFUSED_SOUND=sound_fixture(Path(scratch), "alac"),
+                             LALIA_TRACKS="\n".join([
+                                 track_fixture(Path(scratch), "mkv"),
+                                 track_fixture(Path(scratch), "mp4"),
+                                 track_fixture(Path(scratch), "mp4", uhd=True)]),
                              LALIA_REFUSED=refused_fixture(Path(scratch)),
-                             LALIA_SKEW_FIXTURE=skewed_fixture(Path(scratch) / "skew"))
+                             LALIA_LATE_SOUND=skewed_fixture(Path(scratch) / "late", 25),
+                             LALIA_SKEW_FIXTURE=skewed_fixture(Path(scratch) / "skew", 100))
                 silent = dict(env, LALIA_EXPECT_AUDIO="silent")
                 unclear = []
                 for name, audio, frames, run_env in (

@@ -1,8 +1,9 @@
-// The Linux player's own paused RGBA picture, before Flutter. Only
+// The Linux player's paused picture via its software converter. Only
 // coreelements, isomp4, libav, videoconvertscale and app are needed.
 #include <gst/video/video.h>
 
 #include "../../linux/runner/media_bus.h"
+#include "../../linux/runner/video_frame.h"
 #include "../../player/player.h"
 #include "Bars.h"
 
@@ -15,19 +16,20 @@ struct Screen final : PlayerScreen {
   int64_t id() override { return 1; }
   bool show(GstSample* sample) override {
     if (!sample) return true;
-    GstVideoInfo info;
-    GstVideoFrame frame{};
-    if (!gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
-        GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_RGBA ||
-        info.width != 512 || info.height != 256 ||
-        !gst_video_frame_map(&frame, &info, gst_sample_get_buffer(sample), GST_MAP_READ))
+    video::Frame source;
+    if (!source.map(sample)) return false;
+    auto rgba = source.rgba();
+    if (!rgba) return false;
+    const auto& frame = rgba->pixels;
+    const auto& info = frame.info;
+    if (GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_RGBA ||
+        info.width != 512 || info.height != 256)
       return false;
     const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
     if (stride >= 4 * info.width) {
       std::printf("screen=%s\n", gst_video_format_to_string(GST_VIDEO_INFO_FORMAT(&info)));
       print_bars(static_cast<const uint8_t*>(frame.data[0]), stride, false);
     }
-    gst_video_frame_unmap(&frame);
     return stride >= 4 * info.width;
   }
 };

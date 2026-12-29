@@ -9,6 +9,9 @@
 #include <variant>
 
 class MediaBus;
+namespace video {
+struct FilmFrames;
+}
 
 // Owned for one open. Only the streaming thread receives after the probe.
 // A flush can send a cancellation while a receive waits. Closing interrupts
@@ -34,16 +37,20 @@ class FilmStream {
 using PlayerValue = std::variant<std::monostate, bool, int64_t, std::string>;
 using PlayerMap = std::map<std::string, PlayerValue>;
 // Null and the answer, or why it was refused. Then the answer may have the
-// "format" that cannot be played.
+// "format" that cannot be played or the number of a failed "sound" track.
 using PlayerReply = std::function<void(const char* refused, PlayerMap answer)>;
 
 // The pictures of one film in the window.
 class PlayerScreen {
  public:
   virtual ~PlayerScreen() = default;
+#ifdef __linux__
+  // Set before the first picture. The texture can ask for software RGBA.
+  std::shared_ptr<video::FilmFrames> frames;
+#endif
   // The texture. Asked once.
   virtual int64_t id() = 0;
-  // Borrowed raw video (RGBA, or native decoder output on macOS).
+  // Borrowed raw video (RGBA on Windows, native decoder output elsewhere).
   // Null shows nothing. False if it cannot be shown.
   virtual bool show(GstSample* sample) = 0;
   // For the checks: which picture is seen, and since when.

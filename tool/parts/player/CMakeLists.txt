@@ -39,7 +39,7 @@ if(LALIA_WINDOWS_FILMS)
     message(FATAL_ERROR "Windows films need the 64-bit ClangCL toolset")
   endif()
   pkg_check_modules(FILM REQUIRED IMPORTED_TARGET
-    gstreamer-1.0=1.28.9 gstreamer-pbutils-1.0=1.28.9)
+    gstreamer-1.0=1.28.9 gstreamer-pbutils-1.0=1.28.9 gstreamer-tag-1.0=1.28.9)
 
   # Same files as probe.cc, relative to the directory of the executable.
   set(runner "${player}/../linux/runner")

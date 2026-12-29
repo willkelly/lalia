@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-enum TalkPortalKind { down, up, lost }
+enum TalkPortalKind { choosing, down, up, lost }
 
 class TalkPortalEvent {
   const TalkPortalEvent({
@@ -41,11 +41,14 @@ abstract interface class TalkPortal {
   Stream<TalkPortalEvent> get events;
 
   /// Returns the granted key and description. Omit [restoreTrigger] only
-  /// during explicit setup. Test the pair of edges before saving the result.
+  /// during explicit setup. With [configure], the remembered assignment is
+  /// reported by [TalkPortalKind.choosing]. Only a new choice completes the
+  /// future. Test the pair of edges before saving the result.
   Future<TalkAssignment> bind({
     required int generation,
     required int functionKey,
     String? restoreTrigger,
+    bool configure = false,
   });
 
   /// Also cancels an unanswered request. Cannot cancel a newer binding.
@@ -75,6 +78,7 @@ class LinuxTalkPortal implements TalkPortal {
     ]) {
       if (generation != _current) return;
       final kind = switch (call.method) {
+        'choosing' => TalkPortalKind.choosing,
         'down' => TalkPortalKind.down,
         'up' => TalkPortalKind.up,
         _ => TalkPortalKind.lost,
@@ -97,11 +101,16 @@ class LinuxTalkPortal implements TalkPortal {
     required int generation,
     required int functionKey,
     String? restoreTrigger,
+    bool configure = false,
   }) async {
+    if (configure && restoreTrigger != null) {
+      throw const TalkPortalException('invalid');
+    }
     if (generation <= _last) throw const TalkPortalException('stale');
     _current = _last = generation;
     try {
-      final reply = await _channel.invokeMethod<Object?>('bind', [
+      final method = configure ? 'configure' : 'bind';
+      final reply = await _channel.invokeMethod<Object?>(method, [
         generation,
         functionKey,
         restoreTrigger,

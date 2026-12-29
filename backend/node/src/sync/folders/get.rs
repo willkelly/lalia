@@ -61,6 +61,23 @@ fn pick_state(known: &BTreeMap<ShareKey, KnownShare>, uses: &Uses, pick: &Pick) 
     }
 }
 
+impl KnownShare {
+    fn listed(&self, hash: BlobHash) -> Option<&FolderFile> {
+        let mut listed = self.files.iter().filter(|listed| !listed.newer);
+        let listed = listed.find(|listed| listed.file.hash == Some(hash))?;
+        Some(&listed.file)
+    }
+}
+
+impl Folders {
+    /// Only a list that matches the current share can establish removal.
+    pub(in crate::sync) fn unlisted(&self, key: &ShareKey, list: BlobHash, hash: BlobHash) -> bool {
+        let view = self.view();
+        let known = view.known.as_ref().and_then(|shares| shares.get(key));
+        known.is_some_and(|share| share.shown == Some(list) && share.listed(hash).is_none())
+    }
+}
+
 impl Node {
     /// All files out of shared folders that this device wants or has.
     pub fn folder_uses(&self) -> Uses {
@@ -113,9 +130,7 @@ impl Node {
         let (share, hash) = film_of(film)?;
         let view = self.folders.view();
         let share = view.known.as_ref()?.get(&(film.chat, share.to_vec()))?;
-        let mut listed = share.files.iter().filter(|listed| !listed.newer);
-        let listed = listed.find(|listed| listed.file.hash == Some(hash))?;
-        Some(listed.file.clone())
+        share.listed(hash).cloned()
     }
 
     /// Whether the folder of this film is shared now, as far as is known.

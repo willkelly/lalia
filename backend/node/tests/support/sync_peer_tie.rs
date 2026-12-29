@@ -82,7 +82,7 @@ impl History {
             let now = self.peers[i].now.min(self.peers[writer].now);
             let mut op = features::AppWrite {
                 root: None,
-                target: None,
+                list: None,
                 stamp: features::app_stamp(now),
                 size: 16,
                 shape: features::Shape::Plain,

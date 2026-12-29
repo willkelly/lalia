@@ -1503,6 +1503,15 @@ fn refused_movies_leave_tv_and_messages_online() {
     drop(node);
     close_session(peer.session_id).unwrap();
     let id = trial.offline().session_id;
+    // The receipt confirms storage. House can still have saved work to
+    // install the sender's key and admit the message, even in a Ready chat.
+    let house = session_node(id).unwrap();
+    let mut progress = house.watch_progress().unwrap();
+    while !house.jobs(0).unwrap().is_empty() {
+        assert!(house.stalled_work().is_empty());
+        wait(progress.changed()).unwrap();
+    }
+    drop(house);
     let window = read_window(
         id,
         &WindowRequestDto {
@@ -1514,6 +1523,7 @@ fn refused_movies_leave_tv_and_messages_online() {
         },
     )
     .unwrap();
+    assert_eq!(window.status.state, StateDto::Ready);
     let messages = rows(&window);
     assert_eq!(messages.len(), 1);
     assert_eq!(

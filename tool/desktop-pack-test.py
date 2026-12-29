@@ -32,9 +32,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # Our own shell has every library. The download is built without it: who brings each one there?
 UBUNTU, PLAYER, VOICE = ".github/workflows/native.yml", "tool/player-libs.sh", "tool/voice-libs.sh"
 BROUGHT = {
-    **dict.fromkeys(["gtk+-3.0", "glib-2.0", "gio-2.0", "wayland-client", "wayland-protocols"], (UBUNTU, " libgtk-3-dev ")),
+    **dict.fromkeys(["gtk+-3.0", "glib-2.0", "gio-2.0", "epoxy", "wayland-client", "wayland-protocols"],
+                    (UBUNTU, " libgtk-3-dev ")),
     "libpulse": (UBUNTU, " libpulse-dev "),
-    **{f"gstreamer-{part}-1.0": (PLAYER, "\nmeson_install gst-plugins-base-") for part in ("app", "video", "audio", "pbutils")},
+    **{f"gstreamer-{part}-1.0": (PLAYER, "\nmeson_install gst-plugins-base-")
+       for part in ("app", "video", "audio", "pbutils", "tag")},
     "rubberband": (PLAYER, "\nmeson_install rubberband-"),
     "webrtc-audio-processing-2": (VOICE, " setup webrtc webrtc-audio-processing-2"),
     "absl_base": (VOICE, "\nlibrary abseil-cpp-"),
@@ -43,7 +45,7 @@ BROUGHT = {
 }
 # What Ubuntu brings to the build stays out of the app. So every desktop must have it.
 LEFT_OUT = {"gtk+-3.0": "libgtk-3.so.0", "glib-2.0": "libglib-2.0.so.0", "gio-2.0": "libgio-2.0.so.0",
-            "libpulse": "libpulse.so.0", "wayland-client": "libwayland-client.so.0",
+            "libpulse": "libpulse.so.0", "epoxy": "libepoxy.so.0", "wayland-client": "libwayland-client.so.0",
             "wayland-protocols": None}  # only descriptions, no library
 
 
@@ -436,7 +438,8 @@ class Names(unittest.TestCase):
     def test_only_windows_exports_all_four_diagnostics(self):
         logs = {"lalia_log_microphone", "lalia_log_voice", "lalia_log_other_notification",
                 "lalia_log_notification_setup"}
-        common = {"lalia_take_voice", "lalia_take_app_sound"}
+        common = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_frame"}
+        self.assertIsNotNone(packing.SHOWN.fullmatch("lalia_take_frame"))
         with tempfile.TemporaryDirectory() as folder:
             dll = Path(folder) / "lalia_api.dll"
             dll.write_bytes(windows_program([], [], exports=sorted(common | logs)) + b"lalia_log_extra\0")

@@ -98,6 +98,7 @@ class ChannelPreferences {
     this.variableWidth = true,
     this.externalMedia = true,
     this.filmVolume = 100,
+    this.filmSound,
     this.messageSound = true,
     this.messageText = true,
     this.hideNotificationOffer = false,
@@ -136,6 +137,7 @@ class ChannelPreferences {
 
   /// Of the films that I watch, from 1 to 100.
   final int filmVolume;
+  final String? filmSound;
 
   ChannelPreferences copyWith({
     Set<String>? dimmed,
@@ -143,6 +145,7 @@ class ChannelPreferences {
     bool? variableWidth,
     bool? externalMedia,
     int? filmVolume,
+    String? filmSound,
     bool? messageSound,
     bool? messageText,
     bool? hideNotificationOffer,
@@ -156,6 +159,7 @@ class ChannelPreferences {
     variableWidth: variableWidth ?? this.variableWidth,
     externalMedia: externalMedia ?? this.externalMedia,
     filmVolume: filmVolume ?? this.filmVolume,
+    filmSound: filmSound ?? this.filmSound,
     messageSound: messageSound ?? this.messageSound,
     messageText: messageText ?? this.messageText,
     hideNotificationOffer: hideNotificationOffer ?? this.hideNotificationOffer,
@@ -193,6 +197,7 @@ class ChannelPreferences {
     if (variableWidth) 'variableWidth': true,
     if (!externalMedia) 'externalMedia': false,
     if (filmVolume != 100) 'filmVolume': filmVolume,
+    'filmSound': ?filmSound,
     if (!messageSound) 'messageSound': false,
     if (!messageText) 'messageText': false,
     if (hideNotificationOffer) 'hideNotificationOffer': true,
@@ -3225,6 +3230,11 @@ class SetFilmVolume extends ChannelInput {
   final int level;
 }
 
+class SetFilmSound extends ChannelInput {
+  const SetFilmSound(super.scope, this.language);
+  final String language;
+}
+
 class SetSpeechMark extends ChannelInput {
   const SetSpeechMark(super.scope, this.mark);
 
@@ -5101,6 +5111,10 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case SetFilmVolume(:final scope, :final level):
       if (scope == s.channelScope) {
         s.channelPrefs = s.channelPrefs.copyWith(filmVolume: level);
+      }
+    case SetFilmSound(:final scope, :final language):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.copyWith(filmSound: language);
       }
     case SetChatFont(:final scope, :final variableWidth):
       if (scope == s.channelScope &&

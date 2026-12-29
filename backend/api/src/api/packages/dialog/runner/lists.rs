@@ -155,7 +155,7 @@ impl Pane {
             notice: self.notice.clone(),
         });
         match lists.selected {
-            Read::Pending => {
+            Read::Pending | Read::Erased => {
                 self.last.clear();
                 Ok(None)
             }

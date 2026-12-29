@@ -77,6 +77,10 @@ SavedChoices readChoices(String? saved) {
         final int level when _level(level) => level,
         _ => 100,
       },
+      filmSound: switch (json['filmSound']) {
+        final String code when code.isNotEmpty && code.length <= 35 => code,
+        _ => null,
+      },
       messageSound: json['messageSound'] != false,
       messageText: json['messageText'] != false,
       hideNotificationOffer: json['hideNotificationOffer'] == true,
@@ -111,7 +115,7 @@ Iterable<String>? _ids(Object? value) =>
 String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   final switches = {for (final effect in VoiceEffect.values) effect.key};
   bool known(String key, Object? value) => switch (key) {
-    'lastChat' => value is String?,
+    'lastChat' || 'filmSound' => value is String?,
     'speechMark' => value is int?,
     'talk' => _talk(value) != null,
     'filmVolume' => _level(value),

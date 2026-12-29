@@ -126,6 +126,8 @@
   pub field lalia_node::sync::app_reader::Start.author: lalia_proto::chat::AuthorId
   pub field lalia_node::sync::app_reader::Start.id: Root
   pub field lalia_node::sync::app_reader::Start.stamp_ms: i64
+  pub field lalia_node::sync::app_writer::Cleanup.outcome: crate::CommandOutcome<AppRefuse>
+  pub field lalia_node::sync::app_writer::Cleanup.refused: Vec<(lalia_proto::app::Root, EraseRefusal)>
   pub field lalia_node::sync::app_writer::Limits.bytes: u64
   pub field lalia_node::sync::files::LeftFiles.files: Vec<Option<lalia_contract::FileRef>>
   pub field lalia_node::sync::files::NoRoom.missing: u64
@@ -368,6 +370,7 @@
   variant lalia_node::sync::WorkItem::Rebuild(lalia_proto::ids::AudienceId)
   variant lalia_node::sync::WorkItem::SeekAfter(i64)
   variant lalia_node::sync::WorkItem::Unreadable(i64)
+  variant lalia_node::sync::app_reader::Preview::Erased
   variant lalia_node::sync::app_reader::Preview::Incomplete
   variant lalia_node::sync::app_reader::Preview::Pending
   variant lalia_node::sync::app_reader::Preview::Preparing
@@ -1210,6 +1213,7 @@ pub lalia_node::sync::app_reader::View::fn select(self: &Self, revision: u64, wa
 pub lalia_node::sync::app_reader::View::fn select_observed(self: &Self, revision: u64, want: Selection, visit: impl Fn(Step) + Send + 'static) -> oneshot::Receiver<Result<Lists>>
 pub lalia_node::sync::app_writer::Grant::async fn click(self: &Arc<Self>, action_id: String, action: AppAction) -> Result<CommandOutcome<AppRefuse>>
 pub lalia_node::sync::app_writer::Grant::async fn click_at(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
+pub lalia_node::sync::app_writer::Grant::async fn erase_at(self: &Arc<Self>, reading: u64, action_id: String, targets: Vec<Root>) -> Result<Cleanup>
 pub lalia_node::sync::app_writer::Grant::fn allow_more(self: &Self, limits: Limits) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn cancel_pending(self: &Arc<Self>) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn limits(self: &Self) -> Limits
@@ -1300,6 +1304,7 @@ pub struct lalia_node::sync::app_reader::Resume
 pub struct lalia_node::sync::app_reader::Selection
 pub struct lalia_node::sync::app_reader::Start
 pub struct lalia_node::sync::app_reader::View<T>
+pub struct lalia_node::sync::app_writer::Cleanup
 pub struct lalia_node::sync::app_writer::Grant
 pub struct lalia_node::sync::app_writer::Limits
 pub struct lalia_node::sync::files::LeftFiles
@@ -1555,6 +1560,7 @@ pub use lalia_node::sync::app_reader::observe::Step (= super::steps::Step)
 pub use lalia_node::sync::app_writer::AppAction (= lalia_features::app::AppAction)
 pub use lalia_node::sync::app_writer::AppRefuse (= lalia_features::app::AppRefuse)
 pub use lalia_node::sync::app_writer::AppValue (= lalia_features::app::AppValue)
+pub use lalia_node::sync::app_writer::EraseRefusal (= lalia_core::sync::EraseRefusal)
 pub use lalia_node::sync::files::HouseProgress (= lalia_core::house::Progress)
 pub use lalia_node::sync::files::LeftFiles (= in_place::LeftFiles)
 pub use lalia_node::sync::files::NoRoom (= collect::NoRoom)

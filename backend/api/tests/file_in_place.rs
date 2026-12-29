@@ -118,9 +118,10 @@ impl Two {
         &self,
         key: &FileKeyDto,
     ) -> impl FnMut(usize, usize) -> std::io::Result<Vec<u8>> + use<> {
-        let film = async { tokio::time::timeout(LIMIT, do_film(self.a, key.clone())).await };
+        let id = do_prepare_film(self.a, key.clone()).unwrap();
+        let film = async { tokio::time::timeout(LIMIT, do_film(self.a, id)).await };
         let film = self.run.block_on(film).expect("a click on Play ends");
-        let film = film.unwrap().expect("it is here");
+        let film = film.unwrap().film.expect("it is here");
         let mut player = player::take(self.a, film.id).unwrap();
         move |offset, len| player::read(&mut player, offset as u64, len as u32)
     }

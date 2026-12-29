@@ -7,9 +7,10 @@ target_sources(${BINARY_NAME} PRIVATE
   "app_sound_channel.cc"
   "../../player/player.cc"
   "player_channel.cc"
+  "video_frame.cc"
+  "video_draw.cc"
   "video_texture.cc"
   "picture_channel.cc"
-  "picture_texture.cc"
   "screen_awake.cc"
   $<TARGET_OBJECTS:idle_inhibit>)
 # How Wayland is asked to leave the screen on.
@@ -32,8 +33,25 @@ target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::WAYLAND)
 add_dependencies(${BINARY_NAME} idle_inhibit)
 
 pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-audio-1.0
-  gstreamer-pbutils-1.0)
-target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GST)
+  gstreamer-pbutils-1.0 gstreamer-tag-1.0)
+pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GST PkgConfig::EPOXY)
+add_executable(video_frame_check EXCLUDE_FROM_ALL video_frame_test.cc video_frame.cc)
+apply_standard_settings(video_frame_check)
+target_link_libraries(video_frame_check PRIVATE PkgConfig::GST)
+add_executable(video_texture_check EXCLUDE_FROM_ALL video_texture_test.cc
+  video_texture.cc video_frame.cc)
+apply_standard_settings(video_texture_check)
+target_compile_definitions(video_texture_check PRIVATE LALIA_PLAYER_CHECK)
+target_link_libraries(video_texture_check PRIVATE flutter PkgConfig::GST
+  PkgConfig::GTK PkgConfig::EPOXY ${CMAKE_DL_LIBS})
+# Only for an explicitly scheduled offscreen measurement. Never run in check_voice.
+add_executable(video_probe EXCLUDE_FROM_ALL video_probe.cc video_texture.cc
+  video_draw.cc video_frame.cc)
+apply_standard_settings(video_probe)
+target_compile_definitions(video_probe PRIVATE LALIA_PLAYER_CHECK)
+target_link_libraries(video_probe PRIVATE flutter PkgConfig::GST PkgConfig::GTK
+  PkgConfig::EPOXY ${CMAKE_DL_LIBS})
 
 pkg_check_modules(APM REQUIRED IMPORTED_TARGET webrtc-audio-processing-2>=2.1 absl_base)
 pkg_check_modules(RNNOISE REQUIRED IMPORTED_TARGET rnnoise>=0.2)
@@ -165,7 +183,7 @@ if(DEFINED ENV{GUIX_ENVIRONMENT})
   # CMake drops the build RPATH at install time. The Guix linker does
   # not infer a runtime directory from imported targets' absolute paths.
   set_property(TARGET ${BINARY_NAME} APPEND PROPERTY INSTALL_RPATH
-               ${GST_LIBRARY_DIRS} ${APM_LIBRARY_DIRS} ${RNNOISE_LIBRARY_DIRS}
+               ${GST_LIBRARY_DIRS} ${EPOXY_LIBRARY_DIRS} ${APM_LIBRARY_DIRS} ${RNNOISE_LIBRARY_DIRS}
                ${OPUS_LIBRARY_DIRS} ${PULSE_LIBRARY_DIRS}
                ${WAYLAND_LIBRARY_DIRS} ${BAND_LIBRARY_DIRS})
   if(NOT plugin_files)

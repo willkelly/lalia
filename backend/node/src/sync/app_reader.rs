@@ -52,6 +52,8 @@ pub struct Operation {
 pub enum Preview {
     /// The exact root is absent, displaced, or itself a child.
     Pending,
+    /// The owner erased this Start. Do not wait for it to arrive.
+    Erased,
     /// A live view waits for the channel rebuild to finish.
     Preparing,
     /// The scan could not establish the whole local set.
@@ -339,6 +341,7 @@ impl Node {
                     snapshot,
                     network,
                     suspect: &mut suspect,
+                    last_parent: None,
                 }),
                 &active,
             )
@@ -388,6 +391,7 @@ struct Scan<'a> {
     snapshot: Snapshot<'a>,
     network: NetworkId,
     suspect: &'a mut Option<(DeviceId, EventId)>,
+    last_parent: Option<(Root, bool)>,
 }
 
 enum Batch {
@@ -433,6 +437,36 @@ impl Children {
 }
 
 impl Scan<'_> {
+    // A missing Start or Add normally means the reader should wait.
+    // Only the effective signed erase can turn that into a final absence.
+    fn obsolete(&mut self, chat: AudienceId, op: &Operation) -> Result<bool> {
+        let Some(parent) = op.item.root else {
+            return Ok(false);
+        };
+        if parent.audience != chat {
+            return Ok(false);
+        }
+        let erased = match self.last_parent {
+            Some((id, erased)) if id == parent => erased,
+            _ => {
+                let gone = self.snapshot.erased(parent)?;
+                self.last_parent = Some((parent, gone));
+                gone
+            }
+        };
+        if erased {
+            return Ok(true);
+        }
+        if op.item.format == 1
+            && let Some(body) = op.item.body.as_deref()
+            && let Some((Some(target), _)) = app_writer::AppValue::read(body)
+            && target.audience == chat
+        {
+            return self.snapshot.erased(target);
+        }
+        Ok(false)
+    }
+
     /// Prefer bytes a peer can replace. A missing link, a link to a
     /// different intact record or a broken view can call for a rebuild,
     /// but must not keep hiding a later broken original.
@@ -526,6 +560,8 @@ impl Scan<'_> {
             let hash = self.snapshot.winner(wanted.device, wanted.event)?;
             return Ok(if hash == Some(wanted.hash) {
                 Preview::Incomplete
+            } else if self.snapshot.erased(wanted)? {
+                Preview::Erased
             } else {
                 Preview::Pending
             });
@@ -534,7 +570,11 @@ impl Scan<'_> {
             return Ok(Preview::Incomplete);
         };
         if root.id != wanted || root.item.root.is_some() {
-            return Ok(Preview::Pending);
+            return Ok(if self.snapshot.erased(wanted)? {
+                Preview::Erased
+            } else {
+                Preview::Pending
+            });
         }
 
         let mut children = Children::default();
@@ -595,7 +635,7 @@ impl Scan<'_> {
                     incomplete |= !live || self.suspect.is_some();
                     continue;
                 };
-                if !take(op) {
+                if !self.obsolete(chat, &op)? && !take(op) {
                     return Ok(Batch::Incomplete);
                 }
             }

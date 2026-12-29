@@ -4,14 +4,14 @@
 #include <gst/app/gstappsink.h>
 #include <gst/pbutils/pbutils.h>
 #ifdef LALIA_WATCH_CHECK
-#include <gst/video/video.h>
-
 #include "card_delay.h"
 #endif
 #ifdef __linux__
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "../linux/runner/video_frame.h"
 #endif
 
 #include <algorithm>
@@ -24,8 +24,10 @@
 #include <utility>
 
 #include "../linux/runner/media_sink.h"
+#include "sound_tracks.h"
 #include "stream_input.h"
 #include "tempo.h"
+#include "video_limits.h"
 
 namespace {
 
@@ -192,46 +194,45 @@ const char* codec(const GstStructure* format) {
   return nullptr;
 }
 
-bool dimensions(const GstStructure* format) {
-  gint width, height;
-  return gst_structure_get_int(format, "width", &width) &&
-         gst_structure_get_int(format, "height", &height) && width > 0 &&
-         height > 0 && width <= 4096 && height <= 4096;
-}
+// Four seconds at 120 Mbit/s take 60 MB, plus bursts around key frames.
+// Normally multiqueue stops at five buffers. It grows when a track starves.
+constexpr guint track_limit = 64 * 1024 * 1024;
 
-GstPadProbeReturn check_dimensions(GstPad*, GstPadProbeInfo* info,
-                                   gpointer data) {
-  auto* event = GST_PAD_PROBE_INFO_EVENT(info);
-  if (GST_EVENT_TYPE(event) != GST_EVENT_CAPS) return GST_PAD_PROBE_OK;
-  GstCaps* caps;
-  gst_event_parse_caps(event, &caps);
-  if (gst_caps_is_fixed(caps) && dimensions(gst_caps_get_structure(caps, 0)))
-    return GST_PAD_PROBE_OK;
-  GST_ELEMENT_ERROR(GST_ELEMENT(data), STREAM, FORMAT, ("Invalid dimensions"),
-                    (nullptr));
-  return GST_PAD_PROBE_DROP;
+guint queued(GstPad* pad) {
+  guint bytes;
+  g_object_get(pad, "current-level-bytes", &bytes, nullptr);
+  return bytes;
 }
 
 // multiqueue also signals overrun for EOS and ordinary backpressure.
-// Only the hard byte limit stops it growing for a starved second track.
-bool at_capacity(GstElement* tracks) {
-  guint limit;
-  g_object_get(tracks, "max-size-bytes", &limit, nullptr);
+void overrun(GstElement* tracks, gpointer) {
   for (auto* name : {"sink_0", "sink_1"}) {
     g_autoptr(GstPad) pad = gst_element_get_static_pad(tracks, name);
-    if (!pad) continue;
-    guint bytes;
-    g_object_get(pad, "current-level-bytes", &bytes, nullptr);
-    if (limit && bytes >= limit) return true;
-  }
-  return false;
-}
-
-void overrun(GstElement* tracks, gpointer) {
-  if (at_capacity(tracks))
+    if (!pad || queued(pad) < track_limit) continue;
     gst_element_post_message(
         tracks, gst_message_new_application(
                     GST_OBJECT(tracks), gst_structure_new_empty("lalia-full")));
+    return;
+  }
+}
+
+// A serialized marker comes out only after the last push into the decoder
+// has returned. An empty queue alone says nothing: it pops *before* pushing.
+// For a missing picture this assumes the decoder finishes inside the push;
+// a decoder producing pictures asynchronously needs its own drain signal.
+// Consume the marker here, before any decoder can see it.
+GstPadProbeReturn drained(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
+  auto* event = GST_PAD_PROBE_INFO_EVENT(info);
+  if (GST_EVENT_TYPE(event) != GST_EVENT_CUSTOM_DOWNSTREAM ||
+      !gst_event_has_name(event, "lalia-drain"))
+    return GST_PAD_PROBE_OK;
+  auto* tracks = GST_ELEMENT(data);
+  auto* message = gst_message_new_application(
+      GST_OBJECT(tracks), gst_structure_new("lalia-drained", "empty",
+                                           G_TYPE_BOOLEAN, !queued(pad), nullptr));
+  gst_message_set_seqnum(message, gst_event_get_seqnum(event));
+  gst_element_post_message(tracks, message);
+  return GST_PAD_PROBE_DROP;
 }
 
 // Replace the terminal sink before the bin prerolls or while it is paused.
@@ -253,9 +254,6 @@ bool replace_output(GstElement* bin, PlayerTrack* mixed) {
          gst_element_sync_state_with_parent(output);
 }
 
-// The demuxer keeps the format of the first sound that cannot be played.
-const char* const refused_sound = "lalia-refused-sound";
-
 void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   g_autoptr(GstObject) parent = gst_element_get_parent(demuxer);
   if (!parent) return;
@@ -269,14 +267,6 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   const char* name = video ? "picture" : "audio";
   const char* decoder = codec(format);
   g_autofree char* spoken = gst_pb_utils_get_codec_description(caps);
-  // The sound never keeps the picture from playing: a track that nothing
-  // here can play is passed over. The first one is named if none is left.
-  if (!video && (!decoder || !all_exist(decoder))) {
-    if (!g_object_get_data(G_OBJECT(demuxer), refused_sound))
-      g_object_set_data_full(G_OBJECT(demuxer), refused_sound,
-                             g_strdup(spoken ? spoken : ""), g_free);
-    return;
-  }
   // Claim each slot once, even if two pads arrive on different threads.
   if (!g_object_replace_data(G_OBJECT(demuxer), name, nullptr, demuxer,
                              nullptr, nullptr))
@@ -316,23 +306,15 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
         ("format", G_TYPE_STRING, spoken, nullptr));
     return;
   }
-  if (video && !dimensions(format)) {
-    GST_ELEMENT_ERROR(pipeline, STREAM, FORMAT, ("Invalid dimensions"),
-                      (nullptr));
-    return;
-  }
+  if (video && !video::accept_dimensions(pipeline, caps)) return;
   std::string description = decoder;
   // Automatic frame threading can queue a machine's worth of frames
   // before the first picture, including after every accurate seek.
   if (video && g_str_has_prefix(decoder, "avdec_"))
     description += " max-threads=2";
   if (video) {
-    description += " ! capsfilter caps=\"video/x-raw,";
-#ifdef LALIA_MAC_FILMS
-    if (g_object_get_data(G_OBJECT(demuxer), "lalia-vt"))
-      description += "format=BGRA,";
-#endif
-    description += "width=(int)[1,4096],height=(int)[1,4096]\"";
+    description += video::limits(
+        g_object_get_data(G_OBJECT(demuxer), "lalia-vt") != nullptr);
   } else
     description += " ! audioconvert ! audioresample ! laliatempo"
                    " ! audioconvert ! volume name=gain"
@@ -345,8 +327,13 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
     gst_object_set_name(GST_OBJECT(track), name);
     g_object_set_data_full(G_OBJECT(track), "lalia-format",
                            g_steal_pointer(&spoken), g_free);
+#ifdef __linux__
+    constexpr auto output_name = "frames";
+#else
+    constexpr auto output_name = "video";
+#endif
     g_autoptr(GstElement) output =
-        gst_bin_get_by_name(GST_BIN(pipeline), "video");
+        gst_bin_get_by_name(GST_BIN(pipeline), output_name);
     // A single demuxer feeds both tracks. Let one queue grow while the
     // other starves, e.g. when seeking beyond the shorter track's end.
     g_autoptr(GstElement) tracks =
@@ -355,9 +342,10 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
         gst_element_request_pad_simple(tracks, video ? "sink_0" : "sink_1");
     g_autoptr(GstPad) source =
         gst_element_get_static_pad(tracks, video ? "src_0" : "src_1");
-    if (video && source)
-      gst_pad_add_probe(source, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
-                        check_dimensions, tracks, nullptr);
+    if (source)
+      gst_pad_add_probe(source, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, drained,
+                        tracks, nullptr);
+    if (video && source) video::watch_dimensions(source, track);
     g_autoptr(GstPad) sink = gst_element_get_static_pad(track, "sink");
     if (input && source && sink &&
         (video || !mixed || replace_output(track, mixed)) &&
@@ -368,7 +356,138 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
         gst_element_sync_state_with_parent(track))
       return;
   }
-  GST_ELEMENT_ERROR(pipeline, STREAM, FAILED, ("Cannot start track"), (nullptr));
+  GST_ELEMENT_ERROR_WITH_DETAILS(
+      pipeline, STREAM, FAILED, ("Cannot start track"), (nullptr),
+      ("sound", G_TYPE_BOOLEAN, !video, nullptr));
+}
+
+struct Streams {
+  SoundTracks sound;
+  PlayerTrack* mixed = nullptr;
+  std::vector<GstPad*> pads;
+  GstPad* picture = nullptr;
+  std::set<GstPad*> waiting;
+  std::vector<std::pair<GstPad*, GstBuffer*>> early;
+  size_t bytes = 0;
+
+  ~Streams() {
+    for (auto& entry : early) gst_buffer_unref(entry.second);
+    for (auto* pad : pads) gst_object_unref(pad);
+    if (picture) gst_object_unref(picture);
+  }
+
+  void link(GstElement* demuxer) {
+    for (auto* pad : pads) {
+      g_autoptr(GstCaps) caps = gst_pad_get_current_caps(pad);
+      if (!caps || !gst_caps_is_fixed(caps)) return;
+      const auto* decoder = codec(gst_caps_get_structure(caps, 0));
+      const int n = sound.tracks.size() + 1;
+      sound.tracks.emplace_back(
+          n, decoder && all_exist(decoder) && !sound.skip.count(n), pad, caps);
+    }
+    sound.choose();
+    if (sound.selected) link_stream(demuxer, pads[sound.selected - 1], mixed);
+  }
+};
+
+// qtdemux sends tags just before EACH track's first packet. Its single
+// demuxing thread must be free to reach the others. Hold the compressed
+// packets until then, including video so the pipeline cannot preroll yet.
+// For a late or empty track use what we know at the limit or at EOS.
+GstPadProbeReturn mp4_packet(GstPad* pad, GstPadProbeInfo* info,
+                             gpointer data) {
+  auto& streams = *static_cast<Streams*>(data);
+  if (!streams.sound.tracks.empty()) return GST_PAD_PROBE_REMOVE;
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    auto type = GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info));
+    if (type != GST_EVENT_EOS && type != GST_EVENT_GAP) return GST_PAD_PROBE_OK;
+  } else if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
+    streams.waiting.erase(pad);
+    auto* packet = GST_PAD_PROBE_INFO_BUFFER(info);
+    auto size = gst_buffer_get_size(packet);
+    // A UHD key frame alone can exceed 2 MiB before any sound tags
+    // arrive. Allow about a second at 120 Mbit/s while waiting for them.
+    constexpr size_t limit = 16 * 1024 * 1024;
+    if (!streams.waiting.empty() && streams.early.size() < 512 &&
+        size <= limit - streams.bytes) {
+      streams.bytes += size;
+      streams.early.emplace_back(pad, gst_buffer_ref(packet));
+      return GST_PAD_PROBE_DROP;
+    }
+  }
+  g_autoptr(GstElement) demuxer = gst_pad_get_parent_element(pad);
+  if (!demuxer) return GST_PAD_PROBE_REMOVE;
+  gst_pad_remove_probe(pad, GST_PAD_PROBE_INFO_ID(info));
+  streams.link(demuxer);
+  for (auto [source, packet] : streams.early) {
+    if (gst_pad_is_linked(source))
+      gst_pad_push(source, packet);
+    else
+      gst_buffer_unref(packet);
+  }
+  streams.early.clear();
+  return GST_PAD_PROBE_OK;
+}
+
+void found_streams(GstElement* demuxer, Streams* streams) {
+  g_autoptr(GstObject) parent = gst_element_get_parent(demuxer);
+  if (!parent || streams->picture) return;
+  gst_element_foreach_src_pad(
+      demuxer,
+      [](GstElement*, GstPad* pad, gpointer data) -> gboolean {
+        auto& streams = *static_cast<Streams*>(data);
+        g_autoptr(GstCaps) caps = gst_pad_get_current_caps(pad);
+        if (!caps || !gst_caps_is_fixed(caps)) return TRUE;
+        auto* type = gst_structure_get_name(gst_caps_get_structure(caps, 0));
+        if (!streams.picture && g_str_has_prefix(type, "video/"))
+          streams.picture = GST_PAD(gst_object_ref(pad));
+        if (streams.pads.size() < 100 && g_str_has_prefix(type, "audio/"))
+          streams.pads.push_back(GST_PAD(gst_object_ref(pad)));
+        return TRUE;
+      },
+      streams);
+  if (!streams->picture) {
+    GST_ELEMENT_ERROR(GST_ELEMENT(parent), STREAM, TYPE_NOT_FOUND, ("No video"),
+                      (nullptr));
+    return;
+  }
+  link_stream(demuxer, streams->picture, nullptr);
+  auto* factory = gst_element_get_factory(demuxer);
+  if (!streams->pads.empty() &&
+      g_str_equal(gst_plugin_feature_get_name(factory), "qtdemux")) {
+    auto watch = [streams](GstPad* pad) {
+      gst_pad_add_probe(
+          pad,
+          static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER |
+                                       GST_PAD_PROBE_TYPE_BUFFER_LIST |
+                                       GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
+          mp4_packet, streams, nullptr);
+    };
+    watch(streams->picture);
+    for (auto* pad : streams->pads) {
+      streams->waiting.insert(pad);
+      watch(pad);
+    }
+  } else {
+    streams->link(demuxer);
+  }
+}
+
+// The channel through the Windows library carries only flat maps.
+void describe(PlayerMap& metadata, const SoundTracks& sound) {
+  metadata["tracks"] = int64_t(sound.tracks.size());
+  if (sound.selected) metadata["sound"] = int64_t(sound.selected);
+  for (const auto& t : sound.tracks) {
+    const auto row = "track_" + std::to_string(t.number) + "_";
+    metadata[row + "playable"] = t.playable;
+    metadata[row + "default"] = t.preferred;
+    metadata[row + "commentary"] = t.commentary;
+    if (t.channels > 0) metadata[row + "channels"] = int64_t(t.channels);
+    if (!t.format.empty()) metadata[row + "format"] = t.format;
+    if (!t.language.empty()) metadata[row + "language"] = t.language;
+    if (!t.name.empty()) metadata[row + "name"] = t.name;
+    if (!t.title.empty()) metadata[row + "title"] = t.title;
+  }
 }
 
 // Whether an error comes from the track [name], "picture" or "audio".
@@ -415,21 +534,22 @@ const char* audio_status(GstElement* pipeline) {
              : "available";
 }
 
-void check_video(GstElement*, GstElement* pipeline) {
-  g_autoptr(GstElement) video = gst_bin_get_by_name(GST_BIN(pipeline), "video");
-  g_autoptr(GstPad) sink = gst_element_get_static_pad(video, "sink");
-  if (!gst_pad_is_linked(sink)) {
-    GST_ELEMENT_ERROR(pipeline, STREAM, TYPE_NOT_FOUND, ("No video"),
-                      (nullptr));
-  }
-}
-
 // Only the most recent sample crosses threads. The player's loop decides
 // whether it belongs to a target which should actually be displayed.
-using SampleSlot = std::atomic<GstSample*>;
+struct SampleSlot {
+  std::atomic<GstSample*> latest{nullptr};
+#ifdef __linux__
+  std::shared_ptr<video::FilmFrames> frames = std::make_shared<video::FilmFrames>();
+#endif
+};
 GstFlowReturn frame(GstAppSink* sink, GstSample* sample, gpointer slot) {
   if (!sample) return GST_FLOW_FLUSHING;
-  if (auto* old = static_cast<SampleSlot*>(slot)->exchange(sample)) {
+  auto& pictures = *static_cast<SampleSlot*>(slot);
+#ifdef __linux__
+  sample = pictures.frames->prepare(sample);
+  if (!sample) return GST_FLOW_ERROR;
+#endif
+  if (auto* old = pictures.latest.exchange(sample)) {
     gst_sample_unref(old);
     return GST_FLOW_OK;
   }
@@ -465,9 +585,10 @@ enum class Phase {
 // Keep just the native pipeline and its callback data until they stop.
 struct Playback {
   GstElement* pipeline = nullptr;
-  SampleSlot latest{nullptr};
+  SampleSlot pictures;
   std::unique_ptr<StreamInput> stream;
   std::unique_ptr<PlayerTrack> audio;
+  Streams streams;
   bool mixed = false;
 
   ~Playback() {
@@ -475,7 +596,7 @@ struct Playback {
       gst_element_set_state(pipeline, GST_STATE_NULL);
       gst_object_unref(pipeline);
     }
-    if (auto* sample = latest.exchange(nullptr)) gst_sample_unref(sample);
+    if (auto* sample = pictures.latest.exchange(nullptr)) gst_sample_unref(sample);
   }
 
   // Only while paused, immediately before the existing flushing seek.
@@ -523,6 +644,9 @@ struct Player {
   bool missing = false;
   // The sound is of a kind that we play, and its decoder gave up.
   bool sound_broke = false;
+  bool apart = false;
+  bool full = false;
+  guint32 marker = GST_SEQNUM_INVALID;
   // The format that the error names.
   std::string format;
   bool audio_only = false;
@@ -567,6 +691,7 @@ struct Player {
   bool reroute();
   bool start(Phase transition);
   bool handle(GstMessage* message);
+  bool blocked(GstMessage* message);
   bool emit(const char* event, const char* kind = nullptr);
   void answer(const char* refused, PlayerMap answer = {});
   bool aligned(bool resumed = false);
@@ -650,7 +775,12 @@ void Player::answer(const char* refused, PlayerMap answer) {
 
 void Player::fail(const char* code) {
   if (opening) {
-    answer(code, format.empty() ? PlayerMap{} : PlayerMap{{"format", format}});
+    PlayerMap details;
+    if (sound_broke && media->streams.sound.selected)
+      details["sound"] = int64_t(media->streams.sound.selected);
+    else if (!format.empty())
+      details["format"] = format;
+    answer(code, std::move(details));
   } else {
     emit("error", code);
   }
@@ -706,18 +836,22 @@ const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
 }
 
 const char* Player::preroll(const unsigned char* header, size_t size) {
+  marker = GST_SEQNUM_INVALID;
+  full = false;
   auto* demux = container(header, size);
   if (!demux) return "unsupported";
   g_autoptr(GError) error = nullptr;
   std::string description = media->stream ? "appsrc" : "filesrc";
   description += std::string(" name=input ! ") + demux +
       " name=demux multiqueue name=tracks max-size-time=0 "
+#ifndef __linux__
 #ifdef LALIA_MAC_FILMS
       "identity name=video ! video/x-raw,"
 #else
       "videoconvert name=video ! video/x-raw,format=RGBA,"
 #endif
       "width=(int)[1,4096],height=(int)[1,4096] ! "
+#endif
       "appsink name=frames sync=true qos=true max-lateness=100000000 "
       "max-buffers=1 enable-last-sample=false";
   media->pipeline = gst_parse_launch(description.c_str(), &error);
@@ -732,6 +866,7 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
 #endif
   g_autoptr(GstElement) tracks =
       gst_bin_get_by_name(GST_BIN(pipeline), "tracks");
+  g_object_set(tracks, "max-size-bytes", track_limit, nullptr);
   g_signal_connect(tracks, "overrun", G_CALLBACK(overrun), nullptr);
   g_autoptr(GstElement) frames =
       gst_bin_get_by_name(GST_BIN(pipeline), "frames");
@@ -747,12 +882,13 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
         [](GstPad*, GstPadProbeInfo* info, gpointer data) {
           auto* event = GST_PAD_PROBE_INFO_EVENT(info);
           if (GST_EVENT_TYPE(event) == GST_EVENT_FLUSH_STOP) {
-            if (auto* old = static_cast<SampleSlot*>(data)->exchange(nullptr))
+            auto& pictures = *static_cast<SampleSlot*>(data);
+            if (auto* old = pictures.latest.exchange(nullptr))
               gst_sample_unref(old);
           }
           return GST_PAD_PROBE_OK;
         },
-        &media->latest, nullptr);
+        &media->pictures, nullptr);
   }
 #ifdef __linux__
   if (!media->stream) {
@@ -763,9 +899,9 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   g_autoptr(GstBus) bus = gst_element_get_bus(pipeline);
   media->audio = std::make_unique<PlayerTrack>(owner->audio, bus);
   media->mixed = media->audio->mixed();
-  g_signal_connect(demuxer, "pad-added", G_CALLBACK(link_stream),
-                   media->mixed ? media->audio.get() : nullptr);
-  g_signal_connect(demuxer, "no-more-pads", G_CALLBACK(check_video), pipeline);
+  media->streams.mixed = media->mixed ? media->audio.get() : nullptr;
+  g_signal_connect(demuxer, "no-more-pads", G_CALLBACK(found_streams),
+                   &media->streams);
   GstAppSinkCallbacks callbacks = {};
   callbacks.new_preroll = [](GstAppSink* sink, gpointer data) {
     return frame(sink, gst_app_sink_pull_preroll(sink), data);
@@ -773,12 +909,17 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
   callbacks.new_sample = [](GstAppSink* sink, gpointer data) {
     return frame(sink, gst_app_sink_pull_sample(sink), data);
   };
-  gst_app_sink_set_callbacks(GST_APP_SINK(frames), &callbacks, &media->latest,
+  gst_app_sink_set_callbacks(GST_APP_SINK(frames), &callbacks, &media->pictures,
                              nullptr);
   g_autoptr(GSource) messages = gst_bus_create_watch(bus);
   if (!messages) return "unreadable";
   GstBusFunc heard = [](GstBus*, GstMessage* message, gpointer data) -> gboolean {
     auto* player = static_cast<Player*>(data);
+    if (const auto* error = video::dimension_failure(message)) {
+      player->watch = nullptr;
+      player->fail(error);
+      return G_SOURCE_REMOVE;
+    }
     if (player->handle(message)) return G_SOURCE_CONTINUE;
     player->watch = nullptr;
 #ifdef LALIA_MAC_FILMS
@@ -786,7 +927,9 @@ const char* Player::preroll(const unsigned char* header, size_t size) {
         !player->sound_broke && player->retry_video())
       return G_SOURCE_REMOVE;
 #endif
-    player->fail(player->opening ? player->refusal() : "playback");
+    player->fail(player->apart ? "apart"
+                              : player->opening ? player->refusal()
+                              : player->sound_broke ? "sound" : "playback");
     return G_SOURCE_REMOVE;
   };
   g_source_set_callback(messages, reinterpret_cast<GSourceFunc>(heard), this,
@@ -829,6 +972,11 @@ bool Player::retry_video() {
         }
         auto next = std::make_shared<Playback>();
         next->stream = player.media->stream->reopen();
+        // Keep the choice, but discover the pads anew on the software path.
+        const auto& sound = player.media->streams.sound;
+        next->streams.sound.requested = sound.requested;
+        next->streams.sound.language = sound.language;
+        next->streams.sound.skip = sound.skip;
         player.media = std::move(next);
         player.missing = false;
         player.format.clear();
@@ -856,6 +1004,8 @@ bool Player::emit(const char* event, const char* kind) {
                   {"event", std::string(event)}};
   if (kind) {
     value["kind"] = std::string(kind);
+    if (sound_broke && media->streams.sound.selected)
+      value["sound"] = int64_t(media->streams.sound.selected);
   } else {
     gint64 ns = 0;
     // A requested position is never evidence of actual alignment.
@@ -934,7 +1084,7 @@ bool Player::emit(const char* event, const char* kind) {
 }
 
 bool Player::present(bool clear) {
-  g_autoptr(GstSample) sample = media->latest.exchange(nullptr);
+  g_autoptr(GstSample) sample = media->pictures.latest.exchange(nullptr);
 #ifdef LALIA_WATCH_CHECK
   // Drain the real samples and keep reporting the sink clock as usual.
   if (frozen && !clear) return true;
@@ -957,14 +1107,15 @@ bool Player::present(bool clear) {
   const bool shown = screen->show(clear ? nullptr : sample);
 #ifdef LALIA_WATCH_CHECK
   if (phase == Phase::Paused && !clear && shown) {
-    // The exact sample accepted by the texture, excluding stride padding.
+    // Reference RGBA for the paired check only. The sample accepted by
+    // the texture can have several planes and fewer than four bytes per pixel.
     auto* buffer = gst_sample_get_buffer(sample);
-    GstVideoInfo info;
-    GstVideoFrame frame{};
-    if (!GST_BUFFER_PTS_IS_VALID(buffer) ||
-        !gst_video_info_from_caps(&info, gst_sample_get_caps(sample)) ||
-        !gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ))
-      return false;
+    video::Frame source;
+    if (!GST_BUFFER_PTS_IS_VALID(buffer) || !source.map(sample)) return false;
+    auto rgba = source.rgba();
+    if (!rgba) return false;
+    const auto& frame = rgba->pixels;
+    const auto& info = frame.info;
     g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
     const auto* data = static_cast<const guint8*>(frame.data[0]);
     const int stride = GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
@@ -973,7 +1124,6 @@ bool Player::present(bool clear) {
     paused_pts = GST_BUFFER_PTS(buffer);
     paused_rgba = std::to_string(info.width) + "x" +
                   std::to_string(info.height) + ":" + g_checksum_get_string(sum);
-    gst_video_frame_unmap(&frame);
   }
 #endif
   return shown;
@@ -991,8 +1141,8 @@ bool Player::aligned(bool resumed) {
   // A GAP event, like EOS, may preroll video without a sample.
   // On a direct resume the paused preroll was already presented. Keep
   // both that picture and the choice of clock until the next sample.
-  if (!resumed || media->latest.load()) {
-    audio_only = !at_end && !media->latest.load();
+  if (!resumed || media->pictures.latest.load()) {
+    audio_only = !at_end && !media->pictures.latest.load();
     if (!present(at_end || audio_only)) return false;
   }
   stalled = false;
@@ -1071,10 +1221,15 @@ bool Player::advance() {
 }
 
 bool Player::seek() {
+  // A flush discards queued markers. Ignore replies already on the bus,
+  // even for another seek with the same target revision (a route change).
+  marker = GST_SEQNUM_INVALID;
+  full = false;
   applied = desired;
   if (!media->stream) {
     phase = Phase::Seeking;
-    if (auto* sample = media->latest.exchange(nullptr)) gst_sample_unref(sample);
+    if (auto* sample = media->pictures.latest.exchange(nullptr))
+      gst_sample_unref(sample);
     return media->seek(applied);
   }
   phase = Phase::Sending;
@@ -1111,8 +1266,66 @@ bool Player::settled() {
   return aligned();
 }
 
+// During an accurate seek the decoder may still be working its way from
+// the key frame to the target. A full queue blocks preroll only if its
+// own sink has already stopped for preroll and the other needs more input.
+// Either the overrun or the transition to PAUSED can come first.
+bool Player::blocked(GstMessage* message) {
+  if (gst_message_has_name(message, "lalia-full")) full = true;
+  if (!full || (phase != Phase::Opening && phase != Phase::Seeking))
+    return false;
+  gboolean empty = FALSE;
+  if (marker != GST_SEQNUM_INVALID) {
+    if (!gst_message_has_name(message, "lalia-drained") ||
+        gst_message_get_seqnum(message) != marker)
+      return false;
+    marker = GST_SEQNUM_INVALID;
+    gst_structure_get_boolean(gst_message_get_structure(message), "empty",
+                              &empty);
+  }
+  auto* pipeline = GST_BIN(media->pipeline);
+  g_autoptr(GstElement) tracks = gst_bin_get_by_name(pipeline, "tracks");
+  g_autoptr(GstPad) video = gst_element_get_static_pad(tracks, "sink_0");
+  g_autoptr(GstPad) sound = gst_element_get_static_pad(tracks, "sink_1");
+  if (!video || !sound) return false;
+  const auto ready = [pipeline](const char* name) {
+    g_autoptr(GstElement) sink = gst_bin_get_by_name(pipeline, name);
+    GstState current;
+    return sink && gst_element_get_state(sink, &current, nullptr, 0) ==
+                       GST_STATE_CHANGE_SUCCESS &&
+           current == GST_STATE_PAUSED;
+  };
+  const bool picture = ready("frames");
+  if (picture == ready("output")) return false;
+  if (queued(picture ? video : sound) < track_limit) return false;
+  auto* other = picture ? sound : video;
+  if (empty && !queued(other)) return true;
+  auto* event = gst_event_new_custom(GST_EVENT_CUSTOM_DOWNSTREAM,
+                                     gst_structure_new_empty("lalia-drain"));
+  marker = gst_event_get_seqnum(event);
+  if (!gst_pad_send_event(other, event)) marker = GST_SEQNUM_INVALID;
+  return false;
+}
+
 bool Player::handle(GstMessage* message) {
   auto* pipeline = media->pipeline;
+  // The streaming threads can fill a queue and preroll its sink before
+  // the worker returns from sending the seek. Check again at that point.
+  const bool sent = phase == Phase::Sending &&
+                    gst_message_has_name(message, "lalia-seek-sent");
+  if (sent) {
+    phase = Phase::Seeking;
+    if (desired.revision != applied.revision) return seek();
+  }
+  if ((GST_MESSAGE_TYPE(message) == GST_MESSAGE_STATE_CHANGED ||
+       GST_MESSAGE_TYPE(message) == GST_MESSAGE_APPLICATION) &&
+      blocked(message)) {
+    if (phase == Phase::Seeking && desired.revision != applied.revision)
+      return seek();
+    g_message("Video preroll exceeded the compressed track limit");
+    apart = true;
+    return false;
+  }
   switch (GST_MESSAGE_TYPE(message)) {
     case GST_MESSAGE_ERROR: {
       g_autoptr(GError) error = nullptr;
@@ -1123,7 +1336,11 @@ bool Player::handle(GstMessage* message) {
                   g_quark_to_string(error->domain), error->code);
       missing = g_error_matches(error, GST_STREAM_ERROR,
                                 GST_STREAM_ERROR_CODEC_NOT_FOUND);
-      sound_broke = from_track(pipeline, message, "audio");
+      const GstStructure* details = nullptr;
+      gst_message_parse_error_details(message, &details);
+      gboolean sound = FALSE;
+      if (details) gst_structure_get_boolean(details, "sound", &sound);
+      sound_broke = sound || from_track(pipeline, message, "audio");
       format = refused_format(pipeline, message);
       return false;
     }
@@ -1138,27 +1355,15 @@ bool Player::handle(GstMessage* message) {
       }
       break;
     case GST_MESSAGE_APPLICATION:
-      if (phase == Phase::Sending &&
-          gst_message_has_name(message, "lalia-seek-sent")) {
-        phase = Phase::Seeking;
-        return desired.revision != applied.revision ? seek() : settled();
-      }
+      if (sent) return settled();
       if (gst_message_has_name(message, "lalia-route")) return reroute();
       if (gst_message_has_name(message, "lalia-slow")) return emit("slow");
 #ifdef LALIA_PLAYER_CHECK
       if (gst_message_has_name(message, "lalia-starved")) return emit("starved");
 #endif
-      // A prerolled sink cannot drain until the other one prerolls.
-      // Recheck on the player's thread in case a flush freed the queue.
-      if ((phase == Phase::Opening || phase == Phase::Sending ||
-           phase == Phase::Seeking) &&
-          gst_message_has_name(message, "lalia-full") &&
-          at_capacity(GST_ELEMENT(GST_MESSAGE_SRC(message)))) {
-        g_message("Video preroll exceeded the compressed track limit");
-        return false;
-      }
       if (phase == Phase::Playing &&
-          gst_message_has_name(message, "lalia-frame") && media->latest.load()) {
+          gst_message_has_name(message, "lalia-frame") &&
+          media->pictures.latest.load()) {
         if (!present()) return false;
         audio_only = false;
         emit("position");
@@ -1202,21 +1407,18 @@ bool Player::handle(GstMessage* message) {
           width = std::max<gint>(1, gst_util_uint64_scale_round(width, across, down));
         duration = ns / GST_MSECOND;
         screen = owner->system.screen();
-        if (!screen || !present()) return false;
+        if (!screen) return false;
+#ifdef __linux__
+        screen->frames = media->pictures.frames;
+#endif
+        if (!present()) return false;
         metadata["texture"] = screen->id();
         metadata["width"] = int64_t(width);
         metadata["height"] = int64_t(height);
         metadata["duration_ms"] = int64_t(duration);
         const auto* status = audio_status(pipeline);
-        if (g_str_equal(status, "none")) {
-          media->mixed = false;
-          const auto* refused = static_cast<const char*>(
-              g_object_get_data(G_OBJECT(demuxer), refused_sound));
-          if (refused) {
-            status = "refused";
-            if (*refused) metadata["audio_format"] = std::string(refused);
-          }
-        }
+        if (g_str_equal(status, "none")) media->mixed = false;
+        describe(metadata, media->streams.sound);
         metadata["audio"] = std::string(status);
         phase = Phase::Paused;
         answer(nullptr, std::move(metadata));
@@ -1335,7 +1537,26 @@ void call_players(Players& players, const std::string& method,
 #endif
     if (!players.listening) return reject("closed");
     if (active.count(id) || active.size() >= 2) return reject("busy");
+    SoundTracks sound;
+    if (args.count("sound")) {
+      auto choice = integer(args, "sound");
+      if (choice < 1 || choice > 100) return reject("invalid");
+      sound.requested = choice;
+    }
+    if (args.count("language")) {
+      auto* language = field<std::string>(args, "language");
+      if (!language || language->size() > 35) return reject("invalid");
+      sound.language = *language;
+    }
+    for (int i = 1; i <= 100; ++i) {
+      const auto key = "skip_" + std::to_string(i);
+      if (!args.count(key)) continue;
+      auto* skip = field<bool>(args, key.c_str());
+      if (!skip) return reject("invalid");
+      if (*skip) sound.skip.insert(i);
+    }
     auto* player = new Player(&players, id, revision, std::move(reply));
+    player->media->streams.sound = std::move(sound);
     active[id].reset(player);
     players.system.hold(true);
 #ifdef __linux__

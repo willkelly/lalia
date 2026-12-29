@@ -319,6 +319,7 @@ Future<void> run() async {
   final aligned = <int>{};
   // By player: it plays, and Flutter has a picture past 1.3 s of it.
   final shows = <int, Completer<void>>{};
+  final changes = <int, Completer<int>>{};
   final started = <int, int>{};
   var advanced = false;
   var startUs = 0;
@@ -335,6 +336,7 @@ Future<void> run() async {
         'at_us': int us,
       }) {
         if (id != 1) {
+          if (name == 'aligned' && rev == 1) changes[id]?.complete(ms);
           // A reused texture can still report the preceding film's picture.
           if (name == 'aligned') started[id] = us;
           final shown = data['displayed_ns'];
@@ -476,7 +478,17 @@ Future<void> run() async {
       check((ms - 4000).abs() < 100, 'bad $name duration: $ms');
       if (name == unheard) {
         check(
-          audio == 'refused' && '${result['audio_format']}'.contains('ALAC'),
+          audio == 'none' &&
+              result['sound'] == null &&
+              switch (result) {
+                {
+                  'tracks': 1,
+                  'track_1_format': final String format,
+                  'track_1_playable': false,
+                } =>
+                  format.contains('ALAC'),
+                _ => false,
+              },
           'expected refused ALAC sound for $name: $result',
         );
       } else {
@@ -507,6 +519,43 @@ Future<void> run() async {
     await command('close', {'player': id});
     stdout.writeln('player_check: $name decoded');
   }
+  var changing = 50;
+  for (final name
+      in Platform.environment['LALIA_TRACKS']?.split('\n') ?? <String>[]) {
+    for (final (args, selected) in [
+      (const <String, Object>{}, 2),
+      (const <String, Object>{'language': 'ja'}, 3),
+      (const <String, Object>{'language': 'en'}, 2),
+      (const <String, Object>{'sound': 1, 'language': 'ja'}, 1),
+      (const <String, Object>{'skip_2': true, 'skip_3': true}, 1),
+    ]) {
+      final id = changing++;
+      final answer = await player.invokeMapMethod<Object?, Object?>('open', {
+        ...open(id),
+        'path': '$tmp/$name',
+        ...args,
+      });
+      check(answer?['sound'] == selected, '$name $args: $answer');
+      check(switch (answer) {
+        {
+          'tracks': 3,
+          'track_1_commentary': true,
+          'track_1_language': 'en',
+          'track_2_default': true,
+          'track_2_language': 'fr',
+          'track_3_language': 'ja',
+          'track_3_name': 'Japanese',
+        } =>
+          true,
+        _ => false,
+      }, '$name tracks: $answer');
+      final arrived = changes[id] = Completer<int>();
+      await command('target', {...target(1, position: 1000), 'player': id});
+      final ms = await arrived.future;
+      check((ms - 1000).abs() <= 100, '$name $args: aligned at $ms ms');
+      await command('close', {'player': id});
+    }
+  }
   final refused = Platform.environment['LALIA_REFUSED'];
   if (refused != null) {
     await reject(
@@ -516,9 +565,21 @@ Future<void> run() async {
       'AV1',
     );
   }
+  final lateSound = Platform.environment['LALIA_LATE_SOUND'];
+  if (lateSound != null) {
+    final result = await player.invokeMethod<Object?>('open', {
+      ...open(8),
+      'path': lateSound,
+    });
+    if (result case {'audio': 'available' || 'silent'}) {
+      await command('close', {'player': 8});
+    } else {
+      fail('missing late sound: $result');
+    }
+  }
   final skewed = Platform.environment['LALIA_SKEW_FIXTURE'];
   if (skewed != null) {
-    await reject('open', {...open(9), 'path': skewed}, 'unsupported');
+    await reject('open', {...open(9), 'path': skewed}, 'apart');
   }
   await player.invokeMethod<Object?>('open', open(5));
   await reject('open', open(3), 'busy');

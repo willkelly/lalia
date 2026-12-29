@@ -2395,6 +2395,8 @@ pub fn stop_session(session_id: u64) -> Result<(), String> {
         return Ok(());
     };
     rt.closed_tx.send_replace(true);
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    rt.films.close();
     #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
     shutdown_extensions(&rt);
     drop(rt.reader.lock());
@@ -2413,6 +2415,8 @@ pub fn close_session(session_id: u64) -> Result<(), String> {
     // Retain closure even when a recovery caller has obtained the session
     // but has not yet subscribed to its close signal.
     rt.closed_tx.send_replace(true);
+    #[cfg(any(unix, all(windows, feature = "windows-films")))]
+    rt.films.close();
     #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
     shutdown_extensions(&rt);
     // A frame or a search that is being read is finished first. None begins after it.

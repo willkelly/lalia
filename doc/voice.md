@@ -284,7 +284,11 @@ headset may have been plugged in. The hint never prevents joining.
 | The desktop grants a single safe key | Names the actual key, even if the desktop kept another one. “Nobody hears this.” Then “Good, let go.” | The first hold is silent. After at least 600 ms, release saves the key and checks the saved shortcut before arming it |
 | Close the menu, leave, move or change mode during setup | The test ends | Ignores late grants and releases |
 | The desktop refuses or saving fails | The reason and the local key | No global shortcut starts |
-| “F9 works in other apps too.” | **Turn off for this call** on the bar. **Change key → Use in Lalia only** in Voice settings for later calls too | Each new call checks the exact saved shortcut. Change a remembered GNOME shortcut in **GNOME Settings → Apps → Lalia → Global Shortcuts**, then test it again |
+| “F9 works in other apps too.” | **Turn off for this call** on the bar. **Change key → Use in Lalia only** in Voice settings for later calls too | Each new call checks the exact saved shortcut |
+| **Change key** for a saved desktop shortcut | The current key and “Choose the key in your desktop’s window.” | Ends any press, waits for the microphone to close and opens the desktop chooser. Voice settings stay open when focus moves to the chooser |
+| The chooser closes without a choice | **Open again**, **Use in Lalia only** or **Cancel** | The desktop can close the window silently. Open again starts a fresh session. Cancel checks the previous key again |
+| The desktop returns a key, even the same one | “Now hold F9 for a moment.” “Nobody hears this.” “If the key doesn’t work, choose another one.” **Change key** stays available | Only a fresh press held for at least 600 ms and released saves the key. Checks the saved shortcut again before listening |
+| The desktop cannot open a chooser | The reason, **Use in Lalia only** and **Cancel** | On older GNOME desktops, change the shortcut in **GNOME Settings → Apps → Lalia → Global Shortcuts**, then test it again |
 | Way changed while the key is held | As the new way says, and the key does nothing more | Lets go first, so no press is left in the core |
 | Key goes up after the way was changed | Nothing changes | Its press ended with the change, so there is nothing to end |
 | **Mute** | "You are muted" once the frame says so | `do_mute`, on, with the join on the screen. The device is closed |

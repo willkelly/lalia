@@ -26,6 +26,10 @@ constexpr char kMethods[] = R"xml(
     <method name="Register"><arg type="s"/><arg type="a{sv}"/></method>
   </interface>
   <interface name="org.freedesktop.portal.GlobalShortcuts">
+    <property name="version" type="u" access="read"/>
+    <method name="ConfigureShortcuts">
+      <arg type="o"/><arg type="s"/><arg type="a{sv}"/>
+    </method>
     <method name="CreateSession">
       <arg type="a{sv}"/><arg type="o" direction="out"/>
     </method>
@@ -54,13 +58,14 @@ void run(Until until) {
   while (!until()) g_main_context_iteration(nullptr, TRUE);
 }
 
-GVariant* shortcuts(const char* trigger) {
+GVariant* shortcuts(const char* trigger, const char* id = "hold-to-talk") {
   GVariantBuilder actions, fields;
   g_variant_builder_init(&actions, G_VARIANT_TYPE("a(sa{sv})"));
   g_variant_builder_init(&fields, G_VARIANT_TYPE_VARDICT);
-  g_variant_builder_add(&fields, "{sv}", "trigger_description",
-                        g_variant_new_string(trigger));
-  g_variant_builder_add(&actions, "(sa{sv})", "hold-to-talk", &fields);
+  if (trigger)
+    g_variant_builder_add(&fields, "{sv}", "trigger_description",
+                          g_variant_new_string(trigger));
+  g_variant_builder_add(&actions, "(sa{sv})", id, &fields);
   return g_variant_builder_end(&actions);
 }
 
@@ -70,6 +75,10 @@ struct Desktop {
   std::set<std::string> registrations, created, bound, closed, gone;
   std::string peer, session, request, login;
   bool refuse = false;
+  guint version = 2;
+  GDBusMethodInvocation* chooser = nullptr;
+  std::set<std::string> configured;
+  std::string close_before_register;
   int lookups = 0;
 
   // Check what reached the desktop before the client disconnected. Waiting
@@ -117,7 +126,11 @@ struct Desktop {
            gpointer data) {
           static_cast<Desktop*>(data)->called(sender, path, method, args, call);
         },
-        nullptr,
+        [](GDBusConnection*, const char*, const char*, const char*,
+           const char* property, GError**, gpointer data) {
+          check(g_str_equal(property, "version"), "unexpected property");
+          return g_variant_new_uint32(static_cast<Desktop*>(data)->version);
+        },
         nullptr,
         {}};
     check(g_dbus_connection_register_object(
@@ -148,6 +161,10 @@ struct Desktop {
       return;
     }
     if (g_str_equal(method, "Register")) {
+      if (!close_before_register.empty()) {
+        check(closed.count(close_before_register), "registered before Close");
+        close_before_register.clear();
+      }
       const char* id;
       g_variant_get_child(args, 0, "&s", &id);
       check(g_str_equal(id, "org.lalia.lalia"), "wrong application identity");
@@ -162,6 +179,17 @@ struct Desktop {
       return;
     }
     check(peer == sender && !refuse, "portal used before registration");
+    if (g_str_equal(method, "ConfigureShortcuts")) {
+      const char *handle, *parent;
+      g_autoptr(GVariant) options = nullptr;
+      g_variant_get(args, "(&o&s@a{sv})", &handle, &parent, &options);
+      check(version >= 2 && bound.count(sender) && session == handle &&
+                !*parent && !g_variant_n_children(options),
+            "wrong configuration request");
+      check(!chooser && configured.insert(sender).second, "second chooser");
+      chooser = call;
+      return;
+    }
     std::string name = sender + 1;
     std::replace(name.begin(), name.end(), '.', '_');
     const bool create = g_str_equal(method, "CreateSession");
@@ -202,18 +230,27 @@ struct Desktop {
         call, g_variant_new("(o)", request.c_str()));
   }
 
-  void answer(const std::string& path, const char* trigger) {
+  void finish(const char* error = nullptr) {
+    check(chooser, "no chooser");
+    if (error)
+      g_dbus_method_invocation_return_dbus_error(chooser, error, "refused");
+    else
+      g_dbus_method_invocation_return_value(chooser, nullptr);
+    chooser = nullptr;
+  }
+
+  void answer(const std::string& path, const char* trigger, guint refusal = 1) {
     GVariantBuilder fields;
     g_variant_builder_init(&fields, G_VARIANT_TYPE_VARDICT);
     if (trigger)
       g_variant_builder_add(&fields, "{sv}", "shortcuts", shortcuts(trigger));
     emit(path, kRequest, "Response",
-         g_variant_new("(ua{sv})", trigger ? 0u : 1u, &fields));
+         g_variant_new("(ua{sv})", trigger ? 0u : refusal, &fields));
   }
 
-  void change(const char* key) {
+  void change(const char* key, const char* id = "hold-to-talk") {
     emit(kPath, kShortcuts, "ShortcutsChanged",
-         g_variant_new("(o@a(sa{sv}))", session.c_str(), shortcuts(key)));
+         g_variant_new("(o@a(sa{sv}))", session.c_str(), shortcuts(key, id)));
   }
 
   void edge(bool down, const char* id = "hold-to-talk",
@@ -287,9 +324,9 @@ int main() {
     if (key == 9) return other;
     return {};
   };
-  auto start = [&](int64_t id, bool setup = false) {
+  auto start = [&](int64_t id, bool setup = false, bool configure = false) {
     const auto before = desktop.bound.size();
-    portal.bind(id, 19, preferred, setup ? "" : "Press F19", answer);
+    portal.bind(id, 19, preferred, setup ? "" : "Press F19", answer, configure);
     run([&] { return desktop.bound.size() > before || !replies.empty(); });
     check(replies.empty(), "answered before the grant");
   };
@@ -442,14 +479,118 @@ int main() {
   desktop.change("Press F19");
   desktop.answer(desktop.request, "Press F9");
   expect("changed:Press F9");
-  start(19);
+  auto choose = [&](int64_t id, const char* remembered = "Press F9") {
+    start(id, true, true);
+    desktop.change(remembered);
+    desktop.answer(desktop.request, remembered);
+    run([&] { return desktop.chooser || !replies.empty(); });
+    check(desktop.chooser && replies.empty(), "expected configuration");
+    hear({std::to_string(id) + ":choosing:" + remembered});
+  };
+  check(desktop.configured.empty(), "opened chooser without Change key");
+  choose(19);
+  desktop.edge(true);
+  desktop.change("Press F19");
+  hear({});
+  check(replies.empty(), "granted before ConfigureShortcuts succeeded");
+  desktop.finish();
+  expect("ok:Press F19");
+  desktop.edge(true);
+  desktop.edge(false);
+  desktop.edge(true);
+  desktop.change("Press F9");
+  hear({"19:down", "19:lost:changed:Press F9"});
+
+  choose(20);
+  desktop.finish();
+  desktop.delivered(desktop.peer);
+  check(replies.empty(), "silent dismissal granted a key");
+  const auto previous = desktop.session;
+  desktop.close_before_register = previous;
+  portal.unbind(20);
+  expect("cancelled:");
+  const auto registrations = desktop.registrations.size();
+  portal.bind(21, 19, preferred, "", answer, true);
+  portal.unbind(21);
+  expect("cancelled:");
+  choose(22);
+  check(desktop.registrations.size() == registrations + 1, "stale replacement");
+  desktop.finish();
+  desktop.emit(kPath, kShortcuts, "ShortcutsChanged",
+               g_variant_new("(o@a(sa{sv}))", previous.c_str(),
+                             shortcuts("Press F19")));
+  hear({});
+  check(replies.empty(), "old choice crossed sessions");
+  desktop.change("Press F9");  // Picking the same key is a choice too.
+  expect("ok:Press F9");
+  other.clear();
+  portal.keymap_changed();
+  hear({"22:lost:layout"});
+  other = "F9";
+
+  choose(23, "Press <Control>F9");
+  desktop.finish();
+  desktop.change("Press F19");
+  expect("ok:Press F19");
+  choose(24);
+  desktop.change("Press F19");
+  desktop.change("Press F9");
+  expect("changed:Press F9");
+  desktop.finish();
+  choose(25);
+  desktop.change("Press F19");
+  desktop.finish("org.freedesktop.portal.Error.Failed");
+  expect("configureFailed:");
+  choose(26);
+  desktop.finish("org.freedesktop.DBus.Error.UnknownMethod");
+  expect("unsupported:");
+  desktop.version = 1;
+  start(27, true, true);
+  desktop.answer(desktop.request, "Press F9");
+  expect("unsupported:");
+  desktop.version = 2;
+  choose(28);
+  desktop.finish();
+  desktop.change("Press <Control>F9");
+  expect("changed:Press <Control>F9");
+  choose(29);
+  desktop.finish();
+  desktop.change("");
+  expect("unassigned:");
+  start(30, true);
+  desktop.answer(desktop.request, "");
+  expect("unassigned:");
+  start(31, true);
+  desktop.answer(desktop.request, nullptr, 2);
+  expect("bindFailed:");
+  choose(32);
+  desktop.emit("/org/gnome/ScreenSaver", "org.gnome.ScreenSaver",
+               "ActiveChanged", g_variant_new("(b)", TRUE));
+  expect("locked:");
+  desktop.finish();
+  start(33);
+  desktop.answer(desktop.request, "");
+  expect("unassigned:");
+  choose(34);
+  desktop.finish();
+  desktop.change(nullptr);
+  expect("unassigned:");
+  choose(35);
+  desktop.finish();
+  desktop.change("Press F19", "other");
+  expect("unassigned:");
+  choose(36, "");
+  desktop.finish();
+  desktop.change("Press F19");
+  expect("ok:Press F19");
+  start(37);
   grant();
   desktop.edge(true);
-  hear({"19:down"});
+  hear({"37:down"});
   g_dbus_connection_signal_unsubscribe(desktop.bus, departures);
   g_test_dbus_stop(daemon);
   run([&] { return !events.empty(); });
-  check(events == std::vector<std::string>{"19:lost:lost"}, "bus loss");
+  check(events == std::vector<std::string>{"37:lost:lost"}, "bus loss");
   check(replies.empty(), "second reply after shutdown");
   g_object_unref(desktop.bus);
   g_dbus_node_info_unref(desktop.info);

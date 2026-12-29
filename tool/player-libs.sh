@@ -98,7 +98,7 @@ while read -r plugin || [ -n "$plugin" ]; do
     patchelf --set-rpath '$ORIGIN/..' "$bundle/gstreamer-1.0/$plugin"
 done < "$plugins"
 # Each library of GStreamer that one of them or the player needs, and what that one needs.
-todo=(libgst{app,video,audio,pbutils}-1.0.so.0)
+todo=(libgst{app,video,audio,pbutils,tag}-1.0.so.0)
 for plugin in "$bundle"/gstreamer-1.0/*.so; do todo+=($(patchelf --print-needed "$plugin")); done
 while [ ${#todo[@]} -gt 0 ]; do
     name=${todo[0]} todo=("${todo[@]:1}")

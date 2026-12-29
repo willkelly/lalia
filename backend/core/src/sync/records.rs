@@ -843,6 +843,16 @@ impl Batch<'_, '_> {
     }
 
     pub(super) fn project(&mut self, e: VerifiedEntry, plain: &Plaintext) -> Result<()> {
+        // Earlier children may have been skipped because their absent
+        // parent was erased. A protected version can still be that parent.
+        if e.feature() == FeatureLabel::App
+            && e.has_erase()
+            && self
+                .state
+                .erased(self.tx, e.audience(), e.signer(), e.event())?
+        {
+            self.pending.protected_arrivals.insert(e.audience());
+        }
         let payload = match plain {
             Plaintext::Opened(bytes) => bytes.clone(),
             Plaintext::Unavailable => Vec::new(),

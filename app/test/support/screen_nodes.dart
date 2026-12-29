@@ -219,29 +219,30 @@ class SeenCore
   @override
   int filmClock() => now() * 1000;
 
-  /// Leaving the room does not end an open waiting for its first bytes.
-  /// Two opens of the same film can overlap.
+  /// A new opening can start before the last one reports its cancellation.
   final opening = <PostedFilm>[];
 
   @override
-  Future<Film> film(String chat, String item, int part) => real.run(() async {
-    final key = (chat, item, part);
-    opening.add(key);
-    try {
-      final film = await inner.film(chat, item, part);
-      return (
-        session: film.session,
-        id: film.id,
-        size: film.size,
-        drop: film.drop,
-        gone: film.gone.whenComplete(news.tell),
-        loads: film.loads,
-      );
-    } finally {
-      opening.remove(key);
-      news.tell();
-    }
-  });
+  Future<Film?> film(String chat, String item, int part, Future<void> closed) =>
+      real.run(() async {
+        final key = (chat, item, part);
+        opening.add(key);
+        try {
+          final film = await inner.film(chat, item, part, closed);
+          if (film == null) return null;
+          return (
+            session: film.session,
+            id: film.id,
+            size: film.size,
+            drop: film.drop,
+            gone: film.gone.whenComplete(news.tell),
+            loads: film.loads,
+          );
+        } finally {
+          opening.remove(key);
+          news.tell();
+        }
+      });
 
   @override
   PictureDevice? get pictures => inner.pictures;

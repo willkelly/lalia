@@ -3,13 +3,13 @@
 #include <map>
 #include <memory>
 
-#include "picture_texture.h"
+#include "video_texture.h"
 
 namespace {
 struct Open {
   FlTextureRegistrar* registrar;
-  const LaliaFeed* feed;
-  PictureTexture* texture;
+  const LaliaFeed* feed = nullptr;
+  VideoTexture* texture = video_texture_new();
 
   // On the decoder's thread.
   static void wake(void* data) {
@@ -18,17 +18,29 @@ struct Open {
         self->registrar, FL_TEXTURE(self->texture));
   }
 
-  Open(FlTextureRegistrar* registrar, const LaliaFeed* feed)
-      : registrar(registrar), feed(feed), texture(picture_texture_new(feed)) {
-    fl_texture_registrar_register_texture(registrar, FL_TEXTURE(texture));
+  explicit Open(FlTextureRegistrar* registrar) : registrar(registrar) {}
+
+  void start(const LaliaFeed* next) {
+    feed = next;
+    video_texture_feed(texture, feed);
+    wake(this);  // Clear any old picture even if the first one hasn't arrived.
     feed->listen(feed, wake, this);
   }
 
-  ~Open() {
-    // No wake after this. The feed itself lives as long as the texture,
-    // which the render thread may still hold.
+  void stop() {
+    if (!feed) return;
     feed->listen(feed, nullptr, nullptr);
-    fl_texture_registrar_unregister_texture(registrar, FL_TEXTURE(texture));
+    video_texture_feed(texture, nullptr);
+    feed = nullptr;
+    // The next populate drops the planes and shrinks RGBA to one pixel.
+    // Flutter may skip it once hidden. Until reuse or context teardown a
+    // slot then retains up to 5.5 bytes/pixel (I420 + RGBA), 88 MiB at
+    // 4096 square, excluding driver overhead. No feed is kept for that.
+    wake(this);
+  }
+
+  ~Open() {
+    stop();
     g_object_unref(texture);
   }
 
@@ -39,7 +51,9 @@ struct Open {
 struct Pictures {
   FlTextureRegistrar* registrar;
   FlMethodChannel* methods;
-  std::map<int64_t, std::unique_ptr<Open>> open;
+  // As for films, unregistering does not fence a borrowed raster pointer.
+  // Reuse at most the peak number of simultaneous watches in this view.
+  std::map<int64_t, std::unique_ptr<Open>> slots;
 
   explicit Pictures(FlView* view)
       : registrar(FL_TEXTURE_REGISTRAR(g_object_ref(
@@ -55,7 +69,7 @@ struct Pictures {
     fl_method_channel_set_method_call_handler(methods, nullptr, nullptr,
                                               nullptr);
     g_object_unref(methods);
-    open.clear();
+    slots.clear();
     g_object_unref(registrar);
   }
 
@@ -76,13 +90,29 @@ struct Pictures {
     const int64_t number = fl_value_get_int(args);
     if (g_str_equal(method, "open")) {
       auto* feed = reinterpret_cast<const LaliaFeed*>(number);
-      // The id is there only after the texture was registered.
-      auto made = std::make_unique<Open>(self.registrar, feed);
-      const int64_t id = fl_texture_get_id(FL_TEXTURE(made->texture));
-      self.open.emplace(id, std::move(made));
-      result = fl_value_new_int(id);
+      for (auto& [id, slot] : self.slots) {
+        if (slot->feed) continue;
+        slot->start(feed);
+        result = fl_value_new_int(id);
+        break;
+      }
+      if (!result) {
+        auto made = std::make_unique<Open>(self.registrar);
+        if (!fl_texture_registrar_register_texture(self.registrar,
+                                                   FL_TEXTURE(made->texture))) {
+          feed->release(feed);
+          fl_method_call_respond_error(call, "texture", nullptr, nullptr,
+                                       nullptr);
+          return;
+        }
+        const int64_t id = fl_texture_get_id(FL_TEXTURE(made->texture));
+        made->start(feed);
+        self.slots.emplace(id, std::move(made));
+        result = fl_value_new_int(id);
+      }
     } else if (g_str_equal(method, "close")) {
-      self.open.erase(number);
+      auto slot = self.slots.find(number);
+      if (slot != self.slots.end()) slot->second->stop();
     } else {
       fl_method_call_respond_not_implemented(call, nullptr);
       return;

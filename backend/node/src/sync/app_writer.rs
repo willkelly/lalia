@@ -2,10 +2,12 @@
 //! belongs to the host, so replacing a worker never resets its allowance.
 use super::*;
 use crate::{AppFeature, ChatAuthorId, CommandOutcome, CommandRequest};
+pub use lalia_core::sync::EraseRefusal;
 use lalia_core::tx::CommandSource;
 use lalia_features::app::AppCommand;
 pub use lalia_features::app::{AppAction, AppRefuse, AppValue};
 use lalia_proto::app::{Cause, Root};
+use lalia_proto::sync_gate::Erase;
 use std::collections::VecDeque;
 use std::sync::{Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -63,7 +65,7 @@ struct Usage {
 impl Usage {
     // Enqueued saves occupy slots until the writer settles them. Only
     // the writer assigns a sequence number and knows the signed length.
-    fn reserve(&mut self, now: Instant) -> Result<(), AppRefuse> {
+    fn reserve(&mut self, now: Instant, cleanup: bool) -> Result<(), AppRefuse> {
         while self
             .saved
             .front()
@@ -71,7 +73,7 @@ impl Usage {
         {
             self.saved.pop_front();
         }
-        if self.used >= self.limits.bytes {
+        if !cleanup && self.used >= self.limits.bytes {
             return Err(AppRefuse::Full);
         }
         if self.saved.len() + self.pending >= PER_MINUTE {
@@ -81,10 +83,10 @@ impl Usage {
         Ok(())
     }
 
-    fn finish(&mut self, committed: Option<u64>) {
+    fn finish(&mut self, committed: Option<Charge>) {
         self.pending -= 1;
-        if let Some(bytes) = committed {
-            self.used += bytes;
+        if let Some(charge) = committed {
+            self.used = self.used - charge.removed + charge.added;
             self.commits += 1;
             self.saved.push_back(Instant::now());
         }
@@ -92,7 +94,18 @@ impl Usage {
 }
 
 // Only the checked writer below can issue a budget for one command.
-pub(super) struct Budget<R>(u64, R);
+pub(super) struct Budget<R>(u64, R, Erase);
+
+#[derive(Clone, Copy)]
+struct Charge {
+    added: u64,
+    removed: u64,
+}
+
+pub struct Cleanup {
+    pub outcome: CommandOutcome<AppRefuse>,
+    pub refused: Vec<(Root, EraseRefusal)>,
+}
 
 impl<R> Budget<R> {
     pub(super) fn source(&self) -> CommandSource {
@@ -101,6 +114,10 @@ impl<R> Budget<R> {
 
     pub(super) fn remaining(&self) -> u64 {
         self.0
+    }
+
+    pub(super) fn erase(&self) -> Erase {
+        self.2.clone()
     }
 
     pub(super) fn full(self) -> R {
@@ -332,14 +349,44 @@ impl Grant {
         action_id: String,
         action: AppAction,
     ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
-        let changed = || {
+        ensure!(
+            !matches!(action, AppAction::Erase(_)),
+            "Use erase_at for cleanup"
+        );
+        let (result, root) = self.submit(reading, action_id, action).await?;
+        Ok((result.outcome, root))
+    }
+
+    /// One grant, one receipt, one permanently retained signed record.
+    /// The caller can omit gone entries when making a new request.
+    pub async fn erase_at(
+        self: &Arc<Self>,
+        reading: u64,
+        action_id: String,
+        targets: Vec<Root>,
+    ) -> Result<Cleanup> {
+        self.submit(reading, action_id, AppAction::Erase(targets))
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn submit(
+        self: &Arc<Self>,
+        reading: u64,
+        action_id: String,
+        action: AppAction,
+    ) -> Result<(Cleanup, Option<Root>)> {
+        let refuse = |why| {
             Ok((
-                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
+                Cleanup {
+                    outcome: CommandOutcome::Refused(CommandRefusal::Feature(why)),
+                    refused: vec![],
+                },
                 None,
             ))
         };
         let Some(node) = self.node.upgrade() else {
-            return changed();
+            return refuse(AppRefuse::Unavailable);
         };
         let request = CommandRequest {
             chat: self.chat,
@@ -355,19 +402,21 @@ impl Grant {
             },
         };
         if let Err(why) = request.command.body() {
-            return Ok((CommandOutcome::Refused(CommandRefusal::Feature(why)), None));
+            return refuse(why);
         }
         if self.count(&node, reading).is_err() {
-            return changed();
+            return refuse(AppRefuse::Unavailable);
         }
         let Ok(place) = node.inputs.reserve().await else {
-            return changed();
+            return refuse(AppRefuse::Unavailable);
         };
-        let reserved = self.usage.lock().unwrap().reserve(Instant::now());
+        let cleanup = matches!(request.command.action, AppAction::Erase(_));
+        let reserved = self.usage.lock().unwrap().reserve(Instant::now(), cleanup);
         // The writer settles the reservation even if the caller goes away.
         let grant = self.clone();
         node.input_at(place, move |s| {
-            let result = grant.write(s, &request, reserved, reading);
+            let mut refused = Vec::new();
+            let result = grant.write(s, &request, reserved, reading, &mut refused);
             if reserved.is_ok() {
                 let bytes = result.as_ref().ok().and_then(|(_, bytes)| *bytes);
                 grant.usage.lock().unwrap().finish(bytes);
@@ -393,7 +442,7 @@ impl Grant {
                     });
                 }
             }
-            Ok((outcome, started))
+            Ok((Cleanup { outcome, refused }, started))
         })
         .await
     }
@@ -404,7 +453,8 @@ impl Grant {
         request: &CommandRequest<AppCommand>,
         reserved: Result<(), AppRefuse>,
         reading: u64,
-    ) -> Result<(CommandOutcome<AppRefuse>, Option<u64>)> {
+        refused: &mut Vec<(Root, EraseRefusal)>,
+    ) -> Result<(CommandOutcome<AppRefuse>, Option<Charge>)> {
         // This lock is the writer's. Authority changes and revoke take it
         // too. An expired generation can only recover a receipt.
         let current = s.app_grant.current.ptr_eq(&Arc::downgrade(self))
@@ -425,20 +475,71 @@ impl Grant {
             reserved
         };
         let usage = self.usage.lock().unwrap();
-        let reserved = if usage.counted == Some(s.store.app_history_token(self.chat)) {
+        let mut reserved = if usage.counted == Some(s.store.app_history_token(self.chat)) {
             reserved
         } else {
             Err(AppRefuse::Unavailable)
         };
-        let granted = current && reserved.is_ok();
-        let remaining = usage.limits.bytes.saturating_sub(usage.used);
+        let used = usage.used;
+        let limit = usage.limits.bytes;
         drop(usage);
+        let mut removed = 0;
+        let mut erase = Erase::default();
+        let mut damage = Vec::new();
+        if current
+            && reserved.is_ok()
+            && let AppAction::Erase(ids) = &request.command.action
+        {
+            let read = s.store.sync()?;
+            for &id in ids {
+                match read.app_erase_target(self.chat, &self.package, id) {
+                    Ok(Ok(size)) => removed += size,
+                    Ok(Err(reason)) => refused.push((id, reason)),
+                    Err(error) => {
+                        let Some(report) = error.downcast_ref::<Damaged>() else {
+                            return Err(error);
+                        };
+                        let why = if report.target == lalia_core::sync::Target::Record(id.hash) {
+                            EraseRefusal::Changed
+                        } else {
+                            EraseRefusal::OtherVersion
+                        };
+                        refused.push((id, why));
+                        damage.push(error);
+                    }
+                }
+            }
+            erase = Erase::new(ids.iter().map(|r| (r.device, r.event))).context("Invalid erase")?;
+        }
+        // At or above the limit the envelope must be strictly smaller
+        // than the local winners removed. Other devices buy no space.
+        let remaining = match used.checked_sub(removed) {
+            Some(_) if used >= limit => removed.saturating_sub(1),
+            Some(left) => limit - left,
+            None => {
+                // This count cannot be right. Still check for a receipt,
+                // but require a fresh count before signing anything.
+                self.usage.lock().unwrap().counted = None;
+                reserved = Err(AppRefuse::Unavailable);
+                0
+            }
+        };
         // Even the last permitted click may have lost its answer.
+        let granted = current && reserved.is_ok() && refused.is_empty();
         let (outcome, bytes) = s.command_from::<AppFeature>(
             request,
             &[],
-            granted.then_some(Budget(remaining, AppRefuse::Full)),
+            granted.then_some(Budget(remaining, AppRefuse::Full, erase)),
         )?;
+        // Only a fresh refusal belongs to the supplied targets. A receipt
+        // or a conflicting action ID takes precedence over their condition.
+        if matches!(outcome, CommandOutcome::Refused(CommandRefusal::NoAccess)) {
+            for error in damage {
+                s.withdraw(&error)?;
+            }
+        } else {
+            refused.clear();
+        }
         if current
             && let Err(reason) = reserved
             && matches!(outcome, CommandOutcome::Refused(CommandRefusal::NoAccess))
@@ -448,7 +549,7 @@ impl Grant {
                 None,
             ));
         }
-        Ok((outcome, bytes))
+        Ok((outcome, bytes.map(|added| Charge { added, removed })))
     }
 }
 
@@ -469,6 +570,59 @@ mod observe {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn impossible_cleanup_credit_requires_a_fresh_count() {
+        use crate::sync::{input_tests, relays::tests::peers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let node = input_tests::open(&dir.path().join("store.db")).await;
+        node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+            .await
+            .unwrap();
+        let chat = node
+            .trust()
+            .unwrap()
+            .roster()
+            .audience_ids()
+            .into_iter()
+            .find(|a| a.is_channel_id())
+            .unwrap();
+        let package = [[7; 32].as_slice(), b"list"].concat();
+        let grant = node
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, package.clone(), 1)
+            .unwrap();
+        let reading = grant.reading().unwrap();
+        let (_, root) = grant
+            .click_at(reading, "start".into(), AppAction::Start)
+            .await
+            .unwrap();
+        let root = root.unwrap();
+        let before = node.app_space(chat, &package, true).unwrap();
+        assert!(before.0 > 0);
+        grant.usage.lock().unwrap().used = 0;
+        let erase = |id: &str| grant.erase_at(reading, id.into(), vec![root]);
+        assert_eq!(
+            erase("first").await.unwrap().outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        assert_eq!(node.app_space(chat, &package, true).unwrap(), before);
+        assert!(node.record(chat, root.hash).unwrap().is_some());
+        assert!(matches!(
+            erase("second").await.unwrap().outcome,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        assert!(node.record(chat, root.hash).unwrap().is_none());
+        let after = node.app_space(chat, &package, true).unwrap();
+        assert_eq!(grant.used_bytes(), after.0);
+        assert!(after.0 > 0);
+        node.shutdown().await.unwrap();
+    }
+
     #[test]
     fn minute_ends_exactly_sixty_seconds_after_commit() {
         let start = Instant::now();
@@ -482,10 +636,10 @@ mod tests {
         };
         let end = start + Duration::from_secs(60);
         assert_eq!(
-            usage.reserve(end - Duration::from_nanos(1)),
+            usage.reserve(end - Duration::from_nanos(1), false),
             Err(AppRefuse::Limited)
         );
-        assert_eq!(usage.reserve(end), Ok(()));
+        assert_eq!(usage.reserve(end, false), Ok(()));
         assert!(usage.saved.is_empty());
     }
 }

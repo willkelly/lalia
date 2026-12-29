@@ -203,6 +203,20 @@ int main() {
     Check(*unsupported ==
               *methods.EncodeErrorEnvelope("unsupported", "", &format),
           "preserve refusal details");
+    auto choice = Film(3);
+    choice[V("sound")] = V(2);
+    choice[V("skip_1")] = V(true);
+    auto sound = dart.Ask("open", choice);
+    Check(sent.back().at(V("sound")).LongValue() == 2 &&
+              sent.back().at(V("skip_1")) == V(true),
+          "pass the sound choice and failed tracks");
+    V track(int64_t{2});
+    post({{V("call"), V(number())},
+          {V("refused"), V("sound")},
+          {V("sound"), track}});
+    channel.Receive();
+    Check(*sound == *methods.EncodeErrorEnvelope("sound", "", &track),
+          "preserve the failed track number");
     refuse_texture = true;
     auto failure = dart.Ask("open", Film(4));
     post(refused.Opened(number()));

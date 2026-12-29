@@ -81,9 +81,11 @@ class ExtensionScreen extends StatelessWidget {
           c.edit(pane: !c.pane),
         ),
         const Text(
-          'The extension can read its lists here. People in this channel can see '
-          'what you submit and the changes you make. Typing stays private until '
-          'you submit. Turning it off keeps shared changes.',
+          'The extension can read its lists here. '
+          'It can also delete what it saved itself. '
+          'People in this channel can see what you submit and the changes '
+          'you make. Typing stays private until you submit. '
+          'Turning it off keeps shared changes.',
         ),
         if (!c.pane) const Text('List access is needed to turn it on.'),
         TextFormField(

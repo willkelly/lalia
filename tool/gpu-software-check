@@ -1,0 +1,51 @@
+#!/bin/bash
+# Synthetic correctness only. Keep the host's devices, sockets, home,
+# network and display out of both the tests and Mesa's driver selection.
+set -eu
+engine=$(readlink -e "${1:?Flutter linux-x64-release folder}")
+desktop=$(readlink -e "${2:?desktop Guix profile}")
+work=$(mktemp -d "${TMPDIR:?}/software-XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+mounts=()
+for dir in /gnu/store /usr /bin /lib /lib64 /etc/ld.so.cache /etc/alternatives; do
+    if [[ -e $dir ]]; then mounts+=(--ro-bind "$dir" "$dir"); fi
+done
+bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc \
+    "${mounts[@]}" --proc /proc --dev /dev --dir /tmp \
+    --ro-bind "$engine" /engine --ro-bind "$PWD" /src --chdir /src \
+    --bind "$work" /work --setenv HOME /work --setenv TMPDIR /work \
+    --setenv XDG_CACHE_HOME /work --unsetenv XDG_RUNTIME_DIR \
+    --unsetenv DISPLAY --unsetenv WAYLAND_DISPLAY --unsetenv DBUS_SESSION_BUS_ADDRESS \
+    --setenv LIBGL_ALWAYS_SOFTWARE 1 --setenv GALLIUM_DRIVER llvmpipe \
+    --setenv LP_NUM_THREADS 2 --setenv EGL_PLATFORM surfaceless \
+    --setenv GST_PLUGIN_SYSTEM_PATH_1_0 /work/check/plugins --setenv GST_PLUGIN_PATH_1_0 '' \
+    --setenv GST_REGISTRY_1_0 /work/check/check.registry --setenv GST_REGISTRY_FORK no \
+    -- bash -ec '
+        bash tool/gpu-check /engine "$1" /work/check
+        /work/check/video_probe --bars --software
+        echo "# pass 1"
+        export PKG_CONFIG_PATH="$1/lib/pkgconfig:$1/share/pkgconfig"
+        flags=$(pkg-config --cflags --libs gstreamer-video-1.0 gstreamer-app-1.0)
+        g++ -std=c++17 -Wall -Werror app/linux/runner/video_{limits_test,frame}.cc \
+            $flags -o /work/limits
+        for name in isomp4 libav; do
+            ln -s "$1/lib/gstreamer-1.0/libgst$name.so" /work/check/plugins/
+        done
+        cd /work
+        for width in 320 4096 4098; do
+            ffmpeg -nostdin -v error -f lavfi -i "color=red:size=${width}x16:rate=10:duration=0.6" \
+                -frames:v 6 -c:v libx264 -threads 1 -g 1 -bf 0 "$width.h264"
+        done
+        cat 320.h264 4098.h264 > change.h264
+        mux() {
+            # Keep the first SPS as the container size. The decoder alone
+            # must discover the second SPS in the middle of the film.
+            ffmpeg -nostdin -v error -probesize 32 -analyzeduration 1 -f h264 -i "$1.h264" \
+                -f lavfi -i sine=duration=2 -c:v copy -c:a aac -threads 1 "$2.mp4"
+        }
+        mux 4096 limit
+        mux 4098 large
+        mux change change
+        /work/limits
+        echo "# pass 1"
+    ' bash "$desktop"

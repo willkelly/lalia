@@ -9,7 +9,7 @@ use lalia_proto::live::{self, Quality};
 use moq_net::{Timestamp, bandwidth::Rate};
 use moq_video::{Color, Frame, FrameRate, I420, Output, Size, Surface, decode, encode};
 
-use crate::{GROUP, Picture, Shown};
+use crate::{Feed, GROUP, Picture, Shown, raw::RawFrame};
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -196,6 +196,45 @@ impl Encoder {
 
 pub struct Decoder(decode::Decoder);
 
+/// A decoder never crosses threads. Its packed CPU planes can.
+pub(crate) struct Planes {
+    at: Duration,
+    pixels: I420,
+}
+
+impl Planes {
+    pub(crate) fn rgba(self) -> Result<Shown, Error> {
+        let rgba = Surface::I420(self.pixels).to_rgba(&Default::default())?;
+        Ok(Shown {
+            at: self.at,
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_data(),
+        })
+    }
+
+    /// The same colour defaults as Surface::to_rgba. Leave HDR to that
+    /// converter until the display path can honour its transfer function.
+    pub(crate) fn unpack(self) -> Result<RawFrame, Error> {
+        use moq_video::color::{Matrix, Range, Transfer};
+        let size = self.pixels.size();
+        let color = self.pixels.color().unwrap_or_else(|| Color::infer(size));
+        let matrix = match (color.transfer, color.matrix) {
+            (Transfer::Bt709, Matrix::Bt601) => 601,
+            (Transfer::Bt709, Matrix::Bt709) => 709,
+            (Transfer::Bt709, Matrix::Bt2020) => 2020,
+            _ => return self.rgba().map(RawFrame::from),
+        };
+        Ok(RawFrame::new(
+            self.pixels.into_data(),
+            size.width,
+            size.height,
+            matrix,
+            color.range == Range::Full,
+        ))
+    }
+}
+
 impl Decoder {
     pub fn new(codec: Codec) -> Result<Self, Error> {
         // Every group carries its own parameters. These only have to admit
@@ -221,6 +260,23 @@ impl Decoder {
 
     /// Pictures before the first keyframe are dropped.
     pub fn decode(&mut self, picture: &Picture) -> Result<Vec<Shown>, Error> {
+        self.planes(picture)?
+            .into_iter()
+            .map(Planes::rgba)
+            .collect()
+    }
+
+    /// Leave conversion until the texture asks for the latest picture.
+    pub fn decode_into(&mut self, picture: &Picture, feed: &Feed) -> Result<usize, Error> {
+        let frames = self.planes(picture)?;
+        let count = frames.len();
+        for frame in frames {
+            feed.put_planes(frame);
+        }
+        Ok(count)
+    }
+
+    fn planes(&mut self, picture: &Picture) -> Result<Vec<Planes>, Error> {
         self.0
             .decode(&picture.data, time(picture.at)?, picture.starts_group)?;
         let mut shown = Vec::new();
@@ -230,12 +286,9 @@ impl Decoder {
                 let error = format!("a picture of {}x{}", size.width, size.height);
                 return Err(moq_video::Error::UnsupportedConfig(error).into());
             }
-            let rgba = frame.surface.to_rgba(&Default::default())?;
-            shown.push(Shown {
+            shown.push(Planes {
                 at: span(frame.timestamp)?,
-                width: size.width,
-                height: size.height,
-                rgba: rgba.into_data(),
+                pixels: frame.surface.into_i420()?,
             });
         }
         Ok(shown)
@@ -243,8 +296,19 @@ impl Decoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn decoded_samples(picture: &Picture) -> Vec<u8> {
+        Decoder::new(Codec::Software)
+            .unwrap()
+            .planes(picture)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .pixels
+            .into_data()
+    }
 
     #[test]
     fn only_wgc_cpu_pictures_require_the_light_software_encoder() {

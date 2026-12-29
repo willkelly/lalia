@@ -250,9 +250,19 @@ class Wrong {
 
 /// One open player as the runner has it.
 class FilmDeck {
-  FilmDeck(this.id, this.film, this.lengthMs);
+  FilmDeck(
+    this.id,
+    this.film,
+    this.lengthMs,
+    this.sound,
+    this.language,
+    this.skip,
+  );
   final int id, lengthMs;
   final Film film;
+  final int? sound;
+  final String? language;
+  final Set<int> skip;
 
   /// Until it is open.
   final opening = Completer<PlayerSurface>();
@@ -310,6 +320,14 @@ class FilmRunner implements PlayerDevice, FilmDevice, LocalSound {
   final said = StreamController<PlayerEvent>.broadcast(sync: true);
   final decks = <int, FilmDeck>{};
   final used = <int>{};
+  var vacancy = Completer<void>();
+  @override
+  Future<void> get nextClose => vacancy.future;
+
+  void freed() {
+    vacancy.complete();
+    vacancy = Completer();
+  }
 
   @override
   Stream<PlayerEvent> get events => said.stream;
@@ -321,10 +339,27 @@ class FilmRunner implements PlayerDevice, FilmDevice, LocalSound {
   }
 
   @override
-  Future<PlayerSurface> openFilm(int player, Film film, int revision) {
+  Future<PlayerSurface> openFilm(
+    int player,
+    Film film,
+    int revision, {
+    int? sound,
+    String? language,
+    Set<int> skip = const {},
+  }) {
     wrong.unless(used.add(player), isTrue, reason: 'a number used before');
-    wrong.unless(decks, isEmpty, reason: 'one player at most');
-    return (decks[player] = FilmDeck(player, film, lengthMs)).opening.future;
+    if (sound == null) {
+      wrong.unless(decks, isEmpty, reason: 'one player outside a change');
+    } else {
+      wrong.unless(decks.length, lessThan(2), reason: 'two during a change');
+      for (final old in decks.values) {
+        wrong.unless(old.target?.playing, isFalse, reason: 'old player stands');
+        wrong.unless(old.film.id, isNot(film.id), reason: 'fresh film socket');
+      }
+    }
+    final deck = FilmDeck(player, film, lengthMs, sound, language, {...skip});
+    decks[player] = deck;
+    return deck.opening.future;
   }
 
   @override
@@ -346,7 +381,10 @@ class FilmRunner implements PlayerDevice, FilmDevice, LocalSound {
   @override
   Future<void> close(int player) async {
     final deck = decks.remove(player);
-    if (deck != null) _end(deck, 'closed');
+    if (deck != null) {
+      _end(deck, 'closed');
+      freed();
+    }
   }
 
   void _end(FilmDeck deck, String kind, [String? format]) {
@@ -396,7 +434,8 @@ class GoodPlayer extends FilmRunner {
   GoodPlayer(this._clock);
   final int Function() _clock;
   final _sockets = <int, void Function()>{};
-  Timer? _atEnd;
+  final _atEnd = <int, Timer>{};
+  List<SoundTrack> tracks = const [];
 
   @override
   int get now => _clock();
@@ -404,16 +443,43 @@ class GoodPlayer extends FilmRunner {
   set now(int ms) => throw StateError('The clock of the test goes by itself.');
 
   @override
-  Future<PlayerSurface> openFilm(int player, Film film, int revision) {
-    final opened = super.openFilm(player, film, revision);
+  Future<PlayerSurface> openFilm(
+    int player,
+    Film film,
+    int revision, {
+    int? sound,
+    String? language,
+    Set<int> skip = const {},
+  }) {
+    final opened = super.openFilm(
+      player,
+      film,
+      revision,
+      sound: sound,
+      language: language,
+      skip: skip,
+    );
     _sockets[player] = takeFilm(film.session, film.id);
+    final playable = tracks.where(
+      (t) => t.playable && !skip.contains(t.number),
+    );
+    final ordinary = playable.where((t) => !t.commentary);
+    final choices = ordinary.isEmpty ? playable : ordinary;
+    final matching = choices.where((t) => t.language == language);
+    final pick = matching.isEmpty ? choices : matching;
+    final selected =
+        sound ??
+        pick.where((t) => t.isDefault).firstOrNull?.number ??
+        pick.firstOrNull?.number;
     decks[player]!.opening.complete(
-      const PlayerSurface(
-        texture: 7,
+      PlayerSurface(
+        texture: player,
         durationMs: filmMs,
         width: 640,
         height: 360,
-        audio: 'available',
+        audio: selected == null ? 'none' : 'available',
+        tracks: tracks,
+        sound: selected,
       ),
     );
     return opened;
@@ -422,7 +488,7 @@ class GoodPlayer extends FilmRunner {
   @override
   Future<void> target(int player, PlayerTarget target) async {
     await super.target(player, target);
-    _atEnd?.cancel();
+    _atEnd.remove(player)?.cancel();
     scheduleMicrotask(() {
       final deck = decks[player];
       if (deck?.target != target) return;
@@ -433,7 +499,7 @@ class GoodPlayer extends FilmRunner {
       say(deck, PlayerPosition.new);
       if (!deck.moves) return;
       final left = (filmMs - target.positionMs) * 1000 ~/ target.rateMilli;
-      _atEnd = Timer(Duration(milliseconds: left), () {
+      _atEnd[player] = Timer(Duration(milliseconds: left), () {
         deck
           ..positionMs = filmMs
           ..ended = true;
@@ -444,21 +510,24 @@ class GoodPlayer extends FilmRunner {
 
   @override
   Future<void> close(int player) async {
-    _atEnd?.cancel();
+    _atEnd.remove(player)?.cancel();
     await super.close(player);
     _sockets.remove(player)?.call();
   }
 
   @override
   void breaks(FilmDeck deck, String kind, [String? format]) {
-    _atEnd?.cancel();
+    _atEnd.remove(deck.id)?.cancel();
     super.breaks(deck, kind, format);
     _sockets.remove(deck.id)?.call();
   }
 
   /// The app has ended, perhaps without a word.
   void die() {
-    _atEnd?.cancel();
+    for (final timer in _atEnd.values) {
+      timer.cancel();
+    }
+    _atEnd.clear();
     decks.clear();
     for (final letGo in _sockets.values) {
       letGo();

@@ -390,7 +390,18 @@ final _new = Gesture<void>(
     w.note('${d.name}: a new note');
     await press(null);
     d.held.noting!.open(null);
-    if (w.goesOn()) return _sentence(w, d, _write.press);
+    if (w.goesOn()) {
+      await _sentence(w, d, _write.press);
+      // A saved page can also be archived without going back to the list.
+      if (d.held.noting case Noting(
+        page: true,
+        note: final note?,
+        lost: false,
+      )) {
+        await _shut(w, d, note);
+      }
+      return;
+    }
     await w.quiet();
   },
 );
@@ -438,24 +449,26 @@ final _read = Gesture<Deed>(
 Future<void> _shut(World w, Device d, Deed note) async {
   final window = w.window, chat = d.chat;
   if (!w.lacks(d, const {typeInArchived}) ||
+      !d.held.channels.contains(chat) ||
       w.tc.draw(integers(min: 0, max: 3)) == 0) {
     return;
   }
   if (d != window) {
     if (w.linked && live(window).contains(chat)) await archive(w, window, chat);
-    return;
+  } else {
+    await _close.press(d, null);
+    _end(d);
+    d.held.noting = null;
+    await w.quiet();
+    if (live(window).contains(chat)) await archive(w, window, chat);
+    await _open.press(d, null);
+    d.held.noting = Noting(chat);
+    await w.quiet();
+    await _read.press(d, note);
+    d.held.noting!.open(note);
+    await w.quiet();
   }
-  await _close.press(d, null);
-  _end(d);
-  d.held.noting = null;
-  await w.quiet();
-  if (live(window).contains(chat)) await archive(w, window, chat);
-  await _open.press(d, null);
-  d.held.noting = Noting(chat);
-  await w.quiet();
-  await _read.press(d, note);
-  d.held.noting!.open(note);
-  await w.quiet();
+  await w.stage(d, const {typeInArchived}, typeInArchived);
 }
 
 const _ofDeleted = {'restore a note', _deadPage};

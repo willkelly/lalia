@@ -31,6 +31,17 @@ fn ends<T>(run: &Runtime, what: &str, future: impl Future<Output = T>) -> T {
     ended.unwrap_or_else(|_| panic!("{what} does not end"))
 }
 
+async fn play(session: u64, key: FileKeyDto) -> Result<Option<FilmDto>, ApiError> {
+    let id = do_prepare_film(session, key)?;
+    let answer = do_film(session, id).await?;
+    match answer.outcome {
+        FilmOutcomeDto::Ready => assert_eq!(answer.film.as_ref().unwrap().id, id),
+        FilmOutcomeDto::Stopped => assert!(answer.film.is_none()),
+        FilmOutcomeDto::Dropped => panic!("the player never dropped this opening"),
+    }
+    Ok(answer.film)
+}
+
 #[test]
 fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     // Nothing below a hidden folder is shared.
@@ -65,16 +76,23 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     };
     let run = Runtime::new().unwrap();
     let open = |a| {
-        ends(&run, "a click on Play", do_film(a, key(&item)))
+        ends(&run, "a click on Play", play(a, key(&item)))
             .unwrap()
             .unwrap()
     };
 
     assert_eq!(
-        ends(&run, "a click on Play", do_film(a, key(&words))).unwrap(),
+        ends(&run, "a click on Play", play(a, key(&words))).unwrap(),
         None
     );
+    // The close reaches the bridge before the asynchronous open starts.
+    let abandoned = do_prepare_film(a, key(&item)).unwrap();
+    drop_film(a, abandoned);
     let (first, second) = (open(a), open(a));
+    ends(&run, "late open", do_film(a, abandoned)).unwrap_err();
+    ends(&run, "unknown open", do_film(a, 0)).unwrap_err();
+    assert!(take(a, abandoned).is_none());
+    ends(&run, "duplicate open", do_film(a, first.id)).unwrap_err();
     assert_eq!(first.size, bytes.len() as u64);
     let mut player = take(a, first.id).unwrap();
     assert!(take(a, first.id).is_none(), "two players for one film");
@@ -141,7 +159,9 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     assert_eq!(removed, 1);
     {
         let mut rows = node.watch_files();
-        let mut film = pin!(do_film(a, key(&item)));
+        let old = do_prepare_film(a, key(&item)).unwrap();
+        let id = do_prepare_film(a, key(&item)).unwrap();
+        let mut film = pin!(do_film(a, id));
         ends(&run, "the look at the disk", async {
             loop {
                 let wanted = |row: &lalia_node::FileRow| row.bytes == lalia_node::Bytes::Wanted;
@@ -154,10 +174,28 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
                 }
             }
         });
+        // The earlier click reaches the node later. Closing that one
+        // ends its call before any bytes come and leaves this one waiting.
+        let mut earlier = pin!(do_film(a, old));
+        assert!(waits(earlier.as_mut()));
+        drop_film(a, old);
+        assert_eq!(
+            ends(&run, "abandoned open", earlier).unwrap(),
+            FilmOpenDto {
+                outcome: FilmOutcomeDto::Dropped,
+                film: None
+            }
+        );
+        assert!(take(a, old).is_none());
+        drop_film(a, old);
+        assert!(waits(film.as_mut()));
         do_cancel_file(a, key(&item)).unwrap();
         assert_eq!(
             ends(&run, "a click on Play", film).unwrap(),
-            None,
+            FilmOpenDto {
+                outcome: FilmOutcomeDto::Stopped,
+                film: None
+            },
             "Cancel wins"
         );
     }
@@ -187,7 +225,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let left = voice(&|frame| frame.mine.is_none());
     assert_eq!(left.notice.unwrap().kind, VoiceNoticeKindDto::FilmDeleted);
     assert_eq!(
-        ends(&run, "a click on Play", do_film(a, key(&item))).unwrap(),
+        ends(&run, "a click on Play", play(a, key(&item))).unwrap(),
         None
     );
 
@@ -221,7 +259,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     assert_eq!(hash(), None);
     let film_key = |hash| folder_film_key(share.clone(), "b.mp4".into(), hash).unwrap();
     let unread = film_key(None);
-    let play_unread = || ends(&run, "Play on an unread film", do_film(a, unread.clone()));
+    let play_unread = || ends(&run, "Play on an unread film", play(a, unread.clone()));
     let early = [(); 2].map(|()| {
         let open = play_unread().unwrap().unwrap();
         assert_eq!(open.size, bytes.len() as u64 - 4);
@@ -231,7 +269,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     let name = ends(&run, "its name", do_file_name(a, unread.clone())).unwrap();
     assert_eq!(name.as_deref(), Some("b.mp4"));
     let unknown = folder_film_key(share.clone(), "c.mp4".into(), None).unwrap();
-    let opened = ends(&run, "a film that is not there", do_film(a, unknown));
+    let opened = ends(&run, "a film that is not there", play(a, unknown));
     assert_eq!(opened.unwrap(), None);
     node.end_folder_minute();
     until("the list", &|| hash().is_some());
@@ -253,7 +291,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     voice(&|frame| room(frame) == Some(film.clone()));
     let name = ends(&run, "its name", do_file_name(a, key.clone())).unwrap();
     assert_eq!(name.as_deref(), Some("b.mp4"));
-    let open = ends(&run, "a click on Play", do_film(a, key.clone())).unwrap();
+    let open = ends(&run, "a click on Play", play(a, key.clone())).unwrap();
     let open = open.unwrap();
     assert_eq!(open.size, bytes.len() as u64 - 4);
     let mut player = take(a, open.id).unwrap();
@@ -297,7 +335,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     do_look_again(a, share.clone()).unwrap();
     until("a list with the film", &|| is_listed(played));
     assert_eq!(room(&voice(&|_| true)), Some(film), "I was put out");
-    let open = ends(&run, "a click on Play", do_film(a, key.clone())).unwrap();
+    let open = ends(&run, "a click on Play", play(a, key.clone())).unwrap();
     let open = open.unwrap();
     let mut player = take(a, open.id).unwrap();
     assert_eq!(read(&mut player, 0, 9).unwrap(), bytes[4..][..9]);
@@ -317,9 +355,10 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
     assert!(ends(&run, "a film without its folder", do_film_gone(a, open.id)).unwrap());
     let left = voice(&|frame| frame.mine.is_none());
     assert_eq!(left.notice.unwrap().kind, VoiceNoticeKindDto::FilmUnshared);
-    assert_eq!(
-        ends(&run, "a click on Play", do_film(a, key)).unwrap(),
-        None
-    );
+    assert_eq!(ends(&run, "a click on Play", play(a, key)).unwrap(), None);
+    let unclaimed = do_prepare_film(a, unread.clone()).unwrap();
+    stop_session(a).unwrap();
+    ends(&run, "after stopping", do_film(a, unclaimed)).unwrap_err();
+    do_prepare_film(a, unread).unwrap_err();
     close_session(a).unwrap();
 }

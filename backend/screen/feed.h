@@ -3,6 +3,7 @@
 // calls `release` once. src/raw.rs has the other side.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -29,6 +30,17 @@ typedef struct LaliaFeed {
   // Ends listening too. Pictures that were taken stay valid.
   void (*release)(const struct LaliaFeed* feed);
 } LaliaFeed;
+
+// Optional symbol in the library that provided the feed. Old runners still
+// call take for RGBA. Give picture back with the same drop in either case.
+typedef struct LaliaFrame {
+  LaliaPicture picture;
+  size_t length;
+  uint32_t matrix;  // 0: RGBA. 601, 709, 2020: tightly packed I420 in rgba.
+  bool full;
+} LaliaFrame;
+
+bool lalia_take_frame(const LaliaFeed* feed, LaliaFrame* frame);
 
 #ifdef __cplusplus
 }

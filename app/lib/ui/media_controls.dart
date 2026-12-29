@@ -186,11 +186,13 @@ class SpeedButton extends StatelessWidget {
     this.enabled = true,
     this.volume,
     this.more = const [],
+    this.menuHint,
   });
 
   /// In a narrow place the volume is in the menu too, and what else there is.
   final Widget? volume;
   final List<PopupMenuEntry<void>> more;
+  final String? menuHint;
   final List<int> speeds;
   final int speed;
   final ValueChanged<int> choose;
@@ -200,11 +202,12 @@ class SpeedButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Hint.menu(
-    volume == null
-        ? 'Playback speed'
-        : more.isEmpty
-        ? 'Speed and volume'
-        : 'Speed, volume and more',
+    menuHint ??
+        (volume == null
+            ? 'Playback speed'
+            : more.isEmpty
+            ? 'Speed and volume'
+            : 'Speed, volume and more'),
     volume != null
         ? ConstrainedBox(
             constraints: iconButtonSize(context, 36),

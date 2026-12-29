@@ -43,7 +43,7 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    # GStreamer comes with the app, for the player and voice.
                    r"|_?gst_\w+|GST_\w+"
                    # What the runner takes from the Rust library, by these names.
-                   r"|lalia_take_(film|voice|app_sound)")
+                   r"|lalia_take_(film|voice|app_sound|frame)")
 GLIBC = (2, 35)
 MACOS = (14, 0)
 # Part of every Windows 10 and 11, also of Windows N, which has no Media
@@ -197,7 +197,7 @@ def check_diagnostics(system, exports):
         refuse(f"{system}: cannot find lalia_take_voice in the core exports")
     expected = WINDOWS_LOGS if system == "windows" else set()
     ordinary = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_film", "lalia_take_film_stream",
-                "lalia_take_picked_sound", "lalia_private_profiles"}
+                "lalia_take_picked_sound", "lalia_take_frame", "lalia_private_profiles"}
     actual = {name for name in names if name.startswith("lalia_")} - ordinary
     if different := sorted(actual ^ expected):
         refuse(f"{system}: wrong diagnostic exports: {', '.join(different)}")

@@ -661,6 +661,21 @@ fn own_film(s: &State, key: &FileKey) -> Result<Option<(OwnShare, SharedFile)>> 
     s.store.own_file(key.chat, share, path)
 }
 
+/// A cached list can outlive both the share and the permission to see it.
+fn film_folder(
+    s: &State,
+    chat: AudienceId,
+    share: &[u8],
+) -> Result<Option<lalia_proto::folders::FolderState>> {
+    let sync = s.store.sync()?;
+    let trust = sync.trust();
+    if !trust.rights(s.local, chat).reads {
+        return Ok(None);
+    }
+    let folder = s.store.folder(chat, share)?;
+    Ok(folder.filter(|f| !f.stopped && trust.roster().is_device_active(f.device)))
+}
+
 impl Node {
     /// Read just this key and subscribe to both changes under one lock.
     pub fn saved_copy(self: &Arc<Self>, key: &FileKey) -> Result<Option<SavedCopy>> {
@@ -700,14 +715,20 @@ impl Node {
         let listed = self.listed_film(key);
         let key = key.clone();
         let file = self.input(move |s| {
+            if listed.is_some()
+                && let Some((share, _)) = lalia_core::film_of(&key)
+                && film_folder(s, key.chat, share)?.is_none()
+            {
+                return Ok((None, None));
+            }
             let own = own_film(s, &key)?.map(|(_, file)| file.path);
-            Ok((s.store.named_file(&key)?, own))
+            let path = listed.map(|file| file.path).or(own);
+            Ok((s.store.named_file(&key)?, path))
         });
-        let (file, own) = file.await?;
-        let name = file.map(|file| file.name).or_else(|| {
-            let path = listed.map(|file| file.path).or(own)?;
-            Some(path.rsplit('/').next()?.to_owned())
-        });
+        let (file, path) = file.await?;
+        let name = file
+            .map(|file| file.name)
+            .or_else(|| Some(path?.rsplit('/').next()?.to_owned()));
         Ok(name.map(|name| clean_name(&name)))
     }
 

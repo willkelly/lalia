@@ -37,6 +37,20 @@ enum FilmPhase {
   closed,
 }
 
+/// Keep listening to the old player's reads until the new sound is in step.
+/// If the change fails, its last report applies again.
+class _Reading {
+  final closed = Completer<void>();
+  StreamSubscription<FilmLoad>? loads;
+  FilmLoad? load;
+  int size = 0;
+
+  void close() {
+    closed.complete();
+    unawaited(loads?.cancel());
+  }
+}
+
 /// A film that I watch alone. I am told nothing by others, and tell nobody.
 ///
 /// My wishes are kept in every phase, and the newest one counts: whoever
@@ -45,8 +59,10 @@ class MyFilm extends ChangeNotifier {
   MyFilm({
     required this.name,
     required FilmDevice device,
-    required Future<Film> Function() open,
+    required Future<Film?> Function(Future<void> closed) open,
     required int Function() now,
+    this.language,
+    this.remember,
     int startMs = 0,
     int speed = 1000,
   }) : _device = device,
@@ -64,21 +80,39 @@ class MyFilm extends ChangeNotifier {
   /// A room can be known before the message with its film.
   String name;
   final FilmDevice _device;
+  final String? Function()? language;
+  final ValueChanged<String>? remember;
 
   /// A clock in milliseconds that never goes back.
   final int Function() _now;
 
   /// Asked again at each opening. It answers once the film begins to be here,
   /// and fails if it cannot be read.
-  final Future<Film> Function() _source;
+  final Future<Film?> Function(Future<void> closed) _source;
+  final _readings = <int, _Reading>{};
   late final StreamSubscription<PlayerEvent> _said;
 
   FilmPhase get phase => _phase;
   FilmPhase _phase = FilmPhase.noFile;
 
   /// Null until the film is open, and after it failed.
-  PlayerSurface? get surface => _surface;
+  PlayerSurface? get surface => _held?.surface ?? _surface;
   PlayerSurface? _surface;
+
+  /// A failed player loses its texture immediately. Keep the shape and
+  /// controls, but never show another player's preroll in that slot.
+  bool get hasPicture => _held == null ? _surface != null : _held!.id != null;
+
+  // During a change the old picture stays on screen. Only the new player
+  // takes targets and reports positions. A broken old player cannot resume.
+  ({int? id, int revision, PlayerSurface surface})? _held;
+  int? _choice;
+  final _failed = <int>{};
+  String? _soundProblem;
+  String? get soundProblem => _soundProblem;
+
+  bool canChoose(SoundTrack track) =>
+      track.playable && !_failed.contains(track.number);
 
   /// Whether the film plays as soon as it can.
   bool get plays => _plays;
@@ -112,9 +146,8 @@ class MyFilm extends ChangeNotifier {
 
   /// While the player opens too.
   bool get reads => _load?.waits ?? false;
-  FilmLoad? _load;
-  StreamSubscription<FilmLoad>? _loads;
-  int _size = 0;
+  FilmLoad? get _load => _readings[_player]?.load;
+  int get _size => _readings[_player]?.size ?? 0;
 
   int _msOf(int bytes) =>
       _size == 0 ? 0 : bytes * (_surface?.durationMs ?? 0) ~/ _size;
@@ -141,7 +174,8 @@ class MyFilm extends ChangeNotifier {
   String? _format;
 
   // Unique in the app: a new film may open while the last one still closes.
-  static int _players = 0;
+  // The preview player numbers count up from one on the same channel.
+  static int _players = 1 << 32;
   int? _player;
 
   /// The last one that was opened, also after it failed.
@@ -152,7 +186,7 @@ class MyFilm extends ChangeNotifier {
   int _sentMs = 0;
   bool _sentPlaying = false;
 
-  bool get _isOpen => _surface != null;
+  bool get _isOpen => surface != null;
 
   void tryAgain() {
     if (_phase == FilmPhase.cannotPlay && _problem != PlayerFailure.gone) {
@@ -163,7 +197,10 @@ class MyFilm extends ChangeNotifier {
   /// From the start if the film is at its end.
   void play() {
     if (_plays) return;
-    if (_phase == FilmPhase.end) _positionMs = 0;
+    if (_phase == FilmPhase.end ||
+        _held != null && _positionMs == surface?.durationMs) {
+      _positionMs = 0;
+    }
     _plays = true;
     _starved = reads;
     _go();
@@ -190,7 +227,7 @@ class MyFilm extends ChangeNotifier {
   void _speedTo(int? speed) => setSpeed(speed ?? _speed);
 
   void jump(int positionMs) {
-    final last = _surface?.durationMs;
+    final last = surface?.durationMs;
     _positionMs = last == null
         ? (positionMs < 0 ? 0 : positionMs)
         : positionMs.clamp(0, last);
@@ -212,37 +249,147 @@ class MyFilm extends ChangeNotifier {
     super.dispose();
   }
 
+  void chooseSound(int number) {
+    final old = surface;
+    if (old == null ||
+        !old.tracks.any((t) => t.number == number && canChoose(t))) {
+      return;
+    }
+    _waiting = null;
+    _soundProblem = null;
+    if (old.sound == number && _held?.id != null) {
+      _closePlayer(_player);
+      return _resume();
+    }
+    if (_held == null && old.sound == number) return notifyListeners();
+    _choice = number;
+    if (_held == null) {
+      _positionMs = positionMs;
+      _cancelStart();
+      final id = _player!;
+      _held = (id: id, revision: ++_revision, surface: old);
+      unawaited(
+        _device
+            .target(
+              id,
+              PlayerTarget(
+                revision: _revision,
+                positionMs: _positionMs,
+                rateMilli: speed,
+                playing: false,
+              ),
+            )
+            .catchError((Object _) => _lostOld(id)),
+      );
+    } else {
+      _cancelStart();
+      _closePlayer(_player);
+    }
+    unawaited(_open());
+  }
+
+  void _lostOld(int id) {
+    final held = _held;
+    if (held == null || held.id != id) return;
+    _held = (id: null, revision: held.revision, surface: held.surface);
+    _closePlayer(id);
+    notifyListeners();
+  }
+
+  void _cancelStart() {}
+
+  void _resume() {
+    _cancelStart();
+    final held = _held!;
+    _held = null;
+    _choice = null;
+    _player = _newest = held.id!;
+    _starved = false;
+    _surface = held.surface;
+    _revision = held.revision;
+    _opened();
+  }
+
+  int? _waiting;
+
   Future<void> _open() async {
     final player = _player = _newest = ++_players;
+    final reading = _readings[player] = _Reading();
     _problem = _format = null;
-    _enter(FilmPhase.noFile);
+    _surface = null;
+    _waits = _starved = false;
+    _enter(_held == null ? FilmPhase.noFile : FilmPhase.moving);
     // What comes back may belong to an opening that is over.
     bool over() => _player != player;
     Film? film;
+    Future<void>? free;
     try {
-      film = await _source();
+      film = await _source(reading.closed.future);
       if (over()) return;
+      if (film == null) return close();
       unawaited(
         film.gone.then((_) {
           // It counts also if the player failed first, at its next read.
-          if (_newest == player) _fail(PlayerFailure.gone);
+          if (_newest == player || _held?.id == player) {
+            _fail(PlayerFailure.gone);
+          }
         }),
       );
-      _size = film.size;
-      _loads = film.loads.listen(_hearLoad);
-      _enter(FilmPhase.opening);
-      final surface = await _device.openFilm(player, film, 0);
+      reading.size = film.size;
+      reading.loads = film.loads.listen((load) {
+        reading.load = load;
+        if (_player != player) return;
+        if (_surface != null) _feed();
+        notifyListeners();
+      });
+      if (_held == null) _enter(FilmPhase.opening);
+      free = _device.nextClose;
+      final surface = await _device.openFilm(
+        player,
+        film,
+        0,
+        sound: _choice,
+        language: language?.call(),
+        skip: _failed,
+      );
       // Whoever ended it has also closed the player.
       if (over()) return;
+      if (_held != null &&
+          (surface.durationMs != _held!.surface.durationMs ||
+              _choice != null && surface.sound != _choice)) {
+        return _broke('playback');
+      }
       _surface = surface;
       _revision = 0;
       _opened();
     } catch (e) {
       if (over()) return;
-      if (e is PlayerFailure) {
-        _fail(e.kind, format: e.format);
+      if (e is PlayerFailure &&
+          e.kind == 'busy' &&
+          free != null &&
+          _held != null) {
+        // The runner never took this player. Closing it would wake our
+        // own waiter and make a loop while both slots are occupied.
+        _readings.remove(player)?.close();
+        _player = null;
+        final choice = _choice;
+        if (_held?.id != null) _resume();
+        _waiting = player;
+        unawaited(
+          free.then((_) {
+            if (_waiting != player) return;
+            _waiting = null;
+            if (_held == null && choice != null) {
+              chooseSound(choice);
+            } else {
+              unawaited(_open());
+            }
+          }),
+        );
+      } else if (e is PlayerFailure) {
+        _broke(e.kind, format: e.format, sound: e.sound);
       } else {
-        _fail('unreadable');
+        _broke('unreadable');
       }
     } finally {
       // Nothing, if the player has taken it.
@@ -252,12 +399,6 @@ class MyFilm extends ChangeNotifier {
 
   /// The player is there, and goes to where I want it.
   void _opened() => jump(_positionMs);
-
-  void _hearLoad(FilmLoad load) {
-    _load = load;
-    if (_isOpen) _feed();
-    notifyListeners();
-  }
 
   /// A film whose bytes come too slowly stands until there are enough of them.
   void _feed() {
@@ -281,7 +422,7 @@ class MyFilm extends ChangeNotifier {
   /// Sends the player to where I want it.
   void _go() {
     _tooMuch = null;
-    if (!_isOpen) return notifyListeners();
+    if (_surface == null) return notifyListeners();
     _send(playing: _plays && !_starved);
   }
 
@@ -297,18 +438,30 @@ class MyFilm extends ChangeNotifier {
     final player = _player!;
     unawaited(
       _device.target(player, target).catchError((Object e) {
-        if (_player == player) {
-          _fail(e is PlayerFailure ? e.kind : 'unknown');
+        if (_player == player && _revision == target.revision) {
+          _broke(e is PlayerFailure ? e.kind : 'unknown');
         }
       }),
     );
   }
 
   void _hear(PlayerEvent event) {
+    if (event is PlayerBroke && event.player == _held?.id) {
+      if (event.kind == PlayerFailure.asleep) return close();
+      if (event.kind == 'sound' && _held?.surface.sound != null) {
+        _failed.add(_held!.surface.sound!);
+      }
+      return _lostOld(event.player);
+    }
     if (event.player != _player) return;
-    if (event is PlayerBroke) return _fail(event.kind);
+    if (event is PlayerBroke) return _broke(event.kind, sound: event.sound);
     // Said before the player knew my last wish.
-    if (!_isOpen || event is! PlayerReport || event.revision != _revision) {
+    if (_surface == null ||
+        event is! PlayerReport ||
+        event.revision != _revision) {
+      return;
+    }
+    if (_held != null && event is! PlayerAligned && event is! PlayerEnded) {
       return;
     }
     if (event is PlayerEnded ||
@@ -351,6 +504,33 @@ class MyFilm extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _broke(String kind, {String? format, int? sound}) {
+    if (kind == PlayerFailure.gone || kind == PlayerFailure.asleep) {
+      return _fail(kind);
+    }
+    if (_held?.id != null && _choice != null) {
+      _failed.add(_choice!);
+      _soundProblem = 'This sound track cannot be played.';
+      _closePlayer(_player);
+      return _resume();
+    }
+    // Each failed decoder removes one possibility from this film only.
+    final failed = sound ?? _surface?.sound;
+    if (kind == 'sound' && failed != null && _failed.add(failed)) {
+      _positionMs = positionMs;
+      _cancelStart();
+      _waiting = null;
+      _choice = null;
+      if (_surface case final old?) {
+        _held ??= (id: null, revision: _revision, surface: old);
+      }
+      _closePlayer(_player);
+      unawaited(_open());
+      return;
+    }
+    _fail(kind, format: format);
+  }
+
   void _fail(String kind, {String? format}) {
     if (_phase == FilmPhase.closed) return;
     if (kind == PlayerFailure.asleep) return close();
@@ -362,13 +542,20 @@ class MyFilm extends ChangeNotifier {
 
   void _release() {
     _positionMs = positionMs;
-    final player = _player;
+    _cancelStart();
+    _closePlayer(_held?.id);
+    _closePlayer(_player);
+    _held = null;
+    _waiting = null;
+    _choice = null;
     _player = null;
     _surface = null;
-    unawaited(_loads?.cancel());
-    _load = null;
     _waits = _starved = false;
+  }
+
+  void _closePlayer(int? player) {
     if (player != null) {
+      _readings.remove(player)?.close();
       // One that failed or never opened is closed already.
       unawaited(_device.close(player).catchError((Object _) {}));
     }
@@ -379,6 +566,21 @@ class MyFilm extends ChangeNotifier {
 
   void _enter(FilmPhase phase) {
     _phase = phase;
+    if (_held != null &&
+        (phase == FilmPhase.playing ||
+            phase == FilmPhase.standing ||
+            phase == FilmPhase.end)) {
+      _closePlayer(_held!.id);
+      _held = null;
+      final choice = _choice;
+      _choice = null;
+      if (choice != null) {
+        final track = _surface!.tracks.firstWhere((t) => t.number == choice);
+        if (!track.commentary && track.language != null) {
+          remember?.call(track.language!);
+        }
+      }
+    }
     // Also while its data is on the way.
     final runs = _isOpen && _plays;
     if (runs != _awake) unawaited(_device.keepAwake(_awake = runs));

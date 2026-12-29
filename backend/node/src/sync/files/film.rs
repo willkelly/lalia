@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
+use lalia_contract::ChatStatus;
 use lalia_core::{Asked, Bytes, FileKey, FileRow, OwnPath, OwnShare, PathState, SharedFile};
 use lalia_proto::ids::BlobHash;
 
@@ -97,12 +98,25 @@ impl Node {
         }
         let mut changed = self.watch_files();
         let open = self.files.open_film(key);
-        if let Some(listed) = self.listed_film(key) {
+        if let Some((share, _)) = lalia_core::film_of(key)
+            && let Some(listed) = self.listed_film(key)
+        {
             let film = key.clone();
-            self.save_input(move |s| s.store.name_folder_film(&film, &listed))
-                .await?;
+            let share = share.to_vec();
+            self.save_input(move |s| {
+                if super::film_folder(s, film.chat, &share)?.is_some() {
+                    s.store.name_folder_film(&film, &listed)?;
+                }
+                Ok(())
+            })
+            .await?;
         }
         if self.watch_file(key).await? == Asked::NotFound {
+            // The newest list may not have arrived. There is no source to
+            // read yet, but no evidence that the film was removed either.
+            if self.may_play(key).await? {
+                anyhow::bail!("The file is not available yet.");
+            }
             return Ok(None);
         }
         // From now on the row keeps what had come before.
@@ -111,6 +125,9 @@ impl Node {
         loop {
             changed.borrow_and_update();
             let Some(row) = self.film_row(key).await? else {
+                // This opening still holds its watch. After watch_file
+                // succeeded, an explicit Cancel can remove the row even
+                // while the source remains. Do not start the download again.
                 return Ok(None);
             };
             let (hash, size) = (row.file.hash, row.file.size);
@@ -195,13 +212,37 @@ impl Node {
         self.input(move |s| s.store.file(&key)).await
     }
 
-    /// Whether the item is still in the chat and this device may read it. The
-    /// bytes can be lost all the same: the player hears that by itself.
+    /// False only when the source of a film is gone or may no longer be read.
+    /// A player closing its connection can release the last unfinished watch
+    /// before the app asks what happened. That says nothing about its source.
+    /// This check never grants access to bytes: each read checks its own row.
     pub async fn may_play(&self, key: &FileKey) -> anyhow::Result<bool> {
-        match self.film_row(key).await? {
-            Some(row) => Ok(row.bytes != Bytes::Barred),
-            None => Ok(self.own_film(key).await?.is_some()),
-        }
+        let film = key.clone();
+        let folders = self.folders.clone();
+        self.input(move |s| {
+            if let Some(row) = s.store.file(&film)? {
+                return Ok(row.bytes != Bytes::Barred);
+            }
+            match s.worker.chat_status(&s.store, film.chat)? {
+                ChatStatus::Denied => return Ok(false),
+                // The entry itself can be missing until the rebuild ends.
+                ChatStatus::Preparing { .. } | ChatStatus::Stalled { .. } => return Ok(true),
+                ChatStatus::Ready { .. } => {}
+            }
+            let Some((share, hash)) = lalia_core::film_of(&film) else {
+                return Ok(
+                    s.store.named_file(&film)?.is_some() || super::own_film(s, &film)?.is_some()
+                );
+            };
+            let Some(folder) = super::film_folder(s, film.chat, share)? else {
+                return Ok(false);
+            };
+            let key = (film.chat, share.to_vec());
+            Ok(folder
+                .list
+                .is_none_or(|list| !folders.unlisted(&key, list.hash, hash)))
+        })
+        .await
     }
 
     /// Ends when a film goes from the chat, or may no longer be read. An error

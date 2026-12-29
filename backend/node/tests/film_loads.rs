@@ -424,6 +424,12 @@ impl World {
             self.until("the wish ends with the film", |w| !w.is_wanted(chat))
                 .await;
             let ended = self.row(chat).is_none();
+            let key = self.film_key(chat);
+            assert!(self.watcher.node.posted_name(&key).await.unwrap().is_some());
+            assert!(
+                self.watcher.node.may_play(&key).await.unwrap(),
+                "closing a player did not delete its message"
+            );
             self.see(if ended {
                 "a wish that ended with its film"
             } else {
@@ -860,6 +866,7 @@ fn a_film_plays_while_it_loads() {
             }
         });
     };
+    play(false, 0, vec![Op::Open(0), Op::Close]);
     // Random jumps can all come after a close or find the bytes already here.
     play(false, 0, vec![Op::Open(0), Op::Interrupted]);
     // Change givers mid-read, then keep the download across a restart.

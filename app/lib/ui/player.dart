@@ -1045,6 +1045,8 @@ class PlayerView {
 }
 
 const String noPlayer = 'No player on this device yet';
+const tracksApart =
+    'The picture and sound of this video are too far apart to play here.';
 const String wrongLength =
     'This copy is not the same length as the video the room is playing.';
 const String _untold = 'the others are not told that it is in sync.';
@@ -1063,6 +1065,7 @@ const Map<String, String> _failures = {
 /// and opened again, where it came with a stamp.
 String failureText(String kind, {bool streaming = false}) => switch (kind) {
   PlayerFailure.absent => noPlayer,
+  'apart' => tracksApart,
   'file_busy' => fileErrorText(kind),
   'unsupported' || 'decoder' => 'This device cannot play this kind of video.',
   'package' => 'This copy of Lalia is incomplete. Download Lalia again.',

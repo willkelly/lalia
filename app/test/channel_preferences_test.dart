@@ -512,16 +512,21 @@ void main() {
         jsonEncode({
           'dimmed': ['#music'],
           'lastChat': future,
+          'filmSound': future,
         }),
       );
       final choices = await prefs.read();
       expect(choices.lastChat, isNull);
+      expect(choices.filmSound, isNull);
       expect(choices.dimmed, {'#music'});
       await prefs.write(choices.toggle('#dev', ChannelOption.dim));
-      await prefs.write((await prefs.read()).copyWith(lastChat: '#dev'));
+      await prefs.write(
+        (await prefs.read()).copyWith(lastChat: '#dev', filmSound: 'ja'),
+      );
       expect(jsonDecode(file.readAsStringSync()), {
         'dimmed': ['#music', '#dev'],
         'lastChat': future,
+        'filmSound': future,
       });
     },
   );
@@ -562,6 +567,7 @@ void main() {
         s.dispatch(SetChatFont(s.state.channelScope, variableWidth: false));
         s.dispatch(SetExternalMedia(s.state.channelScope, false));
         s.dispatch(SetFilmVolume(s.state.channelScope, 35));
+        s.dispatch(SetFilmSound(s.state.channelScope, 'ja'));
         for (final effect in {...off, ...atFirst}) {
           final on = atFirst.contains(effect);
           s.dispatch(SetVoiceEffect(s.state.channelScope, effect, on));
@@ -576,6 +582,7 @@ void main() {
         await open(profile, local, remote, (s, peer) {
           expect(s.externalMedia, isTrue);
           expect(s.state.channelPrefs.filmVolume, 100);
+          expect(s.state.channelPrefs.filmSound, isNull);
           expect(s.state.channelPrefs.effectsOff, atFirst);
           expect(s.state.channelPrefs.variableWidth, isTrue);
           expect(s.state.dimmed('#music'), isFalse);
@@ -584,6 +591,7 @@ void main() {
       await open('one', a, b, (s, peer) async {
         expect(s.externalMedia, isFalse);
         expect(s.state.channelPrefs.filmVolume, 35);
+        expect(s.state.channelPrefs.filmSound, 'ja');
         expect(s.state.channelPrefs.effectsOff, off);
         expect(s.state.channelPrefs.variableWidth, isFalse);
         expect(s.state.dimmed('#dev'), isFalse);

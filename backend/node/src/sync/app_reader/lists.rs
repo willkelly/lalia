@@ -267,6 +267,12 @@ impl<T: Send + 'static> View<T> {
                             {
                                 return Ok(Batch::Incomplete);
                             }
+                            if matches!(batch, Batch::Complete)
+                                && found.root.is_none()
+                                && let Some(id) = want.open
+                            {
+                                found.erased = scan.snapshot.erased(id)?;
+                            }
                             Ok(batch)
                         })
                         .transpose()
@@ -382,6 +388,7 @@ impl Scan<'_> {
             let lookups = page.entries.len();
             for (device, event) in page.entries {
                 if let Some(op) = self.exact(chat, device, event)?
+                    && !self.obsolete(chat, &op)?
                     && !found.add(want, op)
                 {
                     return Ok(Batch::Incomplete);
@@ -410,6 +417,7 @@ struct Found {
     children: Children,
     changes: bool,
     has_start: bool,
+    erased: bool,
 }
 
 impl Selection {
@@ -459,11 +467,14 @@ impl Found {
     fn finish(self, open: Option<Root>) -> Lists {
         let more = self.more.then(|| *self.starts.last_key_value().unwrap().0);
         Lists {
-            waiting: self.root.is_none() && (open.is_some() || !self.has_start && self.changes),
+            waiting: !self.erased
+                && self.root.is_none()
+                && (open.is_some() || !self.has_start && self.changes),
             choices: self.starts.into_values().collect(),
             more,
             selected: match self.root {
                 Some(root) => self.children.finish(root),
+                None if self.erased => Preview::Erased,
                 None => Preview::Pending,
             },
         }

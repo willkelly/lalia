@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::os::fd::{IntoRawFd, RawFd};
 #[cfg(all(unix, not(all(target_os = "macos", feature = "mac-films"))))]
 pub(crate) use std::os::unix::net::UnixStream as Endpoint;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use lalia_node::FileKey;
 use lalia_node::film::{FilmSource, Loaded};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 #[cfg(any(windows, test, all(target_os = "macos", feature = "mac-films")))]
@@ -28,17 +28,111 @@ struct Film {
 }
 
 #[derive(Default)]
-pub(crate) struct Films(Mutex<(u32, BTreeMap<u32, Film>)>);
+pub(crate) struct Films(Mutex<Table>);
+
+/// A number moves from prepared to waiting to ready, never back. Dropping
+/// one number never cancels another opening of the same file.
+#[derive(Default)]
+struct Table {
+    closed: bool,
+    last: u32,
+    prepared: BTreeMap<u32, FileKey>,
+    waiting: BTreeMap<u32, oneshot::Sender<()>>,
+    ready: BTreeMap<u32, Film>,
+}
+
+pub(crate) struct Opening<'a> {
+    films: &'a Films,
+    id: u32,
+    pub dropped: oneshot::Receiver<()>,
+}
 
 impl Films {
-    fn with<T>(&self, run: impl FnOnce(&mut u32, &mut BTreeMap<u32, Film>) -> T) -> T {
-        let mut films = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (last, open) = &mut *films;
-        run(last, open)
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Call this inside the runtime.
-    pub fn add(&self, key: FileKey, source: impl FilmSource) -> std::io::Result<u32> {
+    pub fn prepare(&self, key: FileKey) -> Result<u32, String> {
+        let mut table = self.table();
+        if table.closed {
+            return Err("the session has closed".into());
+        }
+        let id = table.last.checked_add(1).ok_or("too many films")?;
+        table.last = id;
+        table.prepared.insert(id, key);
+        Ok(id)
+    }
+
+    pub fn claim(&self, id: u32) -> Result<(FileKey, Opening<'_>), String> {
+        let mut table = self.table();
+        let key = table.prepared.remove(&id).ok_or("unknown film opening")?;
+        let (send, dropped) = oneshot::channel();
+        table.waiting.insert(id, send);
+        Ok((
+            key,
+            Opening {
+                films: self,
+                id,
+                dropped,
+            },
+        ))
+    }
+
+    pub fn close(&self) {
+        let mut table = self.table();
+        table.closed = true;
+        table.prepared.clear();
+        table.waiting.clear();
+        table.ready.clear();
+    }
+
+    pub fn release(&self, id: u32) {
+        let mut table = self.table();
+        table.prepared.remove(&id);
+        // Dropping the sender wakes do_film even before the first byte.
+        table.waiting.remove(&id);
+        if table
+            .ready
+            .get(&id)
+            .is_some_and(|film| film.endpoint.is_some())
+        {
+            table.ready.remove(&id);
+        }
+    }
+
+    pub fn take(&self, id: u32) -> Option<Endpoint> {
+        self.table().ready.get_mut(&id)?.endpoint.take()
+    }
+
+    /// Once: whoever waits for the end of a film waits for all of it.
+    pub fn read(&self, id: u32) -> Option<(FileKey, JoinHandle<()>)> {
+        self.table().ready.get_mut(&id)?.read.take()
+    }
+
+    /// What of a film is here, and its size.
+    pub fn loaded(&self, id: u32) -> Option<(watch::Receiver<Loaded>, u64)> {
+        let table = self.table();
+        let film = table.ready.get(&id)?;
+        Some((film.loaded.clone(), film.size))
+    }
+
+    pub fn forget(&self, id: u32) {
+        self.table().ready.remove(&id);
+    }
+}
+
+impl Opening<'_> {
+    /// Did the failure reach the table before the player closed?
+    pub fn stopped(self) -> bool {
+        self.films.table().waiting.remove(&self.id).is_some()
+    }
+
+    /// Publish under the same lock as release, inside the runtime.
+    pub fn ready(self, key: FileKey, source: impl FilmSource) -> std::io::Result<bool> {
+        let mut table = self.films.table();
+        if table.waiting.remove(&self.id).is_none() {
+            return Ok(false);
+        }
         let (loaded, size) = (source.loaded(), source.size());
         #[cfg(all(target_os = "macos", feature = "mac-films"))]
         let (endpoint, read) = lalia_node::film::serve_in_memory(source);
@@ -46,38 +140,23 @@ impl Films {
         let (endpoint, read) = lalia_node::film::serve(source)?;
         #[cfg(any(windows, all(target_os = "macos", feature = "mac-films")))]
         let endpoint = Endpoint::new(endpoint, read.abort_handle());
-        Ok(self.with(|last, open| {
-            *last += 1;
-            let film = Film {
+        table.ready.insert(
+            self.id,
+            Film {
                 endpoint: Some(endpoint),
                 read: Some((key, read)),
                 loaded,
                 size,
-            };
-            open.insert(*last, film);
-            *last
-        }))
+            },
+        );
+        Ok(true)
     }
+}
 
-    pub fn take(&self, id: u32) -> Option<Endpoint> {
-        self.with(|_, open| open.get_mut(&id)?.endpoint.take())
-    }
-
-    /// Once: whoever waits for the end of a film waits for all of it.
-    pub fn read(&self, id: u32) -> Option<(FileKey, JoinHandle<()>)> {
-        self.with(|_, open| open.get_mut(&id)?.read.take())
-    }
-
-    /// What of a film is here, and its size.
-    pub fn loaded(&self, id: u32) -> Option<(watch::Receiver<Loaded>, u64)> {
-        self.with(|_, open| {
-            let film = open.get(&id)?;
-            Some((film.loaded.clone(), film.size))
-        })
-    }
-
-    pub fn forget(&self, id: u32) {
-        self.with(|_, open| open.remove(&id));
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        // The bridge can drop the future without asking for its answer.
+        self.films.table().waiting.remove(&self.id);
     }
 }
 

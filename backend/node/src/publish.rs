@@ -11,6 +11,18 @@ use minicbor::bytes::ByteVec;
 
 use crate::StageError;
 
+// A signed key 12 protects the entire record. Never put new App data
+// in it, even if a caller accidentally supplies erase names on a click.
+fn check_cleanup(plaintext: &[u8]) -> Result<(), StageError> {
+    use lalia_proto::app::{Read, read};
+    if matches!(read(plaintext), Read::Known(op)
+        if op.format == 0 && op.kind == 0 && op.body.is_empty() && op.root.is_some())
+    {
+        return Ok(());
+    }
+    Err(lalia_proto::wire::WireError::Encode("invalid App erase".into()).into())
+}
+
 /// Parameters for the ONE shared encrypt/sign/wrap stager (`partb-structure.md` S2e).
 pub(crate) struct StageEntryParams<'a> {
     pub(crate) trust: &'a Trust,
@@ -32,6 +44,9 @@ pub(crate) struct StageEntryParams<'a> {
 pub(crate) fn stage(
     p: StageEntryParams<'_>,
 ) -> Result<StagedEnvelopeWrite<SenderKeyState>, StageError> {
+    if p.feature == FeatureLabel::App && p.erase.present() {
+        check_cleanup(p.plaintext)?;
+    }
     let net_id = p.trust.roster().network_id();
     let mut next_keys = p.keys.ok_or(StageError::BlindPeer)?.clone();
     let mut wraps = Vec::new();
@@ -73,4 +88,50 @@ pub(crate) fn stage(
         extra: next_keys,
         wraps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lalia_proto::app::{Cause, Operation, Root};
+    use lalia_proto::ids::{DeviceId, EntryHash};
+    use lalia_proto::wire::encode;
+
+    #[test]
+    fn cleanup_cannot_protect_an_add_or_start() {
+        let package = [[7; 32].as_slice(), b"list"].concat();
+        let marker = Operation {
+            stamp_ms: 1,
+            package: &package,
+            format: 0,
+            kind: 0,
+            body: &[],
+            root: Some(Root {
+                audience: AudienceId::from_bytes([0; AudienceId::LEN]),
+                device: DeviceId::from_bytes([1; DeviceId::LEN]),
+                event: EventId::from_bytes([2; EventId::LEN]),
+                hash: EntryHash::from_bytes([3; EntryHash::LEN]),
+            }),
+            cause: Some(Cause::Click),
+        };
+        check_cleanup(&encode(&marker).unwrap()).unwrap();
+        for other in [
+            Operation {
+                format: 1,
+                ..marker
+            },
+            Operation { kind: 1, ..marker },
+            Operation {
+                body: b"milk",
+                ..marker
+            },
+            Operation {
+                root: None,
+                ..marker
+            },
+        ] {
+            assert!(check_cleanup(&encode(&other).unwrap()).is_err());
+        }
+        assert!(check_cleanup(&[]).is_err());
+    }
 }

@@ -58,5 +58,10 @@ required-features = ["codec"]
 name = "measure"
 required-features = ["drawn"]
 
+[[example]]
+name = "gpu_replay"
+crate-type = ["cdylib"]
+required-features = ["drawn"]
+
 [lints]
 workspace = true
