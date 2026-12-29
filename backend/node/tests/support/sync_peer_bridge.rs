@@ -341,7 +341,7 @@ fn duplicate_file(
 }
 
 /// One file replaces another in a mirror.
-fn replace_file(
+pub(super) fn replace_file(
     mut post: features::Fact<features::Payload>,
     id: MessageRef,
     name: &str,

@@ -12,8 +12,13 @@ use crate::api::extensions::drawing::{Preview, Request, Tree};
 use crate::api::runtime;
 use lalia_highlight_desktop::{Filters, Preparation, Running, Startup, cleanup};
 use lalia_node::AudienceId;
+use lalia_node::sync::app_writer::Grant;
 use lalia_node::sync::{AccessWatch, Node};
+mod calendar;
+pub(super) mod dated;
+mod dates;
 pub(super) mod directory;
+mod editor;
 mod lists;
 use lalia_release::package::Interface;
 use lists::{Pane, Shared};
@@ -66,6 +71,7 @@ enum Question {
     Highlight(Message),
     Draw(Request),
     Directory(directory::Request),
+    Calendar(dated::Request, Vec<dated::Field>),
     Reduce(Vec<u8>, usize),
 }
 
@@ -73,6 +79,7 @@ enum Reply {
     Mark(bool),
     Drawing(Result<Tree, ExtensionDrawingErrorDto>),
     Directory(Result<Vec<usize>, ExtensionDrawingErrorDto>),
+    Calendar(Vec<usize>),
     Reduced(Indices),
 }
 
@@ -89,6 +96,10 @@ impl Question {
                 Ok(Reply::Drawing(Tree::read(&bytes, &request.ids)))
             }
             Self::Directory(request) => Ok(Reply::Directory(request.ask(worker, deadline)?)),
+            Self::Calendar(request, rules) => {
+                let (_, order) = request.ask(|bytes| worker.draw(bytes, deadline), Some(&rules))?;
+                Ok(Reply::Calendar(order))
+            }
             Self::Reduce(request, sent) => {
                 let bytes = worker.reduce(request, deadline)?;
                 reduction::check(&bytes, sent)
@@ -117,6 +128,7 @@ struct Page {
     questions: Vec<(Question, State)>,
     pane: Pane,
     directory: directory::Pane,
+    calendar: calendar::Pane,
 }
 
 pub(crate) struct Runner {
@@ -126,7 +138,9 @@ pub(crate) struct Runner {
     library: Arc<Library>,
     access: tokio::sync::watch::Receiver<()>,
     authority: AccessWatch,
+    writer: Option<Arc<Grant>>,
     shared: Option<Shared>,
+    calendar: Option<std::sync::Weak<Node>>,
     page: Mutex<Page>,
     next: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -210,12 +224,27 @@ impl Owner {
             return Err(expired());
         }
         let choices = saved.choices;
+        let writer = if choices.rights.writes() {
+            let chat = choices.chat.ok_or_else(expired)?;
+            Some(
+                access
+                    .grant_limited(chat, copy.package.clone(), saved.format, choices.limits())
+                    .map_err(io::Error::other)?,
+            )
+        } else {
+            None
+        };
         let shared = if choices.rights.pane {
-            Some(Shared::new(node, &access, choices, &copy)?)
+            Some(Shared::new(node, choices.chat.ok_or_else(expired)?, &copy))
         } else {
             None
         };
         let authority = access;
+        let calendar = choices
+            .rights
+            .dated
+            .filter(|rights| rights.read)
+            .map(|_| Arc::downgrade(node));
         let mut access = authority
             .extension_read(choices.chat)
             .map_err(io::Error::other)?;
@@ -225,7 +254,9 @@ impl Owner {
             copy,
             access: access.clone(),
             authority,
+            writer,
             shared,
+            calendar,
             library: dialog.library.clone(),
             page: Mutex::new(Page {
                 instance: instance()?,
@@ -238,6 +269,7 @@ impl Owner {
                 questions: vec![],
                 pane: Pane::default(),
                 directory: directory::Pane::default(),
+                calendar: calendar::Pane::default(),
             }),
             next: Condvar::new(),
             wake: Box::new(wake),
@@ -253,7 +285,7 @@ impl Owner {
                     _ = access.changed() => break,
                     changed = changes.changed() => if changed.is_err() { return },
                 }
-                if choices.rights.pane {
+                if choices.rights.pane || choices.rights.dated.is_some() {
                     let Some(run) = weak.upgrade() else { return };
                     run.changed();
                 }
@@ -294,8 +326,8 @@ impl Owner {
 impl Runner {
     fn saved(&self) -> Saved {
         let mut saved = self.saved.clone();
-        if let Some(shared) = &self.shared {
-            saved.choices.space_bytes = shared.grant.limits().bytes;
+        if let Some(writer) = &self.writer {
+            saved.choices.space_bytes = writer.limits().bytes;
         }
         saved
     }
@@ -303,7 +335,7 @@ impl Runner {
     pub(crate) fn allow_more(&self, record: [u8; 32], saved: &Saved) -> io::Result<()> {
         let mut page = self.page.lock().unwrap();
         self.check_switch(&page, Some(record))?;
-        let shared = self.shared.as_ref().ok_or_else(expired)?;
+        let writer = self.writer.as_ref().ok_or_else(expired)?;
         let mut expected = self.saved();
         let limits = saved.choices.limits();
         if page.phase != Phase::On
@@ -319,10 +351,10 @@ impl Runner {
         }
         if let Err(error) = self.library.save(&self.copy, saved) {
             self.cancel(&mut page, true);
-            shared.grant.revoke().map_err(io::Error::other)?;
+            writer.revoke().map_err(io::Error::other)?;
             return Err(error);
         }
-        shared.grant.allow_more(limits).map_err(io::Error::other)?;
+        writer.allow_more(limits).map_err(io::Error::other)?;
         page.pane.full = false;
         (self.wake)();
         Ok(())
@@ -338,9 +370,10 @@ impl Runner {
 
     fn current(&self, page: &Page) -> bool {
         self.access.has_changed().is_ok()
-            && self.shared.as_ref().is_none_or(|shared| {
-                page.reading.is_some() && shared.grant.reading() == page.reading
-            })
+            && self
+                .writer
+                .as_ref()
+                .is_none_or(|writer| page.reading.is_some() && writer.reading() == page.reading)
     }
 
     fn lost_access(&self) {
@@ -365,8 +398,8 @@ impl Runner {
             self.check_switch(&page, record)?;
             let result = self.saved().switch(&self.library, &self.copy, false, None);
             self.cancel(&mut page, false);
-            if let Some(shared) = &self.shared {
-                shared.grant.cancel_pending().map_err(io::Error::other)?;
+            if let Some(writer) = &self.writer {
+                writer.cancel_pending().map_err(io::Error::other)?;
             }
             result
         };
@@ -380,7 +413,7 @@ impl Runner {
     ) -> io::Result<Status<T>> {
         let mut page = self.page.lock().unwrap();
         if page.revoked
-            || (self.shared.is_none() || matches!(page.phase, Phase::On | Phase::Starting))
+            || (self.writer.is_none() || matches!(page.phase, Phase::On | Phase::Starting))
                 && !self.current(&page)
         {
             return Err(expired());
@@ -396,8 +429,8 @@ impl Runner {
                 .unwrap_or_default(),
             rights: self.saved.choices.rights,
             limits,
-            space: self.shared.as_ref().and_then(|shared| {
-                let used = shared.grant.used_bytes();
+            space: self.writer.as_ref().and_then(|writer| {
+                let used = writer.used_bytes();
                 let limit = limits.bytes;
                 if page.pane.full || used >= limit {
                     Some(ExtensionSpaceDto::Full)
@@ -432,6 +465,9 @@ impl Runner {
         }
         if page.phase == Phase::On && answer.rights.sources.is_some() {
             answer.drawing = page.directory.status(&self.authority);
+        }
+        if page.phase == Phase::On && self.calendar.is_some() {
+            answer.drawing = page.calendar.status();
         }
         Ok(answer)
     }
@@ -473,8 +509,8 @@ impl Runner {
                 // either order. Retire under the same lock as the save.
                 if why == Reason::AccessLost {
                     page.revoked = true;
-                    if let Some(shared) = &self.shared
-                        && shared.grant.revoke().is_err()
+                    if let Some(writer) = &self.writer
+                        && writer.revoke().is_err()
                     {
                         eprintln!("Lalia: could not retire the extension grant");
                     }
@@ -490,6 +526,7 @@ impl Runner {
         page.questions.clear();
         page.pane = Pane::default();
         page.directory = directory::Pane::default();
+        page.calendar = calendar::Pane::default();
         (self.wake)();
         self.next.notify_one();
     }
@@ -501,8 +538,8 @@ impl Runner {
         let mut page = self.page.lock().unwrap();
         let result = save();
         self.cancel(&mut page, true);
-        if let Some(shared) = &self.shared {
-            shared.grant.revoke().map_err(io::Error::other)?;
+        if let Some(writer) = &self.writer {
+            writer.revoke().map_err(io::Error::other)?;
         }
         result
     }
@@ -561,7 +598,7 @@ impl Runner {
             if !allowed || !matches!(page.phase, Phase::Off | Phase::Failed(_)) {
                 return Err(expired());
             }
-            page.reading = self.shared.as_ref().and_then(|s| s.grant.reading());
+            page.reading = self.writer.as_ref().and_then(|writer| writer.reading());
             if !self.current(&page) {
                 return Err(expired());
             }
@@ -635,7 +672,9 @@ impl Runner {
         }
         let worker = match package.interface {
             Interface::Highlight => image.start(package.component),
-            Interface::Drawing | Interface::Directory(_) => image.drawing(package.component),
+            Interface::Drawing | Interface::Directory(_) | Interface::Dated { .. } => {
+                image.drawing(package.component)
+            }
             Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
         }
         .map_err(|_| Reason::Crashed)?;
@@ -656,6 +695,17 @@ impl Runner {
             Ok(worker) => worker,
             Err(reason) => return Ok(reason),
         };
+        // The signed component and the empty installation question are
+        // identical on restart. Never let a month redefine the editor.
+        let rules = if self.calendar.is_some() {
+            let deadline = Instant::now() + Duration::from_millis(50);
+            match dated::Request::empty()?.ask(|bytes| worker.draw(bytes, deadline), None) {
+                Ok((rules, _)) => rules,
+                Err(_) => return worker.shutdown().map(|()| Reason::Crashed),
+            }
+        } else {
+            Vec::new()
+        };
         {
             let mut page = self.page.lock().unwrap();
             if page.phase != Phase::Starting || !self.current(&page) {
@@ -664,6 +714,7 @@ impl Runner {
             }
             page.dispatched = 0;
             self.phase(&mut page, Phase::On);
+            page.calendar.rules = rules;
         }
         let mut slow = 0;
         loop {
@@ -721,6 +772,10 @@ impl Runner {
                         page.questions.clear();
                         page.directory.drawn(order);
                         (self.wake)();
+                    } else if let Ok(Reply::Calendar(order)) = reply {
+                        page.questions.clear();
+                        page.calendar.drawn(order);
+                        (self.wake)();
                     } else {
                         *state = State::Judged(reply.unwrap_or(Reply::Mark(false)));
                         page.pane.drawn();
@@ -747,6 +802,7 @@ impl Runner {
             let visible = match self.copy.interface {
                 Interface::Highlight => page.looking.is_some_and(&self.looking),
                 Interface::Directory(_) => self.directory_current(&page),
+                Interface::Dated { .. } => self.calendar_current(&page),
                 Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
                     self.saved.choices.rights.pane && !page.revoked
                 }

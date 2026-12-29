@@ -1117,6 +1117,7 @@ pub lalia_core::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -> u64
 pub lalia_core::CoreStore::fn chosen_disk(self: &Self, path: &str) -> Result<Option<String>>
 pub lalia_core::CoreStore::fn chunk_size(self: &Self) -> usize
 pub lalia_core::CoreStore::fn collect_files(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>) -> Result<Collected>
+pub lalia_core::CoreStore::fn collect_files_with_parts(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>, parts: &[(BlobHash, u64)]) -> Result<Collected>
 pub lalia_core::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
 pub lalia_core::CoreStore::fn contents_with_paths(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn distrust(self: &Self)
@@ -1142,6 +1143,7 @@ pub lalia_core::CoreStore::fn file_shown(self: &mut Self, hash: BlobHash) -> Res
 pub lalia_core::CoreStore::fn files(self: &Self) -> Result<Vec<FileRow>>
 pub lalia_core::CoreStore::fn files_deleted(self: &mut Self, gone: &BTreeSet<BlobHash>) -> Result<()>
 pub lalia_core::CoreStore::fn files_may_go(self: &Self, in_use: &BTreeSet<BlobHash>) -> Result<u64>
+pub lalia_core::CoreStore::fn files_may_go_with_parts(self: &Self, in_use: &BTreeSet<BlobHash>, parts: &[(BlobHash, u64)]) -> Result<u64>
 pub lalia_core::CoreStore::fn files_read(self: &mut Self, share: &[u8], files: &[ReadFile]) -> Result<()>
 pub lalia_core::CoreStore::fn find_stray_files(self: &mut Self, after: ItemPlace) -> Result<Option<ItemPlace>>
 pub lalia_core::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
@@ -1240,6 +1242,7 @@ pub lalia_core::CoreStore::fn step_writer_names<F: FeatureDef>(self: &mut Self, 
 pub lalia_core::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>, check: impl FnMut(i64, &[u8], &[u8], Option<&str>) -> Result<()>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
 pub lalia_core::CoreStore::fn stop_watching(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>>
+pub lalia_core::CoreStore::fn stop_watching_with_sizes(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash, u64)>>
 pub lalia_core::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>
@@ -1345,6 +1348,7 @@ pub lalia_core::store::CoreStore::fn chat_token(self: &Self, chat: AudienceId) -
 pub lalia_core::store::CoreStore::fn chosen_disk(self: &Self, path: &str) -> Result<Option<String>>
 pub lalia_core::store::CoreStore::fn chunk_size(self: &Self) -> usize
 pub lalia_core::store::CoreStore::fn collect_files(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>) -> Result<Collected>
+pub lalia_core::store::CoreStore::fn collect_files_with_parts(self: &mut Self, limit: Option<u64>, missing: u64, in_use: &BTreeSet<BlobHash>, parts: &[(BlobHash, u64)]) -> Result<Collected>
 pub lalia_core::store::CoreStore::fn commit_tx_plan(self: &mut Self, plan: &TxPlan) -> Result<CommitPlanResult, CommitError>
 pub lalia_core::store::CoreStore::fn contents_with_paths(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn distrust(self: &Self)
@@ -1370,6 +1374,7 @@ pub lalia_core::store::CoreStore::fn file_shown(self: &mut Self, hash: BlobHash)
 pub lalia_core::store::CoreStore::fn files(self: &Self) -> Result<Vec<FileRow>>
 pub lalia_core::store::CoreStore::fn files_deleted(self: &mut Self, gone: &BTreeSet<BlobHash>) -> Result<()>
 pub lalia_core::store::CoreStore::fn files_may_go(self: &Self, in_use: &BTreeSet<BlobHash>) -> Result<u64>
+pub lalia_core::store::CoreStore::fn files_may_go_with_parts(self: &Self, in_use: &BTreeSet<BlobHash>, parts: &[(BlobHash, u64)]) -> Result<u64>
 pub lalia_core::store::CoreStore::fn files_read(self: &mut Self, share: &[u8], files: &[ReadFile]) -> Result<()>
 pub lalia_core::store::CoreStore::fn find_stray_files(self: &mut Self, after: ItemPlace) -> Result<Option<ItemPlace>>
 pub lalia_core::store::CoreStore::fn finish_observation<T: Eq>(self: &Self, observation: StateObservation<T>, after: T)
@@ -1468,6 +1473,7 @@ pub lalia_core::store::CoreStore::fn step_writer_names<F: FeatureDef>(self: &mut
 pub lalia_core::store::CoreStore::fn still_unread(self: &Self, chat: AudienceId, numbers: &BTreeSet<i64>, check: impl FnMut(i64, &[u8], &[u8], Option<&str>) -> Result<()>) -> Result<BTreeMap<i64, Place>>
 pub lalia_core::store::CoreStore::fn stop_follow(self: &mut Self, share: &[u8], path: &str) -> Result<()>
 pub lalia_core::store::CoreStore::fn stop_watching(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>>
+pub lalia_core::store::CoreStore::fn stop_watching_with_sizes(self: &mut Self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash, u64)>>
 pub lalia_core::store::CoreStore::fn store_damage_rows(self: &Self) -> Result<Vec<StoreDamageRow>>
 pub lalia_core::store::CoreStore::fn strays(self: &Self) -> Result<BTreeSet<BlobHash>>
 pub lalia_core::store::CoreStore::fn sync(self: &Self) -> Result<Read<'_>>

@@ -83,6 +83,8 @@ pub(super) const CASES: [&str; 7] = [OPENED, CANCELLED, BARRED, DELETED, WAITS, 
 pub struct Films {
     open: Vec<Film>,
     clicks: u32,
+    /// The attachments chosen in this session, before the node answers.
+    played: BTreeMap<u8, BTreeMap<FileKey, Content>>,
 }
 
 impl Films {
@@ -107,6 +109,7 @@ impl Films {
     /// The app closes, and every player with it. An ended task lets go of the
     /// node only at its next turn, so this waits for it.
     pub async fn close(&mut self, seed: u8) {
+        self.played.remove(&seed);
         for film in self.open.extract_if(.., |film| film.seed == seed) {
             if let Some(task) = film.waits {
                 task.abort();
@@ -137,6 +140,7 @@ impl Films {
     /// played until then, unless its rights went first. One that does not hear
     /// it is found by the watch.
     pub async fn end(&mut self, p: &Peer, playing: &[(FileKey, Content)], seen: &Seen) {
+        self.played.remove(&p.seed);
         for film in self.open.extract_if(.., |film| film.seed == p.seed) {
             if let Some(task) = film.waits {
                 let answer = waits("a click on Play at a closed device", task).await;
@@ -334,6 +338,65 @@ fn row(node: &Node, key: &FileKey) -> Option<FileRow> {
 
 fn film_row(node: &Node, key: &FileKey, content: Content) -> Option<FileRow> {
     row(node, key).filter(|r| (r.file.hash, r.file.size) == content)
+}
+
+/// The bridge replaces the attachment at the very same part. While the
+/// old hash is named, its partial is the only thing outside the table.
+#[test]
+fn a_closed_play_ends_when_the_bridge_replaces_its_attachment() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut totals = Seen::default();
+            h.bridge = true;
+            h.features.keeps = Pick(0);
+            h.connect().await;
+            h.add_peer(0, 3_600_000).await;
+            let event = h.next_event();
+            let id = (Bridged.a(), h.peers[2].message(event));
+            let post = features::with_file(features::post(id, "A".into()), "unfinished.mkv");
+            let ask = Ask::Again(&post, false);
+            let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+            let (_, sent, _) = send.await.unwrap();
+            let key = key(sent.fact.item.as_ref().unwrap(), 0);
+            let hash = sent.files[0].blob_hash;
+            h.drain(0).await;
+            let node = h.peers[0].node.clone();
+            node.let_come(Some(0));
+            h.play_film(0, Pick(1)).await;
+            let mut film = h.features.films.open.pop().unwrap();
+            assert_eq!(film.key, key);
+            let opening = film.waits.take().unwrap();
+            node.let_come(Some(3));
+            let player = waits("the first pieces", opening).await.unwrap();
+            node.let_come(Some(0));
+            drop(player.unwrap().unwrap());
+            h.files_rest().await;
+            assert!(row(&node, &key).is_none());
+            assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+            assert!(h.played_files(0).contains(&hash));
+            h.settle_device(0).await;
+
+            h.peers[2].set_clock(3_600_100);
+            let event = h.next_event();
+            let edit = bridge::replace_file(sent.fact, h.peers[2].message(event), "note.txt");
+            let ask = Ask::Again(&edit, false);
+            let send = h.send(2, Bridged, Some(event), ask, &mut totals);
+            send.await.unwrap();
+            h.drain(0).await;
+            let name = node.posted_name(&key).await.unwrap();
+            assert_eq!(name.as_deref(), Some("note.txt"));
+            assert!(!h.played_files(0).contains(&hash));
+            h.settle_device(0).await;
+            assert!(!node.stored_files().await.unwrap().unwrap().contains(&hash));
+            drop(node);
+            h.disconnect(&mut Trace::default()).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
 }
 
 /// HEGEL_SEED=858632004785 LALIA_BATCH=5. A Play of somebody else's
@@ -616,6 +679,23 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) {
 }
 
 impl History {
+    /// An unnamed partial needs a Play of this very attachment and a
+    /// surviving right to it, independent of the file table and cache.
+    pub(super) fn played_files(&self, i: usize) -> BTreeSet<BlobHash> {
+        let p = &self.peers[i];
+        let Some(played) = self.features.films.played.get(&p.seed) else {
+            return BTreeSet::new();
+        };
+        let named = self.features.shown_files(p);
+        played
+            .iter()
+            .filter_map(|(key, &content)| {
+                let reads = p.model.head.active(p.seed) && self.may_read(i, key.chat);
+                (reads && is_named(&named, key, content)).then_some(content.0)
+            })
+            .collect()
+    }
+
     /// Play, and sometimes Cancel before the screen shows the download.
     pub(super) async fn play_film(&mut self, i: usize, mut pick: Pick) {
         if i >= self.peers.len() {
@@ -642,6 +722,12 @@ impl History {
         let mut changed = node.watch_files();
         let mut refused = p.failures();
         let content = (file.blob_hash, file.size);
+        self.features
+            .films
+            .played
+            .entry(p.seed)
+            .or_default()
+            .insert(key.clone(), content);
         let mut film = self.features.films.click(p, &key);
         // The click has done its work once the table has the row.
         loop {

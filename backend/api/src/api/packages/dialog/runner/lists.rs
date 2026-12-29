@@ -9,35 +9,25 @@ use crate::api::extensions::drawing::uncertain_notice;
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Order, Preview as Read, Root, Selection, Update, View,
 };
-use lalia_node::sync::app_writer::{AppAction, AppRefuse, CleanupCommitted, Grant, ListSave};
+use lalia_node::sync::app_writer::{AppAction, AppRefuse, CleanupCommitted, ListSave};
 use lalia_node::{ChatAuthorId, CommandOutcome, CommandRefusal};
 use reduction::Fold;
 use std::sync::Weak;
 use tokio::sync::oneshot;
 
 pub(super) struct Shared {
-    pub(super) grant: Arc<Grant>,
     named: bool,
     node: Weak<Node>,
     view: View<Chunk>,
 }
 
 impl Shared {
-    pub(super) fn new(
-        node: &Arc<Node>,
-        access: &AccessWatch,
-        choices: Choices,
-        copy: &Details,
-    ) -> io::Result<Self> {
-        let chat = choices.chat.ok_or_else(expired)?;
-        Ok(Self {
+    pub(super) fn new(node: &Arc<Node>, chat: AudienceId, copy: &Details) -> Self {
+        Self {
             named: matches!(copy.interface, Interface::Named { .. }),
-            grant: access
-                .grant_limited(chat, copy.package.clone(), FORMAT, choices.limits())
-                .map_err(io::Error::other)?,
             node: Arc::downgrade(node),
             view: node.app_chunks(chat),
-        })
+        }
     }
 }
 
@@ -293,6 +283,7 @@ impl Runner {
             page.startup.cancel();
             page.questions.clear();
             page.pane = Pane::default();
+            page.calendar = calendar::Pane::default();
             self.next.notify_one();
             (self.wake)();
             return;
@@ -302,10 +293,14 @@ impl Runner {
         if page.pane.shown.is_none() && page.pane.native.is_some() {
             page.pane.at = None;
         }
+        page.calendar.recover();
         self.refresh(&mut page);
     }
 
     pub(super) fn refresh(self: &Arc<Self>, page: &mut Page) {
+        if self.calendar.is_some() {
+            return self.refresh_calendar(page);
+        }
         let Some(shared) = &self.shared else { return };
         let pane = &mut page.pane;
         if page.phase != Phase::On || !pane.preview.visible() || pane.saving {
@@ -445,6 +440,9 @@ impl Runner {
         if self.saved.choices.rights.sources.is_some() {
             return self.expose_directory(instance, exposure, view);
         }
+        if self.calendar.is_some() {
+            return self.expose_calendar(instance, exposure, view);
+        }
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
         if !page.pane.preview.expose(exposure, view) {
@@ -500,6 +498,7 @@ impl Runner {
             }
         }
         let reading = page.reading.ok_or(Failure::Changed)?;
+        let writer = self.writer.as_ref().ok_or(Failure::Changed)?;
         let Page {
             questions, pane, ..
         } = &mut *page;
@@ -623,10 +622,9 @@ impl Runner {
                 }
             }
             if matches!(self.copy.interface, Interface::Named { clean_list: true }) {
-                shared.grant.save_list(reading, action_id, command).await
+                writer.save_list(reading, action_id, command).await
             } else {
-                shared
-                    .grant
+                writer
                     .click_at(reading, action_id, command)
                     .await
                     .map(|(outcome, root)| plain(outcome, root))
@@ -655,20 +653,9 @@ impl Runner {
                 },
                 _,
             )) => {
-                page.pane.notice = if matches!(
-                    reason,
-                    CommandRefusal::NotFound
-                        | CommandRefusal::Feature(AppRefuse::Unavailable | AppRefuse::Readers)
-                ) {
-                    None
-                } else if reason == CommandRefusal::NoAccess {
-                    Some("Can’t save in this channel right now.".into())
-                } else if reason == CommandRefusal::Feature(AppRefuse::Full) {
-                    page.pane.full = true;
-                    None
-                } else {
-                    Some(crate::api::refusal::command(&reason).1)
-                };
+                let (full, notice) = refusal(reason);
+                page.pane.full = full;
+                page.pane.notice = notice;
                 if cleaned {
                     let reason = page.pane.notice.take().unwrap_or_default();
                     page.pane.notice = Some(
@@ -687,4 +674,21 @@ impl Runner {
         self.refresh(&mut page);
         result
     }
+}
+
+pub(super) fn refusal(reason: CommandRefusal<AppRefuse>) -> (bool, Option<String>) {
+    let notice = if matches!(
+        reason,
+        CommandRefusal::NotFound
+            | CommandRefusal::Feature(AppRefuse::Unavailable | AppRefuse::Readers)
+    ) {
+        None
+    } else if reason == CommandRefusal::NoAccess {
+        Some("Can’t save in this channel right now.".into())
+    } else if reason == CommandRefusal::Feature(AppRefuse::Full) {
+        return (true, None);
+    } else {
+        Some(crate::api::refusal::command(&reason).1)
+    };
+    (false, notice)
 }

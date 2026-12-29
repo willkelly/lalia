@@ -9,7 +9,7 @@ abstract interface class ChoiceStore {
   /// Null if there is a text that cannot be read. The next [write] then puts
   /// it aside. If reading fails, nothing may be written.
   Future<ChannelPreferences?> read();
-  Future<void> write(ChannelPreferences choices);
+  Future<void> write(ChannelPreferences choices, {bool replaceWindow = false});
 }
 
 /// In the profile, beside the messages and the drafts.
@@ -30,19 +30,66 @@ class NodeChoices implements ChoiceStore {
   Future<ChannelPreferences?> read() async => (await _load())?.choices;
 
   @override
-  Future<void> write(ChannelPreferences choices) async {
+  Future<void> write(
+    ChannelPreferences choices, {
+    bool replaceWindow = false,
+  }) async {
     final saved = await _load();
     await _node.saveSettings(
-      utf8.encode(writeChoices(saved?.fields ?? const {}, choices)),
+      utf8.encode(
+        (saved ?? readChoices(null)).encode(
+          choices,
+          replaceWindow: replaceWindow,
+        ),
+      ),
       keepOld: saved == null,
     );
   }
 }
 
-typedef SavedChoices = ({
-  ChannelPreferences choices,
-  Map<String, Object?> fields,
-});
+class SavedChoices {
+  const SavedChoices._(this.choices, this.fields, this._unknownWindow);
+  final ChannelPreferences choices;
+  final Map<String, Object?> fields;
+  final String? _unknownWindow;
+
+  String encode(ChannelPreferences next, {required bool replaceWindow}) {
+    final raw = _unknownWindow;
+    if (raw == null) return writeChoices(fields, next);
+    final rest = {...fields}..remove('window');
+    if (replaceWindow) return writeChoices(rest, next);
+    final text = writeChoices(rest, next.copyWith(window: (null,)));
+    return '{"window":$raw,${text.substring(1)}';
+  }
+}
+
+// The JSON is already validated. Retain the original spelling, even of
+// numbers that would lose precision on a decode/encode round trip.
+String _windowSource(String source) {
+  final tokens = RegExp(r'[{}\[\],]|("(?:[^"\\]|\\.)*")\s*(:)?');
+  var depth = 0;
+  int? start;
+  String? result;
+  for (final token in tokens.allMatches(source)) {
+    if (depth == 1 && start != null && (token[0] == ',' || token[0] == '}')) {
+      result = source.substring(start, token.start);
+      start = null;
+    }
+    switch (token[0]) {
+      case '{' || '[':
+        depth++;
+      case '}' || ']':
+        depth--;
+      default:
+        if (depth == 1 &&
+            token[2] != null &&
+            jsonDecode(token[1]!) == 'window') {
+          start = token.end;
+        }
+    }
+  }
+  return result!;
+}
 
 TalkChoice? _talk(Object? field) {
   if (field is! Map<String, Object?>) return null;
@@ -60,14 +107,16 @@ TalkChoice? _talk(Object? field) {
 /// has its first value.
 SavedChoices readChoices(String? saved) {
   if (saved == null) {
-    return (choices: const ChannelPreferences(), fields: const {});
+    return const SavedChoices._(ChannelPreferences(), {}, null);
   }
   final Object? json = jsonDecode(saved);
   if (json is! Map<String, Object?>) throw const FormatException();
   Set<String> ids(String key) => Set.unmodifiable(_ids(json[key]) ?? const {});
   final lastChat = json['lastChat'];
-  return (
-    choices: ChannelPreferences(
+  final window = SavedWindow.read(json['window']);
+  return SavedChoices._(
+    ChannelPreferences(
+      window: window,
       dimmed: ids('dimmed'),
       lastChat: lastChat is String ? lastChat : null,
       variableWidth: json['variableWidth'] == true,
@@ -99,7 +148,8 @@ SavedChoices readChoices(String? saved) {
         _ => null,
       },
     ),
-    fields: json,
+    json,
+    window == null && json['window'] != null ? _windowSource(saved) : null,
   );
 }
 
@@ -115,6 +165,7 @@ Iterable<String>? _ids(Object? value) =>
 String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   final switches = {for (final effect in VoiceEffect.values) effect.key};
   bool known(String key, Object? value) => switch (key) {
+    'window' => value == null || SavedWindow.read(value) != null,
     'lastChat' || 'filmSound' => value is String?,
     'speechMark' => value is int?,
     'talk' => _talk(value) != null,
@@ -128,6 +179,11 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     _ when switches.contains(key) => value is bool,
     _ => _ids(value) != null,
   };
+  if (fields.containsKey('window') &&
+      !known('window', fields['window']) &&
+      choices.window != null) {
+    throw const FormatException('Unknown saved layout');
+  }
   if (fields.containsKey('talk') &&
       !known('talk', fields['talk']) &&
       choices.talk != initialTalkChoice) {
@@ -135,6 +191,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   }
   final all = {
     ...choices.toJson(),
+    if (fields.containsKey('window')) 'window': choices.window?.json,
     // These are left out while they have their first value.
     if (fields.containsKey('variableWidth'))
       'variableWidth': choices.variableWidth,

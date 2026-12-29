@@ -129,6 +129,14 @@
   pub field lalia_node::sync::app_reader::Start.id: Root
   pub field lalia_node::sync::app_reader::Start.stamp_ms: i64
   pub field lalia_node::sync::app_reader::Start.title: Option<String>
+  pub field lalia_node::sync::app_reader::dated::Event.author: lalia_proto::chat::AuthorId
+  pub field lalia_node::sync::app_reader::dated::Event.body: Vec<u8>
+  pub field lalia_node::sync::app_reader::dated::Event.create: Root
+  pub field lalia_node::sync::app_reader::dated::Event.damaged: bool
+  pub field lalia_node::sync::app_reader::dated::Event.revision: Root
+  pub field lalia_node::sync::app_reader::dated::Range.days: Interval
+  pub field lalia_node::sync::app_reader::dated::Range.instants: Interval
+  pub field lalia_node::sync::app_reader::dated::Range.years: Interval
   pub field lalia_node::sync::app_writer::Cleanup.outcome: crate::CommandOutcome<AppRefuse>
   pub field lalia_node::sync::app_writer::Cleanup.refused: Vec<(lalia_proto::app::Root, EraseRefusal)>
   pub field lalia_node::sync::app_writer::Limits.bytes: u64
@@ -347,6 +355,12 @@
   variant lalia_node::sync::app_reader::Preview::Pending
   variant lalia_node::sync::app_reader::Preview::Preparing
   variant lalia_node::sync::app_reader::Preview::Read { root: Box<Operation>, children: Vec<Operation>, overflow: bool, oversized: bool }
+  variant lalia_node::sync::app_reader::dated::Change::Remove(Root)
+  variant lalia_node::sync::app_reader::dated::Change::Save { create: Option<Root>, interval: Interval, fields: &'a [&'a str] }
+  variant lalia_node::sync::app_reader::dated::Page::Incomplete
+  variant lalia_node::sync::app_reader::dated::Page::Preparing
+  variant lalia_node::sync::app_reader::dated::Page::Ready(Month)
+  variant lalia_node::sync::app_reader::dated::Page::TooMuch
   variant lalia_node::sync::files::FileState::CannotSave(String)
   variant lalia_node::sync::files::FileState::DiskAway
   variant lalia_node::sync::files::FileState::Draft
@@ -424,6 +438,7 @@
   variant lalia_node::sync::profile::Ask::Read
   variant lalia_node::sync::profile::Opening::App
   variant lalia_node::sync::profile::Opening::AppWithLists
+  variant lalia_node::sync::profile::Opening::AppWithListsAndDates
   variant lalia_node::sync::profile::Opening::House { keep: bool }
   variant lalia_node::sync::profile::Opening::Peer
   variant lalia_node::sync::profile::Reach::Local { port: Option<u16>, peers: Vec<std::net::SocketAddrV4> }
@@ -437,6 +452,7 @@
   variant lalia_node::sync::profile::Refusal::OtherDevices
   variant lalia_node::sync::profile::Refusal::Rejected(lalia_proto::roster::RosterError)
   variant lalia_node::sync::profile::Refusal::Wire(lalia_proto::wire::WireError)
+  variant lalia_node::sync::readers::ReaderKind::Dated
   variant lalia_node::sync::readers::ReaderKind::Groups
   variant lalia_node::sync::readers::ReaderKind::Lists
   variant lalia_node::voice::Command::AppVolume(lalia_proto::ids::DeviceId, u8)
@@ -486,6 +502,7 @@ impl Clone for lalia_node::sync::app::TimelineToken
 impl Clone for lalia_node::sync::app_reader::Operation
 impl Clone for lalia_node::sync::app_reader::Selection
 impl Clone for lalia_node::sync::app_reader::Start
+impl Clone for lalia_node::sync::app_reader::dated::Range
 impl Clone for lalia_node::sync::app_writer::Limits
 impl Clone for lalia_node::sync::files::FileState
 impl Clone for lalia_node::sync::files::NoRoom
@@ -540,6 +557,7 @@ impl Copy for lalia_node::sync::Ended
 impl Copy for lalia_node::sync::WorkItem
 impl Copy for lalia_node::sync::alerts::Facts
 impl Copy for lalia_node::sync::app::TimelineToken
+impl Copy for lalia_node::sync::app_reader::dated::Range
 impl Copy for lalia_node::sync::app_writer::Limits
 impl Copy for lalia_node::sync::files::NoRoom
 impl Copy for lalia_node::sync::files::Transfers
@@ -585,6 +603,7 @@ impl Debug for lalia_node::sync::app_reader::Lists
 impl Debug for lalia_node::sync::app_reader::Operation
 impl Debug for lalia_node::sync::app_reader::Preview
 impl Debug for lalia_node::sync::app_reader::Start
+impl Debug for lalia_node::sync::app_reader::dated::Event
 impl Debug for lalia_node::sync::app_writer::CleanupCommitted
 impl Debug for lalia_node::sync::app_writer::Limits
 impl Debug for lalia_node::sync::files::FileState
@@ -673,6 +692,7 @@ impl Eq for lalia_node::sync::app_reader::Operation
 impl Eq for lalia_node::sync::app_reader::Preview
 impl Eq for lalia_node::sync::app_reader::Selection
 impl Eq for lalia_node::sync::app_reader::Start
+impl Eq for lalia_node::sync::app_reader::dated::Event
 impl Eq for lalia_node::sync::app_writer::Limits
 impl Eq for lalia_node::sync::files::FileState
 impl Eq for lalia_node::sync::files::NoRoom
@@ -755,6 +775,7 @@ impl PartialEq for lalia_node::sync::app_reader::Operation
 impl PartialEq for lalia_node::sync::app_reader::Preview
 impl PartialEq for lalia_node::sync::app_reader::Selection
 impl PartialEq for lalia_node::sync::app_reader::Start
+impl PartialEq for lalia_node::sync::app_reader::dated::Event
 impl PartialEq for lalia_node::sync::app_writer::Limits
 impl PartialEq for lalia_node::sync::files::FileState
 impl PartialEq for lalia_node::sync::files::NoRoom
@@ -819,6 +840,7 @@ impl StructuralPartialEq for lalia_node::sync::app_reader::Operation
 impl StructuralPartialEq for lalia_node::sync::app_reader::Preview
 impl StructuralPartialEq for lalia_node::sync::app_reader::Selection
 impl StructuralPartialEq for lalia_node::sync::app_reader::Start
+impl StructuralPartialEq for lalia_node::sync::app_reader::dated::Event
 impl StructuralPartialEq for lalia_node::sync::app_writer::Limits
 impl StructuralPartialEq for lalia_node::sync::files::FileState
 impl StructuralPartialEq for lalia_node::sync::files::NoRoom
@@ -880,6 +902,8 @@ pub enum lalia_node::sync::Class
 pub enum lalia_node::sync::Ended
 pub enum lalia_node::sync::WorkItem
 pub enum lalia_node::sync::app_reader::Preview
+pub enum lalia_node::sync::app_reader::dated::Change<'a>
+pub enum lalia_node::sync::app_reader::dated::Page
 pub enum lalia_node::sync::files::FileState
 pub enum lalia_node::sync::folders::ChosenBy
 pub enum lalia_node::sync::folders::FirstLook
@@ -1003,6 +1027,7 @@ pub lalia_node::sync::Node::fn channel_progress(self: &Self) -> Result<(Director
 pub lalia_node::sync::Node::fn channels(self: &Self, shown: &[AudienceId], ask: impl Fn(AudienceId) -> Ask) -> Result<Channels, Ended>
 pub lalia_node::sync::Node::fn check_folder_picks(self: &Self, picks: &[Pick]) -> Result<Vec<PickState>>
 pub lalia_node::sync::Node::fn choose_folder(self: &Arc<Self>, chat: AudienceId, chosen: PathBuf) -> bool
+pub lalia_node::sync::Node::fn dated_entries(self: &Arc<Self>, chat: AudienceId, package: Vec<u8>) -> Calendar
 pub lalia_node::sync::Node::fn device_id(self: &Self) -> DeviceId
 pub lalia_node::sync::Node::fn device_registered(self: &Self)
 pub lalia_node::sync::Node::fn directory(self: &Self) -> Result<Directory, Ended>
@@ -1073,8 +1098,15 @@ pub lalia_node::sync::app_reader::View::fn follow(self: &Self, revision: u64, wa
 pub lalia_node::sync::app_reader::View::fn resume(self: &Self, next: Box<Resume>) -> oneshot::Receiver<Result<Chunk>>
 pub lalia_node::sync::app_reader::View::fn revision(self: &Self) -> Result<u64>
 pub lalia_node::sync::app_reader::View::fn select(self: &Self, revision: u64, want: Selection) -> oneshot::Receiver<Result<Lists>>
+pub lalia_node::sync::app_reader::dated::Calendar::fn month(self: &Self, revision: u64, range: Range) -> oneshot::Receiver<Result<Page>>
+pub lalia_node::sync::app_reader::dated::Calendar::fn revision(self: &Self) -> Result<u64>
+pub lalia_node::sync::app_reader::dated::Month::fn events(self: &Self) -> &[Event]
+pub lalia_node::sync::app_reader::dated::Month::fn more(self: &Self) -> bool
+pub lalia_node::sync::app_reader::dated::Month::fn more_unreadable(self: &Self) -> bool
+pub lalia_node::sync::app_reader::dated::Month::fn unreadable(self: &Self) -> &[(Root, AuthorId)]
 pub lalia_node::sync::app_writer::Grant::async fn click_at(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::async fn erase_at(self: &Arc<Self>, reading: u64, action_id: String, targets: Vec<Root>) -> Result<Cleanup>
+pub lalia_node::sync::app_writer::Grant::async fn save_dated(self: &Arc<Self>, reading: u64, action_id: String, month: &Month, change: DatedChange<'_>) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::async fn save_list(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(ListSave, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::fn allow_more(self: &Self, limits: Limits) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn cancel_pending(self: &Arc<Self>) -> Result<()>
@@ -1118,6 +1150,7 @@ pub mod lalia_node::sync
 pub mod lalia_node::sync::alerts
 pub mod lalia_node::sync::app
 pub mod lalia_node::sync::app_reader
+pub mod lalia_node::sync::app_reader::dated
 pub mod lalia_node::sync::app_writer
 pub mod lalia_node::sync::files
 pub mod lalia_node::sync::folders
@@ -1160,6 +1193,10 @@ pub struct lalia_node::sync::app_reader::Resume
 pub struct lalia_node::sync::app_reader::Selection
 pub struct lalia_node::sync::app_reader::Start
 pub struct lalia_node::sync::app_reader::View<T>
+pub struct lalia_node::sync::app_reader::dated::Calendar
+pub struct lalia_node::sync::app_reader::dated::Event
+pub struct lalia_node::sync::app_reader::dated::Month
+pub struct lalia_node::sync::app_reader::dated::Range
 pub struct lalia_node::sync::app_writer::Cleanup
 pub struct lalia_node::sync::app_writer::CleanupCommitted
 pub struct lalia_node::sync::app_writer::Grant
@@ -1399,6 +1436,11 @@ pub use lalia_node::sync::app_reader::Root (= lalia_proto::app::Root)
 pub use lalia_node::sync::app_reader::Selection (= lists::Selection)
 pub use lalia_node::sync::app_reader::Start (= lists::Start)
 pub use lalia_node::sync::app_reader::Update (= lists::Update)
+pub use lalia_node::sync::app_reader::dated::BODY_LIMIT (= lalia_proto::app::dated::BODY_LIMIT)
+pub use lalia_node::sync::app_reader::dated::Entry (= lalia_proto::app::dated::Entry)
+pub use lalia_node::sync::app_reader::dated::FORMAT (= lalia_proto::app::dated::FORMAT)
+pub use lalia_node::sync::app_reader::dated::Interval (= lalia_proto::app::dated::Interval)
+pub use lalia_node::sync::app_reader::dated::draft (= lalia_proto::app::dated::draft)
 pub use lalia_node::sync::app_writer::AppAction (= lalia_features::app::AppAction)
 pub use lalia_node::sync::app_writer::AppRefuse (= lalia_features::app::AppRefuse)
 pub use lalia_node::sync::app_writer::AppValue (= lalia_features::app::AppValue)

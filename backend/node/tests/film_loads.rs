@@ -56,17 +56,18 @@ fn chats() -> [AudienceId; 2] {
     [1, 2].map(seed_aud)
 }
 
-fn roster() -> SignedEnvelope {
-    let mut roster = TestRosterBuilder::new(network(), 250).version(1);
+fn roster(version: u64, watches: bool) -> SignedEnvelope {
+    let mut roster = TestRosterBuilder::new(network(), 250).version(version);
     for seed in 1..=3 {
         roster = roster
             .member(seed, Role::Member, true)
             .device(seed, seed, true);
     }
-    for seed in 1..=2 {
-        roster = roster.audience(seed_aud(seed), AudienceKind::Channel, &[1, 2, 3]);
-    }
-    roster.sign()
+    let members: &[u8] = if watches { &[1, 2, 3] } else { &[1, 2] };
+    roster
+        .audience(seed_aud(1), AudienceKind::Channel, members)
+        .audience(seed_aud(2), AudienceKind::Channel, &[1, 2, 3])
+        .sign()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -200,7 +201,7 @@ impl World {
             let dir = dir.join(seed.to_string());
             std::fs::create_dir(&dir).unwrap();
             let device = Device::open(seed, &dir).await;
-            device.apply(&roster()).await;
+            device.apply(&roster(1, true)).await;
             devices.push(device);
         }
         let [a, b, watcher] = <[Device; 3]>::try_from(devices).ok().unwrap();
@@ -836,6 +837,110 @@ impl World {
             }
         }
     }
+}
+
+/// A cancelled click in the other chat, before even the first piece,
+/// must not keep a later play alive after its chat is lost.
+#[test]
+fn a_closed_film_needs_its_original_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let node = world.watcher.node.clone();
+        let key = world.film_key(1);
+        let mut requests = node.file_requests();
+        let mut pending = Box::pin(node.film_when_here(&key, 1));
+        let started = requests.wait_for(Option::is_some);
+        tokio::select! {
+            _ = &mut pending => panic!("opened without a single piece"),
+            r = world.during("the first request", started) => drop(r.unwrap()),
+        }
+        node.cancel_file(key.clone()).await.unwrap();
+        assert!(pending.await.unwrap().is_none());
+        node.files_rest().await.unwrap();
+        assert!(node.stored_files().await.unwrap().unwrap().is_empty());
+        world.open(0, 3).await;
+        world.close().await;
+        node.files_rest().await.unwrap();
+        let hash = BlobHash::from_bytes(*blake3::hash(&FILM).as_bytes());
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+        world.watcher.apply(&roster(2, false)).await;
+        assert!(node.may_play(&key).await.unwrap());
+        assert!(!node.stored_files().await.unwrap().unwrap().contains(&hash));
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
+/// Both chats name the same film. The second can read the bytes but has
+/// no proof of its own. The very last piece is only 123 bytes long.
+#[test]
+fn two_chats_share_the_charge_but_not_the_proof_of_a_closed_film() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let node = world.watcher.node.clone();
+        let hash = BlobHash::from_bytes(*blake3::hash(&FILM).as_bytes());
+        world.open(0, 3).await;
+        world
+            .until("a proved beginning", |w| {
+                w.giving().is_some_and(|(_, done)| done >= PIECE)
+            })
+            .await;
+        let mut requests = node.file_requests();
+        let tail = size() - size() % PIECE;
+        assert!(world.begin_read(size() - 1, 1).await.is_none());
+        let seek = requests.wait_for(|r| r.is_some_and(|(_, h, at)| h == hash && at == tail));
+        drop(world.during("the last piece", seek).await.unwrap());
+        world.let_come(Some(1), None);
+        assert_eq!(world.answer(1).await, FILM[FILM.len() - 1..]);
+        world.close().await;
+        node.files_rest().await.unwrap();
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+
+        world.open(1, 0).await;
+        let prefix = world
+            .film
+            .as_ref()
+            .unwrap()
+            .loaded
+            .borrow()
+            .ahead(size())
+            .end;
+        assert!((PIECE..tail).contains(&prefix));
+        let held = prefix + (size() - tail);
+        assert_eq!(node.files_counted().await.unwrap()[0].1, 0);
+        world.ask(size() - 1, 1).await;
+        assert_eq!(world.answer(1).await, FILM[FILM.len() - 1..]);
+        world.close().await;
+        node.set_file_limit(Some(held)).await.unwrap();
+        node.files_rest().await.unwrap();
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+        world.open(0, 0).await;
+        assert!(node.files_counted().await.unwrap()[0].1 > 0);
+        // A live use keeps the pieces even when they exceed the limit.
+        node.set_file_limit(Some(held - 1)).await.unwrap();
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+        world.close().await;
+        node.files_rest().await.unwrap();
+        assert!(!node.stored_files().await.unwrap().unwrap().contains(&hash));
+
+        // Raising the limit lets a fresh watch keep its pieces. It leaves
+        // no download, and the next session has no reason to keep them.
+        node.set_file_limit(None).await.unwrap();
+        world.open(1, 3).await;
+        world.close().await;
+        node.files_rest().await.unwrap();
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+        drop(node);
+        world.restart().await;
+        let kept = world.watcher.node.stored_files().await.unwrap().unwrap();
+        assert!(!kept.contains(&hash));
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
 }
 
 #[test]

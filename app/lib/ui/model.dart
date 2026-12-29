@@ -20,6 +20,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionChoicesDto,
         ExtensionCopyDto,
         ExtensionDamageDto,
+        ExtensionDatedAccessDto,
         ExtensionSourcesDto,
         ExtensionPhaseDto;
 import '../core/frb/api/folders.dart';
@@ -31,6 +32,7 @@ import '../core/setup.dart' show deviceManagementPage, validAccountName;
 import '../core/shared_folders.dart';
 import '../core/spoilers.dart';
 import '../core/voice.dart';
+import 'appearance_file.dart';
 import 'calendar_time.dart';
 import 'commands.dart';
 import 'desktop_media.dart';
@@ -39,12 +41,15 @@ import 'general_watch.dart';
 import 'path.dart';
 
 part 'block_model.dart';
+part 'appearance_model.dart';
 part 'calendar_model.dart';
 part 'catalog_model.dart';
 part 'channel_model.dart';
 part 'command_model.dart';
 part 'composer_model.dart';
 part 'layout_model.dart';
+part 'shared_layout.dart';
+part 'saved_window.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
 part 'discord_model.dart';
@@ -94,6 +99,7 @@ bool availableTalkKey(int key) => key >= 2 && key <= 24 && key != 10;
 /// Personal presentation only. Keep choices for temporarily absent channels.
 class ChannelPreferences {
   const ChannelPreferences({
+    this.window,
     this.dimmed = const {},
     this.lastChat,
     this.variableWidth = true,
@@ -109,6 +115,7 @@ class ChannelPreferences {
     this.talk = initialTalkChoice,
   });
   final Set<String> dimmed;
+  final SavedWindow? window;
   final String? lastChat;
   final bool variableWidth;
   final bool externalMedia;
@@ -141,6 +148,7 @@ class ChannelPreferences {
   final String? filmSound;
 
   ChannelPreferences copyWith({
+    (SavedWindow?,)? window,
     Set<String>? dimmed,
     String? lastChat,
     bool? variableWidth,
@@ -155,6 +163,7 @@ class ChannelPreferences {
     (int?,)? speechMark,
     TalkChoice? talk,
   }) => ChannelPreferences(
+    window: window == null ? this.window : window.$1,
     dimmed: dimmed ?? this.dimmed,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
@@ -193,6 +202,7 @@ class ChannelPreferences {
 
   Map<String, Object?> toJson() => {
     'dimmed': dimmed.toList(),
+    'window': ?window?.json,
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
@@ -817,6 +827,7 @@ class UiState {
   /// The rows of the window, top to bottom.  The last one is empty and
   /// waits for a column; no other one is.
   List<Space> spaces = [Space()];
+  _PreviousLayout? _previousLayout;
 
   /// The name of the film that I watch.
   String? film;
@@ -1166,6 +1177,8 @@ class UiState {
   int _searches = 0;
   int? unreadMentions;
   int? _counting, _readingMentions;
+  bool mentionsColumn = false;
+  MentionsDialog? _sideMentions;
   ({int revision, bool capped})? _counted;
   int _mentionCalls = 0;
   MentionReturn? mentionReturn;
@@ -1221,6 +1234,8 @@ class UiState {
       .._counting = _counting
       .._counted = _counted
       .._readingMentions = _readingMentions
+      ..mentionsColumn = mentionsColumn
+      .._sideMentions = _sideMentions
       .._mentionCalls = _mentionCalls
       ..mentionReturn = mentionReturn
       .._writerSave = _writerSave
@@ -1238,6 +1253,7 @@ class UiState {
       .._refusal = _refusal
       ..coreStopped = coreStopped
       ..spaces = [for (final sp in spaces) sp.copy()]
+      .._previousLayout = _previousLayout
       ..film = film
       ..files = files
       .._restoring = _restoring
@@ -1746,6 +1762,8 @@ class UiState {
   /// What an item shows under [key], or null if that is no page or cannot be
   /// shown now.
   PanePage? page(String key) => switch (key.split(':').first) {
+    'choose' when items.any((item) => item.chat == key && item.slot != null) =>
+      (name: 'Choose a chat', kind: 'Chat', stays: false),
     filmPane when film != null => (name: film!, kind: 'Video', stays: false),
     _files => _filesPage(key),
     'extension' => _extensionPage(key, items),
@@ -1887,6 +1905,7 @@ class UiState {
   List<int> moveTargets(String chat) {
     final at = place(chat);
     if (at == null) return const [];
+    if (!_canLeaveSpace(this, at)) return const [];
     final alone = spaces[at.space].columns.length == 1;
     return [
       for (var i = 0; i < spaces.length; i++)
@@ -1939,12 +1958,7 @@ class UiState {
 
   /// The columns of the active space that a strip [fit] columns wide
   /// shows.
-  List<Col> columnsFor(int fit) {
-    final sp = activeSpace;
-    final count = sp.capacity(fit);
-    final first = _first(sp, count);
-    return sp.columns.sublist(first, min(sp.columns.length, first + count));
-  }
+  List<Col> columnsFor(int fit) => activeSpace.columnsFor(fit);
 
   /// The items on screen in a window [fit] columns wide and [lines]
   /// lines high: every item of the columns shown, or only the focused
@@ -3373,7 +3387,12 @@ class WindowFocusChanged extends UiEvent {
 /// The window now fits [fit] columns side by side, each showing [lines]
 /// lines of log when it holds one item.
 class ViewportChanged extends UiEvent {
-  const ViewportChanged({required this.fit, required this.lines});
+  const ViewportChanged({
+    required this.fit,
+    required this.lines,
+    this.mentions = false,
+  });
+  final bool mentions;
   final int fit;
   final int lines;
 }
@@ -3744,6 +3763,7 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     ..settleEdits()
     .._settleJumps();
   _settle(s);
+  _settleAppearance(s);
   if (s.activeChat case final active?
       when s.composes(active) && s._used.lastOrNull != active) {
     s._used = [
@@ -4928,6 +4948,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         s.drawerOpen = false;
         s.dialog = const SettingsDialog();
       }
+    case AppearanceEvent():
+      _appearance(s, event);
     case ShowOwnFolder(:final path):
       effects.add(OpenFile(path));
     case OpenOverview():
@@ -5245,9 +5267,10 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case WindowFocusChanged(:final focused, :final hidden):
       s.windowFocused = focused;
       s.windowHidden = hidden;
-    case ViewportChanged(:final fit, :final lines):
+    case ViewportChanged(:final fit, :final lines, :final mentions):
       s.fit = max(1, fit);
       s.lines = max(0, lines);
+      s.mentionsColumn = mentions;
     case DrawerChanged(:final open):
       s.drawerOpen = open;
     case Inject(:final command, :final locating):

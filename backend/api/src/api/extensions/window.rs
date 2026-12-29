@@ -23,10 +23,16 @@ impl From<Details> for ExtensionCopyDto {
     fn from(copy: Details) -> Self {
         Self {
             pane: copy.pane,
+            dated: if let Interface::Dated { save } = copy.interface {
+                Some(super::super::extension_window::ExtensionDatedAccessDto { read: true, save })
+            } else {
+                None
+            },
             sources: match copy.interface {
                 Interface::Directory(sources) => Some(sources.into()),
                 Interface::Highlight
                 | Interface::Drawing
+                | Interface::Dated { .. }
                 | Interface::Reducing
                 | Interface::Named { .. } => None,
             },
@@ -240,6 +246,7 @@ impl From<RunStatus<String>> for ExtensionRunDto {
                 read: run.rights.read,
                 mark: run.rights.mark,
                 pane: run.rights.pane,
+                dated: run.rights.dated,
                 sources: run.rights.sources,
                 space_mb: u32::try_from(run.limits.bytes / lalia_node::sync::app_writer::MB)
                     .unwrap(),

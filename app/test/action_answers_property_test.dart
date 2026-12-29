@@ -12,6 +12,7 @@ import 'package:lalia/core/core.dart';
 import 'package:lalia/core/devices.dart' show NetworkDevice;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
+import 'package:lalia/ui/appearance_file.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -184,6 +185,26 @@ class _Run extends Staged implements DraftStore {
     for (var i = 0; i < 4; i++) {
       await null;
     }
+  }
+}
+
+class _SlowSettings extends _Run {
+  _SlowSettings(super.node);
+  final reading = Completer<void>(), writing = Completer<void>();
+  final read = Completer<void>(), written = Completer<void>();
+
+  @override
+  Future<List<int>?> loadSettings() async {
+    if (!reading.isCompleted) reading.complete();
+    await read.future;
+    return node.settings;
+  }
+
+  @override
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) async {
+    if (!writing.isCompleted) writing.complete();
+    await written.future;
+    await super.saveSettings(settings, keepOld: keepOld);
   }
 }
 
@@ -529,6 +550,66 @@ void main() {
       expect(node.aside, damaged);
     }
   });
+
+  test(
+    'a new admin sees the last chat or layout before the save ends',
+    () async {
+      for (final layout in [false, true]) {
+        final other = '#native-${'3' * 64}';
+        final node = _Node()
+          ..chats = [
+            generalChannel,
+            Chat(id: other, name: 'other', kind: 'channel'),
+          ];
+        node.core = _Run(node);
+        final first = Store(node.core, clientId: 'first');
+        node.show();
+        await first.flushDrafts();
+        await first.flushChannelPreferences();
+        first.dispatch(SelectChat(other));
+        if (layout) {
+          final file = AppearanceFile.read(
+            'saved.lalia-layout',
+            first.state.exportLayout(),
+          );
+          first.dispatch(
+            UseLayout(LayoutPreview(first.state, SharedLayout.read(file))),
+          );
+        }
+        await first.flushChannelPreferences();
+        first.dispose();
+
+        final disk = _SlowSettings(node);
+        node
+          ..admin = true
+          ..core = disk;
+        final next = Store(disk, clientId: 'again');
+        try {
+          node.show();
+          await disk.reading.future;
+          expect(next.initialNetworkChat, isNull);
+          if (layout) next.dispatch(const OpenSettings());
+          disk.read.complete();
+          await disk.writing.future;
+          expect(next.state.channelPrefs.lastChat, other);
+          if (layout) {
+            expect(next.initialNetworkChat, isNull);
+            expect(next.state.activeSpace.layout, isNull);
+            next.dispatch(const Escape());
+            expect(next.state.activeSpace.layout, isNotNull);
+            expect(next.state.activeChat, other);
+          } else {
+            expect(next.initialNetworkChat, other);
+          }
+          disk.written.complete();
+          await next.flushChannelPreferences();
+          expect(jsonDecode(utf8.decode(node.settings!))['admin'], isTrue);
+        } finally {
+          next.dispose();
+        }
+      }
+    },
+  );
 
   testWidgets('what the message field takes while the window closes is kept', (
     tester,

@@ -105,6 +105,17 @@ class ExtensionWindow {
     press: press,
   );
 
+  Future<void> calendar(
+    String key,
+    BigInt instance,
+    ExtensionCalendarPressDto press,
+  ) => activateExtensionCalendar(
+    sessionId: session,
+    instance: instance,
+    key: key,
+    press: press,
+  );
+
   /// Only called for accepted frames, after the adapter fills omitted rows.
   /// A status is complete even when the message page is a delta.
   void accept(SessionFrameDto frame, String Function(String) chat) {

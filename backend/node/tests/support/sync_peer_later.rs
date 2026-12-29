@@ -226,17 +226,18 @@ fn on_poll(wrong: bool) -> &'static [u8] {
 // These format-1 operations name signed originals. They can arrive
 // before their targets or after another version has displaced them.
 #[derive(Clone, Copy)]
-pub enum ListWrite {
+pub enum AppBody {
     Title(&'static str),
     Add,
     Set(lalia_proto::app::Root),
     Remove(lalia_proto::app::Root),
+    Dated(u32, &'static [u8]),
 }
 
 #[derive(Clone, Copy)]
 pub struct AppWrite {
     pub root: Option<lalia_proto::app::Root>,
-    pub list: Option<ListWrite>,
+    pub body: Option<AppBody>,
     pub stamp: i64,
     pub size: usize,
     pub shape: Shape,
@@ -244,16 +245,28 @@ pub struct AppWrite {
 
 impl AppWrite {
     pub(crate) fn payload(self) -> Payload {
-        if let Some(list) = self.list {
+        if let Some(operation) = self.body {
             let click = Some(lalia_proto::app::Cause::Click);
-            let (kind, body, cause) = match list {
-                ListWrite::Title(name) => {
+            let (kind, body, cause) = match operation {
+                AppBody::Dated(kind, body) => {
+                    return encode(&lalia_proto::app::Operation {
+                        stamp_ms: self.stamp,
+                        package: &[[8; 32].as_slice(), b"dates"].concat(),
+                        format: lalia_proto::app::dated::FORMAT,
+                        kind,
+                        body,
+                        root: self.root,
+                        cause: click,
+                    })
+                    .unwrap();
+                }
+                AppBody::Title(name) => {
                     let kind = if self.root.is_some() { u32::MAX } else { 0 };
                     (kind, encode(&name).unwrap(), None)
                 }
-                ListWrite::Add => (1, encode(&"milk").unwrap(), click),
-                ListWrite::Set(add) => (2, encode(&(add, true)).unwrap(), click),
-                ListWrite::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap(), click),
+                AppBody::Add => (1, encode(&"milk").unwrap(), click),
+                AppBody::Set(add) => (2, encode(&(add, true)).unwrap(), click),
+                AppBody::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap(), click),
             };
             assert!(kind == 0 || self.root.is_some());
             return encode(&lalia_proto::app::Operation {

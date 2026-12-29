@@ -116,9 +116,31 @@ class ExtensionScreen extends StatelessWidget {
               child: Text(_quoted(e.value), overflow: TextOverflow.ellipsis),
             ),
         ],
-        onChanged: (v) => change(c.edit(channel: v)),
+        onChanged: (v) {
+          if (v != null) change(c.chooseChannel(v));
+        },
       ),
-      if (hasPane) ...[
+      if (dialog.copy?.dated case final request?) ...[
+        right(
+          'Read this extension’s calendar in this channel',
+          c.dated?.read == true,
+          c.chooseDates(DatedAccess(read: c.dated?.read != true, save: false)),
+        ),
+        if (request.save) ...[
+          right(
+            'Also save changes when I act',
+            c.dated?.save == true,
+            c.chooseDates(DatedAccess(read: true, save: c.dated?.save != true)),
+            enabled: c.dated?.read == true,
+          ),
+          const Text(
+            'Everyone in the channel can see submitted events. Anyone who '
+            'can write here can edit or remove them. Typing stays private '
+            'until you submit. Removing an event keeps its signed history.',
+          ),
+        ],
+        if (!c.enabled) const Text('Calendar access is needed to turn it on.'),
+      ] else if (hasPane) ...[
         right(
           'Show a pane and share list changes in this channel',
           c.pane,
@@ -132,6 +154,8 @@ class ExtensionScreen extends StatelessWidget {
           'Turning it off keeps shared changes.',
         ),
         if (!c.pane) const Text('List access is needed to turn it on.'),
+      ],
+      if (hasPane && (c.dated == null || c.writes)) ...[
         TextFormField(
           initialValue: '${c.spaceMb}',
           enabled: selected,
@@ -156,12 +180,12 @@ class ExtensionScreen extends StatelessWidget {
             const Text(
               'Only my entries from this device count toward the limit.',
             ),
-          ] else if (store.savedChoices?.pane == true)
+          ] else if (store.savedChoices?.writes == true)
             const Text(
               'Space used is unavailable while this channel catches up.',
             ),
         ],
-      ] else ...[
+      ] else if (!hasPane) ...[
         right(
           'Read messages shown to you in this channel',
           c.read,
@@ -258,6 +282,11 @@ class ExtensionScreen extends StatelessWidget {
           ];
           summary += ' It requests: ${requested.join(', ')}.';
         }
+        if (copy.dated case final request? when choices == null) {
+          summary += request.save
+              ? ' It requests access to read its calendar and save changes when you act.'
+              : ' It requests access to read its calendar.';
+        }
         summary += pane == null
             ? ' It cannot: read other channels, send anything, or change your notifications.'
             : ' It cannot read chat, send messages or change notifications.';
@@ -312,7 +341,11 @@ class ExtensionScreen extends StatelessWidget {
         summary = '${_quoted(copy.name)} is installed on this device.';
         if (store.hasExtensionControls) {
           choices =
-              page.edit ?? saved ?? copy.sources?.review(null) ?? noAccess;
+              page.edit ??
+              saved ??
+              copy.sources?.review(null) ??
+              copy.dated?.review(null, '') ??
+              noAccess;
           note =
               waiting ??
               switch (run == null ? store.savedStop : run.reason) {
@@ -481,6 +514,8 @@ List<Widget> _changes(
     if (c.read) 'Read',
     if (c.mark) 'Mark',
     if (c.pane) 'Lists · ${c.spaceMb} MB',
+    if (c.dated?.read == true) 'Read calendar',
+    if (c.dated?.save == true) 'Save changes · ${c.spaceMb} MB',
     if (c.sources?.people == true) 'People',
     if (c.sources?.presence == true) 'Online status',
     if (c.sources?.channels == true) 'Channels',
@@ -492,6 +527,8 @@ List<Widget> _changes(
       next.read && !old.read ||
       next.mark && !old.mark ||
       next.pane && !old.pane ||
+      next.dated?.read == true && old.dated?.read != true ||
+      next.dated?.save == true && old.dated?.save != true ||
       next.sources?.people == true && old.sources?.people != true ||
       next.sources?.presence == true && old.sources?.presence != true ||
       next.sources?.channels == true && old.sources?.channels != true ||

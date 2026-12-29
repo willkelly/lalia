@@ -7,6 +7,7 @@ use lalia_highlight_desktop::{Installed, Preparation};
 use lalia_release::package::Interface;
 use std::io;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 // SHA-256 of the complete signed file, including the publisher and signature.
 impl Details {
@@ -22,7 +23,9 @@ impl Details {
                 "8ea1265f511a94cfaf2588e8a36d399dbe991e201b49d345b842a846c0e9dab9"
             }
             // Author kit packages have no installation pin in this build.
-            Interface::Named { .. } | Interface::Directory(_) => return false,
+            Interface::Named { .. } | Interface::Directory(_) | Interface::Dated { .. } => {
+                return false;
+            }
         };
         hex::encode(self.pin) == expected
     }
@@ -308,7 +311,9 @@ impl Check {
         let package = self.review.details();
         let mut worker = match package.interface {
             Interface::Highlight => image.start(package.component),
-            Interface::Drawing | Interface::Directory(_) => image.drawing(package.component),
+            Interface::Drawing | Interface::Directory(_) | Interface::Dated { .. } => {
+                image.drawing(package.component)
+            }
             Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
         }
         .map_err(|why| ChangeError::Check(io::Error::other(why)))?;
@@ -320,6 +325,14 @@ impl Check {
             Interface::Directory(_) => self
                 .current()
                 .and_then(|()| super::runner::directory::check_empty(&mut worker)),
+            Interface::Dated { .. } => self.current().and_then(|()| {
+                super::runner::dated::Request::empty()?
+                    .ask(
+                        |bytes| worker.draw(bytes, Instant::now() + Duration::from_millis(50)),
+                        None,
+                    )
+                    .map(|_| ())
+            }),
             Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
                 self.current().and_then(|()| {
                     let mut preview = Preview::default();
@@ -333,7 +346,7 @@ impl Check {
                             focused: false,
                         }),
                     );
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+                    let deadline = Instant::now() + Duration::from_millis(50);
                     let bytes = worker.draw(preview.request().unwrap().bytes, deadline)?;
                     Tree::read(&bytes, &[]).map(|_| ()).map_err(|_| expired())
                 })

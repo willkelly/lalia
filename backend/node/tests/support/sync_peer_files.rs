@@ -1957,7 +1957,7 @@ impl History {
         }
     }
 
-    async fn settle_device(&mut self, i: usize) {
+    pub(super) async fn settle_device(&mut self, i: usize) {
         let of = |i: usize, bytes: Bytes| -> BTreeSet<_> {
             let rows = self.peers[i].node.file_table().unwrap().into_iter();
             rows.filter(|row| row.bytes == bytes)
@@ -2123,6 +2123,13 @@ impl History {
                     self.features.seen.count(why);
                 }
                 useful.extend(&strays);
+            }
+            if !stored.is_subset(&useful) {
+                let mut partials = self.played_files(i);
+                for (hash, _) in p.node.files_in_store().await.unwrap() {
+                    partials.remove(&hash);
+                }
+                useful.extend(partials);
             }
             assert!(
                 stored.is_subset(&useful),

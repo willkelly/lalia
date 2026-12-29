@@ -13,6 +13,7 @@ import '../core/search.dart';
 import 'account_screen.dart';
 import 'alert_session.dart';
 import 'app_menu_setting.dart';
+import 'appearance.dart';
 import 'calendar_screen.dart';
 import 'calendar_time.dart' show monthOf, shortDay;
 import 'catalog_screen.dart';
@@ -84,6 +85,7 @@ class DialogLayer extends StatelessWidget {
           : const Escape(),
     );
     final (String title, double width, Widget body) = switch (dialog) {
+      AppearanceDialog d => ('Appearance', 480.0, Appearance(store, d)),
       SettingsDialog() => (
         'Settings',
         480.0,
@@ -307,6 +309,21 @@ class DialogLayer extends StatelessWidget {
         FileExport(store: store),
       ),
     };
+    if (dialog is AppearanceDialog && dialog.preview != null) {
+      return Positioned.fill(
+        child: FocusScope(
+          autofocus: true,
+          child: Semantics(
+            identifier: 'dialog',
+            container: true,
+            scopesRoute: true,
+            explicitChildNodes: true,
+            label: title,
+            child: body,
+          ),
+        ),
+      );
+    }
     final calendar = dialog is CalendarDialog || dialog is NotesDialog;
     final browser =
         dialog is FilesDialog ||
@@ -593,6 +610,12 @@ class _Settings extends StatelessWidget {
               Text(error, style: const TextStyle(color: Lalia.amber)),
           ],
           if (store.core case final FileRoom core) FileLimitSetting(core: core),
+          page(
+            'appearance',
+            Icons.view_column_outlined,
+            'Appearance',
+            const OpenAppearance(),
+          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Monospace chat'),

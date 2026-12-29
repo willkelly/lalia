@@ -41,6 +41,83 @@ fn reference() -> Root {
 }
 
 #[test]
+fn older_dated_edit_preserves_the_rest_of_the_signed_event() {
+    use lalia_proto::app::dated::{BODY_LIMIT, Entry, Interval, bounds, draft};
+
+    assert_eq!(BODY_LIMIT + encode(&reference()).unwrap().len(), 1024);
+    let day = Interval {
+        all_day: true,
+        start: -1,
+        end: 0,
+    };
+    // Three fields, the third with a longer text header. The event also
+    // carries a map and a tag after the fields. Keep their exact bytes.
+    let raw = bytes("86f520008361416142780143a10182f4f6c001");
+    let old = Entry::read(&raw, 2).unwrap();
+    assert_eq!(old.fields, ["A", "B"]);
+    assert_eq!(old.interval, day);
+    let changed = draft(day, &["D", "E"], Some(&old)).unwrap();
+    assert_eq!(changed, bytes("86f520008361446145780143a10182f4f6c001"));
+    assert_eq!(
+        Entry::read(&changed, 4).unwrap().fields,
+        ["D", "E", "C", ""]
+    );
+    assert!(draft(day, &["D"], Some(&old)).is_none());
+    for n in 0..raw.len() {
+        assert_eq!(bounds(&raw[..n]), None);
+    }
+    for bad in [
+        "84f520008000",
+        "85f5200080ff",
+        "84f520008102",
+        "84f5000080",
+        "84f5010080",
+    ] {
+        assert_eq!(bounds(&bytes(bad)), None, "{bad}");
+    }
+    let text = "é".repeat((BODY_LIMIT - 8) / 2);
+    let exact = draft(day, &[&text], None).unwrap();
+    assert_eq!(exact.len(), BODY_LIMIT);
+    assert_eq!(bounds(&exact), Some(day));
+    assert_eq!(
+        bounds(&draft(day, &[&format!("{text}a")], None).unwrap()),
+        None
+    );
+}
+
+#[test]
+fn dated_bounds_are_half_open_and_never_wrap_at_year_limits() {
+    use lalia_proto::app::dated::Interval;
+
+    for (all_day, unit) in [(true, 1), (false, 86_400_000)] {
+        let span = |start, end| Interval {
+            all_day,
+            start,
+            end,
+        };
+        let first = -719_162 * unit;
+        let last = 2_932_897 * unit - 1;
+        assert!(span(first, last).valid());
+        for bad in [
+            span(first - 1, last),
+            span(first, last + 1),
+            span(i64::MIN, i64::MAX),
+        ] {
+            assert!(!bad.valid());
+        }
+        let month = span(0, 31 * unit);
+        assert!(month.overlaps(span(-unit, month.end + unit)));
+        assert!(month.overlaps(span(-unit, 1)));
+        assert!(!month.overlaps(span(-unit, 0)));
+        assert!(!month.overlaps(span(month.end, month.end + 1)));
+        assert!(!month.overlaps(Interval {
+            all_day: !all_day,
+            ..month
+        }));
+    }
+}
+
+#[test]
 fn exact_root_or_no_reference() {
     let package = [[0x11; 32].as_slice(), b"list"].concat();
     let root = reference();

@@ -5,7 +5,7 @@ import '../core/outside.dart' show labelControls;
 import 'hint.dart';
 import 'theme.dart';
 
-enum ReaderKind { lists, groups }
+enum ReaderKind { lists, groups, dated }
 
 String _people(List<String> names) {
   final safe = names.map((s) => s.replaceAll(labelControls, '�')).toList();
@@ -17,7 +17,11 @@ extension ReaderWarning on ReaderWarningDto {
   bool get ask => old.isNotEmpty || unknown.isNotEmpty;
 
   String question(ReaderKind kind, String channel) {
-    final feature = kind == ReaderKind.groups ? 'groups' : 'shared lists';
+    final feature = switch (kind) {
+      ReaderKind.groups => 'groups',
+      ReaderKind.lists => 'shared lists',
+      ReaderKind.dated => 'shared calendars',
+    };
     final where = channel.replaceAll(labelControls, '�');
     return [
       if (old.length == 1)

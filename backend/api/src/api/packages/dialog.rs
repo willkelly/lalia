@@ -24,7 +24,13 @@ pub(crate) mod runner;
 #[cfg(test)]
 mod runner {
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod dated;
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod dates;
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod directory;
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod editor;
 }
 
 pub(crate) struct Controls {
@@ -108,6 +114,7 @@ impl From<Package<'_>> for Details {
                 lalia_release::package::Interface::Drawing
                 | lalia_release::package::Interface::Reducing
                 | lalia_release::package::Interface::Directory(_)
+                | lalia_release::package::Interface::Dated { .. }
                 | lalia_release::package::Interface::Named { .. } => Some(format!(
                     "extension:{}:{}:home",
                     hex::encode(package.publisher_key),

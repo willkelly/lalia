@@ -1,0 +1,7 @@
+{
+  "name": "dates",
+  "interface": "lalia:panes/dated",
+  "pane": "home",
+  "format": 2,
+  "save": true
+}

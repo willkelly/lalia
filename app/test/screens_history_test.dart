@@ -16,6 +16,7 @@ import 'support/extension_gestures.dart';
 import 'support/film_gestures.dart';
 import 'support/fonts.dart';
 import 'support/hegel.dart';
+import 'support/layout_gestures.dart';
 import 'support/long_chat.dart';
 import 'support/menu_gestures.dart';
 import 'support/note_gestures.dart';
@@ -46,6 +47,32 @@ void Function(Object, World) _shortest([int? seed]) {
 const _fixed = 77;
 
 void main() {
+  testWidgets('a shared layout across spaces, a phone and a restart', (
+    tester,
+  ) async {
+    await tester.runAsync(loadFontsForPictures);
+    final red = _shortest();
+    await checkProperty(
+      (tc) => _saysWhatNobodyAwaits(() async {
+        final world = _Directed(tc, tester, const [], Seen());
+        await _play(
+          world,
+          most: 0,
+          red: red,
+          first: () => arrangeWindow(world),
+        );
+      }),
+      seed: _fixed,
+      testCases: 1,
+    );
+  }, variant: _desktop);
+
+  testWidgets(
+    'a chat disappears from a shared layout while it is open',
+    loseLayoutChat,
+    variant: _desktop,
+  );
+
   testWidgets(
     'every line of a long chat can be reached and none jumps',
     (tester) async {

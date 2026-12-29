@@ -3518,6 +3518,228 @@ fn the_newest_waiting_film_goes_first_until_it_can_read() {
     });
 }
 
+/// Collect between plays. After A and B close, the sharer goes away.
+/// Playing A again needs both its beginning and a piece beyond a hole.
+#[test]
+fn recent_films_keep_their_pieces_in_close_order() {
+    const SEEK: u64 = 5 << 20;
+    const PIECE: u64 = 16 << 10;
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        let path = base.join("Films/a.txt");
+        let mut bytes = vec![1; 8 << 20];
+        bytes[SEEK as usize..].fill(2);
+        fs::write(&path, bytes).unwrap();
+        world.disk.insert("a.txt".into(), on_disk(&path));
+        world.write("b.txt", 8 << 20);
+        world.step(Op::Show).await;
+        let node = &world.viewer.node;
+        node.files_rest().await.unwrap();
+        assert_eq!(node.file_room().await.unwrap().0, Some(10_000_000_000));
+        let list = list_of(&world.listed);
+        let film = |path: &str| {
+            let hash = BlobHash::from_bytes(world.listed[path].2);
+            (folder_film(seed_aud(1), &world.share, hash), hash)
+        };
+        let ((a, one), (b, two)) = (film("a.txt"), film("b.txt"));
+        assert_ne!(one, two);
+        let counted = async |hash: BlobHash| {
+            let counted = node.files_counted().await.unwrap();
+            let (_, proved, stored) = counted.iter().find(|c| c.0.hash == hash).copied().unwrap();
+            assert!(proved > 3 * PIECE && proved <= stored && stored < SEEK);
+            (proved, stored)
+        };
+        let closed = async |key: &FileKey, click: u32| {
+            until(&world.viewer, |_| {
+                node.file_table().unwrap().iter().all(|row| row.key != *key)
+            })
+            .await;
+            node.files_rest().await.unwrap();
+            let kept = node.stored_files().await.unwrap().unwrap();
+            assert!(kept.contains(&one), "lost A after click {click}");
+            assert_eq!(kept.contains(&two), click >= 2, "B after click {click}");
+        };
+        let play = async |key: &FileKey, hash: BlobHash, click: u32, expected: u8| {
+            node.let_come(Some(3));
+            let mut player = node.film_when_here(key, click).await.unwrap().unwrap();
+            node.let_come(Some(0));
+            let mut requests = node.file_requests();
+            let mut read = Box::pin(player.read(SEEK, 1));
+            let seek = Some((world.sharer.id, hash, SEEK));
+            tokio::select! {
+                _ = &mut read => panic!("the seek was already here"),
+                r = requests.wait_for(|r| *r == seek) => drop(r.unwrap()),
+            }
+            node.let_come(Some(16));
+            assert_eq!(read.await.unwrap().as_ref(), &[expected]);
+            // The store can answer before the fetch reports its progress.
+            // At most three pieces could have come before the seek.
+            let proved = until(&world.viewer, |_| {
+                node.files(&[key.chat]).iter().any(|(row, state)| {
+                    row.key == *key
+                        && matches!(state, FileState::Fetching { done, .. } if *done > 3 * PIECE)
+                })
+            });
+            worker::waits("proof beyond the hole", proved).await;
+            node.let_come(Some(0));
+            // One permit might already have been taken. Wait for that run
+            // to end and the next to block at its first piece. In particular
+            // B must fit by itself at the limit computed before it closes.
+            let mut back = Box::pin(player.read(2 << 20, 1));
+            let gated = Some((world.sharer.id, hash, 2 << 20));
+            tokio::select! {
+                _ = &mut back => panic!("a piece came through the closed gate"),
+                r = requests.wait_for(|r| *r == gated) => drop(r.unwrap()),
+            }
+            let parts = counted(hash).await;
+            drop(back);
+            drop(player);
+            closed(key, click).await;
+            parts
+        };
+        let (first, _) = play(&a, one, 1, 2).await;
+        let (_, b_size) = play(&b, two, 2, 0).await;
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        let open = worker::waits("the cached beginning", node.film_when_here(&a, 3)).await;
+        let mut again = open.unwrap().unwrap();
+        assert!(again.loaded().borrow().ahead(again.size()).end < SEEK);
+        assert_eq!(again.read(0, 1).await.unwrap().as_ref(), &[1]);
+        let jump = worker::waits("the cached seek", again.read(SEEK, 1)).await;
+        assert_eq!(jump.unwrap().as_ref(), &[2]);
+        let (proved, a_size) = counted(one).await;
+        assert!(proved >= first, "lost A's proof beyond the hole");
+        drop(again);
+        closed(&a, 3).await;
+        // Either partial alone fits. Closing A again made B the older one.
+        node.set_file_limit(Some(a_size.max(b_size))).await.unwrap();
+        let kept = node.stored_files().await.unwrap().unwrap();
+        assert!(kept.contains(&one), "the most recently closed film fits");
+        assert!(!kept.contains(&two), "no room for the older film");
+        node.set_file_limit(Some(0)).await.unwrap();
+        let kept = node.stored_files().await.unwrap().unwrap();
+        assert!(!kept.contains(&one));
+        assert!(kept.contains(&list), "a needed list went");
+        worker::shutdown(node, "viewer").await;
+    });
+}
+
+/// The same two rows close in both orders before the driver can run.
+/// A one-byte draft should need just the older film to make room.
+#[test]
+fn a_draft_can_make_room_from_two_closes_in_one_wake() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 4 << 20).await;
+        world.write("b.txt", (4 << 20) + 1);
+        world.write("c.txt", 1);
+        world.step(Op::Show).await;
+        let node = world.viewer.node.clone();
+        node.files_rest().await.unwrap();
+        let chat = seed_aud(1);
+        let [one, two] = ["a.txt", "b.txt"].map(|p| BlobHash::from_bytes(world.listed[p].2));
+        let [a, b] = [one, two].map(|hash| folder_film(chat, &world.share, hash));
+        let path = base.join("draft.txt");
+        fs::write(&path, b"x").unwrap();
+        node.set_files_stay(false);
+        for click in [1, 3] {
+            if click == 3 {
+                // No limit protects complete files. Pieces left by Play
+                // can still make room for this draft.
+                node.set_file_limit(None).await.unwrap();
+            }
+            node.let_come(Some(3));
+            let first = node.film_when_here(&a, click).await.unwrap().unwrap();
+            node.let_come(Some(0));
+            let mut requests = node.file_requests();
+            let mut second = Box::pin(node.film_when_here(&b, click + 1));
+            let started = requests.wait_for(|r| r.is_some_and(|(_, h, _)| h == two));
+            tokio::select! {
+                _ = &mut second => panic!("B opened before a piece came"),
+                r = started => drop(r.unwrap()),
+            }
+            node.let_come(Some(3));
+            let second = second.await.unwrap().unwrap();
+            node.let_come(Some(0));
+            let driver = node.hold_file_driver().await;
+            drop(first);
+            drop(second);
+            let (older, newer) = if click == 1 {
+                (one, two)
+            } else {
+                // A, B, A: the last close of A must win even when all
+                // three notifications arrive before the same transaction.
+                let again = node.film_when_here(&a, 5).await.unwrap().unwrap();
+                drop(again);
+                (two, one)
+            };
+            drop(driver);
+            until(&world.viewer, |_| {
+                node.file_table()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.key != a && r.key != b)
+            })
+            .await;
+            node.files_rest().await.unwrap();
+            let kept = node.stored_files().await.unwrap().unwrap();
+            assert!(kept.contains(&one) && kept.contains(&two));
+            node.set_free_room(Some(0)).await.unwrap();
+            let number = node.next_draft_file().await.unwrap();
+            let add = node.add_draft_file(number, chat, FeatureLabel::Chat, path.clone(), false);
+            let error = add.await.unwrap_err().to_string();
+            assert!(error.contains("Choose it again"), "{error}");
+            node.files_rest().await.unwrap();
+            let kept = node.stored_files().await.unwrap().unwrap();
+            assert!(!kept.contains(&older));
+            assert!(kept.contains(&newer));
+            if click == 1 {
+                // A download can make room from the other film too. The
+                // test disk always reports zero, even after that eviction.
+                let before = node.made_room();
+                assert_eq!(world.get("c.txt").await, Some(PickState::Good));
+                node.files_rest().await.unwrap();
+                assert!(node.made_room() > before);
+                assert!(!node.stored_files().await.unwrap().unwrap().contains(&newer));
+                world.cancel("c.txt").await;
+            }
+            node.set_free_room(None).await.unwrap();
+        }
+        // A new list is announced before it is read. The old proof
+        // survives a new neighbour, and ends only on a known removal.
+        world.sharer.knows(&world.viewer);
+        node.let_come(None);
+        for (path, stays) in [("d.txt", true), ("a.txt", false)] {
+            let reader = node.hold_lists().await;
+            world.write(path, 2);
+            world.sharer.node.look_again((chat, world.share.clone()));
+            world.looked().await;
+            world.after_look();
+            let list = list_of(&world.listed);
+            passes(&mut world, |w| {
+                let newest = folder(&w.viewer).unwrap().list;
+                newest.is_some_and(|l| l.hash == list)
+            })
+            .await;
+            assert_ne!(world.known().unwrap().shown, Some(list));
+            assert!(node.stored_files().await.unwrap().unwrap().contains(&one));
+            reader.send(()).unwrap();
+            passes(&mut world, |w| w.known().unwrap().shown == Some(list)).await;
+            node.files_rest().await.unwrap();
+            assert_eq!(
+                node.stored_files().await.unwrap().unwrap().contains(&one),
+                stays
+            );
+        }
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&node, "viewer").await;
+    });
+}
+
 /// A failed player can close its connection before the app asks why.
 #[test]
 fn closing_an_unfinished_film_does_not_remove_it_from_its_folder() {

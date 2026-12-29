@@ -262,7 +262,18 @@ impl<T: Send + 'static> View<T> {
                         scan.map(|mut scan| -> Result<Batch> {
                             let batch = match walk {
                                 Walk::Arrivals(nr) => {
-                                    scan.extend(chat, active, want, found, nr, pending.at.through)?
+                                    if let Some(root) = &found.root
+                                        && (!active(Step::Root)
+                                            || scan
+                                                .exact(chat, root.id.device, root.id.event)?
+                                                .as_ref()
+                                                != Some(root))
+                                    {
+                                        return Ok(Batch::Incomplete);
+                                    }
+                                    scan.extend(chat, active, nr, pending.at.through, |op| {
+                                        found.add(want, op)
+                                    })?
                                 }
                                 Walk::Signed(from) => {
                                     scan.pages(chat, active, from, true, |op| {
@@ -376,7 +387,7 @@ impl Scan<'_> {
 
     // Use the ordinary window verification for both the selected Start
     // and each new event. The arrival index itself grants no authority.
-    fn exact(
+    pub(super) fn exact(
         &mut self,
         chat: AudienceId,
         device: DeviceId,
@@ -393,21 +404,14 @@ impl Scan<'_> {
         }
     }
 
-    fn extend(
+    pub(super) fn extend(
         &mut self,
         chat: AudienceId,
         active: &dyn Fn(Step) -> bool,
-        want: &Selection,
-        found: &mut Found,
         mut after: i64,
         through: i64,
+        mut take: impl FnMut(Operation) -> bool,
     ) -> Result<Batch> {
-        if let Some(root) = &found.root
-            && (!active(Step::Root)
-                || self.exact(chat, root.id.device, root.id.event)?.as_ref() != Some(root))
-        {
-            return Ok(Batch::Incomplete);
-        }
         for index in 0..PAGES {
             if after == through {
                 break;
@@ -420,7 +424,7 @@ impl Scan<'_> {
             for (device, event) in page.entries {
                 if let Some(op) = self.exact(chat, device, event)?
                     && !self.obsolete(chat, &op)?
-                    && !found.add(want, op)
+                    && !take(op)
                 {
                     return Ok(Batch::Incomplete);
                 }

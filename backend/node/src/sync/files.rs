@@ -1078,7 +1078,6 @@ impl Node {
         let mut turns = files.turns.subscribe();
         // The last end of Lalia closed every film.
         let mut stops_watching = true;
-        let mut starting = true;
         files.start_clearing(self);
         let mut asked = locked(&files.asks.1).take().expect("started once");
         self.tasks.spawn(async move {
@@ -1090,11 +1089,8 @@ impl Node {
                 let Some(node) = weak.upgrade() else { return };
                 files.has_begun().await;
                 if stops_watching && files.stopped.borrow().database.is_none() {
-                    match files.stop_watching(&node, starting).await {
-                        Ok(()) => {
-                            starting = false;
-                            stops_watching = false;
-                        }
+                    match files.stop_watching(&node).await {
+                        Ok(()) => stops_watching = false,
                         // It goes on with all other stopped work.
                         Err(fault) => tracing::error!(error = ?fault.error(), "close a film"),
                     }
@@ -1370,13 +1366,13 @@ impl Files {
                 row.bytes == Bytes::Wanted || self.house.is_some() && row.bytes == Bytes::Local
             });
             let mut needed: BTreeSet<_> = wanted.map(id).collect();
-            needed.extend(view.collection.closed.iter().map(|(key, hash)| FileId {
-                chat: key.chat,
-                hash: *hash,
+            needed.extend(view.collection.closed.iter().map(|film| FileId {
+                chat: film.key.chat,
+                hash: film.hash,
             }));
             view.parts.retain(|file, _| needed.contains(file));
         }
-        let space = self.measure(node, &rows).await?;
+        let space = self.measure(node, &rows, None).await?;
         let wanted = self.that_fit(&rows, &space);
         let lying = lying(&rows, &shared);
         let here = rows.iter().filter(|r| r.bytes == Bytes::Here).map(id);

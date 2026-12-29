@@ -47,6 +47,44 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  test('calendar replacements keep only reviewed calendar rights', () {
+    const request = DatedAccess(read: true, save: true);
+    const reader = DatedAccess(read: true, save: false);
+    final first = request.review(null, 'general');
+    expect(first.dated, noDates);
+    expect(first.enabled, isFalse);
+    expect(first.valid, isTrue);
+    expect(
+      first.edit(dated: const DatedAccess(read: false, save: true)).valid,
+      isFalse,
+    );
+    expect(first.edit(pane: true).valid, isFalse);
+    expect(first.edit(read: true).valid, isFalse);
+    final list = noAccess.edit(channel: 'general', pane: true, on: true);
+    expect(request.review(list, 'general'), first);
+    final saved = first.edit(dated: request, spaceMb: 70, on: true);
+    expect(request.review(saved, 'general'), saved);
+    expect(saved.chooseChannel('general'), saved);
+    final fresh = request.review(null, 'trips');
+    expect(saved.chooseChannel('trips'), fresh);
+    expect(request.review(saved, 'trips'), fresh);
+    expect(fresh.spaceMb, 50);
+    expect(fresh.on_, isFalse);
+    // Turning saving off hides the input. An unfinished limit must not
+    // prevent the user from revoking that permission.
+    final unfinished = saved.edit(spaceMb: 0);
+    expect(unfinished.valid, isFalse);
+    expect(unfinished.chooseDates(reader).valid, isTrue);
+    expect(unfinished.chooseDates(reader).writes, isFalse);
+    final restricted = reader.review(saved, 'general');
+    expect(restricted.enabled, isTrue);
+    expect(restricted.writes, isFalse);
+    expect(restricted.spaceMb, 70);
+    expect(request.review(restricted, 'general'), restricted);
+    expect(saved.edit(spaceMb: 80).increasesSpaceOnly(saved), isTrue);
+    expect(saved.edit(spaceMb: 80).increasesSpaceOnly(restricted), isFalse);
+  });
+
   testWidgets('directory permissions start off and follow their names', (
     tester,
   ) async {

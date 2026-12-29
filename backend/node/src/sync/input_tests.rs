@@ -55,7 +55,7 @@ async fn keep_saving(node: Arc<Node>, first: u8) -> BTreeSet<Vec<u8>> {
 
 #[tokio::test]
 async fn reader_warnings_follow_direct_meetings_across_restart() {
-    use super::readers::ReaderKind::{Groups, Lists};
+    use super::readers::ReaderKind::{Dated, Groups, Lists};
     use lalia_proto::{ids::MemberId, link::Capabilities};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("warnings.db");
@@ -121,6 +121,13 @@ async fn reader_warnings_follow_direct_meetings_across_restart() {
     assert_eq!(warn().inline, [leo].into());
     other(now, Some(lists.clone()));
     assert!(warn().inline.is_empty());
+    let dates = || node.reader_warning(chat, Dated).unwrap();
+    assert_eq!(dates().old, [leo].into());
+    assert_eq!(dates().inline, [leo].into());
+    other(now, Some(Capabilities::lists_and_dates()));
+    assert!(dates().old.is_empty());
+    assert!(dates().inline.is_empty());
+    assert_eq!(dates().unknown, [mia].into());
     other(now, None);
     assert_eq!(warn().old, [leo].into());
     other(now, Some(lists.clone()));
@@ -132,11 +139,16 @@ async fn reader_warnings_follow_direct_meetings_across_restart() {
     node.acknowledge_readers(chat, Lists).await.unwrap();
     assert!(!warn().ask());
     assert_eq!(warn().inline, [leo].into());
+    assert!(dates().ask());
+    node.acknowledge_readers(chat, Dated).await.unwrap();
+    assert!(!dates().ask());
     node.shutdown().await.unwrap();
     let node = open(&path).await;
     let warning = |kind| node.reader_warning(chat, kind).unwrap();
     assert!(!warning(Lists).ask());
     assert_eq!(warning(Lists).inline, [leo].into());
+    assert!(!warning(Dated).ask());
+    assert_eq!(warning(Dated).inline, [leo].into());
     assert_eq!(warning(Groups).old, [leo].into());
     node.state
         .lock()
@@ -144,11 +156,13 @@ async fn reader_warnings_follow_direct_meetings_across_restart() {
         .meetings
         .met(peers::device(2), now, Some(lists));
     assert!(warning(Lists).inline.is_empty());
+    assert_eq!(warning(Dated).inline, [leo].into());
     assert_eq!(warning(Groups).inline, [leo].into());
     node.apply_roster(peers::roster_with_owners(3, &devices, &[1, 3], owner))
         .await
         .unwrap();
     assert!(warning(Groups).inline.is_empty());
+    assert!(warning(Dated).inline.is_empty());
     node.shutdown().await.unwrap();
 }
 

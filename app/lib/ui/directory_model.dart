@@ -94,7 +94,13 @@ sealed class DirectoryEvent extends UiEvent {
 }
 
 class OpenMembers extends DirectoryEvent {
-  const OpenMembers({this.friends = false, this.query = '', this.error});
+  const OpenMembers({
+    this.friends = false,
+    this.query = '',
+    this.error,
+    this.expand,
+  });
+  final String? expand;
   final bool friends;
   final String query;
   final String? error;
@@ -151,6 +157,7 @@ void _directoryEvent(UiState s, DirectoryEvent event, List<Effect> effects) {
           s.memberScope,
           friends: friends,
           query: query,
+          expanded: {?event.expand},
           error: error,
         );
       }

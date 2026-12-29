@@ -4,6 +4,8 @@ pub use crate::ids::EntryRef as Root;
 use crate::wire::{FIRST_IGNORABLE_KEY, decode, single_map, value};
 use minicbor::{Decode, Decoder, Encode};
 
+pub mod dated;
+
 /// The author's device reports what prompted this operation. This says
 /// nothing about authority, the program used or whether a person acted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

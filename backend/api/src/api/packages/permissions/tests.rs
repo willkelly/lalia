@@ -223,9 +223,92 @@ fn existing_channel_grants_keep_their_exact_encoding() {
                 read,
                 mark,
                 pane,
-                sources: None
+                sources: None,
+                dated: None,
             }
         );
         assert_eq!(encode_cbor(&current).unwrap(), old);
+    }
+}
+
+#[test]
+fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(&dir.path().join("library")).unwrap();
+    let network = NetworkId::from_bytes([1; 32]);
+    let device = DeviceId::from_bytes([2; 32]);
+    for requested in [false, true] {
+        let copy = Details {
+            interface: Interface::Dated { save: requested },
+            ..directory(Sources::Channels { unread: false })
+        };
+        for (read, save) in [(false, false), (true, false), (false, true), (true, true)] {
+            let rights = Rights {
+                dated: Some(ExtensionDatedAccessDto { read, save }),
+                ..Rights::default()
+            };
+            let selected = Choices {
+                chat: Some(AudienceId::from_bytes([0; 32])),
+                rights,
+                space_bytes: 50 * MB,
+                on: true,
+            };
+            let result = Saved::new(network, device, &copy, selected);
+            assert_eq!(result.is_ok(), read && (!save || requested));
+            let Ok(mut record) = result else { continue };
+            assert_eq!(record.format, 2);
+            assert_eq!(rights.writes(), save);
+            for mixed in [
+                Rights {
+                    read: true,
+                    ..rights
+                },
+                Rights {
+                    mark: true,
+                    ..rights
+                },
+                Rights {
+                    pane: true,
+                    ..rights
+                },
+                Rights {
+                    sources: Some(Grant::default()),
+                    ..rights
+                },
+                Rights {
+                    pane: true,
+                    ..Rights::default()
+                },
+            ] {
+                assert!(
+                    Choices {
+                        rights: mixed,
+                        ..selected
+                    }
+                    .check(&copy)
+                    .is_err()
+                );
+            }
+            for chat in [None, Some(AudienceId::from_bytes([1; 32]))] {
+                assert!(Choices { chat, ..selected }.check(&copy).is_err());
+            }
+            library.save(&copy, &record).unwrap();
+            let saved = || library.saved(network, device, &copy);
+            assert_eq!(saved().unwrap().choices, selected);
+            record
+                .switch(&library, &copy, false, Some(Reason::AccessLost))
+                .unwrap();
+            let lost = saved().unwrap();
+            assert!(!lost.choices.on);
+            assert!(!lost.choices.rights.enabled());
+            assert_eq!(
+                lost.choices.rights.dated,
+                Some(ExtensionDatedAccessDto::default())
+            );
+            assert!(record.switch(&library, &copy, true, None).is_err());
+            record.format = FORMAT;
+            library.save(&copy, &record).unwrap();
+            assert!(saved().is_none());
+        }
     }
 }

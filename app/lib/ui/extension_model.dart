@@ -6,6 +6,8 @@ typedef ExtensionCopy = ExtensionCopyDto;
 typedef ExtensionPoster = ({String name, String device});
 typedef ExtensionChoices = ExtensionChoicesDto;
 typedef ExtensionSources = ExtensionSourcesDto;
+typedef DatedAccess = ExtensionDatedAccessDto;
+const noDates = DatedAccess(read: false, save: false);
 const noSources = ExtensionSources(
   people: false,
   presence: false,
@@ -60,15 +62,55 @@ extension DirectoryAccess on ExtensionSources {
   }
 }
 
+extension DatedReview on DatedAccess {
+  ExtensionChoices review(ExtensionChoices? saved, String channel) {
+    if (saved?.channel != channel) saved = null;
+    final old = saved?.dated;
+    final canRead = read && old?.read == true;
+    return noAccess.edit(
+      channel: channel,
+      spaceMb: saved?.dated != null ? saved!.spaceMb : noAccess.spaceMb,
+      dated: DatedAccess(
+        read: canRead,
+        save: canRead && save && old?.save == true,
+      ),
+      on: canRead && saved?.on_ == true,
+    );
+  }
+}
+
 extension ExtensionLimits on ExtensionChoices {
+  ExtensionChoices chooseChannel(String next) {
+    if (next == channel) return this;
+    return dated == null
+        ? edit(channel: next)
+        : noAccess.edit(channel: next, dated: noDates);
+  }
+
+  ExtensionChoices chooseDates(DatedAccess access) => edit(
+    dated: access,
+    spaceMb: validSpace || access.save ? spaceMb : noAccess.spaceMb,
+  );
+
+  bool get writes => pane || dated?.save == true;
   bool get enabled =>
       pane ||
+      dated?.read == true ||
       read && mark ||
       sources?.people == true ||
       sources?.channels == true;
   bool get validSpace => spaceMb > 0 && spaceMb <= 0xffffffff;
   bool get valid {
     final s = sources;
+    if (dated case final d?) {
+      return s == null &&
+          !pane &&
+          !read &&
+          !mark &&
+          channel.isNotEmpty &&
+          validSpace &&
+          (!d.save || d.read);
+    }
     if (s == null) return channel.isNotEmpty && validSpace;
     return channel.isEmpty &&
         spaceMb == 0 &&
@@ -82,7 +124,7 @@ extension ExtensionLimits on ExtensionChoices {
   bool increasesSpaceOnly(ExtensionChoices? old) =>
       old != null &&
       old.on_ &&
-      old.pane &&
+      old.writes &&
       spaceMb > old.spaceMb &&
       edit(on: true) == old.edit(spaceMb: spaceMb);
   ExtensionChoices edit({
@@ -91,6 +133,7 @@ extension ExtensionLimits on ExtensionChoices {
     bool? mark,
     bool? pane,
     ExtensionSources? sources,
+    DatedAccess? dated,
     int? spaceMb,
     bool? on,
   }) => ExtensionChoices(
@@ -99,6 +142,7 @@ extension ExtensionLimits on ExtensionChoices {
     mark: mark ?? this.mark,
     pane: pane ?? this.pane,
     sources: sources ?? this.sources,
+    dated: dated ?? this.dated,
     spaceMb: spaceMb ?? this.spaceMb,
     on_: on ?? on_,
   );

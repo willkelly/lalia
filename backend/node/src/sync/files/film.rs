@@ -134,8 +134,6 @@ impl Node {
             }
             return Ok(None);
         }
-        // From now on the row keeps what had come before.
-        locked(&self.files.view).collection.closed = None;
         let mut was_here = false;
         // Other changes wake this loop too. Keep one place in line across
         // them, and take none if the first piece is already here.

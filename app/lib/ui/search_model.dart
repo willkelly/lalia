@@ -242,6 +242,7 @@ extension _Searching on UiState {
     dialog = null;
     _select(this, chat, beside: beside);
     if (beside) _focus(this, chat);
+    if (activeChat != chat) return false;
     final c = conv(chat);
     c
       ..atEnd = false

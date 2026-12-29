@@ -12,6 +12,7 @@ const BOTH: Rights = Rights {
     read: true,
     mark: true,
     pane: false,
+    dated: None,
     sources: None,
 };
 

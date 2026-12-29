@@ -117,6 +117,31 @@ fn the_signed_interface_selects_exactly_one_request() {
 }
 
 #[test]
+fn dated_saving_requires_a_separately_signed_request() {
+    let key = author();
+    let reader = Interface::Dated { save: false };
+    let writer = Interface::Dated { save: true };
+    for (kind, other) in [(reader, writer), (writer, reader)] {
+        let text = kind.header(&key.publisher(), "dates", BODY).unwrap();
+        let object = signed(&key, &text, BODY);
+        assert_eq!(kind.open(&object).unwrap().component, BODY);
+        for wrong in [
+            other,
+            Interface::Drawing,
+            Interface::Named { clean_list: false },
+        ] {
+            assert_eq!(wrong.open(&object).unwrap_err(), Invalid::Header);
+        }
+        let mut changed = other
+            .header(&key.publisher(), "dates", BODY)
+            .unwrap()
+            .into_bytes();
+        changed.extend_from_slice(&object[text.len()..]);
+        assert!(matches!(other.open(&changed), Err(Invalid::Signature(_))));
+    }
+}
+
+#[test]
 fn directory_sources_are_signed_together_and_cannot_grant_writes() {
     use super::package::{Sources, inspect};
     let key = author();

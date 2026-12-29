@@ -568,13 +568,16 @@ class Composer extends StatelessWidget {
     if (usesGtk) pasting(paste);
   }
 
-  Widget _menu(BuildContext context, EditableTextState editor) {
+  // A different builder makes Flutter restore the selection handles after
+  // the frame. Moving focus to a new pane can dispose them in that frame.
+  static Widget _menu(BuildContext context, EditableTextState editor) {
     if (SystemContextMenu.isSupportedByField(editor)) {
       return SystemContextMenu.editableText(editableTextState: editor);
     }
+    final input = editor.context.findAncestorWidgetOfExactType<Composer>()!;
     final paste = ContextMenuButtonItem(
       type: ContextMenuButtonType.paste,
-      onPressed: () => _paste(SelectionChangedCause.toolbar),
+      onPressed: () => input._paste(SelectionChangedCause.toolbar),
     );
     final items = editor.contextMenuButtonItems;
     final at = items.indexWhere((i) => i.type == paste.type);
@@ -582,7 +585,10 @@ class Composer extends StatelessWidget {
       anchors: editor.contextMenuAnchors,
       // The field offers it for text only. A picture can be pasted too.
       buttonItems: at < 0
-          ? [...items, if (onDesktop && store.state.canCompose(chat)) paste]
+          ? [
+              ...items,
+              if (onDesktop && input.store.state.canCompose(input.chat)) paste,
+            ]
           : ([...items]..[at] = paste),
     );
   }

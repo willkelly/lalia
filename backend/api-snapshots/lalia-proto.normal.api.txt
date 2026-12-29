@@ -13,6 +13,11 @@
   pub field lalia_proto::app::Root.device: DeviceId
   pub field lalia_proto::app::Root.event: EventId
   pub field lalia_proto::app::Root.hash: EntryHash
+  pub field lalia_proto::app::dated::Entry.fields: Vec<&'a str>
+  pub field lalia_proto::app::dated::Entry.interval: Interval
+  pub field lalia_proto::app::dated::Interval.all_day: bool
+  pub field lalia_proto::app::dated::Interval.end: i64
+  pub field lalia_proto::app::dated::Interval.start: i64
   pub field lalia_proto::chat::AttachmentRef.blind_ref: Option<BlindBlobRef>
   pub field lalia_proto::chat::AttachmentRef.blob_hash: crate::ids::BlobHash
   pub field lalia_proto::chat::AttachmentRef.height: Option<u32>
@@ -871,6 +876,7 @@ impl Access for lalia_proto::trust::Trust
 impl Clone for lalia_proto::app::Cause
 impl Clone for lalia_proto::app::Operation
 impl Clone for lalia_proto::app::Root
+impl Clone for lalia_proto::app::dated::Interval
 impl Clone for lalia_proto::chat::AttachmentRef
 impl Clone for lalia_proto::chat::AuthorId
 impl Clone for lalia_proto::chat::BlindBlobRef
@@ -1081,6 +1087,7 @@ impl Clone for lalia_proto::wire::WireError
 impl Copy for lalia_proto::app::Cause
 impl Copy for lalia_proto::app::Operation
 impl Copy for lalia_proto::app::Root
+impl Copy for lalia_proto::app::dated::Interval
 impl Copy for lalia_proto::chat::AuthorId
 impl Copy for lalia_proto::chat::Count
 impl Copy for lalia_proto::chat::MessageRef
@@ -1183,6 +1190,7 @@ impl Debug for lalia_proto::app::Cause
 impl Debug for lalia_proto::app::Operation
 impl Debug for lalia_proto::app::Read
 impl Debug for lalia_proto::app::Root
+impl Debug for lalia_proto::app::dated::Interval
 impl Debug for lalia_proto::chat::AttachmentRef
 impl Debug for lalia_proto::chat::AuthorId
 impl Debug for lalia_proto::chat::BlindBlobRef
@@ -1605,6 +1613,7 @@ impl Eq for lalia_proto::app::Cause
 impl Eq for lalia_proto::app::Operation
 impl Eq for lalia_proto::app::Read
 impl Eq for lalia_proto::app::Root
+impl Eq for lalia_proto::app::dated::Interval
 impl Eq for lalia_proto::chat::AttachmentRef
 impl Eq for lalia_proto::chat::AuthorId
 impl Eq for lalia_proto::chat::BlindBlobRef
@@ -1891,6 +1900,7 @@ impl PartialEq for lalia_proto::app::Cause
 impl PartialEq for lalia_proto::app::Operation
 impl PartialEq for lalia_proto::app::Read
 impl PartialEq for lalia_proto::app::Root
+impl PartialEq for lalia_proto::app::dated::Interval
 impl PartialEq for lalia_proto::chat::AttachmentRef
 impl PartialEq for lalia_proto::chat::AuthorId
 impl PartialEq for lalia_proto::chat::BlindBlobRef
@@ -2128,6 +2138,7 @@ impl StructuralPartialEq for lalia_proto::app::Cause
 impl StructuralPartialEq for lalia_proto::app::Operation
 impl StructuralPartialEq for lalia_proto::app::Read
 impl StructuralPartialEq for lalia_proto::app::Root
+impl StructuralPartialEq for lalia_proto::app::dated::Interval
 impl StructuralPartialEq for lalia_proto::chat::AttachmentRef
 impl StructuralPartialEq for lalia_proto::chat::AuthorId
 impl StructuralPartialEq for lalia_proto::chat::BlindBlobRef
@@ -2328,6 +2339,11 @@ impl StructuralPartialEq for lalia_proto::wire::SignedEnvelope
 impl StructuralPartialEq for lalia_proto::wire::WireError
 impl Zeroize for lalia_proto::sender_keys::SymmetricKey
 impl Zeroize for lalia_proto::sender_keys::X25519Secret
+pub const lalia_proto::app::dated::BODY_LIMIT: usize
+pub const lalia_proto::app::dated::CREATE: u32
+pub const lalia_proto::app::dated::EDIT: u32
+pub const lalia_proto::app::dated::FORMAT: u32
+pub const lalia_proto::app::dated::REMOVE: u32
 pub const lalia_proto::chat::MAX_ORDER_TIMESTAMP_MS: i64
 pub const lalia_proto::chat::MAX_POLL_CHOICES: usize
 pub const lalia_proto::chat::RETIRED_KINDS: [u32; 1]
@@ -2351,6 +2367,7 @@ pub const lalia_proto::ids::MemberId::LEN: usize
 pub const lalia_proto::ids::NetworkId::LEN: usize
 pub const lalia_proto::ids::Nonce::LEN: usize
 pub const lalia_proto::ids::X25519Public::LEN: usize
+pub const lalia_proto::link::Capabilities::DATED: u64
 pub const lalia_proto::link::Capabilities::GROUPS: u64
 pub const lalia_proto::link::Capabilities::LISTS: u64
 pub const lalia_proto::link::MAX_FRAME_BYTES: usize
@@ -2483,6 +2500,8 @@ pub enum lalia_proto::trust::Source
 pub enum lalia_proto::trust::SyncScope
 pub enum lalia_proto::trust::TrustError
 pub enum lalia_proto::wire::WireError
+pub fn lalia_proto::app::dated::bounds(bytes: &[u8]) -> Option<Interval>
+pub fn lalia_proto::app::dated::draft(interval: Interval, fields: &[&str], previous: Option<&Entry<'_>>) -> Option<Vec<u8>>
 pub fn lalia_proto::app::read(payload: &[u8]) -> Read<'_>
 pub fn lalia_proto::chat::author_of(roster: &crate::roster::RosterState, device_id: crate::ids::DeviceId) -> AuthorId
 pub fn lalia_proto::chat::derive_personal_replica_id(network_id: crate::ids::NetworkId, member_id: crate::ids::MemberId) -> crate::ids::AudienceId
@@ -2557,6 +2576,9 @@ pub fn lalia_proto::wire::fields<'a>(d: &mut minicbor::Decoder<'a>) -> Result<st
 pub fn lalia_proto::wire::sign_domain(signing_key: &ed25519_dalek::SigningKey, domain: &str, payload: &[u8]) -> [u8; 64]
 pub fn lalia_proto::wire::understood<T: Encode<()>>(value: &T, sent: &[u8]) -> bool
 pub fn lalia_proto::wire::verify_domain(signer: &crate::ids::DeviceId, domain: &str, payload: &[u8], sig: &[u8; 64]) -> Result<(), WireError>
+pub lalia_proto::app::dated::Entry::fn read(bytes: &'a [u8], known: usize) -> Option<Self>
+pub lalia_proto::app::dated::Interval::fn overlaps(self: Self, other: Self) -> bool
+pub lalia_proto::app::dated::Interval::fn valid(self: Self) -> bool
 pub lalia_proto::chat::UnknownPayload::fn raw_body(self: &Self) -> &[u8]
 pub lalia_proto::chat::UnknownPayload::fn stamp(self: &Self) -> Option<i64>
 pub lalia_proto::chat::UnknownPayload::fn tag(self: &Self) -> u32
@@ -2638,6 +2660,7 @@ pub lalia_proto::link::Capabilities::fn encode(self: &Self) -> Vec<u8>
 pub lalia_proto::link::Capabilities::fn house() -> Self
 pub lalia_proto::link::Capabilities::fn keeps_files(self: &Self) -> bool
 pub lalia_proto::link::Capabilities::fn lists() -> Self
+pub lalia_proto::link::Capabilities::fn lists_and_dates() -> Self
 pub lalia_proto::link::Capabilities::fn supports(self: &Self, id: u64, revision: u64) -> bool
 pub lalia_proto::link::Frame::fn body_length(prefix: [u8; 4]) -> Result<usize, FrameError>
 pub lalia_proto::link::Frame::fn decode(raw: &[u8]) -> Result<Self, FrameError>
@@ -2932,6 +2955,7 @@ pub lalia_proto::wire::SignedEnvelope::fn verify_and_decode<T>(self: &Self, expe
 pub lalia_proto::wire::SignedEnvelope::fn verify_once<T>(self: &Self, signatures: &Signatures, expected_domain: &str) -> Result<T, WireError>
 pub mod lalia_proto
 pub mod lalia_proto::app
+pub mod lalia_proto::app::dated
 pub mod lalia_proto::chat
 pub mod lalia_proto::dm
 pub mod lalia_proto::files
@@ -2960,6 +2984,8 @@ pub mod lalia_proto::trust
 pub mod lalia_proto::wire
 pub struct lalia_proto::app::Operation<'a>
 pub struct lalia_proto::app::Root
+pub struct lalia_proto::app::dated::Entry<'a>
+pub struct lalia_proto::app::dated::Interval
 pub struct lalia_proto::chat::AttachmentRef
 pub struct lalia_proto::chat::BlindBlobRef
 pub struct lalia_proto::chat::Count

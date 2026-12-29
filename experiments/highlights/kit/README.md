@@ -87,3 +87,38 @@ was omitted; `Unknown` means it was requested and granted but unavailable.
 `Known(0)` is an actual unread count. The test exercises permission
 subsets and changes the references on restart. See the
 directory rules.
+
+## Make a shared calendar
+
+Start in the scratch directory containing `publisher`:
+
+```sh
+lalia-kit new dates --calendar
+cd dates
+cargo test --locked --workspace
+lalia-kit build --key ../publisher
+lalia-kit test dates.lalia
+```
+
+`FIELDS` in `src/lib.rs` declares a required title and an optional
+description. Keep their positions stable when you add fields. An older
+editor can then preserve newer fields. Set `save` to `false` in
+`pane.json` for a read-only calendar. The signed file requests access;
+each person decides whether to grant it for a particular channel.
+
+`arrange` orders the month by local date, with all-day events first.
+Timed entries use Unix milliseconds, so a repeated hour can contain
+two different instants. All-day entries use days since 1 January 1970.
+Both kinds include the start and exclude the end. For example, an all-day
+event on 12 March starts on 12 March and ends on 13 March. A month includes
+events that started earlier and continue into it.
+The dated pane rules
+describe how simultaneous changes and removals work.
+
+The CLI checks the signed drawing with up to 255 events, then repeats
+the questions with new references in a fresh worker. For a package that
+requests saving, it also opens throwaway profiles on loopback. Two
+members edit the same event offline. The test compares both calendars
+with the winning signed edit, restarts one, adds a fresh reader and
+checks that a removal hides the event for everyone. This trial has no
+installation pin, automatic cleanup or reminders.

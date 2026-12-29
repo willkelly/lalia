@@ -317,6 +317,11 @@ impl Node {
                     .devices
                     .keeper
                     .declare(lalia_proto::link::Capabilities::lists());
+            } else if opening == profile::Opening::AppWithListsAndDates {
+                state
+                    .devices
+                    .keeper
+                    .declare(lalia_proto::link::Capabilities::lists_and_dates());
             }
             state.authority_changed(true);
             state.cached_keys = state.keys()?;

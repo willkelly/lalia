@@ -142,6 +142,8 @@ pub fn content(name: &str) -> Vec<u8> {
         "empty.bin" => Vec::new(),
         // More than one piece of the store, and not a multiple of 32.
         "long.bin" => (0..50_001).map(|n: u32| n.to_le_bytes()[1]).collect(),
+        // Large enough to stop a Play before the whole file is buffered.
+        "unfinished.mkv" => vec![7; 4 << 20],
         // Its content is the hashes of two others.
         "list.bin" => FILES[..2]
             .iter()

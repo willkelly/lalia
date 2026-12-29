@@ -100,6 +100,21 @@ class ReadMentions extends Effect {
 }
 
 extension MentionState on UiState {
+  // There is one paged read per window. Hand it to the dialog while it
+  // covers the column, and back again without starting a second read.
+  MentionsDialog? get mentionsView => switch (dialog) {
+    MentionsDialog d => d,
+    _ => _sideMentions,
+  };
+
+  void _showMentions(MentionsDialog next) {
+    if (dialog is MentionsDialog) {
+      dialog = next;
+    } else {
+      _sideMentions = next;
+    }
+  }
+
   int? get _revision => coreStopped == null ? core.mentionRevision : null;
 
   String? get missingMention {
@@ -117,20 +132,28 @@ extension MentionState on UiState {
   }
 
   void _mentions(MentionEvent event) {
-    final d = dialog;
+    final d = mentionsView;
+    final covered = drawerOpen || dialog != null && dialog is! MentionsDialog;
     switch (event) {
       case OpenMentions():
-        if (_revision == null || d != null) return;
+        if (_revision == null || dialog != null) return;
         drawerOpen = false;
         final back = mentionReturn;
-        dialog = MentionsDialog(
-          anchor: back?.anchor,
-          wanted: back?.wanted ?? _hitsAhead,
-          missing: missingMention,
-        );
+        dialog =
+            d ??
+            MentionsDialog(
+              anchor: back?.anchor,
+              wanted: back?.wanted ?? _hitsAhead,
+              missing: missingMention,
+            );
         mentionReturn = null;
       case OpenMention(:final row, :final anchor):
-        if (d is! MentionsDialog || !d.rows.contains(row)) return;
+        if (covered ||
+            d == null ||
+            !d.rows.contains(row) ||
+            !layoutChat(row.chat)) {
+          return;
+        }
         if (!_openResult(row, beside: false)) return;
         mentionReturn = (
           chat: row.chat,
@@ -140,15 +163,17 @@ extension MentionState on UiState {
           wanted: d.wanted,
         );
       case MoreMentions():
-        if (d is! MentionsDialog || d.reading || !d.more) return;
-        dialog = MentionsDialog(
-          hits: d.hits,
-          anchor: d.anchor,
-          revision: d.revision,
-          after: d.after,
-          wanted: d.rows.length + _hitsAhead,
-          incomplete: d.incomplete,
-          missing: d.missing,
+        if (covered || d == null || d.reading || !d.more) return;
+        _showMentions(
+          MentionsDialog(
+            hits: d.hits,
+            anchor: d.anchor,
+            revision: d.revision,
+            after: d.after,
+            wanted: d.rows.length + _hitsAhead,
+            incomplete: d.incomplete,
+            missing: d.missing,
+          ),
         );
       case MentionsCounted(:final revision, :final count):
         if (revision != _counting) return;
@@ -157,7 +182,7 @@ extension MentionState on UiState {
         if (count != null) unreadMentions = count;
       case MentionsRead(:final number, :final page):
         final read = _readingMentions;
-        if (d is! MentionsDialog || number != _mentionCalls || read == null) {
+        if (d == null || number != _mentionCalls || read == null) {
           return;
         }
         _readingMentions = null;
@@ -174,16 +199,18 @@ extension MentionState on UiState {
             _newest(d.hits.last, page.hits.first) > 0) {
           hits.sort(_newest);
         }
-        dialog = MentionsDialog(
-          hits: hits,
-          revision: read,
-          anchor: d.anchor,
-          wanted: d.wanted,
-          after: page == null ? d.after : number,
-          more: page?.more ?? true,
-          failed: page == null && read == _revision,
-          incomplete: page?.incomplete ?? d.incomplete,
-          missing: d.missing,
+        _showMentions(
+          MentionsDialog(
+            hits: hits,
+            revision: read,
+            anchor: d.anchor,
+            wanted: d.wanted,
+            after: page == null ? d.after : number,
+            more: page?.more ?? true,
+            failed: page == null && read == _revision,
+            incomplete: page?.incomplete ?? d.incomplete,
+            missing: d.missing,
+          ),
         );
     }
   }
@@ -224,6 +251,22 @@ extension MentionState on UiState {
           ? null
           : MentionsDialog(wanted: d.wanted, missing: d.missing);
     }
+    final side =
+        mentionsColumn &&
+        dialog is! MentionsDialog &&
+        !windowHidden &&
+        revision != null &&
+        activeSpace.layout?.fixed.any(
+              (c) => c.items.single.key == 'mentions',
+            ) ==
+            true;
+    if (!side) {
+      _sideMentions = null;
+    } else if (lost) {
+      _sideMentions = const MentionsDialog();
+    } else {
+      _sideMentions ??= before.mentionsView ?? const MentionsDialog();
+    }
     if (changed ||
         core.discordMe != before.core.discordMe ||
         revision == null ||
@@ -231,7 +274,7 @@ extension MentionState on UiState {
         typesInHeader) {
       mentionReturn = null;
     }
-    if (dialog case MentionsDialog d) {
+    if (mentionsView case final d?) {
       if (revision != null &&
           _readingMentions == null &&
           (d.reading || d.revision != revision)) {
@@ -245,7 +288,7 @@ extension MentionState on UiState {
           ),
         );
       }
-    } else if (before.dialog is MentionsDialog) {
+    } else if (before.mentionsView != null) {
       _readingMentions = null;
       effects.add(
         ReadMentions(before._revision!, ++_mentionCalls, open: false),

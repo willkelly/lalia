@@ -101,9 +101,9 @@ pub(super) struct Collection {
     /// Given up by the last run. The table says so until the store has deleted
     /// them.
     pub leaving: BTreeSet<BlobHash>,
-    /// The film that was closed last, if not all of it had come. Whoever opens
-    /// it again soon goes on with that part.
-    pub closed: Option<(FileKey, BlobHash)>,
+    /// Unfinished films in close order, just for this session. Each key
+    /// keeps its own chat's proof even if the bytes are shared.
+    pub closed: Vec<Closed>,
     /// What could still bring an item that names a stray. None: there are no
     /// strays.
     pub strays: Option<CaughtUp>,
@@ -185,12 +185,96 @@ impl Collection {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Closed {
+    pub key: FileKey,
+    pub hash: BlobHash,
+    size: u64,
+}
+
+/// One observation per content, shared by the room check and collection.
+pub(super) struct Recent {
+    closed: Vec<Closed>,
+    ranges: BTreeMap<BlobHash, ChunkRanges>,
+    folders: Arc<folders::Folders>,
+}
+
+#[derive(Default)]
+struct Candidates {
+    closed: Vec<Closed>,
+    parts: Vec<(BlobHash, u64)>,
+}
+
+impl Recent {
+    /// Only the writer can say whether each name still gives access. A
+    /// folder's list reader may be a step behind the entry in the chat.
+    fn current(&self, s: &State) -> Result<Candidates> {
+        let mut candidates = Candidates::default();
+        if self.ranges.is_empty() {
+            return Ok(candidates);
+        }
+        let read = s.store.sync()?;
+        let trust = read.trust();
+        if !trust.roster().is_device_active(s.local) {
+            return Ok(candidates);
+        }
+        for film in &self.closed {
+            let key = &film.key;
+            let Some(ranges) = self.ranges.get(&film.hash) else {
+                continue;
+            };
+            if ranges.is_empty() || !trust.rights(s.local, key.chat).reads {
+                continue;
+            }
+            if let Some((share, of)) = lalia_core::film_of(key) {
+                let Some(folder) = film_folder(s, key.chat, share)? else {
+                    continue;
+                };
+                let at = (key.chat, share.to_vec());
+                if of != film.hash
+                    || folder
+                        .list
+                        .is_some_and(|list| self.folders.unlisted(&at, list.hash, of))
+                {
+                    continue;
+                }
+            } else if s.store.named_file(key)?.is_none_or(|f| f.hash != film.hash) {
+                continue;
+            }
+            let held = len(ranges, film.size);
+            if held == 0 {
+                continue;
+            }
+            candidates.closed.push(film.clone());
+            // A live alias can have finished meanwhile. Its row
+            // decides whether the complete file stays.
+            if held < film.size {
+                candidates.parts.push((film.hash, held));
+            }
+        }
+        Ok(candidates)
+    }
+
+    fn may_go(&self, s: &State) -> Result<u64> {
+        let parts = self.current(s)?.parts;
+        s.store
+            .files_may_go_with_parts(&s.files_in_use(false)?, &parts)
+    }
+}
+
 /// The films that a person watches or waits for. Nothing gives up their files
 /// to make room.
 #[derive(Default)]
 pub(super) struct Films {
-    pub(super) open: Mutex<BTreeMap<FileKey, Weak<OpenFilm>>>,
+    pub(super) players: Mutex<Players>,
     pub closed: watch::Sender<()>,
+}
+
+#[derive(Default)]
+pub(super) struct Players {
+    pub(super) open: BTreeMap<FileKey, Weak<OpenFilm>>,
+    /// Only the file driver takes closes off the front, after the commit.
+    pending: Vec<FileKey>,
 }
 
 /// Shared by all players of this film, including those still waiting for it.
@@ -202,8 +286,16 @@ pub(super) struct OpenFilm {
 impl Drop for OpenFilm {
     fn drop(&mut self) {
         if let Some(files) = self.files.upgrade() {
-            // Only the last player closes the film. The weak entry is
-            // already dead when the file driver and list reader wake.
+            // A new player may have replaced this dead weak reference
+            // while the destructor waited for the lock.
+            let mut players = locked(&files.films.players);
+            let current = players.open.get(&self.key);
+            if !current.is_some_and(|film| std::ptr::eq(film.as_ptr(), self)) {
+                return;
+            }
+            players.open.remove(&self.key);
+            players.pending.push(self.key.clone());
+            drop(players);
             files.films.closed.send_replace(());
             if lalia_core::film_of(&self.key).is_some() {
                 files.view_changed();
@@ -215,39 +307,73 @@ impl Drop for OpenFilm {
 impl Files {
     #[cfg(any(unix, windows))]
     pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
-        let mut films = locked(&self.films.open);
-        films.retain(|_, film| film.strong_count() > 0);
-        if let Some(open) = films.get(key).and_then(Weak::upgrade) {
+        let mut players = locked(&self.films.players);
+        if let Some(open) = players.open.get(key).and_then(Weak::upgrade) {
             return open;
         }
         let open = Arc::new(OpenFilm {
             key: key.clone(),
             files: Arc::downgrade(self),
         });
-        films.insert(key.clone(), Arc::downgrade(&open));
+        players.open.insert(key.clone(), Arc::downgrade(&open));
         open
     }
 
     /// What was wanted only for a film that is closed is wanted no more.
-    pub(super) async fn stop_watching(
-        &self,
-        node: &Arc<Node>,
-        starting: bool,
-    ) -> Result<(), Fault> {
-        let stopped = node.file_input(|s| s.store.stop_watching(&s.files.open_films()));
-        // A start drops all the unfinished watches of the last session.
-        if let Some(closed) = stopped.await?.pop()
-            && !starting
-        {
-            locked(&self.view).collection.closed = Some(closed);
-        }
-        Ok(())
+    pub(super) async fn stop_watching(&self, node: &Arc<Node>) -> Result<(), Fault> {
+        node.file_input(|s| {
+            let players = &s.files.films.players;
+            let (open, pending) = {
+                let players = locked(players);
+                let open: Vec<_> = players.open.keys().cloned().collect();
+                (open, players.pending.clone())
+            };
+            let stopped = s.store.stop_watching_with_sizes(&open)?;
+            locked(players).pending.drain(..pending.len());
+            // A wake can cover several closes. The database gives no order,
+            // and at startup it can also return watches of the last session.
+            let mut stopped: BTreeMap<_, _> = stopped
+                .into_iter()
+                .map(|(key, hash, size)| (key, (hash, size)))
+                .collect();
+            let closed = &mut locked(&s.files.view).collection.closed;
+            closed.retain(|film| !stopped.contains_key(&film.key));
+            let mut recent = Vec::new();
+            for key in pending.into_iter().rev() {
+                if let Some((hash, size)) = stopped.remove(&key) {
+                    recent.push(Closed { key, hash, size });
+                }
+            }
+            closed.extend(recent.into_iter().rev());
+            Ok(())
+        })
+        .await
     }
 
     pub(in crate::sync) fn open_films(&self) -> Vec<FileKey> {
-        let mut films = locked(&self.films.open);
-        films.retain(|_, film| film.strong_count() > 0);
-        films.keys().cloned().collect()
+        locked(&self.films.players).open.keys().cloned().collect()
+    }
+
+    async fn recent(&self, node: &Node) -> Result<Arc<Recent>> {
+        let closed = {
+            let view = locked(&self.view);
+            let collection = &view.collection;
+            let mut closed = collection.closed.clone();
+            closed.retain(|film| !collection.holds_back(&film.hash));
+            closed
+        };
+        let mut ranges = BTreeMap::new();
+        if self.store.get().is_some() {
+            let hashes: BTreeSet<_> = closed.iter().map(|film| film.hash).collect();
+            for hash in hashes {
+                ranges.insert(hash, self.stored_parts(hash).await?);
+            }
+        }
+        Ok(Arc::new(Recent {
+            closed,
+            ranges,
+            folders: node.folders.clone(),
+        }))
     }
 
     pub(super) fn collection(&self) -> GcConfig {
@@ -295,7 +421,14 @@ impl Files {
             tracing::error!(error = ?fault.error(), "reconcile cancelled House transfers");
             return None;
         }
-        let missing = match self.missing(node, chosen, waits).await {
+        let recent = match self.recent(node).await {
+            Ok(recent) => recent,
+            Err(error) => {
+                tracing::error!(?error, "measure the pieces of closed films");
+                return None;
+            }
+        };
+        let missing = match self.missing(node, chosen, waits, recent.clone()).await {
             Ok(missing) => missing,
             Err(fault) => {
                 let error = fault.error();
@@ -305,18 +438,10 @@ impl Files {
                 return None;
             }
         };
-        let (gone, mut strays, closed) = {
+        let (gone, mut strays) = {
             let collection = &locked(&self.view).collection;
-            let closed = collection.closed.clone();
-            (
-                collection.leaving.clone(),
-                collection.strays.clone(),
-                closed,
-            )
+            (collection.leaving.clone(), collection.strays.clone())
         };
-        let listed = closed
-            .as_ref()
-            .is_some_and(|c| node.listed_film(&c.0).is_some());
         let gone = match self.not_stored(gone).await {
             Ok(gone) => gone,
             Err(error) => {
@@ -338,20 +463,15 @@ impl Files {
                 Some(ticked) => s.has_caught_up(ticked)?,
                 None => false,
             };
-            let mut in_use = s.files_in_use(caught_up)?;
-            if let Some((key, hash)) = closed {
-                // Its message can go, or the right to read it.
-                let file = s.store.named_file(&key)?;
-                let reads = s.store.sync()?.trust().rights(s.local, key.chat).reads;
-                if reads && (listed || file.is_some_and(|file| file.hash == hash)) {
-                    in_use.insert(hash);
-                }
-            }
-            let collected = s.store.collect_files(limit, missing, &in_use)?;
+            let in_use = s.files_in_use(caught_up)?;
+            let Candidates { closed, parts } = recent.current(s)?;
+            let collected = s
+                .store
+                .collect_files_with_parts(limit, missing, &in_use, &parts)?;
             let left = !s.store.strays()?.is_empty();
-            Ok((collected, strays.filter(|_| left)))
+            Ok((collected, strays.filter(|_| left), closed))
         });
-        let (collected, strays) = match decided.await {
+        let (collected, strays, mut closed) = match decided.await {
             Ok(decided) => decided,
             Err(fault) => {
                 let error = fault.error();
@@ -370,7 +490,11 @@ impl Files {
         let mut unwanted: BTreeSet<_> = stored.difference(&collected.keep).copied().collect();
         unwanted.extend(&collected.given_up);
         unwanted.extend(&hollow);
-        let collection = &mut locked(&self.view).collection;
+        closed.retain(|film| collected.keep.contains(&film.hash) && !hollow.contains(&film.hash));
+        let view = &mut *locked(&self.view);
+        view.parts.retain(|file, _| !unwanted.contains(&file.hash));
+        let collection = &mut view.collection;
+        collection.closed = closed;
         collection.strays = strays;
         collection.leaving.clone_from(&collected.given_up);
         let first = !std::mem::replace(&mut collection.ran, true);
@@ -527,11 +651,17 @@ impl Files {
 
     /// The room that a run has to make. Measured when it begins: only then has
     /// the store ended its last deleting, so nothing is given up twice.
-    async fn missing(&self, node: &Arc<Node>, chosen: u64, waits: bool) -> Result<u64, Fault> {
+    async fn missing(
+        &self,
+        node: &Arc<Node>,
+        chosen: u64,
+        waits: bool,
+        recent: Arc<Recent>,
+    ) -> Result<u64, Fault> {
         let mut missing = 0;
         if waits {
             let rows = self.read_table(node).await?;
-            let space = self.measure(node, &rows).await?;
+            let space = self.measure(node, &rows, Some(recent)).await?;
             missing = self.room(&rows, &space).missing;
         }
         if chosen > 0 {
@@ -577,22 +707,45 @@ impl Files {
     }
 
     /// How many bytes of these files need no room any more.
-    pub(super) async fn come(&self, node: &Node, files: Vec<FileId>) -> Result<Vec<u64>, Fault> {
-        let asked = files.clone();
+    pub(super) async fn come(
+        &self,
+        node: &Node,
+        files: &[(FileId, u64)],
+        ranges: &BTreeMap<BlobHash, ChunkRanges>,
+    ) -> Result<Vec<u64>, Fault> {
+        let asked: Vec<_> = files.iter().map(|&(file, _)| file).collect();
         let noted = node.file_input(move |s| {
             let noted = asked.iter().map(|f| s.store.file_reached(f.chat, f.hash));
             noted.collect::<Result<Vec<_>>>()
         });
         let mut come = Vec::new();
-        for (file, noted) in files.iter().zip(noted.await?) {
+        let mut other = BTreeMap::new();
+        for (&(file, size), noted) in files.iter().zip(noted.await?) {
+            let proof = self.proved(file, noted);
+            if proof.is_empty() {
+                come.push(0);
+                continue;
+            }
             // A store that cannot be read has nothing. The fetch says why.
-            let parts = self.parts(*file, noted).await;
-            come.push(parts.map_or(0, |parts| len(&parts, u64::MAX)));
+            let hash = file.hash;
+            let stored = match ranges.get(&hash).or_else(|| other.get(&hash)) {
+                Some(parts) => parts,
+                None => {
+                    let parts = self.stored_parts(hash).await.unwrap_or_default();
+                    other.entry(hash).or_insert(parts)
+                }
+            };
+            come.push(len(&(&proof & stored), size));
         }
         Ok(come)
     }
 
-    pub(super) async fn measure(&self, node: &Arc<Node>, rows: &[FileRow]) -> Result<Space, Fault> {
+    pub(super) async fn measure(
+        &self,
+        node: &Arc<Node>,
+        rows: &[FileRow],
+        recent: Option<Arc<Recent>>,
+    ) -> Result<Space, Fault> {
         let downloads = if let Some(house) = &self.house {
             Some(if house.downloads.load(Ordering::Acquire) {
                 node.file_input(|s| s.store.house_downloads())
@@ -610,20 +763,22 @@ impl Files {
             downloads,
             ..Space::default()
         };
-        let mut files = BTreeSet::new();
+        let mut files = BTreeMap::new();
         for row in rows {
             if space.eligible(row) && !locked(&self.view).collection.holds_back(&row.file.hash) {
-                files.insert(id(row));
+                files.entry(id(row)).or_insert(row.file.size);
             }
         }
         if !files.is_empty() {
-            let come = self.come(node, files.iter().copied().collect()).await?;
-            space.come = files.into_iter().zip(come).collect();
+            let recent = match recent {
+                Some(recent) => recent,
+                None => self.recent(node).await?,
+            };
+            let files: Vec<_> = files.into_iter().collect();
+            let come = self.come(node, &files, &recent.ranges).await?;
+            space.come = files.into_iter().map(|(id, _)| id).zip(come).collect();
             (space.may_go, space.no_limit) = node
-                .file_input(|s| {
-                    let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
-                    Ok((may_go, s.store.file_limit()?.is_none()))
-                })
+                .file_input(move |s| Ok((recent.may_go(s)?, s.store.file_limit()?.is_none())))
                 .await?;
             space.free = self.free_room(node).await;
         }
@@ -700,8 +855,6 @@ impl Files {
                     }
                     return true;
                 }
-                // The next run gives it up too.
-                locked(&self.view).collection.closed = None;
                 if lacks <= may_go {
                     may_go -= lacks;
                     missing += lacks;
@@ -732,11 +885,8 @@ impl Files {
         if lacks == 0 {
             return Ok(());
         }
-        locked(&self.view).collection.closed = None;
-        let asked = node.input(|s| {
-            let may_go = s.store.files_may_go(&s.files_in_use(false)?)?;
-            Ok((may_go, s.store.file_limit()?))
-        });
+        let recent = self.recent(node).await?;
+        let asked = node.input(move |s| Ok((recent.may_go(s)?, s.store.file_limit()?)));
         let (may_go, limit) = asked.await?;
         if lacks <= may_go {
             locked(&self.view).collection.chosen = needed;

@@ -1,7 +1,17 @@
+import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart'
-    show AppLifecycleState, Focus, Rect, Size, SizedBox, ValueKey, TextField;
+    show
+        AppLifecycleState,
+        Focus,
+        Rect,
+        Size,
+        SizedBox,
+        TargetPlatform,
+        ValueKey,
+        TextButton,
+        TextField;
 import 'package:flutter/services.dart' show TextInputAction, LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart';
@@ -21,6 +31,327 @@ import 'support/fonts.dart';
 import 'support/quiet_bridge.dart';
 
 void main() {
+  testWidgets('a shared calendar signs only a current, confirmed change', (
+    tester,
+  ) async {
+    await tester.runAsync(loadFontsForPictures);
+    const copy = ExtensionCopyDto(
+      name: 'dates',
+      pane:
+          'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:dates:home',
+      publisher: 'Ada',
+      digest: 'checked',
+      bytes: 9000,
+      dated: DatedAccess(read: true, save: true),
+    );
+    const warning = ReaderWarningDto(
+      old: ['Jo'],
+      unknown: ['Pat'],
+      inline: ['Jo'],
+    );
+    final bridge = ExtensionBridge()..installed = copy;
+    RustLib.initMock(api: bridge);
+    final core = await FrbCore.openLocal(dataDir: 'unused');
+    final store = await pumpApp(
+      tester,
+      core: core,
+      disposeAtEnd: false,
+      wallClock: () => 0,
+      // At 02:00 the clock returns to 01:00 for a second time.
+      calendarOffset: (stamp) => stamp < 7200000 ? 0 : -3600000,
+    );
+    try {
+      var revision = 0;
+      Future<void> show({
+        bool save = true,
+        String? version,
+        bool warn = false,
+        bool damage = false,
+        ExtensionCalendarStepDto step = ExtensionCalendarStepDto.month,
+        int first = 1,
+        int last = 31,
+        bool more = false,
+        ExtensionDrawingErrorDto? error,
+        ExtensionSpaceDto? space,
+      }) async {
+        bridge.extensionRun = ExtensionRunDto(
+          instance: BigInt.one,
+          copy: copy,
+          phase: ExtensionPhaseDto.on_,
+          space: space,
+          choices: noAccess.edit(
+            channel: quietChat,
+            on: true,
+            dated: DatedAccess(read: true, save: save),
+          ),
+          marked: const [],
+          drawing: bridge.views.lastOrNull?.$2 == null
+              ? null
+              : ExtensionDrawingDto(
+                  exposure: bridge.views.last.$1,
+                  revision: BigInt.from(++revision),
+                  rows: const [],
+                  error: error,
+                  calendar: ExtensionCalendarDto(
+                    year: 1970,
+                    month: 1,
+                    step: step,
+                    firstDay: first,
+                    lastDay: last,
+                    more: more,
+                    moreUnreadable: false,
+                    unreadable: [
+                      if (damage)
+                        const ExtensionUnreadableEventDto(
+                          target: 'broken',
+                          author: 'Pat',
+                        ),
+                    ],
+                    budget: 901,
+                    readers: warn ? warning : null,
+                    rules: const [
+                      ExtensionFieldDto(
+                        label: 'Title',
+                        multiline: false,
+                        mandatory: true,
+                      ),
+                      ExtensionFieldDto(
+                        label: 'Details',
+                        multiline: true,
+                        mandatory: false,
+                      ),
+                    ],
+                    events: [
+                      if (version != null)
+                        ExtensionEventDto(
+                          target: 'create',
+                          version: version,
+                          damaged: damage,
+                          author: 'Jo',
+                          budget: 892,
+                          value: const ExtensionEventValueDto(
+                            allDay: true,
+                            start: 0,
+                            end: 1,
+                            fields: ['Picnic', 'Park'],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+        );
+        bridge.news();
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> tap(String word) async {
+        final button = find.text(word).last;
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> type(String field, String text) async {
+        final box = find.widgetWithText(TextField, field);
+        await tester.ensureVisible(box);
+        await tester.enterText(box, text);
+        await tester.pumpAndSettle();
+      }
+
+      final presses = bridge.calendarPresses;
+      final submit = find.widgetWithText(TextButton, 'Submit');
+      await tester.pumpAndSettle();
+      await show();
+      store.dispatch(ShowPage(copy.pane!));
+      await tester.pumpAndSettle();
+      await show(warn: true);
+      expect(find.text('Jo can’t see this yet'), findsOneWidget);
+      await tap('New event');
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      await type('Title (required)', 'é' * 448);
+      expect(find.text('1 byte over the limit'), findsOneWidget);
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      await type('Title (required)', 'Picnic');
+      await type('Last date (YYYY-MM-DD)', '1970-02-31');
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      await type('Last date (YYYY-MM-DD)', '1970-01-01');
+      await tap('Submit');
+      expect(
+        find.text(warning.question(ReaderKind.dated, 'General')),
+        findsOneWidget,
+      );
+      await tap('Cancel');
+      expect(find.text('Picnic'), findsOneWidget);
+      await tap('Submit');
+      store.dispatch(const OpenOverview());
+      await tester.pumpAndSettle();
+      expect(bridge.views.last.$2, isNull);
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+      await show(warn: true);
+      expect(find.text('Start anyway'), findsNothing);
+      expect(find.text('Picnic'), findsOneWidget);
+      expect(presses, isEmpty);
+      await tap('Submit');
+      await tap('Start anyway');
+      expect(presses.single.action, ExtensionCalendarActionDto.createAnyway);
+      expect(presses.single.actionId, isNotEmpty);
+      expect(presses.single.value!.fields, ['Picnic', '']);
+      expect(presses.single.value!.start, 0);
+      expect(presses.single.value!.end, 1);
+      await show(version: 'one');
+      expect(find.text('1 January 1970 · All day'), findsOneWidget);
+      expect(find.bySemanticsLabel('Remove Picnic'), findsOneWidget);
+      await tap('Edit Picnic');
+      expect(find.text('878 bytes left'), findsOneWidget);
+      await type('Title (required)', 'Lunch');
+      // A change even to a field this editor cannot see expires Submit.
+      await show(version: 'two');
+      expect(find.text('Lunch'), findsOneWidget);
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      await tap('Keep editing my draft');
+      bridge.actionFailure = ExtensionFailureDto.changed;
+      await tap('Submit');
+      await show(version: 'two', space: ExtensionSpaceDto.full);
+      expect(find.text('Lunch'), findsOneWidget);
+      expect(find.text('Allow more'), findsOneWidget);
+      expect(presses, hasLength(2));
+      expect(presses.last.action, ExtensionCalendarActionDto.edit);
+      expect(presses.last.target, 'create');
+      expect(presses.last.value!.fields, ['Lunch', 'Park']);
+      bridge.actionFailure = null;
+      await tap('Cancel');
+      await tap('Remove Picnic');
+      expect(find.text('Remove ‘Picnic’ by Jo for everyone?'), findsOneWidget);
+      await show(version: 'three');
+      expect(find.text('Remove for everyone'), findsNothing);
+      await tap('Remove Picnic');
+      await tap('Remove for everyone');
+      expect(presses, hasLength(3));
+      expect(presses.last.action, ExtensionCalendarActionDto.remove);
+      expect(presses.last.target, 'create');
+      expect(presses.last.value, isNull);
+      await show(save: false, version: 'three');
+      expect(find.text('Picnic'), findsOneWidget);
+      for (final action in ['New event', 'Edit Picnic', 'Remove Picnic']) {
+        expect(find.text(action), findsNothing);
+      }
+      await show(save: false, error: ExtensionDrawingErrorDto.tooMuch);
+      expect(find.text('Too much to show here'), findsOneWidget);
+      expect(find.text('Picnic'), findsNothing);
+      await tap('Next month');
+      expect(presses, hasLength(4));
+      expect(presses.last.action, ExtensionCalendarActionDto.next);
+      expect(presses.last.actionId, isNull);
+      expect(presses.last.value, isNull);
+      await show();
+      await tap('New event');
+      await type('Title (required)', 'Night shift');
+      await tap('All day');
+      await type('Start time (HH:MM)', '01:15');
+      await type('End time (HH:MM)', '01:45');
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      await tap('Start UTC');
+      await tap('End UTC-01:00');
+      final reply = bridge.calendarReply = Completer<void>();
+      await tap('Submit');
+      expect(presses.last.value!.start, 4500000);
+      expect(presses.last.value!.end, 9900000);
+      // A fresh frame can arrive before the answer to Submit. No text
+      // changes when the user picks the later occurrence of 01:15.
+      await show();
+      await tap('Start UTC-01:00');
+      reply.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Night shift'), findsOneWidget);
+      bridge.calendarReply = null;
+      await tap('Submit');
+      expect(presses.last.value!.start, 8100000);
+      expect(presses.last.value!.end, 9900000);
+      expect(find.text('Night shift'), findsNothing);
+      await show(version: 'four');
+      await tap('Edit Picnic');
+      await type('Title (required)', 'Bring a blanket');
+      await show(warn: true);
+      expect(
+        find.text('This event is no longer in this month.'),
+        findsOneWidget,
+      );
+      expect(tester.widget<TextButton>(submit).onPressed, isNull);
+      final count = presses.length;
+      await tap('Keep as a new event');
+      expect(find.text('Bring a blanket'), findsOneWidget);
+      await tap('Submit');
+      expect(presses, hasLength(count));
+      await tap('Start anyway');
+      expect(presses.last.action, ExtensionCalendarActionDto.createAnyway);
+      expect(presses.last.target, isNull);
+      expect(presses.last.value!.fields, ['Bring a blanket', 'Park']);
+      await show(damage: true, save: false, version: 'five');
+      expect(find.text("One event can't be read here."), findsOneWidget);
+      expect(
+        find.text("One version of this event can't be read here."),
+        findsOneWidget,
+      );
+      expect(find.text('Remove'), findsNothing);
+      await show(damage: true, version: 'five');
+      expect(find.text('Edit Picnic'), findsOneWidget);
+      await tap('Remove');
+      expect(
+        find.text("Remove an event by Pat that can't be read, for everyone?"),
+        findsOneWidget,
+      );
+      await show(damage: true, version: 'six');
+      expect(find.text('Remove for everyone'), findsNothing);
+      await tap('Remove');
+      await tap('Remove for everyone');
+      expect(presses, hasLength(count + 2));
+      expect(presses.last.action, ExtensionCalendarActionDto.remove);
+      expect(presses.last.target, 'broken');
+      expect(presses.last.value, isNull);
+      await show(save: false, error: ExtensionDrawingErrorDto.tooMuch);
+      await tap('Show by week');
+      expect(presses.last.action, ExtensionCalendarActionDto.narrow);
+      expect(presses.last.actionId, isNull);
+      await show(
+        step: ExtensionCalendarStepDto.week,
+        first: 8,
+        last: 14,
+        error: ExtensionDrawingErrorDto.tooMuch,
+      );
+      expect(find.text('8–14 January 1970'), findsOneWidget);
+      expect(find.text('Previous week'), findsOneWidget);
+      await tap('Show by day');
+      expect(presses.last.action, ExtensionCalendarActionDto.narrow);
+      await show(
+        step: ExtensionCalendarStepDto.day,
+        first: 8,
+        last: 8,
+        more: true,
+        version: 'six',
+      );
+      expect(
+        find.text('More events on this day than fit here'),
+        findsOneWidget,
+      );
+      expect(find.text('Remove Picnic'), findsOneWidget);
+      expect(find.text('Next day'), findsOneWidget);
+      await tap('New event');
+      expect(find.text('1970-01-08'), findsNWidgets(2));
+      await tap('Cancel');
+      await tap('Whole month');
+      expect(presses.last.action, ExtensionCalendarActionDto.wholeMonth);
+      expect(presses.last.actionId, isNull);
+      expect(bridge.actions, isEmpty);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await store.close();
+      await core.close();
+      RustLib.dispose();
+    }
+  });
+
   for (final people in [false, true]) {
     testWidgets(
       'directory opens only the checked ${people ? 'person' : 'channel'}',
@@ -187,6 +518,31 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'opening a pane moves focus away from a live chat selection',
+    (tester) async {
+      final store = await pumpApp(tester);
+      const chat = '#general';
+      final field = composer(chat);
+      await tester.enterText(field, 'a draft beside the list');
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      expect(typingGoesTo(tester, chat), isTrue);
+      final input = tester.widget<TextField>(field).controller!;
+      final selection = input.selection;
+      expect(selection.isValid, isTrue);
+
+      // Opening beside chat rebuilds the field and takes focus in one frame.
+      store.dispatch(const ShowPage(_key));
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, _key);
+      expect(typingGoesTo(tester, chat), isFalse);
+      expect(tester.widget<TextField>(field).controller!.selection, selection);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 
   testWidgets('restart restores the On pane without a click or an old draft', (
     tester,

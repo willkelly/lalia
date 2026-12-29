@@ -1,5 +1,6 @@
 //! One explicit activation under the install permission. This permission
 //! belongs to the host, so replacing a worker never resets its allowance.
+use super::app_reader::dated::{Change as DatedChange, Month, Stamp};
 use super::*;
 use crate::{AppFeature, ChatAuthorId, CommandOutcome, CommandRequest};
 pub use lalia_core::sync::EraseRefusal;
@@ -110,6 +111,12 @@ enum Write<'a> {
 enum Turn {
     Recount(CommandRequest<AppCommand>),
     Answer(Cleanup, Option<Root>, bool),
+}
+
+enum Save {
+    Plain,
+    CleanList(usize),
+    Dated(Stamp),
 }
 
 pub struct Cleanup {
@@ -389,10 +396,33 @@ impl Grant {
         action: AppAction,
     ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
         ensure!(
-            !matches!(action, AppAction::Erase(_)),
-            "Use erase_at for cleanup"
+            !matches!(
+                action,
+                AppAction::Erase(_) | AppAction::Dated { .. } | AppAction::RemoveDated(_)
+            ),
+            "Expected an ordinary click"
         );
-        let (result, root, _) = self.submit(reading, action_id, action, None).await?;
+        let (result, root, _) = self.submit(reading, action_id, action, Save::Plain).await?;
+        Ok((result.outcome, root))
+    }
+
+    /// Only the native editor can submit a change. Hold the exact month
+    /// through the writer queue, including the revision's unknown fields.
+    pub async fn save_dated(
+        self: &Arc<Self>,
+        reading: u64,
+        action_id: String,
+        month: &Month,
+        change: DatedChange<'_>,
+    ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
+        ensure!(
+            self.format == lalia_proto::app::dated::FORMAT,
+            "Expected a dated pane"
+        );
+        let (stamp, action) = month.prepare(change)?;
+        let (result, root, _) = self
+            .submit(reading, action_id, action, Save::Dated(stamp))
+            .await?;
         Ok((result.outcome, root))
     }
 
@@ -416,11 +446,15 @@ impl Grant {
         evidence_limit: usize,
     ) -> Result<(ListSave, Option<Root>)> {
         ensure!(
-            self.format == 1 && !matches!(action, AppAction::Erase(_)),
+            self.format == 1
+                && matches!(
+                    action,
+                    AppAction::Start | AppAction::NamedStart(_) | AppAction::Apply { .. }
+                ),
             "Expected a list press"
         );
         let (result, root, cleaned) = self
-            .submit(reading, action_id, action, Some(evidence_limit))
+            .submit(reading, action_id, action, Save::CleanList(evidence_limit))
             .await?;
         Ok((
             ListSave {
@@ -439,7 +473,7 @@ impl Grant {
         action_id: String,
         targets: Vec<Root>,
     ) -> Result<Cleanup> {
-        self.submit(reading, action_id, AppAction::Erase(targets), None)
+        self.submit(reading, action_id, AppAction::Erase(targets), Save::Plain)
             .await
             .map(|(result, _, _)| result)
     }
@@ -449,7 +483,7 @@ impl Grant {
         reading: u64,
         action_id: String,
         action: AppAction,
-        evidence_limit: Option<usize>,
+        save: Save,
     ) -> Result<(Cleanup, Option<Root>, bool)> {
         let refuse = |why| {
             Ok((
@@ -488,6 +522,11 @@ impl Grant {
             usage.used >= usage.limits.bytes - usage.limits.bytes / 5
         };
         // A failed or incomplete scan costs this press only its cleanup.
+        let (evidence_limit, month) = match save {
+            Save::CleanList(limit) => (Some(limit), None),
+            Save::Dated(stamp) => (None, Some(stamp)),
+            Save::Plain => (None, None),
+        };
         let mut plan = evidence_limit
             .filter(|_| near() && self.reading() == Some(reading))
             .and_then(|limit| {
@@ -507,9 +546,11 @@ impl Grant {
             // A stale plan costs only the cleanup. Never plan it a second time.
             let grant = self.clone();
             let plan = plan.take();
+            // A recount never renews the displayed month's authority.
+            let month = month.clone();
             let turn = node
                 .input_at(place, move |s| {
-                    grant.turn(s, reading, request, plan, reserved)
+                    grant.turn(s, reading, request, plan, month.as_ref(), reserved)
                 })
                 .await?;
             match turn {
@@ -530,6 +571,7 @@ impl Grant {
         reading: u64,
         request: CommandRequest<AppCommand>,
         plan: Option<app_reader::pool::Plan>,
+        month: Option<&Stamp>,
         reserved: Result<(), AppRefuse>,
     ) -> Result<Turn> {
         let mut refused = Vec::new();
@@ -541,12 +583,26 @@ impl Grant {
         let plan =
             plan.filter(|p| !stale && reserved.is_ok() && p.current(s, self.chat).unwrap_or(false));
         let result = (|| {
-            if stale || plan.is_some() {
-                // Check the receipt before recounting or erasing.
+            if stale || plan.is_some() || month.is_some() {
+                // Check the receipt before recounting, erasing or
+                // rejecting a month changed by the original save.
                 // Without a grant T2 can only recover an old answer.
                 let (outcome, _) = s.command_from::<AppFeature>(&request, &[], None)?;
                 if stale || !matches!(outcome, CommandOutcome::Refused(CommandRefusal::NoAccess)) {
                     return Ok((outcome, None));
+                }
+                if let Some(stamp) = month {
+                    if !self.active(s, reading) || !s.can_save(self.chat)? {
+                        return Ok((outcome, None));
+                    }
+                    if !stamp.current(s, &self.node, self.chat, &self.package)? {
+                        return Ok((
+                            CommandOutcome::Refused(CommandRefusal::Feature(
+                                AppRefuse::Unavailable,
+                            )),
+                            None,
+                        ));
+                    }
                 }
             }
             if let Some(plan) = plan {
@@ -668,10 +724,15 @@ impl Grant {
             && s.can_save(self.chat)?;
         // A reader can join between the displayed Start and its turn on
         // the writer. Ask in the new frame; an earlier receipt still wins.
-        let warn = current
-            && request.command.action.starts()
-            && s.reader_warning(self.chat, readers::ReaderKind::Lists)?
-                .ask();
+        // Format numbers are scoped to a package. A list can also have
+        // a second format without becoming a dated pane.
+        let kind = if matches!(request.command.action, AppAction::Dated { .. }) {
+            readers::ReaderKind::Dated
+        } else {
+            readers::ReaderKind::Lists
+        };
+        let warn =
+            current && request.command.action.starts() && s.reader_warning(self.chat, kind)?.ask();
         let usage = self.usage.lock().unwrap();
         // A preceding erase may have made room since this reservation.
         let mut reserved = if usage.counted != Some(s.store.app_history_token(self.chat)) {

@@ -26,12 +26,19 @@ pub const MAX_SENT_FRAME_BYTES: usize = MAX_RECORD_BYTES + 77;
 pub struct Capabilities(Vec<(u64, u64)>);
 
 impl Capabilities {
+    // Hello IDs: 1 shared lists, 2 groups, 3 keeps channel files,
+    // 4 keeps shared folders (House step 2), 5 reads dated panes.
     pub const LISTS: u64 = 1;
     pub const GROUPS: u64 = 2;
     const KEEP_FILES: u64 = 3;
+    pub const DATED: u64 = 5;
 
     pub fn lists() -> Self {
         Self(vec![(Self::LISTS, 1)])
+    }
+
+    pub fn lists_and_dates() -> Self {
+        Self(vec![(Self::LISTS, 1), (Self::DATED, 1)])
     }
 
     pub fn house() -> Self {

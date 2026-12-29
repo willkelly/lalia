@@ -353,6 +353,7 @@ impl Pane {
             exposure: self.exposure,
             revision: self.revision,
             list: None,
+            calendar: None,
             rows: vec![],
             error: answer.as_ref().err().copied(),
             directory: answer.as_ref().ok().map(|order| ExtensionDirectoryDto {

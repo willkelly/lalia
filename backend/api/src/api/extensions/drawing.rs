@@ -230,6 +230,7 @@ impl Preview {
             revision: self.revision,
             list: None,
             directory: None,
+            calendar: None,
             rows: result
                 .as_ref()
                 .map(|tree| tree.rows.clone())

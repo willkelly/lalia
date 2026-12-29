@@ -14,6 +14,7 @@ import 'package:lalia/ui/theme.dart' show Lalia;
 import 'support/app.dart';
 import 'support/fonts.dart';
 import 'support/player.dart' show Staged;
+import 'shared_layout_test.dart' show current, layout;
 
 const _chat = '#general';
 
@@ -25,6 +26,7 @@ Row _message(
   bool edited = false,
   bool reacted = false,
   Outside? outside,
+  List<NamedFile> files = const [],
   bool named = true,
 }) {
   final id = n.toRadixString(16).padLeft(64, '0');
@@ -41,6 +43,7 @@ Row _message(
       if (reacted) '👍': Reaction(members: ['2' * 64], pending: false),
     },
     outside: outside,
+    files: files,
     namesMe: named && !reply && !deleted,
     answersMe: reply && !deleted,
     gap: deleted ? 'deleted' : null,
@@ -299,6 +302,166 @@ Future<void> _discord(
 }
 
 void main() {
+  testWidgets('Files scrolls to a loaded post and drops a stale press', (
+    tester,
+  ) async {
+    final core = _Core();
+    final store = await pumpApp(tester, core: core);
+    final post = _message(
+      70,
+      'Here is the map.',
+      files: [NamedFile(hash: 'a' * 64, size: 32, name: 'Park.txt')],
+    );
+    core.frame(
+      1,
+      rows: [post, for (var i = 69; i > 0; i--) _message(i, 'Message $i')],
+    );
+    await tester.pumpAndSettle();
+    store.dispatch(
+      UseLayout(LayoutPreview(store.state, layout([current, 'files']))),
+    );
+    await tester.pumpAndSettle();
+    final hit = byId('msg:$_chat:${post.id}');
+    expect(hit.hitTestable(), findsNothing);
+    final file = find.descendant(
+      of: byId('layout-files'),
+      matching: find.text('Park.txt'),
+    );
+    await click(tester, file);
+    await tester.pumpAndSettle();
+    expect(hit.hitTestable(), findsOneWidget);
+    expect(store.state.conv(_chat).jump, isNull);
+    core.frame(2, rows: [_reply]);
+    await tester.pumpAndSettle();
+    expect(file, findsNothing);
+    store.dispatch(VisitFilePost(post));
+    expect(store.state.conv(_chat).jump, isNull);
+    expect(find.textContaining('No files in these messages.'), findsOneWidget);
+  });
+
+  testWidgets('covering Mentions keeps the second page and scroll position', (
+    tester,
+  ) async {
+    final core = _Core();
+    final store = await pumpApp(tester, core: core);
+    core.frame(1);
+    await tester.pumpAndSettle();
+    store.dispatch(
+      UseLayout(LayoutPreview(store.state, layout([current, 'mentions']))),
+    );
+    await tester.pumpAndSettle();
+    final first = [for (var n = 1; n <= 50; n++) _message(n, 'Hi @Will $n')];
+    core.answer(first, more: true);
+    await tester.pumpAndSettle();
+    await click(tester, find.text('More'));
+    expect(core.pages.last.after, core.pages.first.number);
+    final last = _message(51, 'Earlier, @Will', edited: true);
+    core.answer([last]);
+    await tester.pumpAndSettle();
+    final hit = byId('mention-message:$_chat:${last.id}');
+    await tester.scrollUntilVisible(
+      hit,
+      400,
+      scrollable: find.descendant(
+        of: byId('layout-mentions'),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.ensureVisible(hit);
+    await tester.pumpAndSettle();
+    final before = tester.getTopLeft(hit);
+    for (final cover in const [
+      OpenSettings(),
+      DrawerChanged(true),
+      OpenMentions(),
+    ]) {
+      store.dispatch(cover);
+      await tester.pumpAndSettle();
+      expect(find.text('Mentions are unavailable.'), findsNothing);
+      expect(store.state.mentionsView!.rows, [...first, last]);
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+      expect(store.state.drawerOpen, isFalse);
+      expect(store.state.dialog, isNull);
+      expect(tester.getTopLeft(hit), before);
+      expect(core.pages, hasLength(2));
+      expect(core.closed, isEmpty);
+      expect(core.seen, isEmpty);
+    }
+  });
+
+  testWidgets(
+    'a fixed Mentions list shares the dialog read and drops lost rows',
+    (tester) async {
+      final core = _Core();
+      final store = await pumpApp(tester, core: core);
+      core.frame(1);
+      await tester.pumpAndSettle();
+      store.dispatch(
+        UseLayout(
+          LayoutPreview(store.state, layout([current, 'mentions', 'files'])),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(core.pages, hasLength(1));
+      final hit = _message(9, 'Only in mentions', edited: true);
+      core.answer([hit]);
+      await tester.pumpAndSettle();
+      expect(byId('layout-mentions'), findsOneWidget);
+      expect(byId('layout-files'), findsOneWidget);
+      expect(byId('mention-message:$_chat:${hit.id}'), findsOneWidget);
+      expect(core.seen, isEmpty);
+      store.dispatch(const OpenMentions());
+      await tester.pumpAndSettle();
+      expect(core.pages, hasLength(1));
+      expect(core.seen, contains((_chat, hit.id, 109)));
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+      expect(core.closed, isEmpty);
+      expect(core.pages, hasLength(1));
+      core.frame(2, denied: true, rows: []);
+      await tester.pumpAndSettle();
+      expect(byId('mention-message:$_chat:${hit.id}'), findsNothing);
+      expect(find.text('Choose a chat to see its files.'), findsOneWidget);
+      tester.view.physicalSize = const Size(320, 640);
+      await tester.pumpAndSettle();
+      expect(core.closed, hasLength(1));
+      core.answer([hit]);
+      await tester.pumpAndSettle();
+      expect(store.state.mentionsView, isNull);
+    },
+  );
+
+  testWidgets(
+    'chosen layout with People on the right at desktop and phone widths',
+    (tester) async {
+      await tester.runAsync(loadFontsForPictures);
+      final core = _Core();
+      final store = await pumpApp(
+        tester,
+        core: core,
+        wallClock: () => 1798430500000,
+      );
+      core.frame(1);
+      await tester.pumpAndSettle();
+      store.dispatch(
+        UseLayout(
+          LayoutPreview(store.state, layout(['chat-list', current, 'people'])),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopRight(byId('sidebar')).dx,
+        lessThan(tester.getTopLeft(byId('layout-people')).dx),
+      );
+      await tester.runAsync(() => picture(tester, 'chosen-1280'));
+      tester.view.physicalSize = const Size(320, 640);
+      await tester.pumpAndSettle();
+      expect(byId('layout-people'), findsNothing);
+      expect(byHint('Conversations'), findsWidgets);
+      await tester.runAsync(() => picture(tester, 'chosen-320'));
+    },
+  );
   for (final width in [1100, 320]) {
     testWidgets('Mentions, jump and Back at $width', (tester) async {
       await tester.runAsync(() async {

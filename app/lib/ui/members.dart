@@ -16,6 +16,7 @@ import 'model.dart'
         UiEvent,
         Presence,
         MembersDialog,
+        OpenMembers,
         FilterMembers,
         ExpandMember,
         MessageMember,
@@ -94,6 +95,84 @@ List<_Entry> _directory(UiState state) {
     final order = a.name.toLowerCase().compareTo(b.name.toLowerCase());
     return order != 0 ? order : a.id.compareTo(b.id);
   });
+}
+
+/// The same roster and names as Members. The row opens the native details
+/// and actions, without mounting a second dialog or taking typing focus.
+class PeopleColumn extends StatelessWidget {
+  const PeopleColumn({super.key, required this.state, required this.dispatch});
+
+  final UiState state;
+  final ValueChanged<UiEvent> dispatch;
+
+  @override
+  Widget build(BuildContext context) {
+    final available =
+        state.core.networkId != null &&
+        !state.core.simulated &&
+        state.coreStopped == null;
+    final people = available ? _directory(state) : const <_Entry>[];
+    return Semantics(
+      identifier: 'layout-people',
+      container: true,
+      explicitChildNodes: true,
+      child: Material(
+        color: Lalia.side,
+        borderRadius: Lalia.tileCorners,
+        clipBehavior: Clip.antiAlias,
+        child: ListView.builder(
+          primary: false,
+          padding: const EdgeInsets.all(Lalia.gap),
+          itemCount: people.length + 1,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Column(
+                children: [
+                  TextButton.icon(
+                    onPressed: available
+                        ? () => dispatch(const OpenMembers())
+                        : null,
+                    icon: const Glyph(Icons.people_outline, size: 18),
+                    label: const Text('People'),
+                  ),
+                  if (!available)
+                    const Text('This network’s directory is unavailable.')
+                  else if (people.isEmpty)
+                    const Text('No people to show yet.'),
+                ],
+              );
+            }
+            final entry = people[index - 1];
+            final link = entry.link == Presence.here ? null : entry.link;
+            return Semantics(
+              key: ValueKey(entry.id),
+              container: true,
+              identifier: ident('people', entry.identity),
+              child: ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: Lalia.gap,
+                ),
+                onTap: () => dispatch(OpenMembers(expand: entry.id)),
+                title: PersonRow(
+                  entry.name,
+                  presence: link,
+                  maxLines: 2,
+                  style: Lalia.tabular.copyWith(
+                    color: Lalia.nick(entry.identity, local: entry.own),
+                    fontSize: 15,
+                  ),
+                ),
+                subtitle: Text(
+                  [if (entry.own) 'You', ?link?.label].join(' · '),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
 
 class MemberList extends StatefulWidget {

@@ -407,6 +407,7 @@ class Store extends ChangeNotifier {
   _ChannelHistory? _channelHistory;
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
+  bool get hasDeviceSettings => _channelHistory != null;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
 
   /// The initial defaults may reveal text the person chose to hide. Wait
@@ -440,13 +441,13 @@ class Store extends ChangeNotifier {
   /// Wait for the first read before acting on an invitation. Saving mute
   /// or dim options need not delay reopening an already known selection.
   String? get initialNetworkChat {
+    if (_channelHistory?.restoreWindow == true) return null;
     final last = _state.channelPrefs.lastChat;
-    if (_state.initialPane == null) {
-      if (channelPreferencesBusy && last == null) return null;
-      if (last != null && extensionPublisher(last) != null) {
-        if (_checkingExtensions) return null;
-        if (extensionsAvailable) return last;
-      }
+    if (_state.initialPane == null &&
+        last != null &&
+        extensionPublisher(last) != null) {
+      if (_checkingExtensions) return null;
+      if (extensionsAvailable) return last;
     }
     return _state.initialNetworkChat;
   }
@@ -558,12 +559,32 @@ class Store extends ChangeNotifier {
             dispatch(LetGo(by));
           }
         }
+        // Dispatch may immediately start another write (e.g. a new admin).
+        // Only the first read and a window still to restore delay opening.
+        if (result.choices?.window == null) history.restoreWindow = false;
         dispatch(result);
+        _restoreWindow();
       }
     });
   }
 
   Future<void> flushChannelPreferences() => _channelIO ?? Future.value();
+
+  void _restoreWindow() {
+    final history = _channelHistory;
+    if (history == null ||
+        !history.restoreWindow ||
+        _disposed ||
+        !_state.baseline ||
+        _state.coreStopped != null ||
+        _state.dialog != null ||
+        _state.drawerOpen) {
+      return;
+    }
+    if (_state.channelPrefs.window case final window?) {
+      dispatch(RestoreWindow(window));
+    }
+  }
 
   /// Keep using the saved key until this write succeeds. A new profile
   /// cannot confirm a save made for the previous one.
@@ -1477,6 +1498,32 @@ class Store extends ChangeNotifier {
       _channelPreferences(previous, event);
       _rememberAdmin();
     }
+    if (_channelHistory case final history?
+        when previous.baseline &&
+            previous.channelScope == _state.channelScope &&
+            event is! ChannelInput) {
+      // A delayed settings read must not move a composer out from under
+      // someone typing, or undo a chat choice made with a navigation key.
+      if (event is LayoutEvent && event is! RestorePanes ||
+          event is ComposerEvent && previous.composeChat != null ||
+          event is Navigate && previous.activeChat != _state.activeChat) {
+        history.restoreWindow = false;
+      }
+      final explicit =
+          event is ResetLayout ||
+          event is UseLayout &&
+              _state.activeSpace.layout == event.preview.layout &&
+              _state.dialog == null &&
+              event.preview.current(previous);
+      if (explicit ||
+          event is! RestorePanes &&
+              event is! RestoreWindow &&
+              SavedWindow.changed(previous, _state)) {
+        history.replaceWindow |= explicit;
+        history.pendingWindow = (SavedWindow.capture(_state),);
+        _scheduleChannelIO();
+      }
+    }
     if (_state.baseline && _state.coreStopped == null) {
       _askWriters(previous, event);
     }
@@ -1541,6 +1588,11 @@ class Store extends ChangeNotifier {
     if (event is CoreSnapshot) _tellSign();
     // A jump that ended some other way no longer needs its timer.
     if (_state.jump == null) _jumpTimer?.cancel();
+    if (previous.dialog != null ||
+        previous.drawerOpen ||
+        event is CoreSnapshot) {
+      _restoreWindow();
+    }
   }
 
   Set<String> _writers = const {};
@@ -1558,17 +1610,15 @@ class Store extends ChangeNotifier {
     final chats = visible(_state);
     final showText = _state.channelPrefs.messageText;
     final hits = _state.search?.hits;
-    final mentions = _state.dialog;
-    if (before.search?.hits != hits ||
-        before.dialog != mentions &&
-            (before.dialog is MentionsDialog || mentions is MentionsDialog)) {
+    final mentions = _state.mentionsView;
+    if (before.search?.hits != hits || before.mentionsView != mentions) {
       // The search can have many pages by now. An unrelated frame, such
       // as the answer to this question, need not read them again.
       _hitWriters = {
         for (final hit in hits ?? const <FoundMessage>[])
           if (hit.row.outside != null)
             ...mentionedWriters(hit.row.text, hideSpoilers: true),
-        if (mentions is MentionsDialog)
+        if (mentions != null)
           for (final row in mentions.rows)
             if (row.outside != null)
               ...mentionedWriters(row.text, hideSpoilers: true),
@@ -1841,6 +1891,9 @@ class _ChannelHistory {
   final ChannelScope scope;
   final pending = <(String, ChannelOption), bool>{};
   String? pendingChat;
+  bool restoreWindow = true;
+  bool replaceWindow = false;
+  (SavedWindow?,)? pendingWindow;
   bool? pendingFont;
   bool? pendingMedia;
   int? pendingVolume;
@@ -1856,6 +1909,7 @@ class _ChannelHistory {
   TalkChoice? pendingTalk;
   bool get hasPending =>
       pending.isNotEmpty ||
+      pendingWindow != null ||
       pendingChat != null ||
       pendingFont != null ||
       pendingMedia != null ||
@@ -1894,6 +1948,10 @@ class _ChannelHistory {
   Future<ChannelPreferencesReceived> drain() async {
     await _opened;
     final loaded = _choices;
+    final window = pendingWindow;
+    pendingWindow = null;
+    final replace = replaceWindow;
+    replaceWindow = false;
     final chat = pendingChat;
     pendingChat = null;
     final font = pendingFont;
@@ -1929,6 +1987,7 @@ class _ChannelHistory {
     var choices = loaded;
     var error = _notice;
     if (pending.isNotEmpty ||
+        window != null ||
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
         media != null && media != loaded.externalMedia ||
@@ -1944,6 +2003,7 @@ class _ChannelHistory {
       choices = choices
           .switched(effects)
           .copyWith(
+            window: window,
             lastChat: chat,
             variableWidth: font,
             externalMedia: media,
@@ -1961,8 +2021,11 @@ class _ChannelHistory {
       }
       pending.clear();
       try {
-        await _file.write(choices);
+        await _file.write(choices, replaceWindow: replace);
       } on Object {
+        if (window != null) {
+          choices = choices.copyWith(window: (loaded.window,));
+        }
         if (talk != null) choices = choices.copyWith(talk: loaded.talk);
         error =
             'Could not save channel options. Changes apply this session only.';

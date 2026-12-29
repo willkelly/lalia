@@ -3,7 +3,7 @@ use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
     ItemStatus, checked_stamp, default_item_key,
 };
-use lalia_proto::app::{Cause, Operation, Read, Root, read};
+use lalia_proto::app::{Cause, Operation, Read, Root, dated, read};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
@@ -26,6 +26,11 @@ pub struct AppCommand {
 pub enum AppAction {
     Start,
     NamedStart(String),
+    Dated {
+        root: Option<Root>,
+        body: Vec<u8>,
+    },
+    RemoveDated(Root),
     Erase(Vec<Root>),
     Apply {
         root: Root,
@@ -40,7 +45,10 @@ impl AppAction {
     pub const RENAME: u32 = u32::MAX;
 
     pub fn starts(&self) -> bool {
-        matches!(self, Self::Start | Self::NamedStart(_))
+        matches!(
+            self,
+            Self::Start | Self::NamedStart(_) | Self::Dated { root: None, .. }
+        )
     }
 
     pub fn valid_title(name: &str) -> bool {
@@ -124,6 +132,20 @@ impl AppCommand {
     /// Check the final encoding before accepting text. A reference, the
     /// array around it and the text header all share the same byte budget.
     pub fn body(&self) -> Result<Vec<u8>, AppRefuse> {
+        if let AppAction::Dated { body, .. } = &self.action {
+            if body.len() > dated::BODY_LIMIT {
+                return Err(AppRefuse::TooLarge);
+            }
+            if self.format != dated::FORMAT || dated::bounds(body).is_none() {
+                return Err(AppRefuse::Invalid);
+            }
+            return Ok(body.clone());
+        }
+        if matches!(self.action, AppAction::RemoveDated(_)) {
+            return (self.format == dated::FORMAT)
+                .then(Vec::new)
+                .ok_or(AppRefuse::Invalid);
+        }
         if let AppAction::NamedStart(name) = &self.action {
             if !AppAction::valid_title(name) {
                 return Err(AppRefuse::Invalid);
@@ -164,6 +186,15 @@ impl AppCommand {
     fn payload(&self, stamp_ms: i64) -> Result<Vec<u8>, AppRefuse> {
         let (root, kind) = match self.action {
             AppAction::Start | AppAction::NamedStart(_) => (None, 0),
+            AppAction::Dated { root, .. } => (
+                root,
+                if root.is_some() {
+                    dated::EDIT
+                } else {
+                    dated::CREATE
+                },
+            ),
+            AppAction::RemoveDated(root) => (Some(root), dated::REMOVE),
             AppAction::Erase(ref ids) => (Some(*ids.first().ok_or(AppRefuse::Invalid)?), 0),
             AppAction::Apply { root, kind, .. } => (Some(root), kind),
         };
@@ -282,12 +313,17 @@ impl FeatureDef for AppFeature {
 
     fn command_target(cmd: &AppCommand) -> CommandTarget {
         match cmd.action {
-            AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_) => {
-                CommandTarget::New {
-                    draft_scope: vec![],
-                }
+            AppAction::Start
+            | AppAction::NamedStart(_)
+            | AppAction::Dated { root: None, .. }
+            | AppAction::Erase(_) => CommandTarget::New {
+                draft_scope: vec![],
+            },
+            AppAction::Apply { root, .. }
+            | AppAction::Dated {
+                root: Some(root), ..
             }
-            AppAction::Apply { root, .. } => {
+            | AppAction::RemoveDated(root) => {
                 CommandTarget::NewOn(default_item_key(root.device, root.event))
             }
         }
@@ -307,6 +343,8 @@ impl FeatureDef for AppFeature {
     fn command_originals(cmd: &AppCommand) -> Vec<Root> {
         match &cmd.action {
             AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_) => vec![],
+            AppAction::Dated { root, .. } => root.iter().copied().collect(),
+            AppAction::RemoveDated(root) => vec![*root],
             AppAction::Apply { root, target, .. } => std::iter::once(*root)
                 .chain(target.as_deref().copied())
                 .collect(),
@@ -329,7 +367,24 @@ impl FeatureDef for AppFeature {
                     && op.format == cmd.format && op.body.len() <= BODY_LIMIT)
         };
         match (&cmd.action, now, context.originals.as_slice()) {
-            (AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_), None, []) => {}
+            (
+                AppAction::Start
+                | AppAction::NamedStart(_)
+                | AppAction::Dated { root: None, .. }
+                | AppAction::Erase(_),
+                None,
+                [],
+            ) => {}
+            // The stamped calendar checks the displayed winner for an
+            // Edit. A readable Edit may supersede a damaged Create, and
+            // Remove needs only the identity of that exact Create.
+            (
+                AppAction::Dated { root: Some(_), .. } | AppAction::RemoveDated(_),
+                Some(_),
+                [first],
+            ) if matches!(read(first), Read::Known(op)
+                    if op.root.is_none() && op.kind == dated::CREATE
+                        && op.package == cmd.package && op.format == dated::FORMAT) => {}
             (AppAction::Apply { root, target, .. }, Some(_), [first, rest @ ..])
                 if belongs(first, None)
                     && match (target, rest) {

@@ -487,9 +487,27 @@ class PaneView extends StatelessWidget {
     );
   }
 
+  Widget _vacancy(String key) {
+    final names = store.state.slotChoices(preview: false);
+    return ListView(
+      primary: false,
+      children: [
+        if (names.isEmpty)
+          const ListTile(title: Text('No other chats are available.')),
+        for (final MapEntry(key: id, value: label) in names.entries)
+          ListTile(
+            key: ValueKey(('fill', key, id)),
+            title: Text(label),
+            onTap: () => store.dispatch(FillSlot(key, id)),
+          ),
+      ],
+    );
+  }
+
   /// What [UiState.page] names. [focusNode] is for what has the keyboard while
   /// this pane is the active one.
   Widget _page(String key) => switch (key.split(':').first) {
+    'choose' => _vacancy(key),
     'extension' => ExtensionPane(store, key, focusNode, paneDrafts),
     filmPane => switch (store.film) {
       final film? => FilmView(store, film, keyboard: focusNode),

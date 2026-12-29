@@ -9,6 +9,7 @@ use lalia_proto::sync_gate::{FeatureLabel, read_stored_envelope};
 use lalia_proto::wire::decode;
 use std::sync::{Mutex, Weak};
 
+pub mod dated;
 mod lists;
 pub(super) mod pool;
 pub use lists::{Applied, Chunk, Lists, Order, Resume, Selection, Start, Update};
@@ -98,6 +99,15 @@ struct ReadingAt {
     head: Option<[u8; 32]>,
     through: i64,
     revision: u64,
+}
+
+impl ReadingAt {
+    fn current(&self, state: &State, chat: AudienceId) -> Result<bool> {
+        let store = &state.store;
+        Ok(self.history == store.history_token(chat)
+            && self.head == store.sync()?.trust().roster().body_hash()
+            && !store.arrived(chat, FeatureLabel::App, self.through, store.arrival()?)?)
+    }
 }
 
 // While the worker reads, only the sender stays in the slot. A new

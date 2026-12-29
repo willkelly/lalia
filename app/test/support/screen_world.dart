@@ -392,7 +392,6 @@ class World {
       keyFence,
       (_) async => 'idle',
     );
-    answerKeyFence();
     pass(Duration.zero);
     late final FrbCore a, b;
     late final String dm;
@@ -1188,9 +1187,16 @@ class World {
       d.store.dispose();
     }
     await tester.runAsync(() => root.delete(recursive: true));
-    // Each reset of the keyboard waits for the one before, and the app lets
-    // them go at the next key. What a test leaves here belongs to its clock,
-    // and every reset of the next test would wait for it forever.
+    await settleKeyboard(tester);
+  }
+}
+
+/// Each reset waits for the one before. Send the next key while this
+/// test's clock still runs: even a completed reset needs that clock
+/// when the next test awaits it.
+Future<void> settleKeyboard(WidgetTester tester) async {
+  answerKeyFence();
+  try {
     String? key;
     unawaited(
       tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -1200,7 +1206,15 @@ class World {
       ),
     );
     await tester.pump();
+    // A focus change in runAsync can leave a completed frame or reset
+    // whose await runs on the real clock. Drain those microtasks and
+    // then the reply on the test clock. A stuck reset must still fail.
+    if (key == null) {
+      await tester.runAsync(() => Future(() {}));
+      await tester.pump();
+    }
     expect(key, 'ok', reason: 'the keyboard is free');
+  } finally {
     keyFence.setMessageHandler(null);
   }
 }

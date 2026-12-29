@@ -10,9 +10,15 @@ import 'store.dart';
 import 'theme.dart';
 
 class Mentions extends StatefulWidget {
-  const Mentions({super.key, required this.store, required this.dialog});
+  const Mentions({
+    super.key,
+    required this.store,
+    required this.dialog,
+    this.fixed = false,
+  });
   final Store store;
   final MentionsDialog dialog;
+  final bool fixed;
 
   @override
   State<Mentions> createState() => _MentionsState();
@@ -55,7 +61,8 @@ class _MentionsState extends State<Mentions> {
       if (!mounted || !_scroll.hasClients) return;
       _keys.removeWhere((_, entry) => entry.$1.currentContext == null);
       final state = widget.store.state;
-      if (!state.windowFocused ||
+      if (widget.fixed ||
+          !state.windowFocused ||
           state.dialog != widget.dialog ||
           _restore != null ||
           _scroll.position.isScrollingNotifier.value ||
@@ -224,7 +231,7 @@ class _MentionsState extends State<Mentions> {
           button: true,
           label: '$reason. $who. $when. $excerpt',
           child: InkWell(
-            autofocus: first,
+            autofocus: first && !widget.fixed && state.dialog == widget.dialog,
             borderRadius: BorderRadius.circular(Lalia.radius),
             onTap: () => store.dispatch(OpenMention(row, _visible())),
             child: ExcludeSemantics(

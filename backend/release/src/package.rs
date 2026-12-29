@@ -20,6 +20,10 @@ pub enum Interface {
     },
     /// Native directory leaves. Never accepts a shared write or a filter.
     Directory(Sources),
+    /// Dated entries in one channel, with an optional native editor.
+    Dated {
+        save: bool,
+    },
 }
 
 /// A requested source includes names; the flag adds one optional value.
@@ -78,6 +82,8 @@ impl Interface {
             Self::Named { clean_list: true } => {
                 ("lalia:panes/named", "draw:home+clean-list".into())
             }
+            Self::Dated { save: false } => ("lalia:panes/dated", "draw:home".into()),
+            Self::Dated { save: true } => ("lalia:panes/dated", "draw:home+save".into()),
             Self::Directory(sources) => {
                 let mut request = String::from("draw:home");
                 if let Some(presence) = sources.people() {
@@ -107,6 +113,8 @@ impl Interface {
             Self::Reducing,
             Self::Named { clean_list: false },
             Self::Named { clean_list: true },
+            Self::Dated { save: false },
+            Self::Dated { save: true },
         ]
         .into_iter()
         .find(|kind| {

@@ -189,7 +189,11 @@ class Sidebar extends StatelessWidget {
         ],
       if (s.core.networkId != null &&
           !s.core.simulated &&
-          !s.core.directMessages)
+          (!s.core.directMessages ||
+              s.activeSpace.layout?.fixed.any(
+                    (c) => c.items.single.key == 'people',
+                  ) ==
+                  true))
         [
           _RowBox(
             identifier: 'members',

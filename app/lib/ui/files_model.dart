@@ -884,6 +884,7 @@ extension FilesOnScreen on UiState {
         dialog = null;
         if (from != null) _focus(this, from);
         _select(this, key, beside: beside);
+        if (!isOpen(key)) return;
         if (words != null) {
           final old = files.views[key] ?? const FilesView();
           _view(

@@ -4,7 +4,7 @@ use minicbor::{Decoder, Encoder};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-mod peers;
+pub(super) mod peers;
 
 const SEED: u32 = 173;
 

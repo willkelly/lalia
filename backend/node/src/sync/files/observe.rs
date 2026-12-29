@@ -173,7 +173,8 @@ mod drawn {
 
         /// Keep an existing player’s watch alive without opening a new one.
         pub fn hold_open_film(&self, key: &FileKey) -> impl Sized + use<> {
-            locked(&self.files.films.open)
+            locked(&self.files.films.players)
+                .open
                 .get(key)
                 .and_then(Weak::upgrade)
                 .expect("the player has an open film")
@@ -361,19 +362,19 @@ mod drawn {
         ) -> Result<Vec<(FileId, u64, u64)>> {
             let rows = node.file_table()?;
             let wanted = rows.iter().filter(|r| r.bytes == Bytes::Wanted);
-            let mut wanted: Vec<_> = wanted.map(id).collect();
-            wanted.retain(|f| !locked(&self.view).collection.holds_back(&f.hash));
+            let mut wanted: Vec<_> = wanted.map(|r| (id(r), r.file.size)).collect();
+            wanted.retain(|(f, _)| !locked(&self.view).collection.holds_back(&f.hash));
             let mut counted = Vec::new();
-            for (file, come) in wanted.iter().zip(
-                self.come(node, wanted.clone())
-                    .await
-                    .map_err(Fault::error)?,
-            ) {
+            let come = self
+                .come(node, &wanted, &BTreeMap::new())
+                .await
+                .map_err(Fault::error)?;
+            for ((file, size), come) in wanted.into_iter().zip(come) {
                 let has = match self.opened().await? {
-                    Some(_) => len(&self.stored_parts(file.hash).await?, u64::MAX),
+                    Some(_) => len(&self.stored_parts(file.hash).await?, size),
                     None => 0,
                 };
-                counted.push((*file, come, has));
+                counted.push((file, come, has));
             }
             Ok(counted)
         }

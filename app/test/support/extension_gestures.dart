@@ -253,7 +253,11 @@ class _Visit {
   }
 
   void check() {
-    expect(tester.takeException(), isNull);
+    final error = tester.takeException();
+    if (error case Error(stackTrace: final stack?)) {
+      Error.throwWithStackTrace(error, stack);
+    }
+    expect(error, isNull);
     expect(d.store.state.activeChat, _key);
     expect(tester.widget<TextField>(_field).controller!.text, text);
     expect(find.bySemanticsLabel('Do $button'), findsOneWidget);

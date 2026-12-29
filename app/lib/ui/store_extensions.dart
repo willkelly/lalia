@@ -201,15 +201,19 @@ extension SavedExtensions on Store {
         if (!current()) return;
         review.decision = result.decision;
         final previous = review.saved = result.previous;
-        final prior = previous?.sources == null
+        final prior = previous?.sources == null && previous?.dated == null
             ? previous ?? noAccess
             : noAccess;
-        final channel = prior.channel.isEmpty
+        final channel = previous == null || previous.channel.isEmpty
             ? card.file.key.chatIdHex
-            : prior.channel;
+            : previous.channel;
+        final selected = window.channels.containsKey(channel) ? channel : '';
         final pane = result.incoming.pane != null;
         final requested =
-            old == null || old.sources == null && (old.pane != null) != pane;
+            old == null ||
+            old.sources == null &&
+                old.dated == null &&
+                (old.pane != null) != pane;
         answer = IncomingExtension(
           result.incoming,
           poster: (name: result.author, device: result.device),
@@ -217,8 +221,9 @@ extension SavedExtensions on Store {
           allowed: result.decision != null,
           choices:
               result.incoming.sources?.review(previous) ??
+              result.incoming.dated?.review(previous, selected) ??
               prior.edit(
-                channel: window.channels.containsKey(channel) ? channel : '',
+                channel: selected,
                 read: !pane && (requested || prior.read),
                 mark: !pane && (requested || prior.mark),
                 pane: pane && (requested || prior.pane),

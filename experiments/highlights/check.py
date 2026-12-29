@@ -36,15 +36,15 @@ def main():
         template = manifest.parent / "kit/template/Cargo.toml"
         subprocess.run(["cargo", "test", *locked, "--manifest-path", template, "--workspace"],
                        cwd=root, check=True)
-        # As in `new --directory`, keep the same locked library and ABI
-        # and substitute the directory example and its own model.
-        with tempfile.TemporaryDirectory() as folder:
-            project = Path(folder) / "directory"
-            shutil.copytree(template.parent, project, ignore=shutil.ignore_patterns("target"))
-            for name in ("lib.rs", "tests.rs"):
-                shutil.copy(manifest.parent / "kit/directory" / name, project / "src")
-            subprocess.run(["cargo", "test", *locked, "--lib", "-p", "pane"],
-                           cwd=project, check=True)
+        # As in `new`, keep the same locked library and ABI.
+        for example in ("directory", "calendar"):
+            with tempfile.TemporaryDirectory() as folder:
+                project = Path(folder) / example
+                shutil.copytree(template.parent, project, ignore=shutil.ignore_patterns("target"))
+                for name in ("lib.rs", "tests.rs"):
+                    shutil.copy(manifest.parent / "kit" / example / name, project / "src")
+                subprocess.run(["cargo", "test", *locked, "--lib", "-p", "pane"],
+                               cwd=project, check=True)
         subprocess.run(["cargo", "build", *worker, "--example", "installed",
                         "--example", "streams", "--example", "capacity"], cwd=root,
                        env=dict(env, LALIA_BUILD_WORKER_SHA256=pin), check=True)

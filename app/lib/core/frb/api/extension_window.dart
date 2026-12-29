@@ -7,7 +7,7 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `decode`, `encode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// A restored pane can be visible before there is a worker instance.
 /// This asks the host to check its own saved choice; it grants no rights.
@@ -33,6 +33,18 @@ Future<void> showExtensionPane({
   key: key,
   exposure: exposure,
   view: view,
+);
+
+Future<void> activateExtensionCalendar({
+  required BigInt sessionId,
+  required BigInt instance,
+  required String key,
+  required ExtensionCalendarPressDto press,
+}) => RustLib.instance.api.crateApiExtensionWindowActivateExtensionCalendar(
+  sessionId: sessionId,
+  instance: instance,
+  key: key,
+  press: press,
 );
 
 Future<ExtensionDestinationDto?> selectExtensionDestination({
@@ -237,6 +249,128 @@ class ExtensionActionDto {
           checked == other.checked;
 }
 
+enum ExtensionCalendarActionDto {
+  previous,
+  next,
+  today,
+  create,
+  createAnyway,
+  edit,
+  remove,
+  narrow,
+  wholeMonth,
+}
+
+class ExtensionCalendarDto {
+  final int year;
+  final int month;
+  final ExtensionCalendarStepDto step;
+  final int firstDay;
+  final int lastDay;
+  final bool more;
+  final List<ExtensionFieldDto> rules;
+  final List<ExtensionEventDto> events;
+  final List<ExtensionUnreadableEventDto> unreadable;
+  final bool moreUnreadable;
+
+  /// Bytes left for the two integers and the encoded known strings.
+  final int budget;
+  final ReaderWarningDto? readers;
+  final String? notice;
+
+  const ExtensionCalendarDto({
+    required this.year,
+    required this.month,
+    required this.step,
+    required this.firstDay,
+    required this.lastDay,
+    required this.more,
+    required this.rules,
+    required this.events,
+    required this.unreadable,
+    required this.moreUnreadable,
+    required this.budget,
+    this.readers,
+    this.notice,
+  });
+
+  @override
+  int get hashCode =>
+      year.hashCode ^
+      month.hashCode ^
+      step.hashCode ^
+      firstDay.hashCode ^
+      lastDay.hashCode ^
+      more.hashCode ^
+      rules.hashCode ^
+      events.hashCode ^
+      unreadable.hashCode ^
+      moreUnreadable.hashCode ^
+      budget.hashCode ^
+      readers.hashCode ^
+      notice.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionCalendarDto &&
+          runtimeType == other.runtimeType &&
+          year == other.year &&
+          month == other.month &&
+          step == other.step &&
+          firstDay == other.firstDay &&
+          lastDay == other.lastDay &&
+          more == other.more &&
+          rules == other.rules &&
+          events == other.events &&
+          unreadable == other.unreadable &&
+          moreUnreadable == other.moreUnreadable &&
+          budget == other.budget &&
+          readers == other.readers &&
+          notice == other.notice;
+}
+
+class ExtensionCalendarPressDto {
+  final BigInt exposure;
+  final BigInt revision;
+  final ExtensionCalendarActionDto action;
+  final String? actionId;
+  final String? target;
+  final ExtensionEventValueDto? value;
+
+  const ExtensionCalendarPressDto({
+    required this.exposure,
+    required this.revision,
+    required this.action,
+    this.actionId,
+    this.target,
+    this.value,
+  });
+
+  @override
+  int get hashCode =>
+      exposure.hashCode ^
+      revision.hashCode ^
+      action.hashCode ^
+      actionId.hashCode ^
+      target.hashCode ^
+      value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionCalendarPressDto &&
+          runtimeType == other.runtimeType &&
+          exposure == other.exposure &&
+          revision == other.revision &&
+          action == other.action &&
+          actionId == other.actionId &&
+          target == other.target &&
+          value == other.value;
+}
+
+enum ExtensionCalendarStepDto { month, week, day }
+
 class ExtensionChoicesDto {
   /// Empty for a network directory. A directory has no space allowance.
   final String channel;
@@ -244,6 +378,7 @@ class ExtensionChoicesDto {
   final bool mark;
   final bool pane;
   final ExtensionSourcesDto? sources;
+  final ExtensionDatedAccessDto? dated;
   final int spaceMb;
   final bool on_;
 
@@ -253,6 +388,7 @@ class ExtensionChoicesDto {
     required this.mark,
     required this.pane,
     this.sources,
+    this.dated,
     required this.spaceMb,
     required this.on_,
   });
@@ -264,6 +400,7 @@ class ExtensionChoicesDto {
       mark.hashCode ^
       pane.hashCode ^
       sources.hashCode ^
+      dated.hashCode ^
       spaceMb.hashCode ^
       on_.hashCode;
 
@@ -277,6 +414,7 @@ class ExtensionChoicesDto {
           mark == other.mark &&
           pane == other.pane &&
           sources == other.sources &&
+          dated == other.dated &&
           spaceMb == other.spaceMb &&
           on_ == other.on_;
 }
@@ -292,6 +430,7 @@ class ExtensionCopyDto {
 
   /// Exactly what the verified package requests, before review.
   final ExtensionSourcesDto? sources;
+  final ExtensionDatedAccessDto? dated;
 
   const ExtensionCopyDto({
     required this.name,
@@ -300,6 +439,7 @@ class ExtensionCopyDto {
     required this.bytes,
     this.pane,
     this.sources,
+    this.dated,
   });
 
   @override
@@ -309,7 +449,8 @@ class ExtensionCopyDto {
       digest.hashCode ^
       bytes.hashCode ^
       pane.hashCode ^
-      sources.hashCode;
+      sources.hashCode ^
+      dated.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -321,10 +462,29 @@ class ExtensionCopyDto {
           digest == other.digest &&
           bytes == other.bytes &&
           pane == other.pane &&
-          sources == other.sources;
+          sources == other.sources &&
+          dated == other.dated;
 }
 
 enum ExtensionDamageDto { invalid, wrongName, tooLarge, unreadable }
+
+class ExtensionDatedAccessDto {
+  final bool read;
+  final bool save;
+
+  const ExtensionDatedAccessDto({required this.read, required this.save});
+
+  @override
+  int get hashCode => read.hashCode ^ save.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionDatedAccessDto &&
+          runtimeType == other.runtimeType &&
+          read == other.read &&
+          save == other.save;
+}
 
 class ExtensionDestinationDto {
   final bool person;
@@ -433,6 +593,7 @@ class ExtensionDrawingDto {
   final ExtensionDrawingErrorDto? error;
   final ExtensionListDto? list;
   final ExtensionDirectoryDto? directory;
+  final ExtensionCalendarDto? calendar;
 
   const ExtensionDrawingDto({
     required this.exposure,
@@ -441,6 +602,7 @@ class ExtensionDrawingDto {
     this.error,
     this.list,
     this.directory,
+    this.calendar,
   });
 
   @override
@@ -450,7 +612,8 @@ class ExtensionDrawingDto {
       rows.hashCode ^
       error.hashCode ^
       list.hashCode ^
-      directory.hashCode;
+      directory.hashCode ^
+      calendar.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -462,10 +625,83 @@ class ExtensionDrawingDto {
           rows == other.rows &&
           error == other.error &&
           list == other.list &&
-          directory == other.directory;
+          directory == other.directory &&
+          calendar == other.calendar;
 }
 
 enum ExtensionDrawingErrorDto { invalid, newer, tooMuch }
+
+class ExtensionEventDto {
+  /// Native draft identity. Never supplied to the guest.
+  final String target;
+
+  /// Even an edit to an unknown field invalidates a pending confirmation.
+  final String version;
+  final String author;
+  final bool damaged;
+  final ExtensionEventValueDto value;
+
+  /// Includes the cost of retaining any fields from a newer editor.
+  final int budget;
+
+  const ExtensionEventDto({
+    required this.target,
+    required this.version,
+    required this.author,
+    required this.damaged,
+    required this.value,
+    required this.budget,
+  });
+
+  @override
+  int get hashCode =>
+      target.hashCode ^
+      version.hashCode ^
+      author.hashCode ^
+      damaged.hashCode ^
+      value.hashCode ^
+      budget.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionEventDto &&
+          runtimeType == other.runtimeType &&
+          target == other.target &&
+          version == other.version &&
+          author == other.author &&
+          damaged == other.damaged &&
+          value == other.value &&
+          budget == other.budget;
+}
+
+class ExtensionEventValueDto {
+  final bool allDay;
+  final PlatformInt64 start;
+  final PlatformInt64 end;
+  final List<String> fields;
+
+  const ExtensionEventValueDto({
+    required this.allDay,
+    required this.start,
+    required this.end,
+    required this.fields,
+  });
+
+  @override
+  int get hashCode =>
+      allDay.hashCode ^ start.hashCode ^ end.hashCode ^ fields.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionEventValueDto &&
+          runtimeType == other.runtimeType &&
+          allDay == other.allDay &&
+          start == other.start &&
+          end == other.end &&
+          fields == other.fields;
+}
 
 enum ExtensionFailureDto {
   unavailable,
@@ -480,6 +716,30 @@ enum ExtensionFailureDto {
 
   /// Verified, but requests an unknown source.
   newer,
+}
+
+class ExtensionFieldDto {
+  final String label;
+  final bool multiline;
+  final bool mandatory;
+
+  const ExtensionFieldDto({
+    required this.label,
+    required this.multiline,
+    required this.mandatory,
+  });
+
+  @override
+  int get hashCode => label.hashCode ^ multiline.hashCode ^ mandatory.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionFieldDto &&
+          runtimeType == other.runtimeType &&
+          label == other.label &&
+          multiline == other.multiline &&
+          mandatory == other.mandatory;
 }
 
 class ExtensionLeafDto {
@@ -803,6 +1063,27 @@ enum ExtensionStopDto {
   tooSlow,
   accessLost,
   saveFailed,
+}
+
+class ExtensionUnreadableEventDto {
+  final String target;
+  final String author;
+
+  const ExtensionUnreadableEventDto({
+    required this.target,
+    required this.author,
+  });
+
+  @override
+  int get hashCode => target.hashCode ^ author.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionUnreadableEventDto &&
+          runtimeType == other.runtimeType &&
+          target == other.target &&
+          author == other.author;
 }
 
 class ExtensionViewDto {

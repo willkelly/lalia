@@ -4,7 +4,9 @@ use super::dialog::Details;
 #[cfg(feature = "installed-extensions")]
 use super::fs;
 use super::{Library, NamedTempFile, Write, io, read_file};
-use crate::api::extension_window::{ExtensionSourcesDto, ExtensionStopDto as Reason};
+use crate::api::extension_window::{
+    ExtensionDatedAccessDto, ExtensionSourcesDto, ExtensionStopDto as Reason,
+};
 use lalia_node::sync::app_writer::{Limits, MB};
 use lalia_node::{AudienceId, DeviceId, NetworkId, blake3_hash, decode_cbor, encode_cbor};
 use lalia_release::package::{Interface, Sources};
@@ -23,6 +25,8 @@ pub struct Rights {
     pub pane: bool,
     #[n(3)]
     pub sources: Option<ExtensionSourcesDto>,
+    #[n(4)]
+    pub dated: Option<ExtensionDatedAccessDto>,
 }
 
 impl From<Sources> for ExtensionSourcesDto {
@@ -47,11 +51,26 @@ impl ExtensionSourcesDto {
 
 impl Rights {
     pub(crate) fn enabled(self) -> bool {
-        self.pane || self.read && self.mark || self.sources.is_some_and(|s| s.people || s.channels)
+        self.pane
+            || self.read && self.mark
+            || self.sources.is_some_and(|s| s.people || s.channels)
+            || self.dated.is_some_and(|d| d.read)
+    }
+
+    pub(crate) fn writes(self) -> bool {
+        self.pane || self.dated.is_some_and(|d| d.save)
     }
 
     fn compatible(self, copy: &Details) -> bool {
+        if let Some(dated) = self.dated {
+            return matches!(copy.interface, Interface::Dated { save } if !dated.save || save && dated.read)
+                && !self.read
+                && !self.mark
+                && !self.pane
+                && self.sources.is_none();
+        }
         match copy.interface {
+            Interface::Dated { .. } => false,
             Interface::Highlight => !self.pane && self.sources.is_none(),
             Interface::Directory(request) => {
                 !self.pane
@@ -117,7 +136,7 @@ pub(crate) struct Saved {
     #[n(3)]
     pin: [u8; 32],
     #[n(4)]
-    format: u32,
+    pub(super) format: u32,
     #[n(5)]
     pub choices: Choices,
     #[n(6)]
@@ -139,7 +158,11 @@ impl Saved {
             device,
             package: copy.package.clone().into(),
             pin: copy.pin,
-            format: FORMAT,
+            format: if choices.rights.dated.is_some() {
+                lalia_node::sync::app_reader::dated::FORMAT
+            } else {
+                FORMAT
+            },
             choices,
             reason: None,
         })
@@ -148,6 +171,7 @@ impl Saved {
     pub fn same_grant(&self, other: &Self) -> bool {
         self.package == other.package
             && self.pin == other.pin
+            && self.format == other.format
             && self.choices
                 == Choices {
                     on: self.choices.on,
@@ -175,6 +199,7 @@ impl Saved {
         if reason == Some(Reason::AccessLost) {
             current.choices.rights = Rights {
                 sources: current.choices.rights.sources.map(|_| Default::default()),
+                dated: current.choices.rights.dated.map(|_| Default::default()),
                 ..Rights::default()
             };
         }

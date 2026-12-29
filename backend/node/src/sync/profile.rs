@@ -240,6 +240,7 @@ pub struct Member {
 pub enum Opening {
     App,
     AppWithLists,
+    AppWithListsAndDates,
     House { keep: bool },
     Peer,
 }
@@ -326,7 +327,10 @@ impl Member {
                     s.store.sync()?.trust().roster().body_hash().is_some(),
                     "missing roster"
                 );
-                if matches!(opening, Opening::App | Opening::AppWithLists) {
+                if matches!(
+                    opening,
+                    Opening::App | Opening::AppWithLists | Opening::AppWithListsAndDates
+                ) {
                     s.store.watch_edits();
                 }
                 Ok(())

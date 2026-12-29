@@ -39,6 +39,7 @@ import 'ident.dart';
 import 'key_fence.dart';
 import 'keys.dart';
 import 'members.dart';
+import 'layout_sides.dart';
 import 'message_text.dart';
 import 'model.dart';
 import 'pane.dart';
@@ -74,6 +75,96 @@ const double stackEdge = 96;
 /// How many columns a window [width] wide shows side by side.
 int fitFor(double width) =>
     width <= narrowWidth ? 1 : max(2, width ~/ columnWidth);
+
+/// Use the same space for the preview and the live columns. Below the
+/// minimum usable width the chat list goes into its normal drawer.
+class LayoutFit {
+  LayoutFit(SharedLayout layout, double width) {
+    double sideWidth(LayoutColumn column) => switch (column.width) {
+      ColumnWidth.automatic => (width * .2).clamp(216.0, 260.0),
+      ColumnWidth.half => 216,
+      ColumnWidth.wide => 300,
+      ColumnWidth.full => 360,
+    };
+    final sides = layout.fixed;
+    final needed = sides.fold<double>(
+      0,
+      (sum, c) => sum + sideWidth(c) + Lalia.gap,
+    );
+    listOnRight = layout.right.any((c) => c.items.single.key == 'chat-list');
+    final show = width > drawerWidth && width - needed >= 400;
+    if (show) {
+      for (final c in layout.left) {
+        left[c.items.single.key] = sideWidth(c);
+      }
+      for (final c in layout.right) {
+        right[c.items.single.key] = sideWidth(c);
+      }
+    }
+    drawer = !left.containsKey('chat-list') && !right.containsKey('chat-list');
+    fit = width <= narrowWidth
+        ? 1
+        : max(1, (width - (show ? needed : 0) - 2 * Lalia.gap) ~/ 360);
+  }
+  final left = <String, double>{};
+  final right = <String, double>{};
+  late final bool drawer;
+  late final bool listOnRight;
+  late final int fit;
+}
+
+/// The preview and the live strip reserve the same space for peeks and
+/// apply the same width choice to the focused column.
+class StripFit {
+  StripFit(
+    BuildContext context,
+    double width,
+    int fit,
+    Space space,
+    List<Col> columns,
+  ) {
+    final first = space.columns.indexOf(columns.first);
+    peekWidth = 24 * iconScale(context);
+    final edge = peekWidth + Lalia.gap;
+    final edges = fit > 1 && width >= 300 * columns.length + 2 * edge;
+    left = edges && first > 0;
+    right = edges && first + columns.length < space.columns.length;
+    final solo = fit > 1 && space.columns.length == 1;
+    final inset = !solo
+        ? 0.0
+        : switch (space.column!.width) {
+            ColumnWidth.automatic => max(
+              0.0,
+              (width - 1120 * max(1.0, lineScale(context))) / 2,
+            ),
+            ColumnWidth.half => width / 4,
+            ColumnWidth.wide => width / 6,
+            ColumnWidth.full => 0.0,
+          };
+    padding = EdgeInsets.only(
+      left: left ? edge : inset,
+      right: right ? edge : inset,
+    );
+  }
+
+  late final double peekWidth;
+  late final bool left, right;
+  late final EdgeInsets padding;
+
+  static double columnWidth(
+    double width,
+    List<Col> columns,
+    Col? focus,
+    int index,
+  ) {
+    final available = width - (columns.length - 1) * Lalia.gap;
+    if (columns.length != 2 || focus?.width != ColumnWidth.wide) {
+      return available / columns.length;
+    }
+    final neighbour = min(available / 2, max(320.0, available / 3));
+    return columns[index] == focus ? available - neighbour : neighbour;
+  }
+}
 
 /// Leaves the chats of [store] for another screen, the way the window closes:
 /// everything is saved before [then], and if something cannot be, they stay
@@ -1143,8 +1234,14 @@ class ShellState extends State<Shell> {
             when notice.status != RecoveryStatus.restored) {
           return _historyRecovery(notice);
         }
-        final fit = fitFor(box.maxWidth);
-        final drawer = box.maxWidth <= drawerWidth;
+        final layout = state.activeSpace.layout;
+        final sides = layout == null ? null : LayoutFit(layout, box.maxWidth);
+        final mentions =
+            sides != null &&
+            (sides.left.containsKey('mentions') ||
+                sides.right.containsKey('mentions'));
+        final fit = sides?.fit ?? fitFor(box.maxWidth);
+        final drawer = sides?.drawer ?? box.maxWidth <= drawerWidth;
         // Keep the last readable line and the full reply status at large
         // accessibility sizes before spending space on the outer gutter.
         final line = lineHeight * lineScale(context);
@@ -1158,17 +1255,43 @@ class ShellState extends State<Shell> {
           });
         }
         final sidebar = Sidebar(store: store);
+        Widget side(MapEntry<String, double> col) => SizedBox(
+          key: ValueKey(col.key),
+          width: col.value,
+          child: FocusTraversalGroup(
+            child: switch (col.key) {
+              'chat-list' => sidebar,
+              'people' => PeopleColumn(state: state, dispatch: store.dispatch),
+              'mentions' => MentionsColumn(store),
+              'files' => FilesColumn(store),
+              _ => throw StateError('Unknown fixed part: ${col.key}'),
+            },
+          ),
+        );
         final friends = state.inFriends;
         final chats = m.Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Scrolling to a sidebar button must not reorder it among
             // the log and composer on Shift+Tab.
-            if (!drawer) ...[
+            if (sides != null)
+              for (final col in sides.left.entries) ...[
+                side(col),
+                const SizedBox(width: Lalia.gap),
+              ]
+            else if (!drawer) ...[
               FocusTraversalGroup(child: sidebar),
               const SizedBox(width: Lalia.gap),
             ],
-            Expanded(child: _withRoom(fit, drawer)),
+            Expanded(
+              key: const ValueKey('strip'),
+              child: _withRoom(fit, drawer, mentions),
+            ),
+            if (sides != null)
+              for (final col in sides.right.entries) ...[
+                const SizedBox(width: Lalia.gap),
+                side(col),
+              ],
           ],
         );
         final workspace = Stack(
@@ -1215,7 +1338,8 @@ class ShellState extends State<Shell> {
                 ),
               ),
               Positioned(
-                left: Lalia.gap,
+                left: sides?.listOnRight == true ? null : Lalia.gap,
+                right: sides?.listOnRight == true ? Lalia.gap : null,
                 top: Lalia.gap,
                 bottom: Lalia.gap,
                 child: sidebar,
@@ -1360,7 +1484,7 @@ class ShellState extends State<Shell> {
   /// column beside the chat where two fit, and above the chat where one
   /// does.  The strip is the same child either way, so no pane is built
   /// anew when the room comes or goes.
-  Widget _withRoom(int fit, bool drawer) {
+  Widget _withRoom(int fit, bool drawer, bool mentions) {
     final open = store.watch.open;
     final beside = fit > 1;
     Widget panel() => RoomPanel(store: store);
@@ -1388,7 +1512,7 @@ class ShellState extends State<Shell> {
           ],
           Expanded(
             key: const ValueKey('strip'),
-            child: _strip(open && beside ? fit - 1 : fit, drawer),
+            child: _strip(open && beside ? fit - 1 : fit, drawer, mentions),
           ),
           if (open && beside) ...[
             const SizedBox(width: Lalia.gap),
@@ -1704,7 +1828,7 @@ class ShellState extends State<Shell> {
 
   /// The active space: the columns of its strip that fit, starting
   /// where the model has scrolled it to.
-  Widget _strip(int fit, bool drawer) => LayoutBuilder(
+  Widget _strip(int fit, bool drawer, bool mentions) => LayoutBuilder(
     builder: (context, box) {
       // This frame's own measurement: after a resize the model hears of
       // it only once the frame is over.
@@ -1734,9 +1858,15 @@ class ShellState extends State<Shell> {
         ((box.maxHeight - input - reason) / unit + 1e-9).floor() -
             itemChromeLines,
       );
-      if (fit != state.fit || lines != state.lines) {
+      if (fit != state.fit ||
+          lines != state.lines ||
+          mentions != state.mentionsColumn) {
         SchedulerBinding.instance.addPostFrameCallback((_) {
-          if (mounted) store.dispatch(ViewportChanged(fit: fit, lines: lines));
+          if (mounted) {
+            store.dispatch(
+              ViewportChanged(fit: fit, lines: lines, mentions: mentions),
+            );
+          }
         });
       }
       if (state.activeItem == null) return _emptyStrip(fit);
@@ -1744,27 +1874,12 @@ class ShellState extends State<Shell> {
       final space = state.activeSpace;
       final first = space.columns.indexOf(columns.first);
       final after = first + columns.length;
-      final peekWidth = 24 * iconScale(context);
-      final edge = peekWidth + Lalia.gap;
-      final edges = fit > 1 && box.maxWidth >= 300 * columns.length + 2 * edge;
-      final left = edges && first > 0;
-      final right = edges && after < space.columns.length;
-      final width = space.column!.width;
-      final solo = fit > 1 && space.columns.length == 1;
-      final inset = !solo
-          ? 0.0
-          : switch (width) {
-              ColumnWidth.automatic => max(
-                0.0,
-                (box.maxWidth - 1120 * max(1.0, scale)) / 2,
-              ),
-              ColumnWidth.half => box.maxWidth / 4,
-              ColumnWidth.wide => box.maxWidth / 6,
-              ColumnWidth.full => 0.0,
-            };
-      final padding = EdgeInsets.only(
-        left: left ? edge : inset,
-        right: right ? edge : inset,
+      final StripFit(:peekWidth, :left, :right, :padding) = StripFit(
+        context,
+        box.maxWidth,
+        fit,
+        space,
+        columns,
       );
       // Fold only on resize, never as a draft grows. Shrinking the
       // strip scales all the weighted shares by the same factor. Limit
@@ -1938,15 +2053,9 @@ class ShellState extends State<Shell> {
     double scale,
     int lines,
   ) {
-    final available = box.maxWidth - (columns.length - 1) * Lalia.gap;
     final focused = state.activeSpace.column;
-    final wide = columns.length == 2 && focused?.width == ColumnWidth.wide;
-    final neighbour = min(available / 2, max(320.0, available / 3));
-    double width(int j) => !wide
-        ? available / columns.length
-        : columns[j] == focused
-        ? available - neighbour
-        : neighbour;
+    double width(int j) =>
+        StripFit.columnWidth(box.maxWidth, columns, focused, j);
     double left(int j) => j * (width(0) + Lalia.gap);
     final unit = box.maxHeight / (lines + itemChromeLines);
     return Stack(

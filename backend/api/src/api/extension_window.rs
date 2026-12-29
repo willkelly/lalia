@@ -28,6 +28,19 @@ pub struct ExtensionCopyDto {
     pub pane: Option<String>,
     /// Exactly what the verified package requests, before review.
     pub sources: Option<ExtensionSourcesDto>,
+    pub dated: Option<ExtensionDatedAccessDto>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
+#[cfg_attr(
+    any(feature = "installed-extensions", feature = "highlight-trial"),
+    derive(Default)
+)]
+pub struct ExtensionDatedAccessDto {
+    #[n(0)]
+    pub read: bool,
+    #[n(1)]
+    pub save: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
@@ -104,6 +117,7 @@ pub struct ExtensionChoicesDto {
     pub mark: bool,
     pub pane: bool,
     pub sources: Option<ExtensionSourcesDto>,
+    pub dated: Option<ExtensionDatedAccessDto>,
     pub space_mb: u32,
     pub on: bool,
 }
@@ -149,6 +163,88 @@ pub struct ExtensionDrawingDto {
     pub error: Option<ExtensionDrawingErrorDto>,
     pub list: Option<ExtensionListDto>,
     pub directory: Option<ExtensionDirectoryDto>,
+    pub calendar: Option<ExtensionCalendarDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionCalendarDto {
+    pub year: u16,
+    pub month: u8,
+    pub step: ExtensionCalendarStepDto,
+    pub first_day: u8,
+    pub last_day: u8,
+    pub more: bool,
+    pub rules: Vec<ExtensionFieldDto>,
+    pub events: Vec<ExtensionEventDto>,
+    pub unreadable: Vec<ExtensionUnreadableEventDto>,
+    pub more_unreadable: bool,
+    /// Bytes left for the two integers and the encoded known strings.
+    pub budget: u32,
+    pub readers: Option<ReaderWarningDto>,
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionCalendarStepDto {
+    Month,
+    Week,
+    Day,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionUnreadableEventDto {
+    pub target: String,
+    pub author: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionFieldDto {
+    pub label: String,
+    pub multiline: bool,
+    pub mandatory: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionEventDto {
+    /// Native draft identity. Never supplied to the guest.
+    pub target: String,
+    /// Even an edit to an unknown field invalidates a pending confirmation.
+    pub version: String,
+    pub author: String,
+    pub damaged: bool,
+    pub value: ExtensionEventValueDto,
+    /// Includes the cost of retaining any fields from a newer editor.
+    pub budget: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionEventValueDto {
+    pub all_day: bool,
+    pub start: i64,
+    pub end: i64,
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionCalendarActionDto {
+    Previous,
+    Next,
+    Today,
+    Create,
+    CreateAnyway,
+    Edit,
+    Remove,
+    Narrow,
+    WholeMonth,
+}
+
+pub struct ExtensionCalendarPressDto {
+    pub exposure: u64,
+    pub revision: u64,
+    pub action: ExtensionCalendarActionDto,
+    pub action_id: Option<String>,
+    pub target: Option<String>,
+    pub value: Option<ExtensionEventValueDto>,
 }
 
 /// Only Lalia sees the native destinations. The worker can return an
@@ -343,6 +439,21 @@ pub fn show_extension_pane(
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, instance, key, exposure, view);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+pub fn activate_extension_calendar(
+    session_id: u64,
+    instance: u64,
+    key: String,
+    press: ExtensionCalendarPressDto,
+) -> Result<(), ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::pane(session_id, &key)?.calendar_press(instance, press);
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, instance, key, press);
         Err(ExtensionFailureDto::Unavailable)
     }
 }

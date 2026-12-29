@@ -1,7 +1,7 @@
 //! A later writer sends ordinary signed entries. The expected references
 //! come from the records at signing, before either reader opens a window.
 use super::*;
-use features::{AppWrite, ListWrite, Shape};
+use features::{AppBody, AppWrite, Shape};
 use lalia_node::search::{Place, Words};
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Operation, Preview, Selection, Update, View, observe::Step,
@@ -215,7 +215,7 @@ fn check_root(node: &Node, root: Root, start: AppWrite, expected: &[(Root, AppWr
 const START: AppWrite = AppWrite {
     stamp: 3_600_000,
     root: None,
-    list: None,
+    body: None,
     // A complete UTF-8 word catches accidental indexing of text bodies.
     size: b"appsecretword".len(),
     shape: Shape::Plain,
@@ -230,7 +230,7 @@ fn set_target(op: &Operation) -> Option<Root> {
 fn set(root: Root, target: Root) -> AppWrite {
     AppWrite {
         root: Some(root),
-        list: Some(ListWrite::Set(target)),
+        body: Some(AppBody::Set(target)),
         stamp: START.stamp - 1,
         ..START
     }
@@ -789,6 +789,408 @@ fn named_start_and_renames_agree_in_the_picker_and_open_list() {
     });
 }
 
+use lalia_node::sync::app_reader::dated::{Calendar, Change, Month, Page, Range};
+use lalia_proto::app::dated::{FORMAT, Interval};
+
+fn range(first: i64, next: i64) -> Range {
+    Range {
+        days: Interval {
+            all_day: true,
+            start: first,
+            end: next,
+        },
+        instants: Interval {
+            all_day: false,
+            start: first * 86_400_000,
+            end: next * 86_400_000,
+        },
+        years: Interval {
+            all_day: false,
+            start: -719_162 * 86_400_000,
+            end: 2_932_897 * 86_400_000,
+        },
+    }
+}
+
+async fn observed(view: &Calendar, first: i64, next: i64) -> (Month, Vec<Step>) {
+    let (send, steps) = mpsc::channel();
+    let read = view.month_observed(view.revision().unwrap(), range(first, next), move |step| {
+        send.send(step).unwrap();
+    });
+    let Page::Ready(month) = read.await.unwrap().unwrap() else {
+        panic!("expected a complete dated page")
+    };
+    (month, steps.into_iter().collect())
+}
+
+async fn show(view: &Calendar, first: i64, next: i64) -> Month {
+    observed(view, first, next).await.0
+}
+
+#[test]
+fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
+    use lalia_proto::app::dated::{CREATE, EDIT, Entry};
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let chat = Channel.a();
+        let package = || [[8; 32].as_slice(), b"dates"].concat();
+        let write = |root, kind, body: &'static [u8]| AppWrite {
+            root,
+            body: Some(AppBody::Dated(kind, body)),
+            ..START
+        };
+        let tea = write(None, CREATE, b"\x84\xf5\x00\x01\x81\x63Tea");
+        let damaged = h
+            .send_app(0, Channel, write(None, CREATE, &[0xff]), totals)
+            .await;
+        let fallback = h.send_app(0, Channel, tea, totals).await;
+        let good = h.send_app(0, Channel, tea, totals).await;
+        h.send_app(0, Channel, write(Some(fallback), EDIT, &[0xff]), totals)
+            .await;
+        h.send_app(0, Channel, write(Some(good), 77, &[0xff]), totals)
+            .await;
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        let author = h.peers[0].node.clone();
+        let friend = h.peers[1].node.clone();
+        let local = author.dated_entries(chat, package());
+        let remote = friend.dated_entries(chat, package());
+        for view in [&local, &remote] {
+            let month = show(view, 0, 31).await;
+            assert_eq!(month.events().len(), 2);
+            for event in month.events() {
+                assert_eq!(event.create, event.revision);
+                assert_eq!(event.create, if event.damaged { fallback } else { good });
+                assert_eq!(month.unreadable(), [(damaged, event.author)]);
+            }
+        }
+        let grant = friend
+            .watch_access()
+            .unwrap()
+            .grant_app(chat, package(), FORMAT)
+            .unwrap();
+        let reading = grant.reading().unwrap();
+        let edit = |create| Change::Save {
+            create: Some(create),
+            interval: range(1, 2).days,
+            fields: &["Coffee"],
+        };
+        let before = show(&remote, 0, 31).await;
+        assert!(
+            grant
+                .save_dated(reading, "bad".into(), &before, edit(damaged))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            grant
+                .save_dated(reading, "edit".into(), &before, edit(good))
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        let after = show(&remote, 0, 31).await;
+        let removed = grant
+            .save_dated(reading, "remove".into(), &after, Change::Remove(damaged))
+            .await
+            .unwrap()
+            .0;
+        assert!(
+            matches!(
+                removed,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ),
+            "{removed:?}"
+        );
+        let latest = show(&remote, 0, 31).await;
+        assert!(
+            grant
+                .save_dated(reading, "again".into(), &latest, Change::Remove(damaged))
+                .await
+                .is_err()
+        );
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        for (node, view) in [(&author, &local), (&friend, &remote)] {
+            let cold = node.dated_entries(chat, package());
+            for calendar in [view, &cold] {
+                let month = show(calendar, 0, 31).await;
+                assert!(month.unreadable().is_empty());
+                assert_eq!(month.events().len(), 2);
+                for event in month.events() {
+                    let expected = if event.create == good {
+                        "Coffee"
+                    } else {
+                        "Tea"
+                    };
+                    assert_eq!(Entry::read(&event.body, 1).unwrap().fields, [expected]);
+                }
+            }
+        }
+        grant.revoke().unwrap();
+        author.shutdown().await.unwrap();
+        friend.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+    use lalia_proto::app::dated::Entry;
+
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let chat = Channel.a();
+        let author = h.peers[0].node.clone();
+        let friend = h.peers[1].node.clone();
+        let package = || [[8; 32].as_slice(), b"dates"].concat();
+        let grant = |node: &Arc<Node>| {
+            node.watch_access()
+                .unwrap()
+                .grant_app(chat, package(), FORMAT)
+                .unwrap()
+        };
+        let owner = grant(&author);
+        let reading = owner.reading().unwrap();
+        let view = author.dated_entries(chat, package());
+        let (january, cold) = observed(&view, 0, 31).await;
+        assert!(january.events().is_empty());
+        assert!(cold.contains(&Step::Page(0)));
+        let interval = Interval {
+            all_day: true,
+            start: -2,
+            end: 32,
+        };
+        let add = || Change::Save {
+            create: None,
+            interval,
+            fields: &["Picnic", "Park", "North gate"],
+        };
+        author
+            .acknowledge_readers(chat, ReaderKind::Lists)
+            .await
+            .unwrap();
+        assert_eq!(
+            owner
+                .save_dated(reading, "one".into(), &january, add())
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers))
+        );
+        assert_eq!(owner.used_bytes(), 0);
+        author
+            .acknowledge_readers(chat, ReaderKind::Dated)
+            .await
+            .unwrap();
+        // The other package has the same channel, revision and empty month.
+        let unrelated = author.dated_entries(chat, [[9; 32].as_slice(), b"dates"].concat());
+        let wrong = show(&unrelated, 0, 31).await;
+        assert_eq!(
+            owner
+                .save_dated(reading, "wrong".into(), &wrong, add())
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        assert_eq!(owner.used_bytes(), 0);
+        let (_, root) = owner
+            .save_dated(reading, "one".into(), &january, add())
+            .await
+            .unwrap();
+        let root = root.unwrap();
+        let size = owner.used_bytes();
+        assert!(size > 0);
+        // A conflicting receipt also takes precedence over a stale month.
+        let changed = Change::Save {
+            create: None,
+            interval,
+            fields: &["Another event"],
+        };
+        assert!(matches!(
+            owner
+                .save_dated(reading, "one".into(), &january, changed)
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Conflict(_))
+        ));
+        assert!(
+            owner
+                .click_at(reading, "raw".into(), AppAction::RemoveDated(root))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            owner
+                .save_dated(reading, "one".into(), &january, add())
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        assert_eq!(owner.used_bytes(), size);
+        let (jan, arrivals) = observed(&view, 0, 31).await;
+        assert!(arrivals.contains(&Step::Arrivals(1, 1)));
+        assert_eq!(jan.events()[0].create, root);
+        let (february, steps) = observed(&view, 31, 59).await;
+        assert_eq!(february.events(), jan.events());
+        assert!(!steps.contains(&Step::Page(0)));
+        assert_eq!(steps.iter().filter(|&&s| s == Step::Root).count(), 1);
+        // Cancel a read while it fetches the displayed fields. The next
+        // month can reuse the projection without reading this event again.
+        let at = view.revision().unwrap();
+        let held = Hold::pause(Step::Root, |visit| {
+            view.month_observed(at, range(0, 31), visit)
+        });
+        let (send, steps) = mpsc::channel();
+        let march = view.month_observed(at, range(59, 90), move |step| {
+            send.send(step).unwrap();
+        });
+        assert!(held.answer.await.is_err());
+        held.release.send(()).unwrap();
+        assert!(matches!(march.await.unwrap().unwrap(), Page::Ready(m) if m.events().is_empty()));
+        assert!(
+            !steps
+                .into_iter()
+                .any(|s| matches!(s, Step::Root | Step::Page(_)))
+        );
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        // Sync advanced the author's history even though the event is
+        // unchanged. An old drawing cannot authorize the offline edit.
+        let offline = show(&view, 0, 31).await;
+        assert_eq!(offline.events(), jan.events());
+        assert_eq!(
+            owner
+                .save_dated(reading, "pre-sync".into(), &jan, Change::Remove(root))
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        assert_eq!(owner.used_bytes(), size);
+        let other = grant(&friend);
+        let before = other.reading().unwrap();
+        let remote = friend.dated_entries(chat, package());
+        let their_jan = show(&remote, 0, 31).await;
+        assert_eq!(their_jan.events(), jan.events());
+        assert_eq!(
+            other
+                .save_dated(before, "borrowed".into(), &jan, Change::Remove(root))
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        assert_eq!(other.used_bytes(), 0);
+        let change = Change::Save {
+            create: Some(root),
+            interval: Interval {
+                start: 31,
+                ..interval
+            },
+            fields: &["Lunch", "Cafe"],
+        };
+        assert!(matches!(
+            other
+                .save_dated(before, "move".into(), &their_jan, change)
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        assert!(show(&remote, 0, 31).await.events().is_empty());
+        let feb = show(&remote, 31, 59).await;
+        let event = &feb.events()[0];
+        assert_eq!(event.author, jan.events()[0].author);
+        assert_ne!(event.revision, root);
+        assert_eq!(
+            Entry::read(&event.body, 3).unwrap().fields,
+            ["Lunch", "Cafe", "North gate"]
+        );
+        let used = other.used_bytes();
+        assert_eq!(
+            other
+                .save_dated(before, "stale".into(), &their_jan, Change::Remove(root))
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        assert_eq!(other.used_bytes(), used);
+        assert!(matches!(
+            other
+                .save_dated(before, "remove".into(), &feb, Change::Remove(root))
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        let late = Change::Save {
+            create: Some(root),
+            interval,
+            fields: &["Dinner", "Home"],
+        };
+        assert!(matches!(
+            owner
+                .save_dated(reading, "late".into(), &offline, late)
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        ));
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        for (node, live) in [(&author, &view), (&friend, &remote)] {
+            let cold = node.dated_entries(chat, package());
+            for calendar in [live, &cold] {
+                assert!(show(calendar, 0, 31).await.events().is_empty());
+                assert!(show(calendar, 31, 59).await.events().is_empty());
+            }
+            let Preview::Read { children, .. } = node.app_preview(chat, root).unwrap() else {
+                panic!("Remove must keep the signed history")
+            };
+            assert_eq!(children.len(), 3);
+        }
+        owner.revoke().unwrap();
+        other.revoke().unwrap();
+        let latest = show(&view, 0, 31).await;
+        assert_eq!(
+            owner
+                .save_dated(reading, "revoked".into(), &latest, add())
+                .await
+                .unwrap()
+                .0,
+            CommandOutcome::Refused(CommandRefusal::NoAccess)
+        );
+        author.shutdown().await.unwrap();
+        friend.shutdown().await.unwrap();
+    });
+}
+
 #[test]
 fn named_renames_stay_out_of_reduction_even_when_targeted() {
     let dir = tempfile::tempdir().unwrap();
@@ -797,7 +1199,7 @@ fn named_renames_stay_out_of_reduction_even_when_targeted() {
         let totals = &mut Seen::default();
         let root = h.send_app(0, Channel, START, totals).await;
         let rename = AppWrite {
-            list: Some(ListWrite::Title("Saturday")),
+            body: Some(AppBody::Title("Saturday")),
             root: Some(root),
             ..START
         };
@@ -848,7 +1250,7 @@ fn named_picker_finds_backdated_titles_on_each_page() {
         let mut roots = Vec::new();
         for n in 0..10 {
             let start = AppWrite {
-                list: Some(ListWrite::Title("Picnic")),
+                body: Some(AppBody::Title("Picnic")),
                 stamp: START.stamp + n,
                 ..START
             };
@@ -856,7 +1258,7 @@ fn named_picker_finds_backdated_titles_on_each_page() {
         }
         let rename = |id, name, offset| AppWrite {
             root: Some(id),
-            list: Some(ListWrite::Title(name)),
+            body: Some(AppBody::Title(name)),
             stamp: START.stamp - offset,
             ..START
         };
@@ -1788,7 +2190,7 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         let start = h.send_app(0, Channel, START, totals).await;
         let item = AppWrite {
             root: Some(open),
-            list: Some(ListWrite::Add),
+            body: Some(AppBody::Add),
             ..START
         };
         let add = h.send_app(0, Channel, item, totals).await;
@@ -1824,7 +2226,7 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         let change = set(open, target);
         let early = h.send_app(1, Channel, child, totals).await;
         let remove = AppWrite {
-            list: Some(ListWrite::Remove(target)),
+            body: Some(AppBody::Remove(target)),
             stamp: change.stamp - 1,
             ..change
         };
@@ -2271,7 +2673,7 @@ fn independent_app_entries() {
             let opened = live.revision().unwrap();
             let mut child = AppWrite {
                 root: Some(root),
-                list: None,
+                body: None,
                 stamp: START.stamp - time,
                 size: 1023,
                 shape: Shape::Ignorable,

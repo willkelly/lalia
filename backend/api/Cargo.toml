@@ -27,6 +27,7 @@ desktop-extensions = []
 # Linux only. Select the pinned launcher separately from the passive host.
 installed-extensions = [
     "desktop-extensions",
+    "chrono/clock",
     "dep:lalia-highlight-desktop",
     "lalia-highlight-desktop?/installed",
 ]

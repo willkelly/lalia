@@ -19,6 +19,23 @@ impl Probe {
     }
 }
 
+impl super::dated::Calendar {
+    pub fn month_observed(
+        &self,
+        revision: u64,
+        range: super::dated::Range,
+        visit: impl Fn(Step) + Send + 'static,
+    ) -> oneshot::Receiver<Result<super::dated::Page>> {
+        self.read_month(
+            revision,
+            range,
+            Probe {
+                visit: Some(Box::new(visit)),
+            },
+        )
+    }
+}
+
 impl View {
     pub fn queue_held(&self) -> bool {
         self.queue.try_lock().is_err()

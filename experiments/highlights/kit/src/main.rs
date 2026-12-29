@@ -1,4 +1,7 @@
 //! Linux author tools. Only the pinned worker executes package bytes.
+mod calendar;
+#[path = "../../../../backend/api/src/api/packages/dialog/runner/dated.rs"]
+mod dated;
 mod directory;
 mod exercise;
 
@@ -115,6 +118,7 @@ impl Pane {
 enum Project {
     List(Pane),
     Directory(directory::Manifest),
+    Calendar(calendar::Manifest),
 }
 
 impl Project {
@@ -122,6 +126,7 @@ impl Project {
         let project: Self = serde_json::from_slice(&read(Path::new("pane.json"), 65536)?)?;
         match &project {
             Self::List(pane) => pane.check()?,
+            Self::Calendar(pane) => pane.check()?,
             Self::Directory(pane) => {
                 pane.request()?;
             }
@@ -133,6 +138,7 @@ impl Project {
         match self {
             Self::List(pane) => &pane.name,
             Self::Directory(pane) => &pane.name,
+            Self::Calendar(pane) => &pane.name,
         }
     }
 
@@ -140,11 +146,18 @@ impl Project {
         match self {
             Self::List(pane) => Ok(pane.interface()),
             Self::Directory(pane) => Ok(Interface::Directory(pane.request()?)),
+            Self::Calendar(pane) => Ok(Interface::Dated { save: pane.save }),
         }
     }
 }
 
-fn new(name: &str, directory: bool) -> Result<()> {
+enum Example {
+    List,
+    Directory,
+    Calendar,
+}
+
+fn new(name: &str, example: Example) -> Result<()> {
     ensure!(
         package::valid_name(name),
         "use 1–32 lowercase letters, digits or hyphens, starting with a letter"
@@ -163,23 +176,32 @@ fn new(name: &str, directory: bool) -> Result<()> {
         "Cargo.lock",
         "guest/Cargo.toml",
         "guest/src/lib.rs",
+        "guest/src/dated.rs",
         "guest/src/directory.rs",
         "guest/tests/wire.rs",
         "src/abi.rs"
     );
-    let manifest = if directory {
-        fs::write(
-            project.join("src/lib.rs"),
-            include_bytes!("../directory/lib.rs"),
-        )?;
-        fs::write(
-            project.join("src/tests.rs"),
-            include_bytes!("../directory/tests.rs"),
-        )?;
-        include_str!("../directory/pane.json").replace("\"directory\"", &format!("\"{name}\""))
-    } else {
-        copy!("model.json", "src/lib.rs", "src/tests.rs");
-        include_str!("../template/pane.json").replace("\"picnic\"", &format!("\"{name}\""))
+    macro_rules! example {
+        ($folder:literal, $original:literal) => {{
+            fs::write(
+                project.join("src/lib.rs"),
+                include_bytes!(concat!("../", $folder, "/lib.rs")),
+            )?;
+            fs::write(
+                project.join("src/tests.rs"),
+                include_bytes!(concat!("../", $folder, "/tests.rs")),
+            )?;
+            include_str!(concat!("../", $folder, "/pane.json"))
+                .replace($original, &format!("\"{name}\""))
+        }};
+    }
+    let manifest = match example {
+        Example::Directory => example!("directory", "\"directory\""),
+        Example::Calendar => example!("calendar", "\"dates\""),
+        Example::List => {
+            copy!("model.json", "src/lib.rs", "src/tests.rs");
+            include_str!("../template/pane.json").replace("\"picnic\"", &format!("\"{name}\""))
+        }
     };
     fs::write(project.join("pane.json"), manifest)?;
     fs::write(project.join(".gitignore"), "/target/\n/*.lalia\n")?;
@@ -212,7 +234,9 @@ fn component(project: &Project) -> Result<Vec<u8>> {
     let mut wit = wit_parser::Resolve::default();
     let (name, source) = match project {
         Project::List(_) => ("reducing", include_str!("../../reducing.wit")),
-        Project::Directory(_) => ("drawing", include_str!("../../drawing.wit")),
+        Project::Directory(_) | Project::Calendar(_) => {
+            ("drawing", include_str!("../../drawing.wit"))
+        }
     };
     let package = wit.push_str(format!("{name}.wit"), source)?;
     let world = wit.select_world(&[package], Some(name))?;
@@ -263,6 +287,9 @@ fn build(key: &Path) -> Result<()> {
     match &project {
         Project::List(pane) => worker(&bytes, |guest| exercise::empty(guest, pane))?,
         Project::Directory(_) => directory::check(&bytes, None)?,
+        Project::Calendar(_) => {
+            calendar::check(&bytes, false)?;
+        }
     }
     let mut public = key.as_os_str().to_owned();
     public.push(".pub");
@@ -296,8 +323,9 @@ fn build(key: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd, name] if cmd == "new" => new(name, false),
-        [cmd, name, flag] if cmd == "new" && flag == "--directory" => new(name, true),
+        [cmd, name] if cmd == "new" => new(name, Example::List),
+        [cmd, name, flag] if cmd == "new" && flag == "--directory" => new(name, Example::Directory),
+        [cmd, name, flag] if cmd == "new" && flag == "--calendar" => new(name, Example::Calendar),
         [cmd, flag, key] if cmd == "build" && flag == "--key" => build(Path::new(key)),
         [cmd, path] if cmd == "test" => {
             let project = Project::read()?;
@@ -305,6 +333,13 @@ fn main() -> Result<()> {
             let package = verify(&file, &project)?;
             match project {
                 Project::List(pane) => exercise::test(package, &pane, Path::new(path)),
+                Project::Calendar(pane) => {
+                    let rules = calendar::check(package.component, true)?;
+                    if pane.save {
+                        exercise::peers::test_calendar(&package, &rules)?;
+                    }
+                    Ok(())
+                }
                 Project::Directory(pane) => {
                     directory::check(package.component, Some(pane.request()?))
                 }
@@ -321,7 +356,7 @@ fn main() -> Result<()> {
             exercise::replay(&package, Path::new(case))
         }
         _ => bail!(
-            "lalia-kit new NAME [--directory] | build --key PATH | test FILE.lalia | replay FILE.lalia CASE.json"
+            "lalia-kit new NAME [--directory|--calendar] | build --key PATH | test FILE.lalia | replay FILE.lalia CASE.json"
         ),
     }
 }

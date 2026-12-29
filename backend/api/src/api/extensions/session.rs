@@ -66,6 +66,7 @@ impl ExtensionChoicesDto {
             read: rights.read,
             mark: rights.mark,
             pane: rights.pane,
+            dated: rights.dated,
             sources: rights.sources,
             space_mb: if rights.sources.is_some() {
                 0
@@ -94,6 +95,7 @@ impl ExtensionChoicesDto {
                 read: self.read,
                 mark: self.mark,
                 pane: self.pane,
+                dated: self.dated,
                 sources: self.sources,
             },
             space_bytes: u64::from(self.space_mb) * MB,
@@ -173,7 +175,7 @@ fn ready(rt: &SessionRuntime, choices: Choices) -> Option<(u64, u64)> {
     }
     let access = rt.node.watch_access().ok()?;
     match choices.chat {
-        Some(chat) => access.extension_ready(chat, choices.rights.pane).ok()?,
+        Some(chat) => access.extension_ready(chat, choices.rights.writes()).ok()?,
         None => access.current().then_some((0, 0)),
     }
 }
@@ -472,7 +474,7 @@ impl Panel {
             }
             let space = saved
                 .as_ref()
-                .filter(|s| s.choices.rights.pane)
+                .filter(|s| s.choices.rights.writes())
                 .and_then(|s| {
                     let (copy, _) = result.as_ref().ok()?.as_ref()?;
                     let access = rt.node.watch_access().ok()?;
@@ -555,7 +557,7 @@ impl Panel {
     ) -> Result<Permission, ChangeError> {
         // Only a pane has a space allowance. An enabled marking filter
         // still needs the ordinary save and retirement path.
-        if choices.on && choices.pane {
+        if choices.on && (choices.pane || choices.dated.is_some_and(|d| d.save)) {
             return self
                 .with(|dialog, rt| {
                     let edit = dialog.edit(decision)?;
@@ -669,6 +671,13 @@ pub(in crate::api) fn observe(
             &rt.node,
             chat,
             lalia_node::sync::readers::ReaderKind::Lists,
+        );
+    }
+    if let Some(calendar) = status.drawing.as_mut().and_then(|d| d.calendar.as_mut()) {
+        calendar.readers = super::super::extension_window::ReaderWarningDto::for_channel(
+            &rt.node,
+            chat,
+            lalia_node::sync::readers::ReaderKind::Dated,
         );
     }
     Some(status.into())

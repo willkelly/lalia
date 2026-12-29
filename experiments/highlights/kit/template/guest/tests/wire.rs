@@ -49,6 +49,51 @@ fn incomplete_operations_do_not_reach_the_author() {
 }
 
 #[test]
+fn dated_drawings_keep_local_dates_and_return_only_matching_handles() {
+    use lalia_pane::dated::{self, Field};
+    let rules = [Field {
+        label: "A",
+        multiline: false,
+        required: true,
+    }];
+    let start = [0x85, 0x19, 0x07, 0xb2, 1, 1, 0, 0];
+    let end = [0x85, 0x19, 0x07, 0xb2, 1, 2, 0, 0];
+    let input = [
+        &[
+            0x88, 0x64, b'h', b'o', b'm', b'e', 1, 2, 3, 0xf4, 0x19, 0x07, 0xb2, 1, 0x82,
+        ][..],
+        &[0x87, 0x50],
+        &[0; 16],
+        &[0xf5, 0, 1],
+        &start,
+        &end,
+        &[0x80],
+        &[0x88, 0x50],
+        &[1; 16],
+        &[0xf5, 0, 1],
+        &start,
+        &end,
+        &[0x82, 0x61, b'X', 0x61, b'Y', 0xf6],
+    ]
+    .concat();
+    let answer = dated::draw(&input, &rules, |page| {
+        assert_eq!(page.year, 1970);
+        assert_eq!(page.events[0].fields, [""]);
+        assert_eq!(page.events[1].fields, ["X"]);
+        assert_eq!(page.events[1].local_end.day, 2);
+        vec![1]
+    });
+    assert_eq!(
+        answer,
+        [
+            &[0x82, 0x81, 0x83, 0x61, b'A', 0xf4, 0xf5, 0x81, 0x50][..],
+            &[1; 16],
+        ]
+        .concat()
+    );
+}
+
+#[test]
 fn directory_keeps_withheld_unknown_and_zero_distinct() {
     use lalia_pane::directory::{self, Access, Source};
     let input = [

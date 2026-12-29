@@ -75,10 +75,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionActionDto dco_decode_box_autoadd_extension_action_dto(dynamic raw);
 
   @protected
+  ExtensionCalendarDto dco_decode_box_autoadd_extension_calendar_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionCalendarPressDto dco_decode_box_autoadd_extension_calendar_press_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionChoicesDto dco_decode_box_autoadd_extension_choices_dto(dynamic raw);
 
   @protected
   ExtensionCopyDto dco_decode_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionDatedAccessDto dco_decode_box_autoadd_extension_dated_access_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionDestinationDto dco_decode_box_autoadd_extension_destination_dto(
@@ -99,6 +114,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionDrawingErrorDto dco_decode_box_autoadd_extension_drawing_error_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionEventValueDto dco_decode_box_autoadd_extension_event_value_dto(
     dynamic raw,
   );
 
@@ -326,6 +346,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionActionDto dco_decode_extension_action_dto(dynamic raw);
 
   @protected
+  ExtensionCalendarActionDto dco_decode_extension_calendar_action_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionCalendarDto dco_decode_extension_calendar_dto(dynamic raw);
+
+  @protected
+  ExtensionCalendarPressDto dco_decode_extension_calendar_press_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ExtensionCalendarStepDto dco_decode_extension_calendar_step_dto(dynamic raw);
+
+  @protected
   ExtensionChoicesDto dco_decode_extension_choices_dto(dynamic raw);
 
   @protected
@@ -333,6 +369,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionDamageDto dco_decode_extension_damage_dto(dynamic raw);
+
+  @protected
+  ExtensionDatedAccessDto dco_decode_extension_dated_access_dto(dynamic raw);
 
   @protected
   ExtensionDestinationDto dco_decode_extension_destination_dto(dynamic raw);
@@ -360,7 +399,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionDrawingErrorDto dco_decode_extension_drawing_error_dto(dynamic raw);
 
   @protected
+  ExtensionEventDto dco_decode_extension_event_dto(dynamic raw);
+
+  @protected
+  ExtensionEventValueDto dco_decode_extension_event_value_dto(dynamic raw);
+
+  @protected
   ExtensionFailureDto dco_decode_extension_failure_dto(dynamic raw);
+
+  @protected
+  ExtensionFieldDto dco_decode_extension_field_dto(dynamic raw);
 
   @protected
   ExtensionLeafDto dco_decode_extension_leaf_dto(dynamic raw);
@@ -400,6 +448,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto dco_decode_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionUnreadableEventDto dco_decode_extension_unreadable_event_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionViewDto dco_decode_extension_view_dto(dynamic raw);
@@ -560,10 +613,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ExtensionEventDto> dco_decode_list_extension_event_dto(dynamic raw);
+
+  @protected
+  List<ExtensionFieldDto> dco_decode_list_extension_field_dto(dynamic raw);
+
+  @protected
   List<ExtensionLeafDto> dco_decode_list_extension_leaf_dto(dynamic raw);
 
   @protected
   List<ExtensionStartDto> dco_decode_list_extension_start_dto(dynamic raw);
+
+  @protected
+  List<ExtensionUnreadableEventDto>
+  dco_decode_list_extension_unreadable_event_dto(dynamic raw);
 
   @protected
   List<FileDto> dco_decode_list_file_dto(dynamic raw);
@@ -748,12 +811,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto? dco_decode_opt_box_autoadd_draft_file_dto(dynamic raw);
 
   @protected
+  ExtensionCalendarDto? dco_decode_opt_box_autoadd_extension_calendar_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionChoicesDto? dco_decode_opt_box_autoadd_extension_choices_dto(
     dynamic raw,
   );
 
   @protected
   ExtensionCopyDto? dco_decode_opt_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionDatedAccessDto?
+  dco_decode_opt_box_autoadd_extension_dated_access_dto(dynamic raw);
 
   @protected
   ExtensionDestinationDto? dco_decode_opt_box_autoadd_extension_destination_dto(
@@ -773,6 +845,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   ExtensionDrawingErrorDto?
   dco_decode_opt_box_autoadd_extension_drawing_error_dto(dynamic raw);
+
+  @protected
+  ExtensionEventValueDto? dco_decode_opt_box_autoadd_extension_event_value_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionListActionDto? dco_decode_opt_box_autoadd_extension_list_action_dto(
@@ -1070,6 +1147,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StretchDto dco_decode_stretch_dto(dynamic raw);
 
   @protected
+  int dco_decode_u_16(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -1187,12 +1267,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionCalendarDto sse_decode_box_autoadd_extension_calendar_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCalendarPressDto sse_decode_box_autoadd_extension_calendar_press_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionChoicesDto sse_decode_box_autoadd_extension_choices_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   ExtensionCopyDto sse_decode_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDatedAccessDto sse_decode_box_autoadd_extension_dated_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -1219,6 +1314,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionDrawingErrorDto sse_decode_box_autoadd_extension_drawing_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionEventValueDto sse_decode_box_autoadd_extension_event_value_dto(
     SseDeserializer deserializer,
   );
 
@@ -1518,6 +1618,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionCalendarActionDto sse_decode_extension_calendar_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCalendarDto sse_decode_extension_calendar_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCalendarPressDto sse_decode_extension_calendar_press_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionCalendarStepDto sse_decode_extension_calendar_step_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionChoicesDto sse_decode_extension_choices_dto(
     SseDeserializer deserializer,
   );
@@ -1527,6 +1647,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionDamageDto sse_decode_extension_damage_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDatedAccessDto sse_decode_extension_dated_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -1566,7 +1691,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionEventDto sse_decode_extension_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionEventValueDto sse_decode_extension_event_value_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionFailureDto sse_decode_extension_failure_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionFieldDto sse_decode_extension_field_dto(
     SseDeserializer deserializer,
   );
 
@@ -1624,6 +1764,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto sse_decode_extension_stop_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionUnreadableEventDto sse_decode_extension_unreadable_event_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ExtensionViewDto sse_decode_extension_view_dto(SseDeserializer deserializer);
@@ -1796,6 +1941,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ExtensionEventDto> sse_decode_list_extension_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ExtensionFieldDto> sse_decode_list_extension_field_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ExtensionLeafDto> sse_decode_list_extension_leaf_dto(
     SseDeserializer deserializer,
   );
@@ -1804,6 +1959,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ExtensionStartDto> sse_decode_list_extension_start_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<ExtensionUnreadableEventDto>
+  sse_decode_list_extension_unreadable_event_dto(SseDeserializer deserializer);
 
   @protected
   List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
@@ -2042,12 +2201,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionCalendarDto? sse_decode_opt_box_autoadd_extension_calendar_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionChoicesDto? sse_decode_opt_box_autoadd_extension_choices_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   ExtensionCopyDto? sse_decode_opt_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDatedAccessDto?
+  sse_decode_opt_box_autoadd_extension_dated_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -2069,6 +2239,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   ExtensionDrawingErrorDto?
   sse_decode_opt_box_autoadd_extension_drawing_error_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionEventValueDto? sse_decode_opt_box_autoadd_extension_event_value_dto(
     SseDeserializer deserializer,
   );
 
@@ -2456,6 +2631,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StretchDto sse_decode_stretch_dto(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -2582,6 +2760,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_extension_calendar_dto(
+    ExtensionCalendarDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_calendar_press_dto(
+    ExtensionCalendarPressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_extension_choices_dto(
     ExtensionChoicesDto self,
     SseSerializer serializer,
@@ -2590,6 +2780,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_copy_dto(
     ExtensionCopyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_dated_access_dto(
+    ExtensionDatedAccessDto self,
     SseSerializer serializer,
   );
 
@@ -2620,6 +2816,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_drawing_error_dto(
     ExtensionDrawingErrorDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_event_value_dto(
+    ExtensionEventValueDto self,
     SseSerializer serializer,
   );
 
@@ -3020,6 +3222,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_calendar_action_dto(
+    ExtensionCalendarActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_calendar_dto(
+    ExtensionCalendarDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_calendar_press_dto(
+    ExtensionCalendarPressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_calendar_step_dto(
+    ExtensionCalendarStepDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_choices_dto(
     ExtensionChoicesDto self,
     SseSerializer serializer,
@@ -3034,6 +3260,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_damage_dto(
     ExtensionDamageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_dated_access_dto(
+    ExtensionDatedAccessDto self,
     SseSerializer serializer,
   );
 
@@ -3080,8 +3312,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_event_dto(
+    ExtensionEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_event_value_dto(
+    ExtensionEventValueDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_failure_dto(
     ExtensionFailureDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_field_dto(
+    ExtensionFieldDto self,
     SseSerializer serializer,
   );
 
@@ -3160,6 +3410,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_stop_dto(
     ExtensionStopDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_unreadable_event_dto(
+    ExtensionUnreadableEventDto self,
     SseSerializer serializer,
   );
 
@@ -3365,6 +3621,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_extension_event_dto(
+    List<ExtensionEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_extension_field_dto(
+    List<ExtensionFieldDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_extension_leaf_dto(
     List<ExtensionLeafDto> self,
     SseSerializer serializer,
@@ -3373,6 +3641,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_extension_start_dto(
     List<ExtensionStartDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_extension_unreadable_event_dto(
+    List<ExtensionUnreadableEventDto> self,
     SseSerializer serializer,
   );
 
@@ -3686,6 +3960,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_calendar_dto(
+    ExtensionCalendarDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_choices_dto(
     ExtensionChoicesDto? self,
     SseSerializer serializer,
@@ -3694,6 +3974,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_extension_copy_dto(
     ExtensionCopyDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_dated_access_dto(
+    ExtensionDatedAccessDto? self,
     SseSerializer serializer,
   );
 
@@ -3718,6 +4004,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_extension_drawing_error_dto(
     ExtensionDrawingErrorDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_event_value_dto(
+    ExtensionEventValueDto? self,
     SseSerializer serializer,
   );
 
@@ -4212,6 +4504,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_stretch_dto(StretchDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

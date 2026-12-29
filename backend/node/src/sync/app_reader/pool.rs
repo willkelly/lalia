@@ -51,10 +51,7 @@ pub(in crate::sync) struct Plan {
 
 impl Plan {
     pub(in crate::sync) fn current(&self, state: &State, chat: AudienceId) -> Result<bool> {
-        let store = &state.store;
-        Ok(self.at.history == store.history_token(chat)
-            && self.at.head == store.sync()?.trust().roster().body_hash()
-            && !store.arrived(chat, FeatureLabel::App, self.at.through, store.arrival()?)?)
+        self.at.current(state, chat)
     }
 }
 

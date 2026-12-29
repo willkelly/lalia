@@ -74,6 +74,8 @@ class ExtensionBridge extends QuietBridge {
   final views = <(BigInt, ExtensionViewDto?)>[];
   final actions = <ExtensionActionDto>[];
   final selections = <ExtensionDirectoryPressDto>[];
+  final calendarPresses = <ExtensionCalendarPressDto>[];
+  Completer<void>? calendarReply;
   ExtensionDestinationDto? selected;
   ExtensionFailureDto? actionFailure;
 
@@ -114,6 +116,20 @@ class ExtensionBridge extends QuietBridge {
     selections.add(press);
     if (actionFailure case final failure?) throw failure;
     return selected;
+  }
+
+  @override
+  Future<void> crateApiExtensionWindowActivateExtensionCalendar({
+    required BigInt sessionId,
+    required BigInt instance,
+    required String key,
+    required ExtensionCalendarPressDto press,
+  }) async {
+    expect(key, installed!.pane);
+    expect(instance, extensionRun!.instance);
+    calendarPresses.add(press);
+    if (actionFailure case final failure?) throw failure;
+    if (calendarReply case final reply?) await reply.future;
   }
 
   @override

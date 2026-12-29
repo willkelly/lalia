@@ -397,12 +397,16 @@ impl Files {
     /// file here only after somebody of this chat has shown that they have all
     /// of it.
     pub(super) async fn parts(&self, file: FileId, noted: u64) -> Result<ChunkRanges> {
-        let known = locked(&self.view).parts.get(&file).cloned();
-        let known = known.unwrap_or_default() | pieces(&(0..noted / PIECE * PIECE));
+        let known = self.proved(file, noted);
         if known.is_empty() {
             return Ok(known);
         }
         Ok(known & self.stored_parts(file.hash).await?)
+    }
+
+    pub(super) fn proved(&self, file: FileId, noted: u64) -> ChunkRanges {
+        let known = locked(&self.view).parts.get(&file).cloned();
+        known.unwrap_or_default() | pieces(&(0..noted / PIECE * PIECE))
     }
 
     fn reached(&self, fetch: Fetch) -> u64 {

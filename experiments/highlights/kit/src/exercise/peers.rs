@@ -12,6 +12,9 @@ use lalia_node::{
 };
 use std::sync::Arc;
 
+mod calendar;
+pub(crate) use calendar::test as test_calendar;
+
 struct Trial {
     directory: tempfile::TempDir,
     network: NetworkId,
@@ -19,6 +22,7 @@ struct Trial {
     chat: AudienceId,
     roster: SignedEnvelope,
     package: Vec<u8>,
+    opening: Opening,
     devices: Vec<(SigningKey, [u8; 32])>,
 }
 
@@ -82,6 +86,11 @@ impl Trial {
             roster,
             service: DeviceId::from_bytes(service.verifying_key().to_bytes()),
             package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
+            opening: if matches!(package.interface, package::Interface::Dated { .. }) {
+                Opening::AppWithListsAndDates
+            } else {
+                Opening::AppWithLists
+            },
             devices: identities,
         })
     }
@@ -112,7 +121,7 @@ impl Trial {
                 Some(self.roster.clone().into()),
                 Arc::new(ManualClock::new(1_700_000_000_000)),
                 Arc::new(lalia_screen::NoScreen),
-                Opening::AppWithLists,
+                self.opening,
             )
             .await
             .with_context(|| format!("opening peer {index}"))?;
@@ -123,12 +132,12 @@ impl Trial {
         result.with_context(|| format!("exercising peer {index}"))
     }
 
-    async fn grant(&self, node: &Arc<Node>) -> Result<Arc<Grant>> {
+    async fn grant(&self, node: &Arc<Node>, format: u32) -> Result<Arc<Grant>> {
         let mut changes = node.watch_state();
         loop {
             let access = node.watch_access()?;
             if access.extension_ready(self.chat, true)?.is_some() {
-                return access.grant_app(self.chat, self.package.clone(), 1);
+                return access.grant_app(self.chat, self.package.clone(), format);
             }
             changes
                 .changed()
@@ -137,20 +146,24 @@ impl Trial {
         }
     }
 
-    async fn read(&self, node: &Arc<Node>, root: Root, count: usize) -> Result<Lists> {
+    async fn signed(&self, node: &Node, root: Root, count: usize) -> Result<Vec<Saved>> {
         let mut changes = node.watch_state();
-        let signed = loop {
+        loop {
             if let Preview::Read { children, .. } = node.app_preview(self.chat, root)? {
                 ensure!(children.len() <= count, "extra signed operation");
                 if children.len() == count {
-                    break children;
+                    return Ok(children);
                 }
             }
             changes
                 .changed()
                 .await
                 .context("waiting for signed entries")?;
-        };
+        }
+    }
+
+    async fn read(&self, node: &Arc<Node>, root: Root, count: usize) -> Result<Lists> {
+        let signed = self.signed(node, root, count).await?;
         let view = node.app_lists(self.chat);
         let revision = view.revision()?;
         let selection = |open| Selection {
@@ -334,7 +347,7 @@ fn press(control: &Control, root: Root, target: Option<Root>, text: &str) -> App
 async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
     let (root, original) = trial
         .session(0, async |a| {
-            let grant = trial.grant(a).await?;
+            let grant = trial.grant(a, 1).await?;
             a.acknowledge_readers(trial.chat, ReaderKind::Lists).await?;
             let root = save(
                 &grant,
@@ -377,7 +390,7 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
     for (index, name) in ["Saturday", "Sunday"].into_iter().enumerate() {
         count += trial
             .session(index, async |node| {
-                let grant = trial.grant(node).await?;
+                let grant = trial.grant(node, 1).await?;
                 let first = trial.read(node, root, 1).await?;
                 ensure!(
                     children(&first)? == std::slice::from_ref(&original),
@@ -468,7 +481,7 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                         );
                         let remove = drawing.action(3, Some(bread))?.1;
                         ensure!(remove.1.contains("bread"), "Remove did not name bread");
-                        let grant = trial.grant(b).await?;
+                        let grant = trial.grant(b, 1).await?;
                         let action = press(remove, root, Some(saved[bread].id), "");
                         save(&grant, "remove", action.clone(), false).await?;
                         save(&grant, "remove", action, true).await?;

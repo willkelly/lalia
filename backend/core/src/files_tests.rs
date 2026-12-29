@@ -1235,6 +1235,79 @@ fn a_move_ends_only_the_closed_plays() {
     }
 }
 
+/// A saved copy has a row even after the store lets go of the pieces
+/// brought by Play. A download and a pin keep theirs outside the limit.
+#[test]
+fn closed_films_make_room_once_and_before_complete_files() {
+    let [older, newer, whole, wanted, pin] = [1, 2, 3, 4, 5].map(|n| BlobHash::from_bytes([n; 32]));
+    let parts = [
+        (newer, 6),
+        (older, 4),
+        (wanted, 3),
+        (pin, 7),
+        (newer, 6),
+        (whole, 10),
+    ];
+    let cases = [
+        // Limit, missing, what stays of the three that may go.
+        (None, 0, vec![older, newer, whole]),
+        (None, 4, vec![newer, whole]),
+        (None, 10, vec![whole]),
+        (None, 11, vec![older, newer, whole]),
+        (Some(20), 21, vec![older, newer, whole]),
+        (Some(20), 4, vec![newer, whole]),
+        (Some(16), 4, vec![newer, whole]),
+        (Some(16), 5, vec![whole]),
+        (Some(20), 10, vec![whole]),
+        (Some(20), 11, vec![]),
+        (Some(10), 0, vec![whole]),
+        // The last complete file is too big to count.
+        (Some(9), 0, vec![newer, whole]),
+        (Some(0), 0, vec![whole]),
+    ];
+    for (limit, missing, mut expected) in cases {
+        let mut store = store();
+        let chat = AudienceId::from_bytes([0; 32]);
+        let key = |n| FileKey {
+            chat,
+            feature: FeatureLabel::Chat,
+            item: vec![n],
+            part: 0,
+        };
+        for (n, hash) in [(1, older), (3, whole), (4, wanted)] {
+            let file = FileRef {
+                hash,
+                size: 10,
+                name: "film".into(),
+                shape: None,
+            };
+            put(&store.conn, &key(n), &file).unwrap();
+        }
+        set_save(&store.conn, &key(1), Some(("d", "n")), true).unwrap();
+        for hash in [older, newer, wanted, pin] {
+            store.set_file_reached(chat, hash, 1).unwrap();
+        }
+        store.file_arrived(chat, whole, 10).unwrap();
+        store.file_shown(whole).unwrap();
+        store.set_file_limit(limit).unwrap();
+        let in_use = BTreeSet::from([pin]);
+        let room = store.files_may_go_with_parts(&in_use, &parts).unwrap();
+        assert_eq!(room, if limit.is_some() { 20 } else { 10 });
+        let saved = store.file(&key(1)).unwrap().unwrap();
+        assert_eq!(saved.bytes, Bytes::Gone);
+        let run = store
+            .collect_files_with_parts(limit, missing, &in_use, &parts)
+            .unwrap();
+        expected.extend([pin, wanted]);
+        let expected: BTreeSet<_> = expected.into_iter().collect();
+        assert_eq!(run.keep, expected, "{limit:?} {missing}");
+        assert_eq!(store.file(&key(1)).unwrap(), Some(saved));
+        assert_eq!(store.file(&key(4)).unwrap().unwrap().bytes, Bytes::Wanted);
+        let complete = store.file(&key(3)).unwrap().is_some();
+        assert_eq!(complete, run.keep.contains(&whole));
+    }
+}
+
 /// A file that was sent without a copy (`doc/design/files.md` 6, "Files that
 /// stay where they are"), through the states of its place.
 #[test]

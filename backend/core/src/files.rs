@@ -504,6 +504,28 @@ fn may_go(contents: &BTreeMap<BlobHash, Content>) -> Vec<(BlobHash, u64)> {
         .collect()
 }
 
+/// What only a closed player keeps, oldest first. Several chats can have
+/// played the same bytes. The last close decides their place in line.
+fn partials(
+    contents: &BTreeMap<BlobHash, Content>,
+    in_use: &BTreeSet<BlobHash>,
+    parts: &[(BlobHash, u64)],
+) -> Vec<(BlobHash, u64)> {
+    let mut seen = BTreeSet::new();
+    let mut only = Vec::new();
+    for &(hash, size) in parts.iter().rev() {
+        if size > 0
+            && seen.insert(hash)
+            && !in_use.contains(&hash)
+            && !contents.get(&hash).is_some_and(|c| c.named)
+        {
+            only.push((hash, size));
+        }
+    }
+    only.reverse();
+    only
+}
+
 /// This device holds all of these bytes. `from` is the chat in which they were
 /// received or sent.
 pub(crate) fn hold(
@@ -1164,6 +1186,19 @@ impl CoreStore {
     /// Only these films are open now. What was wanted for watching another one
     /// is wanted no more, unless all of it is here. The answer names those files.
     pub fn stop_watching(&mut self, open: &[FileKey]) -> Result<Vec<(FileKey, BlobHash)>> {
+        Ok(self
+            .stop_watching_with_sizes(open)?
+            .into_iter()
+            .map(|(key, hash, _)| (key, hash))
+            .collect())
+    }
+
+    /// Return the size from the same row before it goes. A replacement
+    /// folder list may not yet have reached this device.
+    pub fn stop_watching_with_sizes(
+        &mut self,
+        open: &[FileKey],
+    ) -> Result<Vec<(FileKey, BlobHash, u64)>> {
         let mut rows = only_watched(&self.conn)?;
         // A complete film that only lies in place can still move. Keep
         // its mark so that the move cannot turn Play into a Download.
@@ -1195,7 +1230,7 @@ impl CoreStore {
         rows.retain(unfinished);
         Ok(rows
             .into_iter()
-            .map(|row| (row.key, row.file.hash))
+            .map(|row| (row.key, row.file.hash, row.file.size))
             .collect())
     }
 
@@ -1255,11 +1290,24 @@ impl CoreStore {
 
     /// The room that `collect_files` could make.
     pub fn files_may_go(&self, in_use: &BTreeSet<BlobHash>) -> Result<u64> {
-        if self.file_limit()?.is_none() {
+        self.files_may_go_with_parts(in_use, &[])
+    }
+
+    /// Include the stored pieces of recently closed films, as in collection.
+    pub fn files_may_go_with_parts(
+        &self,
+        in_use: &BTreeSet<BlobHash>,
+        parts: &[(BlobHash, u64)],
+    ) -> Result<u64> {
+        let limit = self.file_limit()?;
+        if limit.is_none() && parts.is_empty() {
             return Ok(0);
         }
-        Ok(may_go(&contents(&self.conn, in_use)?)
-            .iter()
+        let contents = contents(&self.conn, in_use)?;
+        Ok(limit
+            .map_or_else(Vec::new, |_| may_go(&contents))
+            .into_iter()
+            .chain(partials(&contents, in_use, parts))
             .map(|c| c.1)
             .sum())
     }
@@ -1288,9 +1336,23 @@ impl CoreStore {
         missing: u64,
         in_use: &BTreeSet<BlobHash>,
     ) -> Result<Collected> {
+        self.collect_files_with_parts(limit, missing, in_use, &[])
+    }
+
+    /// As `collect_files`, with the bytes actually held for unfinished
+    /// films in close order. Give these up before any complete file. Even
+    /// with no limit they can make room for something the person wants.
+    pub fn collect_files_with_parts(
+        &mut self,
+        limit: Option<u64>,
+        missing: u64,
+        in_use: &BTreeSet<BlobHash>,
+        parts: &[(BlobHash, u64)],
+    ) -> Result<Collected> {
         let mut contents = contents(&self.conn, in_use)?;
+        let mut parts = partials(&contents, in_use, parts);
         let may_go = limit.map_or_else(Vec::new, |_| may_go(&contents));
-        let all: u64 = may_go.iter().map(|&(_, size)| size).sum();
+        let all: u64 = may_go.iter().chain(&parts).map(|&(_, size)| size).sum();
         // One that is larger than the limit would go while it is shown.
         let shown = contents.iter().max_by_key(|(_, c)| c.asked);
         let shown = shown.filter(|(_, c)| c.asked > 0 && c.readable);
@@ -1301,6 +1363,15 @@ impl CoreStore {
         let counted = all - alone.map_or(0, |(_, size)| size);
         let mut over = limit.map_or(0, |limit| counted.saturating_sub(limit));
         let mut room = if missing <= all { missing } else { 0 };
+        // Only complete files go through `goes`: it also removes rows.
+        parts.retain(|&(_, size)| {
+            if room == 0 && over == 0 {
+                return true;
+            }
+            room = room.saturating_sub(size);
+            over = over.saturating_sub(size);
+            false
+        });
         let goes = may_go.into_iter().filter(|&content| {
             let counts = Some(content) != alone;
             let goes = room > 0 || over > 0 && counts;
@@ -1319,6 +1390,7 @@ impl CoreStore {
         contents.retain(|hash, c| c.named && !goes.contains(hash));
         let mut keep: BTreeSet<_> = contents.into_keys().collect();
         keep.extend(in_use);
+        keep.extend(parts.into_iter().map(|(hash, _)| hash));
         // What lies elsewhere keeps its lines: it can come back there.
         let mut given_up = hashes(
             &self.conn,

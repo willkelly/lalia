@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1894081558;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2107453298;
 
 // Section: executor
 
@@ -48,6 +48,51 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__extension_window__activate_extension_calendar_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "activate_extension_calendar",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session_id = <u64>::sse_decode(&mut deserializer);
+            let api_instance = <u64>::sse_decode(&mut deserializer);
+            let api_key = <String>::sse_decode(&mut deserializer);
+            let api_press = <crate::api::extension_window::ExtensionCalendarPressDto>::sse_decode(
+                &mut deserializer,
+            );
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::extension_window::ExtensionFailureDto>(
+                    (move || {
+                        let output_ok = crate::api::extension_window::activate_extension_calendar(
+                            api_session_id,
+                            api_instance,
+                            api_key,
+                            api_press,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__extension_window__activate_extension_control_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5534,6 +5579,103 @@ impl SseDecode for crate::api::extension_window::ExtensionActionDto {
     }
 }
 
+impl SseDecode for crate::api::extension_window::ExtensionCalendarActionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::extension_window::ExtensionCalendarActionDto::Previous,
+            1 => crate::api::extension_window::ExtensionCalendarActionDto::Next,
+            2 => crate::api::extension_window::ExtensionCalendarActionDto::Today,
+            3 => crate::api::extension_window::ExtensionCalendarActionDto::Create,
+            4 => crate::api::extension_window::ExtensionCalendarActionDto::CreateAnyway,
+            5 => crate::api::extension_window::ExtensionCalendarActionDto::Edit,
+            6 => crate::api::extension_window::ExtensionCalendarActionDto::Remove,
+            7 => crate::api::extension_window::ExtensionCalendarActionDto::Narrow,
+            8 => crate::api::extension_window::ExtensionCalendarActionDto::WholeMonth,
+            _ => unreachable!("Invalid variant for ExtensionCalendarActionDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionCalendarDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_year = <u16>::sse_decode(deserializer);
+        let mut var_month = <u8>::sse_decode(deserializer);
+        let mut var_step =
+            <crate::api::extension_window::ExtensionCalendarStepDto>::sse_decode(deserializer);
+        let mut var_firstDay = <u8>::sse_decode(deserializer);
+        let mut var_lastDay = <u8>::sse_decode(deserializer);
+        let mut var_more = <bool>::sse_decode(deserializer);
+        let mut var_rules =
+            <Vec<crate::api::extension_window::ExtensionFieldDto>>::sse_decode(deserializer);
+        let mut var_events =
+            <Vec<crate::api::extension_window::ExtensionEventDto>>::sse_decode(deserializer);
+        let mut var_unreadable =
+            <Vec<crate::api::extension_window::ExtensionUnreadableEventDto>>::sse_decode(
+                deserializer,
+            );
+        let mut var_moreUnreadable = <bool>::sse_decode(deserializer);
+        let mut var_budget = <u32>::sse_decode(deserializer);
+        let mut var_readers =
+            <Option<crate::api::extension_window::ReaderWarningDto>>::sse_decode(deserializer);
+        let mut var_notice = <Option<String>>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionCalendarDto {
+            year: var_year,
+            month: var_month,
+            step: var_step,
+            first_day: var_firstDay,
+            last_day: var_lastDay,
+            more: var_more,
+            rules: var_rules,
+            events: var_events,
+            unreadable: var_unreadable,
+            more_unreadable: var_moreUnreadable,
+            budget: var_budget,
+            readers: var_readers,
+            notice: var_notice,
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionCalendarPressDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_exposure = <u64>::sse_decode(deserializer);
+        let mut var_revision = <u64>::sse_decode(deserializer);
+        let mut var_action =
+            <crate::api::extension_window::ExtensionCalendarActionDto>::sse_decode(deserializer);
+        let mut var_actionId = <Option<String>>::sse_decode(deserializer);
+        let mut var_target = <Option<String>>::sse_decode(deserializer);
+        let mut var_value =
+            <Option<crate::api::extension_window::ExtensionEventValueDto>>::sse_decode(
+                deserializer,
+            );
+        return crate::api::extension_window::ExtensionCalendarPressDto {
+            exposure: var_exposure,
+            revision: var_revision,
+            action: var_action,
+            action_id: var_actionId,
+            target: var_target,
+            value: var_value,
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionCalendarStepDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::extension_window::ExtensionCalendarStepDto::Month,
+            1 => crate::api::extension_window::ExtensionCalendarStepDto::Week,
+            2 => crate::api::extension_window::ExtensionCalendarStepDto::Day,
+            _ => unreachable!("Invalid variant for ExtensionCalendarStepDto: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::extension_window::ExtensionChoicesDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5543,6 +5685,10 @@ impl SseDecode for crate::api::extension_window::ExtensionChoicesDto {
         let mut var_pane = <bool>::sse_decode(deserializer);
         let mut var_sources =
             <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_decode(deserializer);
+        let mut var_dated =
+            <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_decode(
+                deserializer,
+            );
         let mut var_spaceMb = <u32>::sse_decode(deserializer);
         let mut var_on_ = <bool>::sse_decode(deserializer);
         return crate::api::extension_window::ExtensionChoicesDto {
@@ -5551,6 +5697,7 @@ impl SseDecode for crate::api::extension_window::ExtensionChoicesDto {
             mark: var_mark,
             pane: var_pane,
             sources: var_sources,
+            dated: var_dated,
             space_mb: var_spaceMb,
             on: var_on_,
         };
@@ -5567,6 +5714,10 @@ impl SseDecode for crate::api::extension_window::ExtensionCopyDto {
         let mut var_pane = <Option<String>>::sse_decode(deserializer);
         let mut var_sources =
             <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_decode(deserializer);
+        let mut var_dated =
+            <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_decode(
+                deserializer,
+            );
         return crate::api::extension_window::ExtensionCopyDto {
             name: var_name,
             publisher: var_publisher,
@@ -5574,6 +5725,7 @@ impl SseDecode for crate::api::extension_window::ExtensionCopyDto {
             bytes: var_bytes,
             pane: var_pane,
             sources: var_sources,
+            dated: var_dated,
         };
     }
 }
@@ -5588,6 +5740,18 @@ impl SseDecode for crate::api::extension_window::ExtensionDamageDto {
             2 => crate::api::extension_window::ExtensionDamageDto::TooLarge,
             3 => crate::api::extension_window::ExtensionDamageDto::Unreadable,
             _ => unreachable!("Invalid variant for ExtensionDamageDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionDatedAccessDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_read = <bool>::sse_decode(deserializer);
+        let mut var_save = <bool>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionDatedAccessDto {
+            read: var_read,
+            save: var_save,
         };
     }
 }
@@ -5679,6 +5843,8 @@ impl SseDecode for crate::api::extension_window::ExtensionDrawingDto {
             <Option<crate::api::extension_window::ExtensionListDto>>::sse_decode(deserializer);
         let mut var_directory =
             <Option<crate::api::extension_window::ExtensionDirectoryDto>>::sse_decode(deserializer);
+        let mut var_calendar =
+            <Option<crate::api::extension_window::ExtensionCalendarDto>>::sse_decode(deserializer);
         return crate::api::extension_window::ExtensionDrawingDto {
             exposure: var_exposure,
             revision: var_revision,
@@ -5686,6 +5852,7 @@ impl SseDecode for crate::api::extension_window::ExtensionDrawingDto {
             error: var_error,
             list: var_list,
             directory: var_directory,
+            calendar: var_calendar,
         };
     }
 }
@@ -5703,6 +5870,43 @@ impl SseDecode for crate::api::extension_window::ExtensionDrawingErrorDto {
     }
 }
 
+impl SseDecode for crate::api::extension_window::ExtensionEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_target = <String>::sse_decode(deserializer);
+        let mut var_version = <String>::sse_decode(deserializer);
+        let mut var_author = <String>::sse_decode(deserializer);
+        let mut var_damaged = <bool>::sse_decode(deserializer);
+        let mut var_value =
+            <crate::api::extension_window::ExtensionEventValueDto>::sse_decode(deserializer);
+        let mut var_budget = <u32>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionEventDto {
+            target: var_target,
+            version: var_version,
+            author: var_author,
+            damaged: var_damaged,
+            value: var_value,
+            budget: var_budget,
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionEventValueDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_allDay = <bool>::sse_decode(deserializer);
+        let mut var_start = <i64>::sse_decode(deserializer);
+        let mut var_end = <i64>::sse_decode(deserializer);
+        let mut var_fields = <Vec<String>>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionEventValueDto {
+            all_day: var_allDay,
+            start: var_start,
+            end: var_end,
+            fields: var_fields,
+        };
+    }
+}
+
 impl SseDecode for crate::api::extension_window::ExtensionFailureDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5715,6 +5919,20 @@ impl SseDecode for crate::api::extension_window::ExtensionFailureDto {
             4 => crate::api::extension_window::ExtensionFailureDto::Invalid,
             5 => crate::api::extension_window::ExtensionFailureDto::Newer,
             _ => unreachable!("Invalid variant for ExtensionFailureDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionFieldDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_label = <String>::sse_decode(deserializer);
+        let mut var_multiline = <bool>::sse_decode(deserializer);
+        let mut var_mandatory = <bool>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionFieldDto {
+            label: var_label,
+            multiline: var_multiline,
+            mandatory: var_mandatory,
         };
     }
 }
@@ -5962,6 +6180,18 @@ impl SseDecode for crate::api::extension_window::ExtensionStopDto {
             7 => crate::api::extension_window::ExtensionStopDto::AccessLost,
             8 => crate::api::extension_window::ExtensionStopDto::SaveFailed,
             _ => unreachable!("Invalid variant for ExtensionStopDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionUnreadableEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_target = <String>::sse_decode(deserializer);
+        let mut var_author = <String>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionUnreadableEventDto {
+            target: var_target,
+            author: var_author,
         };
     }
 }
@@ -6798,6 +7028,30 @@ impl SseDecode for Vec<crate::api::extension_window::ExtensionDestinationDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::extension_window::ExtensionEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::extension_window::ExtensionEventDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::extension_window::ExtensionFieldDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::extension_window::ExtensionFieldDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::extension_window::ExtensionLeafDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6817,6 +7071,22 @@ impl SseDecode for Vec<crate::api::extension_window::ExtensionStartDto> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::extension_window::ExtensionStartDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::extension_window::ExtensionUnreadableEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::extension_window::ExtensionUnreadableEventDto>::sse_decode(
+                    deserializer,
+                ),
+            );
         }
         return ans_;
     }
@@ -7612,6 +7882,19 @@ impl SseDecode for Option<crate::api::DraftFileDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::extension_window::ExtensionCalendarDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::extension_window::ExtensionCalendarDto>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::extension_window::ExtensionChoicesDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7631,6 +7914,19 @@ impl SseDecode for Option<crate::api::extension_window::ExtensionCopyDto> {
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::extension_window::ExtensionCopyDto>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::extension_window::ExtensionDatedAccessDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::extension_window::ExtensionDatedAccessDto>::sse_decode(deserializer),
             );
         } else {
             return None;
@@ -7683,6 +7979,19 @@ impl SseDecode for Option<crate::api::extension_window::ExtensionDrawingErrorDto
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::extension_window::ExtensionDrawingErrorDto>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::extension_window::ExtensionEventValueDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::extension_window::ExtensionEventValueDto>::sse_decode(deserializer),
             );
         } else {
             return None;
@@ -8989,6 +9298,13 @@ impl SseDecode for crate::api::StretchDto {
     }
 }
 
+impl SseDecode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u16::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for u32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -9268,216 +9584,222 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__extension_window__activate_extension_control_impl(
+        1 => wire__crate__api__extension_window__activate_extension_calendar_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        2 => wire__crate__api__admit_member_device_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__ask_network_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__body_dto_default_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__extension_window__change_extension_impl(
+        2 => wire__crate__api__extension_window__activate_extension_control_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        6 => wire__crate__api__extension_window__close_extension_impl(
+        3 => wire__crate__api__admit_member_device_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__ask_network_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__body_dto_default_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__extension_window__change_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        7 => wire__crate__api__close_session_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__extension_window__confirm_extension_impl(
+        7 => wire__crate__api__extension_window__close_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => wire__crate__api__create_profile_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__files__do_add_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__files__do_add_draft_picture_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__do_archive_channel_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__folders__do_cancel_choice_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__files__do_cancel_file_impl(port, ptr, rust_vec_len, data_len),
-        16 => {
+        8 => wire__crate__api__close_session_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__extension_window__confirm_extension_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        10 => wire__crate__api__create_profile_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__files__do_add_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__files__do_add_draft_picture_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__do_archive_channel_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__folders__do_cancel_choice_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__files__do_cancel_file_impl(port, ptr, rust_vec_len, data_len),
+        17 => {
             wire__crate__api__folders__do_check_folder_picks_impl(port, ptr, rust_vec_len, data_len)
         }
-        17 => wire__crate__api__folders__do_choose_folder_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__do_close_poll_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__do_confirm_reader_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__do_create_channel_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__do_create_dm_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__do_edit_note_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__do_edit_post_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__do_enroll_fido2_reader_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__files__do_file_name_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__files__do_file_room_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__files__do_film_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__files__do_film_gone_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__files__do_film_load_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__folders__do_folder_room_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__folders__do_follow_folder_impl(port, ptr, rust_vec_len, data_len),
-        33 => {
+        18 => wire__crate__api__folders__do_choose_folder_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__do_close_poll_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__do_confirm_reader_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__do_create_channel_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__do_create_dm_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__do_edit_note_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__do_edit_post_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__do_enroll_fido2_reader_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__files__do_file_name_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__files__do_file_room_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__files__do_film_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__files__do_film_gone_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__files__do_film_load_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__folders__do_folder_room_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__folders__do_follow_folder_impl(port, ptr, rust_vec_len, data_len),
+        34 => {
             wire__crate__api__folders__do_get_folder_files_impl(port, ptr, rust_vec_len, data_len)
         }
-        34 => wire__crate__api__folders__do_get_when_ready_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__do_leave_dm_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__do_load_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__do_load_drafts_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__do_load_note_drafts_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__folders__do_look_again_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__files__do_look_before_send_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__search__do_mark_edits_seen_impl(port, ptr, rust_vec_len, data_len),
-        46 => {
+        35 => wire__crate__api__folders__do_get_when_ready_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__do_leave_dm_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__do_load_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__do_load_drafts_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__do_load_note_drafts_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__folders__do_look_again_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__files__do_look_before_send_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__search__do_mark_edits_seen_impl(port, ptr, rust_vec_len, data_len),
+        47 => {
             wire__crate__api__folders__do_mark_folders_seen_impl(port, ptr, rust_vec_len, data_len)
         }
-        47 => wire__crate__api__do_mark_read_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__do_new_note_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__files__do_next_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        51 => {
+        48 => wire__crate__api__do_mark_read_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__do_new_note_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__files__do_next_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        52 => {
             wire__crate__api__folders__do_pick_folder_files_impl(port, ptr, rust_vec_len, data_len)
         }
-        52 => wire__crate__api__files__do_picture_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
-        76 => {
+        53 => wire__crate__api__files__do_picture_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
+        77 => {
             wire__crate__api__folders__do_show_folder_views_impl(port, ptr, rust_vec_len, data_len)
         }
-        78 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
-        92 => wire__crate__api__extension_window__extension_settings_impl(
+        79 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
+        93 => wire__crate__api__extension_window__extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        93 => wire__crate__api__extension_window__extension_status_impl(
+        94 => wire__crate__api__extension_window__extension_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        94 => wire__crate__api__extension_window__extensions_available_impl(
+        95 => wire__crate__api__extension_window__extensions_available_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        97 => wire__crate__api__folders__folders_can_dto_default_impl(
+        98 => wire__crate__api__folders__folders_can_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        98 => {
+        99 => {
             wire__crate__api__folders__folders_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        99 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__extension_window__inspect_extension_impl(
+        100 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__extension_window__inspect_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => wire__crate__api__extension_window__install_extension_impl(
+        103 => wire__crate__api__extension_window__install_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => {
+        104 => {
             wire__crate__api__folders__is_in_shared_folder_impl(port, ptr, rust_vec_len, data_len)
         }
-        106 => {
+        107 => {
             wire__crate__api__folders__left_out_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        107 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__extension_window__open_extension_impl(
+        108 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__extension_window__open_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        114 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__extension_window__resume_extension_impl(
+        115 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__api__extension_window__resume_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        122 => wire__crate__api__extension_window__review_damaged_extension_impl(
+        123 => wire__crate__api__extension_window__review_damaged_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        123 => wire__crate__api__extension_window__review_extension_removal_impl(
+        124 => wire__crate__api__extension_window__review_extension_removal_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        124 => wire__crate__api__extension_window__review_extension_settings_impl(
+        125 => wire__crate__api__extension_window__review_extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        125 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__extension_window__select_extension_destination_impl(
+        126 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__extension_window__select_extension_destination_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        127 => wire__crate__api__extension_window__show_extension_pane_impl(
+        128 => wire__crate__api__extension_window__show_extension_pane_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        128 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__extension_window__switch_extension_impl(
+        129 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__extension_window__switch_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        135 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -9490,38 +9812,38 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        15 => wire__crate__api__folders__do_cancel_wait_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__voice__do_choose_way_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__voice__do_hush_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__voice__do_join_film_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__voice__do_join_voice_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__voice__do_leave_voice_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__voice__do_mute_mic_impl(ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__voice__do_place_person_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__files__do_prepare_film_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__files__drop_film_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
-        104 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
-        109 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__folders__do_cancel_wait_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__voice__do_choose_way_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__voice__do_hush_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__voice__do_join_film_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__voice__do_join_voice_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__voice__do_leave_voice_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__voice__do_mute_mic_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__voice__do_place_person_impl(ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__files__do_prepare_film_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__files__drop_film_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
+        105 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
+        106 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
+        110 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -9960,6 +10282,113 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionAc
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCalendarActionDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Previous => 0.into_dart(),
+            Self::Next => 1.into_dart(),
+            Self::Today => 2.into_dart(),
+            Self::Create => 3.into_dart(),
+            Self::CreateAnyway => 4.into_dart(),
+            Self::Edit => 5.into_dart(),
+            Self::Remove => 6.into_dart(),
+            Self::Narrow => 7.into_dart(),
+            Self::WholeMonth => 8.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionCalendarActionDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionCalendarActionDto>
+    for crate::api::extension_window::ExtensionCalendarActionDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionCalendarActionDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCalendarDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.year.into_into_dart().into_dart(),
+            self.month.into_into_dart().into_dart(),
+            self.step.into_into_dart().into_dart(),
+            self.first_day.into_into_dart().into_dart(),
+            self.last_day.into_into_dart().into_dart(),
+            self.more.into_into_dart().into_dart(),
+            self.rules.into_into_dart().into_dart(),
+            self.events.into_into_dart().into_dart(),
+            self.unreadable.into_into_dart().into_dart(),
+            self.more_unreadable.into_into_dart().into_dart(),
+            self.budget.into_into_dart().into_dart(),
+            self.readers.into_into_dart().into_dart(),
+            self.notice.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionCalendarDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionCalendarDto>
+    for crate::api::extension_window::ExtensionCalendarDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionCalendarDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCalendarPressDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.exposure.into_into_dart().into_dart(),
+            self.revision.into_into_dart().into_dart(),
+            self.action.into_into_dart().into_dart(),
+            self.action_id.into_into_dart().into_dart(),
+            self.target.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionCalendarPressDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionCalendarPressDto>
+    for crate::api::extension_window::ExtensionCalendarPressDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionCalendarPressDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCalendarStepDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Month => 0.into_dart(),
+            Self::Week => 1.into_dart(),
+            Self::Day => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionCalendarStepDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionCalendarStepDto>
+    for crate::api::extension_window::ExtensionCalendarStepDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionCalendarStepDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionChoicesDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -9968,6 +10397,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCh
             self.mark.into_into_dart().into_dart(),
             self.pane.into_into_dart().into_dart(),
             self.sources.into_into_dart().into_dart(),
+            self.dated.into_into_dart().into_dart(),
             self.space_mb.into_into_dart().into_dart(),
             self.on.into_into_dart().into_dart(),
         ]
@@ -9995,6 +10425,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCo
             self.bytes.into_into_dart().into_dart(),
             self.pane.into_into_dart().into_dart(),
             self.sources.into_into_dart().into_dart(),
+            self.dated.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10030,6 +10461,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionDa
     for crate::api::extension_window::ExtensionDamageDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionDamageDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionDatedAccessDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.read.into_into_dart().into_dart(),
+            self.save.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionDatedAccessDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionDatedAccessDto>
+    for crate::api::extension_window::ExtensionDatedAccessDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionDatedAccessDto {
         self
     }
 }
@@ -10153,6 +10605,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionDr
             self.error.into_into_dart().into_dart(),
             self.list.into_into_dart().into_dart(),
             self.directory.into_into_dart().into_dart(),
+            self.calendar.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10191,6 +10644,54 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionDr
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionEventDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.target.into_into_dart().into_dart(),
+            self.version.into_into_dart().into_dart(),
+            self.author.into_into_dart().into_dart(),
+            self.damaged.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+            self.budget.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionEventDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionEventDto>
+    for crate::api::extension_window::ExtensionEventDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionEventDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionEventValueDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.all_day.into_into_dart().into_dart(),
+            self.start.into_into_dart().into_dart(),
+            self.end.into_into_dart().into_dart(),
+            self.fields.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionEventValueDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionEventValueDto>
+    for crate::api::extension_window::ExtensionEventValueDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionEventValueDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionFailureDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -10212,6 +10713,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionFa
     for crate::api::extension_window::ExtensionFailureDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionFailureDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionFieldDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.label.into_into_dart().into_dart(),
+            self.multiline.into_into_dart().into_dart(),
+            self.mandatory.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionFieldDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionFieldDto>
+    for crate::api::extension_window::ExtensionFieldDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionFieldDto {
         self
     }
 }
@@ -10531,6 +11054,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionSt
     for crate::api::extension_window::ExtensionStopDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionStopDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionUnreadableEventDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.target.into_into_dart().into_dart(),
+            self.author.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionUnreadableEventDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionUnreadableEventDto>
+    for crate::api::extension_window::ExtensionUnreadableEventDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionUnreadableEventDto {
         self
     }
 }
@@ -13103,6 +13647,88 @@ impl SseEncode for crate::api::extension_window::ExtensionActionDto {
     }
 }
 
+impl SseEncode for crate::api::extension_window::ExtensionCalendarActionDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::extension_window::ExtensionCalendarActionDto::Previous => 0,
+                crate::api::extension_window::ExtensionCalendarActionDto::Next => 1,
+                crate::api::extension_window::ExtensionCalendarActionDto::Today => 2,
+                crate::api::extension_window::ExtensionCalendarActionDto::Create => 3,
+                crate::api::extension_window::ExtensionCalendarActionDto::CreateAnyway => 4,
+                crate::api::extension_window::ExtensionCalendarActionDto::Edit => 5,
+                crate::api::extension_window::ExtensionCalendarActionDto::Remove => 6,
+                crate::api::extension_window::ExtensionCalendarActionDto::Narrow => 7,
+                crate::api::extension_window::ExtensionCalendarActionDto::WholeMonth => 8,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionCalendarDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u16>::sse_encode(self.year, serializer);
+        <u8>::sse_encode(self.month, serializer);
+        <crate::api::extension_window::ExtensionCalendarStepDto>::sse_encode(self.step, serializer);
+        <u8>::sse_encode(self.first_day, serializer);
+        <u8>::sse_encode(self.last_day, serializer);
+        <bool>::sse_encode(self.more, serializer);
+        <Vec<crate::api::extension_window::ExtensionFieldDto>>::sse_encode(self.rules, serializer);
+        <Vec<crate::api::extension_window::ExtensionEventDto>>::sse_encode(self.events, serializer);
+        <Vec<crate::api::extension_window::ExtensionUnreadableEventDto>>::sse_encode(
+            self.unreadable,
+            serializer,
+        );
+        <bool>::sse_encode(self.more_unreadable, serializer);
+        <u32>::sse_encode(self.budget, serializer);
+        <Option<crate::api::extension_window::ReaderWarningDto>>::sse_encode(
+            self.readers,
+            serializer,
+        );
+        <Option<String>>::sse_encode(self.notice, serializer);
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionCalendarPressDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.exposure, serializer);
+        <u64>::sse_encode(self.revision, serializer);
+        <crate::api::extension_window::ExtensionCalendarActionDto>::sse_encode(
+            self.action,
+            serializer,
+        );
+        <Option<String>>::sse_encode(self.action_id, serializer);
+        <Option<String>>::sse_encode(self.target, serializer);
+        <Option<crate::api::extension_window::ExtensionEventValueDto>>::sse_encode(
+            self.value, serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionCalendarStepDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::extension_window::ExtensionCalendarStepDto::Month => 0,
+                crate::api::extension_window::ExtensionCalendarStepDto::Week => 1,
+                crate::api::extension_window::ExtensionCalendarStepDto::Day => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::extension_window::ExtensionChoicesDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13113,6 +13739,9 @@ impl SseEncode for crate::api::extension_window::ExtensionChoicesDto {
         <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_encode(
             self.sources,
             serializer,
+        );
+        <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_encode(
+            self.dated, serializer,
         );
         <u32>::sse_encode(self.space_mb, serializer);
         <bool>::sse_encode(self.on, serializer);
@@ -13130,6 +13759,9 @@ impl SseEncode for crate::api::extension_window::ExtensionCopyDto {
         <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_encode(
             self.sources,
             serializer,
+        );
+        <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_encode(
+            self.dated, serializer,
         );
     }
 }
@@ -13149,6 +13781,14 @@ impl SseEncode for crate::api::extension_window::ExtensionDamageDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionDatedAccessDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.read, serializer);
+        <bool>::sse_encode(self.save, serializer);
     }
 }
 
@@ -13227,6 +13867,10 @@ impl SseEncode for crate::api::extension_window::ExtensionDrawingDto {
             self.directory,
             serializer,
         );
+        <Option<crate::api::extension_window::ExtensionCalendarDto>>::sse_encode(
+            self.calendar,
+            serializer,
+        );
     }
 }
 
@@ -13247,6 +13891,28 @@ impl SseEncode for crate::api::extension_window::ExtensionDrawingErrorDto {
     }
 }
 
+impl SseEncode for crate::api::extension_window::ExtensionEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.target, serializer);
+        <String>::sse_encode(self.version, serializer);
+        <String>::sse_encode(self.author, serializer);
+        <bool>::sse_encode(self.damaged, serializer);
+        <crate::api::extension_window::ExtensionEventValueDto>::sse_encode(self.value, serializer);
+        <u32>::sse_encode(self.budget, serializer);
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionEventValueDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.all_day, serializer);
+        <i64>::sse_encode(self.start, serializer);
+        <i64>::sse_encode(self.end, serializer);
+        <Vec<String>>::sse_encode(self.fields, serializer);
+    }
+}
+
 impl SseEncode for crate::api::extension_window::ExtensionFailureDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13264,6 +13930,15 @@ impl SseEncode for crate::api::extension_window::ExtensionFailureDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionFieldDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.label, serializer);
+        <bool>::sse_encode(self.multiline, serializer);
+        <bool>::sse_encode(self.mandatory, serializer);
     }
 }
 
@@ -13483,6 +14158,14 @@ impl SseEncode for crate::api::extension_window::ExtensionStopDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionUnreadableEventDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.target, serializer);
+        <String>::sse_encode(self.author, serializer);
     }
 }
 
@@ -14132,6 +14815,26 @@ impl SseEncode for Vec<crate::api::extension_window::ExtensionDestinationDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::extension_window::ExtensionEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::extension_window::ExtensionEventDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::extension_window::ExtensionFieldDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::extension_window::ExtensionFieldDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::extension_window::ExtensionLeafDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14148,6 +14851,18 @@ impl SseEncode for Vec<crate::api::extension_window::ExtensionStartDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::extension_window::ExtensionStartDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::extension_window::ExtensionUnreadableEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::extension_window::ExtensionUnreadableEventDto>::sse_encode(
+                item, serializer,
+            );
         }
     }
 }
@@ -14759,6 +15474,16 @@ impl SseEncode for Option<crate::api::DraftFileDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::extension_window::ExtensionCalendarDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::extension_window::ExtensionCalendarDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::extension_window::ExtensionChoicesDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14775,6 +15500,16 @@ impl SseEncode for Option<crate::api::extension_window::ExtensionCopyDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::extension_window::ExtensionCopyDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::extension_window::ExtensionDatedAccessDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::extension_window::ExtensionDatedAccessDto>::sse_encode(value, serializer);
         }
     }
 }
@@ -14815,6 +15550,16 @@ impl SseEncode for Option<crate::api::extension_window::ExtensionDrawingErrorDto
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::extension_window::ExtensionDrawingErrorDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::extension_window::ExtensionEventValueDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::extension_window::ExtensionEventValueDto>::sse_encode(value, serializer);
         }
     }
 }
@@ -15888,6 +16633,13 @@ impl SseEncode for crate::api::StretchDto {
         <String>::sse_encode(self.entry, serializer);
         <u32>::sse_encode(self.first, serializer);
         <u32>::sse_encode(self.len, serializer);
+    }
+}
+
+impl SseEncode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u16::<NativeEndian>(self).unwrap();
     }
 }
 

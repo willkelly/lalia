@@ -9,6 +9,7 @@ const MONTH: i64 = 30 * 86_400_000;
 pub enum ReaderKind {
     Lists,
     Groups,
+    Dated,
 }
 
 impl ReaderKind {
@@ -16,6 +17,7 @@ impl ReaderKind {
         match self {
             Self::Lists => Capabilities::LISTS,
             Self::Groups => Capabilities::GROUPS,
+            Self::Dated => Capabilities::DATED,
         }
     }
 }

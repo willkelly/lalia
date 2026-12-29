@@ -43,6 +43,7 @@
   variant lalia_release::Refused::TooLarge
   variant lalia_release::Refused::UnknownKey
   variant lalia_release::Refused::Version
+  variant lalia_release::package::Interface::Dated { save: bool }
   variant lalia_release::package::Interface::Directory(Sources)
   variant lalia_release::package::Interface::Drawing
   variant lalia_release::package::Interface::Highlight

@@ -18,6 +18,15 @@ class Item {
   /// the items stacked with it.  Equal weights split the column evenly.
   int weight = 1;
 
+  /// Zero is current-chat. A numbered place keeps its explicit choice
+  /// when the person visits another chat through the sidebar.
+  int? slot;
+
+  // A missing chat has no live pane, name or visit history. Only its
+  // device-local choice survives until the directory can resolve it.
+  String? _waiting;
+  String? get _choice => chat.startsWith('choose:') ? _waiting : chat;
+
   String get chat => visits[cursor];
 
   void visit(String id) {
@@ -28,10 +37,13 @@ class Item {
     cursor += 1;
   }
 
-  Item copy() => Item._([...visits], cursor, last, weight);
+  Item copy() => Item._([...visits], cursor, last, weight)
+    ..slot = slot
+    .._waiting = _waiting;
 
   Map<String, Object?> toJson() => {
     'visits': visits,
+    'slot': ?slot,
     'cursor': cursor,
     'last': last,
     'weight': weight,
@@ -77,6 +89,7 @@ class Space {
 
   /// The optional name chosen in Overview.
   String? name;
+  SharedLayout? layout;
   List<Col> columns = [];
 
   /// The position in [columns] of the column that has, or last had,
@@ -95,11 +108,19 @@ class Space {
     _ => fit,
   };
 
+  List<Col> columnsFor(int fit) {
+    final count = capacity(fit);
+    final start = _first(this, count);
+    return columns.sublist(start, min(columns.length, start + count));
+  }
+
   Space copy() =>
-      Space._(name, [for (final c in columns) c.copy()], focus, first);
+      Space._(name, [for (final c in columns) c.copy()], focus, first)
+        ..layout = layout;
 
   Map<String, Object?> toJson() => {
     'name': name,
+    'layout': ?layout?.encoded,
     'columns': [for (final c in columns) c.toJson()],
     'focus': focus,
     'first': first,
@@ -226,19 +247,46 @@ void _restorePanes(UiState s, {String? keepFocus}) {
       : (waiting: waiting, keepFocus: keepFocus);
 }
 
-void _select(UiState s, String id, {required bool beside}) {
+void _rememberDirect(UiState s, String id) {
   if (s.isDirect(id) &&
       !s.convs.containsKey(id) &&
       s.canMessage(id.substring(1))) {
     s.convs[id] = Conv();
     s.numberChats();
   }
+}
+
+void _select(UiState s, String id, {required bool beside}) {
+  _rememberDirect(s, id);
   if (!s.known(id)) return;
   if (s.isMore(id)) s.moreExpanded = true;
   s.drawerOpen = false;
   // Open anywhere, in any space: go there.  Otherwise it opens here.
   if (_focus(s, id)) return;
   final sp = s.activeSpace;
+  // Pages cannot take over a slot. A normal click still goes to the page,
+  // including on a phone where the neighbouring column is off screen.
+  final visitPage = !beside && sp.layout != null && s.page(id) != null;
+  if (visitPage) beside = true;
+  if (beside &&
+      s.spaces.any((space) => space.layout != null) &&
+      s.spaces.fold<int>(0, (n, space) => n + space.placeCount) >= _maxPlaces) {
+    s.lastError = _noRoom.message;
+    return;
+  }
+  if (!beside && sp.layout != null && s.layoutChat(id)) {
+    final current = sp.currentSlot;
+    if (current != null) {
+      _focus(s, current.chat);
+      if (current.chat.startsWith('choose:')) {
+        current._waiting = null;
+        current.visits[current.cursor] = id;
+      } else {
+        current.visit(id);
+      }
+      return;
+    }
+  }
   final item = s.activeItem;
   if (item == null) {
     sp.columns.add(Col(Item(id)));
@@ -252,6 +300,7 @@ void _select(UiState s, String id, {required bool beside}) {
     // What was just opened is shown, beside the column it was opened
     // from, wherever a strip of two or more had been scrolled to.
     sp.first = max(sp.first, sp.focus + 2 - sp.capacity(s.fit));
+    if (visitPage) _focus(s, id);
   }
 }
 
@@ -268,6 +317,12 @@ void _showPage(UiState s, String page) {
 void _close(UiState s, String id) {
   final at = s.place(id);
   if (at == null) return;
+  final column = s.spaces[at.space].columns[at.column];
+  final item = column.items[at.item];
+  if (item.slot == 0) {
+    column.items[at.item] = s._vacant(0)..weight = item.weight;
+    return;
+  }
   if (s.items.length > 1) {
     _takeItem(s, at);
   } else if (s.page(id) != null) {
@@ -327,10 +382,15 @@ void _stack(UiState s, String chat, String under) {
   final from = s.spaces[a.space].columns[a.column];
   final onto = s.spaces[b.space].columns[b.column];
   if (from == onto || onto.items.length == maxStack) return;
+  if (a.space != b.space && !_canLeaveSpace(s, a)) return;
   final active = s.activeChat;
+  final origin = s.spaces[a.space];
   while (onto.items.length < maxStack && from.items.isNotEmpty) {
-    onto.items.add(_takeItem(s, s.place(from.items.first.chat)!));
+    final item = _takeItem(s, s.place(from.items.first.chat)!);
+    if (a.space != b.space) item.slot = null;
+    onto.items.add(item);
   }
+  if (a.space != b.space) _keepCurrent(s, origin, a.column);
   for (final item in onto.items) {
     item.weight = 1;
   }
@@ -347,7 +407,11 @@ void _moveColumn(UiState s, String chat, int to) {
   final onto = s.spaces[to];
   final active = s.activeChat;
   final column = _takeColumn(from, at.column);
+  for (final item in column.items) {
+    item.slot = null;
+  }
   onto.columns.insert(onto.columns.isEmpty ? 0 : onto.focus + 1, column);
+  _keepCurrent(s, from, at.column);
   if (active != null) _focus(s, active);
 }
 
@@ -355,6 +419,7 @@ void _moveColumn(UiState s, String chat, int to) {
 /// waits at the bottom and no other space is empty, the space on screen
 /// has an item if any has, and every strip shows its focused column.
 void _settle(UiState s) {
+  _settleLayouts(s);
   for (var i = s.spaces.length - 1; i >= 0; i--) {
     if (s.spaces[i].columns.isEmpty) {
       s.space = _without(s.spaces, i, s.space);
@@ -404,6 +469,7 @@ void _navigate(UiState s, Nav nav) {
         j += dir
       ) {
         final id = item.visits[j];
+        if (item.slot != null && !s.listed(id)) continue;
         if (id != item.chat && s.known(id) && !_openElsewhere(s, id)) {
           item.last = item.chat;
           item.cursor = j;
@@ -549,6 +615,46 @@ class RenameSpace extends LayoutEvent {
 
 void _layoutEvent(UiState s, LayoutEvent event) {
   switch (event) {
+    case VisitFilePost(:final row):
+      if (s.dialog == null &&
+          !s.drawerOpen &&
+          s.coreStopped == null &&
+          s.activeSpace.currentSlot?.chat == row.chat &&
+          s.layoutChat(row.chat) &&
+          !s.loading(row.chat) &&
+          row.gap == null &&
+          row.files.isNotEmpty &&
+          s.row(row.chat, row.id) == row &&
+          s._openResult(row, beside: false)) {
+        // Unlike a search or mention there is no result bar to tell the
+        // log which already-loaded row to scroll to.
+        s.conv(row.chat).jump = s.positionOf(row);
+      }
+    case RestoreWindow():
+      event.window._restore(s);
+    case FillSlot():
+      if (s.dialog != null ||
+          !s.layoutChat(event.chat) ||
+          s.isOpen(event.chat)) {
+        return;
+      }
+      final at = s.place(event.empty);
+      if (at == null ||
+          at.space != s.space ||
+          !event.empty.startsWith('choose:')) {
+        return;
+      }
+      final item = s.activeSpace.columns[at.column].items[at.item];
+      if (item.slot == null) return;
+      item._waiting = null;
+      item.visits[item.cursor] = event.chat;
+      _focus(s, event.chat);
+    case UseLayout():
+      _useLayout(s, event);
+    case UndoLayout():
+      _undoLayout(s);
+    case ResetLayout():
+      _resetLayout(s, event.anchors);
     case RestorePanes():
       if (s.activeItem == null && s.dialog == null) _restorePanes(s);
     case SelectChat(:final chat, :final beside):

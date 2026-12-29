@@ -166,8 +166,10 @@
   variant lalia_features::PollPart::Close
   variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
   variant lalia_features::app::AppAction::Apply { root: lalia_proto::app::Root, kind: u32, target: Option<Box<lalia_proto::app::Root>>, value: AppValue }
+  variant lalia_features::app::AppAction::Dated { root: Option<lalia_proto::app::Root>, body: Vec<u8> }
   variant lalia_features::app::AppAction::Erase(Vec<lalia_proto::app::Root>)
   variant lalia_features::app::AppAction::NamedStart(String)
+  variant lalia_features::app::AppAction::RemoveDated(lalia_proto::app::Root)
   variant lalia_features::app::AppAction::Start
   variant lalia_features::app::AppRefuse::Full
   variant lalia_features::app::AppRefuse::Invalid

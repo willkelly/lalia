@@ -259,6 +259,13 @@ UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
     return talking == null ? const Escape() : LetGo(talking);
   }
   if (state.dialog != null) return null;
+  if (shift &&
+      !alt &&
+      (mac ? meta && !control : control && !meta) &&
+      logical == LogicalKeyboardKey.keyL &&
+      state.canUndoLayout) {
+    return const UndoLayout();
+  }
   if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyK) {
     return const OpenPicker();
   }

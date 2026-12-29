@@ -19,21 +19,38 @@ import 'reader_warning.dart';
 import 'store.dart';
 import 'theme.dart';
 
+part 'extension_calendar.dart';
 part 'extension_directory.dart';
 
 /// Owned by the window alongside the chat controllers. Pane input only
 /// lives in memory; it never enters chat draft storage or a guest request.
 class PaneDrafts {
   final _fields = <(String, BigInt, int), DraftController>{};
+  final _events = <(String, BigInt), _EventDraft>{};
 
-  void follow(Store store) => _retain((pane, instance, _) {
-    final run = store.paneHost?.pane(pane);
-    return run != null &&
-        run.instance == instance &&
-        run.phase == ExtensionPhaseDto.on_ &&
-        run.choices.pane &&
-        store.state.isOpen(pane);
-  });
+  void follow(Store store) {
+    ExtensionChoicesDto? live(String pane, BigInt instance) {
+      final run = store.paneHost?.pane(pane);
+      return run != null &&
+              run.instance == instance &&
+              run.phase == ExtensionPhaseDto.on_ &&
+              store.state.isOpen(pane)
+          ? run.choices
+          : null;
+    }
+
+    _retain((pane, instance, _) => live(pane, instance)?.pane == true);
+    for (final id in _events.keys.toList()) {
+      if (live(id.$1, id.$2)?.dated?.save != true) _forgetEvent(id);
+    }
+  }
+
+  void _forgetEvent((String, BigInt) id) {
+    final draft = _events.remove(id);
+    if (draft != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => draft.dispose());
+    }
+  }
 
   void _retain(bool Function(String, BigInt, int) keep) {
     _fields.removeWhere((key, field) {
@@ -49,6 +66,10 @@ class PaneDrafts {
       field.dispose();
     }
     _fields.clear();
+    for (final draft in _events.values) {
+      draft.dispose();
+    }
+    _events.clear();
   }
 }
 
@@ -98,7 +119,9 @@ class ExtensionPane extends StatelessWidget {
         _ => 'Off · Check the extension in Settings.',
       },
       ExtensionPhaseDto.on_ =>
-        run!.choices.pane || run.choices.sources != null && run.choices.enabled
+        run!.choices.pane ||
+                run.choices.dated?.read == true ||
+                run.choices.sources != null && run.choices.enabled
             ? null
             : 'Permission needed',
     };
@@ -137,7 +160,9 @@ class ExtensionPane extends StatelessWidget {
                         run?.copy.sources != null
                             ? run!.copy.name
                             : store.extensionChannels[run?.choices.channel] ??
-                                  'Shared list',
+                                  (run?.copy.dated != null
+                                      ? 'Shared calendar'
+                                      : 'Shared list'),
                         style: const TextStyle(color: Lalia.dim),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -218,7 +243,7 @@ abstract class _PaneState extends State<_Drawing> {
   bool _withdrawn = false;
 }
 
-class _DrawingState extends _PaneState with _Directory {
+class _DrawingState extends _PaneState with _Directory, _Calendar {
   ExtensionDrawingDto? _confirm;
   // Guest keys are unsigned. Keep native drafts out of that namespace.
   static const _newName = -1;
@@ -246,6 +271,7 @@ class _DrawingState extends _PaneState with _Directory {
   void _withdraw() {
     if (_withdrawn) return;
     _withdrawn = true;
+    _resetCalendar();
     _confirm = null;
     _held = null;
     unawaited(_report(_exposure + BigInt.one, null));
@@ -267,6 +293,7 @@ class _DrawingState extends _PaneState with _Directory {
       _show();
     }
     final drawing = widget.run.drawing;
+    _checkCalendar(drawing);
     if (widget.run.choices.sources != null &&
         (drawing == null || drawing.exposure != _exposure)) {
       _held = null;
@@ -314,6 +341,7 @@ class _DrawingState extends _PaneState with _Directory {
 
   void _show() {
     _withdrawn = false;
+    _resetCalendar();
     _confirm = null;
     _error = null;
     final number = _exposure = widget.host.nextExposure();
@@ -473,10 +501,13 @@ class _DrawingState extends _PaneState with _Directory {
       return Text(_error ?? 'Opening…');
     }
     final list = drawing.list;
-    final notice = list?.notice;
+    final notice = list?.notice ?? drawing.calendar?.notice;
     final error = switch (drawing.error) {
       ExtensionDrawingErrorDto.newer => 'This pane needs a newer Lalia.',
-      ExtensionDrawingErrorDto.invalid => 'Lalia couldn’t display this pane.',
+      ExtensionDrawingErrorDto.invalid =>
+        drawing.calendar?.notice == null
+            ? 'Lalia couldn’t display this pane.'
+            : null,
       ExtensionDrawingErrorDto.tooMuch =>
         list == null ? 'Too much to show here' : 'This list is full',
       null =>
@@ -506,6 +537,8 @@ class _DrawingState extends _PaneState with _Directory {
           if (error != null) Semantics(liveRegion: true, child: Text(error)),
           if (drawing.directory case final directory?)
             ..._directory(drawing, directory),
+          if (drawing.calendar case final calendar?)
+            ..._calendar(drawing, calendar),
           if (list != null &&
               (list.selected || list.waiting || list.choices.isNotEmpty) &&
               list.readers != null)
