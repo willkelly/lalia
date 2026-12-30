@@ -1247,6 +1247,7 @@ pub lalia_node::sync::Node::fn is_held(self: &Self) -> bool
 pub lalia_node::sync::Node::fn jobs(self: &Self, after_generation: i64) -> Result<Vec<lalia_core::sync::Job>>
 pub lalia_node::sync::Node::fn known_shares(self: &Self) -> Option<Vec<(ShareKey, KnownShare, Option<FileState>)>>
 pub lalia_node::sync::Node::fn let_come(self: &Self, pieces: Option<u64>)
+pub lalia_node::sync::Node::fn list_passes(self: &Self) -> usize
 pub lalia_node::sync::Node::fn live_streams(self: &Self) -> BTreeMap<(DeviceId, AudienceId), (Binding, bool)>
 pub lalia_node::sync::Node::fn load_app_settings(self: &Self) -> Result<Option<Vec<u8>>>
 pub lalia_node::sync::Node::fn load_drafts(self: &Self, feature: FeatureLabel) -> Result<Vec<DraftRecord>>
@@ -1275,6 +1276,7 @@ pub lalia_node::sync::Node::fn recovery(self: &Self) -> Result<Recovery>
 pub lalia_node::sync::Node::fn relay_refusals(self: &Self) -> anyhow::Result<u32>
 pub lalia_node::sync::Node::fn retry_due(self: &Self) -> Option<u64>
 pub lalia_node::sync::Node::fn saved_copy(self: &Arc<Self>, key: &FileKey) -> Result<Option<SavedCopy>>
+pub lalia_node::sync::Node::fn saved_wishes(self: &Self) -> Result<Vec<(ShareKey, String)>>
 pub lalia_node::sync::Node::fn search<F: FeatureDef>(self: &Self, search: &mut Search, pace: Pace, go_on: impl FnMut() -> bool) -> Result<Found, Ended>
 pub lalia_node::sync::Node::fn seen_edits(self: &Self, rows: Vec<(AudienceId, Vec<u8>, i64)>) -> Result<(), Ended>
 pub lalia_node::sync::Node::fn set_files_stay(self: &Self, stay: bool)

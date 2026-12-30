@@ -3205,6 +3205,194 @@ fn a_click_before_the_follow_asks_survives_stop_following() {
     }
 }
 
+/// HEGEL_SEED=704394676344 LALIA_BATCH=8. No further change to this
+/// device helps the list along. The timer of the refused work must do it.
+#[test]
+fn a_refused_list_request_waits_for_the_store_timer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        let node = world.viewer.node.clone();
+        world.viewer.knows(&world.sharer);
+        node.lists_read().await.unwrap();
+        let held = node.hold_lists().await;
+        let hash = folder(&world.sharer).unwrap().list.unwrap().hash;
+        passes(&mut world, |w| {
+            folder(&w.viewer)
+                .and_then(|s| s.list)
+                .is_some_and(|l| l.hash == hash)
+        })
+        .await;
+        // No session or job can take the refusal or prove recovery. The
+        // next Link waits at the gate until the viewer wants the list.
+        world.step(Op::RestartSharer).await;
+        node.files_unlinked(world.sharer.id).await.unwrap();
+        let jobs = node.pause_work().await;
+        node.files_rest().await.unwrap();
+        let requested = || {
+            node.file_table()
+                .unwrap()
+                .iter()
+                .any(|r| r.file.hash == hash)
+        };
+        assert!(!requested());
+        // As in sync_peer_disk: the first commit wraps the counter to
+        // zero, so the disk works again at once.
+        let commits = Arc::new(AtomicUsize::new(usize::MAX));
+        node.set_store_fault(lalia_node::StoreFault::CommitHook {
+            fail_at: Some(usize::MAX),
+            counter: commits.clone(),
+        });
+        let before = node.list_passes();
+        drop(held);
+        node.lists_read().await.unwrap();
+        assert_eq!(commits.load(Ordering::SeqCst), 0);
+        let due = node
+            .files_due()
+            .expect("the refused request must be tried again");
+        assert_eq!(node.store_due(), Some(due));
+        world.viewer.advance(due - 1);
+        node.files_rest().await.unwrap();
+        node.lists_read().await.unwrap();
+        let passes = node.list_passes() - before;
+        eprintln!("request: {passes} passes before the timer, commits: {commits:?}");
+        assert!((2..=12).contains(&passes));
+        assert_eq!(commits.load(Ordering::SeqCst), 0);
+        assert_eq!(node.files_refused(), 1);
+        assert!(!requested());
+        world.viewer.advance(due);
+        until(&world.viewer, |_| requested()).await;
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(node.files_due(), None);
+        drop(jobs);
+        world.meet().await;
+        assert_eq!(world.known().unwrap().shown, Some(hash));
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&node, "viewer").await;
+    });
+}
+
+/// The disk keeps refusing the same step. Drain even the wake from stop,
+/// then let the timer make one more attempt while the disk is full.
+async fn refused_again(device: &Device, start: usize) -> u64 {
+    let node = &device.node;
+    let due = node.files_due().expect("first refusal");
+    assert_eq!(node.store_due(), Some(due));
+    node.files_rest().await.unwrap();
+    node.lists_read().await.unwrap();
+    let before = node.list_passes();
+    let first = before - start;
+    // Includes the changes of the look itself, before the first attempt.
+    eprintln!("{first} passes before the first timer");
+    assert!((1..=32).contains(&first));
+    assert_eq!(node.files_refused(), 1);
+    device.advance(due);
+    until(device, |_| node.files_refused() >= 2).await;
+    node.files_rest().await.unwrap();
+    node.lists_read().await.unwrap();
+    let later = node.files_due().expect("second refusal");
+    assert!(later > due);
+    assert_eq!(node.store_due(), Some(later));
+    device.advance(later - 1);
+    node.lists_read().await.unwrap();
+    let passes = node.list_passes() - before;
+    eprintln!(
+        "list passes after one timer: {passes}, refused: {}",
+        node.files_refused()
+    );
+    assert!((1..=12).contains(&passes));
+    assert_eq!(node.files_refused(), 2);
+    node.set_store_fault(lalia_node::StoreFault::None);
+    later
+}
+
+/// A saved Get succeeds, but the last write, clearing the wish, fails.
+#[test]
+fn a_refused_list_wish_waits_for_the_store_timer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        // Nobody can give the file while the wish is being cleared.
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        let device = &world.viewer;
+        let node = &device.node;
+        node.files_unlinked(world.sharer.id).await.unwrap();
+        node.files_rest().await.unwrap();
+        let held = node.hold_lists().await;
+        let key = (seed_aud(1), world.share.clone());
+        let wish = (key.clone(), "a.txt".to_owned());
+        node.get_when_ready(key, wish.1.clone(), true)
+            .await
+            .unwrap();
+        let commits = Arc::new(AtomicUsize::new(0));
+        // Allow saving the download folder and the wanted file.
+        node.set_store_fault(lalia_node::StoreFault::CommitHook {
+            fail_at: Some(2),
+            counter: commits.clone(),
+        });
+        let start = node.list_passes();
+        drop(held);
+        node.lists_read().await.unwrap();
+        assert_eq!(commits.load(Ordering::SeqCst), 3);
+        let due = refused_again(device, start).await;
+        assert_eq!(commits.load(Ordering::SeqCst), 4);
+        assert_eq!(node.saved_wishes().unwrap(), std::slice::from_ref(&wish));
+        assert_eq!(node.folder_uses()[&wish].0.bytes, Bytes::Wanted);
+        device.advance(due);
+        until(device, |_| node.files_due().is_none()).await;
+        node.lists_read().await.unwrap();
+        assert!(node.saved_wishes().unwrap().is_empty());
+        assert_eq!(node.folder_uses()[&wish].0.bytes, Bytes::Wanted);
+        worker::shutdown(node, "viewer").await;
+    });
+}
+
+/// The chat can be written. Only the commit of the new list entry fails.
+#[test]
+fn a_refused_list_entry_waits_for_the_store_timer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    write(&root, "first.txt", 1);
+    write(&root, "other.txt", 2);
+    worker::run(async {
+        let device = sharer(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        share_another(&device, &root).await;
+        let before = folder(&device).unwrap();
+        assert_eq!(before.list.unwrap().files, 2);
+        node.files_rest().await.unwrap();
+        let refused = Arc::new(AtomicUsize::new(0));
+        node.set_store_fault(lalia_node::StoreFault::NoRoomForRecords {
+            refused: refused.clone(),
+        });
+        let start = node.list_passes();
+        fs::remove_file(root.join("first.txt")).unwrap();
+        node.look_again((seed_aud(1), only_folder(&device).share.share));
+        node.looks_end().await.unwrap();
+        node.lists_read().await.unwrap();
+        assert!(refused.load(Ordering::SeqCst) > 0);
+        let due = refused_again(&device, start).await;
+        assert_eq!(refused.load(Ordering::SeqCst), 2);
+        assert_eq!(folder(&device), Some(before));
+        device.advance(due);
+        until(&device, |d| folder(d).unwrap().list.unwrap().files == 1).await;
+        assert_eq!(node.files_due(), None);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
 /// Who follows a folder does not click. Its files come when the folder for
 /// them is back, also without a newer list.
 #[test]
@@ -3319,6 +3507,87 @@ fn a_click_that_a_list_overtakes_follows_that_list() {
             worker::shutdown(&world.viewer.node, "viewer").await;
         });
     }
+}
+
+/// The list passed over two files that were here. Before either could be
+/// saved the only local source changed (HEGEL_SEED=440963903568, batch 8).
+#[test]
+fn files_wanted_again_follow_the_list_already_here() {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 3).await;
+        let key = (seed_aud(1), world.share.clone());
+        world.write("b/c.txt", 3);
+        world.sharer.node.look_again(key.clone());
+        world.looked().await;
+        world.after_look();
+        world.meet().await;
+
+        // A file in the message field has the same bytes as both.
+        let node = world.viewer.node.clone();
+        let path = base.join("local.txt");
+        fs::write(&path, [0; 3]).unwrap();
+        node.set_files_stay(true);
+        let n = node.next_draft_file().await.unwrap();
+        let draft = node.add_draft_file(n, key.0, FeatureLabel::Chat, path.clone(), false);
+        let (file, _) = draft.await.unwrap().unwrap();
+        let picks = ["a.txt", "b/c.txt"].map(|path| Pick {
+            key: key.clone(),
+            path: path.into(),
+            size: file.size,
+            hash: Some(file.hash),
+        });
+        let held = hold_disks(node.disk_holds());
+        let reads = node.only_hung(path.clone(), 0);
+        assert_eq!(
+            node.get_folder_files(picks.into()).await.unwrap(),
+            [PickState::Good; 2]
+        );
+        tokio::task::spawn_blocking(move || reads.recv().unwrap())
+            .await
+            .unwrap();
+
+        world.write("a.txt", 7);
+        fs::remove_file(base.join("Films/b/c.txt")).unwrap();
+        world.disk.remove("b/c.txt");
+        world.sharer.node.look_again(key.clone());
+        world.looked().await;
+        world.after_look();
+        let list = list_of(&world.listed);
+        passes(&mut world, |w| w.known().unwrap().shown == Some(list)).await;
+        node.lists_read().await.unwrap();
+        node.lists_followed().await;
+        node.files_loaded().await.unwrap();
+        let uses = node.folder_uses();
+        assert_eq!(uses.len(), 2);
+        assert!(
+            uses.values()
+                .all(|(r, _)| r.bytes.may_be_read() && !is_saved(r))
+        );
+
+        fs::write(&path, b"changed").unwrap();
+        drop(held);
+        until(&world.viewer, |_| {
+            node.folder_uses()
+                .values()
+                .all(|(r, _)| r.file.hash != file.hash || r.bytes == Bytes::Wanted)
+        })
+        .await;
+        node.lists_read().await.unwrap();
+        node.lists_followed().await;
+        node.files_loaded().await.unwrap();
+        let uses = node.folder_uses();
+        assert_eq!(uses.len(), 1, "{uses:?}");
+        let a = (key, "a.txt".into());
+        assert_eq!(*uses[&a].0.file.hash.as_bytes(), world.listed["a.txt"].2);
+        passes(&mut world, |_| is_saved(&node.folder_uses()[&a].0)).await;
+        assert_eq!(fs::read(world.loaded().join("a.txt")).unwrap(), [0; 7]);
+        assert!(!world.loaded().join("b/c.txt").exists());
+        worker::shutdown(&world.sharer.node, "sharer").await;
+        worker::shutdown(&node, "viewer").await;
+    });
 }
 
 /// The lists are being read while the person clicks Follow for the first time,

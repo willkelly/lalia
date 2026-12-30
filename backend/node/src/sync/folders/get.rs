@@ -2,7 +2,7 @@
 //! chosen, and whatever is new in a followed one (`doc/design/folders.md` 11.4
 //! and 11.6). Each file is an ordinary use, so fetching and saving are those of
 //! every other file.
-use lalia_core::{FileKey, FileRow, FolderUse, Follow, Save, film_of};
+use lalia_core::{Bytes, FileKey, FileRow, FolderUse, Follow, Save, film_of};
 use lalia_proto::files::{Change, ListedFile, compare_lists};
 
 use super::*;
@@ -33,17 +33,7 @@ pub enum PickState {
 
 pub(super) type Uses = BTreeMap<(ShareKey, String), (FileRow, FileState)>;
 
-fn pick_state(known: &BTreeMap<ShareKey, KnownShare>, uses: &Uses, pick: &Pick) -> PickState {
-    let share = known.get(&pick.key);
-    let listed = share.and_then(|share| {
-        let at = share
-            .files
-            .binary_search_by(|f| f.file.path.cmp(&pick.path));
-        share.files.get(at.ok()?)
-    });
-    let Some(ListedFile { file, newer: false }) = listed else {
-        return PickState::Gone;
-    };
+fn pick_state(file: &FolderFile, uses: &Uses, pick: &Pick) -> PickState {
     let Some(hash) = file.hash else {
         return PickState::NotReady;
     };
@@ -62,6 +52,13 @@ fn pick_state(known: &BTreeMap<ShareKey, KnownShare>, uses: &Uses, pick: &Pick) 
 }
 
 impl KnownShare {
+    fn at(&self, path: &str) -> Option<&ListedFile> {
+        let at = self
+            .files
+            .binary_search_by(|f| f.file.path.as_str().cmp(path));
+        self.files.get(at.ok()?)
+    }
+
     fn listed(&self, hash: BlobHash) -> Option<&FolderFile> {
         let mut listed = self.files.iter().filter(|listed| !listed.newer);
         let listed = listed.find(|listed| listed.file.hash == Some(hash))?;
@@ -105,30 +102,50 @@ impl Node {
     }
 
     pub fn check_folder_picks(&self, picks: &[Pick]) -> Result<Vec<PickState>> {
+        self.judge_picks(picks, |_, _, _| {})
+    }
+
+    /// A click is judged against one view. Keep the files from that same
+    /// view: while making one folder, another list can lose its hashes.
+    fn judge_picks(
+        &self,
+        picks: &[Pick],
+        mut choose: impl FnMut(&ShareKey, &str, &FolderFile),
+    ) -> Result<Vec<PickState>> {
         let uses = self.folder_uses();
         let view = self.folders.view();
         let known = view.known.as_ref().context("Lalia is starting")?;
-        let states = picks.iter().map(|pick| pick_state(known, &uses, pick));
+        let states = picks.iter().map(|pick| {
+            let Some(share) = known.get(&pick.key) else {
+                return PickState::Gone;
+            };
+            let Some(ListedFile { file, newer: false }) = share.at(&pick.path) else {
+                return PickState::Gone;
+            };
+            let state = pick_state(file, &uses, pick);
+            if state == PickState::Good {
+                choose(&pick.key, &share.state.name, file);
+            }
+            state
+        });
         Ok(states.collect())
     }
 
     /// Get the good ones of these files. The answer says of each what it was.
     pub async fn get_folder_files(self: &Arc<Self>, picks: Vec<Pick>) -> Result<Vec<PickState>> {
-        let states = self.check_folder_picks(&picks)?;
-        let mut chosen: BTreeMap<ShareKey, BTreeSet<String>> = BTreeMap::new();
-        for (pick, state) in picks.into_iter().zip(&states) {
-            if *state == PickState::Good {
-                chosen.entry(pick.key).or_default().insert(pick.path);
-            }
-        }
-        for (key, paths) in chosen {
-            let share = self.known_share(&key)?;
-            self.make_loaded_folder(&key, &share.state.name).await?;
-            let files = share.files.iter().map(|listed| &listed.file);
-            let files: Vec<_> = files.filter(|f| paths.contains(&f.path)).cloned().collect();
+        let mut chosen = BTreeMap::new();
+        let states = self.judge_picks(&picks, |key, name, file| {
+            let (_, files) = chosen
+                .entry(key.clone())
+                .or_insert_with(|| (name.to_owned(), BTreeMap::new()));
+            files.insert(file.path.clone(), file.clone());
+        })?;
+        for (key, (name, files)) in chosen {
+            self.make_loaded_folder(&key, &name).await?;
+            let files: Vec<_> = files.into_values().collect();
             let (chat, share) = key;
             let at = (chat, share.clone());
-            self.save_input(move |s| s.store.get_folder_files(chat, &share, &files))
+            self.list_input(move |s| s.store.get_folder_files(chat, &share, &files))
                 .await?;
             self.follow_newest(&at);
         }
@@ -166,7 +183,7 @@ impl Node {
     async fn make_loaded_folder(&self, (chat, share): &ShareKey, name: &str) -> Result<()> {
         let _turn = self.folders.making.lock().await;
         let of = share.clone();
-        let known = self.input(move |s| s.store.loaded_folder(&of)).await?;
+        let known = self.list_input(move |s| s.store.loaded_folder(&of)).await?;
         let downloads = self.folders.view().downloads.clone();
         let downloads = downloads.context("Lalia is starting")?;
         let (name, of) = (clean_name(name), hex::encode(share));
@@ -180,7 +197,7 @@ impl Node {
             return Ok(());
         };
         let (chat, share, made) = (*chat, share.clone(), text(&made)?.to_owned());
-        self.save_input(move |s| s.store.set_loaded_folder(chat, &share, &made))
+        self.list_input(move |s| s.store.set_loaded_folder(chat, &share, &made))
             .await
     }
 
@@ -225,6 +242,41 @@ impl Node {
             Ok((follow, folder.unwrap_or_default(), problem))
         });
         follows.collect()
+    }
+
+    /// A file that was here when the list came can be wanted again, for
+    /// instance if its only local copy changed before it could be saved.
+    /// Only a missing path or a known different content needs another commit.
+    pub(in crate::sync) fn lists_to_follow(
+        &self,
+        rows: &[FileRow],
+    ) -> BTreeMap<ShareKey, KnownShare> {
+        let mut checked = BTreeMap::new();
+        for row in rows.iter().filter(|row| row.bytes == Bytes::Wanted) {
+            let Some(file) = FolderUse::of(&row.key) else {
+                continue;
+            };
+            let key = (row.key.chat, file.share);
+            let (share, needed) = checked
+                .entry(key)
+                .or_insert_with_key(|key| (self.known_share(key).ok(), false));
+            let Some(share) = share else {
+                continue;
+            };
+            if *needed || share.list != ListState::Here || share.state.device == self.local {
+                continue;
+            }
+            *needed = share.at(&file.path).is_none_or(|listed| {
+                listed
+                    .file
+                    .hash
+                    .is_some_and(|hash| (hash, listed.file.size) != (row.file.hash, row.file.size))
+            });
+        }
+        checked
+            .into_iter()
+            .filter_map(|(key, (share, needed))| needed.then_some((key, share?)))
+            .collect()
     }
 
     /// The newest list is here, or somebody has just followed the folder. What
@@ -287,10 +339,10 @@ impl Node {
     ) -> Result<()> {
         let node = weak.upgrade().context("closing")?;
         let (at, all) = (key.clone(), files.clone());
-        node.save_input(move |s| s.store.follow_list(at.0, &at.1, list, &all, false))
+        node.list_input(move |s| s.store.follow_list(at.0, &at.1, list, &all, false))
             .await?;
         let of = key.1.clone();
-        let folder = node.input(move |s| {
+        let folder = node.list_input(move |s| {
             let followed = s.store.follows()?.iter().any(|f| f.share == of);
             Ok(followed.then_some(s.store.loaded_folder(&of)?))
         });
@@ -307,7 +359,7 @@ impl Node {
         );
         let node = weak.upgrade().context("closing")?;
         let at = key.clone();
-        node.save_input(move |s| s.store.follow_list(at.0, &at.1, list, &files, true))
+        node.list_input(move |s| s.store.follow_list(at.0, &at.1, list, &files, true))
             .await?;
         node.try_files_again().await
     }

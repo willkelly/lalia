@@ -96,7 +96,7 @@ pub enum FileState {
 
 /// Why a file step of this device failed. Each kind has its own wait in the
 /// one timer (`doc/design/files.md` 3).
-enum Fault {
+pub(super) enum Fault {
     /// The store of the files, or a folder for copies.
     Folder(anyhow::Error),
     /// A commit or a read of the table. It is stopped work of the node by now.
@@ -110,7 +110,7 @@ impl<E: Into<anyhow::Error>> From<E> for Fault {
 }
 
 impl Fault {
-    fn error(self) -> anyhow::Error {
+    pub(super) fn error(self) -> anyhow::Error {
         match self {
             Self::Folder(error) | Self::Database(error) => error,
         }
@@ -444,6 +444,10 @@ impl Files {
     pub(super) fn go_on(&self) {
         self.stopped.send_modify(|s| s.database = None);
         self.view_changed();
+    }
+
+    pub(super) fn database_stopped(&self) -> bool {
+        self.stopped.borrow().database.is_some()
     }
 
     fn set_waits(&self, waits: bool) {
@@ -976,7 +980,7 @@ impl Node {
     }
 
     /// A step of the files themselves. A failure is stopped work of the node.
-    async fn file_input<T: Send + 'static>(
+    pub(super) async fn file_input<T: Send + 'static>(
         &self,
         run: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
     ) -> Result<T, Fault> {
@@ -984,10 +988,18 @@ impl Node {
         self.save_input(run).await.map_err(Fault::Database)
     }
 
+    /// Reading the lists is file work too. The pass starts again on `go_on`.
+    pub(super) async fn list_input<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.file_input(run).await.map_err(Fault::error)
+    }
+
     /// A step on the way to another one. Its commit does not show that the
     /// database works: on a disk with a little room this one goes well each
     /// time and the last one does not.
-    async fn file_note<T: Send + 'static>(
+    pub(super) async fn file_note<T: Send + 'static>(
         &self,
         run: impl FnOnce(&mut State) -> Result<T> + Send + 'static,
     ) -> Result<T, Fault> {
@@ -1507,6 +1519,22 @@ impl Files {
 
     async fn read_table(&self, node: &Node) -> Result<Vec<FileRow>, Fault> {
         self.before_table().await;
-        node.file_input(|s| s.store.files()).await
+        let rows = node.file_input(|s| s.store.files()).await?;
+        let lists = node.lists_to_follow(&rows);
+        if lists.is_empty() {
+            return Ok(rows);
+        }
+        // Before asking for obsolete bytes. The store checks both the list
+        // and what is still wanted. No new uses, so no wait for a disk.
+        node.file_input(move |s| {
+            for ((chat, share), known) in lists {
+                if let Some(list) = known.shown {
+                    s.store
+                        .follow_list(chat, &share, list, &known.files, false)?;
+                }
+            }
+            s.store.files()
+        })
+        .await
     }
 }

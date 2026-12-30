@@ -747,7 +747,14 @@ impl Run<'_> {
                 // Either person can return what the helper forgot.
                 let returned = p.seed == 1 && self.h.restored.lost(1, r, hash);
                 let source = if p.seed == 1 { row.signer } else { id(1) };
-                assert!(origin.peer == source || returned);
+                assert!(
+                    origin.peer == source || returned,
+                    "peer {}: {r:?} {hash:?} {:?} of {:?} came from {:?}",
+                    p.seed,
+                    row.kind,
+                    row.signer,
+                    origin.peer
+                );
                 assert_eq!(origin.audience, r.a());
                 let leaf = if p.seed == 3 || origin.peer == id(3) {
                     2

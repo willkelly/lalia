@@ -437,8 +437,16 @@ impl App {
         }
     }
 
-    pub(super) fn starts_after(&mut self, before: &Self) {
-        self.known.clone_from(&before.known);
+    /// The number of a join is the time, or one more than the last one. A
+    /// start forgets the last one, so on a clock that stands it comes again.
+    pub(super) fn starts_after(&mut self, before: &Self, now_ms: i64) {
+        let now_ms = u64::try_from(now_ms).unwrap_or(0);
+        self.known = before
+            .known
+            .iter()
+            .copied()
+            .filter(|&n| n < now_ms)
+            .collect();
     }
 
     pub(super) fn told(&mut self, any: Vec<Notice>) {

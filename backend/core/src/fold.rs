@@ -6,10 +6,10 @@
 use crate::db::Transaction;
 use anyhow::Result;
 use lalia_contract::{FileRef, ItemRowView, ItemStatus, Primary, Projection};
-use lalia_proto::chat::AuthorId;
+use lalia_proto::chat::{AuthorId, ChatPayload};
 use lalia_proto::ids::{AudienceId, EventId};
 use lalia_proto::sync_gate::FeatureLabel;
-use lalia_proto::wire::encode;
+use lalia_proto::wire::{decode, encode};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
@@ -479,10 +479,60 @@ pub(crate) fn refold_items_tx<'a>(
             continue;
         }
         let history = reader.load(registry, chat, feat, key, None)?;
-        let shown = match history.project(registry, feat, key, local_author) {
+        let mut shown = match history.project(registry, feat, key, local_author) {
             Ok(shown) => shown,
             Err(Failed) => failed_item(tx, registry, chat, feat, key, !readable(&history.rows))?,
         };
+        // The reduced history has only the winning edit. It can put back
+        // the very file of the post, in the very same place. Include the
+        // previous winner when finding who placed each file, so a place
+        // that really stayed the same can stay cancelled.
+        if feat == FeatureLabel::Chat
+            && history.changed.is_some()
+            && let Some(now) = &mut shown
+            && !now.files.is_empty()
+            && now.primary.create_nr.is_some_and(|nr| nr <= new.arrived)
+            && let Some(by @ AuthorId::Device(bridge)) = local_author
+            && bridge == now.primary.device
+            && let Some(ops) = registry.ops(feat)
+        {
+            let edit = history.rows.iter().find_map(|r| {
+                let row = r.as_raw();
+                if row.nr <= new.arrived || row.device != bridge {
+                    return None;
+                }
+                let ChatPayload::Edit { .. } = decode(row.payload).ok()? else {
+                    return None;
+                };
+                let rank = crate::registry::aim(ops, bridge, row.event_id, row.payload).2?;
+                Some((rank.role, by))
+            });
+            if let Some(role) = edit {
+                crate::effective::creator_entries(
+                    tx,
+                    chat,
+                    feat,
+                    key,
+                    role,
+                    new.arrived,
+                    |prior| {
+                        let mut rows = history.raw();
+                        rows.push(prior);
+                        // Both folds show the final list. The longer fold credits
+                        // the returning part to the edit and leaves a neighbour
+                        // that stayed in place with its old entry. If it fails,
+                        // keep the original attribution from the reduced fold.
+                        if let Ok(Some(full)) = registry.fold_item(feat, key, &rows, local_author)
+                            && full.files == now.files
+                        {
+                            now.named_by = full.named_by;
+                            now.placed_by = full.placed_by;
+                        }
+                        false
+                    },
+                )?;
+            }
+        }
         let erased = !changes.erased.is_empty()
             && changes
                 .erased

@@ -59,6 +59,13 @@ impl App {
             search: search::Asked::default(),
         }
     }
+
+    /// Whether the store has a line about the preparation of this chat.
+    pub(super) fn prepared(&self, r: Room) -> bool {
+        let sql = "SELECT EXISTS(SELECT 1 FROM chats WHERE chat=?1)";
+        let line = self.store.query_row(sql, [r.a().as_bytes()], |r| r.get(0));
+        line.unwrap()
+    }
 }
 
 impl App {

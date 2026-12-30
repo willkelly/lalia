@@ -106,15 +106,10 @@ impl Node {
                 let files_now = *files.borrow_and_update();
                 let state_now = *state.borrow_and_update();
                 let Some(node) = weak.upgrade() else { return };
-                let unsent: Vec<_> = {
-                    let view = node.folders.view();
-                    let unsent = view.own.iter().filter(|(_, own)| own.unsent);
-                    unsent.map(|(key, _)| key.clone()).collect()
-                };
-                for key in unsent {
-                    node.send_again(key);
-                }
-                if let Err(error) = node.read_lists().await
+                // `stop` wakes us too. Nothing can be tried again until
+                // `go_on` wakes us with the database ready.
+                if !node.files.database_stopped()
+                    && let Err(error) = node.read_lists().await
                     && is_failure(&error)
                 {
                     tracing::error!(?error, "read the lists of shared folders");
@@ -133,8 +128,16 @@ impl Node {
     }
 
     async fn read_lists(self: &Arc<Self>) -> Result<()> {
+        let unsent: Vec<_> = {
+            let view = self.folders.view();
+            let unsent = view.own.iter().filter(|(_, own)| own.unsent);
+            unsent.map(|(key, _)| key.clone()).collect()
+        };
+        for key in unsent {
+            self.send_again(key);
+        }
         let opened = self.folders.view().opened.clone();
-        let read = self.save_input(move |s| s.read_shares(&opened)).await?;
+        let read = self.list_input(move |s| s.read_shares(&opened)).await?;
         self.folders.has_read_shares().await;
         let mut before = self.folders.view().known.clone();
         let (mut known, mut newer) = (BTreeMap::new(), Vec::new());
@@ -195,7 +198,7 @@ impl Node {
         if films.is_empty() {
             return Ok(());
         }
-        self.save_input(move |s| {
+        self.list_input(move |s| {
             let open = s.files.open_films();
             films.retain(|film| !open.contains(film));
             s.store.drop_films(&films)
@@ -248,7 +251,7 @@ impl Node {
                 (shown, files) = (Some(hash), Arc::new(list));
                 if is_newest(hash) {
                     let (chat, share) = (*chat, share.clone());
-                    self.save_input(move |s| s.store.drop_older_lists(chat, &share, hash))
+                    self.list_input(move |s| s.store.drop_older_lists(chat, &share, hash))
                         .await?;
                 }
                 break;
@@ -289,7 +292,9 @@ impl Node {
             return Ok(told.clone());
         }
         let share = share.to_vec();
-        let read = self.input(move |s| s.store.shared_files(&share)).await?;
+        let read = self
+            .list_input(move |s| s.store.shared_files(&share))
+            .await?;
         let read: BTreeMap<_, _> = read.iter().map(|file| (&file.path, file)).collect();
         let mut files = told.to_vec();
         for ListedFile { file, .. } in files.iter_mut().filter(|f| f.file.hash.is_none()) {
@@ -353,7 +358,7 @@ impl Node {
         known.seen = Seen::Nothing;
         if saved.is_none_or(|(hash, _)| hash != shown) {
             let (chat, share) = (*chat, share.clone());
-            self.save_input(move |s| s.store.first_seen(chat, &share, shown, saved))
+            self.list_input(move |s| s.store.first_seen(chat, &share, shown, saved))
                 .await?;
         }
         Ok(())
@@ -436,6 +441,66 @@ mod tests {
             seen: Seen::Nothing,
             bad: None,
         }
+    }
+
+    /// While the folder for the first pick is made, the second one's
+    /// owner reports a change but has not yet read the new content.
+    #[tokio::test]
+    async fn one_click_takes_both_files_from_the_lists_it_judged() {
+        use crate::sync::relays::tests::peers;
+        use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
+
+        let dir = tempfile::tempdir().unwrap();
+        let node = input_tests::open(&dir.path().join("store.db")).await;
+        let mut channel = [1; 32];
+        channel[0] = AUDIENCE_TAG_CHANNEL;
+        let chat = AudienceId::from_bytes(channel);
+        node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+            .await
+            .unwrap();
+        node.files_ready().await.unwrap();
+        let downloads = dir.path().join("downloads");
+        node.start_folders(text(&downloads).unwrap().into())
+            .await
+            .unwrap();
+        node.files_rest().await.unwrap();
+        let _lists = node.hold_lists().await;
+        let [a, b] = [1, 2].map(|n| (chat, vec![n; 48]));
+        let hash = BlobHash::from_bytes([4; 32]);
+        let both = |second| BTreeMap::from([(a.clone(), listed(Some(hash))), (b.clone(), second)]);
+        node.publish_lists(both(listed(Some(hash))), &[])
+            .await
+            .unwrap();
+        let picks = [a.clone(), b.clone()].map(|key| Pick {
+            key,
+            path: "get".into(),
+            size: 1,
+            hash: Some(hash),
+        });
+        let held = node.hold_clicks().await;
+        let mut click = std::pin::pin!(node.get_folder_files(picks.to_vec()));
+        assert!(n0_future::future::poll_once(&mut click).await.is_none());
+        node.publish_lists(both(listed(None)), &[]).await.unwrap();
+        assert_eq!(
+            node.check_folder_picks(&picks).unwrap(),
+            [PickState::Good, PickState::NotReady]
+        );
+        drop(held);
+        let answer = click.await;
+        node.lists_followed().await;
+        assert!(node.stalled_work().is_empty());
+        assert_eq!(node.files_due(), None);
+        assert_eq!(answer.unwrap(), [PickState::Good; 2]);
+        let rows = node.file_table().unwrap();
+        assert_eq!(rows.len(), 2);
+        for key in [a, b] {
+            let row = rows
+                .iter()
+                .find(|r| r.key.item.starts_with(&key.1))
+                .unwrap();
+            assert_eq!((row.bytes, row.file.hash), (Bytes::Wanted, hash));
+        }
+        node.shutdown().await.unwrap();
     }
 
     #[tokio::test]

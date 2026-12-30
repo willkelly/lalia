@@ -20,7 +20,7 @@ use lalia_proto::files::{FolderFile, TooMuch, clean_name, write_list};
 use lalia_proto::ids::BlobHash;
 
 use super::files::in_place::{Lanes, Placed, apart};
-use super::files::locked;
+use super::files::{Fault, locked};
 use super::*;
 use crate::own_folder;
 
@@ -214,7 +214,7 @@ struct Own {
     turn: u64,
     turns: BTreeMap<lalia_proto::ids::MemberId, u64>,
     /// The list has not gone out, because the chat may not be written now, or
-    /// is still being prepared.
+    /// is still being prepared, or the database refused the save.
     unsent: bool,
     /// One task is already trying the unsent list.
     retrying: bool,
@@ -412,9 +412,11 @@ impl Node {
 
     /// Lalia's own folders, which are never shared, as far as their paths are
     /// known. Their disks are not asked: a drive may be off.
-    async fn own_places(&self) -> Result<Vec<PathBuf>> {
-        ensure!(self.folders.view().downloads.is_some(), "Lalia is starting");
-        let folders = self.input(|s| s.store.download_folders()).await?;
+    async fn own_places(&self) -> Result<Vec<PathBuf>, Fault> {
+        if self.folders.view().downloads.is_none() {
+            return Err(anyhow::anyhow!("Lalia is starting").into());
+        }
+        let folders = self.file_input(|s| s.store.download_folders()).await?;
         let folders = folders.into_iter().map(PathBuf::from);
         Ok(folders.chain(self.folders.profile.clone()).collect())
     }
@@ -474,7 +476,7 @@ impl Node {
         nr: u64,
     ) -> Result<Option<Review>> {
         let node = weak.upgrade().context("closing")?;
-        let own = node.own_places().await?;
+        let own = node.own_places().await.map_err(Fault::error)?;
         let (folders, files) = (node.folders.clone(), node.files.clone());
         drop(node);
         let answer = apart(move || {
@@ -754,9 +756,10 @@ impl Node {
         &self,
         key: &ShareKey,
         for_walk: bool,
-    ) -> Result<Option<(PathBuf, Vec<PathBuf>)>> {
+    ) -> Result<Option<(PathBuf, Vec<PathBuf>)>, Fault> {
         let share = key.1.clone();
-        let Some(root) = self.input(move |s| s.store.share_root(&share)).await? else {
+        let root = self.file_input(move |s| s.store.share_root(&share)).await?;
+        let Some(root) = root else {
             return Ok(None);
         };
         let own = self.own_places().await?;
@@ -784,7 +787,7 @@ impl Node {
         let (root, own, found) = asked.await??;
         if self.folders.chosen_by.get() != Some(&ChosenBy::Operator) {
             let share = key.1.clone();
-            let checked = self.save_input(move |s| {
+            let checked = self.file_input(move |s| {
                 let known = s.store.share_volume(&share, found.as_deref())?;
                 Ok((known, found))
             });
@@ -809,7 +812,8 @@ impl Node {
         key: &ShareKey,
         nr: u64,
     ) -> Result<Option<impl Future<Output = Result<Result<Walked, NoWalk>>> + use<>>> {
-        let Some((root, own)) = self.checked_root(key, true).await? else {
+        let checked = self.checked_root(key, true).await.map_err(Fault::error)?;
+        let Some((root, own)) = checked else {
             let _ended = self.folders.view().own.remove(key);
             return Ok(None);
         };
@@ -1238,7 +1242,8 @@ impl Node {
     ) -> Result<()> {
         // A later look can still use this hash. files_read checks the name,
         // size and time; only the disk must be checked here.
-        if read.is_empty() || !self.check_before_save(key, None).await? {
+        let checked = self.check_before_save(key, None);
+        if read.is_empty() || !checked.await.map_err(Fault::error)? {
             return Ok(());
         }
         // Nothing clears their check values before the commit.
@@ -1272,7 +1277,11 @@ impl Node {
 
     /// The disk can change after the walk, while a read or a list waits.
     /// Only a list depends on a particular look.
-    async fn check_before_save(&self, key: &ShareKey, list_look: Option<u64>) -> Result<bool> {
+    async fn check_before_save(
+        &self,
+        key: &ShareKey,
+        list_look: Option<u64>,
+    ) -> Result<bool, Fault> {
         let checked = self.checked_root(key, false).await;
         let mut view = self.folders.view();
         let Some(own) = view.own.get_mut(key) else {
@@ -1282,12 +1291,12 @@ impl Node {
             return Ok(false);
         }
         match checked {
-            Err(error) if error.is::<Away>() => {
+            Err(Fault::Folder(error)) if error.is::<Away>() => {
                 own.away(error.to_string());
                 drop(view);
                 self.folders.wake.notify_one();
                 self.files.view_changed();
-                Err(error)
+                Err(Fault::Folder(error))
             }
             result => Ok(result?.is_some()),
         }
@@ -1304,15 +1313,22 @@ impl Node {
     async fn send_in_turn(&self, key: &ShareKey, at_once: bool) -> Result<()> {
         // Noted first, so that whoever hears that the chat is ready sees it.
         self.set_unsent(key, true);
-        let sent = self.try_send_list(key, at_once).await;
-        if !matches!(sent, Ok(false)) {
-            self.set_unsent(key, false);
+        // A second send may already be waiting for its turn when the first
+        // one fails. Leave both to the same retry of the stopped file work.
+        if self.files.database_stopped() {
+            return Ok(());
         }
-        sent.map(drop)
+        match self.try_send_list(key, at_once).await {
+            Ok(false) | Err(Fault::Database(_)) => Ok(()),
+            sent => {
+                self.set_unsent(key, false);
+                sent.map(drop).map_err(Fault::error)
+            }
+        }
     }
 
     /// False if the chat takes no list now.
-    async fn try_send_list(&self, key: &ShareKey, at_once: bool) -> Result<bool> {
+    async fn try_send_list(&self, key: &ShareKey, at_once: bool) -> Result<bool, Fault> {
         let looks = {
             let view = self.folders.view();
             let Some(own) = view.own.get(key).filter(|own| own.looks > 0 && !own.is_old) else {
@@ -1321,7 +1337,7 @@ impl Node {
             own.looks
         };
         let (chat, share) = key.clone();
-        let read = self.input(move |s| {
+        let read = self.file_input(move |s| {
             Ok((
                 s.store.shared_files(&share)?,
                 s.store.folder(chat, &share)?,
@@ -1382,7 +1398,7 @@ impl Node {
         let share = key.1.clone();
         if !is_new {
             return self
-                .save_input(move |s| {
+                .file_note(move |s| {
                     if let Some((_tag, size)) = kept {
                         if s.store.folder(chat, &share)? != Some(state) {
                             return Ok(());
@@ -1406,8 +1422,10 @@ impl Node {
         // The same list again after another one is another action.
         let before = state.list.map(|list| list.stamp_ms);
         let action_id = format!("{before:?} {}", hex::encode(hash.as_bytes()));
+        // The offer can be saved again on every attempt even on a disk
+        // that keeps refusing the entry. Only the command proves recovery.
         let outcome = self
-            .save_input(move |s| {
+            .file_note(move |s| {
                 s.store.offer_list(chat, &share, hash, size)?;
                 let outcome = s.restage(|s| {
                     let request = CommandRequest {
@@ -1420,8 +1438,14 @@ impl Node {
                     };
                     s.command::<FoldersFeature>(&request, &[])
                 })?;
-                if matches!(outcome, CommandOutcome::Refused(_)) {
+                if let CommandOutcome::Refused(ref why) = outcome {
                     s.store.withdraw_list(chat, &share, hash)?;
+                    if matches!(
+                        why,
+                        CommandRefusal::DiskFull | CommandRefusal::StoreError(_)
+                    ) {
+                        anyhow::bail!("{why}");
+                    }
                 } else {
                     s.store.list_sent(&share, &files)?;
                 }
@@ -1451,15 +1475,15 @@ impl Node {
             }
             CommandOutcome::Refused(CommandRefusal::Feature(FoldersRefuse::Stopped)) => Ok(true),
             CommandOutcome::Refused(CommandRefusal::NotOpenYet { .. }) => Ok(false),
-            CommandOutcome::Refused(refusal) => Err(anyhow::anyhow!("{refusal}")),
+            CommandOutcome::Refused(refusal) => Err(anyhow::anyhow!("{refusal}").into()),
         }
     }
 
     /// Collection can have given up the list before the store deletes it.
-    async fn has_list(&self, key: &ShareKey, hash: BlobHash) -> Result<bool> {
+    async fn has_list(&self, key: &ShareKey, hash: BlobHash) -> Result<bool, Fault> {
         let (chat, share) = key.clone();
         let lists = self
-            .input(move |s| s.store.folder_lists(chat, &share))
+            .file_input(move |s| s.store.folder_lists(chat, &share))
             .await?;
         let offered = lists
             .iter()
@@ -1472,7 +1496,7 @@ impl Node {
     /// is, and whoever waits for the answer waits for that disk.
     pub async fn is_in_shared_folder(&self, folder: PathBuf) -> Result<bool> {
         let shares = self.input(|s| s.store.own_shares()).await?;
-        let own = self.own_places().await?;
+        let own = self.own_places().await.map_err(Fault::error)?;
         let answer = apart(move || {
             let folder = walk::real(&folder);
             Ok(shares.iter().any(|s| folder.starts_with(&s.root)) && !walk::is_own(&folder, &own)?)

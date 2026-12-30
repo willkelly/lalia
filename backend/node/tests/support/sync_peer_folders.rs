@@ -509,8 +509,8 @@ fn ends<F: Future>(p: &Peer, what: &str, work: F) -> impl Future<Output = F::Out
 
 /// The device has read every list and every row that is saved.
 async fn all_read(p: &Peer) {
-    ends(p, "its lists", p.node.lists_read()).await.unwrap();
-    ends(p, "its rows", p.node.files_loaded()).await.unwrap();
+    files::past_refusals(p, "its lists", p.node.lists_read()).await;
+    files::rows_judged(p).await;
 }
 
 fn list_of(p: &Peer, key: &ShareKey) -> Option<FolderList> {
@@ -620,7 +620,7 @@ impl Live<'_> {
         }
         let p = &self.h.peers[i];
         looks_settle(p).await;
-        ends(p, "its own lists", p.node.lists_read()).await.unwrap();
+        files::past_refusals(p, "its own lists", p.node.lists_read()).await;
         let new = self.h.features.learn_folders(p);
         let Some(folders) = &mut self.folders else {
             return;
@@ -1192,7 +1192,7 @@ impl Live<'_> {
     async fn get_files(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
         let shown = self.shown(i, s).await.ok_or("no list yet")?;
         let p = &self.h.peers[i];
-        ends(p, "its rows", p.node.files_loaded()).await.unwrap();
+        files::rows_judged(p).await;
         let all: Vec<_> = shown.into_iter().collect();
         let mut ticked = BTreeMap::new();
         let taken = self.folders.as_ref().unwrap().taken.get(&(p.seed, s));

@@ -8,6 +8,7 @@ use iroh_blobs::protocol::{ChunkRanges, ChunkRangesSeq, GetManyRequest, GetReque
 use lalia_core::{Asked as Answer, Bytes, FileKey, FileRow, PathState, Save, StoreFault};
 use lalia_node::LinkClock;
 use lalia_node::link_io::Transport;
+use lalia_node::sync::WorkItem;
 use lalia_node::sync::files::{FileState, LeftFiles};
 use lalia_proto::chat::AttachmentRef;
 use lalia_proto::ids::BlobHash;
@@ -672,6 +673,38 @@ async fn past(node: &Node, due: u64) {
     }
 }
 
+/// Wait for this work of the files. A refused save stops all of it until its
+/// timer, so the clock is moved to that time.
+pub(super) async fn past_refusals<T>(
+    p: &Peer,
+    what: &str,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> T {
+    let what = format!("{what} at device {}", p.seed);
+    let mut changed = p.node.watch_files();
+    let work = async {
+        tokio::pin!(work);
+        loop {
+            changed.borrow_and_update();
+            if p.node.stalled_work().contains_key(&WorkItem::Files)
+                && let Some(due) = p.node.files_due()
+            {
+                p.route.reach(due);
+            }
+            tokio::select! {
+                done = &mut work => return done,
+                more = changed.changed() => more?,
+            }
+        }
+    };
+    worker::waits(&what, work).await.unwrap()
+}
+
+/// Every row that is saved is judged.
+pub(super) async fn rows_judged(p: &Peer) {
+    past_refusals(p, "its rows", p.node.files_loaded()).await;
+}
+
 fn keeps_in_place(keeps: Pick, seed: u8) -> bool {
     keeps.0 >> (seed % 8) & 1 == 1
 }
@@ -1177,7 +1210,7 @@ impl History {
             // What was only chosen lies there too, until the next clearing.
             p.act("commit", || p.node.clear_check_values()).await;
             p.node.look_at_files().await.unwrap();
-            p.node.files_loaded().await.unwrap();
+            rows_judged(p).await;
         }
         self.features.ways.get_mut().swaps.clear();
         for asked in self.features.files.values_mut() {
@@ -1388,7 +1421,7 @@ impl History {
         self.features.files.entry(p.seed).or_default().tight = true;
         self.want_file(i, small.clone(), None).await;
         let p = &self.peers[i];
-        p.node.files_loaded().await.unwrap();
+        rows_judged(p).await;
         let made = p.node.made_room() - before;
         assert!(
             made > 0,
@@ -1642,7 +1675,7 @@ impl History {
             let mut moved = 0;
             loop {
                 let rows = uses();
-                to.node.files_loaded().await.unwrap();
+                rows_judged(to).await;
                 let shared = |chat: AudienceId| {
                     ROOMS.into_iter().any(|r| {
                         r.a() == chat && [from.seed, to.seed].iter().all(|&d| to.model.reads(r, d))
@@ -2040,7 +2073,7 @@ impl History {
         let mut changed = p.node.watch_files();
         let mut tries = 0;
         loop {
-            p.node.files_loaded().await.unwrap();
+            rows_judged(p).await;
             changed.borrow_and_update();
             let rows = p.node.files(&ROOMS.map(Room::a));
             if settled(&rows) {
@@ -2076,7 +2109,22 @@ impl History {
                 "STILL BUSY: peer {} never settles: {rows:?}, offered {offered:?}",
                 p.seed
             );
-            let missing = || format!("it stays with {rows:?}, offered {offered:?}");
+            let missing = || {
+                let waits = rows.iter().filter(|(row, _)| row.bytes == Bytes::Wanted);
+                let readers: BTreeMap<_, Vec<_>> = waits
+                    .map(|(row, _)| {
+                        let of = ROOMS.into_iter().filter(|r| r.a() == row.key.chat);
+                        let of: Vec<_> = of.collect();
+                        let reads = |&d: &u8| of.iter().any(|&r| p.model.reads(r, d));
+                        (row.key.chat, DEVICES.into_iter().filter(reads).collect())
+                    })
+                    .collect();
+                let others = DEVICES.into_iter().filter(|&d| d != p.seed);
+                let linked: Vec<_> = others.filter(|&d| p.handle(id(d)).is_some()).collect();
+                format!(
+                    "readers {readers:?}, linked {linked:?}, offered {offered:?}, it stays with {rows:?}"
+                )
+            };
             let what = format!("the files of {}", p.seed);
             worker::waits_or(&what, missing, changed.changed())
                 .await

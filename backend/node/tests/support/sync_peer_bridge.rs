@@ -300,11 +300,11 @@ fn private_chats_come_back_beside_a_bridge() {
     });
 }
 
-/// The bridge has two copies of the same file in the edited message, each
-/// with its own number outside. Only the post brought new bytes.
-fn duplicate_file(
+/// Remove the file or show it twice, each copy with its own number outside.
+fn edit_copies(
     mut post: features::Fact<features::Payload>,
     id: MessageRef,
+    twice: bool,
 ) -> features::Fact<features::Payload> {
     use lalia_proto::chat::ChatPayload;
     use lalia_proto::wire::{decode, encode};
@@ -319,18 +319,23 @@ fn duplicate_file(
     let mut change = origin.now;
     let files = change.fixed.insert(origin.fixed).files.as_mut().unwrap();
     let copies = change.copies.as_mut().unwrap();
-    files.push(lalia_proto::origin::File {
-        id: 2,
-        ..files[0].clone()
-    });
-    copies.push(lalia_proto::origin::FileCopy {
-        id: 2,
-        ..copies[0].clone()
-    });
+    if twice {
+        files.push(lalia_proto::origin::File {
+            id: 2,
+            ..files[0].clone()
+        });
+        copies.push(lalia_proto::origin::FileCopy {
+            id: 2,
+            ..copies[0].clone()
+        });
+    } else {
+        files.clear();
+        copies.clear();
+    }
     post.value = encode(&ChatPayload::Edit {
         mentioned_member_ids: None,
         target: post.id.1,
-        text: "twice".into(),
+        text: if twice { "twice" } else { "none" }.into(),
         posted_time_ms,
         link_preview: None,
         origin: Some(Box::new(change)),
@@ -535,17 +540,26 @@ async fn returned(copy: CopyOfFile) {
 fn a_bridge_gets_its_edited_files_back() {
     evidence::fixed(|| {
         worker::run(async {
-            for together in [true, false] {
-                refill(together).await;
+            for how in [Together, Apart, Cancelled, Removed] {
+                refill(how).await;
             }
         });
     });
 }
 
-async fn refill(together: bool) {
+#[derive(Debug, PartialEq)]
+enum Return {
+    Together,
+    Apart,
+    Cancelled,
+    Removed,
+}
+use Return::*;
+
+async fn refill(how: Return) {
     use lalia_core::Bytes;
 
-    eprintln!("bridge refill: together={together}");
+    eprintln!("bridge refill: {how:?}");
     let dir = tempfile::tempdir().unwrap();
     let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
     let (mut t, mut totals) = (Trace::default(), Seen::default());
@@ -562,16 +576,28 @@ async fn refill(together: bool) {
     let item = written.fact.item.clone().unwrap();
     let file = &written.files[0];
     h.drain(0).await;
-    h.want_file(0, files::key(&item, 0), None).await;
-    h.files_done().await;
-    assert_eq!(h.peers[0].node.file_table().unwrap()[0].bytes, Bytes::Here);
+    // HEGEL_SEED=458688435207 LALIA_BATCH=17. The first place has the
+    // original bytes again, but the previous edit had no file there.
+    if how == Removed {
+        let event = h.next_event();
+        let edit = edit_copies(written.fact.clone(), h.peers[2].message(event), false);
+        let ask = Ask::Again(&edit, false);
+        h.send(2, Bridged, Some(event), ask, &mut totals)
+            .await
+            .unwrap();
+        h.drain(0).await;
+        assert!(h.peers[2].node.file_table().unwrap().is_empty());
+    }
     let event = h.next_event();
-    let edit = duplicate_file(written.fact, h.peers[2].message(event));
+    let edit = edit_copies(written.fact, h.peers[2].message(event), true);
     let ask = Ask::Again(&edit, false);
     let send = h.send(2, Bridged, Some(event), ask, &mut totals);
     let (second, _, _) = send.await.unwrap();
     h.drain(0).await;
     assert_eq!(h.peers[2].node.file_table().unwrap().len(), 2);
+    h.want_file(0, files::key(&item, 0), None).await;
+    h.files_done().await;
+    assert_eq!(h.peers[0].node.file_table().unwrap()[0].bytes, Bytes::Here);
     h.disconnect(&mut t).await;
 
     let lose = Step::Lose(2, broken::Damage::Book);
@@ -593,33 +619,50 @@ async fn refill(together: bool) {
         assert_eq!(row.status, Status::Admitted);
         assert_eq!(row.origin.unwrap().peer, h.peers[0].node.device_id());
     };
-    if together {
+    if how == Together {
         h.connect().await;
     } else {
-        // The hub loses just the edit. Its other neighbour can repair it,
+        // The hub loses just the last edit. Its other neighbour can repair it,
         // but only after the bridge has received and opened the post.
         h.lose_record(0, Bridged, second).await;
+        if how == Cancelled {
+            h.peers[2].node.set_free_room(Some(0)).await.unwrap();
+        }
         h.only(2).await;
         h.settle_edges(&[2], &[]).await;
-        h.files_done().await;
         received(&h, first);
         assert!(!h.held(2, Bridged, second));
+        if how == Cancelled {
+            let key = files::key(&item, 0);
+            assert_eq!(
+                h.peers[2].node.file_table().unwrap()[0].bytes,
+                Bytes::Wanted
+            );
+            h.cancel_file(2, key).await;
+            h.peers[2].node.set_free_room(None).await.unwrap();
+        }
+        h.files_done().await;
         let rows = h.peers[2].node.file_table().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].key, files::key(&item, 0));
-        assert_eq!(rows[0].bytes, Bytes::Here);
+        if how == Apart {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key, files::key(&item, 0));
+            assert_eq!(rows[0].bytes, Bytes::Here);
+        } else {
+            assert!(rows.is_empty());
+        }
         h.only(1).await;
     }
     h.settle_edges(&[1, 2], &[]).await;
     h.quiet.missing = None;
     received(&h, first);
     received(&h, second);
-    assert_eq!(h.peers[2].wiring.together(first, second), together);
+    assert_eq!(h.peers[2].wiring.together(first, second), how == Together);
     h.drain(0).await;
     let p = &h.peers[2];
     let rows = p.node.file_table().unwrap();
-    assert_eq!(rows.len(), 2, "together={together}: {rows:?}");
-    for part in 0..2 {
+    let start = usize::from(how == Cancelled);
+    assert_eq!(rows.len(), 2 - start, "{how:?}: {rows:?}");
+    for part in start..2 {
         let key = files::key(&item, part);
         let row = rows.iter().find(|row| row.key == key).unwrap();
         assert_eq!(row.bytes, Bytes::Here);

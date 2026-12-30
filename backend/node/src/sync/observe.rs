@@ -244,9 +244,29 @@ impl Node {
         self.files.leaves()
     }
 
-    /// Wait until they do nothing more, also in their store.
+    /// Wait until they do nothing more, also in their store. Reading a list of
+    /// a shared folder can save what was seen of it, and can move files.
     pub async fn files_rest(&self) -> Result<()> {
-        self.files.rests(self).await
+        let mut read = self.folders.probe.read.subscribe();
+        loop {
+            self.files.rests(self).await?;
+            let (state, files) = (*self.watch_state().borrow(), *self.watch_files().borrow());
+            let mut held = self.folders.probe.lists_held.subscribe();
+            tokio::select! {
+                pass = read.wait_for(|read| read.is_some_and(|r| r.0 >= state && r.1 >= files)) => {
+                    let _ = pass?;
+                }
+                // The test itself holds them back.
+                held = held.wait_for(|held| *held) => {
+                    let _ = held?;
+                    return Ok(());
+                }
+                () = self.inputs.closed() => return Ok(()),
+            }
+            if *self.watch_files().borrow() == files {
+                return Ok(());
+            }
+        }
     }
 
     /// Wait until no fetch runs over a Link that has ended.

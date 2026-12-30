@@ -139,12 +139,13 @@ mod drawn {
         /// After hashing a file, before deciding whether to save the batch.
         read_finished: Mutex<Option<oneshot::Sender<Finished>>>,
         /// A reading of the lists waits for that.
-        lists_held: watch::Sender<bool>,
+        pub(in crate::sync) lists_held: watch::Sender<bool>,
         /// What is wanted follows one more list.
         followed: watch::Sender<()>,
         /// The lists are read as the chats and files were at these revisions,
         /// or newer.
         pub(in crate::sync) read: watch::Sender<Option<(u64, u64)>>,
+        passes: std::sync::atomic::AtomicUsize,
         /// The views were answered after this question and this change of a
         /// file.
         pub(in crate::sync) answered: watch::Sender<(u64, u64)>,
@@ -223,6 +224,7 @@ mod drawn {
         }
 
         pub fn has_read(&self, state: u64, files: u64) {
+            self.probe.passes.fetch_add(1, Ordering::Relaxed);
             self.probe.read.send_replace(Some((state, files)));
         }
 
@@ -336,6 +338,15 @@ mod drawn {
         /// While this is held, nothing that is wanted follows this folder.
         pub async fn hold_follow(&self, share: ShareKey) -> impl Sized {
             self.folders.following.enter(share).await
+        }
+
+        /// Includes passes that waited because the database was stopped.
+        pub fn list_passes(&self) -> usize {
+            self.folders.probe.passes.load(Ordering::Relaxed)
+        }
+
+        pub fn saved_wishes(&self) -> Result<Vec<(ShareKey, String)>> {
+            self.running().store.folder_wishes()
         }
 
         /// Wait until what is wanted follows the lists that are read.

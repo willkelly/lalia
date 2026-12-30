@@ -574,7 +574,8 @@ impl History {
         // The copy itself can hold what had come back before it was made. What
         // was missing all the time still is.
         self.restored.lost.retain(|&(d, r, hash), _| {
-            d != seed || row(i, r, hash).is_none_or(|row| row.origin.is_some())
+            let back = |row: Record| row.damage.is_none() && row.origin.is_none();
+            d != seed || !row(i, r, hash).is_some_and(back)
         });
         let forgotten: Vec<_> = held
             .keys()
@@ -600,6 +601,15 @@ impl History {
             self.restored
                 .lost
                 .insert((seed, r, hash), held[&(r, hash)].clone());
+        }
+        // The copy has these with bad bytes. The good ones can come back, also
+        // from somebody else.
+        for &(r, hash) in held.keys() {
+            let damaged = self.peers[i].node.record(r.a(), hash).unwrap();
+            let damaged = damaged.is_some_and(|row| row.damage.is_some());
+            if damaged && (0..self.peers.len()).any(|j| self.held(j, r, hash)) {
+                self.restored.lost.entry((seed, r, hash)).or_default();
+            }
         }
         for (r, hash) in gone {
             let original = self.originals.remove(&(r, hash)).unwrap();

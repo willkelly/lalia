@@ -303,7 +303,7 @@ impl Node {
     /// What this device asks others to read, and what it gets of that, because
     /// they have.
     pub(super) async fn follow_wishes(self: &Arc<Self>) -> Result<()> {
-        let gets = self.input(|s| s.store.folder_wishes()).await?;
+        let gets = self.list_input(|s| s.store.folder_wishes()).await?;
         let (mut wished, mut ready, mut over) = (BTreeSet::new(), Vec::new(), Vec::new());
         {
             let view = self.folders.view();
@@ -349,7 +349,7 @@ impl Node {
             for wish in &over {
                 gets.remove(wish);
             }
-            self.save_input(move |s| {
+            self.list_input(move |s| {
                 for ((chat, share), path) in &over {
                     s.store.wish_folder_file(*chat, share, path, false)?;
                 }

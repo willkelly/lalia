@@ -2161,32 +2161,44 @@ fn mentions_recover_a_lost_page_and_stop_on_close() {
         w.post(w.mira, 0, ("@Will Test", true), Way::Plain);
     }
     w.settle();
-    let rev = *session_node(id).unwrap().watch_state().borrow();
-    let page = |n, after, open| {
-        w.calls
-            .block_on(list_mentions(id, rev, n, after, open))
-            .unwrap()
-    };
+    let node = session_node(id).unwrap();
+    let state = || *node.watch_state().borrow();
     assert_eq!(mentions::count(&w.calls, id), 100);
-    let first = page(1, None, true).unwrap();
-    assert!(first.more && first.replace);
-    let lost = page(2, Some(1), true).unwrap();
-    assert!(lost.more && !lost.replace);
-    let again = page(3, Some(1), true).unwrap();
-    assert!(again.more && again.replace);
-    let second = page(4, Some(3), true).unwrap();
-    assert!(second.more && !second.replace);
-    let last = page(5, Some(4), true).unwrap();
-    assert!(!last.more && !last.replace);
-    let hits = again.hits.iter().chain(&second.hits).chain(&last.hits);
-    let shown: Vec<_> = hits.map(|h| &h.row.id).collect();
-    let expected: Vec<_> = w.posts[6..].iter().rev().map(|p| &p.id).collect();
-    assert_eq!(shown, expected);
-    assert!(page(7, None, false).is_none());
-    assert!(page(6, Some(5), true).is_none());
-    let opened = page(8, None, true).unwrap();
-    assert!(opened.replace && opened.more);
-    assert_eq!(opened.hits[0].row.id, first.hits[0].row.id);
+    // The app asks again from the top when the state changed under it. Late
+    // work and the network may still change it here.
+    let pages = |rev, asked| {
+        let page = |n, after: Option<u64>, open| {
+            let after = after.map(|n| asked + n);
+            w.calls
+                .block_on(list_mentions(id, rev, asked + n, after, open))
+                .unwrap()
+        };
+        let first = page(1, None, true)?;
+        assert!(first.more && first.replace);
+        let lost = page(2, Some(1), true)?;
+        assert!(lost.more && !lost.replace);
+        let again = page(3, Some(1), true)?;
+        assert!(again.more && again.replace);
+        let second = page(4, Some(3), true)?;
+        assert!(second.more && !second.replace);
+        let last = page(5, Some(4), true)?;
+        assert!(!last.more && !last.replace);
+        let hits = again.hits.iter().chain(&second.hits).chain(&last.hits);
+        let shown: Vec<_> = hits.map(|h| &h.row.id).collect();
+        let expected: Vec<_> = w.posts[6..].iter().rev().map(|p| &p.id).collect();
+        assert_eq!(shown, expected);
+        assert!(page(7, None, false).is_none());
+        assert!(page(6, Some(5), true).is_none());
+        let opened = page(8, None, true)?;
+        assert!(opened.replace && opened.more);
+        assert_eq!(opened.hits[0].row.id, first.hits[0].row.id);
+        Some(())
+    };
+    let (mut rev, mut asked) = (state(), 0);
+    while pages(rev, asked).is_none() {
+        assert_ne!(state(), rev, "a page is withheld and nothing changed");
+        (rev, asked) = (state(), asked + 8);
+    }
     assert_eq!(mentions::count(&w.calls, id), 100);
 }
 

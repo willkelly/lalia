@@ -317,7 +317,8 @@ impl History {
         }
         self.absorb();
         // A person cannot act in a DM that is still unknown here.
-        !matches!(change, Change::Private(i, r) | Change::Text(i, r) | Change::Confirm(i, r, _)
+        !matches!(change, Change::Post(i, r) | Change::Private(i, r) | Change::Text(i, r)
+            | Change::Confirm(i, r, _)
             if !self.learned(&self.peers[i], r))
     }
 

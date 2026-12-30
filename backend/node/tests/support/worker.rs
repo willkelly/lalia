@@ -323,13 +323,14 @@ fn threads() -> String {
 fn owes(node: &Node) -> String {
     let streams = node.live_streams();
     let mut out = format!(
-        "{:?} jobs {:?}, files {:?}, due: store {:?}, files {:?}, folders {:?}",
+        "{:?} jobs {:?}, files {:?}, due: store {:?}, files {:?}, folders {:?}, stopped {:?}",
         node.device_id(),
         node.jobs(0),
         node.files_move(),
         node.store_due(),
         node.files_due(),
         node.folders_due(),
+        node.stalled_work(),
     );
     node.inspect_sync(|keeper, trust, _, pairs| {
         for (&(peer, a), pair) in pairs {

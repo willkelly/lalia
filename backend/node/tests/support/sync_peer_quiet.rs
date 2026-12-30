@@ -784,6 +784,17 @@ impl History {
         if !p.model.reads(r, p.seed) {
             return false;
         }
+        if !p.app.prepared(r) {
+            // The line comes with the first entry that this device can read.
+            let (_, _, rows) = p.node.inclusion_page(r.a(), 0, 1000).unwrap();
+            for row in rows {
+                let row = p.node.record(r.a(), row.key.id()).unwrap().unwrap();
+                let reads =
+                    row.kind == Kind::Entry && row.status == lalia_core::sync::Status::Admitted;
+                assert!(!reads, "{r:?} has an entry and no line");
+            }
+            return false;
+        }
         self.disconnect(t).await;
         while self.peers[i].node.step_due(None).await.unwrap() {}
         self.peers[i].node.shutdown().await.unwrap();

@@ -1131,7 +1131,9 @@ impl History {
             assert_eq!(reopened.voice.way, p.voice.way);
             assert_eq!(reopened.voice.muted, p.voice.muted);
         }
-        reopened.voice.starts_after(&p.voice);
+        reopened
+            .voice
+            .starts_after(&p.voice, lalia_core::Clock::now_ms(&*reopened.clock));
         reopened.model = p.model.clone();
         reopened.earlier = p.earlier.clone();
         reopened.wiring.go_on(p.wiring.places());
